@@ -17,6 +17,7 @@ import { mountPathOf } from '@shared/lib/volumes/base-mountable-volume'
 import type { VolumeSource } from '@shared/lib/volumes/volume-config-schema'
 import { useDiscoverableAgents, useInstallAgentFromSkillset } from './use-agent-templates'
 import { useAgents, useStartAgent, useUpdateAgent } from './use-agents'
+import { offersCloudTeamBrain } from './use-cloud-team-brain'
 import { useConnectedAccounts } from './use-connected-accounts'
 import { usePlatformAuthStatus } from './use-platform-auth'
 import { useAddMount, useAgentMounts } from './use-mounts'
@@ -286,7 +287,7 @@ export function useTeamBrainSetup() {
     if (saved && TEAM_BRAIN_STEPS.indexOf(step) > TEAM_BRAIN_STEPS.indexOf(saved)) choose({ step })
   }
 
-  const start = () => tb.open('location')
+  const start = () => tb.open(offersCloudTeamBrain() ? 'how' : 'location')
 
   /** Resume at the saved step with the saved choices, or at where it lives when its agent or drive is gone. */
   const resume = () => {

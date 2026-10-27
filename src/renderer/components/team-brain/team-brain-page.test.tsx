@@ -16,6 +16,7 @@ const { app, user } = vi.hoisted(() => ({
   app: {
     calls: [] as string[],
     agentsPending: false,
+    desktop: false,
     agents: [] as Array<{ slug: string; displaySlug: string; name: string; status: string; avatar: null; teamBrain?: { volumeId: string } }>,
     setup: null as TeamBrainSetup | null,
     /** Agents that exist, and each drive's attachments: what the claim names may be gone. */
@@ -191,6 +192,7 @@ vi.mock('@renderer/hooks/use-agent-templates', async () => {
   }
 })
 vi.mock('@renderer/hooks/use-agents', () => ({
+  useListedAgents: () => ({ data: app.agents }),
   useAgents: () => ({ data: app.agentsPending ? undefined : app.agents, isPending: app.agentsPending }),
   useStartAgent: () => ({ mutate: app.startAgent }),
   useUpdateAgent: () => ({
@@ -233,13 +235,15 @@ vi.mock('@renderer/hooks/use-team-brain-access', () => ({
 }))
 vi.mock('@renderer/hooks/use-start-onboarding-session', () => ({ useStartOnboardingSession: () => app.session }))
 vi.mock('@renderer/hooks/use-connected-accounts', () => ({ useConnectedAccounts: () => ({ data: undefined }) }))
-vi.mock('@renderer/hooks/use-platform-auth', () => ({ usePlatformAuthStatus: () => ({ data: undefined }) }))
+vi.mock('@renderer/hooks/use-platform-auth', () => ({ usePlatformAuthStatus: () => ({ data: app.desktop ? { connected: true, memberId: 'member' } : undefined }) }))
+vi.mock('@renderer/context/dialog-context', () => ({ useDialogs: () => ({ openSettings: vi.fn() }) }))
+vi.mock('@renderer/hooks/use-target-switch', () => ({ useTargetSwitch: () => ({}), cloudAgentsPageUrl: () => null }))
 vi.mock('@renderer/context/user-context', () => ({ useUser: () => user }))
 vi.mock('@renderer/context/onboarding-context', () => ({ useOnboarding: () => ({ setOnboarding: vi.fn() }) }))
 vi.mock('@renderer/components/ui/app-link', () => ({ AppLink: ({ children }: { children: unknown }) => <span>{children as string}</span> }))
 vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), info: vi.fn() }) }))
 // The home page has its own tests; here it only needs to show up, for the right agent.
-vi.mock('./team-brain-overview', () => ({ TeamBrainOverview: ({ agent }: { agent: { slug: string } }) => <div data-testid="team-brain-home">{agent.slug}</div> }))
+vi.mock('./team-brain-overview', () => ({ TeamBrainOverview: ({ agent }: { agent?: { slug: string } }) => <div data-testid="team-brain-home">{agent?.slug ?? "cloud"}</div> }))
 // The drive's own set-up, reduced to its save.
 vi.mock('@renderer/components/volumes/volume-setup-registry', async (importOriginal) => {
   const { volumeSetupRegistry } = await importOriginal<typeof import('@renderer/components/volumes/volume-setup-registry')>()
@@ -294,6 +298,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  app.desktop = false
+  vi.unstubAllGlobals()
   resetTeamBrainState()
   vi.clearAllMocks()
 })
@@ -748,5 +754,60 @@ describe('TeamBrainPage', () => {
     expect(await screen.findByTestId('team-brain-ask-admin')).toHaveTextContent('Ask an admin to set up Team Brain.')
     expect(screen.queryByTestId('team-brain-start')).toBeNull()
     expect(screen.queryByTestId('team-brain-resume')).toBeNull()
+  })
+})
+
+describe('desktop Team Brain', () => {
+  const brain = { deploymentUrl: 'https://team.example', name: 'Knowledge', cron: '0 0 * * *', sources: ['slack'] }
+  const discover = vi.fn(async () => ({ state: 'found', brain }))
+  const change = vi.fn()
+  const read = vi.fn()
+  beforeEach(() => {
+    app.desktop = true
+    read.mockResolvedValue(null)
+    vi.stubGlobal('electronAPI', { cloudTeamBrain: { discover, read, change } })
+  })
+
+  it('connects only the chosen agents without claiming a local setup and restores the connected home', async () => {
+    const clicker = userEvent.setup()
+    const view = render(<TeamBrainPage />)
+    await clicker.click(await screen.findByTestId('team-brain-start'))
+    expect(await screen.findByTestId('team-brain-how-found')).toHaveTextContent('team.example')
+    expect(screen.getByTestId('team-brain-how-cloud')).toHaveAttribute('aria-checked', 'true')
+    await clicker.click(screen.getByTestId('team-brain-next'))
+    await clicker.click(screen.getByTestId('team-brain-agent-writer'))
+    change.mockRejectedValueOnce(new Error("Error invoking remote method 'cloud-team-brain': VolumeError: Drive unavailable"))
+    await clicker.click(screen.getByTestId('team-brain-connect-confirm'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/^Drive unavailable$/)
+    expect(change.mock.calls[0][0]).toEqual({ action: 'connect', brain, readers: { everyAgent: false, agents: ['writer'] } })
+    change.mockImplementationOnce(async () => { read.mockResolvedValue({ id: 'cloud-1', brain }) })
+    await clicker.click(screen.getByTestId('team-brain-connect-confirm'))
+    expect(await screen.findByTestId('team-brain-home')).toHaveTextContent('cloud')
+    await waitFor(() => expect(getTeamBrainState().status).toBe('off'))
+    expect(made()).toEqual([])
+    view.unmount()
+    client.clear()
+    render(<TeamBrainPage />)
+    expect(await screen.findByTestId('team-brain-home')).toHaveTextContent('cloud')
+    expect(discover).toHaveBeenCalledTimes(1)
+  })
+
+  it('permits Back before a claim, then preserves the new local setup until an explicit discard', async () => {
+    const clicker = userEvent.setup()
+    render(<TeamBrainPage />)
+    await clicker.click(await screen.findByTestId('team-brain-start'))
+    await clicker.click(await screen.findByTestId('team-brain-how-here'))
+    await clicker.click(screen.getByTestId('team-brain-next'))
+    await clicker.click(screen.getByTestId('team-brain-back'))
+    expect(screen.getByTestId('team-brain-how-here')).toHaveAttribute('aria-checked', 'true')
+    await clicker.click(screen.getByTestId('team-brain-next'))
+    await clicker.click(screen.getByTestId('team-brain-location-googledrive'))
+    await clicker.click(screen.getByTestId('team-brain-next'))
+    await clicker.click(screen.getByTestId('drive-save'))
+    await clicker.click(await screen.findByTestId('team-brain-back'))
+    expect(screen.queryByTestId('team-brain-back')).toBeNull()
+    await clicker.click(screen.getByTestId('team-brain-cancel'))
+    expect(app.setup?.volumeId).toBe('vol1')
+    expect(change).not.toHaveBeenCalled()
   })
 })

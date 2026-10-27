@@ -1,4 +1,5 @@
 import { useAgents } from '@renderer/hooks/use-agents'
+import { useCloudBrainConnection } from '@renderer/hooks/use-cloud-team-brain'
 import { useTeamBrainSetup } from '@renderer/hooks/use-team-brain-setup'
 import { useUser } from '@renderer/context/user-context'
 import { useTeamBrain } from '@renderer/lib/team-brain/team-brain-store'
@@ -14,6 +15,7 @@ import { TeamBrainOverview } from './team-brain-overview'
 export function TeamBrainPage() {
   const tb = useTeamBrain()
   const setup = useTeamBrainSetup()
+  const cloud = useCloudBrainConnection()
   const { isAuthMode, isAdmin } = useUser()
   const canSetUp = !isAuthMode || isAdmin
   const { data: agents, isPending } = useAgents()
@@ -25,6 +27,10 @@ export function TeamBrainPage() {
   if (isPending || setup.isPending) return null
 
   if (brainAgent) return <TeamBrainOverview agent={brainAgent} />
+
+  if (cloud.isPending) return null
+  if (cloud.isError) return <button type="button" onClick={() => void cloud.refetch()}>Couldn’t read Team Brain. Try again</button>
+  if (cloud.data) return <TeamBrainOverview key={cloud.data.id} cloud={cloud.data} />
 
   const inProgress = canSetUp && setup.setup
   return (

@@ -31,10 +31,11 @@ export function TeamBrainSyncSummaries({
   syncs: readonly TeamBrainSync[]
   /** The summaries' folder couldn't be read, so none showing doesn't mean none ran. */
   unreadable?: boolean
-  /** The Team Brain agent's. */
-  agentSlug: string
+  /** Without a local agent there is no composer to receive comments. */
+  agentSlug?: string
   onOpenFile: OpenFile
-  onOpenSession: (sessionId: string) => void
+  /** Opens the session a sync ran in; without it, a sync's title is plain. */
+  onOpenSession?: (sessionId: string) => void
 }) {
 
   // A page opens from the drive in the drawer. Any other link keeps the shared link policy.
@@ -108,7 +109,7 @@ export function TeamBrainSyncSummaries({
                 />
                 <header className="flex flex-wrap items-center gap-2.5">
                   <h3 className="text-base font-normal tracking-[-0.0075em]">
-                    {sync.session ? (
+                    {sync.session && onOpenSession ? (
                       <button
                         type="button"
                         onClick={() => sync.session && onOpenSession(sync.session)}
@@ -188,7 +189,14 @@ const REHYPE_PLUGINS = [rehypeCommentLines]
  * the entry, or the line under the mouse, as in the drawer, and goes straight to the composer. Never the whole file: the
  * page shows several.
  */
-function SummaryComments({ sync, agentSlug, className, children }: { sync: TeamBrainSync; agentSlug: string; className: string; children: ReactNode }) {
+interface SummaryProps { sync: TeamBrainSync; className: string; children: ReactNode }
+
+function SummaryComments({ agentSlug, ...props }: SummaryProps & { agentSlug?: string }) {
+  if (agentSlug) return <CommentableSummary {...props} agentSlug={agentSlug} />
+  return <li className={cn('select-text [&_*]:select-text', props.className)} data-testid={`team-brain-sync-${props.sync.id}`}>{props.children}</li>
+}
+
+function CommentableSummary({ sync, agentSlug, className, children }: SummaryProps & { agentSlug: string }) {
   const containerRef = useRef<HTMLLIElement>(null)
   const draftsStore = useDraftsStore()
   // A new read replaces the blocks, so markers and highlights re-read them.
