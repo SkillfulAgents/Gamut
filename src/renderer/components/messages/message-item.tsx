@@ -39,6 +39,7 @@ import { formatCompactDistance } from '@renderer/components/connections/utils'
 import { useMinuteClock } from '@renderer/hooks/use-minute-clock'
 import { format } from 'date-fns'
 import { parseUserTags, plainUserTags, type Mention } from '@shared/lib/utils/mentions'
+import { UserMessageActions } from '@renderer/components/threads/user-message-actions'
 
 // Re-export for use by other components
 export type { ApiToolCall }
@@ -113,7 +114,7 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAl
 })
 
 /** Bubble text body: the default Markdown surface for every message kind. */
-const PROSE_CLASS = cn(
+export const PROSE_CLASS = cn(
   'prose prose-sm max-w-none min-w-0 break-words font-normal dark:prose-invert',
   'prose-strong:font-medium'
 )
@@ -543,6 +544,14 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
             <AtSign className="h-2.5 w-2.5 shrink-0 text-violet-500" aria-hidden />
             <span title={`Only notifies ${userParts!.mentions.flatMap((mention) => mention.kind === 'user' ? [mention.name] : []).join(', ')}`}>Message ignored by agent</span>
           </span>
+        )}
+
+        {/* Under a person's message: its thread, or reply-in-thread on hover */}
+        {isUser && !isIntegrationMessage && showMessageBubble && !bareUserRender && agentSlug && sessionId && (
+          // Tucked up under the bubble: it belongs to the message above.
+          <div className="-mt-1" style={avatarSender ? { marginRight: SENDER_AVATAR_SIZE + SENDER_AVATAR_GAP } : undefined}>
+            <UserMessageActions message={message} agentSlug={agentSlug} sessionId={sessionId} />
+          </div>
         )}
 
         {/* What a dashboard comment told the agent beside the comment, folded */}
