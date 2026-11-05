@@ -610,6 +610,13 @@
       "when": 1797303762570,
       "tag": "0086_message_author_writer_latest",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "6",
+      "when": 1797368751005,
+      "tag": "0087_session_threads",
+      "breakpoints": true
     }
   ]
 }

@@ -24,6 +24,11 @@ const mockIsAuthMode = vi.fn(() => false)
 const mockActiveIds = vi.fn((_agentSlug: string): string[] => [])
 const mockUnsubscribeFromSession = vi.fn()
 
+vi.mock('@shared/lib/session-threads/thread-service', () => ({
+  deleteSessionThreads: vi.fn(() => Promise.resolve()),
+  deleteAgentThreadsStatements: vi.fn(() => []),
+}))
+
 vi.mock('@shared/lib/services/agent-service', () => ({
   listAgents: () => mockListAgents(),
 }))

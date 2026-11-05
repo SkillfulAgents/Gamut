@@ -9,6 +9,7 @@ import { cancelPendingWakeForSession } from './scheduled-task-service'
 import { deleteSessionUnreadMarks } from './session-unread-service'
 import { sessionWaits } from '@shared/lib/session-waits'
 import { unlinkTodosFromSessions } from './todo-service'
+import { deleteSessionThreads } from '@shared/lib/session-threads/thread-service'
 import { closeWaitsOf } from './x-agent/wait-notices'
 
 /**
@@ -53,6 +54,8 @@ export async function deleteSessionRecords(agentSlug: string, sessionIds: string
   // A mark left behind would be an unreachable row: nothing lists the
   // session any more, so nothing could ever clear it.
   await deleteSessionUnreadMarks(agentSlug, sessionIds)
+  // Their threads: nothing could open them again.
+  await deleteSessionThreads(agentSlug, sessionIds)
   // A Todo board item started in one goes back to Drafts (or, if finished, keeps its place).
   await unlinkTodosFromSessions(agentSlug, sessionIds)
   // The waits they held: nobody is left to tell.

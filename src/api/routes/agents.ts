@@ -11,6 +11,7 @@ import agentMembers, { agentMembersBatch, agentShareStacks, agentShares } from '
 import { agentPresenceBatch } from './presence'
 import { notifySessionMentions, readSessionMentions } from './session-mentions'
 import { deleteMessageAuthorBestEffort, insertMessageAuthorBestEffort } from '@shared/lib/services/message-author'
+import sessionThreadRoutes from './session-threads'
 import { parseMentions } from '@shared/lib/utils/mentions'
 import { parseDictationNote } from '@shared/lib/utils/dictation-note'
 import { parseDashboardCommentContext } from '@shared/lib/utils/dashboard-comment'
@@ -1752,6 +1753,7 @@ agents.put('/:id/preferences', AgentAdmin(), async (c) => {
 
 agents.route('/:id/members', agentMembers)
 agents.route('/:id/member-agents', agentShares)
+agents.route('/:id/sessions/:sessionId/threads', sessionThreadRoutes)
 
 // GET /api/agents/:id/access - List users with roles on this agent
 agents.get('/:id/access', AgentAdmin(), async (c) => {
