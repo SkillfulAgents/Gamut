@@ -53,6 +53,7 @@ import { refreshWidgetTool } from './tools/refresh-widget'
 import { listWidgetsTool } from './tools/list-widgets'
 import { makeListAgentsTool } from './tools/agents/list-agents'
 import { listAgentMembersTool } from './tools/agents/list-agent-members'
+import { makeListModelsTool } from './tools/agents/list-models'
 import { makeCreateAgentTool } from './tools/agents/create-agent'
 import { makeInvokeAgentTool } from './tools/agents/invoke-agent'
 import { makeGetSessionsTool } from './tools/agents/get-sessions'
@@ -172,6 +173,7 @@ export function createAgentsMcpServer(getCallerSessionId: () => string) {
     tools: [
       makeListAgentsTool(getCallerSessionId),
       listAgentMembersTool,
+      makeListModelsTool(getCallerSessionId),
       makeCreateAgentTool(getCallerSessionId),
       makeInvokeAgentTool(getCallerSessionId),
       makeGetSessionsTool(getCallerSessionId),
