@@ -87,6 +87,7 @@ describe('deliver', () => {
     const events = live.collect(SLUG, SESSION).events
     send().mockImplementation(async () => {
       expect(sessions().isActive(SESSION)).toBe(true)
+      expect(sessions().actingMessageUuid(SESSION)).toBe('m1')
       expect(events.find((event) => event.type === 'user_message')).toMatchObject({ uuid: 'm1', queued: false, content: 'hi' })
       return {}
     })
@@ -115,7 +116,7 @@ describe('deliver', () => {
 
   it('joins a running turn without its runtime, and keeps the turn\'s', async () => {
     await delivery().attach(SESSION)
-    sessions().markActive(SESSION)
+    sessions().markActive(SESSION, 'm1')
     const events = live.collect(SLUG, SESSION).events
 
     expect(await delivery().deliver({ context: FROM_APP,
@@ -129,6 +130,9 @@ describe('deliver', () => {
     expect(send().mock.calls[0][3]).not.toHaveProperty('model')
     expect(send().mock.calls[0][3]).not.toHaveProperty('effort')
     expect(events.find((event) => event.type === 'user_message')).toMatchObject({ uuid: 'm2', queued: true })
+    expect(sessions().actingMessageUuid(SESSION)).toBe('m1')
+    client.emit({ type: 'command_lifecycle', command_uuid: 'm2', state: 'started' })
+    expect(sessions().actingMessageUuid(SESSION)).toBe('m2')
     expect(await metadata()).toMatchObject({ model: 'model-a', llmProviderId: 'conn-a' })
     expect(await metadata()).not.toHaveProperty('effort')
   })
