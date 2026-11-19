@@ -563,7 +563,7 @@ describe('x-agent chat route', () => {
       'session-1',
       '[SYSTEM] A message was sent to the user on your behalf via chat integration.\nInternal context: "Asked from a scheduled task"\n\nShip the update',
       expect.any(String),
-      { shouldQuery: false, preserveRuntime: true },
+      { shouldQuery: false, preserveRuntime: true, messageContext: { sender: { type: 'agent', id: expect.any(String) }, session_trigger: expect.any(String) } },
     )
     const uuid = containerSendMessage.mock.calls[0][2]
     const row = await testDb.select().from(schema.messageAuthor).where(eq(schema.messageAuthor.id, uuid)).get()

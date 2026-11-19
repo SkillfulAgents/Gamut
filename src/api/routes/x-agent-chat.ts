@@ -553,7 +553,8 @@ async function notifySessionOfOutboundMessage(
     captureException(error, { tags: { component: 'x-agent-chat', operation: 'outbound-display' }, level: 'warning' })
   }
   try {
-    await actor.messages.deliver({ sessionId, uuid, content: notificationText, options: { shouldQuery: false } })
+    // The agent's own outbound message, noted in its session.
+    await actor.messages.deliver({ sessionId, uuid, content: notificationText, options: { shouldQuery: false }, context: { sender: { type: 'agent', id: agentSlug } } })
   } catch {
     await actor.messages.appendAssistant(sessionId, notificationText, uuid)
     // The direct append emits no stream frame the agent's live sessions
