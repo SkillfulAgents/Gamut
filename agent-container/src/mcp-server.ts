@@ -14,6 +14,7 @@ import { requestConnectedAccountTool } from './tools/request-connected-account'
 import { requestIntegrationSetupTool } from './tools/request-integration-setup'
 import { registerSearchConnectionOptions } from './tools/search-connection-options'
 import { createRequestRemoteMcpTool, type RemoteMcpInjectionTarget } from './tools/request-remote-mcp'
+import { installSkillTool, searchSkillsTool } from './tools/skills/skillset-skills'
 import {
   scheduleTaskTool,
   listScheduledTasksTool,
@@ -97,6 +98,7 @@ export function createUserInputMcpServer(
       requestSecretTool, requestConnectedAccountTool,
       requestIntegrationSetupTool,
       createRequestRemoteMcpTool(getProcess),
+      searchSkillsTool, installSkillTool,
       scheduleTaskTool, scheduleResumeTool, listScheduledTasksTool, updateScheduledTaskTool,
       cancelScheduledTaskTool,
       pauseScheduledTaskTool, resumeScheduledTaskTool,
