@@ -29,6 +29,11 @@ export function nextFramePath(path: readonly string[], target: string): string[]
   return [...path, target]
 }
 
+/** Whether two paths select the same frames. */
+export function sameFramePath(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((target, i) => target === b[i])
+}
+
 /** The path as the agent reads it: each target, outermost first. */
 export function describeFramePath(path: readonly string[]): string {
   return path.join(' › ')
