@@ -1,0 +1,23 @@
+{
+  "storyId": "browser-test",
+  "passed": true,
+  "reason": "Sent the Example.com page-title request to agent QA-20261128-234526-ydzy and verified the reply names \"Example Domain\".",
+  "steps": [
+    "Step 1: Navigated to http://localhost:47891. The Gamut app loaded and the sidebar listed QA-20261128-234526-ydzy under Your Agents.",
+    "Step 2: Clicked the QA-20261128-234526-ydzy agent in the sidebar. The agent page opened at /agents/qa-20261128-234526-ydzy-fimfqco99g with an empty message box.",
+    "Step 3: Typed \"Open a browser and go to https://example.com. Tell me the page title.\" and clicked Send. A new session \"Check Example.com Page Title\" started and the agent showed \"working\", with an \"Open Browser\" tool card.",
+    "Step 4: Waited for the reply (up to 3 minutes). The reply appeared within about 4 seconds (\"Worked for 4s · 3 tool calls · 164,041 tokens\").",
+    "Step 5: The reply reads 'The page title is \"Example Domain\". I've closed the browser.' The screenshot step5-response-example-domain.png shows this reply in the chat."
+  ],
+  "bugs": [],
+  "durationMs": 40722,
+  "sessionId": "2199aa20-f141-4a79-8344-7ea19bd40ddf",
+  "cost": {
+    "inputTokens": 11537,
+    "outputTokens": 6598,
+    "cacheCreationTokens": 72811,
+    "cacheReadTokens": 739932,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.209534
+  }
+}
