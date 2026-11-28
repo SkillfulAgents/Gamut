@@ -9,12 +9,13 @@ import * as path from 'path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { chromium, type BrowserContext, type Dialog, type Page } from 'playwright-core'
 import { CdpConnection } from './login-cdp'
-import { captureSession, restoreSession, SessionRestoreError, type SessionScope, type SettleTiming } from './browser-session'
+import { captureSession, isSessionStubTarget, restoreSession, SessionRestoreError, type SessionScope, type SettleTiming } from './browser-session'
 import type { SessionBundle } from './browser-session-schema'
 import {
   MAX_INDEXEDDB_DATABASE_MS,
   MAX_INDEXEDDB_VALUE_DEPTH,
   MAX_LOCAL_STORAGE_VALUE_CHARS,
+  READ_ORIGIN_STORAGE_FUNCTION,
   WRITE_ORIGIN_STORAGE_FUNCTION,
 } from './browser-session-script'
 
@@ -480,9 +481,43 @@ describe.skipIf(!CHROMIUM)('saved sessions in real Chromium', { timeout: 60_000 
 
   it('keeps its reading tab out of the tab list while it reads, and closes it', async () => {
     await signIn('alice')
+    const pageTargets = async () => (await cdp.send<{ targetInfos: Array<{ type: string; targetId: string }> }>('Target.getTargets'))
+      .targetInfos.filter((target) => target.type === 'page').map((target) => target.targetId).sort()
+    const before = await pageTargets()
     const pagesBefore = context.pages().length
-    await capture()
-    expect(context.pages().length).toBe(pagesBefore)
+    let reading: string[] = []
+    let skipped = false
+    const watched = new Proxy(cdp, {
+      get(target, property, receiver) {
+        if (property !== 'send') return Reflect.get(target, property, receiver)
+        return async (method: string, params: Record<string, unknown> = {}, sessionId?: string) => {
+          if (method === 'Runtime.callFunctionOn' && params.functionDeclaration === READ_ORIGIN_STORAGE_FUNCTION) {
+            reading = (await pageTargets()).filter((id) => !before.includes(id))
+            skipped = reading.every(isSessionStubTarget)
+          }
+          return target.send(method, params, sessionId)
+        }
+      },
+    })
+    // Chrome detaches a tab's sessions as it destroys the tab, on this connection ahead of anything it answers after.
+    const destroyed: string[] = []
+    const stop = cdp.onEvent(({ method, params }) => { if (method === 'Target.detachedFromTarget') destroyed.push(params.targetId) })
+    let closedFirst = false
+    try {
+      await captureSession(watched, scope())
+      closedFirst = destroyed.includes(reading[0])
+    } finally {
+      stop()
+    }
+
+    // While it read, the browser listed one more tab, and tab listings skipped it.
+    expect(reading).toHaveLength(1)
+    expect(skipped).toBe(true)
+    // Gone before the capture returned, not only asked to close: Chrome answers that first and closes the tab a moment later.
+    expect(closedFirst).toBe(true)
+    expect(await pageTargets()).toEqual(before)
+    // Playwright hears of the close on a connection of its own, so its list may follow a moment later.
+    await expect.poll(() => context.pages().length).toBe(pagesBefore)
   })
 
   it('parks the site\'s other tabs too: an app holding the old account in memory cannot write it back', async () => {
