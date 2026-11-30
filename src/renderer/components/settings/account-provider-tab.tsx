@@ -14,7 +14,7 @@ import { usePlatformAuthStatus } from '@renderer/hooks/use-platform-auth'
 import { ComposioApiKeyInput } from '@renderer/components/settings/composio-api-key-input'
 import { ProviderApiKeyInput } from '@renderer/components/settings/provider-api-key-input'
 import type { AccountProviderType } from '@shared/lib/config/settings'
-import { SETTINGS_CARD_CLASS, SettingRow } from './setting-row'
+import { SettingRow, SettingsCard } from './setting-row'
 
 const ACCOUNT_PROVIDERS: Array<{
   value: AccountProviderType
@@ -78,7 +78,7 @@ export function AccountProviderTab() {
   return (
     <div className="space-y-6">
       <div className="space-y-2">
-        <div className={SETTINGS_CARD_CLASS}>
+        <SettingsCard>
           <SettingRow
             name="Service that manages OAuth connections"
             help="Handles sign-in to Gmail, Slack, GitHub and the like. Switching providers means reconnecting your accounts."
@@ -148,7 +148,7 @@ export function AccountProviderTab() {
               </>
             }
           />
-        </div>
+        </SettingsCard>
       </div>
 
       {/* Provider-specific configuration */}

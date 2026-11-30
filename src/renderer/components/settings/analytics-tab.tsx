@@ -14,7 +14,7 @@ import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { useUser } from '@renderer/context/user-context'
 import { Plus, Trash2 } from 'lucide-react'
 import type { AnalyticsTarget, AnalyticsTargetType } from '@shared/lib/config/settings'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 const TARGET_TYPE_LABELS: Record<AnalyticsTargetType, string> = {
   amplitude: 'Amplitude',
@@ -69,7 +69,7 @@ export function AnalyticsTab() {
 
   return (
     <div className="space-y-6">
-      <div className={SETTINGS_CARD_CLASS}>
+      <SettingsCard>
         <SettingRow
           name="Share error reports"
           htmlFor="share-error-reports"
@@ -98,13 +98,12 @@ export function AnalyticsTab() {
             />
           }
         />
-      </div>
+      </SettingsCard>
 
       {/* Analytics Targets - Admin only */}
       {isAdmin && (
-        <div className="space-y-2">
-          <h3 className={SETTINGS_SECTION_HEADING}>Analytics targets</h3>
-          <div className={SETTINGS_CARD_CLASS}>
+        <SettingsSection title="Analytics targets">
+          <SettingsCard>
             {targets.map((target, index) => (
               <SettingRow
                 key={index}
@@ -187,8 +186,8 @@ export function AnalyticsTab() {
                 }
               />
             )}
-          </div>
-        </div>
+          </SettingsCard>
+        </SettingsSection>
       )}
     </div>
   )
