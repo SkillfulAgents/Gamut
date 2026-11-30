@@ -13,10 +13,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import type { CapabilityPolicy } from '@shared/lib/config/settings'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
-
-const CARD_CLASS = SETTINGS_CARD_CLASS
-const SECTION_HEADING = SETTINGS_SECTION_HEADING
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 export function CapabilitiesTab() {
   const { data: settings, isLoading } = useSettings()
@@ -47,9 +44,8 @@ export function CapabilitiesTab() {
 
   return (
     <div className="space-y-6">
-      <div className="space-y-2">
-        <h3 className={SECTION_HEADING}>Launch policies</h3>
-        <div className={CARD_CLASS}>
+      <SettingsSection title="Launch policies">
+        <SettingsCard>
           <SettingRow
             name="Subagents"
             help="Agents another agent launches to delegate work: browsing, dashboards, research. Review pauses each launch for your approval; Block removes the ability entirely."
@@ -76,12 +72,12 @@ export function CapabilitiesTab() {
               </div>
             }
           />
-        </div>
+        </SettingsCard>
         <p className="px-1 text-[11px] text-muted-foreground leading-relaxed">
           Policies apply to every agent. Under Review, approving with &ldquo;Allow for this session&rdquo; stops
           repeat prompts within that conversation. Changes take effect from each session&apos;s next message.
         </p>
-      </div>
+      </SettingsSection>
 
       <AlertDialog open={confirmBlockSubagents} onOpenChange={setConfirmBlockSubagents}>
         <AlertDialogContent>
