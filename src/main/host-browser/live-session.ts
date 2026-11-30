@@ -116,8 +116,8 @@ export async function openLiveSession<C>(sessions: LiveSessions, instanceId: str
         written = await sessions.record(instanceId, created.sessionId, null)
       }
     } catch (error) {
-      // Unrecorded, no stop would ever find it.
-      await release(created.sessionId)
+      // Unrecorded, no stop would ever find it. The recorded session handed back is still the agent's browser.
+      if (created.sessionId !== recorded?.sessionId) await release(created.sessionId)
       throw error
     }
     if (written.recorded) {

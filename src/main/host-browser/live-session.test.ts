@@ -259,6 +259,24 @@ describe('openLiveSession', () => {
     expect(await sessions.read('agent-a')).toBeNull()
   })
 
+  it('keeps the recorded session the provider handed back when it cannot be recorded again', async () => {
+    const { browser, state, log, running } = fakeBrowser()
+    await sessions.record('agent-a', 'sess-0', null)
+    state.set('sess-0', 'unknown')
+    browser.create = async () => {
+      state.set('sess-0', 'running')
+      return { sessionId: 'sess-0', connection: 'cdp:sess-0' }
+    }
+    vi.spyOn(appState(), 'compareAndSet').mockRejectedValueOnce(new Error('AppState is unreachable'))
+
+    await expect(openLiveSession(sessions, 'agent-a', browser)).rejects.toThrow('AppState is unreachable')
+
+    // Still recorded and still running: the next launch uses it.
+    expect(log).toEqual(['connect sess-0'])
+    expect(running()).toEqual(['sess-0'])
+    expect((await sessions.read('agent-a'))?.sessionId).toBe('sess-0')
+  })
+
   it('fails with the record\'s error, not the release\'s, when both fail', async () => {
     const { browser } = fakeBrowser()
     vi.spyOn(appState(), 'compareAndSet').mockRejectedValueOnce(new Error('AppState is unreachable'))
