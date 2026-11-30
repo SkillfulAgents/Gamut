@@ -31,6 +31,7 @@ const config: Config = {
 			brand: 'hsl(var(--brand))',
 			background: 'hsl(var(--background))',
 			canvas: 'hsl(var(--canvas))',
+			'canvas-sunken': 'hsl(var(--canvas-sunken))',
 			foreground: 'hsl(var(--foreground))',
 			primary: {
 				DEFAULT: 'hsl(var(--primary))',
