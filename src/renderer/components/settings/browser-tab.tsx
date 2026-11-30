@@ -21,16 +21,13 @@ import { SettingsModelSelect } from '@renderer/components/settings/settings-mode
 import { PasswordManagersSettings } from './password-managers-settings'
 import { useSteelCredentials, type SteelCredentialsForm } from '@renderer/hooks/use-steel-credentials'
 import { useTabtenderCredentials, type TabtenderCredentialsForm } from '@renderer/hooks/use-tabtender-credentials'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingField, SettingRow } from './setting-row'
+import { SettingField, SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 // Value used for "Container (built-in)" — no host browser provider
 const CONTAINER_VALUE = '__container__'
 
 // Preset tiers for the max-tabs picker. No 1: popup/OAuth flows need a second tab.
 const MAX_TABS_OPTIONS = [5, 10, 20]
-
-const CARD_CLASS = SETTINGS_CARD_CLASS
-const SECTION_HEADING = SETTINGS_SECTION_HEADING
 
 const HOST_DESCRIPTIONS: Record<string, ReactNode> = {
   [CONTAINER_VALUE]: 'Built-in headless browser that runs inside each agent’s container.',
@@ -190,9 +187,8 @@ export function BrowserTab() {
 
   return (
     <div className="space-y-6">
-      <div className="space-y-2">
-        <h3 className={SECTION_HEADING}>Browser agent</h3>
-        <div className={CARD_CLASS}>
+      <SettingsSection title="Browser agent">
+        <SettingsCard>
           <SettingRow
             name="Browser agent model"
             right={
@@ -232,14 +228,13 @@ export function BrowserTab() {
               </Select>
             }
           />
-        </div>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
 
       <PasswordManagersSettings />
 
       {/* Host selection — radio cards, expanded card shows provider settings */}
-      <div className="space-y-2">
-        <h3 className={SECTION_HEADING}>Browser host</h3>
+      <SettingsSection title="Browser host">
         <div role="radiogroup" aria-label="Browser host" className="space-y-3">
           <HostCard
             id={CONTAINER_VALUE}
@@ -404,7 +399,7 @@ export function BrowserTab() {
             )
           })}
         </div>
-      </div>
+      </SettingsSection>
     </div>
   )
 }
