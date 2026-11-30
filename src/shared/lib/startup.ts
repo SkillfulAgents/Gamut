@@ -194,21 +194,21 @@ export interface BackgroundWorkOptions {
   /**
    * False when this process is not on the machine where the containers run, so it has no
    * containers to find at startup, no image to check and none to stop when it shuts down:
-   * the container-host, container-image and containers services are not registered, and
-   * runtime readiness comes from the runners' setup (`ContainerHost.deriveReadiness`). Each
-   * agent's actor still watches its own container, where that agent runs, and that container
-   * outlives this process.
+   * the container-host, container-image, containers and host-browser services are not
+   * registered, and runtime readiness comes from the runners' setup
+   * (`ContainerHost.deriveReadiness`). Each agent's actor still watches its own container,
+   * where that agent runs, and that container and its browser outlive this process.
    */
   localContainers?: boolean
 }
 
 /**
  * The services about this machine's containers: the startup read of which ones still run, the
- * image check, and the stop of every one at shutdown. A process whose agents run elsewhere
- * must not do the last: its shutdown is not theirs, and asking would reach each agent where
- * it runs and stop it.
+ * image check, and the stop of every one, and of the browsers they use, at shutdown. A process
+ * whose agents run elsewhere must not do the last: its shutdown is not theirs, and asking would
+ * reach each agent where it runs and stop it, or close a browser its agent still uses.
  */
-const LOCAL_CONTAINER_SERVICES = new Set(['container-host', 'container-image', 'containers'])
+const LOCAL_CONTAINER_SERVICES = new Set(['container-host', 'container-image', 'containers', 'host-browser'])
 
 /** Idempotent. Called via afterBindInitialize, or by a process that only runs the services. */
 export function initializeServices(): Promise<void> {

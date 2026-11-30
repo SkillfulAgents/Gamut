@@ -439,7 +439,7 @@ describe('initializeServices post-bind critical path', () => {
       expect(released).toEqual(SHUTDOWN_ORDER)
     })
 
-    it("leaves containers alone in a process whose agents run elsewhere: none read at startup, no image checked, none stopped at shutdown", async () => {
+    it("leaves containers alone in a process whose agents run elsewhere: none read at startup, no image checked, none or their browsers stopped at shutdown", async () => {
       const { closeBackgroundWork, initializeBackgroundWork, serviceHost } = await import('./background-work')
       const { LocalTaskManager } = await import('./background-work/local-task-manager')
       // As an entry point that says so does, before anything else registers.
@@ -451,7 +451,7 @@ describe('initializeServices post-bind critical path', () => {
       registerBackgroundWork({ localContainers: false })
 
       const registered = Object.keys(serviceHost().states())
-      for (const id of ['container-host', 'container-image', 'containers']) expect(registered).not.toContain(id)
+      for (const id of ['container-host', 'container-image', 'containers', 'host-browser']) expect(registered).not.toContain(id)
 
       await initializeServices()
       await vi.waitFor(() => expect(triggerManagerStart).toHaveBeenCalledTimes(1))
@@ -459,9 +459,10 @@ describe('initializeServices post-bind critical path', () => {
 
       expect(wakeAgents).not.toHaveBeenCalled()
       expect(ensureImageReady).not.toHaveBeenCalled()
-      // An agent's container outlives this process, and stopping it is not this
-      // process's to ask. What it holds of its agents it still lets go of.
-      expect(released).toEqual(SHUTDOWN_ORDER.filter((step) => step !== 'containers' && step !== 'relay-watcher'))
+      // An agent's container and its browser outlive this process, and stopping
+      // them is not this process's to ask. What it holds of its agents it still lets go of.
+      const skipped = ['containers', 'relay-watcher', 'credential-broker', 'browser-providers']
+      expect(released).toEqual(SHUTDOWN_ORDER.filter((step) => !skipped.includes(step)))
       expect(released).toContain('agents')
     })
 
