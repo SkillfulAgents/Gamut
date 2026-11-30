@@ -32,7 +32,9 @@ Safari's output handling belongs to the shared speech player because it applies 
 
 ## Dictation starts on the click
 
-`useVoiceInput` shows "recording" and opens the microphone in the same tick as the click or the shortcut. `/api/voice/configured` names the dictation provider and protocol ahead of time, so the adapter is created and capture runs into it at once; the token round-trip and the socket handshake catch up, and the adapter's pre-open buffer holds what was said meanwhile. A stop that beats the token waits for it, so a short utterance is not dropped. A host too old to name the protocol, or a microphone that may still prompt, shows "connecting" first.
+`useVoiceInput` opens the microphone in the same tick as the click or the shortcut. `/api/voice/configured` names the dictation provider and protocol ahead of time, so the adapter is created and capture runs into it at once. The token round-trip and the socket handshake catch up, and the adapter's pre-open buffer holds what was said meanwhile. A stop that beats the token waits for it, so a short utterance is not dropped. A host too old to name the protocol gets its capture only once the token is in.
+
+The mic shows "connecting" until the microphone is heard, then "recording": the capture's `signal` settles on the first chunk above digital silence. An open track is not yet a listening one. Safari's echo cancellation is Apple's voice-processing unit, which reconfigures the microphone and the speakers on every open, so the track gives exact zeros for about two seconds. Words spoken then are never captured, so the mic does not say it is listening. In Chrome and the desktop app the microphone is heard a few hundred milliseconds after the click. A permission prompt holds "connecting" too. A microphone that stays silent (a muted input) is shown recording after `SIGNAL_WAIT_MAX_MS`.
 
 The shortcut is Control+M on every platform (`lib/dictation-shortcut.ts` says why, and which mic it means when several are mounted). While dictating, the same shortcut stops and keeps the text, and Enter stops and sends on a surface that passes `onSend` to `VoiceInputButton`; the button shows both as a hint.
 

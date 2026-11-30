@@ -13,9 +13,6 @@ const reporting = vi.hoisted(() => ({
 vi.mock('@renderer/lib/error-reporting', () => reporting)
 
 const stt = vi.hoisted(() => ({
-  micGranted: true,
-  isMicPermissionGranted: vi.fn(() => stt.micGranted),
-  watchMicPermission: vi.fn(),
   acquireMicStream: vi.fn(),
   createSttAdapter: vi.fn(),
   startAudioCapture: vi.fn(),
@@ -75,14 +72,23 @@ const stream = {
   getTracks: () => [{ stop: vi.fn() }],
 } as unknown as MediaStream
 
-const capture = () => ({
+/** A running capture. `signal` is when the microphone is first heard: at once unless a test holds it. */
+const capture = (signal: Promise<void> = Promise.resolve()) => ({
   stream,
   audioContext: { sampleRate: 24000 },
   analyser: {},
   captureKind: 'worklet',
+  signal,
   setSink: vi.fn(),
   cleanup: vi.fn(),
 })
+
+/** A microphone the test decides when to hear from, as Safari's while its echo cancellation starts. */
+function holdSignal() {
+  let hear!: () => void
+  const signal = new Promise<void>((resolve) => { hear = resolve })
+  return { signal, hear: () => act(async () => { hear() }) }
+}
 
 const TOKEN = { provider: 'openai', protocol: 'openai-realtime', token: 'ephemeral' }
 const json = (body: unknown, ok = true) => ({ ok, status: ok ? 200 : 500, json: async () => body })
@@ -323,21 +329,23 @@ describe('useVoiceInput instant start', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    stt.micGranted = true
   })
 
-  it('is recording, with the microphone capturing, before the token has come back', async () => {
+  it('captures from the click, and is recording once the microphone is heard, before the token has come back', async () => {
     const adapter = new FakeAdapter()
     const { hook } = await arrangeKnown(adapter)
     const token = holdToken()
 
     let pending!: Promise<void>
     act(() => { pending = hook.result.current.startRecording('') })
-    // Synchronously, on the click: listening, nothing awaited.
-    expect(hook.result.current.isRecording).toBe(true)
+    // Synchronously, on the click: engaged and capturing, nothing awaited.
+    expect(hook.result.current.isConnecting).toBe(true)
     expect(stt.createSttAdapter).toHaveBeenCalledWith('openai-realtime', 'openai')
     expect(stt.startAudioCapture).toHaveBeenCalledTimes(1)
     expect(stt.startAudioCapture.mock.calls[0][0]).toBe(adapter)
+
+    await act(async () => {})
+    expect(hook.result.current.isRecording).toBe(true)
     expect(adapter.connect).not.toHaveBeenCalled()
 
     await token.arrive()
@@ -346,17 +354,54 @@ describe('useVoiceInput instant start', () => {
     expect(hook.result.current.isRecording).toBe(true)
   })
 
-  it('shows connecting, not recording, while a permission prompt may be up', async () => {
-    stt.micGranted = false
+  it('stays connecting while the open microphone gives only silence, as Safari\'s does at first', async () => {
     const { hook } = await arrangeKnown(new FakeAdapter())
-    holdToken()
-    let release!: (handle: unknown) => void
-    stt.startAudioCapture.mockReturnValue(new Promise((resolve) => { release = resolve }))
+    const token = holdToken()
+    const mic = holdSignal()
+    stt.startAudioCapture.mockResolvedValue(capture(mic.signal))
 
     act(() => { void hook.result.current.startRecording('') })
+    await token.arrive()
+    // Capturing, connected, waveform up: but nothing is heard yet, so nobody is told to speak.
+    expect(hook.result.current.analyserRef.current).not.toBeNull()
     expect(hook.result.current.isConnecting).toBe(true)
-    await act(async () => { release(capture()) })
+
+    await mic.hear()
     expect(hook.result.current.isRecording).toBe(true)
+    expect(reporting.addRendererBreadcrumb).toHaveBeenCalledWith('dictation', 'microphone heard', expect.objectContaining({ signalMs: expect.any(Number) }))
+  })
+
+  it('shows recording after a while for a microphone that never gives anything but silence', async () => {
+    const { hook } = await arrangeKnown(new FakeAdapter())
+    holdToken()
+    stt.startAudioCapture.mockResolvedValue(capture(new Promise(() => {})))
+    vi.useFakeTimers()
+    try {
+      act(() => { void hook.result.current.startRecording('') })
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_900) })
+      expect(hook.result.current.isConnecting).toBe(true)
+      await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+      expect(hook.result.current.isRecording).toBe(true)
+      expect(reporting.addRendererBreadcrumb).toHaveBeenCalledWith('dictation', 'microphone still silent', expect.anything())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not come back to recording when stopped while waiting to hear the microphone', async () => {
+    const adapter = new FakeAdapter()
+    const { hook } = await arrangeKnown(adapter)
+    const token = holdToken()
+    const mic = holdSignal()
+    stt.startAudioCapture.mockResolvedValue(capture(mic.signal))
+
+    act(() => { void hook.result.current.startRecording('') })
+    await act(async () => {})
+    await act(async () => { await hook.result.current.stopRecording() })
+    await token.arrive()
+    await mic.hear()
+
+    expect(hook.result.current.state).toBe('idle')
   })
 
   it('keeps words spoken before the token arrived when stopped that early', async () => {
