@@ -36,7 +36,7 @@ import { DEFAULT_LIMA_VM_MEMORY, VALID_LIMA_VM_MEMORY_OPTIONS } from '@shared/li
 import { assessVmMemory } from '@shared/lib/container/vm-memory'
 import { findReservedEnvVarKeys } from '@shared/lib/container/reserved-env-vars'
 import { getDefaultAgentImage } from '@shared/lib/config/version'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 import { SettingsHeaderActions } from './settings-page'
 import { PresetNumberSelect } from './preset-number-select'
 import { AgentImageSelect } from './agent-image-select'
@@ -491,9 +491,8 @@ export function RuntimeTab() {
         </div>
       )}
 
-      <div className="space-y-2">
-        <h3 className={SETTINGS_SECTION_HEADING}>Runtime</h3>
-        <div className={SETTINGS_CARD_CLASS}>
+      <SettingsSection title="Runtime">
+        <SettingsCard>
           <SettingRow
             name="Container runtime"
             htmlFor="container-runner"
@@ -737,14 +736,13 @@ export function RuntimeTab() {
               }
             />
           )}
-        </div>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
 
       {/* Runtime-specific settings */}
       {currentRunnerFields.length > 0 && (
-        <div className="space-y-2">
-          <h3 className={SETTINGS_SECTION_HEADING}>{RUNNER_LABELS[containerRunner] || containerRunner} settings</h3>
-          <div className={SETTINGS_CARD_CLASS}>
+        <SettingsSection title={<>{RUNNER_LABELS[containerRunner] || containerRunner} settings</>}>
+          <SettingsCard>
             {currentRunnerFields.map((field) => (
               <SettingRow
                 key={field.key}
@@ -840,14 +838,13 @@ export function RuntimeTab() {
                 </Button>
               </div>
             )}
-          </div>
-        </div>
+          </SettingsCard>
+        </SettingsSection>
       )}
 
       {/* Agent Limits: suggested values, with Custom… for anything else. Unset follows the default. */}
-      <div className="space-y-2">
-        <h3 className={SETTINGS_SECTION_HEADING}>Agent limits</h3>
-        <div className={SETTINGS_CARD_CLASS}>
+      <SettingsSection title="Agent limits">
+        <SettingsCard>
           <SettingRow
             name="Max output tokens per response"
             htmlFor="max-output-tokens"
@@ -918,13 +915,12 @@ export function RuntimeTab() {
               />
             }
           />
-        </div>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
 
       {/* Custom Environment Variables */}
-      <div className="space-y-2" data-testid="runtime-custom-env">
-        <h3 className={SETTINGS_SECTION_HEADING}>Custom environment variables</h3>
-        <div className={SETTINGS_CARD_CLASS}>
+      <SettingsSection title="Custom environment variables" data-testid="runtime-custom-env">
+        <SettingsCard>
           {Object.entries(customEnvVarsDraft).map(([key, value]) => (
             <div
               key={key}
@@ -995,8 +991,8 @@ export function RuntimeTab() {
               <p className="mt-2 text-[11px] text-destructive">{customEnvError}</p>
             )}
           </SettingRow>
-        </div>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
 
       <Dialog
         open={isAddEnvDialogOpen}
@@ -1069,9 +1065,8 @@ export function RuntimeTab() {
       </Dialog>
 
       {/* Data Location - Read Only */}
-      <div className="space-y-2">
-        <h3 className={SETTINGS_SECTION_HEADING}>Data</h3>
-        <div className={SETTINGS_CARD_CLASS}>
+      <SettingsSection title="Data">
+        <SettingsCard>
           <SettingRow
             name="Data location"
             help={<>Set with the <code className="font-mono">SUPERAGENT_DATA_DIR</code> environment variable.</>}
@@ -1086,8 +1081,8 @@ export function RuntimeTab() {
               />
             }
           />
-        </div>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
 
     </div>
   )
