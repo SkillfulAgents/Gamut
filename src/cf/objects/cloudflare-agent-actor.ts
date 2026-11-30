@@ -321,9 +321,8 @@ export class CloudflareAgentActor implements AgentActor {
     release: this.rpc('locks.release'),
   }
   readonly widgets: WidgetOps = {
-    beginRefresh: this.rpc('widgets.beginRefresh'),
-    beginOrJoinRefresh: this.rpc('widgets.beginOrJoinRefresh'),
-    finishRefresh: this.rpc('widgets.finishRefresh'),
+    refresh: this.rpc('widgets.refresh'),
+    startRefresh: this.rpc('widgets.startRefresh'),
     refreshing: this.rpc('widgets.refreshing'),
     refreshedAt: this.rpc('widgets.refreshedAt'),
     claimStaleSweep: this.rpc('widgets.claimStaleSweep'),

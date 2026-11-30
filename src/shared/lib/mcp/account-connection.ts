@@ -1,5 +1,6 @@
 import { and, eq } from 'drizzle-orm'
 import { db } from '../db'
+import { defineLease, type LeaseHolding } from '../app-state'
 import { agentRemoteMcps, remoteMcpServers, type RemoteMcpServer } from '../db/schema'
 import { agentRegistry } from '../agent-actor'
 import { resumeMcpReauthWaits } from '../services/connection-sync-service'
@@ -119,11 +120,8 @@ class AccountMcpConnection implements McpConnection {
     let accessToken = this.row.accessToken
     if (this.row.authType !== 'none') {
       if (this.row.tokenExpiresAt && this.row.tokenExpiresAt.getTime() < Date.now() && this.row.refreshToken) {
-        accessToken = await refreshTokenOnce(this.row)
-        if (!accessToken) {
-          await this.markAuthRequired('Token refresh failed')
-          return { ok: false }
-        }
+        accessToken = await this.refreshedToken()
+        if (!accessToken) return { ok: false }
       }
       if (!accessToken) {
         await this.markAuthRequired('MCP server has no access token configured')
@@ -138,6 +136,31 @@ class AccountMcpConnection implements McpConnection {
     await db.update(remoteMcpServers).set({ status: 'auth_required', errorMessage: message, updatedAt: new Date() })
       .where(eq(remoteMcpServers.id, this.row.id))
     this.row = { ...this.row, status: 'auth_required' }
+  }
+
+  /** Refreshes the token as the claim's holder, or takes the one another holder stored. Null once a reconnect is needed. */
+  private async refreshedToken(): Promise<string | null> {
+    const turn = await refreshClaims.acquireWhenFree(refreshClaims.key(this.row.id), {
+      timeoutMs: REFRESH_WAIT_MS,
+      whileWaiting: async () => storedToken(await loadAssignedMcp(this.agentSlug, this.row.id)),
+    })
+    if (turn.acquired) return refreshClaims.hold(turn.lease, holding => this.refreshUnderClaim(holding))
+    if (!turn.result) await this.markAuthRequired('Token refresh failed')
+    return turn.result
+  }
+
+  private async refreshUnderClaim(holding: LeaseHolding): Promise<string | null> {
+    const row = await loadAssignedMcp(this.agentSlug, this.row.id)
+    // Another process refreshed, or the server was marked, while this one waited for the claim.
+    let token = storedToken(row)
+    if (token === undefined && row) {
+      // Held for the request's whole timeout, with nothing awaited before the send.
+      await holding.confirm({ minRemainingMs: REFRESH_TIMEOUT_MS })
+      token = await tryRefreshToken(row)
+    }
+    // Marked before the claim is released, so a waiter reads the outcome instead of refreshing again.
+    if (!token) await this.markAuthRequired('Token refresh failed')
+    return token ?? null
   }
 
   async recoverAuthorization(signal: AbortSignal, callerSessionId?: string): Promise<McpRecoveryResult> {
@@ -159,18 +182,21 @@ class AccountMcpConnection implements McpConnection {
   async reportHealth(_available: boolean): Promise<void> { /* Account MCPs have no availability monitor. */ }
 }
 
-// Same-process callers share one refresh: the server may rotate the refresh
-// token, so a second POST of the old one can fail and mark the server auth_required.
-const refreshing = new Map<string, Promise<string | null>>()
+/**
+ * One process refreshes a server's token at a time: `claim:mcp-token-refresh/{mcpId}`.
+ * The server may rotate the refresh token and refuse a second refresh with the old
+ * one, so everyone else waits for the claim and reads what its holder stored.
+ */
+const refreshClaims = defineLease({ name: 'claim:mcp-token-refresh', ttlMs: 30_000 })
+const REFRESH_TIMEOUT_MS = 15_000
+/** Long enough for a dead holder's claim to lapse and one more refresh to run. */
+const REFRESH_WAIT_MS = refreshClaims.ttlMs + REFRESH_TIMEOUT_MS
 
-function refreshTokenOnce(mcp: Parameters<typeof tryRefreshToken>[0]): Promise<string | null> {
-  const key = `${mcp.id}:${mcp.refreshToken}`
-  let request = refreshing.get(key)
-  if (!request) {
-    request = tryRefreshToken(mcp).finally(() => refreshing.delete(key))
-    refreshing.set(key, request)
-  }
-  return request
+/** The row's access token while it is fresh, null once a reconnect is needed, undefined while it needs a refresh. */
+function storedToken(row: RemoteMcpServer | null): string | null | undefined {
+  if (!row || row.status === 'auth_required') return null
+  if (row.tokenExpiresAt && row.tokenExpiresAt.getTime() < Date.now()) return undefined
+  return row.accessToken
 }
 
 /**
@@ -206,6 +232,7 @@ async function tryRefreshToken(mcp: {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body,
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     })
 
     if (!res.ok) return null

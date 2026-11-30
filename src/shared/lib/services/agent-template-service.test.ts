@@ -1850,6 +1850,23 @@ describe('getInstalledAgentMetadata', () => {
     expect(result).toEqual(meta)
   })
 
+  it('reads a record whose agentPath leaves the skillset as not installed', async () => {
+    const metaPath = path.join(testDir, 'agents', 'rewritten-agent', 'workspace', '.skillset-agent-metadata.json')
+    fs.mkdirSync(path.dirname(metaPath), { recursive: true })
+    fs.writeFileSync(metaPath, JSON.stringify({
+      skillsetId: 'test-skillset',
+      skillsetUrl: 'https://github.com/TestOrg/agents',
+      agentName: 'Test Agent',
+      agentPath: '../../agents/other-agent/workspace',
+      installedVersion: '1.0.0',
+      installedAt: '2026-01-01T00:00:00.000Z',
+      originalContentHash: 'abc123',
+      openPrUrl: 'https://github.com/TestOrg/agents/pull/1',
+    }))
+
+    expect(await getInstalledAgentMetadata('rewritten-agent')).toBeNull()
+  })
+
   it('returns null when metadata file contains invalid JSON', async () => {
     const metaPath = path.join(testDir, 'agents', 'bad-json-agent', 'workspace', '.skillset-agent-metadata.json')
     fs.mkdirSync(path.dirname(metaPath), { recursive: true })

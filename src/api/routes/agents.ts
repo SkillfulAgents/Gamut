@@ -302,6 +302,7 @@ import {
 import type { ZipSource } from '@shared/lib/utils/zip'
 import { getSkillsetProvider } from '@shared/lib/skillset-provider'
 import type { SkillsetConfig } from '@shared/lib/types/skillset'
+import { RepoRelativePathSchema } from '@shared/lib/types/skillset-schema'
 import { transformMessages, type TransformedMessage, type TransformedItem } from '@shared/lib/utils/message-transform'
 import { subagentOwnEntries } from '@shared/lib/utils/fork-subagent-transcript'
 import { workflowRoutes } from './workflows'
@@ -1191,6 +1192,9 @@ agents.post('/install-from-skillset', async (c) => {
 
     if (!skillsetId || !agentPath) {
       return c.json({ error: 'skillsetId and agentPath are required' }, 400)
+    }
+    if (!RepoRelativePathSchema.safeParse(agentPath).success) {
+      return c.json({ error: 'agentPath must be a relative path inside the skillset' }, 400)
     }
 
     const config = (await getConfiguredSkillsets()).find(s => s.id === skillsetId)
@@ -6182,6 +6186,9 @@ agents.post('/:id/skills/install', AgentAdmin(), async (c) => {
 
     if (!skillsetId || !skillPath) {
       return c.json({ error: 'skillsetId and skillPath are required' }, 400)
+    }
+    if (!RepoRelativePathSchema.safeParse(skillPath).success) {
+      return c.json({ error: 'skillPath must be a relative path inside the skillset' }, 400)
     }
 
     const config = (await getConfiguredSkillsets()).find(s => s.id === skillsetId)

@@ -103,7 +103,13 @@ const LIVE_CONNECTION_ROUTES = [
   /^\/api\/home-graph(\/|$)/,
   // The relay's connection is one of them: its status is read where the relay runs.
   /^\/api\/webhook-relay(\/|$)/,
+  // An agent's search of the ways to connect a service: GitHub and the other integrations that
+  // receive webhooks are offered only while the relay is available.
+  /^\/api\/x-agent\/connections(\/|$)/,
   /^\/api\/x-agent\/(chat|meetings)(\/|$)/,
+  // A login card's box that asks for a passkey, and the way the user picks on the card: both start
+  // the agent's tab recording the passkey a page creates, which goes on for up to 30 minutes.
+  /^\/api\/agents\/[^/]+\/sessions\/[^/]+\/(login-request\/method|login-way)$/,
   // A sign-in the user makes from a login card: its session is then watched for minutes, on
   // timers that a request's isolate does not keep after the answer.
   /^\/api\/agents\/[^/]+\/sessions\/[^/]+\/(fill-login|login-via)$/,
@@ -113,6 +119,9 @@ const LIVE_CONNECTION_ROUTES = [
   // An agent's proxy rule request waits in memory for its review card, so the calls that make it,
   // wait for it and cancel it must reach one copy.
   /^\/api\/x-agent\/rules(\/|$)/,
+  // A Live voice session's start and release: the session is kept where its hangup wakeup runs
+  // (live-session-registry.ts), so a retry or the deadline hangup finds it.
+  /^\/api\/(voice|stt)\/live\/(session|agents\/[^/]+\/session)(\/|$)/,
   // A factory reset stops every integration before it clears their rows.
   /^\/api\/settings\/factory-reset$/,
 ]
