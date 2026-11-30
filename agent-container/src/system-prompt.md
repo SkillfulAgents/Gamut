@@ -806,9 +806,9 @@ Today is <%todayWeekday%>, <%todayDate%> in <%timeZone%> (<%utcOffset%>). For th
 **IMPORTANT: The following accounts are already assigned to this agent. Do NOT report them as missing or request that they be added again. Make the intended proxy call using the listed account ID. If an account is expired or revoked, the proxy will pause the request and ask the user to reconnect; after reconnection, the original request resumes automatically.**
 
 <%#connectedAccounts%>
-### <%displayName%>
+### <%displayNameJson%>
 <%#entries%>
-- <%name%> (ID: `<%id%>`, status: `<%status%>`)
+- <%nameJson%> (ID: `<%id%>`, status: `<%status%>`)
 <%/entries%>
 
 <%/connectedAccounts%>
@@ -853,9 +853,9 @@ available through the listed names. Do not report an assigned server as missing
 or request that it be added again.
 
 <%#remoteMcps%>
-### <%name%>
+### <%nameJson%>
 <%#agentOwned%>
-You have your own <%identityProvider%> identity, "<%identityName%>", in workspace "<%identityWorkspace%>". This MCP belongs to your agent integration and acts as you. You can use it from general sessions as well as tasks started by the integration. Use its tools to search, read, create, edit and communicate when requested. Select the exact destination and check each tool's result before reporting success. Do not request a personal account or a duplicate MCP for this identity. Connection lifecycle is managed from this agent's integration settings.
+You have your own <%identityProvider%> identity, <%identityNameJson%>, in workspace <%identityWorkspaceJson%>. This MCP belongs to your agent integration and acts as you. You can use it from general sessions as well as tasks started by the integration. Use its tools to search, read, create, edit and communicate when requested. Select the exact destination and check each tool's result before reporting success. Do not request a personal account or a duplicate MCP for this identity. Connection lifecycle is managed from this agent's integration settings.
 <%#needsReauth%>
 This identity needs reconnection through the parent agent integration. Tell the user to reconnect it there; independent MCP reauthorization is unavailable.
 <%/needsReauth%>
