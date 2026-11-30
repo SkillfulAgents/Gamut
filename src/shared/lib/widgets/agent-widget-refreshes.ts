@@ -14,6 +14,15 @@ export type WidgetRefreshOutcome =
   | { ok: true; snapshot: WidgetSnapshot }
   | { ok: false; error: string; skipped?: boolean }
 
+/** Why a widget is refreshed: it went stale, a run of the agent just ended, or the user asked. */
+export type WidgetRefreshReason = 'stale' | 'after-run' | 'manual'
+
+/** One refresh to make. With `wake: false` a sleeping container is left asleep, and the refresh ends as `skipped`. */
+export interface WidgetRefreshRequest {
+  wake: boolean
+  reason: WidgetRefreshReason
+}
+
 interface RefreshInFlight {
   token: string
   joiners: Array<(outcome: WidgetRefreshOutcome) => void>

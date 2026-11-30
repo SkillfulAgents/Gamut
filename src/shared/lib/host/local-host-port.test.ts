@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   publish: vi.fn(),
   afterSessionSettled: vi.fn(),
   sessionStarted: vi.fn(),
+  openWidgetRepairSession: vi.fn(async () => ({ started: true, sessionId: 'repair-1' })),
 }))
 
 // The feed only hints to clients; here it reaches no one, so whatever the
@@ -11,6 +12,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@shared/lib/notifications/global-feed', () => ({ globalFeed: { publish: mocks.publish } }))
 vi.mock('@shared/lib/services/widget-refresh-service', () => ({
   widgetRefreshService: { afterSessionSettled: mocks.afterSessionSettled },
+}))
+vi.mock('@shared/lib/services/widget-repair-service', () => ({
+  openWidgetRepairSession: mocks.openWidgetRepairSession,
 }))
 vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({
   agentIntegrationManager: { sessionStarted: mocks.sessionStarted },
@@ -39,6 +43,19 @@ describe('the local host port: an actor\'s feed events', () => {
     localHostPort.send('global', { type: 'session_idle', agentSlug: 'a', sessionId: 's', isActive: false })
 
     await vi.waitFor(() => expect(mocks.afterSessionSettled).toHaveBeenCalledWith('a'))
+  })
+
+  it('asks the agent to fix its widget script itself when a refresh ends with a script failure, and not after a clean one', async () => {
+    const snapshot = { type: 'widget_snapshot_ready', agentSlug: 'a', widgetSlug: 'macros', generatedAt: '2026-09-07T12:00:00Z', validUntil: null, htmlHash: 'def' }
+    localHostPort.send('global', { ...snapshot, error: 'Refresh script failed (exit code 1): boom' })
+
+    await vi.waitFor(() => expect(mocks.openWidgetRepairSession).toHaveBeenCalledWith('a', 'macros', 'Refresh script failed (exit code 1): boom'))
+
+    mocks.openWidgetRepairSession.mockClear()
+    localHostPort.send('global', { ...snapshot, error: null })
+    await settle()
+    await settle()
+    expect(mocks.openWidgetRepairSession).not.toHaveBeenCalled()
   })
 
   it('tells the integration manager itself when a session starts a turn', async () => {
