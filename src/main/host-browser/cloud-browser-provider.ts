@@ -22,8 +22,8 @@ export interface CloudAccount {
   connect(sessionId: string): Promise<RecordedSessionState<CloudConnection>>
   /** A new session for the instance, on the agent's profile. */
   create(instanceId: string, agentId: string): Promise<{ sessionId: string; connection: CloudConnection }>
-  /** Asks the provider to end a session. Never throws. */
-  release(sessionId: string): Promise<ReleaseOutcome>
+  /** Asks the provider to end one of the instance's sessions. Never throws. */
+  release(sessionId: string, instanceId: string): Promise<ReleaseOutcome>
   /**
    * The agent's live session when no record names one: a browser opened before
    * the app restarted, which an in-memory AppState has forgotten. Only a
@@ -78,7 +78,7 @@ export abstract class CloudBrowserProvider extends HostBrowserProvider {
     const { sessionId, connection, reused } = await openLiveSession<CloudConnection>(this.liveSessions, instanceId, {
       connect: (recorded) => account.connect(recorded),
       create: () => account.create(instanceId, agentId),
-      release: (unused) => account.release(unused),
+      release: (unused) => account.release(unused, instanceId),
     })
     this.held.set(instanceId, sessionId)
     if (reused) console.log(`[${this.name}] Reusing session ${sessionId} for instance ${instanceId}`)
@@ -136,7 +136,7 @@ export abstract class CloudBrowserProvider extends HostBrowserProvider {
     }
     if (!sessionId) return
 
-    if ((await account.release(sessionId)) === 'failed') {
+    if ((await account.release(sessionId, instanceId)) === 'failed') {
       // Still running: recorded again, so the next launch uses it and the next stop releases it.
       await this.liveSessions.restore(instanceId, sessionId).catch(() => {})
     }
