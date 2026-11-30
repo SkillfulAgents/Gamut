@@ -3,9 +3,7 @@ import { Switch } from '@renderer/components/ui/switch'
 import { useUserSettings, useUpdateUserSettings } from '@renderer/hooks/use-user-settings'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
 import { experimentEnabled, listExperiments } from '@shared/lib/experiments'
-import { SETTINGS_CARD_CLASS, SettingRow } from './setting-row'
-
-const CARD_CLASS = SETTINGS_CARD_CLASS
+import { SettingRow, SettingsCard } from './setting-row'
 
 /**
  * Settings → Experiments: one switch per entry in the experiments registry.
@@ -24,7 +22,7 @@ export function ExperimentsTab() {
       </p>
 
       <div className="space-y-2">
-        <div className={CARD_CLASS}>
+        <SettingsCard>
           {experiments.length === 0 ? (
             <div className="flex items-center gap-2 px-4 py-3 text-[11px] text-muted-foreground" data-testid="experiments-empty">
               <FlaskConical className="h-3.5 w-3.5 shrink-0" />
@@ -63,7 +61,7 @@ export function ExperimentsTab() {
               )
             })
           )}
-        </div>
+        </SettingsCard>
       </div>
     </div>
   )

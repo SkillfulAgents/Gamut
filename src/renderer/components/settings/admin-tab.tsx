@@ -14,10 +14,7 @@ import {
 import { useFactoryReset } from '@renderer/hooks/use-settings'
 import { RotateCcw, Bug } from 'lucide-react'
 import { DebugTab } from './debug-tab'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
-
-const CARD_CLASS = SETTINGS_CARD_CLASS
-const SECTION_HEADING = SETTINGS_SECTION_HEADING
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 export function AdminTab() {
   const factoryReset = useFactoryReset()
@@ -37,9 +34,8 @@ export function AdminTab() {
 
   return (
     <div className="space-y-6">
-      <div className="space-y-2">
-        <h3 className={SECTION_HEADING}>Danger zone</h3>
-        <div className={CARD_CLASS}>
+      <SettingsSection title="Danger zone">
+        <SettingsCard>
           <SettingRow
             name="Delete all agents, sessions, files, and settings"
             right={
@@ -72,8 +68,8 @@ export function AdminTab() {
               </AlertDialog>
             }
           />
-        </div>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
 
       {/* Debug */}
       <div className="space-y-2">

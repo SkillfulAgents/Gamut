@@ -18,10 +18,7 @@ import {
   type ComputerUseInputMode,
   type ComputerUseSettings,
 } from '@shared/lib/computer-use/types'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
-
-const CARD_CLASS = SETTINGS_CARD_CLASS
-const SECTION_HEADING = SETTINGS_SECTION_HEADING
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 // Stored as 'headed' / 'headless'; what they mean now is whether agents may
 // ask for real pointer and keyboard input (agent-desktop's --headed).
@@ -88,9 +85,8 @@ export function ComputerUseTab() {
         </p>
       </div>
 
-      <div className="space-y-2">
-        <h3 className={SECTION_HEADING}>How agents work</h3>
-        <div className={CARD_CLASS}>
+      <SettingsSection title="How agents work">
+        <SettingsCard>
           <SettingRow
             name="Show each agent's cursor on screen"
             htmlFor="computer-use-show-cursor"
@@ -125,21 +121,20 @@ export function ComputerUseTab() {
               </Select>
             }
           />
-        </div>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
 
-      <div className="space-y-2">
-        <h3 className={SECTION_HEADING}>Persistent permissions</h3>
+      <SettingsSection title="Persistent permissions">
         {!hasGrants ? (
-          <div className={CARD_CLASS}>
+          <SettingsCard>
             <p className="py-3 px-4 text-[11px] text-muted-foreground leading-relaxed">
               Agents you grant `always allow` computer use permissions will appear here.
             </p>
-          </div>
+          </SettingsCard>
         ) : (
           <div className="space-y-3">
             {Object.entries(agentPermissions).map(([agentSlug, agentPerms]) => (
-              <div key={agentSlug} className={CARD_CLASS}>
+              <SettingsCard key={agentSlug}>
                 <div className="group flex items-center justify-between py-2 pl-4 pr-2">
                   <span className="text-xs font-medium truncate">{displayName(agentSlug)}</span>
                   <Button
@@ -173,11 +168,11 @@ export function ComputerUseTab() {
                     </Button>
                   </div>
                 ))}
-              </div>
+              </SettingsCard>
             ))}
           </div>
         )}
-      </div>
+      </SettingsSection>
     </div>
   )
 }
