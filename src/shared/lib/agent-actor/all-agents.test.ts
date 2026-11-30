@@ -4,8 +4,12 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { _resetAgentRegistryForTest, agentRegistry } from './registry'
+import { agentCatalog } from './agent-catalog'
 import { agentsHoldingDrives, hasRunningAgents, markRunningAgentsStale, runningAgentSlugs, stopAllAgents, wakeAgents } from './all-agents'
 import type { AgentActor } from './types'
+
+// The catalog is the database's: here it lists what a test says, and nothing by default.
+vi.mock('./agent-catalog', () => ({ agentCatalog: { list: vi.fn(async () => []) } }))
 
 type Status = 'running' | 'stopped'
 
@@ -200,6 +204,31 @@ describe('stopAllAgents', () => {
     expect(b.container.stop).toHaveBeenCalledOnce()
     expect(c.container.stop).not.toHaveBeenCalled()
     expect(await hasRunningAgents()).toBe(false)
+  })
+
+  it('stops a running agent that is in the catalog and that this process has not used', async () => {
+    const used = fakeActor('agent-1', 'running')
+    hold(used)
+    // It runs where its container is, and another process started it.
+    const elsewhere = fakeActor('agent-2', 'running')
+    actors.set(elsewhere.slug, elsewhere)
+    vi.mocked(agentCatalog.list).mockResolvedValueOnce(['agent-1', 'agent-2'])
+
+    await stopAllAgents()
+
+    expect(used.container.stop).toHaveBeenCalledOnce()
+    expect(elsewhere.container.stop).toHaveBeenCalledOnce()
+  })
+
+  it('still stops the agents this process holds when the catalog cannot be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const a = fakeActor('agent-1', 'running')
+    hold(a)
+    vi.mocked(agentCatalog.list).mockRejectedValueOnce(new Error('The database is not open.'))
+
+    await stopAllAgents()
+
+    expect(a.container.stop).toHaveBeenCalledOnce()
   })
 
   it.each(['status', 'stop'] as const)('still stops the other agents when one %s call fails', async (operation) => {
