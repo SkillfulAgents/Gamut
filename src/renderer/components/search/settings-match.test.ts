@@ -48,13 +48,13 @@ describe('searchSettings', () => {
   it('finds a page by what is on it and says which keyword matched', () => {
     expect(top('anthropic')).toMatchObject({ page: { id: 'llm' }, matched: 'Anthropic' })
     expect(top('dark mode')).toMatchObject({ page: { id: 'general' }, matched: 'Dark mode' })
-    expect(top('captcha')).toMatchObject({ page: { id: 'browser' }, matched: 'CAPTCHA solving' })
+    expect(top('captcha')).toMatchObject({ page: { id: 'browser' }, matched: 'Solve CAPTCHAs automatically' })
     expect(top('docker')).toMatchObject({ page: { id: 'runtime' }, matched: 'Docker' })
     expect(top('passkeys')).toMatchObject({ page: { id: 'logins' }, matched: 'Passkeys' })
   })
 
   it('takes words from the name and a keyword together', () => {
-    expect(top('browser captcha')).toMatchObject({ page: { id: 'browser' }, matched: 'CAPTCHA solving' })
+    expect(top('browser captcha')).toMatchObject({ page: { id: 'browser' }, matched: 'Solve CAPTCHAs automatically' })
   })
 
   it('needs three letters before it looks at keywords', () => {
@@ -134,6 +134,31 @@ describe('the settings pages are worth searching', () => {
         expect(keyword.trim(), `${page.id}: "${keyword}"`).toBe(keyword)
         expect(keyword.toLowerCase(), `${page.id}: "${keyword}" repeats the page name`).not.toBe(page.label.toLowerCase())
       }
+    }
+  })
+
+  it('finds a page by its rows as they read, and by the names they had before', () => {
+    const rows: [query: string, page: string, shown: string][] = [
+      ['inactive sessions', 'general', 'Auto-delete inactive sessions'],
+      ['tab icon', 'general', 'Tab icon'],
+      ['anonymous usage', 'general', 'Share anonymous usage data'],
+      ['needs your input', 'notifications', 'Agent needs your input'],
+      ['who can sign up', 'auth', 'Who can sign up'],
+      ['role for new users', 'auth', 'Role for new users'],
+      ['open tabs', 'browser', 'Max open tabs per agent'],
+      ['without a visible window', 'browser', 'Run Chrome without a visible window'],
+      ['pointer and keyboard', 'computer-use', 'Let agents take your pointer and keyboard'],
+      ['session titles', 'llm', 'Model for session titles and summaries'],
+      ['use my music', 'voice', 'Use my music as the hold sound'],
+      ['max cost', 'runtime', 'Max cost per session'],
+      ['stop idle', 'runtime', 'Stop idle agents'],
+      // The old names still find the page.
+      ['headless', 'browser', 'Headless mode'],
+      ['max budget', 'runtime', 'Max budget'],
+      ['summarizer', 'llm', 'Summarizer'],
+    ]
+    for (const [query, page, shown] of rows) {
+      expect(top(query), query).toMatchObject({ page: { id: page }, matched: shown })
     }
   })
 
