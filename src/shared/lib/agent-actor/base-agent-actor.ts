@@ -12,6 +12,8 @@ import * as transcripts from './local-transcript-ops'
 import { syncAgentConnectionEnvironment } from '@shared/lib/container/connection-runtime-sync'
 import { loadDailyUsageData, loadSessionUsageTotals } from '@shared/lib/services/usage-service'
 import { scanArtifactsIn } from '@shared/lib/services/artifact-scan'
+import { runWidgetRefresh } from '@shared/lib/services/widget-refresh-run'
+import type { WidgetRefreshOutcome, WidgetRefreshRequest } from '@shared/lib/widgets/agent-widget-refreshes'
 import type { HostPort } from './host-port'
 import { runComputerUse, runScript } from './host-runs'
 import type { SessionsRuntime } from './live/live-sessions'
@@ -183,7 +185,7 @@ export abstract class BaseAgentActor implements AgentActor {
     this.inputs = createInputOps(slug, this.state, host)
     this.usage = createUsageOps(this.store)
     this.locks = createLockOps(this.state)
-    this.widgets = createWidgetOps(this.state)
+    this.widgets = createWidgetOps(this.state, (widgetSlug, request) => runWidgetRefresh(this, widgetSlug, request))
     this.mcpSessions = createMcpSessionOps(this.state)
     this.volumeUploads = createVolumeUploadOps(this.state)
     this.listing = () => listingLimit(async () => {
@@ -674,12 +676,27 @@ function createLockOps(state: AgentState): LockOps {
   }
 }
 
-function createWidgetOps(state: AgentState): WidgetOps {
+/**
+ * A refresh runs here, with the agent, and not in the request that asked for it: it ends, and is
+ * no longer in flight, whether or not that request is still there.
+ */
+function createWidgetOps(state: AgentState, run: (widgetSlug: string, request: WidgetRefreshRequest) => Promise<WidgetRefreshOutcome>): WidgetOps {
   const refreshes = state.widgetRefreshes
+  const finish = async (widgetSlug: string, token: string, request: WidgetRefreshRequest): Promise<WidgetRefreshOutcome> => {
+    const outcome = await run(widgetSlug, request)
+      .catch((error: unknown): WidgetRefreshOutcome => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
+    refreshes.finish(widgetSlug, token, outcome)
+    return outcome
+  }
   return {
-    beginRefresh: async (widgetSlug) => refreshes.begin(widgetSlug),
-    beginOrJoinRefresh: (widgetSlug) => refreshes.beginOrJoin(widgetSlug),
-    finishRefresh: async (widgetSlug, token, outcome) => refreshes.finish(widgetSlug, token, outcome),
+    refresh: async (widgetSlug, request) => {
+      const started = await refreshes.beginOrJoin(widgetSlug)
+      return 'outcome' in started ? started.outcome : finish(widgetSlug, started.token, request)
+    },
+    startRefresh: async (widgetSlug, request) => {
+      const token = refreshes.begin(widgetSlug)
+      if (token) background(finish(widgetSlug, token, request), { name: 'widget-refresh.refresh-widget' })
+    },
     refreshing: async () => refreshes.refreshing(),
     refreshedAt: async () => refreshes.refreshedAt(),
     claimStaleSweep: async (throttleMs) => refreshes.claimStaleSweep(throttleMs),

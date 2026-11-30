@@ -145,11 +145,13 @@ describe('widgetRefreshService', () => {
   it('a failed script asks the agent to fix it; a clean run does not', async () => {
     mocks.clientFetch.mockResolvedValue(okResponse(snapshot({ lastError: 'Refresh script failed (exit code 1): boom' })))
     await widgetRefreshService.refreshWidget(AGENT, 'macros', { wake: false, reason: 'after-run' })
-    expect(mocks.openRepair).toHaveBeenCalledWith(AGENT, 'macros', 'Refresh script failed (exit code 1): boom')
+    // The repair service is loaded on first use, so the ask follows the refresh's answer.
+    await vi.waitFor(() => expect(mocks.openRepair).toHaveBeenCalledWith(AGENT, 'macros', 'Refresh script failed (exit code 1): boom'))
 
     mocks.openRepair.mockClear()
     mocks.clientFetch.mockResolvedValue(okResponse(snapshot()))
     await widgetRefreshService.refreshWidget(AGENT, 'other', { wake: false, reason: 'after-run' })
+    await flush()
     expect(mocks.openRepair).not.toHaveBeenCalled()
   })
 
@@ -188,6 +190,23 @@ describe('widgetRefreshService', () => {
     await vi.waitFor(() => expect(second).toBeDefined())
     expect(await second).toEqual(first)
     expect(mocks.clientFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it("the agent's actor runs a refresh it is asked to start: in flight at once, and over when the container answers, with nobody waiting on it", async () => {
+    let answer!: (response: Response) => void
+    mocks.clientFetch.mockReturnValue(new Promise<Response>((resolve) => { answer = resolve }))
+    const widgets = agentRegistry.get(AGENT).widgets
+
+    await widgets.startRefresh('macros', { wake: true, reason: 'stale' })
+    expect(await widgets.refreshing()).toEqual(['macros'])
+    // Asked again while it runs: nothing more starts.
+    await widgets.startRefresh('macros', { wake: true, reason: 'stale' })
+
+    answer(okResponse(snapshot()))
+    await vi.waitFor(async () => expect(await widgets.refreshing()).toEqual([]))
+    expect(mocks.clientFetch).toHaveBeenCalledTimes(1)
+    expect(mocks.publishGlobal).toHaveBeenCalledWith(expect.objectContaining({ type: 'widget_snapshot_ready', agentSlug: AGENT, widgetSlug: 'macros' }))
+    expect(Object.keys(await widgets.refreshedAt())).toEqual(['macros'])
   })
 
   it('refreshStale starts only stale widgets and throttles repeat sweeps', async () => {
