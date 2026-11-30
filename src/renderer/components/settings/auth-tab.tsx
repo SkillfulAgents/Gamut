@@ -12,7 +12,7 @@ import {
 import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { Plus, X, Globe } from 'lucide-react'
 import type { AuthSettings } from '@shared/lib/config/settings'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 const NUMBER_FIELD = 'h-8 w-24 text-xs'
 /** One entry of a list a card holds (a signup domain, a trusted origin), with its remove button. */
@@ -83,9 +83,8 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
     <div className="space-y-6">
       {!hideLocalAuthSections && (
         <>
-          <div className="space-y-2">
-            <h3 className={SETTINGS_SECTION_HEADING}>Signup & access</h3>
-            <div className={SETTINGS_CARD_CLASS}>
+          <SettingsSection title="Signup & access">
+            <SettingsCard>
               <SettingRow
                 name="Who can sign up"
                 htmlFor="signup-mode"
@@ -195,12 +194,11 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
                   </Select>
                 }
               />
-            </div>
-          </div>
+            </SettingsCard>
+          </SettingsSection>
 
-          <div className="space-y-2">
-            <h3 className={SETTINGS_SECTION_HEADING}>Authentication methods</h3>
-            <div className={SETTINGS_CARD_CLASS}>
+          <SettingsSection title="Authentication methods">
+            <SettingsCard>
               <SettingRow
                 name="Email and password sign-in"
                 htmlFor="allow-local-auth"
@@ -228,12 +226,11 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
                   />
                 }
               />
-            </div>
-          </div>
+            </SettingsCard>
+          </SettingsSection>
 
-          <div className="space-y-2">
-            <h3 className={SETTINGS_SECTION_HEADING}>Password policy</h3>
-            <div className={SETTINGS_CARD_CLASS}>
+          <SettingsSection title="Password policy">
+            <SettingsCard>
               <SettingRow
                 name="Minimum password length"
                 htmlFor="password-min-length"
@@ -269,14 +266,13 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
                   />
                 }
               />
-            </div>
-          </div>
+            </SettingsCard>
+          </SettingsSection>
         </>
       )}
 
-      <div className="space-y-2">
-        <h3 className={SETTINGS_SECTION_HEADING}>Session & lockout</h3>
-        <div className={SETTINGS_CARD_CLASS}>
+      <SettingsSection title="Session & lockout">
+        <SettingsCard>
           <SettingRow
             name="Sign out after idle minutes"
             htmlFor="session-idle-timeout"
@@ -373,12 +369,11 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
               />
             }
           />
-        </div>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
 
-      <div className="space-y-2">
-        <h3 className={SETTINGS_SECTION_HEADING}>Trusted origins</h3>
-        <div className={SETTINGS_CARD_CLASS}>
+      <SettingsSection title="Trusted origins">
+        <SettingsCard>
           {origins.map((origin) => (
             <div key={origin} className={LIST_ROW}>
               <Globe className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
@@ -431,8 +426,8 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
           >
             {originError && <p className="mt-2 text-[11px] text-destructive">{originError}</p>}
           </SettingRow>
-        </div>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
     </div>
   )
 }
