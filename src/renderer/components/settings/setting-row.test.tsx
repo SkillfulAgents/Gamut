@@ -24,9 +24,15 @@ describe('SettingRow', () => {
       />,
     )
 
-    expect(screen.queryByText('Starred sessions are never deleted.')).toBeNull()
+    expect(screen.queryByRole('tooltip')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'About Auto-Delete Inactive Sessions' }))
     expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('gives the help icon its help as its description, for a screen reader that never sees the tooltip', () => {
+    render(<SettingRow name="Keep Awake" help="Stops your Mac from sleeping." right={null} />)
+
+    expect(screen.getByRole('button', { name: 'About Keep Awake' })).toHaveAccessibleDescription('Stops your Mac from sleeping.')
   })
 
   it('opens the help from the label as well as from the icon', async () => {
@@ -46,7 +52,7 @@ describe('SettingRow', () => {
     const icon = screen.getByRole('button', { name: 'About Keep Awake' })
     fireEvent.pointerDown(icon, { pointerType: 'touch' })
     fireEvent.click(icon)
-    expect((await screen.findAllByText('Stops your Mac from sleeping.')).length).toBeGreaterThan(0)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Stops your Mac from sleeping.')
   })
 
   it('leaves a tap on a control\'s label to the control', () => {
@@ -64,7 +70,7 @@ describe('SettingRow', () => {
     fireEvent.pointerDown(label, { pointerType: 'touch' })
     fireEvent.click(label)
     expect(onChange).toHaveBeenCalledTimes(1)
-    expect(screen.queryByText('Stops your Mac from sleeping.')).toBeNull()
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('shows live status and whatever the row adds underneath', () => {

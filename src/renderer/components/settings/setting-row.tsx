@@ -1,4 +1,4 @@
-import type { HTMLAttributes, ReactNode } from 'react'
+import { useId, type HTMLAttributes, type ReactNode } from 'react'
 import { HelpCircle } from 'lucide-react'
 import {
   Tooltip,
@@ -58,6 +58,7 @@ interface SettingFieldProps {
 
 /** A setting's label and control, without a row's padding: for a field inside a card that pads itself. */
 export function SettingField({ name, label: customLabel, help, status, right, htmlFor, stack }: SettingFieldProps) {
+  const helpId = useId()
   const Name = htmlFor ? 'label' : 'div'
   const label = (
     <Name
@@ -82,13 +83,17 @@ export function SettingField({ name, label: customLabel, help, status, right, ht
               <TooltipTrigger asChild>
                 <div className="group/help flex w-fit max-w-full items-center gap-1.5">
                   {label}
+                  {/* Radix describes the trigger, the wrapper, which a screen reader never lands on: the button
+                      carries the help itself, read from a copy that is always there. */}
                   <button
                     type="button"
                     aria-label={`About ${name}`}
+                    aria-describedby={helpId}
                     className="inline-flex shrink-0 rounded-full text-muted-foreground/40 group-hover/help:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   >
                     <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
+                  <span id={helpId} className="sr-only">{help}</span>
                 </div>
               </TooltipTrigger>
               <TooltipContent className="max-w-60">{help}</TooltipContent>
