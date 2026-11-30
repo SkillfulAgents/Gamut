@@ -108,6 +108,11 @@ export async function callOnCurrentCode<T extends VersionedObject, R>(
   return (await call(object())) as R
 }
 
+/** Whether the caller's deploy is newer than this object's code. */
+export function isOlder(own: VersionMetadata | undefined, callerVersion: string): boolean {
+  return Date.parse(callerVersion) > Date.parse(own?.timestamp ?? '')
+}
+
 /** When an object may restart for a newer caller: false while it does work a restart would end. */
 export type MayRestart = () => boolean
 
@@ -122,7 +127,7 @@ export async function checkedCall<R>(ctx: DurableObjectState, own: VersionMetada
  * code, unless `mayRestart` says it is busy: then it answers on its own code.
  */
 export function restartIfOlder(ctx: DurableObjectState, own: VersionMetadata | undefined, callerVersion: string, mayRestart?: MayRestart): boolean {
-  if (!(Date.parse(callerVersion) > Date.parse(own?.timestamp ?? ''))) return false
+  if (!isOlder(own, callerVersion)) return false
   if (mayRestart && !mayRestart()) return false
   console.warn(`[${ctx.id.name ?? ctx.id.toString()}] running code from ${own?.timestamp}, a caller runs newer code: restarting`)
   setTimeout(() => ctx.abort('newer code deployed'), 0)

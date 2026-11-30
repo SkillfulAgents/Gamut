@@ -439,7 +439,7 @@ describe('initializeServices post-bind critical path', () => {
       expect(released).toEqual(SHUTDOWN_ORDER)
     })
 
-    it("leaves containers alone in a process whose agents run elsewhere: none read at startup, no image checked, none stopped at shutdown", async () => {
+    it("reads no containers at startup and checks no image in a process whose agents run elsewhere, and still stops every agent at shutdown", async () => {
       const { closeBackgroundWork, initializeBackgroundWork, serviceHost } = await import('./background-work')
       const { LocalTaskManager } = await import('./background-work/local-task-manager')
       // As an entry point that says so does, before anything else registers.
@@ -451,7 +451,8 @@ describe('initializeServices post-bind critical path', () => {
       registerBackgroundWork({ localContainers: false })
 
       const registered = Object.keys(serviceHost().states())
-      for (const id of ['container-host', 'container-image', 'containers']) expect(registered).not.toContain(id)
+      for (const id of ['container-host', 'container-image']) expect(registered).not.toContain(id)
+      expect(registered).toContain('containers')
 
       await initializeServices()
       await vi.waitFor(() => expect(triggerManagerStart).toHaveBeenCalledTimes(1))
@@ -459,10 +460,9 @@ describe('initializeServices post-bind critical path', () => {
 
       expect(wakeAgents).not.toHaveBeenCalled()
       expect(ensureImageReady).not.toHaveBeenCalled()
-      // An agent's container outlives this process, and stopping it is not this
-      // process's to ask. What it holds of its agents it still lets go of.
-      expect(released).toEqual(SHUTDOWN_ORDER.filter((step) => step !== 'containers' && step !== 'relay-watcher'))
-      expect(released).toContain('agents')
+      // The host and its agents run the same code: a host that shuts down stops its
+      // agents wherever they run, then lets go of what it holds of them.
+      expect(released).toEqual(SHUTDOWN_ORDER.filter((step) => step !== 'relay-watcher'))
     })
 
     it('has stopped dispatch before it releases anything', async () => {

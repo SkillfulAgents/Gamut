@@ -142,9 +142,8 @@ export class CloudflareAgentActor implements AgentActor {
   /**
    * The registry is dropping this actor. It holds nothing of the agent, so there is nothing to
    * let go of: the agent's own actor is its object's, and outlives whoever asked for the agent
-   * from here. An isolate that shuts its services down (a replaced task manager) drops its
-   * shims, and must not take the agents whose objects share the isolate down with them. Never
-   * an RPC.
+   * from here. An isolate that shuts its services down (a replaced task manager) has stopped
+   * the agents by then (startup.ts), and drops its shims here. Never an RPC.
    */
   dispose(_reason?: 'shutdown'): Promise<void> {
     return Promise.resolve()

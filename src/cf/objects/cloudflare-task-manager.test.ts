@@ -684,14 +684,17 @@ describe('migrating the database', () => {
 
     // After the upload the Worker runs the new code, and the object still the previous one.
     const old = testObject(sql, { VERSION: previous } as unknown as Env)
+    app.stopBackgroundServices.mockClear()
     const restart = vi.fn()
     Object.assign((old.object as unknown as { ctx: object }).ctx, { abort: restart })
     const stale = { getByName: () => old.object } as unknown as DurableObjectNamespace<TaskManagerDurableObject>
     await expect(prepareDeploy({ TASK_MANAGER: stale, VERSION: uploaded })).rejects.toBeInstanceOf(DeployStepNotReady)
     expect(app.migrateDatabase).not.toHaveBeenCalled()
     expect(app.prepareOrg).not.toHaveBeenCalled()
-    // It restarts, so a later call reaches the uploaded code.
+    // It shuts the app down, which stops every agent, and only then restarts, so a later call reaches the uploaded code.
     await vi.waitFor(() => expect(restart).toHaveBeenCalled())
+    expect(app.stopBackgroundServices).toHaveBeenCalledTimes(1)
+    expect(app.stopBackgroundServices.mock.invocationCallOrder[0]).toBeLessThan(restart.mock.invocationCallOrder[0])
 
     // Once the object runs the uploaded code, the same call runs both steps.
     const current = testObject(sql, { VERSION: uploaded } as unknown as Env)
@@ -699,6 +702,26 @@ describe('migrating the database', () => {
     await prepareDeploy({ TASK_MANAGER: fresh, VERSION: uploaded })
     expect(app.migrateDatabase).toHaveBeenCalledTimes(1)
     expect(app.prepareOrg).toHaveBeenCalledTimes(1)
+  })
+
+  it('shuts the app down once for a newer deploy, and neither shuts down nor restarts for an older one', async () => {
+    const { object } = testObject(memorySql(), { VERSION: { id: 'deploy-2', timestamp: '2026-11-06T12:05:00.000Z' } } as unknown as Env)
+    const restart = vi.fn()
+    Object.assign((object as unknown as { ctx: object }).ctx, { abort: restart })
+    app.stopBackgroundServices.mockClear()
+
+    // During a rollout, a Worker still on the previous deploy reaches the object.
+    expect(await object.migrate({ id: 'deploy-1', timestamp: '2026-11-06T12:00:00.000Z' })).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(app.stopBackgroundServices).not.toHaveBeenCalled()
+    expect(restart).not.toHaveBeenCalled()
+
+    // Two calls of the next deploy arrive while the shutdown runs.
+    const newer = { id: 'deploy-3', timestamp: '2026-11-06T12:10:00.000Z' }
+    expect(await object.migrate(newer)).toBe(false)
+    expect(await object.prepareOrg(newer)).toBe(false)
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1))
+    expect(app.stopBackgroundServices).toHaveBeenCalledTimes(1)
   })
 
   it('leaves nothing for a boot to run once the deploy step ran', async () => {

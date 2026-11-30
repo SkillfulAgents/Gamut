@@ -137,8 +137,8 @@ let servicesShutDown = false
 
 export async function stopBackgroundServices(): Promise<void> {
   servicesShutDown = true
-  // The services are this isolate's. The agents whose objects share it are not: each object keeps
-  // its actor, with its live sessions, parked reviews and idle alarm, and its container runs on.
+  // The shutdown stops every agent of the org (startup.ts), as on desktop, so no agent runs on with
+  // the previous deploy's code.
   await shutdownServices()
 }
 
