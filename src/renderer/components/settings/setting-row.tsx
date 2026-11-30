@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { HTMLAttributes, ReactNode } from 'react'
 import { HelpCircle } from 'lucide-react'
 import {
   Tooltip,
@@ -8,8 +8,31 @@ import {
 } from '@renderer/components/ui/tooltip'
 import { cn } from '@shared/lib/utils/cn'
 
-export const SETTINGS_CARD_CLASS = 'rounded-card border border-border/60 bg-background divide-y divide-border/50 overflow-hidden'
-export const SETTINGS_SECTION_HEADING = 'text-xs font-normal text-muted-foreground/80 px-1'
+const SETTINGS_CARD_CLASS = 'rounded-card border border-border/60 bg-background divide-y divide-border/50 overflow-hidden'
+const SETTINGS_SECTION_HEADING = 'text-xs font-normal text-muted-foreground/80 px-1'
+
+interface SettingsSectionProps extends Omit<HTMLAttributes<HTMLDivElement>, 'title'> {
+  /** The section's heading, above what it holds. A section without one is only the spacing. */
+  title?: ReactNode
+  /** Small actions on the heading's line, at its right end (a list's Refresh). */
+  actions?: ReactNode
+}
+
+/** A titled group on a settings tab: its heading, then what it holds (usually one `SettingsCard`). */
+export function SettingsSection({ title, actions, className, children, ...props }: SettingsSectionProps) {
+  const heading = title != null && <h3 className={SETTINGS_SECTION_HEADING}>{title}</h3>
+  return (
+    <div className={cn('space-y-2', className)} {...props}>
+      {actions ? <div className="flex items-center justify-between">{heading}{actions}</div> : heading}
+      {children}
+    </div>
+  )
+}
+
+/** A settings card: a white panel whose rows (`SettingRow`) are split by hairlines. */
+export function SettingsCard({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+  return <div className={cn(SETTINGS_CARD_CLASS, className)} {...props} />
+}
 
 interface SettingFieldProps {
   /** Says what the setting does without a second line: "Auto-Delete Inactive Sessions", not "Session Auto-Delete" plus a sentence. */
@@ -37,7 +60,12 @@ interface SettingFieldProps {
 export function SettingField({ name, label: customLabel, help, status, right, htmlFor, stack }: SettingFieldProps) {
   const Name = htmlFor ? 'label' : 'div'
   const label = (
-    <Name htmlFor={htmlFor} className="text-xs font-normal truncate block cursor-default">
+    <Name
+      htmlFor={htmlFor}
+      className="text-xs font-normal truncate block cursor-default"
+      // A tap on a control's label is for the control: it flips the switch without also opening the help.
+      onClick={help && htmlFor ? (event) => event.stopPropagation() : undefined}
+    >
       {customLabel ?? name}
     </Name>
   )
@@ -46,7 +74,8 @@ export function SettingField({ name, label: customLabel, help, status, right, ht
       <div className="min-w-0 flex-1">
         {help ? (
           <TooltipProvider delayDuration={0}>
-            <Tooltip>
+            {/* A touch screen has no hover: a tap opens the help instead. */}
+            <Tooltip openOnTap>
               {/* The label and the icon are one hover target, only as wide as the two of them.
                   The icon stays a button so the keyboard can reach the tooltip, and stays
                   outside the label so a click on it does not toggle the row's switch. */}

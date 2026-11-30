@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { SettingRow } from './setting-row'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 afterEach(cleanup)
 
@@ -40,6 +40,33 @@ describe('SettingRow', () => {
     expect((await screen.findAllByText('Stops your Mac from sleeping.')).length).toBeGreaterThan(0)
   })
 
+  it('opens the help on a tap, since a touch screen has no hover', async () => {
+    render(<SettingRow name="Keep Awake" help="Stops your Mac from sleeping." right={null} />)
+
+    const icon = screen.getByRole('button', { name: 'About Keep Awake' })
+    fireEvent.pointerDown(icon, { pointerType: 'touch' })
+    fireEvent.click(icon)
+    expect((await screen.findAllByText('Stops your Mac from sleeping.')).length).toBeGreaterThan(0)
+  })
+
+  it('leaves a tap on a control\'s label to the control', () => {
+    const onChange = vi.fn()
+    render(
+      <SettingRow
+        name="Keep Awake"
+        help="Stops your Mac from sleeping."
+        htmlFor="keep-awake"
+        right={<input id="keep-awake" type="checkbox" onChange={onChange} />}
+      />,
+    )
+
+    const label = screen.getByText('Keep Awake')
+    fireEvent.pointerDown(label, { pointerType: 'touch' })
+    fireEvent.click(label)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Stops your Mac from sleeping.')).toBeNull()
+  })
+
   it('shows live status and whatever the row adds underneath', () => {
     render(
       <SettingRow name="Software Updates" status="Version 1.2.3 is available" right={null}>
@@ -49,5 +76,34 @@ describe('SettingRow', () => {
 
     expect(screen.getByText('Version 1.2.3 is available')).toBeTruthy()
     expect(screen.getByText('Restart to finish')).toBeTruthy()
+  })
+})
+
+describe('SettingsSection and SettingsCard', () => {
+  it('heads a group with its title and holds its card of rows', () => {
+    render(
+      <SettingsSection title="Privacy" data-testid="privacy">
+        <SettingsCard data-testid="privacy-card">
+          <SettingRow name="Share error reports" right={null} />
+        </SettingsCard>
+      </SettingsSection>,
+    )
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Privacy' })).toBeTruthy()
+    expect(screen.getByTestId('privacy').contains(screen.getByTestId('privacy-card'))).toBe(true)
+    expect(screen.getByTestId('privacy-card').textContent).toBe('Share error reports')
+  })
+
+  it('puts its actions on the heading\'s line', () => {
+    render(<SettingsSection title="Paired devices" actions={<button type="button">Refresh</button>} />)
+
+    const heading = screen.getByRole('heading', { name: 'Paired devices' })
+    expect(heading.parentElement!.contains(screen.getByRole('button', { name: 'Refresh' }))).toBe(true)
+  })
+
+  it('draws no heading for a section without a title', () => {
+    render(<SettingsSection><SettingsCard /></SettingsSection>)
+
+    expect(screen.queryByRole('heading')).toBeNull()
   })
 })

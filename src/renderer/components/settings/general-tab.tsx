@@ -20,7 +20,7 @@ import { ApiLogAutoDeleteSelect } from './api-log-auto-delete-select'
 import { applyWebFavicon, getWebFaviconHref } from '@renderer/lib/favicon'
 import { agentsRunInAppSandbox, appUpdatesItself, keepsMacAwake } from '@renderer/lib/capabilities'
 import { SandboxNotice } from './sandbox-notice'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 import {
   TriangleAlert,
   Download,
@@ -76,8 +76,6 @@ function KeepAwakeRow({ enabled, onToggle, disabled }: KeepAwakeRowProps) {
   )
 }
 
-const CARD_CLASS = SETTINGS_CARD_CLASS
-const SECTION_HEADING = SETTINGS_SECTION_HEADING
 const FAVICON_ACCEPT = 'image/png,image/jpeg,image/webp,image/x-icon,image/vnd.microsoft.icon,image/svg+xml,.ico'
 const FAVICON_MAX_BYTES = 256 * 1024
 const FAVICON_ALLOWED_TYPES = new Set([
@@ -193,15 +191,13 @@ export function GeneralTab({ onOpenWizard }: GeneralTabProps) {
       {agentsRunInAppSandbox() && <SandboxNotice />}
 
       {appUpdatesItself() && (
-        <div className="space-y-2">
-          <h3 className={SECTION_HEADING}>Updates</h3>
+        <SettingsSection title="Updates">
           <UpdatesCard />
-        </div>
+        </SettingsSection>
       )}
 
-      <div className="space-y-2">
-        <h3 className={SECTION_HEADING}>General</h3>
-        <div className={CARD_CLASS}>
+      <SettingsSection title="General">
+        <SettingsCard>
           <SettingRow
             name="Appearance"
             right={
@@ -251,15 +247,14 @@ export function GeneralTab({ onOpenWizard }: GeneralTabProps) {
               disabled={isUserSettingsLoading || keepAwakeLoading}
             />
           )}
-        </div>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
 
       {isElectronApp && <ShortcutsSection />}
 
       {showWebFaviconSettings && (
-        <div className="space-y-2">
-          <h3 className={SECTION_HEADING}>Branding</h3>
-          <div className={CARD_CLASS}>
+        <SettingsSection title="Branding">
+          <SettingsCard>
             <SettingRow
               name="Browser tab icon"
               right={
@@ -311,16 +306,15 @@ export function GeneralTab({ onOpenWizard }: GeneralTabProps) {
                 <p className="mt-2 text-[11px] text-destructive">{faviconError}</p>
               )}
             </SettingRow>
-          </div>
-        </div>
+          </SettingsCard>
+        </SettingsSection>
       )}
 
       {/* Telemetry toggles are desktop-only; retention controls are
           server-wide, so in auth mode they are admin-only. */}
       {showAdminFeatures && (
-        <div className="space-y-2">
-          <h3 className={SECTION_HEADING}>Privacy</h3>
-          <div className={CARD_CLASS}>
+        <SettingsSection title="Privacy">
+          <SettingsCard>
             {!isAuthMode && (
               <>
                 <SettingRow
@@ -376,12 +370,12 @@ export function GeneralTab({ onOpenWizard }: GeneralTabProps) {
                 />
               }
             />
-          </div>
-        </div>
+          </SettingsCard>
+        </SettingsSection>
       )}
 
       {showAdminFeatures && (
-        <div className={CARD_CLASS}>
+        <SettingsCard>
           <SettingRow
             name="Setup wizard"
             right={
@@ -390,7 +384,7 @@ export function GeneralTab({ onOpenWizard }: GeneralTabProps) {
               </Button>
             }
           />
-        </div>
+        </SettingsCard>
       )}
     </div>
   )
@@ -430,7 +424,7 @@ function UpdatesCard() {
   else if (status.state === 'error') statusText = `Update error: ${status.error}`
 
   return (
-    <div className={CARD_CLASS}>
+    <SettingsCard>
       <SettingRow
         name="Software updates"
         status={statusText}
@@ -496,6 +490,6 @@ function UpdatesCard() {
           />
         }
       />
-    </div>
+    </SettingsCard>
   )
 }
