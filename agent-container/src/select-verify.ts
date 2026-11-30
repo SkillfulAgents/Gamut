@@ -14,18 +14,19 @@
  * is ""): there the CLI's answer and the action's effect are what is known.
  *
  * The read-back is `get value`, i.e. the option's VALUE, while the agent may
- * have asked by visible LABEL. When the requested label's option was already
- * selected, value-before equals value-after and neither equals the request —
- * which used to be reported as "did not commit" ("requested California,
- * element value is still CA"; mining theme 24). In that case the route
- * reads the target's own option list with `get html @ref` — a second read
- * the CLI resolves against the same ref as the select and the value read —
- * and checks whether the option holding the read-back value carries the
- * requested label. The same read tells a native select (it has <option>s)
- * from a widget (it has none). No page script is involved: a page-wide
- * search can be satisfied by a sibling dropdown, focus can be redirected by
- * an onfocus handler, and elementFromPoint returns whichever control covers
- * the target — all three verified the wrong element in review.
+ * have asked by visible LABEL ("requested California, element value is still
+ * CA" was reported as not committed; mining theme 24). So when the value is
+ * not itself the request, the route reads the target's own option list with
+ * `get html @ref` — a read the CLI resolves against the same ref as the
+ * select and the value read — and judges by the rule the request used
+ * (judgeSelectCommit). Whether the target is a native select at all is read
+ * the same way BEFORE the select: a <select> has <option>s inside it, a
+ * combobox or listbox widget has none, and a change handler can empty a
+ * select's list afterwards (review of #2261: an emptied select was answered
+ * as a widget). No page script is involved: a page-wide search can be
+ * satisfied by a sibling dropdown, focus can be redirected by an onfocus
+ * handler, and elementFromPoint returns whichever control covers the
+ * target — all three verified the wrong element in review.
  */
 
 export const SELECT_COMMIT_SETTLE_MS = 300
@@ -166,22 +167,27 @@ export function targetOptionMatches(options: SelectOption[], requested: string, 
   return holders.length > 0 && holders.every(o => o.label === want)
 }
 
+export type SelectBy = 'value' | 'label'
+
 /**
- * Judge whether a native <select> committed, from the element's value read
- * before and after the select call (null = the read failed).
+ * Judge whether a native <select> committed the requested option, by the
+ * rule the request used: `by: "value"` the option's value, `by: "label"` its
+ * visible label, neither one or the other (what the CLI matches then).
+ * `after` is the element's value read back after the select (null: the read
+ * failed), `before` the value read before it, and `options` its option list
+ * read back afterwards (null: not read, or the read failed), needed only
+ * when the read-back value is not itself the request.
  *
- * Selecting by visible label is supported by the CLI, so a successful commit
- * may land on a value different from the requested string — any post-select
- * change counts as a commit, and the committed value is reported back. When
- * nothing changed, `labelMatches` (the target's option holding the current
- * value carries the requested label) also counts as committed: the request
- * was already satisfied.
+ * Anything that does not match is not the request: a page that put the old
+ * value back, picked another option (one whose label is the requested value
+ * included) or emptied the list.
  */
 export function judgeSelectCommit(
   requested: string,
+  by: SelectBy | undefined,
   before: string | null,
   after: string | null,
-  labelMatches = false
+  options: SelectOption[] | null,
 ): SelectJudgement {
   if (after === null) {
     // A failed `get value` has many causes (navigation, detached ref, a
@@ -193,20 +199,34 @@ export function judgeSelectCommit(
         `select reported success but the element's value could not be read back afterwards, so the selection is unverified.`,
     }
   }
-  if (after === requested) {
+  const valueMatches = by !== 'label' && after === requested
+  const labelMatches = by !== 'value' && options !== null && targetOptionMatches(options, requested, after)
+  if (valueMatches || labelMatches) {
     return { ok: true, committed: after }
   }
-  if (before !== null && after !== before) {
-    // Changed to something other than the requested string: selected by
-    // visible label; the committed option VALUE is reported.
-    return { ok: true, committed: after }
+  if (by !== 'value' && options === null) {
+    return {
+      ok: false,
+      reason:
+        `select reported success but the element's options could not be read back afterwards, so whether its value "${after}" is the requested option is unverified.`,
+    }
   }
-  if (labelMatches) {
-    return { ok: true, committed: after }
+  const asked = by === 'value' ? `value "${requested}"` : by === 'label' ? `label "${requested}"` : `"${requested}"`
+  if (options !== null && options.length === 0) {
+    return {
+      ok: false,
+      reason: `select reported success but the element has no options afterwards (its value is "${after}"; requested ${asked}).`,
+    }
   }
+  if (before !== null && after === before) {
+    return {
+      ok: false,
+      reason: `select reported success but the element's value did not change (still "${after}"; requested ${asked}).`,
+    }
+  }
+  const holder = options?.find(o => o.value === after)
   return {
     ok: false,
-    reason:
-      `select reported success but the element's value did not change (still "${after}"; requested "${requested}").`,
+    reason: `select reported success but the element's value is "${after}" afterwards${holder ? ` (the option labeled "${holder.label}")` : ''}; requested ${asked}.`,
   }
 }

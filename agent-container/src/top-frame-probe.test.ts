@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { IN_FRAME_MARKER, topFrameScript, ranInFrame, frameSelectionOf, stepOutOfFrame } from './top-frame-probe'
+import { IN_FRAME_MARKER, topFrameScript, ranInFrame, stepOutOfFrame } from './top-frame-probe'
 
 describe('topFrameScript', () => {
   it('runs the script on the top frame and answers the marker inside a frame', () => {
@@ -20,21 +20,6 @@ describe('topFrameScript', () => {
   })
 })
 
-describe('frameSelectionOf', () => {
-  it('takes the last frame command, main clearing it', () => {
-    expect(frameSelectionOf([['frame', 'iframe[title="Pay"]']])).toBe('iframe[title="Pay"]')
-    expect(frameSelectionOf([['frame', '@e12'], ['fill', '#card', '4242']])).toBe('@e12')
-    expect(frameSelectionOf([['frame', '@e12'], ['frame', 'main']])).toBeNull()
-    expect(frameSelectionOf([['FRAME', '--', '#pay']])).toBe('#pay')
-  })
-
-  it('is undefined when no command selects a frame', () => {
-    expect(frameSelectionOf([['click', '@e1']])).toBeUndefined()
-    expect(frameSelectionOf([['frame']])).toBeUndefined()
-    expect(frameSelectionOf([])).toBeUndefined()
-  })
-})
-
 describe('stepOutOfFrame', () => {
   type Call = { args: string[]; exitCode: number; stdout: string }
   function runner(answers: Record<string, Partial<Call>> = {}) {
@@ -49,24 +34,24 @@ describe('stepOutOfFrame', () => {
   }
 
   it('reads the top frame and selects the agent\'s frame again', async () => {
-    const s = { frame: '#pay' as string | null, frameStep: null as Promise<void> | null }
+    const s = { framePath: ['#pay'], frameStep: null as Promise<void> | null }
     const { calls, run } = runner({ eval: { stdout: '"{\\"url\\":\\"https://shop.test/\\"}"' } })
     const r = await stepOutOfFrame(s, 'JSON.stringify(1)', run)
     expect(r.stdout).toBe('"{\\"url\\":\\"https://shop.test/\\"}"')
     expect(calls.map(c => c[0] === 'eval' ? 'eval' : c.join(' '))).toEqual(['frame main', 'eval', 'frame #pay'])
-    expect(s.frame).toBe('#pay')
+    expect(s.framePath).toEqual(['#pay'])
     expect(s.frameStep).toBeNull()
   })
 
   it('leaves the session on the top frame when the agent\'s frame is gone', async () => {
-    const s = { frame: '#pay' as string | null, frameStep: null as Promise<void> | null }
+    const s = { framePath: ['#pay'], frameStep: null as Promise<void> | null }
     const { run } = runner({ 'frame #pay': { exitCode: 1, stdout: '✗ Element not found' } })
     await stepOutOfFrame(s, '1', run)
-    expect(s.frame).toBeNull()
+    expect(s.framePath).toEqual([])
   })
 
   it('reads the page once to select a frame again by a ref an in-frame snapshot replaced', async () => {
-    const s = { frame: '@e3' as string | null, frameStep: null as Promise<void> | null }
+    const s = { framePath: ['@e3'], frameStep: null as Promise<void> | null }
     const calls: string[] = []
     let restored = false
     const run = async (args: string[]) => {
@@ -77,11 +62,48 @@ describe('stepOutOfFrame', () => {
     }
     await stepOutOfFrame(s, '1', run)
     expect(calls).toEqual(['frame main', 'eval', 'frame @e3', 'snapshot -i -c', 'frame @e3'])
-    expect(s.frame).toBe('@e3')
+    expect(s.framePath).toEqual(['@e3'])
+  })
+
+  it('selects a nested frame again through the frames it is inside', async () => {
+    // Review of #2261: `frame #outer` then `frame iframe.x` is the iframe.x
+    // inside #outer; `frame iframe.x` alone from the top is the top page's.
+    const s = { framePath: ['#outer', 'iframe.x'], frameStep: null as Promise<void> | null }
+    const { calls, run } = runner()
+    await stepOutOfFrame(s, '1', run)
+    expect(calls.map(c => c[0] === 'eval' ? 'eval' : c.join(' '))).toEqual(['frame main', 'eval', 'frame #outer', 'frame iframe.x'])
+    expect(s.framePath).toEqual(['#outer', 'iframe.x'])
+  })
+
+  it('reads the page and replays the whole path when its ref is unknown', async () => {
+    const s = { framePath: ['@e2', 'iframe.x'], frameStep: null as Promise<void> | null }
+    const calls: string[] = []
+    let restored = false
+    const run = async (args: string[]) => {
+      calls.push(args[0] === 'eval' ? 'eval' : args.join(' '))
+      if (args[0] === 'snapshot') restored = true
+      if (args.join(' ') === 'frame @e2' && !restored) return { exitCode: 1, stdout: '✗ Unknown ref: e2' }
+      return { exitCode: 0, stdout: '✓ Done' }
+    }
+    await stepOutOfFrame(s, '1', run)
+    expect(calls).toEqual(['frame main', 'eval', 'frame @e2', 'snapshot -i -c', 'frame @e2', 'frame iframe.x'])
+    expect(s.framePath).toEqual(['@e2', 'iframe.x'])
+  })
+
+  it('leaves the session on the top frame when a frame inside the path is gone', async () => {
+    const s = { framePath: ['#outer', '#gone'], frameStep: null as Promise<void> | null }
+    const calls: string[] = []
+    const run = async (args: string[]) => {
+      calls.push(args[0] === 'eval' ? 'eval' : args.join(' '))
+      return args.join(' ') === 'frame #gone' ? { exitCode: 1, stdout: '✗ Could not find frame for selector' } : { exitCode: 0, stdout: '✓ Done' }
+    }
+    await stepOutOfFrame(s, '1', run)
+    expect(calls).toEqual(['frame main', 'eval', 'frame #outer', 'frame #gone', 'frame main'])
+    expect(s.framePath).toEqual([])
   })
 
   it('does not read the page for a selector that no longer matches', async () => {
-    const s = { frame: '#pay' as string | null, frameStep: null as Promise<void> | null }
+    const s = { framePath: ['#pay'], frameStep: null as Promise<void> | null }
     const calls: string[] = []
     const run = async (args: string[]) => {
       calls.push(args[0] === 'eval' ? 'eval' : args.join(' '))
@@ -89,11 +111,11 @@ describe('stepOutOfFrame', () => {
     }
     await stepOutOfFrame(s, '1', run)
     expect(calls).toEqual(['frame main', 'eval', 'frame #pay'])
-    expect(s.frame).toBeNull()
+    expect(s.framePath).toEqual([])
   })
 
   it('answers the failure when it cannot step out, without reading', async () => {
-    const s = { frame: '#pay' as string | null, frameStep: null as Promise<void> | null }
+    const s = { framePath: ['#pay'], frameStep: null as Promise<void> | null }
     const { calls, run } = runner({ 'frame main': { exitCode: 1, stdout: '✗ Browser not launched' } })
     const r = await stepOutOfFrame(s, '1', run)
     expect(r.exitCode).toBe(1)
@@ -102,7 +124,7 @@ describe('stepOutOfFrame', () => {
   })
 
   it('runs one step at a time for a session', async () => {
-    const s = { frame: '#pay' as string | null, frameStep: null as Promise<void> | null }
+    const s = { framePath: ['#pay'], frameStep: null as Promise<void> | null }
     const order: string[] = []
     let release = () => {}
     const gate = new Promise<void>((resolve) => { release = resolve })

@@ -196,6 +196,35 @@ HTML
 docker exec -i "$CONTAINER_NAME" sh -c 'cat > /tmp/fx/inner.html' <<'HTML'
 <!doctype html><html><head><title>Inner frame</title></head><body><label>Card <input id="card"></label></body></html>
 HTML
+docker exec -i "$CONTAINER_NAME" sh -c 'cat > /tmp/fx/select2.html' <<'HTML'
+<!doctype html><html><head><title>Select 2</title></head><body>
+<label>Revert <select id="rev"><option value="NY" selected>CA</option><option value="CA">California</option></select></label>
+<label>Clears <select id="clr"><option value="">Choose</option><option value="b">Beta</option></select></label>
+<label>Empties <select id="emp"><option value="a" selected>Alpha</option><option value="b">Beta</option></select></label>
+<script>
+const rev=document.getElementById('rev'); rev.addEventListener('change',()=>setTimeout(()=>{rev.value='NY'},0));
+for (const id of ['clr','emp']) document.getElementById(id).addEventListener('change',e=>{e.target.innerHTML=''});
+</script>
+</body></html>
+HTML
+docker exec -i "$CONTAINER_NAME" sh -c 'cat > /tmp/fx/nest.html' <<'HTML'
+<!doctype html><html><head><title>Nest top</title></head><body><h1>Top</h1>
+<iframe id="outer" src="outer.html" width="500" height="250"></iframe>
+<iframe class="x" title="Top X" src="topx.html" width="300" height="100"></iframe>
+</body></html>
+HTML
+docker exec -i "$CONTAINER_NAME" sh -c 'cat > /tmp/fx/outer.html' <<'HTML'
+<!doctype html><html><head><title>Outer</title></head><body><p>Outer frame</p>
+<iframe class="x" title="Nested X" src="nested.html" width="300" height="100"></iframe>
+<iframe id="only-nested" title="Only nested" src="nested.html" width="300" height="80"></iframe>
+</body></html>
+HTML
+docker exec -i "$CONTAINER_NAME" sh -c 'cat > /tmp/fx/topx.html' <<'HTML'
+<!doctype html><html><head><title>Top X doc</title></head><body><p>TOP-X</p></body></html>
+HTML
+docker exec -i "$CONTAINER_NAME" sh -c 'cat > /tmp/fx/nested.html' <<'HTML'
+<!doctype html><html><head><title>Nested doc</title></head><body><p>NESTED</p><input id="n"></body></html>
+HTML
 docker exec -d "$CONTAINER_NAME" python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/fx
 docker exec -d "$CONTAINER_NAME" python3 -m http.server 8766 --bind 127.0.0.1 --directory /tmp/fx
 for i in $(seq 1 10); do
@@ -261,6 +290,20 @@ post_any /browser/select "{$S,\"ref\":\"@$RELOADS\",\"value\":\"Oldest\"}"
 assert_json "a select that reloads the page succeeds" ".navigated" "true"
 post_any /browser/click "{$S,\"ref\":\"@$NATIVE\"}"
 assert_contains "a ref from the replaced document is named" ".error" 'on the previous page load'
+# Read back by the rule the request asked by, and a select its page empties
+# is still a select (review of #2261).
+post /browser/open "{$S,\"url\":\"$FX/select2.html\",\"location\":\"container\"}"
+post /browser/snapshot "{$S,\"interactive\":true,\"compact\":true}"
+REVERT=$(ref_of 'combobox "Revert"')
+CLEARS=$(ref_of 'combobox "Clears"')
+EMPTIES=$(ref_of 'combobox "Empties"')
+post_any /browser/select "{$S,\"ref\":\"@$REVERT\",\"value\":\"CA\",\"by\":\"value\"}"
+assert_json "by value: a label equal to the value is not the request" ".success" "false"
+assert_contains "by value: says what the value is" ".error" 'still "NY"; requested value "CA"'
+post_any /browser/select "{$S,\"ref\":\"@$CLEARS\",\"value\":\"b\"}"
+assert_contains "a select its page emptied is not a widget" ".error" 'has no options afterwards'
+post_any /browser/select "{$S,\"ref\":\"@$EMPTIES\",\"value\":\"b\"}"
+assert_contains "an emptied select with a value before is not a commit" ".error" 'has no options afterwards (its value is ""'
 
 # The harness reads the top page while the agent has a frame selected (0.45, #2738).
 post /browser/open "{$S,\"url\":\"$FX/frame.html\",\"location\":\"container\"}"
@@ -288,6 +331,37 @@ post /browser/snapshot "{$S,\"interactive\":true,\"compact\":true}"
 assert_json "the status line is the top page's with a ref-selected frame" ".page.title" "Top page"
 post_any /browser/eval "{$S,\"script\":\"location.href\"}"
 assert_contains "a ref-selected frame is still selected after an in-frame snapshot" ".output" '8766/inner.html'
+post_any /browser/run "{$S,\"args\":[\"frame\",\"main\"]}"
+# Nested frames: the CLI resolves a selector inside the frame selected before
+# it, and the probes select the same frames again (review of #2261).
+post /browser/open "{$S,\"url\":\"$FX/nest.html\",\"location\":\"container\"}"
+post_any /browser/run "{$S,\"args\":[\"frame\",\"#outer\"]}"
+post_any /browser/run "{$S,\"args\":[\"frame\",\"iframe.x\"]}"
+post /browser/snapshot "{$S,\"interactive\":true,\"compact\":true}"
+assert_json "the status line is the top page's with a nested frame" ".page.title" "Nest top"
+post_any /browser/eval "{$S,\"script\":\"location.pathname\"}"
+assert_contains "a nested frame whose selector the top page also matches stays selected" ".output" '/nested.html'
+post_any /browser/run "{$S,\"args\":[\"frame\",\"main\"]}"
+post_any /browser/run "{$S,\"args\":[\"frame\",\"#outer\"]}"
+post_any /browser/run "{$S,\"args\":[\"frame\",\"#only-nested\"]}"
+post /browser/snapshot "{$S,\"interactive\":true,\"compact\":true}"
+post_any /browser/eval "{$S,\"script\":\"location.pathname\"}"
+assert_contains "a nested frame the top page has no match for stays selected" ".output" '/nested.html'
+# The target past an option, and a selection in a batch whose later command fails.
+post_any /browser/run "{$S,\"args\":[\"frame\",\"main\"]}"
+post_any /browser/run "{$S,\"args\":[\"frame\",\"--json\",\"#outer\"]}"
+post /browser/snapshot "{$S,\"interactive\":true,\"compact\":true}"
+post_any /browser/eval "{$S,\"script\":\"location.pathname\"}"
+assert_contains "frame --json #outer stays selected" ".output" '/outer.html'
+post_any /browser/run "{$S,\"args\":[\"frame\",\"main\"]}"
+post_any /browser/run "{$S,\"args\":[\"batch\",\"frame #outer\",\"get text #missing\"]}"
+assert_json "the batch reports its failed command" ".success" "false"
+assert_contains "the batch output keeps the CLI's results" ".error" 'Element not found'
+post /browser/snapshot "{$S,\"interactive\":true,\"compact\":true}"
+post_any /browser/eval "{$S,\"script\":\"location.pathname\"}"
+assert_contains "a selection a failed batch made stays selected" ".output" '/outer.html'
+post_any /browser/run "{$S,\"args\":[\"frame\",\"--hide-scrollbars\",\"false\",\"#outer\"]}"
+assert_contains "a frame command with two targets is refused" ".error" '`frame` takes one target'
 post_any /browser/run "{$S,\"args\":[\"frame\",\"main\"]}"
 
 post /browser/close "{$S}"

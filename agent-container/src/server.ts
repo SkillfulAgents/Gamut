@@ -819,13 +819,14 @@ const execFileAsync = promisify(execFile);
 import { resolveRunCommandArgs, runCommandRefusal, runCommands } from './browser-command-args';
 import { validatePressKey } from './press-key';
 import { prepareEvalScript, finalizeEvalOutput, evalErrorHint } from './eval-script';
-import { judgeSelectCommit, parseSelectOptions, targetOptionMatches, selectRefusalText, SELECT_COMMIT_SETTLE_MS } from './select-verify';
+import { judgeSelectCommit, parseSelectOptions, selectRefusalText, SELECT_COMMIT_SETTLE_MS } from './select-verify';
 import { classifyWaitTarget, WAIT_PAGE_PROBE_SCRIPT, parseWaitPageProbe } from './wait-target';
 
 /** Budget for the page probe around a wait — independent of the exec ceiling. */
 const WAIT_PAGE_PROBE_TIMEOUT_MS = 3000;
 import { resolveCommittedValue } from './field-value-readback';
-import { topFrameScript, ranInFrame, stepOutOfFrame, frameSelectionOf } from './top-frame-probe';
+import { topFrameScript, ranInFrame, stepOutOfFrame } from './top-frame-probe';
+import { frameTargetOf, nextFramePath, runFrameBatch } from './frame-selection';
 import { capBrowserOutput, redactCdpUrls, describeExecFailure, commandWarnings, cliJsonError, extractScreenshotPath, navigationNetError, navigationLoadTimeoutMs, BROWSER_EXEC_TIMEOUT_MS, MAX_BROWSER_OUTPUT_CHARS, MAX_SNAPSHOT_RAW_CHARS, MAX_BROWSER_ERROR_CHARS } from './browser-output';
 import { capSnapshot, capReadText, compactWithText, countRefs, formatIframePlaceholders, formatTextFooter, THIN_TREE_REFS } from './snapshot-format';
 import { observerScript, parseObservation, EMPTY_OBSERVATION, PREVIEW_CHARS, THIN_TREE_PREVIEW_CHARS, type PageObservation } from './page-observer';
@@ -895,7 +896,7 @@ async function probeTopFrame(s: BrowserSession, script: string, opts: BrowserExe
   if (!ranInFrame(r.stdout)) {
     // On the top frame: any frame the agent selected has been left (a
     // navigation, a tab change or a removed frame resets it in the CLI).
-    s.frame = null;
+    s.framePath = [];
     return r;
   }
   return stepOutOfFrame(s, script, (args) => execBrowser(args, s, { ...opts, withinFrameStep: true }));
@@ -2680,7 +2681,19 @@ app.post('/browser/select', async (c) => {
       return r.exitCode === 0 ? r.stdout.trim() : null;
     };
 
+    // The target's options as the CLI reads them through the ref (its inner
+    // HTML): none when the read fails.
+    const readOptions = async (): Promise<ReturnType<typeof parseSelectOptions> | null> => {
+      const html = await execBrowser(['get', 'html', body.ref], s);
+      return html.exitCode === 0 ? parseSelectOptions(html.stdout) : null;
+    };
+
     const before = await readValue();
+    // A native <select> has <option>s inside it before the select; a
+    // combobox or listbox widget never has. Read before, because a change
+    // handler can empty the list (select-verify.ts). Null: not known.
+    const optionsBefore = await readOptions();
+    const native = optionsBefore === null ? null : optionsBefore.length > 0;
 
     // The value after `--`: an option text such as "-- Select --" or "-v" is
     // a value, not a flag.
@@ -2704,28 +2717,11 @@ app.post('/browser/select', async (c) => {
       return c.json({ success: true, navigated: true, digest, settleMs });
     }
 
-    const after = await readValue();
-
-    // Unchanged value that is not the requested string: the agent may have
-    // asked by label for the option that was already selected, or the target
-    // is a combobox or listbox the CLI operated by clicking its option, which
-    // has no value. Read ITS option list: a probe over every <select> on the
-    // page could be satisfied by a different dropdown.
-    let options: ReturnType<typeof parseSelectOptions> | null = null;
-    if (after === null || (after === before && after !== body.value)) {
-      // Through the same ref the select and the value read used. No page
-      // script: a page-wide search, a focused element or the element at the
-      // target's rectangle can all be a different dropdown (each verified the
-      // wrong one in review).
-      const html = await execBrowser(['get', 'html', body.ref], s);
-      options = html.exitCode === 0 ? parseSelectOptions(html.stdout) : null;
-    }
-
-    if (options !== null && options.length === 0) {
-      // No <option>s: a combobox or listbox the CLI opened and picked the
-      // matching role=option in. There is no value to read back; its own
-      // tree line is (what a combobox shows, a listbox's selected options),
-      // and it becomes the baseline.
+    // A combobox or listbox the CLI opened and picked the matching
+    // role=option in: there is no value to read back; its own tree line is
+    // (what a combobox shows, a listbox's selected options), and it becomes
+    // the baseline.
+    const answerWidget = async () => {
       const tree = await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
       const id = body.ref.replace(/^@/, '');
       const lines = tree.exitCode === 0 ? parseTreeRefs(tree.stdout).lines : null;
@@ -2737,11 +2733,25 @@ app.post('/browser/select', async (c) => {
       if (tree.exitCode === 0 && digest) s.trees.set(digest.url, tree.stdout, 'action', Date.now(), docStart);
       notifyBrowserAction();
       return c.json({ success: true, widget: true, settleMs, ...(shows !== undefined && { shows }), ...(selected.length > 0 && { selected }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(downloads && { downloads }) });
-    }
+    };
+    if (native === false) return answerWidget();
 
-    const labelMatches = after !== null && after === before && after !== body.value
-      && options !== null && targetOptionMatches(options, body.value, after);
-    const judgement = judgeSelectCommit(body.value, before, after, labelMatches);
+    const after = await readValue();
+
+    // The read-back value is the request itself, unless the request was by
+    // label. Otherwise ITS option list says which option holds the value:
+    // a probe over every <select> on the page could be satisfied by a
+    // different dropdown. Through the same ref the select and the value
+    // read used, and no page script: a page-wide search, a focused element
+    // or the element at the target's rectangle can all be a different
+    // dropdown (each verified the wrong one in review).
+    const valueIsRequest = after !== null && after === body.value && body.by !== 'label';
+    const options = valueIsRequest ? null : await readOptions();
+    // Not known before (the ref was restored for the select): an element with
+    // no <option>s now is taken for a widget, as nothing says otherwise.
+    if (native === null && options !== null && options.length === 0) return answerWidget();
+
+    const judgement = judgeSelectCommit(body.value, body.by, before, after, options);
     if (!judgement.ok) {
       return c.json({ error: judgement.reason, success: false }, 500);
     }
@@ -2965,8 +2975,12 @@ app.post('/browser/run', async (c) => {
 
     const opensTab = commands.some(command => command[0]?.toLowerCase() === 'tab' && command[1]?.toLowerCase() === 'new');
     const tabOpened = opensTab ? await prepareNewTabWindow(s) : null;
+    // A batch that selects frames runs in parts, so the frame path follows
+    // the selections that ran (frame-selection.ts).
+    const selectsFrames = commandArgs[0].toLowerCase() === 'batch' && commands.some(command => frameTargetOf(command) !== null);
     const startedAt = await downloadsWatched();
-    const result = await execBrowser(commandArgs, s);
+    const framed = selectsFrames ? await runFrameBatch(s.framePath, commandArgs, (args) => execBrowser(args, s)) : null;
+    const result = framed ? framed.result : await execBrowser(commandArgs, s);
     await tabOpened?.();
     if (result.exitCode === 0 && closes?.closesOwnTabAt != null) await moveOffClosedTab(s, closes.closesOwnTabAt);
     const verb = commandArgs[0].toLowerCase();
@@ -2977,13 +2991,13 @@ app.post('/browser/run', async (c) => {
     const listsTabs = verb.startsWith('tab') && (commandArgs.length === 1 || tabVerb === 'list');
     const keepsTab = tabVerb === 'keep';
     const navigates = (verb.startsWith('tab') && !listsTabs && !keepsTab) || ['back', 'forward', 'reload', 'open', 'goto', 'navigate'].includes(verb);
-    if (result.exitCode === 0) {
-      // A navigation or a tab change leaves the CLI on the top frame; a
-      // `frame` command (alone or in a batch) selects the agent's frame.
-      const selection = frameSelectionOf(commands);
-      if (selection !== undefined) s.frame = selection;
-      else if (navigates) s.frame = null;
-    }
+    // A `frame` command selects a frame from the one selected before it; a
+    // navigation or a tab change leaves the CLI on the top frame.
+    const frameTarget = frameTargetOf(commandArgs);
+    if (framed) s.framePath = framed.path;
+    else if (frameTarget !== null) {
+      if (result.exitCode === 0) s.framePath = nextFramePath(s.framePath, frameTarget);
+    } else if (result.exitCode === 0 && navigates) s.framePath = [];
     // A navigation Chrome answered with its own error page still happened:
     // `tab new <dead url>` leaves a new tab in front. The error stands, and
     // the bookkeeping below runs as for a success, so the tab is reported now

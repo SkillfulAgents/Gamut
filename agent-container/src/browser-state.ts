@@ -33,11 +33,12 @@ export class BrowserSession {
   /** The ids the session had before (renameBrowserSession): what was keyed to it then is still its own. */
   readonly formerIds = new Set<string>()
   /**
-   * The frame the agent selected with `frame <target>` (browser_run), as it
-   * named it; null for the top frame. Cleared when a probe finds the instance
-   * back on the top frame (a navigation or a tab change resets it).
+   * The frames the agent selected with `frame <target>` (browser_run), as it
+   * named them, outermost first (frame-selection.ts); empty on the top frame.
+   * Cleared when a probe finds the instance back on the top frame (a
+   * navigation or a tab change resets it).
    */
-  frame: string | null = null
+  framePath: string[] = []
   /** Held while the harness steps out of the agent's frame to read the top page (top-frame-probe.ts). */
   frameStep: Promise<void> | null = null
 

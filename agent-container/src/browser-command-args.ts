@@ -164,11 +164,30 @@ function instanceFlagRefusal(flag: string): string {
   return `\`${flag}\` is an agent-browser option that chooses the browser, instance or tab a command runs in, or how it launches; browser_run always runs in this session's own, so it is not available. To pass "${flag}" as text (a value to fill, a selector), put it after \`--\`.`;
 }
 
+/**
+ * The targets a `frame` command names: its arguments that are not options,
+ * and everything after `--`. The CLI takes `frame --json #outer` as #outer.
+ */
+export function frameTargetsOf(command: string[]): string[] {
+  const args = command.slice(1);
+  const dash = args.indexOf('--');
+  const before = dash === -1 ? args : args.slice(0, dash);
+  return [...before.filter((arg) => !arg.startsWith('-')), ...(dash === -1 ? [] : args.slice(dash + 1))];
+}
+
 // Why browser_run refuses one CLI command, or null.
 function refuseCommand(command: string[]): string | null {
   const verb = command[0]?.toLowerCase();
   const flag = instanceFlagOf(command);
   if (flag) return instanceFlagRefusal(flag);
+  // The harness follows the frame a session selects (frame-selection.ts): with
+  // an option that takes a value, which argument is the target is not known.
+  if (verb === 'frame') {
+    const targets = frameTargetsOf(command);
+    if (targets.length > 1) {
+      return `\`frame\` takes one target (a CSS selector, a ref such as @e5, or main); this names ${targets.length}: ${targets.map((t) => JSON.stringify(t)).join(', ')}. Options other than --json go on another command, and a target that starts with "-" goes after \`--\`.`;
+    }
+  }
   // Every session's instance attaches over CDP, and the CLI refuses
   // `download` on such a connection (0.42+): it cannot name a file there.
   if (verb === 'download') {

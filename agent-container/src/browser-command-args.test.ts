@@ -46,6 +46,14 @@ describe('runCommandRefusal', () => {
     expect(runCommandRefusal(['fill', '#q', '-p'])).toMatch(/put it after `--`/)
   })
 
+  it('refuses a frame command that names more than one target: which one the CLI selects is not known', () => {
+    expect(runCommandRefusal(['frame', '--hide-scrollbars', 'false', '#outer'])).toMatch(/`frame` takes one target .* this names 2: "false", "#outer"/)
+    expect(runCommandRefusal(['batch', 'frame #a #b'])).toMatch(/`frame` takes one target/)
+    expect(runCommandRefusal(['frame', '--json', '#outer'])).toBeNull()
+    expect(runCommandRefusal(['frame', '--', '-odd-id'])).toBeNull()
+    expect(runCommandRefusal(['frame', 'main'])).toBeNull()
+  })
+
   it('lets those words through as text after --, and leaves output options alone', () => {
     expect(runCommandRefusal(['fill', '#q', '--', '--session'])).toBeNull()
     expect(runCommandRefusal(['eval', 'document.title === "--session"'])).toBeNull()
