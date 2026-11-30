@@ -401,26 +401,35 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
     await app.boot(this.env)
     // A replaced instance in this isolate shut the services down for good, so here this one would
     // start none. It starts over instead, which can bring it up in another isolate.
-    if (app.backgroundServicesShutDown()) {
-      const error = new Error('The background services of this isolate were shut down by a replaced instance')
-      captureException(error, { tags: { component: 'task-manager', operation: 'start-services' } })
-      this.ctx.abort(error.message)
-    }
+    if (app.backgroundServicesShutDown()) this.startOver('start-services')
     await app.startBackgroundServices()
-    this.liveCheck = setInterval(() => this.checkLive(app.stopBackgroundServices), CHECK_EVERY_MS)
+    this.liveCheck = setInterval(() => this.checkLive(app), CHECK_EVERY_MS)
   }
 
-  private checkLive(stopServices: () => Promise<void>): void {
+  private checkLive(app: Pick<typeof import('../boot'), 'stopBackgroundServices' | 'backgroundServicesShutDown'>): void {
     try {
       this.ctx.storage.sql.exec('INSERT INTO live_check (id, checked_at) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET checked_at = excluded.checked_at', Date.now())
     } catch (error) {
       console.warn('[task-manager] storage refused a write: a newer instance replaced this one, so its background services stop', error)
       this.stopDispatch()
-      serving.run(this, stopServices).catch((stopError: unknown) => {
+      serving.run(this, app.stopBackgroundServices).catch((stopError: unknown) => {
         console.error('[task-manager] stopping the background services failed:', stopError)
         captureException(stopError, { tags: { component: 'task-manager', operation: 'stop-replaced-services' } })
       })
+      return
     }
+    // This instance is the live one. A replaced instance in this isolate can still shut down the
+    // services they share after this one started them, and then this one runs with none.
+    if (app.backgroundServicesShutDown()) {
+      this.stopDispatch()
+      this.startOver('check-live')
+    }
+  }
+
+  private startOver(operation: string): void {
+    const error = new Error('The background services of this isolate were shut down by a replaced instance')
+    captureException(error, { tags: { component: 'task-manager', operation } })
+    this.ctx.abort(error.message)
   }
 
   /**

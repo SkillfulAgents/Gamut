@@ -472,6 +472,25 @@ describe('TaskManagerDurableObject after a deploy', () => {
     expect(app.startBackgroundServices).not.toHaveBeenCalled()
   })
 
+  it('starts over when a replaced instance shuts the services down in its isolate after this one started them', async () => {
+    const { object } = testObject()
+    managerFor(object)
+    const abort = vi.fn()
+    Object.assign((object as unknown as { ctx: object }).ctx, { abort })
+    await object.alarm()
+    app.stopBackgroundServices.mockClear()
+
+    // The replaced instance in the same isolate finds itself replaced and shuts the shared services down.
+    app.backgroundServicesShutDown.mockReturnValue(true)
+    try {
+      await vi.advanceTimersByTimeAsync(10_000)
+    } finally {
+      app.backgroundServicesShutDown.mockReturnValue(false)
+    }
+    expect(abort).toHaveBeenCalledOnce()
+    expect(app.stopBackgroundServices).not.toHaveBeenCalled()
+  })
+
   it("lets the rest of the isolate go on scheduling after a replaced instance stopped its services", async () => {
     const { object: replaced, sql } = testObject()
     const { object: live } = testObject()
