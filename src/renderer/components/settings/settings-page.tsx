@@ -23,7 +23,6 @@ import { useIsMobile } from '@renderer/hooks/use-mobile'
 import { isElectron, getPlatform } from '@renderer/lib/env'
 import { useFullScreen } from '@renderer/hooks/use-fullscreen'
 import { openExternalUrl } from '@renderer/lib/open-external'
-import { cn } from '@shared/lib/utils/cn'
 
 export interface SettingsPageSection {
   id: string
@@ -41,12 +40,6 @@ export interface SettingsPageSectionGroup {
   label?: string
   sections: SettingsPageSection[]
 }
-
-/**
- * The page under the settings cards: a step darker than the cards (`bg-background`) in both themes, so they lift
- * off it. Light is the canvas under Agent Home (#fafafa); dark sits under its 10% cards, which that canvas matches.
- */
-const SETTINGS_PAGE_BG = 'bg-canvas dark:bg-[#141414]'
 
 /**
  * Lets the active section suppress the default SettingsPage header (title +
@@ -303,7 +296,7 @@ function SettingsPageContent({
     }
 
     return (
-      <div className={cn('flex h-screen w-full flex-col pt-[env(safe-area-inset-top)]', SETTINGS_PAGE_BG)}>
+      <div className="flex h-screen w-full flex-col bg-canvas-sunken pt-[env(safe-area-inset-top)]">
         <div className="flex items-center h-12 shrink-0 px-2 border-b">
           <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setMobileView('menu')}>
             <AnimatedNavIcon name="back" className="h-4 w-4" />
@@ -390,7 +383,8 @@ function SettingsPageContent({
           ))}
         </SidebarContent>
       </Sidebar>
-      <SidebarInset className={cn('min-w-0', SETTINGS_PAGE_BG)}>
+      {/* The page sits a step under the settings cards (`bg-background`), so they lift off it. */}
+      <SidebarInset className="min-w-0 bg-canvas-sunken">
         <div className="h-12 shrink-0 app-drag-region" />
         <SettingsPageContainer fullWidth={contentFullWidth}>
           {!headerHidden && (
