@@ -931,12 +931,15 @@ import {
   importAgentFromTemplate,
   hasOnboardingSkill,
   getAgentTemplatePrompt,
+  installAgentFromSkillset,
 } from '@shared/lib/services/agent-template-service'
 import {
   deleteSkill,
   exportSkill,
   importSkillFromZip,
+  installSkillFromSkillset,
 } from '@shared/lib/services/skillset-service'
+import { DEFAULT_PUBLIC_SKILLSET } from '@shared/lib/skillset-provider/default-public-skillset'
 import type { ApiAgent } from '@shared/lib/types/api'
 import { getAgent, getAgentRecord, getAgentWithListing, getAgentWithStatus, listAgentsToList, listAgentsWithStatus, updateAgentAvatar } from '@shared/lib/services/agent-service'
 import { countMembersWithMinRole, countOtherMembers, listAgentMembers } from '@shared/lib/services/agent-members-service'
@@ -2300,6 +2303,54 @@ describe('POST /api/agents/generate-name', () => {
     })
 
     await expect(res.json()).resolves.toEqual({ name: 'Lead Finder' })
+  })
+})
+
+describe('skillset install paths stay inside the skillset', () => {
+  let app: ReturnType<typeof createApp>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    app = createApp()
+    mockRuntimeSettings.mockReturnValue({
+      container: {},
+      skillsets: [DEFAULT_PUBLIC_SKILLSET],
+    } as never)
+  })
+
+  afterEach(() => {
+    mockRuntimeSettings.mockReset()
+    mockRuntimeSettings.mockReturnValue({ container: {}, skillsets: [], app: { configuredPasswordManagers: ['apple-passwords'] } })
+  })
+
+  it('refuses an agent template path that climbs out of the skillset', async () => {
+    const res = await postJson(app, '/api/agents/install-from-skillset', {
+      skillsetId: DEFAULT_PUBLIC_SKILLSET.id,
+      agentPath: '../../agents/other-agent/workspace',
+    })
+
+    expect(res.status).toBe(400)
+    expect(installAgentFromSkillset).not.toHaveBeenCalled()
+  })
+
+  it('refuses a skill path that climbs out of the skillset', async () => {
+    const res = await postJson(app, '/api/agents/test-agent/skills/install', {
+      skillsetId: DEFAULT_PUBLIC_SKILLSET.id,
+      skillPath: '../../agents/other-agent/workspace/SKILL.md',
+    })
+
+    expect(res.status).toBe(400)
+    expect(installSkillFromSkillset).not.toHaveBeenCalled()
+  })
+
+  it('still installs a skill whose path is inside the skillset', async () => {
+    const res = await postJson(app, '/api/agents/test-agent/skills/install', {
+      skillsetId: DEFAULT_PUBLIC_SKILLSET.id,
+      skillPath: 'skills/web-search/SKILL.md',
+    })
+
+    expect(res.status).toBe(200)
+    expect(installSkillFromSkillset).toHaveBeenCalledWith('test-agent', expect.anything(), 'skills/web-search/SKILL.md', 'skills/web-search/SKILL.md', '0.0.0')
   })
 })
 
