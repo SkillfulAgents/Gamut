@@ -7,7 +7,7 @@ import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { backgroundSettled } from '@shared/lib/background'
 import { removeGithubSync } from './github-sync'
 import { GithubMountableVolume } from './github-mountable-volume'
-import { blobSha, loadSyncState } from './github-sync-state'
+import { blobSha, loadSyncState, volumeFolder } from './github-sync-state'
 import { VolumeError } from './volume-error'
 import { githubTreeSchema, type GithubVolumeConfig } from './github-schema'
 import { markerLabel } from './github-merge'
@@ -71,10 +71,10 @@ async function setup(files: Record<string, string | Buffer> = { 'notes.txt': 'ke
   const volume = new GithubMountableVolume(row.id, row.name, row.config, row.id, 'writer')
   const sync = volume.sync
   if (start) await sync.run()
-  const copy = (name = '') => path.join(sync.local.config.path, name)
+  const copy = (name = '') => path.join(volumeFolder(row.id), 'copy', name)
   const write = (name: string, text: string) => volume.write(name, new Blob([text]).stream())
   const text = async (name: string) => new Response(await (await volume.read(name)).stream()).text()
-  return { row, volume, sync, copy, write, text, read: (name = 'notes.txt') => fs.readFile(copy(name)), state: () => loadSyncState(sync.folder) }
+  return { row, volume, sync, copy, write, text, read: (name = 'notes.txt') => fs.readFile(copy(name)), state: () => loadSyncState(volumeFolder(row.id)) }
 }
 
 it('tells the agent once what writing to a GitHub drive does', () => {
@@ -109,7 +109,7 @@ it('names both first-copy clashes, clears on a clean snapshot, and keeps serving
 
 it('pulls only changed paths, including mode-only changes, deletes, and file/folder replacements', async () => {
   const { sync, copy, read } = await setup({ 'notes.txt': 'kept', executable: 'same', changed: 'old', constructor: 'deleted', file: 'old', 'folder/child': 'old' }, { start: false })
-  const pull = path.join(sync.folder, 'pull')
+  const pull = path.join(volumeFolder('volume'), 'pull')
   await fs.mkdir(pull, { recursive: true }); await fs.writeFile(path.join(pull, 'interrupted'), 'old')
   await sync.loaded
   await expect(fs.stat(pull)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -356,9 +356,9 @@ it('finishes a pull a crash interrupted, after a restart, without changing what 
 })
 
 it('refuses to copy a drive again when its sync state is gone but it holds edits', async () => {
-  const { row, sync, write, copy } = await setup()
+  const { row, write, copy } = await setup()
   await write('notes.txt', 'edited')
-  await fs.rm(path.join(sync.folder, 'sync.json'))
+  await fs.rm(path.join(volumeFolder('volume'), 'sync.json'))
   vi.resetModules()
   const { GithubMountableVolume: RestartedVolume } = await import('./github-mountable-volume')
   const { removeGithubSync: removeRestartedSync } = await import('./github-sync')
@@ -501,7 +501,7 @@ it('keeps the folder listings of a walk for the next one, and drops them when th
   client.githubTree.mockImplementation(async (config, sha, known: GithubTrees) => { known.clear(); return listing(config, sha, known) })
   head = 'c'.repeat(40)
   await sync.run()
-  await expect(fs.stat(path.join(sync.folder, 'trees.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(fs.stat(path.join(volumeFolder('volume'), 'trees.json'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
 it('fetches export-ignore omissions and export-subst bytes by blob sha', async () => {
@@ -516,7 +516,7 @@ it('fetches export-ignore omissions and export-subst bytes by blob sha', async (
 it('removes the folder and releases the owner', async () => {
   const { row, sync } = await setup()
   await removeGithubSync(row.id)
-  await expect(fs.stat(sync.folder)).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(fs.stat(volumeFolder('volume'))).rejects.toMatchObject({ code: 'ENOENT' })
   await expect(sync.ready()).rejects.toMatchObject({ code: 'not-found' })
   expect(new GithubMountableVolume(row.id, row.name, row.config).sync).not.toBe(sync)
 })
@@ -688,8 +688,8 @@ it('holds a write onto a path GitHub tracks as a link', async () => {
 
 it('refuses to load unreadable edits instead of forgetting them', async () => {
   const { sync } = await setup(undefined, { start: false })
-  await fs.mkdir(sync.folder, { recursive: true })
-  await fs.writeFile(path.join(sync.folder, 'edits.json'), '{"version":1,')
+  await fs.mkdir(volumeFolder('volume'), { recursive: true })
+  await fs.writeFile(path.join(volumeFolder('volume'), 'edits.json'), '{"version":1,')
   await expect(sync.loaded).rejects.toThrow()
 })
 
@@ -748,7 +748,7 @@ it('refuses to move a file with a conflict until it is resolved', async () => {
 it('keeps a version a merge may need on disk, not in memory, and drops it once GitHub has it', async () => {
   const { sync, write } = await setup({ 'notes.txt': 'one\n' })
   await write('notes.txt', 'two\n')
-  const versions = path.join(sync.folder, 'versions')
+  const versions = path.join(volumeFolder('volume'), 'versions')
   expect(await fs.readdir(versions)).toEqual([blobSha(Buffer.from('two\n'))])
   await sync.run(true)
   await backgroundSettled()

@@ -5,7 +5,7 @@ import { createReadStream } from 'node:fs'
 import { getDataDir } from '@shared/lib/config/data-dir'
 import { readJsonFileStrict, writeFileAtomic, writeJsonFileAtomic } from '@shared/lib/utils/file-storage'
 import type { GithubTrees } from './github-client'
-import { githubSyncStateSchema, githubTreesSchema, type SyncState } from './github-schema'
+import { githubSyncStateSchema, githubTreesSchema, type GithubEdits, type SyncState } from './github-schema'
 
 export function volumeFolder(id: string): string {
   return path.join(getDataDir(), 'volumes', id)
@@ -13,6 +13,10 @@ export function volumeFolder(id: string): string {
 
 export function emptySyncState(): SyncState {
   return { version: 1, base: null, files: {} }
+}
+
+export function emptyEdits(): GithubEdits {
+  return { version: 1, unpushed: {}, held: {}, stopped: null, ignores: [], links: [], blocked: {}, markers: {} }
 }
 
 export function loadSyncState(folder: string): Promise<SyncState> {
