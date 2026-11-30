@@ -33,7 +33,7 @@ import {
   X,
 } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
-import { SETTINGS_CARD_CLASS } from './setting-row'
+import { SettingsCard } from './setting-row'
 import { SettingsHeaderActions } from './settings-page'
 
 /**
@@ -271,16 +271,16 @@ export function SkillsetsTab() {
       <AddSkillsetDialog open={adding} onOpenChange={setAdding} />
 
       {isLoading ? (
-        <div className={cn(SETTINGS_CARD_CLASS, 'flex items-center gap-2 py-3 px-4 text-[11px] text-muted-foreground')}>
+        <SettingsCard className="flex items-center gap-2 py-3 px-4 text-[11px] text-muted-foreground">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
           Loading skillsets…
-        </div>
+        </SettingsCard>
       ) : !skillsets || skillsets.length === 0 ? (
-        <div className={cn(SETTINGS_CARD_CLASS, 'py-3 px-4 text-[11px] text-muted-foreground')} data-testid="skillsets-empty">
+        <SettingsCard className="py-3 px-4 text-[11px] text-muted-foreground" data-testid="skillsets-empty">
           No skillsets yet. Add a skillset repository to discover and install skills for your agents.
-        </div>
+        </SettingsCard>
       ) : (
-        <div className={SETTINGS_CARD_CLASS} data-testid="skillsets-list">
+        <SettingsCard data-testid="skillsets-list">
           {skillsets.map((ss) => (
             <div key={ss.id} className="py-3 px-4" data-testid="skillset-row">
               <div className="flex items-center gap-3">
@@ -409,7 +409,7 @@ export function SkillsetsTab() {
               )}
             </div>
           ))}
-        </div>
+        </SettingsCard>
       )}
     </div>
   )
