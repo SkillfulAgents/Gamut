@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { ApiAgentWidget } from '@shared/lib/widgets/widget-schema'
+import { underActorTransport } from '@shared/lib/agent-actor/testing/via-test-transport'
 
 const mocks = vi.hoisted(() => ({
   listWidgets: vi.fn<() => Promise<ApiAgentWidget[]>>(),
@@ -174,7 +175,9 @@ describe('widgetRefreshService', () => {
     expect(await widgetRefreshService.isRefreshing(AGENT, 'macros')).toBe(false)
   })
 
-  it('a call arriving while a refresh completes joins it instead of running the script again', async () => {
+  // Only a caller in the actor's own process can arrive in this window: it is inside the actor,
+  // which ends the refresh itself. A call across a wire lands after it, and starts the next refresh.
+  it.skipIf(underActorTransport)('a call arriving while a refresh completes joins it instead of running the script again', async () => {
     // The second caller asks in the window between the container answering
     // and the refresh being recorded as over: start-or-join is one step.
     let second: Promise<unknown> | undefined
