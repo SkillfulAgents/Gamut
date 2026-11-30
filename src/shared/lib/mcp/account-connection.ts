@@ -121,10 +121,8 @@ class AccountMcpConnection implements McpConnection {
     if (this.row.authType !== 'none') {
       if (this.row.tokenExpiresAt && this.row.tokenExpiresAt.getTime() < Date.now() && this.row.refreshToken) {
         accessToken = await refreshTokenOnce(this.row)
-        if (!accessToken) {
-          await this.markAuthRequired('Token refresh failed')
-          return { ok: false }
-        }
+        if (!accessToken) accessToken = await this.tokenAfterFailedRefresh(this.row.refreshToken)
+        if (!accessToken) return { ok: false }
       }
       if (!accessToken) {
         await this.markAuthRequired('MCP server has no access token configured')
@@ -139,6 +137,28 @@ class AccountMcpConnection implements McpConnection {
     await db.update(remoteMcpServers).set({ status: 'auth_required', errorMessage: message, updatedAt: new Date() })
       .where(eq(remoteMcpServers.id, this.row.id))
     this.row = { ...this.row, status: 'auth_required' }
+  }
+
+  /**
+   * After a failed refresh: asks for a reconnect only while the row still holds the refresh
+   * token that was used, in one statement. A server that rotates refresh tokens refuses a
+   * second refresh with the old one, so when another process refreshed first, or the user
+   * reconnected, the row holds a newer token and that one is returned.
+   */
+  private async tokenAfterFailedRefresh(usedRefreshToken: string): Promise<string | null> {
+    const marked = await db.update(remoteMcpServers)
+      .set({ status: 'auth_required', errorMessage: 'Token refresh failed', updatedAt: new Date() })
+      .where(and(eq(remoteMcpServers.id, this.row.id), eq(remoteMcpServers.refreshToken, usedRefreshToken)))
+      .run()
+    if (changesOf(marked)) {
+      this.row = { ...this.row, status: 'auth_required' }
+      return null
+    }
+    const stored = await loadAssignedMcp(this.agentSlug, this.row.id)
+    const expired = stored?.tokenExpiresAt && stored.tokenExpiresAt.getTime() <= Date.now()
+    if (stored?.accessToken && stored.status === 'active' && !expired) return stored.accessToken
+    await this.markAuthRequired('Token refresh failed')
+    return null
   }
 
   async recoverAuthorization(signal: AbortSignal, callerSessionId?: string): Promise<McpRecoveryResult> {
@@ -162,7 +182,7 @@ class AccountMcpConnection implements McpConnection {
 
 // Same-process callers share one refresh: the server may rotate the refresh
 // token, so a second POST of the old one can fail and mark the server auth_required.
-// Another process can still refresh at the same time (tokenRefreshedElsewhere).
+// Another process can still refresh at the same time (tokenAfterFailedRefresh).
 const refreshing = new Map<string, Promise<string | null>>()
 
 function refreshTokenOnce(mcp: Parameters<typeof tryRefreshToken>[0]): Promise<string | null> {
@@ -210,7 +230,7 @@ async function tryRefreshToken(mcp: {
       body,
     })
 
-    if (!res.ok) return await tokenRefreshedElsewhere(mcp.id, mcp.refreshToken)
+    if (!res.ok) return null
 
     const data = mcpRefreshResponseSchema.parse(await res.json())
 
@@ -219,8 +239,8 @@ async function tryRefreshToken(mcp: {
       ? new Date(now.getTime() + data.expires_in * 1000)
       : null
 
-    // Only over the refresh token this one used: a newer one stored meanwhile stays.
-    const saved = await db
+    // Stored whatever the row holds now: the pair a server issued last is the one it accepts.
+    await db
       .update(remoteMcpServers)
       .set({
         accessToken: data.access_token,
@@ -230,9 +250,7 @@ async function tryRefreshToken(mcp: {
         errorMessage: null,
         updatedAt: now,
       })
-      .where(and(eq(remoteMcpServers.id, mcp.id), eq(remoteMcpServers.refreshToken, mcp.refreshToken)))
-      .run()
-    if (!changesOf(saved)) return await tokenRefreshedElsewhere(mcp.id, mcp.refreshToken)
+      .where(eq(remoteMcpServers.id, mcp.id))
 
     await resumeMcpReauthWaits(mcp.id)
 
@@ -240,21 +258,4 @@ async function tryRefreshToken(mcp: {
   } catch {
     return null
   }
-}
-
-/**
- * The access token another process stored after refreshing with `usedRefreshToken` first, or
- * after a reconnect. A server that rotates refresh tokens refuses the second refresh with the
- * old one, and that refusal must not mark a working server as needing a reconnect.
- */
-async function tokenRefreshedElsewhere(mcpId: string, usedRefreshToken: string): Promise<string | null> {
-  const [row] = await db.select({
-    accessToken: remoteMcpServers.accessToken,
-    refreshToken: remoteMcpServers.refreshToken,
-    tokenExpiresAt: remoteMcpServers.tokenExpiresAt,
-    status: remoteMcpServers.status,
-  }).from(remoteMcpServers).where(eq(remoteMcpServers.id, mcpId)).limit(1)
-  if (!row?.accessToken || row.status !== 'active' || row.refreshToken === usedRefreshToken) return null
-  if (row.tokenExpiresAt && row.tokenExpiresAt.getTime() <= Date.now()) return null
-  return row.accessToken
 }
