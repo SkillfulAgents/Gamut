@@ -47,6 +47,9 @@
     /* The page under Agent Home and a session (ContentCanvas): the lightest grey a white panel on it still reads
        against, so the composer, the drawer's card and the home cards lift off it. Dark mode keeps its page. */
     --canvas: 0 0% 98%;
+    /* A page under panels that are themselves `bg-background` (the settings cards): a step darker than them in both
+       themes. Light is the canvas; dark needs its own step, since its canvas is the background. */
+    --canvas-sunken: 0 0% 98%;
     --foreground: 0 0% 3.9%;
     --card: 0 0% 100%;
     --card-foreground: 0 0% 3.9%;
@@ -105,6 +108,7 @@
   .dark {
     --background: 0 0% 10%;
     --canvas: 0 0% 10%;
+    --canvas-sunken: 0 0% 8%;
     --foreground: 0 0% 98%;
     --card: 0 0% 13%;
     --card-foreground: 0 0% 98%;
