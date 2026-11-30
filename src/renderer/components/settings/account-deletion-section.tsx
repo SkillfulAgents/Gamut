@@ -14,10 +14,9 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { RequestError } from '@shared/lib/tools/requests/request-error'
 import { useAccountDeletionStatus, useRequestAccountDeletion } from '@renderer/hooks/use-account-deletion'
+import { SettingsCard, SettingsSection } from './setting-row'
 
 // Shared with the Account tab's other sections.
-const CARD_CLASS = 'rounded-card border bg-background divide-y divide-border/50 overflow-hidden'
-const SECTION_HEADING = 'text-xs font-medium text-muted-foreground px-1'
 
 interface AccountDeletionSectionProps {
   /** The connected Gamut account's id: the account the request names. */
@@ -40,9 +39,8 @@ export function AccountDeletionSection({ userId, email }: AccountDeletionSection
   const sent = status.request?.accepted === true
 
   return (
-    <div className="space-y-2" data-testid="account-deletion-section">
-      <h3 className={SECTION_HEADING}>Account deletion</h3>
-      <div className={CARD_CLASS}>
+    <SettingsSection title="Account deletion" data-testid="account-deletion-section">
+      <SettingsCard>
         <div className="py-3 px-4">
           <div className="flex items-center gap-3">
             <div className="min-w-0 flex-1">
@@ -61,7 +59,7 @@ export function AccountDeletionSection({ userId, email }: AccountDeletionSection
               ) : (
                 <Button
                   size="sm"
-                  variant="outline"
+                  variant="soft"
                   className="text-destructive hover:text-destructive"
                   disabled={request.isPending}
                   onClick={() => setConfirming(true)}
@@ -93,7 +91,7 @@ export function AccountDeletionSection({ userId, email }: AccountDeletionSection
             </span>
           </div>
         )}
-      </div>
+      </SettingsCard>
 
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
@@ -117,6 +115,6 @@ export function AccountDeletionSection({ userId, email }: AccountDeletionSection
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </SettingsSection>
   )
 }

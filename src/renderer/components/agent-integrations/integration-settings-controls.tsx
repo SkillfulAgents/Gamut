@@ -42,7 +42,7 @@ export function ToggleRow({ label, helperText, checked, onCheckedChange, disable
  * Inline setting row: label (+ optional short description) on the left, control
  * on the right. Mirrors {@link ToggleRow}'s layout so selects and toggles line up.
  */
-export function SettingRow({ label, description, htmlFor, children }: {
+function IntegrationSettingRow({ label, description, htmlFor, children }: {
   label: string
   description?: string
   htmlFor?: string
@@ -130,9 +130,9 @@ export function SessionTimeoutSelect({ value, onCommit, disabled, id, descriptio
 
   if (layout === 'inline') {
     return (
-      <SettingRow label={TIMEOUT_LABEL} description={description} htmlFor={id}>
+      <IntegrationSettingRow label={TIMEOUT_LABEL} description={description} htmlFor={id}>
         {select}
-      </SettingRow>
+      </IntegrationSettingRow>
     )
   }
 

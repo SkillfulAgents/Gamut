@@ -135,10 +135,10 @@ describe('UsageTab', () => {
     expect(screen.getAllByText('claude-sonnet-4-6')).toHaveLength(2)
     expect(document.querySelector('[data-provider-icon="anthropic"]')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Agent' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Agent' }))
 
     expect(screen.getAllByText('Research Agent')).toHaveLength(2)
-    expect(screen.getByRole('button', { name: 'Agent' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('radio', { name: 'Agent' })).toHaveAttribute('aria-checked', 'true')
   })
 
   it('switches the daily chart between cost and token views', () => {
@@ -159,12 +159,12 @@ describe('UsageTab', () => {
     })
 
     render(<UsageTab />)
-    const tokensButton = screen.getByRole('button', { name: /tokens/i })
+    const tokensButton = screen.getByRole('radio', { name: /tokens/i })
 
     fireEvent.click(tokensButton)
 
-    expect(tokensButton).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: /cost/i })).toHaveAttribute('aria-pressed', 'false')
+    expect(tokensButton).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('radio', { name: /cost/i })).toHaveAttribute('aria-checked', 'false')
   })
 
   it('isolates a selected series and compares its metrics with the overall totals', () => {
