@@ -6,37 +6,51 @@
  * share, so a launch finds the browser the agent has instead of opening a
  * second one, and a stop releases it wherever it was opened.
  *
- * One record per agent and provider, kept until a stop takes it. It has no
- * expiry: a session that ended by itself is found out when the record is next
- * used, and replaced.
+ * One record per agent and provider. Every open and stop of that browser runs
+ * in the agent's turn, a lease over all processes: a session an open creates is
+ * recorded before a stop can look, and a session a stop releases stays recorded
+ * until the provider has answered. The record has no expiry: a session that
+ * ended by itself is found out when the record is next used, and replaced.
  */
-import { appState, defineNamespace, type Entry, type Revision } from '@shared/lib/app-state'
+import { appState, defineLease, defineNamespace, type LeaseHolding, type Revision } from '@shared/lib/app-state'
 import { liveSessionSchema } from './live-session-schema'
 import type { CloudBrowserProviderId } from './types'
 
-export interface RecordedSession {
-  readonly sessionId: string
-  /** The write that recorded it: a replacement lands only while the record is still this one. */
+/**
+ * What asking the provider to end a session came to. `failed`: the request did
+ * not get through (no answer, a 5xx, a 429, a credential the provider did not
+ * take), so the session may run on and another try may work; `refused`: any
+ * other answer, which another try would get again.
+ */
+export type ReleaseOutcome = 'released' | 'refused' | 'failed'
+
+export interface LiveSession {
+  /** The agent's browser; null while it has none. */
+  readonly sessionId: string | null
+  /** Sessions let go of whose release did not get through: the next stop asks again. */
+  readonly unreleased: readonly string[]
+}
+
+export interface RecordedSession extends LiveSession {
+  /** The write that recorded it: the next write lands only while the record is still this one. */
   readonly revision: Revision
 }
 
+/** The agent's turn. Renewed while its holder works, so it lapses only when the holder is gone. */
+const turns = defineLease({ name: 'claim:browser-session', ttlMs: 30_000 })
+/** An open or a stop waits out the other's turn, and a dead holder's lapse. */
+const TURN_WAIT_MS = 2 * 60_000
+
 export interface LiveSessions {
+  /** Runs `work` in the instance's turn, waiting while another open or stop has it. */
+  inTurn<T>(instanceId: string, work: (turn: LeaseHolding) => Promise<T>): Promise<T>
   read(instanceId: string): Promise<RecordedSession | null>
   /**
-   * Records `sessionId` as the instance's browser, only while the record is
-   * still `replacing` (null: while there is none). Refused, it answers with
-   * what another process recorded meanwhile.
+   * Writes `next` over `replacing` (null: while there is no record), or removes
+   * the record when `next` names no session. Throws when the record changed
+   * since: only a holder whose turn lapsed meets one.
    */
-  record(instanceId: string, sessionId: string, replacing: RecordedSession | null): Promise<{ recorded: true } | { recorded: false; current: RecordedSession | null }>
-  /**
-   * Removes the record and returns its session, once: of competing stops, one
-   * gets it. With `only`, the record is taken only while it names that
-   * session, so a process letting go of what it opened leaves alone a browser
-   * the agent got since.
-   */
-  take(instanceId: string, only?: string): Promise<string | null>
-  /** Records again a session whose release did not get through, unless another was recorded since. */
-  restore(instanceId: string, sessionId: string): Promise<void>
+  write(instanceId: string, next: LiveSession, replacing: RecordedSession | null): Promise<RecordedSession | null>
 }
 
 export function defineLiveSessions(provider: CloudBrowserProviderId): LiveSessions {
@@ -46,27 +60,27 @@ export function defineLiveSessions(provider: CloudBrowserProviderId): LiveSessio
     schema: liveSessionSchema,
     expiry: { ttlMs: null, onUpdate: 'keep' },
   })
-  const recorded = (entry: Entry<{ sessionId: string }> | null): RecordedSession | null => (entry ? { sessionId: entry.value.sessionId, revision: entry.revision } : null)
+  const changed = (instanceId: string) => new Error(`The browser record of ${instanceId} changed outside its turn`)
   return {
+    async inTurn(instanceId, work) {
+      const turn = await turns.acquireWhenFree(turns.key(provider, instanceId), { timeoutMs: TURN_WAIT_MS })
+      if (!turn.acquired) return turn.result
+      return turns.hold(turn.lease, work)
+    },
     async read(instanceId) {
-      return recorded(await appState().get(namespace.key(instanceId)))
+      const entry = await appState().get(namespace.key(instanceId))
+      return entry ? { ...entry.value, revision: entry.revision } : null
     },
-    async record(instanceId, sessionId, replacing) {
-      const written = await appState().compareAndSet(namespace.key(instanceId), replacing?.revision ?? null, { sessionId })
-      return written.ok ? { recorded: true } : { recorded: false, current: recorded(written.current) }
-    },
-    async take(instanceId, only) {
+    async write(instanceId, next, replacing) {
       const key = namespace.key(instanceId)
-      if (only === undefined) {
-        const taken = await appState().consume(key)
-        return taken.consumed ? taken.entry.value.sessionId : null
+      if (!next.sessionId && next.unreleased.length === 0) {
+        if (replacing && !(await appState().consume(key, { revision: replacing.revision })).consumed) throw changed(instanceId)
+        return null
       }
-      const entry = await appState().get(key)
-      if (entry?.value.sessionId !== only) return null
-      return (await appState().consume(key, { revision: entry.revision })).consumed ? only : null
-    },
-    async restore(instanceId, sessionId) {
-      await appState().insertIfAbsent(namespace.key(instanceId), { sessionId })
+      const value = { sessionId: next.sessionId, unreleased: [...next.unreleased] }
+      const written = await appState().compareAndSet(key, replacing?.revision ?? null, value)
+      if (!written.ok) throw changed(instanceId)
+      return { ...value, revision: written.entry.revision }
     },
   }
 }
@@ -74,62 +88,84 @@ export function defineLiveSessions(provider: CloudBrowserProviderId): LiveSessio
 /** What became of a recorded session. `unknown`: it could not be read or reached, so it may still run. */
 export type RecordedSessionState<C> = { state: 'running'; connection: C } | { state: 'ended' } | { state: 'unknown' }
 
-/** A provider's sessions, as one launch uses them: its account is already in these. */
+/** A provider's sessions, as one launch or stop uses them: its account is already in these. */
 export interface SessionBrowser<C> {
   /** How to reach a recorded session, when it still runs. */
   connect(sessionId: string): Promise<RecordedSessionState<C>>
-  /** A session for the agent: a new one, or a live one the provider found on the agent's profile. */
-  create(): Promise<{ sessionId: string; connection: C }>
-  /** Best effort: a release that fails is the provider's to report. */
-  release(sessionId: string): Promise<unknown>
+  /**
+   * A session for the agent: a new one, or (`found`) a live one the provider
+   * found on the agent's profile, which this launch did not open.
+   */
+  create(): Promise<{ sessionId: string; connection: C; found?: boolean }>
+  /** Asks the provider to end a session. Never throws. */
+  release(sessionId: string): Promise<ReleaseOutcome>
+  /** The agent's live session when no record names one, where the provider can look it up on the agent's profile. */
+  findUnrecorded?(): Promise<string | null>
 }
 
-/** Launches racing for one agent: each round, one of them has recorded a session the others then use. */
-const MAX_ROUNDS = 4
+/** Releases each session, and answers those whose release did not get through. */
+async function releaseEach(sessionIds: readonly string[], release: (sessionId: string) => Promise<ReleaseOutcome>): Promise<string[]> {
+  const outcomes = await Promise.all(sessionIds.map((sessionId) => release(sessionId).catch((): ReleaseOutcome => 'failed')))
+  return sessionIds.filter((_, i) => outcomes[i] === 'failed')
+}
 
 /**
- * The instance's browser: the recorded session while it runs, else a new one
- * recorded in its place. Of processes launching at once, one records its
- * session; the others release theirs and use that one, so the agent has one
- * browser and none is left running unrecorded.
+ * The instance's browser, in its turn: the recorded session while it runs,
+ * else a new one recorded in its place. A replaced session that may still run
+ * stays in the record until its release gets through.
  */
 export async function openLiveSession<C>(sessions: LiveSessions, instanceId: string, browser: SessionBrowser<C>): Promise<{ sessionId: string; connection: C; reused: boolean }> {
-  // A release that throws must not hide what the launch came to.
-  const release = (sessionId: string) => Promise.resolve(browser.release(sessionId)).then(() => {}, () => {})
-  let recorded = await sessions.read(instanceId)
-  for (let round = 0; round < MAX_ROUNDS; round++) {
-    let mayStillRun = false
-    if (recorded) {
+  return sessions.inTurn(instanceId, async (turn) => {
+    const recorded = await sessions.read(instanceId)
+    const unreleased = [...(recorded?.unreleased ?? [])]
+    if (recorded?.sessionId) {
       const found = await browser.connect(recorded.sessionId)
       if (found.state === 'running') return { sessionId: recorded.sessionId, connection: found.connection, reused: true }
-      mayStillRun = found.state === 'unknown'
+      if (found.state === 'unknown') unreleased.push(recorded.sessionId)
     }
 
     const created = await browser.create()
-    let replacing = recorded
-    let written: Awaited<ReturnType<LiveSessions['record']>>
+    const replaced = unreleased.filter((sessionId) => sessionId !== created.sessionId)
+    let written: RecordedSession | null
     try {
-      written = await sessions.record(instanceId, created.sessionId, replacing)
-      if (!written.recorded && replacing && !written.current) {
-        // A stop took the record meanwhile, and released its session: this one takes the empty place.
-        replacing = null
-        written = await sessions.record(instanceId, created.sessionId, null)
-      }
+      await turn.confirm()
+      written = await sessions.write(instanceId, { sessionId: created.sessionId, unreleased: replaced }, recorded)
     } catch (error) {
-      // Unrecorded, no stop would ever find it. The recorded session handed back is still the agent's browser.
-      if (created.sessionId !== recorded?.sessionId) await release(created.sessionId)
+      // Unrecorded, no stop would find it. A session found on the profile is
+      // not this launch's to end: the agent may still be using it.
+      if (!created.found) await browser.release(created.sessionId).catch(() => {})
       throw error
     }
-    if (written.recorded) {
-      // The session it replaces is no longer the agent's browser, and nothing else would release it.
-      if (replacing && mayStillRun && replacing.sessionId !== created.sessionId) await release(replacing.sessionId)
-      return { sessionId: created.sessionId, connection: created.connection, reused: false }
+
+    if (replaced.length > 0) {
+      const left = await releaseEach(replaced, (sessionId) => browser.release(sessionId))
+      if (left.length < replaced.length) {
+        await turn.confirm()
+        await sessions.write(instanceId, { sessionId: created.sessionId, unreleased: left }, written)
+      }
     }
-    // Another process recorded one meanwhile: that is the agent's browser,
-    // and may be the very session `create` found on the profile.
-    if (written.current?.sessionId === created.sessionId) return { sessionId: created.sessionId, connection: created.connection, reused: true }
-    await release(created.sessionId)
-    recorded = written.current
-  }
-  throw new Error(`The browser session of ${instanceId} kept changing while it was opened; try again`)
+    return { sessionId: created.sessionId, connection: created.connection, reused: false }
+  })
+}
+
+/**
+ * Ends the instance's browser, in its turn: the recorded session (or, with
+ * none, the one `findUnrecorded` finds on the agent's profile) and every
+ * unreleased one. A session whose release did not get through stays recorded
+ * for the next stop. With `only`, nothing is ended unless the record names
+ * that session: a process letting go of what it opened leaves alone a browser
+ * the agent got since.
+ */
+export async function closeLiveSession(sessions: LiveSessions, instanceId: string, browser: Pick<SessionBrowser<unknown>, 'release' | 'findUnrecorded'>, only?: string): Promise<void> {
+  await sessions.inTurn(instanceId, async (turn) => {
+    const recorded = await sessions.read(instanceId)
+    if (only !== undefined && recorded?.sessionId !== only) return
+    const current = recorded?.sessionId ?? (only === undefined && browser.findUnrecorded ? await browser.findUnrecorded() : null)
+    const releasing = [...(current ? [current] : []), ...(recorded?.unreleased ?? [])]
+    if (releasing.length === 0) return
+
+    const left = await releaseEach(releasing, (sessionId) => browser.release(sessionId))
+    await turn.confirm()
+    await sessions.write(instanceId, { sessionId: current && left.includes(current) ? current : null, unreleased: left.filter((sessionId) => sessionId !== current) }, recorded)
+  })
 }

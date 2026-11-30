@@ -1,6 +1,7 @@
+import { LeaseWaitTimeoutError } from '@shared/lib/app-state'
 import { GooglePasskeyRecovery } from './google-passkey-recovery'
 import { HostBrowserProvider } from './host-browser-provider'
-import { defineLiveSessions, openLiveSession, type LiveSessions, type RecordedSessionState } from './live-session'
+import { closeLiveSession, defineLiveSessions, openLiveSession, type LiveSessions, type RecordedSessionState, type ReleaseOutcome } from './live-session'
 import type { BrowserConnectionInfo, CloudBrowserProviderId } from './types'
 
 /** How the container reaches a session. `watchable`: an endpoint that takes more than one connection, so passkey recovery can watch it too. */
@@ -9,19 +10,15 @@ export interface CloudConnection {
   watchable: boolean
 }
 
-/**
- * What asking the provider to end a session came to. `failed`: the request did
- * not get through (no answer, a 5xx, a 429), so the session may run on and
- * another try may work; `refused`: any other answer, which another try would get again.
- */
-export type ReleaseOutcome = 'released' | 'refused' | 'failed'
-
 /** A provider's sessions under one read of its account: a launch, a stop, or every stop at shutdown. */
 export interface CloudAccount {
-  /** How to reach a recorded session, when it still runs. */
-  connect(sessionId: string): Promise<RecordedSessionState<CloudConnection>>
-  /** A new session for the instance, on the agent's profile. */
-  create(instanceId: string, agentId: string): Promise<{ sessionId: string; connection: CloudConnection }>
+  /** How to reach one of the instance's recorded sessions, when it still runs. */
+  connect(sessionId: string, instanceId: string): Promise<RecordedSessionState<CloudConnection>>
+  /**
+   * A session for the instance on the agent's profile: a new one, or (`found`)
+   * a live one the provider found there, which this launch did not open.
+   */
+  create(instanceId: string, agentId: string): Promise<{ sessionId: string; connection: CloudConnection; found?: boolean }>
   /** Asks the provider to end one of the instance's sessions. Never throws. */
   release(sessionId: string, instanceId: string): Promise<ReleaseOutcome>
   /**
@@ -76,7 +73,7 @@ export abstract class CloudBrowserProvider extends HostBrowserProvider {
 
     // The session the agent has, whichever process opened it; a new one only when it has none that runs.
     const { sessionId, connection, reused } = await openLiveSession<CloudConnection>(this.liveSessions, instanceId, {
-      connect: (recorded) => account.connect(recorded),
+      connect: (recorded) => account.connect(recorded, instanceId),
       create: () => account.create(instanceId, agentId),
       release: (unused) => account.release(unused, instanceId),
     })
@@ -90,10 +87,10 @@ export abstract class CloudBrowserProvider extends HostBrowserProvider {
   }
 
   /**
-   * Stop the instance's browser, whichever process opened it: the recorded
-   * session is taken and released, so of several stops one takes the record.
-   * A stop that finds none asks the provider for a live session on the agent's
-   * profile (`findUnrecorded`), and may release one another stop is releasing.
+   * Stop the instance's browser, whichever process opened it, in the agent's
+   * turn (`closeLiveSession`): after an open under way anywhere, and before
+   * the next. A stop that finds no record asks the provider for a live
+   * session on the agent's profile (`findUnrecorded`).
    */
   async stop(instanceId: string): Promise<void> {
     // A launch under way would create a session after this stop: wait for it, and release that.
@@ -120,27 +117,22 @@ export abstract class CloudBrowserProvider extends HostBrowserProvider {
     this.held.delete(instanceId)
     // Without the account nothing can be released, so the record stays: the
     // next launch uses the session, or a stop that has the account releases it.
-    if (!account) return
+    if (!account || (ownOnly && !own)) return
 
-    let sessionId: string | null
+    const findUnrecorded = account.findUnrecorded?.bind(account)
     try {
-      sessionId = ownOnly ? (own ? await this.liveSessions.take(instanceId, own) : null) : await this.liveSessions.take(instanceId)
+      await closeLiveSession(this.liveSessions, instanceId, {
+        release: (sessionId) => account.release(sessionId, instanceId),
+        findUnrecorded: findUnrecorded && (() => findUnrecorded(instanceId).catch((error: unknown) => {
+          console.error(`[${this.name}] Could not look up the live session of ${instanceId}:`, error)
+          return null
+        })),
+      }, ownOnly ? own : undefined)
     } catch (error) {
-      // What this process launched can still be released.
-      console.error(`[${this.name}] Could not take the recorded session of ${instanceId}:`, error)
-      sessionId = own ?? null
-    }
-    if (!sessionId && !ownOnly && account.findUnrecorded) {
-      sessionId = await account.findUnrecorded(instanceId).catch((error: unknown) => {
-        console.error(`[${this.name}] Could not look up the live session of ${instanceId}:`, error)
-        return null
-      })
-    }
-    if (!sessionId) return
-
-    if ((await account.release(sessionId, instanceId)) === 'failed') {
-      // Still running: recorded again, so the next launch uses it and the next stop releases it.
-      await this.liveSessions.restore(instanceId, sessionId).catch(() => {})
+      console.error(`[${this.name}] Could not stop the recorded session of ${instanceId}:`, error)
+      // The record could not be reached: what this process launched can still
+      // be released. Not while another process has the turn: it may be using it.
+      if (own && !(error instanceof LeaseWaitTimeoutError)) await account.release(own, instanceId)
     }
   }
 

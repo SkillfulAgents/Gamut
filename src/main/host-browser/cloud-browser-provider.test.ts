@@ -3,9 +3,9 @@
  * setup installs. Each provider instance stands in for a process that serves
  * the tenant: they share nothing but the record and the provider's cloud.
  */
-import { describe, expect, it } from 'vitest'
-import { CloudBrowserProvider, type CloudAccount, type ReleaseOutcome } from './cloud-browser-provider'
-import type { RecordedSessionState } from './live-session'
+import { describe, expect, it, vi } from 'vitest'
+import { CloudBrowserProvider, type CloudAccount } from './cloud-browser-provider'
+import type { RecordedSessionState, ReleaseOutcome } from './live-session'
 import type { HostBrowserProviderStatus } from './types'
 
 /** A provider's cloud: the sessions it runs, shared by every process. */
@@ -16,6 +16,16 @@ function fakeCloud() {
   let releases: ReleaseOutcome = 'released'
   /** Sessions a profile holds that no record names: browsers from before a restart. */
   const unrecorded = new Map<string, string>()
+  /** While set, each of these requests waits for its promise: one under way. */
+  const held: { create?: Promise<void>; release?: Promise<void>; lookup?: Promise<void> } = {}
+  /** Whether a create hands back a session still live on the profile, as Tab Tender does. */
+  let createFindsLive = false
+  /** Requests that reached a hold. */
+  const waiting: string[] = []
+  const pass = async (request: keyof typeof held) => {
+    if (held[request]) waiting.push(request)
+    await held[request]
+  }
   const running = () => [...state].filter(([, s]) => s === 'running').map(([id]) => id)
   const account = (withLookup: boolean): CloudAccount => ({
     async connect(sessionId) {
@@ -24,6 +34,12 @@ function fakeCloud() {
       return (found === 'running' ? { state: 'running', connection: { cdpUrl: `cdp:${sessionId}`, watchable: false } } : { state: found }) as RecordedSessionState<{ cdpUrl: string; watchable: boolean }>
     },
     async create(instanceId, agentId) {
+      await pass('create')
+      const live = createFindsLive ? running()[0] : undefined
+      if (live) {
+        log.push(`found ${live} for ${instanceId}`)
+        return { sessionId: live, connection: { cdpUrl: `cdp:${live}`, watchable: false }, found: true }
+      }
       const sessionId = `sess-${++made}`
       state.set(sessionId, 'running')
       log.push(`create ${sessionId} for ${instanceId} on ${agentId}`)
@@ -31,12 +47,29 @@ function fakeCloud() {
     },
     async release(sessionId) {
       log.push(`release ${sessionId}`)
+      await pass('release')
       if (releases === 'released') state.set(sessionId, 'ended')
       return releases
     },
-    ...(withLookup ? { findUnrecorded: async (instanceId: string) => unrecorded.get(instanceId) ?? null } : {}),
+    ...(withLookup ? { findUnrecorded: async (instanceId: string) => {
+      await pass('lookup')
+      return unrecorded.get(instanceId) ?? (createFindsLive ? running()[0] ?? null : null)
+    } } : {}),
   })
-  return { state, log, running, unrecorded, account, failReleases: (outcome: ReleaseOutcome) => { releases = outcome } }
+  /** Holds every request of this kind until the returned function is called. */
+  const hold = (request: keyof typeof held) => {
+    let resume!: () => void
+    held[request] = new Promise<void>((resolve) => { resume = resolve })
+    return () => {
+      delete held[request]
+      resume()
+    }
+  }
+  return {
+    state, log, running, unrecorded, account, hold, waiting,
+    failReleases: (outcome: ReleaseOutcome) => { releases = outcome },
+    findLiveOnCreate: () => { createFindsLive = true },
+  }
 }
 
 type Cloud = ReturnType<typeof fakeCloud>
@@ -166,6 +199,59 @@ describe('a cloud browser', () => {
 
     await new FakeCloudProvider(cloud, true).stop('agent-a')
     expect(cloud.running()).toEqual([])
+  })
+})
+
+describe("the agent's turn", () => {
+  it('makes a stop in another process wait for an open under way, and release what it opened', async () => {
+    const cloud = fakeCloud()
+    const resume = cloud.hold('create')
+    const opening = new FakeCloudProvider(cloud).launch('agent-a', {}, 'agent-a')
+    await vi.waitFor(() => expect(cloud.waiting).toEqual(['create']))
+
+    const stopping = new FakeCloudProvider(cloud).stop('agent-a')
+    resume()
+    await expect(opening).resolves.toEqual({ cdpUrl: 'cdp:sess-1' })
+    await stopping
+
+    expect(cloud.running()).toEqual([])
+    expect(await new FakeCloudProvider(cloud).isRunning('agent-a')).toBe(false)
+  })
+
+  it('makes an open in another process wait for a release under way, then open a new browser', async () => {
+    const cloud = fakeCloud()
+    cloud.findLiveOnCreate()
+    await new FakeCloudProvider(cloud).launch('agent-a', {}, 'agent-a')
+    const resume = cloud.hold('release')
+    const stopping = new FakeCloudProvider(cloud).stop('agent-a')
+    await vi.waitFor(() => expect(cloud.waiting).toEqual(['release']))
+    // The record still names the session being released.
+    expect(await new FakeCloudProvider(cloud).isRunning('agent-a')).toBe(true)
+
+    const opening = new FakeCloudProvider(cloud).launch('agent-a', {}, 'agent-a')
+    resume()
+    await stopping
+
+    await expect(opening).resolves.toEqual({ cdpUrl: 'cdp:sess-2' })
+    expect(cloud.running()).toEqual(['sess-2'])
+  })
+
+  it('never lets a stop that looks on the profile end a browser an open recorded after it', async () => {
+    const cloud = fakeCloud()
+    cloud.findLiveOnCreate()
+    await new FakeCloudProvider(cloud).launch('agent-a', {}, 'agent-a')
+    await new FakeCloudProvider(cloud).stop('agent-a')
+    const resume = cloud.hold('lookup')
+    const late = new FakeCloudProvider(cloud, true).stop('agent-a')
+    await vi.waitFor(() => expect(cloud.waiting).toEqual(['lookup']))
+
+    const opening = new FakeCloudProvider(cloud).launch('agent-a', {}, 'agent-a')
+    resume()
+    await late
+
+    await expect(opening).resolves.toEqual({ cdpUrl: 'cdp:sess-2' })
+    expect(cloud.running()).toEqual(['sess-2'])
+    expect(await new FakeCloudProvider(cloud).isRunning('agent-a')).toBe(true)
   })
 })
 
