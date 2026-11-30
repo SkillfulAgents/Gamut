@@ -42,8 +42,16 @@ function hold(...made: Array<ReturnType<typeof fakeActor>>) {
   for (const actor of made) agentRegistry.get(actor.slug)
 }
 
+/** An agent in the catalog whose actor this process has not made. */
+function elsewhere(actor: ReturnType<typeof fakeActor>) {
+  actors.set(actor.slug, actor)
+  vi.mocked(agentCatalog.list).mockResolvedValue([...actors.keys()])
+  return actor
+}
+
 beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => {})
+  vi.mocked(agentCatalog.list).mockReset().mockResolvedValue([])
 })
 
 afterEach(() => {
@@ -77,10 +85,30 @@ describe('which agents run', () => {
     expect(await runningAgentSlugs()).toEqual([])
   })
 
-  it('asks only the actors the process holds, and makes none', async () => {
+  it('asks every agent in the catalog, and the ones this process has not used too', async () => {
+    hold(fakeActor('agent-1', 'stopped'))
+    // It runs where its container is, and another process started it.
+    elsewhere(fakeActor('agent-2', 'running'))
+
+    expect(await hasRunningAgents()).toBe(true)
+    expect(await runningAgentSlugs()).toEqual(['agent-2'])
+  })
+
+  it('names an agent holding drives, and marks a running agent stale, when this process has not used it', async () => {
+    hold()
+    const agent = elsewhere(fakeActor('agent-2', 'running'))
+
+    expect(await agentsHoldingDrives()).toEqual(['agent-2'])
+    await markRunningAgentsStale()
+    expect(agent.container.invalidate).toHaveBeenCalledOnce()
+  })
+
+  it('answers from the agents this process holds when the catalog cannot be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
     hold(fakeActor('agent-1', 'running'))
-    await runningAgentSlugs()
-    expect([...actors.keys()]).toEqual(['agent-1'])
+    vi.mocked(agentCatalog.list).mockRejectedValue(new Error('The database is not open.'))
+
+    expect(await runningAgentSlugs()).toEqual(['agent-1'])
   })
 
   it('forgets an agent once it is evicted', async () => {
@@ -209,15 +237,12 @@ describe('stopAllAgents', () => {
   it('stops a running agent that is in the catalog and that this process has not used', async () => {
     const used = fakeActor('agent-1', 'running')
     hold(used)
-    // It runs where its container is, and another process started it.
-    const elsewhere = fakeActor('agent-2', 'running')
-    actors.set(elsewhere.slug, elsewhere)
-    vi.mocked(agentCatalog.list).mockResolvedValueOnce(['agent-1', 'agent-2'])
+    const unused = elsewhere(fakeActor('agent-2', 'running'))
 
     await stopAllAgents()
 
     expect(used.container.stop).toHaveBeenCalledOnce()
-    expect(elsewhere.container.stop).toHaveBeenCalledOnce()
+    expect(unused.container.stop).toHaveBeenCalledOnce()
   })
 
   it('still stops the agents this process holds when the catalog cannot be read', async () => {
