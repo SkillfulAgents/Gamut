@@ -9,7 +9,6 @@ import { partKeyOf } from '@shared/lib/browser-vault/vault-schemas'
 import {
   compactLoginCode,
   isInsecureOrigin,
-  loginFillResultSchema,
   siteLabel,
   type LoginContext,
   type LoginContextField,
@@ -18,10 +17,10 @@ import {
   type LoginVaultPayload,
   type VaultOffer,
 } from './login-request'
-import { loginRequestKey, recallLoginValues, setLoginRequestState } from './login-request-store'
-import { AccountChooser, AddSignInMethodBox, LoginWayList, providerChoices, SaveDetails, SaveToggle, SignInViaPanel } from './login-vault-sections'
+import { recallLoginValues } from './login-request-store'
+import { AccountChooser, AddSignInMethodBox, LoginWayList, providerChoices, SaveDetails, SaveToggle, SharedNotice, SignInViaPanel } from './login-vault-sections'
 import { LOGIN_PRIMARY_BUTTON, LoginActionRow, LoginStepBack, OtherWaysLink } from './login-parts'
-import { interruptedFillState, LoginContextUnavailable, useLoginContext, useLoginRequestActions, useLoginVaultInfo } from './use-login-request'
+import { LoginContextUnavailable, useLoginContext, useLoginRequestActions, useLoginVaultInfo } from './use-login-request'
 
 interface LoginFormProps {
   agentSlug: string
@@ -107,15 +106,19 @@ const SecretInput = forwardRef<HTMLInputElement, ComponentProps<typeof Input> & 
   )
 })
 
-/** What the agent can see of the values, and where they go: two short lines. */
-function privacyNote(site: string, kinds: LoginFieldKind[]): [string, string] {
+/** The host names the account in the tool result, including a username entered just for saving. */
+function privacyNote(site: string, kinds: LoginFieldKind[], hasAccountName: boolean): string {
   const hidden = [
     kinds.includes('password') && 'password',
     kinds.includes('otp') && 'code',
     kinds.includes('text') && 'other fields',
   ].filter(Boolean) as string[]
-  const list = hidden.length > 1 ? `${hidden.slice(0, -1).join(', ')} and ${hidden[hidden.length - 1]}` : hidden[0]
-  return [hidden.length ? `The agent never sees the ${list}.` : 'The agent can see the username.', `Only filled on ${site}.`]
+  const list = hidden.length > 1 ? `${hidden.slice(0, -1).join(', ')} or ${hidden[hidden.length - 1]}` : hidden[0]
+  return [
+    (kinds.includes('username') || hasAccountName) && 'The agent can see your username.',
+    list && `The agent never sees the ${list}.`,
+    `Only filled on ${site}.`,
+  ].filter(Boolean).join(' ')
 }
 
 /**
@@ -250,15 +253,14 @@ export function LoginForm({
 }: LoginFormProps) {
   const formId = useId()
   const errorId = `${formId}-error`
+  const saveUsernameId = `${formId}-save-username`
   const context = useLoginContext(agentSlug, sessionId, toolUseId)
-  const { state, fill, signInVia, requestMethod, completeManually } = useLoginRequestActions({ agentSlug, sessionId, toolUseId })
-  // The form, or a step a click away from it: the other ways in, signing in
-  // on the page, or through another account.
-  const [mode, setMode] = useState<'form' | 'ways' | 'manual' | 'via'>('form')
+  const { state, fill, fillCredential, signInVia, requestMethod, completeManually } = useLoginRequestActions({ agentSlug, sessionId, toolUseId })
+  const [showOtherWays, setShowOtherWays] = useState(false)
+  // The ways can also be the initial view. Closing a detail reveals whichever view opened it.
+  const [detail, setDetail] = useState<{ kind: 'manual' } | { kind: 'via'; providerId: string | null } | null>(null)
   // Sign in was clicked with something missing: each empty field says so until it has a value.
   const [showMissing, setShowMissing] = useState(false)
-  // The provider picked under "Or sign in with"; null for a saved account on another site.
-  const [viaProvider, setViaProvider] = useState<string | null>(null)
   const [values, setValues] = useState<string[]>([])
   const [heldValues, setHeldValues] = useState<string[]>([])
   const [picked, setPicked] = useState<(VaultOffer & { covered: Set<number> }) | null>(null)
@@ -284,10 +286,6 @@ export function LoginForm({
   const site = info?.site ?? (located ? siteLabel(located.origin) : '')
   const otherMembers = info?.otherMembers ?? 0
   const choices = located && !unavailable && info ? providerChoices(info, site, located.providers) : null
-  const pickProvider = (providerId: string | null) => {
-    setViaProvider(providerId)
-    setMode('via')
-  }
   // On by default; on an agent other members use, an explicit choice (it shares the account).
   const save = saveChoice ?? otherMembers === 0
 
@@ -304,7 +302,8 @@ export function LoginForm({
 
   const busy = state.status === 'submitting'
   const running = state.status === 'submitting' ? state.action : null
-  const error = state.status === 'idle' ? state.error : undefined
+  const error = state.status === 'idle' && state.failedAction !== 'credential' ? state.error : undefined
+  const credentialError = state.status === 'idle' && state.failedAction === 'credential' ? state.error : undefined
   const recovery = state.status === 'idle' ? state.recovery : undefined
   const refetchVault = vaultInfo.refetch
   useEffect(() => {
@@ -344,6 +343,7 @@ export function LoginForm({
   // Something here would land in the vault: an account (its username), or a part of one.
   const savable = held.length > 0 || shown.some(({ field }) => field.kind === 'username' || partKeyOf(field) !== null)
   const canSave = located !== undefined && located.fields.length > 0 && info !== undefined && !unavailable && savable
+  const asksForSaveUsername = canSave && save && askUsername
   // A saved login holds an identifier and a password: offered only when that
   // is all the page asks for. It goes straight into the page, never the form.
   const savedLoginFits = located !== undefined && located.fields.length > 0 && !account &&
@@ -386,10 +386,10 @@ export function LoginForm({
   // Sign in is never greyed out for what is missing: the empty fields say what they need, and the first takes focus.
   const submit = () => {
     if (!located || busy) return
-    if (!complete || (canSave && save && askUsername && !saveUsername.trim())) {
+    if (!complete || (asksForSaveUsername && !saveUsername.trim())) {
       setShowMissing(true)
       const firstEmpty = shown.find(({ index }) => !(values[index] ?? '').length)
-      if (firstEmpty) rootRef.current?.querySelector<HTMLInputElement>(`[data-testid="login-field-${firstEmpty.index}"]`)?.focus()
+      document.getElementById(firstEmpty ? `${formId}-field-${firstEmpty.index}` : saveUsernameId)?.focus()
       return
     }
     const sent = located.fields.map((_, index) => (fillsField(index) ? '' : values[index] ?? ''))
@@ -423,40 +423,32 @@ export function LoginForm({
     setValues(located.fields.map((field, index) => (field.kind === 'username' ? offer.username : covered.has(index) ? '' : values[index] ?? '')))
   }
 
-  const pickWay = (providerId: string | null) => {
-    setShowMissing(false)
-    pickProvider(providerId)
-  }
   // Every way in but the form. Not the page for this app's own sign-in:
   // typing the app's password there by hand would sign the agent's browser in to it.
-  const onPage = unavailable?.forThisApp ? null : () => setMode('manual')
+  const onPage = unavailable?.forThisApp ? null : () => setDetail({ kind: 'manual' })
   const passwordManager = savedLoginFits ? (
     <BrowserCredentialPicker
       agentSlug={agentSlug}
       sessionId={sessionId}
       toolUseId={toolUseId}
-      kind="login"
       disabled={busy}
-      // "Save" covers a login from the password manager too: the whole login goes to the vault.
-      loginOptions={canSave && save
-        ? { save: true, ...(otherMembers > 0 ? { sharedAgentAcknowledged: true } : {}) }
-        : undefined}
-      onFilled={(body) => {
-        const key = loginRequestKey(agentSlug, sessionId, toolUseId)
-        // Answered in another window first: nothing was filled from here.
-        if ((body as { alreadySettled?: unknown } | null)?.alreadySettled === true) {
-          setLoginRequestState(key, { status: 'settled' })
-          return
-        }
-        const interrupted = interruptedFillState(body)
-        if (interrupted) {
-          setLoginRequestState(key, interrupted)
-          return
-        }
-        const parsed = loginFillResultSchema.safeParse(body)
-        setLoginRequestState(key, parsed.success
-          ? { status: 'filled', result: parsed.data }
-          : { status: 'idle', error: 'The saved login was sent, but the answer could not be read. Check the browser view.' })
+      login={{
+        fill: (credentialId) => fillCredential(credentialId, canSave && save
+          ? { save: true, ...(otherMembers > 0 ? { sharedAgentAcknowledged: true } : {}) }
+          : {}),
+        error: credentialError,
+        saveControl: canSave && (
+          <div className="mt-2 space-y-1.5">
+            <SaveToggle
+              checked={save}
+              onCheckedChange={setSaveChoice}
+              disabled={busy}
+              showDescription
+              description={`Saves the selected username and password so this agent can sign in to ${site} again without asking you. The agent can see your username even when saving is off.`}
+            />
+            {save && <SharedNotice otherMembers={otherMembers} site={site} />}
+          </div>
+        ),
       }}
     />
   ) : null
@@ -466,14 +458,14 @@ export function LoginForm({
       passwordManager={passwordManager}
       choices={choices}
       disabled={busy}
-      onPick={pickWay}
+      onPick={(providerId) => setDetail({ kind: 'via', providerId })}
     />
   )
   const hasOtherWays = onPage !== null || passwordManager !== null ||
     (choices !== null && (choices.shown.length > 0 || choices.more.length > 0 || choices.otherSaved))
-  const otherWays = hasOtherWays && <OtherWaysLink onClick={() => { setShowMissing(false); setMode('ways') }} disabled={busy} />
+  const otherWays = hasOtherWays && <OtherWaysLink onClick={() => { setShowMissing(false); setShowOtherWays(true) }} disabled={busy} />
 
-  if (mode === 'manual') {
+  if (detail?.kind === 'manual') {
     return (
       <div ref={rootRef} className="space-y-3 pt-4" data-testid="login-manual">
         <SignInOnPage
@@ -481,33 +473,33 @@ export function LoginForm({
           error={error}
           busy={busy}
           finishing={running === 'manual'}
-          onBack={() => setMode('form')}
+          onBack={() => setDetail(null)}
           onDone={() => void completeManually()}
         />
       </div>
     )
   }
 
-  if (mode === 'via' && located) {
+  if (detail?.kind === 'via' && located) {
     return (
       <div ref={rootRef}>
         <SignInViaPanel
           info={info}
           site={site}
-          providerId={viaProvider}
+          providerId={detail.providerId}
           busy={busy}
           error={error}
           onSignInVia={(provider) => void signInVia(located, provider, otherMembers > 0)}
-          onBack={() => setMode('ways')}
+          onBack={() => setDetail(null)}
         />
       </div>
     )
   }
 
-  if (mode === 'ways') {
+  if (showOtherWays) {
     return (
       <div ref={rootRef} className="space-y-3 pt-4" data-testid="login-ways-list">
-        <LoginStepBack onClick={() => setMode('form')} disabled={busy} data-testid="login-ways-back" />
+        <LoginStepBack onClick={() => setShowOtherWays(false)} disabled={busy} data-testid="login-ways-back" />
         {wayList}
         {error && <p className="text-xs text-destructive" role="alert" data-testid="login-error">{error}</p>}
       </div>
@@ -715,7 +707,7 @@ export function LoginForm({
       {located && !unavailable && located.fields.length > 0 && (
         <p className="flex items-start gap-1.5 text-2xs text-muted-foreground" data-testid="login-privacy">
           <ShieldCheck className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden />
-          <span>{privacyNote(siteLabel(located.origin), [...located.fields, ...held].map((field) => field.kind)).join(' ')}</span>
+          <span>{privacyNote(siteLabel(located.origin), [...located.fields, ...held].map((field) => field.kind), asksForSaveUsername || Boolean(identity))}</span>
         </p>
       )}
 
@@ -725,6 +717,8 @@ export function LoginForm({
       {canSave && save && (
         <SaveDetails
           askUsername={askUsername}
+          formId={formId}
+          usernameId={saveUsernameId}
           usernameValue={saveUsername}
           onUsernameChange={setSaveUsername}
           usernameMissing={showMissing && !saveUsername.trim()}
@@ -738,7 +732,12 @@ export function LoginForm({
         // Saving on the left; the other ways, then Sign in, on the right.
         <LoginActionRow
           start={canSave && (
-            <SaveToggle checked={save} onCheckedChange={setSaveChoice} site={site} username={identity} disabled={busy} />
+            <SaveToggle
+              checked={save}
+              onCheckedChange={setSaveChoice}
+              disabled={busy}
+              description={`Saves ${identity ?? 'this account'} to your vault for ${site}, so this agent can sign in again without asking you.`}
+            />
           )}
         >
           {otherWays}

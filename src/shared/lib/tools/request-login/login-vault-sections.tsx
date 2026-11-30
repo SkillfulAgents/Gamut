@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { ChevronRight, Globe, KeyRound, Loader2, UserPlus, Users } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
@@ -22,7 +22,7 @@ export function sharedAgentNotice(otherMembers: number, site: string): string {
   return `${otherMembers} other ${otherMembers === 1 ? 'person' : 'people'} can use this agent. They will be able to have it sign in to ${site} as you.`
 }
 
-function SharedNotice({ otherMembers, site }: { otherMembers: number; site: string }) {
+export function SharedNotice({ otherMembers, site }: { otherMembers: number; site: string }) {
   if (otherMembers === 0) return null
   return (
     <p className="flex items-start gap-1.5 text-2xs text-amber-700 dark:text-amber-400" data-testid="login-shared-notice">
@@ -159,35 +159,31 @@ export function AddSignInMethodBox({
   )
 }
 
-/**
- * "Securely save in Gamut Vault": the account goes to the user's vault, and
- * this agent may use it. One line, on the row with the card's buttons; what
- * it does is its description.
- */
-export function SaveToggle({ checked, onCheckedChange, site, username, disabled }: {
+export function SaveToggle({ checked, onCheckedChange, description, showDescription, disabled }: {
   checked: boolean
   onCheckedChange: (checked: boolean) => void
-  site: string
-  /** Whose account it is, when already known. */
-  username: string | null
+  description: string
+  showDescription?: boolean
   disabled: boolean
 }) {
+  const switchId = useId()
+  const hintId = `${switchId}-hint`
   return (
-    <label className="flex min-w-0 items-center gap-2.5 text-xs text-muted-foreground" data-testid="login-save-section">
-      <Switch
-        checked={checked}
-        onCheckedChange={onCheckedChange}
-        disabled={disabled}
-        // On, it takes Submit's blue: the two go together.
-        className="data-[state=checked]:bg-blue-600"
-        data-testid="login-save"
-        aria-describedby="login-save-hint"
-      />
-      Securely save in Gamut Vault
-      <span id="login-save-hint" className="sr-only">
-        Saves {username ?? 'this account'} to your vault for {site}, so this agent can sign in again without asking you.
-      </span>
-    </label>
+    <div className="min-w-0" data-testid="login-save-section">
+      <label htmlFor={switchId} className="flex items-center gap-2.5 text-xs text-muted-foreground">
+        <Switch
+          id={switchId}
+          checked={checked}
+          onCheckedChange={onCheckedChange}
+          disabled={disabled}
+          className="data-[state=checked]:bg-blue-600"
+          data-testid="login-save"
+          aria-describedby={hintId}
+        />
+        Securely save in Gamut Vault
+      </label>
+      <p id={hintId} className={showDescription ? 'mt-1 text-2xs text-muted-foreground' : 'sr-only'}>{description}</p>
+    </div>
   )
 }
 
@@ -196,9 +192,11 @@ export function SaveToggle({ checked, onCheckedChange, site, username, disabled 
  * when the page shows none, and who else can use the agent. Above the
  * buttons' row, so the row keeps its height.
  */
-export function SaveDetails({ askUsername, usernameValue, onUsernameChange, usernameMissing = false, otherMembers, site, disabled }: {
+export function SaveDetails({ askUsername, formId, usernameId, usernameValue, onUsernameChange, usernameMissing = false, otherMembers, site, disabled }: {
   /** The page shows no username field and none is known: ask for it to save. */
   askUsername: boolean
+  formId: string
+  usernameId: string
   usernameValue: string
   onUsernameChange: (value: string) => void
   /** Sign in was clicked without the username to save under. */
@@ -213,11 +211,14 @@ export function SaveDetails({ askUsername, usernameValue, onUsernameChange, user
       {askUsername && (
         <div className="space-y-1">
           <Input
+            id={usernameId}
+            form={formId}
             value={usernameValue}
             onChange={(event) => onUsernameChange(event.target.value)}
             placeholder="Username or email of this account"
             aria-label="Username or email of this account"
             aria-invalid={usernameMissing || undefined}
+            aria-describedby={usernameMissing ? `${usernameId}-missing` : undefined}
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
@@ -226,7 +227,7 @@ export function SaveDetails({ askUsername, usernameValue, onUsernameChange, user
             className={cn('h-8 bg-background text-xs', usernameMissing && 'border-destructive')}
             data-testid="login-save-username"
           />
-          {usernameMissing && <p className="text-2xs text-destructive">Enter the username or email to save this account under</p>}
+          {usernameMissing && <p id={`${usernameId}-missing`} className="text-2xs text-destructive">Enter the username or email to save this account under</p>}
         </div>
       )}
       <SharedNotice otherMembers={otherMembers} site={site} />
@@ -321,8 +322,10 @@ export function LoginWayList({ onPage, passwordManager, choices, disabled, onPic
   disabled: boolean
   onPick: PickProvider
 }) {
-  const providers = choices ? [...choices.shown, ...choices.more] : []
-  const otherSaved = choices?.otherSaved === true
+  const groups = choices ? [
+    { label: 'Offered on this page', providers: choices.shown, otherSaved: false },
+    { label: 'Other providers', providers: choices.more, otherSaved: choices.otherSaved },
+  ].filter((group) => group.providers.length > 0 || group.otherSaved) : []
   return (
     <div className="space-y-3" data-testid="login-ways-group">
       {onPage && (
@@ -338,30 +341,34 @@ export function LoginWayList({ onPage, passwordManager, choices, disabled, onPic
         </div>
       )}
       {passwordManager}
-      {(providers.length > 0 || otherSaved) && (
-        <div className="space-y-1.5" data-testid="login-via-providers">
-          <p className="text-xs text-muted-foreground">Sign in with</p>
-          <div className={WAY_GROUP}>
-            {providers.map((provider) => (
-              <WayRow
-                key={provider.id}
-                icon={<ProviderIcon providerId={provider.id} className="h-3.5 w-3.5" />}
-                title={provider.name}
-                disabled={disabled}
-                onClick={() => onPick(provider.id)}
-                data-testid={`login-via-provider-${provider.id}`}
-              />
-            ))}
-            {otherSaved && (
-              <WayRow
-                icon={<KeyRound className="h-3.5 w-3.5 text-muted-foreground" />}
-                title="Another saved account"
-                disabled={disabled}
-                onClick={() => onPick(null)}
-                data-testid="login-via-saved"
-              />
-            )}
-          </div>
+      {groups.length > 0 && (
+        <div className="space-y-3" data-testid="login-via-providers">
+          {groups.map(({ label, providers, otherSaved }) => (
+            <fieldset key={label} className="min-w-0">
+              <legend className="mb-1.5 text-xs text-muted-foreground">{label}</legend>
+              <div className={WAY_GROUP}>
+                {providers.map((provider) => (
+                  <WayRow
+                    key={provider.id}
+                    icon={<ProviderIcon providerId={provider.id} className="h-3.5 w-3.5" />}
+                    title={provider.name}
+                    disabled={disabled}
+                    onClick={() => onPick(provider.id)}
+                    data-testid={`login-via-provider-${provider.id}`}
+                  />
+                ))}
+                {otherSaved && (
+                  <WayRow
+                    icon={<KeyRound className="h-3.5 w-3.5 text-muted-foreground" />}
+                    title="Another saved account"
+                    disabled={disabled}
+                    onClick={() => onPick(null)}
+                    data-testid="login-via-saved"
+                  />
+                )}
+              </div>
+            </fieldset>
+          ))}
         </div>
       )}
     </div>

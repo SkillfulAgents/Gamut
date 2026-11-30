@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Copy, Eye, EyeOff, KeyRound, RefreshCw } from 'lucide-react'
 import { apiFetch } from '@renderer/lib/api'
 import { Button } from '@renderer/components/ui/button'
@@ -39,16 +39,12 @@ interface BrowserCredentialPickerProps {
   sessionId: string
   toolUseId: string
   disabled?: boolean
-  /**
-   * 'login': a sign-in form (request_login) — the saved login goes into the
-   * fields the agent mapped, through the same origin-checked fill as typed
-   * values. 'browser_input' (default): a hand-off, filled by the page heuristic.
-   */
-  kind?: 'browser_input' | 'login'
-  /** 'login': what goes with the pick — the card's "Save for later", and that the user saw who else can use it. */
-  loginOptions?: { save?: boolean; sharedAgentAcknowledged?: boolean }
-  /** Called with the route's answer once a saved login was filled into the page. */
-  onFilled?: (result: unknown) => void
+  /** A sign-in card owns its fill and the vault choice that applies to it. */
+  login?: {
+    fill: (credentialId: string) => Promise<unknown>
+    saveControl: ReactNode
+    error?: string
+  }
 }
 
 export function BrowserCredentialPicker({
@@ -56,9 +52,7 @@ export function BrowserCredentialPicker({
   sessionId,
   toolUseId,
   disabled,
-  kind = 'browser_input',
-  loginOptions,
-  onFilled,
+  login,
 }: BrowserCredentialPickerProps) {
   const { openSettings } = useDialogs()
   const { isAuthMode, isAdmin } = useUser()
@@ -77,8 +71,6 @@ export function BrowserCredentialPicker({
   const [copiedField, setCopiedField] = useState<'username' | 'password' | null>(null)
   const [copyError, setCopyError] = useState<string | null>(null)
   const copiedResetTimer = useRef<number | null>(null)
-  const onFilledRef = useRef(onFilled)
-  onFilledRef.current = onFilled
 
   const clearCopiedResetTimer = useCallback(() => {
     if (copiedResetTimer.current !== null) {
@@ -128,13 +120,16 @@ export function BrowserCredentialPicker({
     setFillingId(credentialId)
     setError(null)
     try {
+      if (login) {
+        await login.fill(credentialId)
+        return
+      }
       const response = await apiFetch(
-        `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}` +
-          (kind === 'login' ? '/fill-login-credential' : '/autofill-browser-credential'),
+        `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}/autofill-browser-credential`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ toolUseId, credentialId, ...(kind === 'login' ? loginOptions : {}) }),
+          body: JSON.stringify({ toolUseId, credentialId }),
         },
       )
       const result = await response.json() as {
@@ -148,13 +143,12 @@ export function BrowserCredentialPicker({
       }
       if (!response.ok) throw new Error(result.error || 'Credential autofill failed')
       setFilled(true)
-      onFilledRef.current?.(result)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Credential autofill failed')
     } finally {
       setFillingId(null)
     }
-  }, [agentSlug, kind, loginOptions, sessionId, toolUseId])
+  }, [agentSlug, login, sessionId, toolUseId])
 
   const copyManualCredential = useCallback(async (field: 'username' | 'password') => {
     if (!manualCredential) return
@@ -236,9 +230,7 @@ export function BrowserCredentialPicker({
 
   if (!canUsePasswordManagers) return null
   if (!loading && data?.status === 'ready' && data.suggestions.length === 0 && !error) return null
-  if (!loading && data?.status === 'unconfigured' && !data.installable) return null
-  // A sign-in card is no place to set one up: that is Settings' job.
-  if (!loading && data?.status === 'unconfigured' && kind === 'login') return null
+  if (!loading && data?.status === 'unconfigured' && (!data.installable || login)) return null
   if (loading) {
     return (
       <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground" data-testid="credential-picker-loading">
@@ -497,6 +489,7 @@ export function BrowserCredentialPicker({
         <KeyRound className="h-3.5 w-3.5" />
         Fill from {data.providerLabel}
       </div>
+      {login?.saveControl}
       <div className="mt-2 space-y-1.5">
         {data.suggestions.map((suggestion) => (
           <button
@@ -521,9 +514,9 @@ export function BrowserCredentialPicker({
           </button>
         ))}
       </div>
-      {error && (
+      {(error || login?.error) && (
         <div className="mt-2 flex items-center justify-between gap-2">
-          <p className="text-xs text-destructive">{error}</p>
+          <p className="text-xs text-destructive" role="alert">{error || login?.error}</p>
           <Button type="button" size="xs" variant="ghost" onClick={() => setReload((value) => value + 1)}>
             <RefreshCw className="mr-1 h-3 w-3" />
             Refresh

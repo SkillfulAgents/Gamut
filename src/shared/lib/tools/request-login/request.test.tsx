@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders as render } from '@renderer/test/test-utils'
+import { registerVoiceModeExit } from '@renderer/lib/voice-mode-handoff'
 import { LoginRequestItem } from './request'
 import { resetLoginRequestStore } from './login-request-store'
 import type { LoginContext } from './login-request'
@@ -21,23 +22,8 @@ vi.mock('@renderer/lib/env', async (importOriginal) => ({
   isElectron: () => electron.value,
 }))
 
-// The picker has focused tests of its own; here only where it is offered and
-// what a fill through it does to the request.
-const pickerAnswer = vi.hoisted(() => ({ body: null as unknown }))
-vi.mock('../request-browser-input/browser-credential-picker', () => ({
-  BrowserCredentialPicker: (props: { kind?: string; loginOptions?: unknown; onFilled?: (body: unknown) => void }) => (
-    <button
-      data-testid="credential-picker"
-      data-kind={props.kind}
-      data-login-options={JSON.stringify(props.loginOptions ?? null)}
-      onClick={() => props.onFilled?.(pickerAnswer.body)}
-    >
-      saved login
-    </button>
-  ),
-}))
-
 const BASE = '/api/agents/my-agent/sessions/s-1'
+const EMPTY_VAULT = { site: 'github.com', otherMembers: 0, identity: null, accounts: [], providerAccounts: [], providers: [] }
 const CONTEXT: LoginContext = {
   origin: 'https://github.com',
   url: 'https://github.com/login',
@@ -98,11 +84,15 @@ describe('LoginRequestItem', () => {
     mockToast.warning.mockReset()
     mockToast.success.mockReset()
     electron.value = false
-    pickerAnswer.body = { success: true, filled: 2, failed: 0, submitted: true, problems: [] }
     routes = {
       [`${BASE}/login-request?toolUseId=tu-1`]: () => json(200, CONTEXT),
       // No saved accounts: the form opens on the fields.
-      [`${BASE}/login-request/vault?toolUseId=tu-1`]: () => json(200, { site: 'github.com', otherMembers: 0, identity: null, accounts: [], providerAccounts: [], providers: [] }),
+      [`${BASE}/login-request/vault?toolUseId=tu-1`]: () => json(200, EMPTY_VAULT),
+      [`${BASE}/browser-credentials?toolUseId=tu-1`]: () => json(200, {
+        provider: 'apple-passwords', providerLabel: 'Apple Passwords', status: 'ready', installable: true,
+        origin: CONTEXT.origin, suggestions: [{ id: 'opaque-1', username: 'octocat', domain: 'github.com' }],
+      }),
+      [`${BASE}/fill-login-credential`]: () => json(200, { success: true, filled: 2, failed: 0, submitted: true, problems: [] }),
       [`${BASE}/fill-login`]: () => json(200, { success: true, filled: 3, failed: 0, submitted: true, problems: [] }),
       [`${BASE}/complete-login`]: () => json(200, { success: true }),
       [`${BASE}/messages`]: () => json(200, {}),
@@ -125,7 +115,7 @@ describe('LoginRequestItem', () => {
     render(<LoginRequestItem {...props()} />)
     await ready()
     expect(screen.getByTestId('login-privacy')).toHaveTextContent(
-      'The agent never sees the password and code. Only filled on github.com.',
+      'The agent can see your username. The agent never sees the password or code. Only filled on github.com.',
     )
   })
 
@@ -500,19 +490,29 @@ describe('LoginRequestItem', () => {
     await user.click(screen.getByTestId('login-take-over'))
     expect(screen.getByTestId('login-manual')).toHaveTextContent('Sign in directly in the browser view on github.com')
     expect(screen.getByTestId('login-manual')).toHaveTextContent('not hidden from the agent')
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByTestId('login-ways-list')).toBeInTheDocument()
+    await user.click(screen.getByTestId('login-take-over'))
     await user.click(screen.getByTestId('login-manual-done'))
     await waitFor(() => expect(onComplete).toHaveBeenCalled())
     expect(posted('/complete-login')).toEqual([{ toolUseId: 'tu-1', action: 'manual' }])
     expect(posted('/fill-login')).toEqual([])
   })
 
-  it('declines in one click on the header\'s X, in place of stopping the session', async () => {
+  it('exits this session’s voice mode when the header X declines the sign-in', async () => {
     const user = userEvent.setup()
     const onComplete = vi.fn()
     render(<LoginRequestItem {...props({ onComplete })} />)
     await screen.findByText('Sign in to github.com')
     expect(screen.queryByTestId('request-stop-session')).toBeNull()
-    await user.click(screen.getByTestId('login-decline'))
+    const exit = vi.fn()
+    const unregister = registerVoiceModeExit('s-1', exit)
+    try {
+      await user.click(screen.getByTestId('login-decline'))
+      expect(exit).toHaveBeenCalledOnce()
+    } finally {
+      unregister()
+    }
     await waitFor(() => expect(onComplete).toHaveBeenCalled())
     expect(posted('/complete-login')).toEqual([{ toolUseId: 'tu-1', action: 'decline' }])
     expect(posted('/messages')).toEqual([])
@@ -540,36 +540,95 @@ describe('LoginRequestItem', () => {
     await ready()
     expect(screen.queryByTestId('credential-picker')).toBeNull()
     await user.click(screen.getByTestId('login-other-ways'))
-    const picker = await screen.findByTestId('credential-picker')
-    expect(picker).toHaveAttribute('data-kind', 'login')
-    await user.click(picker)
+    await user.click(await screen.findByTestId('credential-suggestion-opaque-1'))
     await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    expect(posted('/fill-login-credential')).toEqual([{ toolUseId: 'tu-1', credentialId: 'opaque-1', save: true }])
     expect(posted('/fill-login')).toEqual([])
   })
 
-  it('saves a login picked from the password manager when saving is on, and not once it is off', async () => {
+  it('lets the user turn off saving beside Fill when arriving directly from the saved accounts', async () => {
+    const user = userEvent.setup()
+    contextIs({ fields: CONTEXT.fields.slice(0, 1) })
+    routes[`${BASE}/login-request/vault?toolUseId=tu-1`] = () => json(200, {
+      ...EMPTY_VAULT, accounts: [{ id: 'acc-1', username: 'hubot', label: null, parts: ['password'], via: null, granted: true }],
+    })
+    render(<LoginRequestItem {...props()} />)
+    await screen.findByTestId('login-vault-accounts')
+    await user.click(screen.getByTestId('login-other-ways'))
+    const picker = within(await screen.findByTestId('credential-picker'))
+    expect(picker.getByText(/Saves the selected username and password/)).toBeVisible()
+    const save = picker.getByRole('switch', { name: 'Securely save in Gamut Vault' })
+    expect(save).toBeChecked()
+    await user.click(save)
+    expect(save).toHaveAccessibleDescription(/The agent can see your username even when saving is off/)
+    await user.click(screen.getByTestId('login-ways-back'))
+    await user.click(screen.getByTestId('login-other-ways'))
+    expect(await screen.findByRole('switch')).not.toBeChecked()
+    await user.click(screen.getByTestId('credential-suggestion-opaque-1'))
+    expect(posted('/fill-login-credential')).toEqual([{ toolUseId: 'tu-1', credentialId: 'opaque-1' }])
+  })
+
+  it('shows who can use a password-manager login before saving it on a shared agent', async () => {
+    const user = userEvent.setup()
+    contextIs({ fields: CONTEXT.fields.slice(0, 1) })
+    routes[`${BASE}/login-request/vault?toolUseId=tu-1`] = () => json(200, { ...EMPTY_VAULT, otherMembers: 2 })
+    render(<LoginRequestItem {...props()} />)
+    await ready()
+    await user.click(screen.getByTestId('login-other-ways'))
+    const picker = within(await screen.findByTestId('credential-picker'))
+    expect(picker.getByRole('switch')).not.toBeChecked()
+    await user.click(picker.getByRole('switch'))
+    expect(picker.getByText(/2 other people can use this agent/)).toBeVisible()
+    await user.click(picker.getByTestId('credential-suggestion-opaque-1'))
+    expect(posted('/fill-login-credential')).toEqual([{ toolUseId: 'tu-1', credentialId: 'opaque-1', save: true, sharedAgentAcknowledged: true }])
+  })
+
+  it('can interrupt the turn independently while a password-manager fill is pending', async () => {
+    const user = userEvent.setup()
+    let release!: () => void
+    contextIs({ fields: CONTEXT.fields.slice(0, 1) })
+    routes[`${BASE}/fill-login-credential`] = () => new Promise((resolve) => {
+      release = () => resolve(json(200, { success: true, alreadySettled: true }))
+    })
+    routes[`${BASE}/interrupt`] = () => json(200, { success: true })
+    render(<LoginRequestItem {...props()} />)
+    await ready()
+    await user.click(screen.getByTestId('login-other-ways'))
+    await user.click(await screen.findByTestId('credential-suggestion-opaque-1'))
+    expect(screen.getByRole('switch')).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Stop session' }))
+    await waitFor(() => expect(posted('/interrupt')).toEqual([{ scope: 'turn' }]))
+    expect(posted('/complete-login')).toEqual([])
+    release()
+    await screen.findByTestId('login-request-completed')
+  })
+
+  it('keeps a password-manager fill error with the picker and lets the user retry', async () => {
     const user = userEvent.setup()
     contextIs({ fields: CONTEXT.fields.slice(0, 2) })
-    render(<LoginRequestItem {...props({ fields: props().fields.slice(0, 2) })} />)
+    routes[`${BASE}/fill-login-credential`] = () => json(409, { error: 'The saved login is no longer available.' })
+    render(<LoginRequestItem {...props()} />)
     await ready()
-    await screen.findByTestId('login-save-section')
     await user.click(screen.getByTestId('login-other-ways'))
-    expect(JSON.parse((await screen.findByTestId('credential-picker')).getAttribute('data-login-options')!)).toEqual({ save: true })
+    await user.click(await screen.findByTestId('credential-suggestion-opaque-1'))
+    expect(within(screen.getByTestId('credential-picker')).getByRole('alert')).toHaveTextContent('The saved login is no longer available.')
     await user.click(screen.getByTestId('login-ways-back'))
-    await user.click(screen.getByTestId('login-save'))
+    expect(screen.queryByRole('alert')).toBeNull()
+    routes[`${BASE}/fill-login-credential`] = () => json(200, { success: true, filled: 2, failed: 0, submitted: true, problems: [] })
     await user.click(screen.getByTestId('login-other-ways'))
-    expect(JSON.parse((await screen.findByTestId('credential-picker')).getAttribute('data-login-options')!)).toBeNull()
+    await user.click(await screen.findByTestId('credential-suggestion-opaque-1'))
+    expect(await screen.findByTestId('login-request-completed')).toHaveAttribute('data-status', 'filled')
   })
 
   it('shows a saved login sent after the request was answered elsewhere as already answered, not as a failed fill', async () => {
     const user = userEvent.setup()
-    pickerAnswer.body = { success: true, alreadySettled: true }
+    routes[`${BASE}/fill-login-credential`] = () => json(200, { success: true, alreadySettled: true })
     const onComplete = vi.fn()
     contextIs({ fields: CONTEXT.fields.slice(0, 2) })
     render(<LoginRequestItem {...props({ onComplete, fields: props().fields.slice(0, 2) })} />)
     await ready()
     await user.click(screen.getByTestId('login-other-ways'))
-    await user.click(await screen.findByTestId('credential-picker'))
+    await user.click(await screen.findByTestId('credential-suggestion-opaque-1'))
     await waitFor(() => expect(onComplete).toHaveBeenCalled())
     expect(screen.getByTestId('login-request-completed')).toHaveAttribute('data-status', 'settled')
     expect(mockToast.warning).not.toHaveBeenCalled()

@@ -7,7 +7,7 @@ import type { LoginFieldSummary, LoginVaultPayload, LoginWay } from './login-req
 import { siteLabel } from './login-request'
 import { LoginForm, LoginSiteHeading } from './login-form'
 import { LoginWays } from './login-ways'
-import { loginRequestKey, useLoginRequestState, type LoginKept } from './login-request-store'
+import type { LoginKept } from './login-request-store'
 import { useLoginContext, useLoginRequestActions } from './use-login-request'
 
 interface LoginRequestItemProps {
@@ -55,8 +55,9 @@ export function LoginRequestItem({
   readOnly,
   onComplete,
 }: LoginRequestItemProps) {
-  const state = useLoginRequestState(loginRequestKey(agentSlug, sessionId, toolUseId))
-  const { decline } = useLoginRequestActions({ agentSlug, sessionId, toolUseId })
+  const { state, decline } = useLoginRequestActions({ agentSlug, sessionId, toolUseId })
+  // Stop can also clear a turn whose container never answers its pending input.
+  const showSessionStop = state.status === 'submitting' || (state.status === 'idle' && state.failedAction === 'decline')
   // Viewers who cannot answer do not read the form's context (they may not).
   const context = useLoginContext(agentSlug, sessionId, toolUseId, !readOnly)
   const origin = context.data?.origin ?? null
@@ -124,16 +125,16 @@ export function LoginRequestItem({
       // are only for a viewer who cannot answer: the form is the rest.
       subtitle={readOnly ? message : <LoginSiteHeading context={context.data ?? null} />}
       theme="blue"
-      // Declining ends the agent's turn too, so the X declines: one click, no menu.
-      close={(
+      sessionId={sessionId}
+      agentSlug={agentSlug}
+      close={showSessionStop ? undefined : (
         <button
           type="button"
           onClick={() => void decline()}
-          disabled={state.status === 'submitting'}
           aria-label="Decline"
           title="Decline"
           data-testid="login-decline"
-          className="inline-flex h-5 w-5 items-center justify-center rounded-control text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
+          className="inline-flex h-5 w-5 items-center justify-center rounded-control text-foreground transition-colors hover:bg-muted"
         >
           <X className="h-3.5 w-3.5" />
         </button>
