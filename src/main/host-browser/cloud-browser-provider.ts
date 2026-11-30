@@ -91,7 +91,9 @@ export abstract class CloudBrowserProvider extends HostBrowserProvider {
 
   /**
    * Stop the instance's browser, whichever process opened it: the recorded
-   * session is taken and released, so of several stops one releases it.
+   * session is taken and released, so of several stops one takes the record.
+   * A stop that finds none asks the provider for a live session on the agent's
+   * profile (`findUnrecorded`), and may release one another stop is releasing.
    */
   async stop(instanceId: string): Promise<void> {
     // A launch under way would create a session after this stop: wait for it, and release that.
