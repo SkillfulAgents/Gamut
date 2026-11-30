@@ -8,7 +8,7 @@ import { openExternalUrl } from '@renderer/lib/open-external'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
 import { cn } from '@shared/lib/utils'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 import { Alert, AlertDescription } from '@renderer/components/ui/alert'
 
 interface PairingToken {
@@ -285,10 +285,10 @@ function PairedDevicesList() {
 
   if (isLoading) {
     return (
-      <div className={cn(SETTINGS_CARD_CLASS, 'flex items-center gap-2 py-3 px-4 text-[11px] text-muted-foreground')}>
+      <SettingsCard className="flex items-center gap-2 py-3 px-4 text-[11px] text-muted-foreground">
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
         Loading devices…
-      </div>
+      </SettingsCard>
     )
   }
 
@@ -302,9 +302,9 @@ function PairedDevicesList() {
 
   if (devices.length === 0) {
     return (
-      <div className={cn(SETTINGS_CARD_CLASS, 'py-3 px-4 text-[11px] text-muted-foreground')} data-testid="mobile-devices-empty">
+      <SettingsCard className="py-3 px-4 text-[11px] text-muted-foreground" data-testid="mobile-devices-empty">
         No paired devices yet.
-      </div>
+      </SettingsCard>
     )
   }
 
@@ -315,7 +315,7 @@ function PairedDevicesList() {
           <AlertDescription>{revokeError}</AlertDescription>
         </Alert>
       )}
-      <div className={SETTINGS_CARD_CLASS} data-testid="mobile-devices-list">
+      <SettingsCard data-testid="mobile-devices-list">
         {devices.map((device) => (
           <div key={device.id} data-testid={`mobile-device-row-${device.id}`}>
             <SettingRow
@@ -338,7 +338,7 @@ function PairedDevicesList() {
             />
           </div>
         ))}
-      </div>
+      </SettingsCard>
     </div>
   )
 }
@@ -348,9 +348,8 @@ function PairedDevicesList() {
 export function MobileTab() {
   return (
     <div className="space-y-6">
-      <div className="space-y-2">
-        <h3 className={SETTINGS_SECTION_HEADING}>Pair the mobile app</h3>
-        <div className={SETTINGS_CARD_CLASS}>
+      <SettingsSection title="Pair the mobile app">
+        <SettingsCard>
           {targetIsRemote() ? (
             <PairInBrowserCard />
           ) : (
@@ -359,16 +358,12 @@ export function MobileTab() {
               <ConnectAppButton />
             </>
           )}
-        </div>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
 
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <h3 className={SETTINGS_SECTION_HEADING}>Paired devices</h3>
-          <RefreshDevicesButton />
-        </div>
+      <SettingsSection title="Paired devices" actions={<RefreshDevicesButton />}>
         <PairedDevicesList />
-      </div>
+      </SettingsSection>
     </div>
   )
 }
