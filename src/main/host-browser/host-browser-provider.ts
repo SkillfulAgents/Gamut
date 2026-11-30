@@ -1,0 +1,28 @@
+import type { BrowserConnectionInfo, BrowserDebugInfo, HostBrowserProviderId, HostBrowserProviderStatus } from './types'
+
+/** A browser an agent's container drives over CDP: on this machine (Chrome) or in a provider's cloud (`CloudBrowserProvider`). */
+export abstract class HostBrowserProvider {
+  abstract readonly id: HostBrowserProviderId
+  abstract readonly name: string
+
+  /** Callback when a browser instance closes externally (e.g. user closed Chrome) */
+  onExternalClose: ((instanceId: string) => void) | null = null
+
+  /** Check if this provider is available (Chrome installed? API key configured?) */
+  abstract detect(): Promise<HostBrowserProviderStatus>
+
+  /** Launch/connect a browser instance. Returns CDP connection info. */
+  abstract launch(instanceId: string, options?: Record<string, string>, agentId?: string): Promise<BrowserConnectionInfo>
+
+  /** Get debug/screencast connection info for an active instance (optional — for remote providers) */
+  getDebugInfo?(instanceId: string): Promise<BrowserDebugInfo | null>
+
+  /** Stop a browser instance */
+  abstract stop(instanceId: string): Promise<void>
+
+  /** Stop all instances this process holds */
+  abstract stopAll(): Promise<void>
+
+  /** Check if a browser instance is running (with no instance: whether any is) */
+  abstract isRunning(instanceId?: string): Promise<boolean>
+}

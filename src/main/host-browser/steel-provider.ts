@@ -4,7 +4,8 @@ import { getOrCreateMapping, readContextMapping, replaceContextMapping } from '.
 import { GooglePasskeyRecovery } from './google-passkey-recovery'
 import { SteelApi, SteelApiError } from './steel-api'
 import { steelPendingSaveSchema, type SteelSession } from './steel-schemas'
-import type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
+import type { HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
+import { HostBrowserProvider } from './host-browser-provider'
 
 /**
  * How long a session may run. Steel releases a session at its timeout (5
@@ -98,7 +99,7 @@ interface SessionTimeout { ms: number }
  * An instance's profile key is its agent's id: the routes pass the agent's id
  * as the instance id too.
  */
-export class SteelProvider implements HostBrowserProvider {
+export class SteelProvider extends HostBrowserProvider {
   readonly id = 'steel' as const
   readonly name = 'Steel'
 
@@ -112,8 +113,6 @@ export class SteelProvider implements HostBrowserProvider {
   /** Launches under way, so a second open for the instance joins the first instead of creating another session. */
   private launches: Map<string, Promise<BrowserConnectionInfo>> = new Map()
   private passkeyRecovery = new GooglePasskeyRecovery()
-
-  onExternalClose: ((instanceId: string) => void) | null = null
 
   async detect(): Promise<HostBrowserProviderStatus> {
     if (!effectiveSteelApiKeyFrom(await getSettings())) {
@@ -381,7 +380,7 @@ export class SteelProvider implements HostBrowserProvider {
     await Promise.all(instanceIds.map((id) => this.stopWith(id, steel)))
   }
 
-  isRunning(instanceId?: string): boolean {
+  async isRunning(instanceId?: string): Promise<boolean> {
     if (instanceId) {
       return this.sessions.has(instanceId)
     }

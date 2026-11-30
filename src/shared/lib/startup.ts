@@ -75,7 +75,7 @@ class ContainerHostService implements Service {
     // so the browser closes gracefully instead of getting a "socket hang up".
     containerHost.onBeforeContainerStop = async (agentId) => {
       const provider = await getActiveProvider()
-      if (provider?.isRunning(agentId)) {
+      if (provider && await provider.isRunning(agentId)) {
         await provider.stop(agentId)
       }
     }

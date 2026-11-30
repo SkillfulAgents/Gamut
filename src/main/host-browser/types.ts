@@ -1,4 +1,6 @@
 export type HostBrowserProviderId = 'chrome' | 'browserbase' | 'platform' | 'steel' | 'tabtender'
+/** The providers whose browsers run in a provider's cloud, not on this machine. */
+export type CloudBrowserProviderId = Exclude<HostBrowserProviderId, 'chrome'>
 
 export interface BrowserConnectionInfo {
   /** Full CDP WebSocket URL (for remote providers like Browserbase and Steel) */
@@ -20,30 +22,4 @@ export interface HostBrowserProviderStatus {
   name: string
   available: boolean
   reason?: string
-}
-
-export interface HostBrowserProvider {
-  readonly id: HostBrowserProviderId
-  readonly name: string
-
-  /** Check if this provider is available (Chrome installed? API key configured?) */
-  detect(): Promise<HostBrowserProviderStatus>
-
-  /** Launch/connect a browser instance. Returns CDP connection info. */
-  launch(instanceId: string, options?: Record<string, string>, agentId?: string): Promise<BrowserConnectionInfo>
-
-  /** Get debug/screencast connection info for an active instance (optional — for remote providers) */
-  getDebugInfo?(instanceId: string): Promise<BrowserDebugInfo | null>
-
-  /** Stop a browser instance */
-  stop(instanceId: string): Promise<void>
-
-  /** Stop all instances */
-  stopAll(): Promise<void>
-
-  /** Check if a browser instance is running */
-  isRunning(instanceId?: string): boolean
-
-  /** Callback when a browser instance closes externally (e.g. user closed Chrome) */
-  onExternalClose: ((instanceId: string) => void) | null
 }

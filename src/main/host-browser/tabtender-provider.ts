@@ -8,7 +8,8 @@ import {
 import { GooglePasskeyRecovery } from './google-passkey-recovery'
 import { TabtenderApi, TabtenderApiError } from './tabtender-api'
 import type { TabtenderSession } from './tabtender-schemas'
-import type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
+import type { HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
+import { HostBrowserProvider } from './host-browser-provider'
 
 /**
  * How long a session may run. Tab Tender ends a session at its TTL and caps
@@ -65,7 +66,7 @@ function apiFrom(settings: Pick<AppSettings, 'apiKeys'>): TabtenderApi | null {
  * An instance's profile key is its agent's id: the routes pass the agent's id
  * as the instance id too.
  */
-export class TabtenderProvider implements HostBrowserProvider {
+export class TabtenderProvider extends HostBrowserProvider {
   readonly id = 'tabtender' as const
   readonly name = 'Tab Tender'
 
@@ -74,8 +75,6 @@ export class TabtenderProvider implements HostBrowserProvider {
   /** Launches under way, so a second open for the instance joins the first instead of creating another session. */
   private launches: Map<string, Promise<BrowserConnectionInfo>> = new Map()
   private passkeyRecovery = new GooglePasskeyRecovery()
-
-  onExternalClose: ((instanceId: string) => void) | null = null
 
   async detect(): Promise<HostBrowserProviderStatus> {
     const settings = await getSettings()
@@ -217,7 +216,7 @@ export class TabtenderProvider implements HostBrowserProvider {
     await Promise.all(instanceIds.map((id) => this.stopWith(id, api)))
   }
 
-  isRunning(instanceId?: string): boolean {
+  async isRunning(instanceId?: string): Promise<boolean> {
     if (instanceId) {
       return this.sessions.has(instanceId)
     }

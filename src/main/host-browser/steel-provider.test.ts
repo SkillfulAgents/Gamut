@@ -212,7 +212,7 @@ describe('launch', () => {
     expect(steel.creates.at(-1)).toMatchObject({ persistProfile: true, timeout: 900_000 })
     expect(steel.creates.at(-1)).not.toHaveProperty('profileId')
     expect(h.watch).toHaveBeenLastCalledWith('agent-a', info.cdpUrl)
-    expect(provider.isRunning('agent-a')).toBe(true)
+    expect(await provider.isRunning('agent-a')).toBe(true)
   })
 
   it('asks for the long timeout first and settles for the plan cap Steel names, once per launch', async () => {
@@ -323,7 +323,7 @@ describe('launch', () => {
     let open!: () => void
     steel.releaseGate = new Promise((resolve) => { open = resolve })
     const stopping = provider.stop('agent-a')
-    await vi.waitFor(() => expect(provider.isRunning('agent-a')).toBe(false))
+    await vi.waitFor(async () => expect(await provider.isRunning('agent-a')).toBe(false))
     // The release is in flight and session-1 still answers live.
     const launching = provider.launch('agent-a', {}, 'agent-a')
     await new Promise((resolve) => setTimeout(resolve, 50))
@@ -419,7 +419,7 @@ describe('stop', () => {
     await provider.stopAll()
     expect(h.reads).toBe(1)
     expect(steel.releases.sort()).toEqual(['session-1', 'session-2', 'session-3'])
-    expect(provider.isRunning()).toBe(false)
+    expect(await provider.isRunning()).toBe(false)
   })
 
   it('releases the session a launch under way creates', async () => {
@@ -428,7 +428,7 @@ describe('stop', () => {
     await provider.stop('agent-a')
     await launch
     expect(steel.releases).toEqual(['session-1'])
-    expect(provider.isRunning('agent-a')).toBe(false)
+    expect(await provider.isRunning('agent-a')).toBe(false)
   })
 
   it('is a no-op for an instance with no browser and no profile', async () => {
@@ -440,7 +440,7 @@ describe('stop', () => {
     await new SteelProvider().launch('agent-a', {}, 'agent-a')
     await new SteelProvider().launch('agent-b', {}, 'agent-b')
     const restarted = new SteelProvider()
-    expect(restarted.isRunning('agent-a')).toBe(false)
+    expect(await restarted.isRunning('agent-a')).toBe(false)
     await restarted.stop('agent-a')
     expect(steel.releases).toEqual(['session-1'])
     expect(steel.sessions.get('session-2')!.status).toBe('live')

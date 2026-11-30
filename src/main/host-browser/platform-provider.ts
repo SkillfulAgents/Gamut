@@ -4,7 +4,8 @@ import { getPlatformProxyBaseUrl } from '@shared/lib/platform-auth/config'
 import { getOrCreateMapping } from './context-map-store'
 import { GooglePasskeyRecovery } from './google-passkey-recovery'
 import { pageWsUrlFromDebuggerUrl } from './browserbase-live-view'
-import type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo, BrowserDebugInfo } from './types'
+import type { HostBrowserProviderStatus, BrowserConnectionInfo, BrowserDebugInfo } from './types'
+import { HostBrowserProvider } from './host-browser-provider'
 
 
 interface BrowserbaseSession {
@@ -24,15 +25,13 @@ interface BrowserbaseDebugResponse {
   }>
 }
 
-export class PlatformBrowserProvider implements HostBrowserProvider {
+export class PlatformBrowserProvider extends HostBrowserProvider {
   readonly id = 'platform' as const
   readonly name = 'Platform'
 
   /** Maps instanceId → Browserbase session ID (proxied through platform) */
   private sessions: Map<string, string> = new Map()
   private passkeyRecovery = new GooglePasskeyRecovery()
-
-  onExternalClose: ((instanceId: string) => void) | null = null
 
   async detect(): Promise<HostBrowserProviderStatus> {
     if (!getPlatformProxyBaseUrl()) {
@@ -197,7 +196,7 @@ export class PlatformBrowserProvider implements HostBrowserProvider {
     await Promise.all(instanceIds.map((id) => this.stopWith(id, token)))
   }
 
-  isRunning(instanceId?: string): boolean {
+  async isRunning(instanceId?: string): Promise<boolean> {
     if (instanceId) {
       return this.sessions.has(instanceId)
     }

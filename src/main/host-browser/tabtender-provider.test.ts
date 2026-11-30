@@ -149,7 +149,7 @@ describe('TabtenderProvider', () => {
     ])
     expect(server.authHeaders.every((v) => v === 'Bearer tt_key')).toBe(true)
     expect(h.watch).toHaveBeenLastCalledWith('agent1', urlOf('sess_1'))
-    expect(provider.isRunning('agent1')).toBe(true)
+    expect(await provider.isRunning('agent1')).toBe(true)
   })
 
   it('asks for its TTL first and takes the server cap when refused', async () => {
@@ -205,7 +205,7 @@ describe('TabtenderProvider', () => {
     await provider.launch('agent1', {}, 'agent1')
     await provider.stop('agent1')
     expect(server.deletes).toEqual(['sess_1'])
-    expect(provider.isRunning('agent1')).toBe(false)
+    expect(await provider.isRunning('agent1')).toBe(false)
     expect(h.stopWatch).toHaveBeenCalledWith('agent1')
   })
 
@@ -221,7 +221,7 @@ describe('TabtenderProvider', () => {
     await provider.stop('agent1')
     await launch
     expect(server.deletes).toEqual(['sess_1'])
-    expect(provider.isRunning('agent1')).toBe(false)
+    expect(await provider.isRunning('agent1')).toBe(false)
   })
 
   it('stops every session at shutdown', async () => {
@@ -229,7 +229,7 @@ describe('TabtenderProvider', () => {
     await provider.launch('agent2', {}, 'agent2')
     await provider.stopAll()
     expect(server.deletes.sort()).toEqual(['sess_1', 'sess_2'])
-    expect(provider.isRunning()).toBe(false)
+    expect(await provider.isRunning()).toBe(false)
   })
 
   it('refuses to launch without credentials', async () => {

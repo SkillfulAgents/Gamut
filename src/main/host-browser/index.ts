@@ -4,9 +4,11 @@ import { BrowserbaseProvider } from './browserbase-provider'
 import { PlatformBrowserProvider } from './platform-provider'
 import { SteelProvider } from './steel-provider'
 import { TabtenderProvider } from './tabtender-provider'
-import type { HostBrowserProvider, HostBrowserProviderStatus } from './types'
+import type { HostBrowserProvider } from './host-browser-provider'
+import type { HostBrowserProviderStatus } from './types'
 
-export type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
+export type { HostBrowserProvider } from './host-browser-provider'
+export type { HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
 export type { HostBrowserProviderId } from './types'
 
 // Singleton instances
@@ -59,7 +61,7 @@ export async function detectAllProviders(): Promise<HostBrowserProviderStatus[]>
 export async function stopInstanceOnAllProviders(instanceId: string): Promise<void> {
   await Promise.all(
     Object.values(providerMap).map(async (provider) => {
-      if (provider.isRunning(instanceId)) {
+      if (await provider.isRunning(instanceId)) {
         await provider.stop(instanceId)
       }
     })
