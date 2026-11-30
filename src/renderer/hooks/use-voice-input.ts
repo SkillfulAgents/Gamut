@@ -2,7 +2,7 @@ import { useState, useRef, useCallback, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
-import { acquireMicStream, isMicPermissionGranted, startAudioCapture, watchMicPermission, type AudioCaptureHandle, type CaptureKind } from '@renderer/lib/voice/shared/audio-capture'
+import { acquireMicStream, startAudioCapture, type AudioCaptureHandle, type CaptureKind } from '@renderer/lib/voice/shared/audio-capture'
 import { createSttAdapter } from '@renderer/lib/voice/registry/stt'
 import { type SttAdapter, type VoiceProvider } from '@renderer/lib/voice/contracts/stt'
 import { resolveSttProtocol, type SttProtocol, type VoiceTokenResponse } from '@shared/lib/voice/stt-protocol'
@@ -10,9 +10,12 @@ import { addRendererBreadcrumb, captureRendererException, captureRendererMessage
 import type { VoiceConversationEngine } from '@shared/lib/voice/conversation-types'
 import type { TtsVoiceInfo } from '@shared/lib/voice/tts-preferences'
 
-// 'connecting': the microphone is opening behind a permission prompt, or the
-// host is too old to say which speech protocol to open it for. Otherwise a
-// dictation is 'recording' from the click.
+// 'connecting': from the click until the microphone delivers sound. That is a
+// moment in Chrome and the desktop app, and about two seconds in Safari, whose
+// track gives only silence while its echo cancellation starts up. A
+// permission prompt, or a host too old to name the speech protocol, keeps it
+// here longer.
+// 'recording': the microphone is heard; what is said from here is captured.
 // 'finalizing': mic released, but we're flushing buffered audio and awaiting the
 // server's trailing transcripts before the final text is ready.
 export type VoiceInputState = 'idle' | 'connecting' | 'recording' | 'finalizing'
@@ -62,6 +65,14 @@ const SILENT_PEAK_SAMPLE = 500
 
 /** How long a stop waits for the token of a dictation that has already heard something. */
 const STOP_WAITS_FOR_TOKEN_MS = 4_000
+
+/**
+ * The longest a dictation stays 'connecting' while its microphone gives only
+ * silence. Safari's delivers sound after about two seconds. A muted input
+ * never does, and its dictation is shown recording (a flat waveform) rather
+ * than spinning for ever.
+ */
+const SIGNAL_WAIT_MAX_MS = 5_000
 
 /** What a dictation connects with: enough to open the microphone at the right rate. */
 interface SttTarget {
@@ -285,7 +296,6 @@ export function useVoiceInput({ onTranscriptUpdate, onDictated }: UseVoiceInputO
   const { sttProvider, sttProtocol } = useVoiceConfiguredStatus()
   const targetRef = useRef<SttTarget | null>(null)
   targetRef.current = sttProvider && sttProtocol ? { provider: sttProvider, protocol: sttProtocol } : null
-  useEffect(() => { watchMicPermission() }, [])
 
   const cleanup = useCallback(() => {
     // Tearing down invalidates the current attempt, so an in-flight startRecording
@@ -386,12 +396,10 @@ export function useVoiceInput({ onTranscriptUpdate, onDictated }: UseVoiceInputO
     finalizedRef.current = ''
     interimRef.current = ''
 
-    // Listening from this moment whenever nothing stands between the click and
-    // the microphone: the protocol is known, and opening it will not ask.
+    // Engaged on the click; shown listening once the microphone is heard.
     const known = targetRef.current
-    const initial: VoiceInputState = known && isMicPermissionGranted() ? 'recording' : 'connecting'
-    stateRef.current = initial
-    setState(initial)
+    stateRef.current = 'connecting'
+    setState('connecting')
 
     // Open the mic now, alongside the token round-trip rather than after it.
     // Rejections are observed here so a fast failure (denied permission, no
@@ -503,6 +511,19 @@ export function useVoiceInput({ onTranscriptUpdate, onDictated }: UseVoiceInputO
         contextSampleRate: target.contextSampleRate,
         track: target.track,
         startMs: Date.now() - target.startedAt,
+      })
+
+      // An open track is not yet a listening one (Safari's gives silence for
+      // its first two seconds or so). Say "recording" only once it is heard,
+      // so nobody speaks into a microphone that is not there yet.
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const capped = new Promise<'capped'>((resolve) => { timer = setTimeout(() => resolve('capped'), SIGNAL_WAIT_MAX_MS) })
+      const heard = await Promise.race([capture.signal.then(() => 'signal' as const), capped])
+      clearTimeout(timer)
+      if (isStale() || adapterRef.current !== target.adapter || stateRef.current !== 'connecting') return
+      addRendererBreadcrumb('dictation', heard === 'signal' ? 'microphone heard' : 'microphone still silent', {
+        provider: target.provider,
+        signalMs: Date.now() - target.startedAt,
       })
       stateRef.current = 'recording'
       setState('recording')
