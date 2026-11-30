@@ -4,9 +4,7 @@ import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { usePlatformAuthStatus } from '@renderer/hooks/use-platform-auth'
 import type { WebProviderId } from '@shared/lib/config/settings'
 import { ProviderApiKeyInput } from './provider-api-key-input'
-import { SETTINGS_SECTION_HEADING } from './setting-row'
-
-const SECTION_HEADING = SETTINGS_SECTION_HEADING
+import { SettingsSection } from './setting-row'
 
 const WEB_PROVIDERS: {
   value: WebProviderId
@@ -153,8 +151,7 @@ export function WebTab() {
 
   return (
     <div className="space-y-6">
-      <div className="space-y-2">
-        <h3 className={SECTION_HEADING}>Web provider</h3>
+      <SettingsSection title="Web provider">
         <p className="text-[11px] text-muted-foreground px-1">
           How your agents search the web and read pages. If you don&apos;t pick one, Gamut is
           used when you&apos;re signed in; otherwise Native.
@@ -226,7 +223,7 @@ export function WebTab() {
             )
           })}
         </div>
-      </div>
+      </SettingsSection>
     </div>
   )
 }

@@ -12,6 +12,7 @@ import {
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
+import { SegmentedControl, type SegmentedOption } from '@renderer/components/ui/segmented-control'
 import {
   ChartContainer,
   ChartTooltip,
@@ -58,7 +59,15 @@ interface UsageSelection {
   colorIndex: number
 }
 
-const DAY_OPTIONS = [7, 14, 30]
+const DAY_SEGMENTS: readonly SegmentedOption<string>[] = [7, 14, 30].map((days) => ({ value: String(days), label: `${days}d` }))
+const METRIC_SEGMENTS: readonly SegmentedOption<Metric>[] = [
+  { value: 'cost', label: 'Cost' },
+  { value: 'tokens', label: 'Tokens' },
+]
+const SEGMENTATION_SEGMENTS: readonly SegmentedOption<Segmentation>[] = [
+  { value: 'byModel', label: 'Model' },
+  { value: 'byAgent', label: 'Agent' },
+]
 const MAX_CHART_SEGMENTS = 5
 
 const CHART_COLORS = [
@@ -351,25 +360,15 @@ export function UsageTab() {
               </Select>
             )}
 
-            <div className="flex h-8 items-center rounded-control border bg-muted/40 p-0.5" aria-label="Usage period">
-              {DAY_OPTIONS.map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  className={cn(
-                    'h-7 rounded-control px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                    days === option && 'bg-background text-foreground shadow-sm',
-                  )}
-                  aria-pressed={days === option}
-                  onClick={() => {
-                    setSelection(null)
-                    setDays(option)
-                  }}
-                >
-                  {option}d
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              aria-label="Usage period"
+              value={String(days)}
+              options={DAY_SEGMENTS}
+              onChange={(option) => {
+                setSelection(null)
+                setDays(Number(option))
+              }}
+            />
 
             <Button
               size="sm"
@@ -432,7 +431,7 @@ export function UsageTab() {
                     <SelectItem value="byAgent">By agent</SelectItem>
                   </SelectContent>
                 </Select>
-                <MetricToggle metric={metric} onChange={changeMetric} />
+                <SegmentedControl aria-label="Chart metric" value={metric} options={METRIC_SEGMENTS} onChange={changeMetric} />
               </div>
             </div>
 
@@ -542,14 +541,12 @@ export function UsageTab() {
                   Click a row or chart legend item to isolate it. Ranked by estimated cost.
                 </p>
               </div>
-              <div className="flex rounded-item bg-muted p-0.5">
-                <BreakdownButton active={segmentation === 'byModel'} onClick={() => changeSegmentation('byModel')}>
-                  Model
-                </BreakdownButton>
-                <BreakdownButton active={segmentation === 'byAgent'} onClick={() => changeSegmentation('byAgent')}>
-                  Agent
-                </BreakdownButton>
-              </div>
+              <SegmentedControl
+                aria-label="Break down by"
+                value={segmentation}
+                options={SEGMENTATION_SEGMENTS}
+                onChange={changeSegmentation}
+              />
             </div>
 
             <div className="overflow-x-auto">
@@ -644,27 +641,6 @@ export function UsageTab() {
   )
 }
 
-function MetricToggle({ metric, onChange }: { metric: Metric; onChange: (metric: Metric) => void }) {
-  return (
-    <div className="flex h-8 items-center rounded-control bg-muted p-0.5" aria-label="Chart metric">
-      {(['cost', 'tokens'] as const).map((option) => (
-        <button
-          key={option}
-          type="button"
-          className={cn(
-            'h-7 rounded-control px-2.5 text-xs font-medium capitalize text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-            metric === option && 'bg-background text-foreground shadow-sm',
-          )}
-          aria-pressed={metric === option}
-          onClick={() => onChange(option)}
-        >
-          {option}
-        </button>
-      ))}
-    </div>
-  )
-}
-
 function ChartSeriesLegend({
   segments,
   selection,
@@ -738,30 +714,6 @@ function UsageProviderIcon({ model }: { model: string }) {
       data-provider-icon={provider}
       aria-hidden="true"
     />
-  )
-}
-
-function BreakdownButton({
-  active,
-  children,
-  onClick,
-}: {
-  active: boolean
-  children: string
-  onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      className={cn(
-        'h-7 rounded-control px-3 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-        active && 'bg-background text-foreground shadow-sm',
-      )}
-      aria-pressed={active}
-      onClick={onClick}
-    >
-      {children}
-    </button>
   )
 }
 

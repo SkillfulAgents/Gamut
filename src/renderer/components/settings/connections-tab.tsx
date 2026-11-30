@@ -20,7 +20,7 @@ import { useOAuthReconnect } from '@renderer/hooks/use-oauth-reconnect'
 import { useConnectionArrival } from '@renderer/hooks/use-connection-arrival'
 import { useConnectionActivityStats } from '@renderer/hooks/use-activity-stats'
 import { ActivitySparkChart, ActivitySparkChartSkeleton } from '@renderer/components/activity/activity-spark-chart'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 export function ConnectionsTab() {
   useConnectionArrival()
@@ -153,9 +153,8 @@ export function ConnectionsTab() {
 
   return (
     <div className="space-y-6">
-      <div className="space-y-2">
-        <h3 className={SETTINGS_SECTION_HEADING}>Default policies</h3>
-        <div className={SETTINGS_CARD_CLASS}>
+      <SettingsSection title="Default policies">
+        <SettingsCard>
           <div data-testid="default-policy-api">
             <SettingRow
               name="Default API request policy"
@@ -189,8 +188,8 @@ export function ConnectionsTab() {
               }
             />
           </div>
-        </div>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
 
       <div className="space-y-2">
         <h3 className="text-xs font-normal text-muted-foreground">Connections</h3>
