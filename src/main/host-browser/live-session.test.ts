@@ -221,6 +221,34 @@ describe('openLiveSession', () => {
     expect(running()).toEqual(['sess-2'])
   })
 
+  it('keeps a live session found on the profile when another process recorded that same one', async () => {
+    const { browser, state, log, running } = fakeBrowser()
+    state.set('sess-0', 'running')
+    // The provider finds the agent's live browser on its profile, and another process records it first.
+    browser.create = async () => {
+      await sessions.record('agent-a', 'sess-0', null)
+      return { sessionId: 'sess-0', connection: 'cdp:sess-0' }
+    }
+
+    expect(await openLiveSession(sessions, 'agent-a', browser)).toEqual({ sessionId: 'sess-0', connection: 'cdp:sess-0', reused: true })
+    expect(log).toEqual([])
+    expect(running()).toEqual(['sess-0'])
+  })
+
+  it('does not release the session it replaces when the provider hands that same one back', async () => {
+    const { browser, state, log, running } = fakeBrowser()
+    await sessions.record('agent-a', 'sess-0', null)
+    state.set('sess-0', 'unknown')
+    browser.create = async () => {
+      state.set('sess-0', 'running')
+      return { sessionId: 'sess-0', connection: 'cdp:sess-0' }
+    }
+
+    expect(await openLiveSession(sessions, 'agent-a', browser)).toMatchObject({ sessionId: 'sess-0', reused: false })
+    expect(log).toEqual(['connect sess-0'])
+    expect(running()).toEqual(['sess-0'])
+  })
+
   it('releases the session it created when it cannot be recorded, and fails', async () => {
     const { browser, running } = fakeBrowser()
     vi.spyOn(appState(), 'compareAndSet').mockRejectedValueOnce(new Error('AppState is unreachable'))

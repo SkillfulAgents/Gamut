@@ -78,6 +78,7 @@ export type RecordedSessionState<C> = { state: 'running'; connection: C } | { st
 export interface SessionBrowser<C> {
   /** How to reach a recorded session, when it still runs. */
   connect(sessionId: string): Promise<RecordedSessionState<C>>
+  /** A session for the agent: a new one, or a live one the provider found on the agent's profile. */
   create(): Promise<{ sessionId: string; connection: C }>
   /** Best effort: a release that fails is the provider's to report. */
   release(sessionId: string): Promise<unknown>
@@ -121,10 +122,12 @@ export async function openLiveSession<C>(sessions: LiveSessions, instanceId: str
     }
     if (written.recorded) {
       // The session it replaces is no longer the agent's browser, and nothing else would release it.
-      if (replacing && mayStillRun) await release(replacing.sessionId)
+      if (replacing && mayStillRun && replacing.sessionId !== created.sessionId) await release(replacing.sessionId)
       return { sessionId: created.sessionId, connection: created.connection, reused: false }
     }
-    // Another process recorded one meanwhile: that is the agent's browser.
+    // Another process recorded one meanwhile: that is the agent's browser,
+    // and may be the very session `create` found on the profile.
+    if (written.current?.sessionId === created.sessionId) return { sessionId: created.sessionId, connection: created.connection, reused: true }
     await release(created.sessionId)
     recorded = written.current
   }
