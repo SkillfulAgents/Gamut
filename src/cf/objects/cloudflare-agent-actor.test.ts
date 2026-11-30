@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
+import { RpcTarget } from 'cloudflare:workers'
+import { AgentLocks } from '@shared/lib/agent-actor/agent-locks'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { ACTOR_GROUPS, type AgentActor } from '@shared/lib/agent-actor/types'
 import { requestScopedSettings } from '@shared/lib/config/settings-request-memo'
@@ -12,13 +14,23 @@ import { evictObjectActor, objectActor } from './object-actors'
 /** The deployment's bindings, whose agent objects all answer as `object` does. */
 const reaching = (object: ActorObject) => ({ AGENT: { getByName: () => object } }) as unknown as Pick<Env, 'AGENT' | 'VERSION'>
 
+/** A value as it crosses RPC: cloned, except an RpcTarget, which the other side reaches by reference. */
+function overTheWire<T>(value: T): T {
+  if (value instanceof RpcTarget) return value
+  if (Array.isArray(value)) return value.map(overTheWire) as T
+  if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, overTheWire(inner)])) as T
+  }
+  return structuredClone(value)
+}
+
 /** The actor in the agent's object, reached the way RPC reaches it: arguments and results are cloned, and the caller's async context stays behind. */
 function overRpc(actor: Partial<Record<string, unknown>>) {
   const calls: Array<{ path: string; args: unknown[] }> = []
   const object: ActorObject = {
     actorCall: async (path, args, _callerVersion, actingUserId) => {
       calls.push({ path, args })
-      const cloned = path === 'container.fetch' ? args : structuredClone(args)
+      const cloned = path === 'container.fetch' ? args : overTheWire(args)
       const outcome = await runOutsideRequestUser(() => runActorOp(actor as unknown as AgentActor, path, cloned, actingUserId))
       if (path === 'container.fetch') return outcome
       // A stream crosses RPC only when it is a byte stream; it is transferred, not cloned.
@@ -26,7 +38,7 @@ function overRpc(actor: Partial<Record<string, unknown>>) {
         outcome.value.getReader({ mode: 'byob' }).releaseLock()
         return outcome
       }
-      return structuredClone(outcome)
+      return overTheWire(outcome)
     },
   }
   return { client: new CloudflareAgentActor('sales-agent', reaching(object)), calls }
@@ -149,10 +161,49 @@ describe('CloudflareAgentActor', () => {
     for (const group of ACTOR_GROUPS) await callAll(client[group], `${group}.`)
     await client.dispose()
 
-    expect(paths).toEqual(expected)
+    // A lock is taken under a path of its own, which hands it out held (held-lock.ts).
+    const sentAs: Record<string, string> = { 'locks.tryAcquire': 'heldLocks.tryAcquire', 'locks.acquire': 'heldLocks.acquire' }
+    expect(paths).toEqual(expected.map((path) => sentAs[path] ?? path))
     expect(expected).toContain('inputs.reviews.withdraw')
     expect(expected.length).toBeGreaterThan(150)
     expect(paths).not.toContain('dispose')
+  })
+
+  it("lets a lock go when the request holding it ends without releasing it, as Cloudflare disposes the request's stubs", async () => {
+    const locks = new AgentLocks()
+    const actor = { locks: { tryAcquire: async (key: string) => locks.tryAcquire(key), acquire: (key: string) => locks.acquire(key), release: async (key: string, token: string) => locks.release(key, token) } }
+    const sent: unknown[] = []
+    const object: ActorObject = {
+      actorCall: async (path, args) => {
+        const outcome = await runActorOp(actor as unknown as AgentActor, path, overTheWire(args))
+        sent.push(outcome)
+        return overTheWire(outcome)
+      },
+    }
+    const client = new CloudflareAgentActor('sales-agent', reaching(object))
+
+    const token = await client.locks.acquire('creation:first-session')
+    expect(await client.locks.tryAcquire('creation:first-session')).toBeNull()
+    const { held } = (sent[0] as { value: { held: Disposable } }).value
+    held[Symbol.dispose]()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(token).toEqual(expect.any(String))
+    expect(locks.tryAcquire('creation:first-session')).not.toBeNull()
+  })
+
+  it('releases a lock by its token and lets go of its handle, whose release then changes nothing', async () => {
+    const locks = new AgentLocks()
+    const release = vi.fn(async (key: string, token: string) => locks.release(key, token))
+    const { client } = overRpc({ locks: { tryAcquire: async (key: string) => locks.tryAcquire(key), acquire: (key: string) => locks.acquire(key), release } })
+
+    const token = await client.locks.acquire('identity')
+    await client.locks.release('identity', token)
+    const next = await client.locks.tryAcquire('identity')
+
+    expect(release).toHaveBeenCalledWith('identity', token)
+    expect(next).not.toBeNull()
+    expect(await client.locks.tryAcquire('identity')).toBeNull()
   })
 
   it('the object refuses a path that is not an op on an actor group', async () => {

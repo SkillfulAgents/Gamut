@@ -174,6 +174,9 @@ declare module 'cloudflare:workers' {
     protected readonly env: Env
     constructor(ctx: DurableObjectState, env: Env)
   }
+
+  /** An object RPC passes by reference: the other side gets a stub that calls back into it. */
+  export abstract class RpcTarget {}
 }
 
 declare const WebSocketPair: {
