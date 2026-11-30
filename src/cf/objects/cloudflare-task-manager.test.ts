@@ -563,6 +563,8 @@ describe('requests that need the live chat connections', () => {
       '/api/x-agent/meetings/join',
       '/api/agents/support-desk/sessions/session-1/fill-login',
       '/api/agents/support-desk/sessions/session-1/login-via',
+      '/api/agents/support-desk/sessions/session-1/login-request/method',
+      '/api/agents/support-desk/sessions/session-1/login-way',
       '/api/platform-auth/complete',
       '/api/platform-auth/revoke',
     ]) expect(needsLiveConnections(path), path).toBe(true)
@@ -570,6 +572,7 @@ describe('requests that need the live chat connections', () => {
       '/api/agents',
       '/api/agents/support-desk/sessions',
       '/api/agents/support-desk/sessions/session-1/login-request',
+      '/api/agents/support-desk/sessions/session-1/login-request/vault',
       '/api/agents/support-desk/sessions/session-1/fill-login/extra',
       '/api/platform-auth',
       '/api/platform-auth/download-nonce/redeem',
