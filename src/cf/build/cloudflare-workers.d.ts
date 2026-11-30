@@ -130,13 +130,21 @@ declare module 'cloudflare:workers' {
     constructor(ctx: ExecutionContext, env: Env)
   }
 
-  export interface R2ObjectBody {
+  export interface R2Object {
+    readonly key: string
+    readonly size: number
+    readonly uploaded: Date
+  }
+
+  export interface R2ObjectBody extends R2Object {
     readonly body: ReadableStream<Uint8Array>
     arrayBuffer(): Promise<ArrayBuffer>
   }
 
   export interface R2Objects {
-    objects: Array<{ key: string; size: number }>
+    objects: R2Object[]
+    /** With a `delimiter`: each prefix that ends at the first delimiter after `prefix`, in place of the keys under it. */
+    delimitedPrefixes: string[]
     truncated: boolean
     cursor?: string
   }
@@ -155,10 +163,10 @@ declare module 'cloudflare:workers' {
   export interface R2Bucket {
     createMultipartUpload(key: string): Promise<R2MultipartUpload>
     get(key: string, options?: { range?: { offset?: number; length?: number } }): Promise<R2ObjectBody | null>
-    head(key: string): Promise<unknown | null>
+    head(key: string): Promise<R2Object | null>
     put(key: string, value: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string, options?: { sha256?: string }): Promise<unknown>
     delete(keys: string | string[]): Promise<void>
-    list(options?: { prefix?: string; cursor?: string }): Promise<R2Objects>
+    list(options?: { prefix?: string; cursor?: string; delimiter?: string; limit?: number }): Promise<R2Objects>
   }
 
   export interface ImagesBinding {

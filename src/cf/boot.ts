@@ -17,6 +17,8 @@ import { setBlobStore } from '@shared/lib/blob-store/blob-store'
 import { setImageService } from '@shared/lib/images/image-service'
 import { setRuleRunner } from '@shared/lib/proxy/rules/sandbox'
 import { setUploadByteStore } from '@shared/lib/utils/chunked-upload-bytes'
+import { setGithubSyncStore } from '@shared/lib/volumes/github-sync-store'
+import { setVolumeServing } from '@shared/lib/volumes/volume-factory'
 import { ensureKeyManager } from '@shared/lib/keys/key-manager'
 import { appKeyProbes } from '@shared/lib/keys/app-key-probes'
 import { background, runWithBackground } from '@shared/lib/background'
@@ -34,8 +36,10 @@ import { autoSleepTimeoutMsFrom } from '@shared/lib/container/idle-alarm'
 import type { ExecutionContext } from 'cloudflare:workers'
 import { CloudflareAppState } from './objects/cloudflare-app-state'
 import { CloudflareBlobStore, CloudflareUploadByteStore } from './cloudflare-host-files'
+import { CloudflareGithubSyncStore } from './cloudflare-github-sync-store'
 import { CloudflareImageService } from './cloudflare-image-service'
 import { createCloudflareRuleRunner } from './lib/cloudflare-rule-runner'
+import { servedInTaskManager } from './lib/task-manager-volume'
 import { withoutDefaultCache } from './lib/request-cache'
 import { createCloudflareErrorReporter } from './lib/cloudflare-error-reporting'
 import { CloudflareKeyManager } from './cloudflare-key-manager'
@@ -171,6 +175,9 @@ async function start(env: Env): Promise<void> {
   // A Worker's disk does not outlive a request: blobs and the bytes of uploads in progress live in R2.
   setBlobStore(new CloudflareBlobStore(env.HOST_FILES))
   setUploadByteStore(new CloudflareUploadByteStore(env.HOST_FILES))
+  // A GitHub drive's copy and sync records live there too, and one place runs its sync: the task manager object.
+  setGithubSyncStore((drive) => new CloudflareGithubSyncStore(env.HOST_FILES, drive))
+  setVolumeServing('github', servedInTaskManager(env, 'github'))
   setImageService(new CloudflareImageService(env.IMAGES))
   // A Worker starts no child processes: proxy rules run as Dynamic Workers.
   setRuleRunner(createCloudflareRuleRunner(env.RULE_LOADER))

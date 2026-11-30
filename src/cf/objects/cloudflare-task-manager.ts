@@ -33,6 +33,8 @@ import { reachCurrentCode, restartIfOlder, type VersionMetadata } from '../lib/o
 import { Task, TaskManager, type PeriodicOptions, type RetryPolicy, type TaskContext, type TaskSpec } from '@shared/lib/background-work'
 import { captureException } from '@shared/lib/error-reporting'
 import type { HostToolRequest, HostToolResult } from '@shared/lib/agent-actor/host-port'
+import type { StoredVolume } from '@shared/lib/types/mount'
+import type { VolumeCall, VolumeOutcome } from '../lib/task-manager-volume'
 
 /** The name of the org's one task manager object. */
 const OBJECT_NAME = 'org'
@@ -156,6 +158,22 @@ export async function runHostToolInTaskManager(env: Pick<Env, 'TASK_MANAGER' | '
   if (own) return own.runHostTool(request)
   await reachCurrentCode(env.TASK_MANAGER, OBJECT_NAME, env.VERSION?.timestamp)
   return env.TASK_MANAGER.getByName(OBJECT_NAME).runHostTool(request)
+}
+
+/**
+ * One call to a drive that the task manager object serves (task-manager-volume.ts): a GitHub
+ * drive's sync keeps its lock, its push timer and what each mount read in that object's memory.
+ * What the drive threw comes back as data, for its caller to rebuild.
+ */
+export async function callVolumeInTaskManager(env: Pick<Env, 'TASK_MANAGER' | 'VERSION'>, row: StoredVolume, agentSlug: string | undefined, call: VolumeCall): Promise<VolumeOutcome> {
+  await reachCurrentCode(env.TASK_MANAGER, OBJECT_NAME, env.VERSION?.timestamp)
+  return env.TASK_MANAGER.getByName(OBJECT_NAME).volumeCall(row, agentSlug, call)
+}
+
+/** Removes what such a drive stored, where its sync runs: that sync is stopped with it. */
+export async function removeVolumeInTaskManager(env: Pick<Env, 'TASK_MANAGER' | 'VERSION'>, type: string, id: string): Promise<void> {
+  await reachCurrentCode(env.TASK_MANAGER, OBJECT_NAME, env.VERSION?.timestamp)
+  await env.TASK_MANAGER.getByName(OBJECT_NAME).removeVolume(type, id)
 }
 
 /**
@@ -311,6 +329,18 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
   async runHostTool(request: HostToolRequest): Promise<HostToolResult> {
     await this.start()
     return serving.run(this, async () => (await import('@shared/lib/host/tools')).runHostTool(request))
+  }
+
+  /** One call to a drive this object serves (callVolumeInTaskManager). */
+  async volumeCall(row: StoredVolume, agentSlug: string | undefined, call: VolumeCall): Promise<VolumeOutcome> {
+    await this.start()
+    return serving.run(this, async () => (await import('../lib/task-manager-volume')).answerVolumeCall(row, agentSlug, call))
+  }
+
+  /** Removes what a drive this object serves stored (removeVolumeInTaskManager). */
+  async removeVolume(type: string, id: string): Promise<void> {
+    await this.start()
+    await serving.run(this, async () => (await import('@shared/lib/volumes/volume-factory')).removeVolume(type, id))
   }
 
   /** An API request that needs the services running here (serveInTaskManager). */
