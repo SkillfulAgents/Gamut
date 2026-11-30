@@ -14,11 +14,9 @@ import { authClient } from '@renderer/lib/auth-client'
 import { useChangePasswordSchema } from '@renderer/lib/password-utils'
 import { cn } from '@shared/lib/utils'
 import { ProfilePhoto } from './profile-photo'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 // Shared with the Account tab's other sections so this card looks native there.
-const CARD_CLASS = SETTINGS_CARD_CLASS
-const SECTION_HEADING = SETTINGS_SECTION_HEADING
 const VALUE_CLASS = 'text-xs text-muted-foreground truncate max-w-[260px]'
 const FIELD_CLASS = 'h-8 text-xs w-full md:w-[260px]'
 
@@ -237,9 +235,8 @@ export function ProfileSection() {
     authConfig.allowLocalAuth
 
   return (
-    <div className="space-y-2">
-      <h3 className={SECTION_HEADING}>Profile & login</h3>
-      <div className={CARD_CLASS}>
+    <SettingsSection title="Profile & login">
+      <SettingsCard>
         <ProfilePhoto />
         <SettingRow
           name="Email"
@@ -249,7 +246,7 @@ export function ProfileSection() {
             form instead of leaving a stale default in the field. */}
         <NameRow key={user?.name ?? ''} currentName={user?.name ?? ''} />
         {showChangePassword ? <PasswordRow /> : null}
-      </div>
-    </div>
+      </SettingsCard>
+    </SettingsSection>
   )
 }

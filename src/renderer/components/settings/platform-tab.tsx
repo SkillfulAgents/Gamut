@@ -25,14 +25,11 @@ import { openExternalUrl } from '@renderer/lib/open-external'
 import { cn } from '@shared/lib/utils'
 import { SUBSCRIPTION_CREDIT_COPY, subscriptionCreditScope } from '@shared/lib/services/platform-billing-copy'
 import type { ParsedPlatformBillingInfo, SubscriptionCreditScope } from '@shared/lib/types/skillset-schema'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 interface PlatformTabProps {
   readOnly?: boolean
 }
-
-const CARD_CLASS = SETTINGS_CARD_CLASS
-const SECTION_HEADING = SETTINGS_SECTION_HEADING
 
 function seatPercentRemaining(seat: NonNullable<ParsedPlatformBillingInfo['seat']>): number {
   if (seat.startingBalanceCents <= 0) return 0
@@ -115,7 +112,7 @@ function PlatformBillingCard({
         </Button>
       </div>
 
-      <div className={CARD_CLASS}>
+      <SettingsCard>
         {isLoading ? (
           <div className="flex items-center gap-2 py-6 px-4 text-xs text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -206,7 +203,7 @@ function PlatformBillingCard({
         ) : (
           <div className="py-6 px-4 text-xs text-muted-foreground">Billing information is unavailable.</div>
         )}
-      </div>
+      </SettingsCard>
 
       {data?.stale && (
         <p className="text-[11px] text-muted-foreground px-1">
@@ -247,7 +244,7 @@ function CloudWorkspaceCard({
         </Button>
       </div>
 
-      <div className={CARD_CLASS}>
+      <SettingsCard>
         {isLoading ? (
           <div className="flex items-center gap-2 py-6 px-4 text-xs text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -311,7 +308,7 @@ function CloudWorkspaceCard({
             }
           />
         )}
-      </div>
+      </SettingsCard>
 
       {error && !data && (
         <RequestError message={error instanceof Error ? error.message : String(error)} />
@@ -619,10 +616,9 @@ export function PlatformTab({ readOnly = false }: PlatformTabProps) {
 
       {/* Headed so it reads as its own section under the profile, not as
           more of it — this card is the Gamut platform account, not the login. */}
-      <div className="space-y-2">
-        <h3 className={SECTION_HEADING}>Gamut account</h3>
+      <SettingsSection title="Gamut account">
         {isConnected ? (
-          <div className={CARD_CLASS}>
+          <SettingsCard>
             <SettingRow
               name="Workspace"
               right={
@@ -664,7 +660,7 @@ export function PlatformTab({ readOnly = false }: PlatformTabProps) {
                 </Button>
               }
             />
-          </div>
+          </SettingsCard>
         ) : (
           <NotConnectedEmptyState
             readOnly={readOnly}
@@ -674,7 +670,7 @@ export function PlatformTab({ readOnly = false }: PlatformTabProps) {
             onCancel={cancelConnect}
           />
         )}
-      </div>
+      </SettingsSection>
 
       {isConnected && (
         // Billing is non-critical display data — never let a glitch here take
@@ -694,7 +690,7 @@ export function PlatformTab({ readOnly = false }: PlatformTabProps) {
       )}
 
       {isConnected && (
-        <div className={CARD_CLASS}>
+        <SettingsCard>
           <ReconnectRow
             readOnly={readOnly}
             isLaunching={isLaunching}
@@ -703,7 +699,7 @@ export function PlatformTab({ readOnly = false }: PlatformTabProps) {
             onReconnect={handleConnect}
             onCancel={cancelConnect}
           />
-        </div>
+        </SettingsCard>
       )}
 
       {isConnected && data?.userId && (
