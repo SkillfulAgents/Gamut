@@ -195,6 +195,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/** The app restarts: its in-memory AppState has forgotten which session each agent has. */
+async function restartApp(): Promise<SteelProvider> {
+  await closeAppState()
+  await initializeLocalAppState()
+  return new SteelProvider()
+}
+
 describe('detect', () => {
   it('is available with an API key and not without', async () => {
     expect(await new SteelProvider().detect()).toMatchObject({ id: 'steel', available: true })
@@ -287,7 +294,7 @@ describe('launch', () => {
     await before.launch('agent-a', {}, 'agent-a')
     await before.stop('agent-a')
     await before.launch('agent-a', {}, 'agent-a') // session-2 loads the saved profile and stays live
-    const restarted = new SteelProvider()
+    const restarted = await restartApp()
     const info = await restarted.launch('agent-a', {}, 'agent-a')
     expect(info.cdpUrl).toContain('sessionId=session-2')
     expect(steel.sessions.size).toBe(2)
@@ -297,7 +304,7 @@ describe('launch', () => {
 
   it("uses the profile's first session again after a restart while it still holds the profile", async () => {
     await new SteelProvider().launch('agent-a', {}, 'agent-a')
-    const info = await new SteelProvider().launch('agent-a', {}, 'agent-a')
+    const info = await (await restartApp()).launch('agent-a', {}, 'agent-a')
     expect(info.cdpUrl).toContain('sessionId=session-1')
     expect(steel.sessions.size).toBe(1)
   })
@@ -440,10 +447,7 @@ describe('stop', () => {
   it('stops the browser a container kept using across an app restart (live on the profile, unknown here)', async () => {
     await new SteelProvider().launch('agent-a', {}, 'agent-a')
     await new SteelProvider().launch('agent-b', {}, 'agent-b')
-    // The app restarts: its in-memory AppState has forgotten which session each agent has.
-    await closeAppState()
-    await initializeLocalAppState()
-    const restarted = new SteelProvider()
+    const restarted = await restartApp()
     expect(await restarted.isRunning('agent-a')).toBe(false)
     await restarted.stop('agent-a')
     expect(steel.releases).toEqual(['session-1'])

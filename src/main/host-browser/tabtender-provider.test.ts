@@ -165,9 +165,21 @@ describe('TabtenderProvider', () => {
     expect(server.sessions.size).toBe(1)
   })
 
-  it('keeps the session when the server does not answer', async () => {
+  it('finds the session again on the agent profile when a read of it fails', async () => {
     const first = await provider.launch('agent1', {}, 'agent1')
     server.failingReads = 1
+    expect((await provider.launch('agent1', {}, 'agent1')).cdpUrl).toBe(first.cdpUrl)
+    expect(server.sessions.size).toBe(1)
+    expect(server.deletes).toEqual([])
+  })
+
+  it('fails the launch and keeps the session when the server does not answer at all', async () => {
+    const first = await provider.launch('agent1', {}, 'agent1')
+    // The read of the session and the create that follows it both get no answer.
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError('fetch failed')).mockRejectedValueOnce(new TypeError('fetch failed'))
+    await expect(provider.launch('agent1', {}, 'agent1')).rejects.toThrow('fetch failed')
+    // Nothing was ended: the next launch uses the session.
+    expect(server.deletes).toEqual([])
     expect((await provider.launch('agent1', {}, 'agent1')).cdpUrl).toBe(first.cdpUrl)
     expect(server.sessions.size).toBe(1)
   })

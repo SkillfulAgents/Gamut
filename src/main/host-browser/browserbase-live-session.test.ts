@@ -40,6 +40,7 @@ vi.mock('./context-map-store', () => ({
 }))
 
 import { BrowserbaseProvider } from './browserbase-provider'
+import { browserbaseSessionState } from './browserbase-session-status'
 import { PlatformBrowserProvider } from './platform-provider'
 import type { HostBrowserProvider } from './host-browser-provider'
 import { FakeBrowserbase } from './testing/fake-browserbase'
@@ -505,5 +506,13 @@ describe('what each provider sends', () => {
       h.settings.apiKeys = {}
       h.platformToken = null
     }
+  })
+})
+
+describe('browserbaseSessionState', () => {
+  it('knows the running status and the final ones, and nothing else', () => {
+    expect(browserbaseSessionState('RUNNING')).toBe('running')
+    for (const status of ['COMPLETED', 'ERROR', 'TIMED_OUT']) expect(browserbaseSessionState(status)).toBe('ended')
+    for (const status of ['PENDING', 'running', '', 'SOMETHING_NEW']) expect(browserbaseSessionState(status)).toBe('unknown')
   })
 })
