@@ -84,12 +84,18 @@ function feedEvent(event: GlobalFeedEvent): Promise<void> {
   return hostWorkFor(event)
 }
 
-/** Loaded on first use, as the tools are: both services reach back to the agent registry. */
+/** Loaded on first use, as the tools are: these services reach back to the agent registry. */
 async function hostWorkFor(event: GlobalFeedEvent): Promise<void> {
   // A session settled: the agent's stale and opted-in widgets re-run.
   if (event.type === 'session_idle' && typeof event.agentSlug === 'string') {
     const { widgetRefreshService } = await import('@shared/lib/services/widget-refresh-service')
     widgetRefreshService.afterSessionSettled(event.agentSlug)
+  }
+  // A widget's refresh ran and its script failed: that is the agent's code, and
+  // no turn is going to notice on its own. Ask the agent to fix it.
+  if (event.type === 'widget_snapshot_ready' && typeof event.agentSlug === 'string' && typeof event.widgetSlug === 'string' && typeof event.error === 'string' && event.error) {
+    const { openWidgetRepairSession } = await import('@shared/lib/services/widget-repair-service')
+    await openWidgetRepairSession(event.agentSlug, event.widgetSlug, event.error)
   }
   // A session started a turn: the chat it belongs to, if any, follows it.
   if (event.type === 'session_active' && typeof event.agentSlug === 'string' && typeof event.sessionId === 'string') {

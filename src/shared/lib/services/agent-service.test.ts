@@ -844,8 +844,15 @@ Instructions`
       const actor = agentRegistry.get('test-agent')
       expect(await actor.locks.tryAcquire('wake:task-1')).not.toBeNull()
       const waiting = actor.locks.acquire('wake:task-1')
-      expect(await actor.widgets.beginRefresh('macros')).not.toBeNull()
-      const joined = actor.widgets.beginOrJoinRefresh('macros')
+      // A widget refresh the container never answers, and a caller that joined it.
+      const client = mockGetClient.getMockImplementation()!
+      const neverAnswers = vi.fn(() => new Promise<Response>(() => {}))
+      mockGetClient.mockImplementation(() => ({ ...client(), fetch: neverAnswers }))
+      mockGetCachedInfo.mockReturnValueOnce({ status: 'running', port: 3456 })
+      await actor.widgets.startRefresh('macros', { wake: false, reason: 'manual' })
+      await vi.waitFor(() => expect(neverAnswers).toHaveBeenCalled())
+      mockGetClient.mockImplementation(client)
+      const joined = actor.widgets.refresh('macros', { wake: false, reason: 'manual' })
       const proxySession = await actor.mcpSessions.open('mcp-1', '2025-06-18')
       await actor.volumeUploads.end('notes.txt', await actor.volumeUploads.begin('notes.txt'), 'failed')
       await actor.sessions.deferNaming('session-1')
@@ -854,7 +861,7 @@ Instructions`
 
       // Whoever waited on it hears the end of it…
       await expect(waiting).rejects.toThrow(/no longer held/)
-      await expect(joined).resolves.toMatchObject({ outcome: { ok: false } })
+      await expect(joined).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/no longer held/) })
       // …and none of it reaches the next handle for the slug.
       const fresh = agentRegistry.get('test-agent')
       expect(await fresh.locks.tryAcquire('wake:task-1')).not.toBeNull()

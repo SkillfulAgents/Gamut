@@ -76,7 +76,7 @@ import type { AccountReauthDetails, McpReauthDetails, ReauthOutcome } from '@sha
 import type { ScopeLabel } from '@shared/lib/proxy/scope-metadata'
 import type { ComputerUsePermissionLevel, PermissionGrantType } from '@shared/lib/computer-use/types'
 import type { ComputerUseRun, HostRunOutcome, ScriptRun } from './host-runs'
-import type { WidgetRefreshOutcome } from '@shared/lib/widgets/agent-widget-refreshes'
+import type { WidgetRefreshOutcome, WidgetRefreshRequest } from '@shared/lib/widgets/agent-widget-refreshes'
 import type { McpProxySession } from '@shared/lib/mcp/agent-mcp-sessions'
 import type { SessionContext } from '@shared/lib/container/context-breakdown-schema'
 import type { VolumeUploadOutcome } from '@shared/lib/volumes/volume-upload-guard'
@@ -176,20 +176,16 @@ export interface LockOps {
 }
 
 /**
- * What the host's widget refresh service remembers about the agent's
- * widgets (see `AgentWidgetRefreshes`). The service runs the refreshes.
+ * The agent's widget refreshes, and what the host's widget refresh service
+ * remembers about them (see `AgentWidgetRefreshes`). The service decides when
+ * to refresh; a refresh runs here, where the agent runs, so it ends and is
+ * no longer in flight whether or not its caller is still there.
  */
 export interface WidgetOps {
-  /** Start refreshing a widget unless a refresh of it is in flight: the token that finishes it, or null. */
-  beginRefresh(widgetSlug: string): Promise<string | null>
-  /**
-   * Start refreshing a widget, or join the refresh in flight: the token that
-   * finishes the new one, or the joined one's outcome once it ends. Decided in
-   * one step, so a refresh ending in between cannot make the caller run another.
-   */
-  beginOrJoinRefresh(widgetSlug: string): Promise<{ token: string } | { outcome: WidgetRefreshOutcome }>
-  /** The refresh `token` began is over: hand its outcome to whoever joined it, and note when it ended. */
-  finishRefresh(widgetSlug: string, token: string, outcome: WidgetRefreshOutcome): Promise<void>
+  /** Refresh a widget, or join the refresh of it in flight: how that refresh ended. Never rejects. */
+  refresh(widgetSlug: string, request: WidgetRefreshRequest): Promise<WidgetRefreshOutcome>
+  /** Start refreshing a widget unless a refresh of it is in flight. Resolves once it is in flight, not when it ends. */
+  startRefresh(widgetSlug: string, request: WidgetRefreshRequest): Promise<void>
   /** The widgets with a refresh in flight. */
   refreshing(): Promise<string[]>
   /** When each widget's last refresh ended, epoch ms by widget slug. */
