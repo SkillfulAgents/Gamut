@@ -4,8 +4,8 @@ import { getPlatformProxyBaseUrl } from '@shared/lib/platform-auth/config'
 import { getOrCreateMapping } from './context-map-store'
 import { pageWsUrlFromDebuggerUrl } from './browserbase-live-view'
 import { browserbaseSessionState } from './browserbase-session-status'
-import { CloudBrowserProvider, type CloudAccount, type CloudConnection, type ReleaseOutcome } from './cloud-browser-provider'
-import type { RecordedSessionState } from './live-session'
+import { CloudBrowserProvider, type CloudAccount, type CloudConnection } from './cloud-browser-provider'
+import { releaseOutcomeOf, type RecordedSessionState, type ReleaseOutcome } from './live-session'
 import type { HostBrowserProviderStatus, BrowserDebugInfo } from './types'
 
 
@@ -158,12 +158,7 @@ export class PlatformBrowserProvider extends CloudBrowserProvider {
     return { pages }
   }
 
-  /**
-   * Asks the platform to end a session, and never throws. `failed`: the
-   * request did not get through (no answer, a 5xx, a 429), so the session may
-   * run on and another try may work; `refused`: any other answer, which
-   * another try would get again.
-   */
+  /** Asks the platform to end a session, and never throws (`ReleaseOutcome` says what each answer means). */
   private async release(sessionId: string, token: string): Promise<ReleaseOutcome> {
     try {
       const response = await fetch(`${this.proxyBase()}/sessions/${sessionId}`, {
@@ -176,7 +171,7 @@ export class PlatformBrowserProvider extends CloudBrowserProvider {
         return 'released'
       }
       console.error(`[PlatformBrowserProvider] Releasing session ${sessionId} was answered ${response.status}`)
-      return response.status >= 500 || response.status === 429 ? 'failed' : 'refused'
+      return releaseOutcomeOf(response.status)
     } catch (error) {
       console.error(`[PlatformBrowserProvider] Error releasing session ${sessionId}:`, error)
       return 'failed'

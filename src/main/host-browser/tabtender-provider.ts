@@ -7,8 +7,8 @@ import {
 } from '@shared/lib/config/settings'
 import { TabtenderApi, TabtenderApiError } from './tabtender-api'
 import type { TabtenderSession } from './tabtender-schemas'
-import { CloudBrowserProvider, type CloudAccount, type CloudConnection, type ReleaseOutcome } from './cloud-browser-provider'
-import type { RecordedSessionState } from './live-session'
+import { CloudBrowserProvider, type CloudAccount, type CloudConnection } from './cloud-browser-provider'
+import { releaseOutcomeOf, type RecordedSessionState, type ReleaseOutcome } from './live-session'
 import type { HostBrowserProviderStatus } from './types'
 
 /**
@@ -107,8 +107,9 @@ export class TabtenderProvider extends CloudBrowserProvider {
     return session.cdpUrl ? { state: 'running', connection: { cdpUrl: session.cdpUrl, watchable: true } } : { state: 'unknown' }
   }
 
-  private async createOn(api: TabtenderApi, profile: string): Promise<{ sessionId: string; connection: CloudConnection }> {
+  private async createOn(api: TabtenderApi, profile: string): Promise<{ sessionId: string; connection: CloudConnection; found: boolean }> {
     let session: TabtenderSession
+    let found = false
     try {
       session = await this.createSession(api, profile)
     } catch (error) {
@@ -118,10 +119,11 @@ export class TabtenderProvider extends CloudBrowserProvider {
       if (!holder) throw error
       console.log(`[TabtenderProvider] Using live session ${holder.id} on profile ${profile}`)
       session = holder
+      found = true
     }
     if (!session.cdpUrl) throw new Error(`Tab Tender session ${session.id} has no CDP URL (status ${session.status})`)
     console.log(`[TabtenderProvider] Session ${session.id} on profile ${session.profile}`)
-    return { sessionId: session.id, connection: { cdpUrl: session.cdpUrl, watchable: true } }
+    return { sessionId: session.id, connection: { cdpUrl: session.cdpUrl, watchable: true }, found }
   }
 
   /** Create a session for the TTL asked for, or at the server's cap when it names one below it. */
@@ -149,7 +151,7 @@ export class TabtenderProvider extends CloudBrowserProvider {
       return 'released'
     } catch (error) {
       console.error(`[TabtenderProvider] Error ending session ${sessionId}:`, error)
-      return error instanceof TabtenderApiError && error.status < 500 && error.status !== 429 ? 'refused' : 'failed'
+      return error instanceof TabtenderApiError ? releaseOutcomeOf(error.status) : 'failed'
     }
   }
 }

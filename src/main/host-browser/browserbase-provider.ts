@@ -8,8 +8,8 @@ import {
 import { getOrCreateMapping } from './context-map-store'
 import { pageWsUrlFromDebuggerUrl } from './browserbase-live-view'
 import { browserbaseSessionState } from './browserbase-session-status'
-import { CloudBrowserProvider, type CloudAccount, type CloudConnection, type ReleaseOutcome } from './cloud-browser-provider'
-import type { RecordedSessionState } from './live-session'
+import { CloudBrowserProvider, type CloudAccount, type CloudConnection } from './cloud-browser-provider'
+import { releaseOutcomeOf, type RecordedSessionState, type ReleaseOutcome } from './live-session'
 import type { HostBrowserProviderStatus, BrowserDebugInfo } from './types'
 
 const BROWSERBASE_API_BASE = 'https://api.browserbase.com/v1'
@@ -190,12 +190,7 @@ export class BrowserbaseProvider extends CloudBrowserProvider {
     return { pages }
   }
 
-  /**
-   * Asks Browserbase to end a session, and never throws. `failed`: the request
-   * did not get through (no answer, a 5xx, a 429), so the session may run on
-   * and another try may work; `refused`: any other answer, which another try
-   * would get again.
-   */
+  /** Asks Browserbase to end a session, and never throws (`ReleaseOutcome` says what each answer means). */
   private async release(sessionId: string, { apiKey, projectId }: BrowserbaseAccount): Promise<ReleaseOutcome> {
     try {
       const response = await fetch(`${BROWSERBASE_API_BASE}/sessions/${sessionId}`, {
@@ -211,7 +206,7 @@ export class BrowserbaseProvider extends CloudBrowserProvider {
         return 'released'
       }
       console.error(`[BrowserbaseProvider] Releasing session ${sessionId} was answered ${response.status}`)
-      return response.status >= 500 || response.status === 429 ? 'failed' : 'refused'
+      return releaseOutcomeOf(response.status)
     } catch (error) {
       console.error(`[BrowserbaseProvider] Error releasing session ${sessionId}:`, error)
       return 'failed'

@@ -25,6 +25,12 @@ import type { CloudBrowserProviderId } from './types'
  */
 export type ReleaseOutcome = 'released' | 'refused' | 'failed'
 
+/** What a release the provider answered with `status` came to (a 2xx is `released`). */
+export function releaseOutcomeOf(status: number): ReleaseOutcome {
+  if (status >= 200 && status < 300) return 'released'
+  return status >= 500 || status === 429 || status === 401 || status === 403 ? 'failed' : 'refused'
+}
+
 export interface LiveSession {
   /** The agent's browser; null while it has none. */
   readonly sessionId: string | null

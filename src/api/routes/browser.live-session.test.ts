@@ -183,18 +183,21 @@ describe.each(['browserbase', 'platform'])('host browser routes with the %s prov
     expect(bb.running()).toEqual(['sess-1'])
   })
 
-  it('leaves one browser when two opens reach two processes at once', async () => {
+  it('opens one browser when two opens reach two processes at once', async () => {
     const [first, second] = [await startProcess(), await startProcess()]
     const creates = bb.holdCreates()
     const opens = [first.post('launch-host-browser'), second.post('launch-host-browser')]
-    for (let i = 0; i < 200 && creates.waiting() < 2; i++) await new Promise((resolve) => setTimeout(resolve, 1))
-    expect(creates.waiting()).toBe(2)
+    // One is creating the session; the other waits for its turn.
+    for (let i = 0; i < 200 && creates.waiting() < 1; i++) await new Promise((resolve) => setTimeout(resolve, 1))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(creates.waiting()).toBe(1)
     creates.resume()
 
     const [one, two] = await Promise.all(opens)
 
     expect(one.status).toBe(200)
     expect(two).toEqual(one)
+    expect(bb.created).toHaveLength(1)
     expect(bb.running()).toHaveLength(1)
     expect(one.body).toEqual({ cdpUrl: `wss://debug.test/${bb.running()[0]}` })
   })

@@ -7,6 +7,7 @@
  * - deleting an ended session answers 404.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { appState } from '@shared/lib/app-state'
 
 const h = vi.hoisted(() => ({
   watch: vi.fn(),
@@ -211,6 +212,19 @@ describe('TabtenderProvider', () => {
     const info = await provider.launch('agent1', {}, 'agent1')
     expect(info.cdpUrl).toBe(urlOf(before.id))
     expect(server.sessions.size).toBe(1)
+  })
+
+  it('leaves the live session holding the agent profile running when it cannot be recorded', async () => {
+    const before = server.start('superagent-agent1')
+    const compareAndSet = appState().compareAndSet.bind(appState())
+    vi.spyOn(appState(), 'compareAndSet').mockImplementation(async (key, ...rest) => {
+      if (key.namespace.name.endsWith(':live-session')) throw new Error('AppState is unreachable')
+      return compareAndSet(key, ...rest)
+    })
+
+    await expect(provider.launch('agent1', {}, 'agent1')).rejects.toThrow('AppState is unreachable')
+    expect(server.deletes).toEqual([])
+    expect(server.sessions.get(before.id)!.status).toBe('running')
   })
 
   it('stops a session: ends it on the server', async () => {

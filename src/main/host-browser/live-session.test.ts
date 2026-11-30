@@ -6,7 +6,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { appState } from '@shared/lib/app-state'
-import { closeLiveSession, defineLiveSessions, openLiveSession, type RecordedSessionState, type ReleaseOutcome, type SessionBrowser } from './live-session'
+import { closeLiveSession, defineLiveSessions, openLiveSession, releaseOutcomeOf, type RecordedSessionState, type ReleaseOutcome, type SessionBrowser } from './live-session'
 
 const sessions = defineLiveSessions('browserbase')
 
@@ -440,5 +440,13 @@ describe('closeLiveSession', () => {
 
     await closeLiveSession(sessions, 'agent-a', browser, 'sess-2')
     expect(log).toEqual(['release sess-2'])
+  })
+})
+
+describe('releaseOutcomeOf', () => {
+  it('keeps for another try a release that may go through: a refused credential, a 429 or a 5xx', () => {
+    expect([200, 204].map(releaseOutcomeOf)).toEqual(['released', 'released'])
+    expect([401, 403, 429, 500, 503].map(releaseOutcomeOf)).toEqual(Array(5).fill('failed'))
+    expect([400, 404, 409].map(releaseOutcomeOf)).toEqual(Array(3).fill('refused'))
   })
 })

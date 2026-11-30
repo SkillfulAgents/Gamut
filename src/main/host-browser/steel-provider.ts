@@ -3,8 +3,8 @@ import { getSettings, effectiveSteelApiKeyFrom, type AppSettings } from '@shared
 import { getOrCreateMapping, readContextMapping, replaceContextMapping } from './context-map-store'
 import { SteelApi, SteelApiError } from './steel-api'
 import { steelPendingSaveSchema, type SteelSession } from './steel-schemas'
-import { CloudBrowserProvider, type CloudAccount, type CloudConnection, type ReleaseOutcome } from './cloud-browser-provider'
-import type { RecordedSessionState } from './live-session'
+import { CloudBrowserProvider, type CloudAccount, type CloudConnection } from './cloud-browser-provider'
+import { releaseOutcomeOf, type RecordedSessionState, type ReleaseOutcome } from './live-session'
 import type { HostBrowserProviderStatus } from './types'
 
 /**
@@ -105,11 +105,11 @@ export class SteelProvider extends CloudBrowserProvider {
   protected readonly accountMissing = 'Steel API key must be configured'
 
   /**
-   * The URL handed over for each session this process opened or reused. Every
-   * read of a session signs a new one: handing the same one back keeps
+   * The URL this process last handed over for each instance, and its session.
+   * Every read of a session signs a new one: handing the same one back keeps
    * agent-browser on the connection it has.
    */
-  private readonly handedOver = new Map<string, string>()
+  private readonly handedOver = new Map<string, { sessionId: string; cdpUrl: string }>()
 
   async detect(): Promise<HostBrowserProviderStatus> {
     if (!effectiveSteelApiKeyFrom(await getSettings())) {
@@ -124,8 +124,8 @@ export class SteelProvider extends CloudBrowserProvider {
     const steel = steelApiFrom(settings)
     if (!steel) return null
     return {
-      connect: (sessionId) => this.connectTo(steel, sessionId),
-      create: (_instanceId, profileKey) => this.createOn(steel, profileKey, steelSessionOptionsFrom(settings)),
+      connect: (sessionId, instanceId) => this.connectTo(steel, sessionId, instanceId),
+      create: (instanceId, profileKey) => this.createOn(steel, instanceId, profileKey, steelSessionOptionsFrom(settings)),
       release: (sessionId, instanceId) => this.release(steel, sessionId, instanceId),
       // A browser opened before the app restarted, which the container kept using and now asks to stop.
       findUnrecorded: async (instanceId) => {
@@ -140,38 +140,45 @@ export class SteelProvider extends CloudBrowserProvider {
    * One that timed out or whose browser was closed: Steel is saving the
    * profile from it, which the next session on the profile waits for.
    */
-  private async connectTo(steel: SteelApi, sessionId: string): Promise<RecordedSessionState<CloudConnection>> {
+  private async connectTo(steel: SteelApi, sessionId: string, instanceId: string): Promise<RecordedSessionState<CloudConnection>> {
     let session: SteelSession
     try {
       session = await steel.getSession(sessionId)
     } catch (error) {
       if (error instanceof SteelApiError && error.status === 404) {
-        this.handedOver.delete(sessionId)
+        this.forget(instanceId, sessionId)
         return { state: 'ended' }
       }
       // Steel did not answer. The browser the container has is the best guess.
-      const cdpUrl = this.handedOver.get(sessionId)
-      return cdpUrl ? { state: 'running', connection: { cdpUrl, watchable: true } } : { state: 'unknown' }
+      const handed = this.handedOver.get(instanceId)
+      return handed?.sessionId === sessionId ? { state: 'running', connection: { cdpUrl: handed.cdpUrl, watchable: true } } : { state: 'unknown' }
     }
-    if (session.status === 'live') return { state: 'running', connection: this.handOver(session) }
-    this.handedOver.delete(sessionId)
+    if (session.status === 'live') return { state: 'running', connection: this.handOver(instanceId, session) }
+    this.forget(instanceId, sessionId)
     if (session.profileId) await this.recordPendingSave(session.profileId, session.id)
     return { state: 'ended' }
   }
 
-  private async createOn(steel: SteelApi, profileKey: string, options: Record<string, unknown>): Promise<{ sessionId: string; connection: CloudConnection }> {
-    const session = await this.sessionFor(steel, profileKey, options)
+  private async createOn(steel: SteelApi, instanceId: string, profileKey: string, options: Record<string, unknown>): Promise<{ sessionId: string; connection: CloudConnection; found: boolean }> {
+    const { session, found } = await this.sessionFor(steel, profileKey, options)
     console.log(`[SteelProvider] Session ${session.id} on profile ${session.profileId} for ${profileKey}`)
-    return { sessionId: session.id, connection: this.handOver(session) }
+    return { sessionId: session.id, connection: this.handOver(instanceId, session), found }
   }
 
-  private handOver(session: SteelSession): CloudConnection {
-    const cdpUrl = this.handedOver.get(session.id) ?? session.websocketUrl
-    this.handedOver.set(session.id, cdpUrl)
+  /** The URL for the instance's session: the one handed over already, while it is still that session's. */
+  private handOver(instanceId: string, session: SteelSession): CloudConnection {
+    const handed = this.handedOver.get(instanceId)
+    const cdpUrl = handed?.sessionId === session.id ? handed.cdpUrl : session.websocketUrl
+    this.handedOver.set(instanceId, { sessionId: session.id, cdpUrl })
     return { cdpUrl, watchable: true }
   }
 
-  private async sessionFor(steel: SteelApi, profileKey: string, options: Record<string, unknown>): Promise<SteelSession> {
+  private forget(instanceId: string, sessionId: string): void {
+    if (this.handedOver.get(instanceId)?.sessionId === sessionId) this.handedOver.delete(instanceId)
+  }
+
+  /** A session on the agent's profile; `found`: a live one already there, which this launch did not open. */
+  private async sessionFor(steel: SteelApi, profileKey: string, options: Record<string, unknown>): Promise<{ session: SteelSession; found: boolean }> {
     const timeout: SessionTimeout = { ms: STEEL_SESSION_TIMEOUT_MS }
 
     const mapped = await readContextMapping('steel', profileKey)
@@ -181,7 +188,8 @@ export class SteelProvider extends CloudBrowserProvider {
       // names is the agent's own browser from before the app restarted (or a
       // release that failed): it is used again, rather than a second browser
       // opened beside it.
-      return (await this.liveSessionOn(steel, mapped)) ?? this.sessionOnProfile(steel, profileKey, mapped, options, timeout)
+      const live = await this.liveSessionOn(steel, mapped)
+      return live ? { session: live, found: true } : this.sessionOnProfile(steel, profileKey, mapped, options, timeout)
     }
 
     // An agent's first session creates its profile, and the mapping is committed
@@ -203,7 +211,7 @@ export class SteelProvider extends CloudBrowserProvider {
     }
 
     const session = first.session
-    if (session && session.profileId === profileId) return session
+    if (session && session.profileId === profileId) return { session, found: false }
     // Another process mapped this agent first: its profile is the agent's.
     if (session) await steel.releaseSession(session.id).catch(() => {})
     return this.sessionOnProfile(steel, profileKey, profileId, options, timeout)
@@ -222,12 +230,12 @@ export class SteelProvider extends CloudBrowserProvider {
     initialProfileId: string,
     options: Record<string, unknown>,
     timeout: SessionTimeout,
-  ): Promise<SteelSession> {
+  ): Promise<{ session: SteelSession; found: boolean }> {
     let profileId = initialProfileId
     const deadline = Date.now() + STEEL_PROFILE_WAIT_MS
     for (;;) {
       try {
-        return await this.createSession(steel, { ...options, profileId, persistProfile: true }, timeout)
+        return { session: await this.createSession(steel, { ...options, profileId, persistProfile: true }, timeout), found: false }
       } catch (error) {
         if (!(error instanceof SteelApiError)) throw error
         if (error.code === 'profile_not_found') {
@@ -241,7 +249,7 @@ export class SteelProvider extends CloudBrowserProvider {
             throw replaceError
           }
           console.log(`[SteelProvider] Profile ${profileId} of ${profileKey} is gone; now ${committed}`)
-          if (committed === fresh.profileId) return fresh
+          if (committed === fresh.profileId) return { session: fresh, found: false }
           await steel.releaseSession(fresh.id).catch(() => {})
           profileId = committed
           continue
@@ -249,7 +257,7 @@ export class SteelProvider extends CloudBrowserProvider {
         if (error.code !== 'profile_not_ready') throw error
         // The profile's first session holds it until it is saved.
         const holder = await this.liveSessionOn(steel, profileId)
-        if (holder) return holder
+        if (holder) return { session: holder, found: true }
         if (Date.now() >= deadline) throw error
         const retryAfterMs = (error.retryAfterSeconds ?? 2) * 1000
         await sleep(Math.min(Math.max(retryAfterMs, PROFILE_RETRY_MIN_MS), PROFILE_RETRY_MAX_MS))
@@ -320,21 +328,30 @@ export class SteelProvider extends CloudBrowserProvider {
   /**
    * Release a session: Steel then saves its profile for the agent's next
    * browser. The save is recorded first, so a launch from here on waits for
-   * it instead of loading the profile mid-release. A release that fails
-   * withdraws the record: the session is still live.
+   * it instead of loading the profile mid-release. Unrecorded, the session is
+   * not released: it stays the agent's browser for a stop that can record
+   * the save. A release that fails withdraws the record: the session is still live.
    */
   private async release(steel: SteelApi, sessionId: string, instanceId: string): Promise<ReleaseOutcome> {
-    const profileId = await readContextMapping('steel', instanceId).catch(() => null)
-    const revision = profileId ? await this.recordPendingSave(profileId, sessionId).catch(() => null) : null
+    let profileId: string | null
+    let revision: Revision | null = null
+    try {
+      profileId = await readContextMapping('steel', instanceId)
+      if (profileId) revision = await this.recordPendingSave(profileId, sessionId)
+    } catch (error) {
+      console.error(`[SteelProvider] Could not record the profile save of session ${sessionId}; it is not released yet:`, error)
+      return 'failed'
+    }
     try {
       await steel.releaseSession(sessionId)
       console.log(`[SteelProvider] Released session ${sessionId}`)
-      this.handedOver.delete(sessionId)
+      this.forget(instanceId, sessionId)
       return 'released'
     } catch (error) {
       console.error(`[SteelProvider] Error releasing session ${sessionId}:`, error)
       if (profileId && revision) await appState().consume(pendingSaves.key(profileId), { revision }).catch(() => {})
-      return error instanceof SteelApiError && error.status < 500 && error.status !== 429 ? 'refused' : 'failed'
+      return error instanceof SteelApiError ? releaseOutcomeOf(error.status) : 'failed'
     }
   }
+
 }

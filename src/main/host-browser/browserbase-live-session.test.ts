@@ -218,23 +218,22 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       expect(bb.releaseAsked).toEqual(['sess-1'])
     })
 
-    it('leaves one session when launches reach two processes at once', async () => {
+    it('creates one session when launches reach two processes at once', async () => {
       const creates = bb.holdCreates()
       const launches = [make().launch('agent-a', {}, 'agent-a'), make().launch('agent-a', {}, 'agent-a')]
-      // Both have read that the agent has no session, and both are creating one.
-      await settle()
-      expect(creates.waiting()).toBe(2)
+      // One is creating the session; the other waits for its turn.
+      await vi.waitFor(() => expect(creates.waiting()).toBe(1))
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(creates.waiting()).toBe(1)
       creates.resume()
 
       const [one, two] = await Promise.all(launches)
 
-      expect(bb.created).toHaveLength(2)
-      expect(bb.running()).toHaveLength(1)
-      const [kept] = bb.running()
-      expect(one).toEqual({ cdpUrl: `wss://debug.test/${kept}` })
+      expect(bb.created).toEqual(['sess-1'])
+      expect(one).toEqual({ cdpUrl: 'wss://debug.test/sess-1' })
       expect(two).toEqual(one)
-      expect(bb.releaseAsked).toEqual(bb.created.filter((id) => id !== kept))
-      // And the one kept is the one a later stop releases.
+      expect(bb.releaseAsked).toEqual([])
+      // And it is the one a later stop releases.
       await make().stop('agent-a')
       expect(bb.running()).toEqual([])
     })
@@ -355,6 +354,19 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       expect(bb.releaseAsked).toEqual(['sess-1'])
     })
 
+    it('keeps the session when the credentials are refused, for a stop that has good ones', async () => {
+      await make().launch('agent-a', {}, 'agent-a')
+      bb.releaseAnswers.push(401)
+
+      await make().stop('agent-a')
+      expect(bb.running()).toEqual(['sess-1'])
+      expect(await make().isRunning('agent-a')).toBe(true)
+
+      await make().stop('agent-a')
+      expect(bb.releaseAsked).toEqual(['sess-1', 'sess-1'])
+      expect(bb.running()).toEqual([])
+    })
+
     it('never throws, whatever the release answers', async () => {
       await make().launch('agent-a', {}, 'agent-a')
       bb.releaseAnswers.push('network')
@@ -365,7 +377,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
     it('releases what this process opened when the shared record cannot be reached', async () => {
       const provider = make()
       await provider.launch('agent-a', {}, 'agent-a')
-      vi.spyOn(appState(), 'consume').mockRejectedValueOnce(new Error('AppState is unreachable'))
+      vi.spyOn(appState(), 'get').mockRejectedValueOnce(new Error('AppState is unreachable'))
 
       await provider.stop('agent-a')
 
@@ -437,7 +449,11 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
     })
 
     it('releases the new session when it cannot be recorded', async () => {
-      vi.spyOn(appState(), 'compareAndSet').mockRejectedValueOnce(new Error('AppState is unreachable'))
+      const compareAndSet = appState().compareAndSet.bind(appState())
+      vi.spyOn(appState(), 'compareAndSet').mockImplementation(async (key, ...rest) => {
+        if (key.namespace.name.endsWith(':live-session')) throw new Error('AppState is unreachable')
+        return compareAndSet(key, ...rest)
+      })
       const provider = make()
 
       await expect(provider.launch('agent-a', {}, 'agent-a')).rejects.toThrow('AppState is unreachable')
