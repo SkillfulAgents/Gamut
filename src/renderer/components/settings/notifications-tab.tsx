@@ -20,7 +20,7 @@ import { isIos } from '@renderer/hooks/use-pwa-install'
 import { openExternalUrl } from '@renderer/lib/open-external'
 import { clientFacts } from '@renderer/lib/facts'
 import { macBundleId } from '@shared/lib/facts/bundle-id'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 import { cn } from '@shared/lib/utils/cn'
 import { SettingsHeaderActions } from './settings-page'
 import { SegmentedControl, type SegmentedOption } from '@renderer/components/ui/segmented-control'
@@ -34,8 +34,6 @@ const ON_OFF_OPTIONS: readonly SegmentedOption<'on' | 'off'>[] = [
 function macosNotificationSettingsUrl(): string {
   return `x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=${macBundleId(clientFacts())}`
 }
-
-const CARD_CLASS = SETTINGS_CARD_CLASS
 
 type DevicePushState = 'loading' | 'unsubscribed' | 'subscribed' | 'denied' | 'error'
 
@@ -96,7 +94,7 @@ function DevicePushSection() {
         : undefined
 
   return (
-    <div className={CARD_CLASS}>
+    <SettingsCard>
       <SettingRow
         name="Push notifications on this device"
         help="Notifies this device when a session finishes or needs input, even while the app is closed."
@@ -112,7 +110,7 @@ function DevicePushSection() {
           </Button>
         }
       />
-    </div>
+    </SettingsCard>
   )
 }
 
@@ -231,9 +229,8 @@ export function NotificationsTab() {
         data-testid="notification-choices"
         data-disabled={!notificationSettings.enabled || undefined}
       >
-        <div className="space-y-2">
-          <h3 className={SETTINGS_SECTION_HEADING}>Notify me when</h3>
-          <div className={CARD_CLASS}>
+        <SettingsSection title="Notify me when">
+          <SettingsCard>
             <SettingRow
               htmlFor="notify-session-complete"
               name="Agent finishes a session"
@@ -282,10 +279,10 @@ export function NotificationsTab() {
                 />
               }
             />
-          </div>
-        </div>
+          </SettingsCard>
+        </SettingsSection>
 
-        <div className={CARD_CLASS}>
+        <SettingsCard>
           <SettingRow
             htmlFor="notify-when-unfocused"
             name="Also notify for the open session when Gamut is in the background"
@@ -299,7 +296,7 @@ export function NotificationsTab() {
               />
             }
           />
-        </div>
+        </SettingsCard>
       </div>
 
       {supportsDeclarativeWebPush() && <DevicePushSection />}
