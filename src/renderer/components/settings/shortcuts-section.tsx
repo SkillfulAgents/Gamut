@@ -9,10 +9,9 @@ import {
   DEFAULT_GLOBAL_DISPATCH_SHORTCUT,
   acceleratorKeys,
   eventToAccelerator,
-  formatAccelerator,
 } from '@shared/lib/config/shortcuts'
 import { toast } from 'sonner'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 /** A key of the shortcut at the row's size: a step up from the chip a hint line uses. */
 const KEYCAP = 'h-6 min-w-6 px-1.5 text-xs'
@@ -79,6 +78,10 @@ export function ShortcutsSection() {
       ...(e.shiftKey ? ['Shift'] : []),
     ]
     const onKeyDown = (e: KeyboardEvent) => {
+      // Tab is never a shortcut's key, and Enter or Space with no modifier is never a shortcut: they keep their usual
+      // jobs, so the keyboard can reach and press Reset to default and Cancel.
+      const plain = !e.ctrlKey && !e.metaKey && !e.altKey
+      if (plain && (e.key === 'Tab' || (!e.shiftKey && (e.key === 'Enter' || e.key === ' ')))) return
       e.preventDefault()
       e.stopPropagation()
       if (e.key === 'Escape') {
@@ -117,9 +120,8 @@ export function ShortcutsSection() {
   )
 
   return (
-    <div className="space-y-2">
-      <h3 className={SETTINGS_SECTION_HEADING}>Shortcuts</h3>
-      <div className={SETTINGS_CARD_CLASS}>
+    <SettingsSection title="Shortcuts">
+      <SettingsCard>
         <SettingRow
           name="Quick Dispatch launcher"
           help="A floating box you can open from anywhere on your computer to send an agent a task."
@@ -140,7 +142,6 @@ export function ShortcutsSection() {
             label={
               <span
                 className="flex items-center gap-1.5"
-                aria-label={`Press ${formatAccelerator(current, platform)} to launch`}
                 data-testid="dispatch-shortcut-keys"
               >
                 <span>Press</span>
@@ -219,7 +220,7 @@ export function ShortcutsSection() {
             }
           />
         )}
-      </div>
-    </div>
+      </SettingsCard>
+    </SettingsSection>
   )
 }

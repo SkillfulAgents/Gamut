@@ -87,6 +87,21 @@ describe('ShortcutsSection', () => {
     expect(setGlobalDispatchShortcut).not.toHaveBeenCalled()
   })
 
+  it('leaves Tab, Enter and Space to the keyboard, so Reset to default and Cancel can be reached and pressed', () => {
+    settings.shortcut = 'Control+Alt+K'
+    render(<ShortcutsSection />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Customize' }))
+    const reset = screen.getByRole('button', { name: 'Reset to default' })
+    // fireEvent returns false when the recorder took the key (preventDefault).
+    expect(fireEvent.keyDown(reset, { key: 'Tab', code: 'Tab' })).toBe(true)
+    expect(fireEvent.keyDown(reset, { key: 'Tab', code: 'Tab', shiftKey: true })).toBe(true)
+    expect(fireEvent.keyDown(reset, { key: 'Enter', code: 'Enter' })).toBe(true)
+    expect(fireEvent.keyDown(reset, { key: ' ', code: 'Space' })).toBe(true)
+    // With a modifier, Enter is a shortcut like any other key.
+    expect(fireEvent.keyDown(reset, { key: 'Enter', code: 'Enter', shiftKey: true })).toBe(false)
+  })
+
   it('shows no shortcut row while the launcher is off', () => {
     settings.shortcut = ''
     render(<ShortcutsSection />)

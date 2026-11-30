@@ -107,9 +107,3 @@ export function acceleratorKeys(accel: string, platform: string): string[] {
     return tok
   })
 }
-
-/** Render an accelerator as one string (⌃ ⇧ Space on mac, Ctrl+Shift+Space elsewhere; "" → "Disabled"). */
-export function formatAccelerator(accel: string, platform: string): string {
-  if (!accel) return 'Disabled'
-  return acceleratorKeys(accel, platform).join(platform === 'darwin' ? ' ' : '+')
-}

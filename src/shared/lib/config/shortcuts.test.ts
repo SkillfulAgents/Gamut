@@ -4,7 +4,6 @@ import {
   isValidAccelerator,
   codeToKey,
   eventToAccelerator,
-  formatAccelerator,
   acceleratorKeys,
   type KeyComboEvent,
 } from './shortcuts'
@@ -91,23 +90,11 @@ describe('acceleratorKeys', () => {
     expect(acceleratorKeys(DEFAULT_GLOBAL_DISPATCH_SHORTCUT, 'win32')).toEqual(['Ctrl', 'Shift', 'Space'])
     expect(acceleratorKeys('', 'darwin')).toEqual([])
   })
-})
 
-describe('formatAccelerator', () => {
-  it('renders symbol chips on mac', () => {
-    expect(formatAccelerator(DEFAULT_GLOBAL_DISPATCH_SHORTCUT, 'darwin')).toBe('⌃ ⇧ Space')
-    expect(formatAccelerator('CommandOrControl+Shift+Space', 'darwin')).toBe('⌘ ⇧ Space')
-    expect(formatAccelerator('Control+Alt+K', 'darwin')).toBe('⌃ ⌥ K')
-  })
-
-  it('renders +-joined tokens off mac', () => {
-    expect(formatAccelerator(DEFAULT_GLOBAL_DISPATCH_SHORTCUT, 'win32')).toBe('Ctrl+Shift+Space')
-    expect(formatAccelerator('CommandOrControl+Shift+Space', 'win32')).toBe('Ctrl+Shift+Space')
-    expect(formatAccelerator('Super+K', 'win32')).toBe('Win+K')
-  })
-
-  it('renders empty as Disabled', () => {
-    expect(formatAccelerator('', 'darwin')).toBe('Disabled')
-    expect(formatAccelerator('', 'win32')).toBe('Disabled')
+  it('names every modifier as the platform does', () => {
+    expect(acceleratorKeys('CommandOrControl+Shift+Space', 'darwin')).toEqual(['⌘', '⇧', 'Space'])
+    expect(acceleratorKeys('Control+Alt+K', 'darwin')).toEqual(['⌃', '⌥', 'K'])
+    expect(acceleratorKeys('CommandOrControl+Shift+Space', 'win32')).toEqual(['Ctrl', 'Shift', 'Space'])
+    expect(acceleratorKeys('Super+K', 'win32')).toEqual(['Win', 'K'])
   })
 })
