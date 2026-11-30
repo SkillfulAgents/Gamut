@@ -144,7 +144,7 @@ function setupDbMocks(mcp: ReturnType<typeof buildMcp>) {
   mockWhere.mockReturnValue({ limit: mockLimit })
   mockLimit.mockResolvedValue([{ mcp }])
   mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
-  mockUpdateWhere.mockReturnValue({ catch: () => Promise.resolve() })
+  mockUpdateWhere.mockReturnValue({ catch: () => Promise.resolve(), run: async () => ({ changes: 1 }) })
 }
 
 /** Full success‐path wiring: valid token, DB lookup, upstream OK */
@@ -188,7 +188,7 @@ describe('mcp-proxy route', () => {
     // Default: DB writes succeed
     mockInsertValues.mockResolvedValue(undefined)
     mockUpdateSet.mockReturnValue({ where: mockUpdateWhere })
-    mockUpdateWhere.mockReturnValue({ catch: () => Promise.resolve() })
+    mockUpdateWhere.mockReturnValue({ catch: () => Promise.resolve(), run: async () => ({ changes: 1 }) })
     // Default: policy allows everything (non-breaking for existing tests)
     mockResolveMcpPolicy.mockResolvedValue({
       decision: 'allow',

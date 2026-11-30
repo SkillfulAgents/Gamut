@@ -1,5 +1,6 @@
 import { and, eq } from 'drizzle-orm'
 import { db } from '../db'
+import { changesOf } from '../db/batch'
 import { agentRemoteMcps, remoteMcpServers, type RemoteMcpServer } from '../db/schema'
 import { agentRegistry } from '../agent-actor'
 import { resumeMcpReauthWaits } from '../services/connection-sync-service'
@@ -161,6 +162,7 @@ class AccountMcpConnection implements McpConnection {
 
 // Same-process callers share one refresh: the server may rotate the refresh
 // token, so a second POST of the old one can fail and mark the server auth_required.
+// Another process can still refresh at the same time (tokenRefreshedElsewhere).
 const refreshing = new Map<string, Promise<string | null>>()
 
 function refreshTokenOnce(mcp: Parameters<typeof tryRefreshToken>[0]): Promise<string | null> {
@@ -208,7 +210,7 @@ async function tryRefreshToken(mcp: {
       body,
     })
 
-    if (!res.ok) return null
+    if (!res.ok) return await tokenRefreshedElsewhere(mcp.id, mcp.refreshToken)
 
     const data = mcpRefreshResponseSchema.parse(await res.json())
 
@@ -217,7 +219,8 @@ async function tryRefreshToken(mcp: {
       ? new Date(now.getTime() + data.expires_in * 1000)
       : null
 
-    await db
+    // Only over the refresh token this one used: a newer one stored meanwhile stays.
+    const saved = await db
       .update(remoteMcpServers)
       .set({
         accessToken: data.access_token,
@@ -227,7 +230,9 @@ async function tryRefreshToken(mcp: {
         errorMessage: null,
         updatedAt: now,
       })
-      .where(eq(remoteMcpServers.id, mcp.id))
+      .where(and(eq(remoteMcpServers.id, mcp.id), eq(remoteMcpServers.refreshToken, mcp.refreshToken)))
+      .run()
+    if (!changesOf(saved)) return await tokenRefreshedElsewhere(mcp.id, mcp.refreshToken)
 
     await resumeMcpReauthWaits(mcp.id)
 
@@ -235,4 +240,21 @@ async function tryRefreshToken(mcp: {
   } catch {
     return null
   }
+}
+
+/**
+ * The access token another process stored after refreshing with `usedRefreshToken` first, or
+ * after a reconnect. A server that rotates refresh tokens refuses the second refresh with the
+ * old one, and that refusal must not mark a working server as needing a reconnect.
+ */
+async function tokenRefreshedElsewhere(mcpId: string, usedRefreshToken: string): Promise<string | null> {
+  const [row] = await db.select({
+    accessToken: remoteMcpServers.accessToken,
+    refreshToken: remoteMcpServers.refreshToken,
+    tokenExpiresAt: remoteMcpServers.tokenExpiresAt,
+    status: remoteMcpServers.status,
+  }).from(remoteMcpServers).where(eq(remoteMcpServers.id, mcpId)).limit(1)
+  if (!row?.accessToken || row.status !== 'active' || row.refreshToken === usedRefreshToken) return null
+  if (row.tokenExpiresAt && row.tokenExpiresAt.getTime() <= Date.now()) return null
+  return row.accessToken
 }
