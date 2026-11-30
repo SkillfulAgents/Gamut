@@ -1,11 +1,12 @@
-import { getSettings } from '@shared/lib/config/settings'
+import { getSettings, type AppSettings } from '@shared/lib/config/settings'
 import { getPlatformAccessToken, platformAccessTokenFrom } from '@shared/lib/services/platform-auth-service'
 import { getPlatformProxyBaseUrl } from '@shared/lib/platform-auth/config'
 import { getOrCreateMapping } from './context-map-store'
-import { GooglePasskeyRecovery } from './google-passkey-recovery'
 import { pageWsUrlFromDebuggerUrl } from './browserbase-live-view'
-import type { HostBrowserProviderStatus, BrowserConnectionInfo, BrowserDebugInfo } from './types'
-import { HostBrowserProvider } from './host-browser-provider'
+import { browserbaseSessionState } from './browserbase-session-status'
+import { CloudBrowserProvider, type CloudAccount, type CloudConnection, type ReleaseOutcome } from './cloud-browser-provider'
+import type { RecordedSessionState } from './live-session'
+import type { HostBrowserProviderStatus, BrowserDebugInfo } from './types'
 
 
 interface BrowserbaseSession {
@@ -25,13 +26,10 @@ interface BrowserbaseDebugResponse {
   }>
 }
 
-export class PlatformBrowserProvider extends HostBrowserProvider {
+export class PlatformBrowserProvider extends CloudBrowserProvider {
   readonly id = 'platform' as const
   readonly name = 'Platform'
-
-  /** Maps instanceId → Browserbase session ID (proxied through platform) */
-  private sessions: Map<string, string> = new Map()
-  private passkeyRecovery = new GooglePasskeyRecovery()
+  protected readonly accountMissing = 'Not signed in to Platform — cannot use platform-managed Browserbase'
 
   async detect(): Promise<HostBrowserProviderStatus> {
     if (!getPlatformProxyBaseUrl()) {
@@ -53,35 +51,39 @@ export class PlatformBrowserProvider extends HostBrowserProvider {
     return { id: this.id, name: this.name, available: true }
   }
 
-  async launch(instanceId: string, _options?: Record<string, string>, agentId?: string): Promise<BrowserConnectionInfo> {
-    // One read for the token and the stealth / proxy options below.
+  protected async account(): Promise<CloudAccount | null> {
+    // One read for the token and the stealth / proxy options a new session takes.
     const settings = await getSettings()
     const token = platformAccessTokenFrom(settings)
-    if (!token) {
-      throw new Error('Not signed in to Platform — cannot use platform-managed Browserbase')
+    if (!token) return null
+    return {
+      connect: (sessionId) => this.connectTo(sessionId, token),
+      create: (instanceId, agentId) => this.createSession(instanceId, agentId, settings, token),
+      release: (sessionId) => this.release(sessionId, token),
     }
+  }
 
-    // Reuse a still-running session if we have one
-    const existingSessionId = this.sessions.get(instanceId)
-    if (existingSessionId) {
-      try {
-        const session = await this.fetchSession(existingSessionId, token)
-        if (session.status === 'RUNNING') {
-          const debugUrl = await this.getDebugBrowserUrl(existingSessionId, token)
-          if (debugUrl) {
-            console.log(`[PlatformBrowserProvider] Reusing session ${existingSessionId} for instance ${instanceId}`)
-            this.passkeyRecovery.watch(instanceId, debugUrl)
-            return { cdpUrl: debugUrl }
-          }
-        }
-      } catch {
-        // Session no longer valid
-      }
-      this.passkeyRecovery.stop(instanceId)
-      this.sessions.delete(instanceId)
+  /** A recorded session while it runs: a fresh debug browser URL for the CDP connection. */
+  private async connectTo(sessionId: string, token: string): Promise<RecordedSessionState<CloudConnection>> {
+    let status: string
+    try {
+      status = (await this.fetchSession(sessionId, token)).status
+    } catch {
+      return { state: 'unknown' }
     }
+    const state = browserbaseSessionState(status)
+    if (state !== 'running') return { state }
+    const debugUrl = await this.getDebugBrowserUrl(sessionId, token)
+    return debugUrl ? { state: 'running', connection: { cdpUrl: debugUrl, watchable: true } } : { state: 'unknown' }
+  }
 
-    const contextKey = agentId || instanceId
+  /** A new session on the agent's context, with keepAlive so it survives agent-browser disconnecting. */
+  private async createSession(
+    instanceId: string,
+    contextKey: string,
+    settings: Pick<AppSettings, 'app'>,
+    token: string,
+  ): Promise<{ sessionId: string; connection: CloudConnection }> {
     const contextId = await this.getOrCreateContext(contextKey, token)
 
     const browserSettings: Record<string, unknown> = {
@@ -122,20 +124,15 @@ export class PlatformBrowserProvider extends HostBrowserProvider {
     }
 
     const session = await response.json() as BrowserbaseSession
-    this.sessions.set(instanceId, session.id)
     console.log(`[PlatformBrowserProvider] Created session ${session.id} for instance ${instanceId} (keepAlive: ${session.keepAlive})`)
 
+    // The debug browser URL takes more than one connection; the connectUrl is single-use.
     const debugUrl = await this.getDebugBrowserUrl(session.id, token)
-    if (debugUrl) {
-      this.passkeyRecovery.watch(instanceId, debugUrl)
-      return { cdpUrl: debugUrl }
-    }
-
-    return { cdpUrl: session.connectUrl }
+    return { sessionId: session.id, connection: debugUrl ? { cdpUrl: debugUrl, watchable: true } : { cdpUrl: session.connectUrl, watchable: false } }
   }
 
   async getDebugInfo(instanceId: string): Promise<BrowserDebugInfo | null> {
-    const sessionId = this.sessions.get(instanceId)
+    const sessionId = await this.sessionOf(instanceId)
     if (!sessionId) return null
 
     const token = await getPlatformAccessToken()
@@ -161,46 +158,29 @@ export class PlatformBrowserProvider extends HostBrowserProvider {
     return { pages }
   }
 
-  async stop(instanceId: string): Promise<void> {
-    return this.stopWith(instanceId)
-  }
-
-  /** Stop one session, with the token `stopAll` read for every session, else one read now. */
-  private async stopWith(instanceId: string, token?: string | null): Promise<void> {
-    this.passkeyRecovery.stop(instanceId)
-    const sessionId = this.sessions.get(instanceId)
-    if (!sessionId) return
-
-    this.sessions.delete(instanceId)
-
-    if (token === undefined) token = await getPlatformAccessToken()
-    if (!token) return
-
+  /**
+   * Asks the platform to end a session, and never throws. `failed`: the
+   * request did not get through (no answer, a 5xx, a 429), so the session may
+   * run on and another try may work; `refused`: any other answer, which
+   * another try would get again.
+   */
+  private async release(sessionId: string, token: string): Promise<ReleaseOutcome> {
     try {
-      await fetch(`${this.proxyBase()}/sessions/${sessionId}`, {
+      const response = await fetch(`${this.proxyBase()}/sessions/${sessionId}`, {
         method: 'POST',
         headers: this.authHeaders(token, true),
         body: JSON.stringify({ status: 'REQUEST_RELEASE' }),
       })
-      console.log(`[PlatformBrowserProvider] Released session ${sessionId}`)
+      if (response.ok) {
+        console.log(`[PlatformBrowserProvider] Released session ${sessionId}`)
+        return 'released'
+      }
+      console.error(`[PlatformBrowserProvider] Releasing session ${sessionId} was answered ${response.status}`)
+      return response.status >= 500 || response.status === 429 ? 'failed' : 'refused'
     } catch (error) {
       console.error(`[PlatformBrowserProvider] Error releasing session ${sessionId}:`, error)
+      return 'failed'
     }
-  }
-
-  async stopAll(): Promise<void> {
-    const instanceIds = Array.from(this.sessions.keys())
-    if (instanceIds.length === 0) return
-    // One read for the whole batch.
-    const token = await getPlatformAccessToken()
-    await Promise.all(instanceIds.map((id) => this.stopWith(id, token)))
-  }
-
-  async isRunning(instanceId?: string): Promise<boolean> {
-    if (instanceId) {
-      return this.sessions.has(instanceId)
-    }
-    return this.sessions.size > 0
   }
 
   private proxyBase(): string {

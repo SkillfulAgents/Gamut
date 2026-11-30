@@ -51,6 +51,7 @@ vi.mock('./context-map-store', () => ({
   },
 }))
 
+import { closeAppState, initializeLocalAppState } from '@shared/lib/app-state'
 import {
   SteelProvider,
   planTimeoutCapFrom,
@@ -439,6 +440,9 @@ describe('stop', () => {
   it('stops the browser a container kept using across an app restart (live on the profile, unknown here)', async () => {
     await new SteelProvider().launch('agent-a', {}, 'agent-a')
     await new SteelProvider().launch('agent-b', {}, 'agent-b')
+    // The app restarts: its in-memory AppState has forgotten which session each agent has.
+    await closeAppState()
+    await initializeLocalAppState()
     const restarted = new SteelProvider()
     expect(await restarted.isRunning('agent-a')).toBe(false)
     await restarted.stop('agent-a')
