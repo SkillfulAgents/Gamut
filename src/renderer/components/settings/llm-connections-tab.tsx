@@ -43,16 +43,14 @@ import type {
 import { isOAuthProvider, type LlmProviderId, type OAuthProvider } from '@shared/lib/llm-provider/provider-types'
 import { SIGN_IN, type SubscriptionSignInProvider } from './subscription-sign-in'
 import type { ConnectionSetupObserver } from './connection-setup-events'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 const SIGN_IN_PROVIDER: Record<OAuthProvider, SubscriptionSignInProvider> = {
   'grok-subscription': 'grok', 'codex-subscription': 'codex', 'kimi-subscription': 'kimi', 'minimax-subscription': 'minimax',
 }
 
-const CARD_CLASS = SETTINGS_CARD_CLASS
 // Shared by connection rows and the Add connection row so the list keeps one row height.
 const CONNECTION_ROW = 'min-h-[3.75rem] py-3 px-4 flex items-center'
-const SECTION_HEADING = SETTINGS_SECTION_HEADING
 // Radix Select items can't use '' as a value, so "Everyone" (a global connection, owner null) gets a sentinel.
 const EVERYONE = 'everyone'
 const providers = {
@@ -121,9 +119,8 @@ export function LlmConnectionsTab() {
     )
   return (
     <div className="space-y-6">
-      <div className="space-y-2">
-        <h3 className={SECTION_HEADING}>Provider connections</h3>
-        <div className={CARD_CLASS}>
+      <SettingsSection title="Provider connections">
+        <SettingsCard>
           {data?.connections.map((connection) => (
             <div key={connection.id} className={cn(CONNECTION_ROW, 'gap-3')}>
               <div className="flex-1 min-w-0">
@@ -170,7 +167,7 @@ export function LlmConnectionsTab() {
             <Plus className="h-4 w-4" />
             Add connection
           </button>
-        </div>
+        </SettingsCard>
         <Dialog open={editing !== null} onOpenChange={(open) => { if (!open) setEditing(null) }}>
           {/* Neither step has a description; say so rather than leave a dangling aria-describedby. */}
           <DialogContent className="gap-8 p-10 sm:max-w-2xl" aria-describedby={undefined}>
@@ -196,11 +193,10 @@ export function LlmConnectionsTab() {
             {reconnecting && <ReconnectConnection key={reconnecting.id} connection={reconnecting} onClose={() => setReconnecting(null)} />}
           </DialogContent>
         </Dialog>
-      </div>
+      </SettingsSection>
       {(!isAuthMode || isAdmin) && (
-        <div className="space-y-2">
-          <h3 className={SECTION_HEADING}>Global settings</h3>
-          <div className={CARD_CLASS}>
+        <SettingsSection title="Global settings">
+          <SettingsCard>
             {data && (
               <>
                 <SettingRow
@@ -264,8 +260,8 @@ export function LlmConnectionsTab() {
                 />
               }
             />
-          </div>
-        </div>
+          </SettingsCard>
+        </SettingsSection>
       )}
     </div>
   )
