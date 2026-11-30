@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { LocalMountableVolume } from './local-mountable-volume'
 import { PlatformMountableVolume } from './platform-mountable-volume'
-import { browseVolumeFolders, createVolumeFolder, instantiateVolume, prepareVolume, sourceKey } from './volume-factory'
+import { browseVolumeFolders, createVolumeFolder, instantiateVolume, prepareVolume, removeVolume, setVolumeServing, sourceKey } from './volume-factory'
 
 describe('instantiateVolume', () => {
   it('loads a saved Gamut drive by its id, a definition saved with its location included', () => {
@@ -17,6 +17,34 @@ describe('instantiateVolume', () => {
     expect(volume?.mountPath).toBe('/mounts/notes')
     expect(volume?.hostPath).toBe('/tmp/notes')
     expect(instantiateVolume({ id: 'v2', name: 'notes', type: 'local', config: { folder: '/tmp/notes' } })).toBeNull()
+  })
+})
+
+describe('setVolumeServing', () => {
+  afterEach(() => setVolumeServing('local', null))
+
+  it("lets a deployment make and remove one type's drives its own way, around this process's way", async () => {
+    const row = { id: 'v1', name: 'notes', type: 'local' as const, config: { path: '/tmp/notes' } }
+    const made: Array<string | undefined> = []
+    const removed: string[] = []
+    setVolumeServing('local', (here) => ({
+      instantiate: (stored, agentSlug) => {
+        made.push(agentSlug)
+        return here.instantiate({ ...stored, name: 'served' }, agentSlug)
+      },
+      remove: async (id) => { removed.push(id) },
+    }))
+
+    expect(instantiateVolume(row, 'agent-1')?.mountPath).toBe('/mounts/served')
+    await removeVolume('local', 'v1')
+    expect([made, removed]).toEqual([['agent-1'], ['v1']])
+    // Another type's drives are made as before.
+    const volumeId = 'vol_00000000-0000-0000-0000-000000000001'
+    expect(instantiateVolume({ id: 'v3', name: 'Docs', type: 'platform', config: { volumeId } })).toBeInstanceOf(PlatformMountableVolume)
+
+    setVolumeServing('local', null)
+    expect(instantiateVolume(row, 'agent-1')?.mountPath).toBe('/mounts/notes')
+    expect(made).toEqual(['agent-1'])
   })
 })
 

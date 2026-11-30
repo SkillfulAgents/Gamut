@@ -20,6 +20,7 @@ A container start waits up to 20 seconds for a drive still making its first copy
 A drive that misses the start that way marks the agent stale once its copy lands, so the app asks for a restart.
 Attachments share one copy at `getDataDir()/volumes/<volume id>/copy/`.
 The sync reaches the copy, a pull's staged files, the kept versions and its records only through a `GithubSyncStore` (`github-sync-store.ts`). This machine's disk is the only store that ships, with the layout described here; a deployment whose disk does not last installs its own with `setGithubSyncStore`.
+The sync keeps its lock, its push timer and what each mount read in one process's memory, so every call to a drive must reach that process. A deployment with more than one process says how the type's drives are made and removed with `setVolumeServing` (`volume-factory.ts`).
 Validated `sync.json` records the base commit and each path's blob SHA and mode.
 The app writes that state atomically.
 It records the new base after publication finishes.

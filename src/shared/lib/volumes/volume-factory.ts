@@ -26,9 +26,13 @@ interface PreparedVolume {
   config: unknown
 }
 
-interface VolumeTypeEntry {
+/** How a type's drives are made from their rows, and what removing one cleans up. */
+export interface VolumeServing {
   remove?: (id: string) => Promise<void>
   instantiate(row: StoredVolume, agentSlug?: string): BaseMountableVolume<unknown> | null
+}
+
+interface VolumeTypeEntry extends VolumeServing {
   prepare(config: unknown, creator?: { userId: string | null }): Promise<{ name: string; config: unknown }>
   /** Where the files live, in this type's own form, plus the account they are read through. Equal keys, same files. */
   sourceKey(config: unknown): string | null
@@ -93,9 +97,27 @@ function isVolumeType(type: string): type is VolumeType {
   return VOLUME_TYPES.some((known) => known === type)
 }
 
+const servedElsewhere = new Map<VolumeType, VolumeServing>()
+
+/**
+ * Set once at boot by a deployment in which not every process can serve a type's drives. A GitHub
+ * drive's sync keeps its lock, its push timer and what each mount read in memory, so every call to
+ * the drive has to reach one process. `serve` gets how this process makes and removes the type's
+ * drives (`here`) and returns how the deployment does: for example a volume that hands each call
+ * to that one process, which uses `here`. Null is this process again.
+ */
+export function setVolumeServing(type: VolumeType, serve: ((here: VolumeServing) => VolumeServing) | null): void {
+  if (serve) servedElsewhere.set(type, serve(volumeTypes[type]))
+  else servedElsewhere.delete(type)
+}
+
+function servingOf(type: VolumeType): VolumeServing {
+  return servedElsewhere.get(type) ?? volumeTypes[type]
+}
+
 /** The volume a stored row describes, or null when its config is not that type's. */
 export function instantiateVolume(row: StoredVolume, agentSlug?: string): BaseMountableVolume<unknown> | null {
-  return volumeTypes[row.type].instantiate(row, agentSlug)
+  return servingOf(row.type).instantiate(row, agentSlug)
 }
 
 /** Equal for two drives of a type that read the same files; null for a config that is not the type's. */
@@ -134,5 +156,5 @@ export async function validateVolumeSource(type: string, config: unknown, viewer
 }
 
 export async function removeVolume(type: string, id: string): Promise<void> {
-  if (isVolumeType(type)) await volumeTypes[type].remove?.(id)
+  if (isVolumeType(type)) await servingOf(type).remove?.(id)
 }
