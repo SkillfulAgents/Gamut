@@ -855,8 +855,8 @@ function HomeEmptySkeletonBoard({
         {/* Backgrounded like the ghost title pills it stands in for; hover
             firms it up so it still declares itself interactive. */}
         <Button onClick={() => openCreateAgent({ surface: 'home' })}
-          variant="secondary"
-          className="absolute bottom-3 left-4 bg-muted/40 hover:bg-muted/40 text-foreground"
+          variant="soft"
+          className="absolute bottom-3 left-4 bg-muted/40 hover:bg-muted/40 font-medium shadow-sm"
           data-testid="home-empty-create-button"
         >
           <Sparkle className="h-4 w-4 mr-1" />
