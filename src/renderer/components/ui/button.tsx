@@ -16,10 +16,9 @@ const buttonVariants = cva(
           "bg-destructive text-destructive-foreground shadow-sm hover:bg-destructive/90",
         outline:
           "border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground",
-        secondary:
-          "bg-secondary text-secondary-foreground shadow-sm hover:bg-secondary/80",
         // A row's or a toolbar's ordinary action: the flat grey of a segmented control's pill, at body weight, so it
-        // sits in the row instead of standing off it. Settings uses it where it once used `outline`.
+        // sits in the row instead of standing off it. Settings uses it where it once used `outline`. It is also the
+        // grey button shadcn calls `secondary`, which it replaces.
         soft: "bg-muted font-normal text-foreground hover:bg-foreground/[0.08]",
         ghost: "hover:bg-accent hover:text-accent-foreground",
         link: "text-primary underline-offset-4 hover:underline",

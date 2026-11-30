@@ -59,4 +59,66 @@ describe('SegmentedControl', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Off' }))
     expect(onChange).not.toHaveBeenCalled()
   })
+
+  it('calls nothing when the chosen segment is chosen again', () => {
+    const onChange = vi.fn()
+    render(
+      <SegmentedControl
+        aria-label="Notifications"
+        value="on"
+        options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
+        onChange={onChange}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('radio', { name: 'On' }))
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('is one Tab stop, the chosen segment, and the arrow keys move the choice', () => {
+    const onChange = vi.fn()
+    render(
+      <SegmentedControl
+        aria-label="Usage period"
+        value="7"
+        options={[{ value: '7', label: '7d' }, { value: '30', label: '30d' }, { value: '90', label: '90d' }]}
+        onChange={onChange}
+      />,
+    )
+
+    const [week, month, quarter] = screen.getAllByRole('radio')
+    expect([week.tabIndex, month.tabIndex, quarter.tabIndex]).toEqual([0, -1, -1])
+
+    fireEvent.keyDown(week, { key: 'ArrowRight' })
+    expect(onChange).toHaveBeenLastCalledWith('30')
+    expect(document.activeElement).toBe(month)
+
+    fireEvent.keyDown(week, { key: 'ArrowLeft' })
+    expect(onChange).toHaveBeenLastCalledWith('90')
+    expect(document.activeElement).toBe(quarter)
+
+    fireEvent.keyDown(quarter, { key: 'Home' })
+    expect(document.activeElement).toBe(week)
+    expect(onChange).toHaveBeenCalledTimes(2)
+  })
+
+  it('can take its name from a label on the page, and a test id per segment', () => {
+    render(
+      <>
+        <span id="reach-label">Who can reach it</span>
+        <SegmentedControl
+          aria-labelledby="reach-label"
+          value="local"
+          options={[
+            { value: 'local', label: 'This computer', testId: 'reach-local' },
+            { value: 'network', label: 'Your network', testId: 'reach-network' },
+          ]}
+          onChange={() => {}}
+        />
+      </>,
+    )
+
+    expect(screen.getByRole('radiogroup', { name: 'Who can reach it' })).toBeTruthy()
+    expect(screen.getByTestId('reach-network')).toHaveAttribute('aria-checked', 'false')
+  })
 })
