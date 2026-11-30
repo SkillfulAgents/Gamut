@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { CloudBrowserProvider, type CloudAccount } from './cloud-browser-provider'
-import type { RecordedSessionState, ReleaseOutcome } from './live-session'
+import { defineLiveSessions, type RecordedSessionState, type ReleaseOutcome } from './live-session'
 import type { HostBrowserProviderStatus } from './types'
 
 /** A provider's cloud: the sessions it runs, shared by every process. */
@@ -203,6 +203,35 @@ describe('a cloud browser', () => {
 })
 
 describe("the agent's turn", () => {
+  it('shows the browser as running in every process while an open is under way, so a deletion stops what it opens', async () => {
+    const cloud = fakeCloud()
+    const resume = cloud.hold('create')
+    const opening = new FakeCloudProvider(cloud).launch('agent-a', {}, 'agent-a')
+    await vi.waitFor(() => expect(cloud.waiting).toEqual(['create']))
+
+    const deleting = new FakeCloudProvider(cloud)
+    expect(await deleting.isRunning('agent-a')).toBe(true)
+    const stopping = deleting.stop('agent-a')
+    resume()
+    await opening
+    await stopping
+
+    expect(cloud.running()).toEqual([])
+    expect(await deleting.isRunning('agent-a')).toBe(false)
+  })
+
+  it('shows the browser as running while sessions are still to be released, and a stop releases them', async () => {
+    const cloud = fakeCloud()
+    cloud.state.set('sess-0', 'running')
+    await defineLiveSessions('steel').write('agent-a', { sessionId: null, unreleased: ['sess-0'] }, null)
+    const provider = new FakeCloudProvider(cloud)
+
+    expect(await provider.isRunning('agent-a')).toBe(true)
+    await provider.stop('agent-a')
+    expect(cloud.running()).toEqual([])
+    expect(await provider.isRunning('agent-a')).toBe(false)
+  })
+
   it('makes a stop in another process wait for an open under way, and release what it opened', async () => {
     const cloud = fakeCloud()
     const resume = cloud.hold('create')

@@ -40,15 +40,12 @@ function fakeBrowser() {
   return { browser, state, log, running, releaseAnswers }
 }
 
-/** The next write of a browser record fails; the turn's own writes go through. */
-function failNextRecordWrite() {
+/** The `nth` write of a browser record from now fails (default: the next); the turn's own writes go through. */
+function failNextRecordWrite(nth = 1) {
   const compareAndSet = appState().compareAndSet.bind(appState())
-  let failed = false
+  let writes = 0
   vi.spyOn(appState(), 'compareAndSet').mockImplementation(async (key, ...rest) => {
-    if (!failed && key.namespace.name.endsWith(':live-session')) {
-      failed = true
-      throw new Error('AppState is unreachable')
-    }
+    if (key.namespace.name.endsWith(':live-session') && ++writes === nth) throw new Error('AppState is unreachable')
     return compareAndSet(key, ...rest)
   })
 }
@@ -104,6 +101,17 @@ describe('the record', () => {
 })
 
 describe('the turn', () => {
+  it('is seen as busy by any process while an open or stop has it', async () => {
+    let release!: () => void
+    const holding = sessions.inTurn('agent-a', () => new Promise<void>((resolve) => { release = resolve }))
+    await vi.waitFor(async () => expect(await sessions.busy('agent-a')).toBe(true))
+    expect(await sessions.busy('agent-b')).toBe(false)
+
+    release()
+    await holding
+    expect(await sessions.busy('agent-a')).toBe(false)
+  })
+
   it("runs one open or stop of an agent's browser at a time, and other agents' and providers' alongside", async () => {
     const order: string[] = []
     let release!: () => void
@@ -179,6 +187,17 @@ describe('openLiveSession', () => {
     await closeLiveSession(sessions, 'agent-a', browser)
     expect(running()).toEqual([])
     expect(await sessions.read('agent-a')).toBeNull()
+  })
+
+  it('keeps the launch when only recording the released sessions after it fails', async () => {
+    const { browser, state, running } = fakeBrowser()
+    await openLiveSession(sessions, 'agent-a', browser)
+    state.set('sess-1', 'unknown')
+    failNextRecordWrite(2)
+
+    expect(await openLiveSession(sessions, 'agent-a', browser)).toMatchObject({ sessionId: 'sess-2', reused: false })
+    expect(running()).toEqual(['sess-2'])
+    expect(await sessions.read('agent-a')).toMatchObject({ sessionId: 'sess-2', unreleased: ['sess-1'] })
   })
 
   it('creates one session when several processes launch at once', async () => {
@@ -334,6 +353,18 @@ describe('closeLiveSession', () => {
 
     await closeLiveSession(sessions, 'agent-a', browser)
     expect(state.get('sess-0')).toBe('ended')
+    expect(await sessions.read('agent-a')).toBeNull()
+  })
+
+  it('releases a session once when the profile lookup finds one the record still lists', async () => {
+    const { browser, state, log } = fakeBrowser()
+    state.set('sess-0', 'running')
+    await sessions.write('agent-a', { sessionId: null, unreleased: ['sess-0'] }, null)
+    browser.findUnrecorded = async () => 'sess-0'
+
+    await closeLiveSession(sessions, 'agent-a', browser)
+
+    expect(log).toEqual(['release sess-0'])
     expect(await sessions.read('agent-a')).toBeNull()
   })
 

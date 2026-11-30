@@ -136,10 +136,19 @@ export abstract class CloudBrowserProvider extends HostBrowserProvider {
     }
   }
 
-  /** Whether the instance has a recorded session, whichever process opened it; with no instance, whether this process launched any. */
+  /**
+   * Whether a stop has anything to do for the instance, whichever process
+   * opened its browser: a session recorded or still to release, or an open
+   * under way. With no instance, whether this process launched any.
+   */
   async isRunning(instanceId?: string): Promise<boolean> {
     if (!instanceId) return this.held.size > 0
-    return (await this.sessionOf(instanceId)) !== null
+    try {
+      return (await this.liveSessions.read(instanceId)) !== null || (await this.liveSessions.busy(instanceId))
+    } catch (error) {
+      console.error(`[${this.name}] Could not read the recorded session of ${instanceId}:`, error)
+      return this.held.has(instanceId)
+    }
   }
 
   /** The instance's session: the recorded one, or this process's own when the record cannot be read. */

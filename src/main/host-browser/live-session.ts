@@ -38,13 +38,19 @@ export interface RecordedSession extends LiveSession {
 
 /** The agent's turn. Renewed while its holder works, so it lapses only when the holder is gone. */
 const turns = defineLease({ name: 'claim:browser-session', ttlMs: 30_000 })
-/** An open or a stop waits out the other's turn, and a dead holder's lapse. */
-const TURN_WAIT_MS = 2 * 60_000
+/**
+ * How long an open or a stop waits for another's turn: far longer than an
+ * open takes, since a stop that gave up could leave a browser an open records
+ * after it. A holder that is gone frees the turn within the lease's 30 s.
+ */
+const TURN_WAIT_MS = 10 * 60_000
 
 export interface LiveSessions {
   /** Runs `work` in the instance's turn, waiting while another open or stop has it. */
   inTurn<T>(instanceId: string, work: (turn: LeaseHolding) => Promise<T>): Promise<T>
   read(instanceId: string): Promise<RecordedSession | null>
+  /** Whether an open or a stop of the instance's browser is under way, in any process. */
+  busy(instanceId: string): Promise<boolean>
   /**
    * Writes `next` over `replacing` (null: while there is no record), or removes
    * the record when `next` names no session. Throws when the record changed
@@ -70,6 +76,9 @@ export function defineLiveSessions(provider: CloudBrowserProviderId): LiveSessio
     async read(instanceId) {
       const entry = await appState().get(namespace.key(instanceId))
       return entry ? { ...entry.value, revision: entry.revision } : null
+    },
+    async busy(instanceId) {
+      return (await appState().get(turns.key(provider, instanceId))) !== null
     },
     async write(instanceId, next, replacing) {
       const key = namespace.key(instanceId)
@@ -103,10 +112,16 @@ export interface SessionBrowser<C> {
   findUnrecorded?(): Promise<string | null>
 }
 
-/** Releases each session, and answers those whose release did not get through. */
+/**
+ * Releases each session, one at a time as every other release of the agent's
+ * browser, and answers those whose release did not get through.
+ */
 async function releaseEach(sessionIds: readonly string[], release: (sessionId: string) => Promise<ReleaseOutcome>): Promise<string[]> {
-  const outcomes = await Promise.all(sessionIds.map((sessionId) => release(sessionId).catch((): ReleaseOutcome => 'failed')))
-  return sessionIds.filter((_, i) => outcomes[i] === 'failed')
+  const left: string[] = []
+  for (const sessionId of new Set(sessionIds)) {
+    if ((await release(sessionId).catch((): ReleaseOutcome => 'failed')) === 'failed') left.push(sessionId)
+  }
+  return left
 }
 
 /**
@@ -139,9 +154,12 @@ export async function openLiveSession<C>(sessions: LiveSessions, instanceId: str
 
     if (replaced.length > 0) {
       const left = await releaseEach(replaced, (sessionId) => browser.release(sessionId))
+      // The new session is recorded and the launch has it. A record that keeps
+      // a session released since only costs the next stop a refused request.
       if (left.length < replaced.length) {
         await turn.confirm()
-        await sessions.write(instanceId, { sessionId: created.sessionId, unreleased: left }, written)
+          .then(() => sessions.write(instanceId, { sessionId: created.sessionId, unreleased: left }, written))
+          .catch((error: unknown) => console.error(`[LiveSession] Could not record the released sessions of ${instanceId}:`, error))
       }
     }
     return { sessionId: created.sessionId, connection: created.connection, reused: false }
