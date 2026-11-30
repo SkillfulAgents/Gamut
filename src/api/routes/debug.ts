@@ -117,9 +117,13 @@ debug.get('/containers', async (c) => {
   }
 })
 
+// Podman's container-name rule, which Docker, nerdctl and Apple's container names also meet. The name goes into a shell command.
+const CONTAINER_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/
+
 // GET /api/debug/containers/:name/logs?tail=100 — get container logs
 debug.get('/containers/:name/logs', async (c) => {
   const name = c.req.param('name')
+  if (!CONTAINER_NAME.test(name)) return c.json({ error: 'Not a container name' }, 400)
   const tail = parseInt(c.req.query('tail') || '100', 10)
   const settings = await getSettings()
   const runner = settings.container.containerRunner as ContainerRunner
