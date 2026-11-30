@@ -567,6 +567,10 @@ describe('requests that need the live chat connections', () => {
       '/api/agents/support-desk/sessions/session-1/login-way',
       '/api/platform-auth/complete',
       '/api/platform-auth/revoke',
+      '/api/voice/live/session',
+      '/api/voice/live/session/live_1',
+      '/api/voice/live/agents/support-desk/session',
+      '/api/stt/live/session/live_1',
     ]) expect(needsLiveConnections(path), path).toBe(true)
     for (const path of [
       '/api/agents',
@@ -580,6 +584,8 @@ describe('requests that need the live chat connections', () => {
       '/api/x-agent/chatter',
       '/api/x-agent/integrations',
       '/api/x-agent/sessions',
+      '/api/voice/live/map',
+      '/api/voice/tts',
     ]) expect(needsLiveConnections(path), path).toBe(false)
   })
 
