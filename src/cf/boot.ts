@@ -24,10 +24,11 @@ import { getSettings, mutateSettings } from '@shared/lib/config/settings'
 import { initializeServices, prepareDeployment, prepareProcess, registerBackgroundWork, shutdownServices } from '@shared/lib/startup'
 import { initializeBackgroundWork, isBackgroundWorkInitialized, taskManager } from '@shared/lib/background-work'
 import { getErrorReporter, initErrorReporting } from '@shared/lib/error-reporting'
-import { containerHost, initializeAgentRegistry } from '@shared/lib/agent-actor'
+import { agentRegistry, containerHost, initializeAgentRegistry } from '@shared/lib/agent-actor'
 import { createLocalHostPort, type HostPort } from '@shared/lib/agent-actor/host-port'
 import { localHostCalls, localHostEvents } from '@shared/lib/host/local-host-port'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
+import { listAgents } from '@shared/lib/services/agent-service'
 import type { AgentSlug } from '@shared/lib/agent-actor/types'
 // eslint-disable-next-line local-rules/no-agent-internals-outside-actor -- the agent's object sets its container's inactivity timeout from the same timeout the alarm reads
 import { autoSleepTimeoutMsFrom } from '@shared/lib/container/idle-alarm'
@@ -137,8 +138,10 @@ let servicesShutDown = false
 
 export async function stopBackgroundServices(): Promise<void> {
   servicesShutDown = true
-  // The services are this isolate's. The agents whose objects share it are not: each object keeps
-  // its actor, with its live sessions, parked reviews and idle alarm, and its container runs on.
+  // The shutdown stops every agent this isolate holds (startup.ts), as on desktop, so no agent runs
+  // on with the previous deploy's code. An isolate holds only the agents it has called, so it is
+  // given every agent of the org first.
+  for (const { slug } of await listAgents()) agentRegistry.get(slug)
   await shutdownServices()
 }
 
