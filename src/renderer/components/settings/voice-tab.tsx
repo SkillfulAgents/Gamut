@@ -26,8 +26,7 @@ import type { ApiKeyStatus, VoiceProvider } from '@shared/lib/config/settings'
 import { TTS_SPEEDS, resolveHoldSound, resolveTtsSpeed, resolveUserMusic, type TtsVoiceInfo } from '@shared/lib/voice/tts-preferences'
 import { userMusicSupported } from '@renderer/hooks/use-user-music'
 import { MicrophoneSettings } from './microphone-settings'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
-import { cn } from '@shared/lib/utils/cn'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 function SttApiKeyInput({ provider, disabled }: { provider: ApiKeyProvider; disabled: boolean }) {
   const { data: settings } = useSettings()
@@ -344,9 +343,8 @@ function PersonalVoiceSection({ heading, offerWorkspaceDefault }: { heading: str
   const userMusic = resolveUserMusic(userSettings?.voice?.userMusic)
 
   return (
-    <div className="space-y-2" data-testid="personal-voice-section">
-      <h3 className={SETTINGS_SECTION_HEADING}>{heading}</h3>
-      <div className={SETTINGS_CARD_CLASS}>
+    <SettingsSection title={heading} data-testid="personal-voice-section">
+      <SettingsCard>
         <SettingRow
           name="Voice"
           help="Used when an agent's reply is read aloud. Only you hear your choice."
@@ -413,8 +411,8 @@ function PersonalVoiceSection({ heading, offerWorkspaceDefault }: { heading: str
             }
           />
         )}
-      </div>
-    </div>
+      </SettingsCard>
+    </SettingsSection>
   )
 }
 
@@ -429,9 +427,8 @@ function DefaultVoiceSection({ disabled }: { disabled: boolean }) {
   const updateSettings = useUpdateSettings()
 
   return (
-    <div className="space-y-2" data-testid="default-voice-section">
-      <h3 className={SETTINGS_SECTION_HEADING}>Default voice</h3>
-      <div className={SETTINGS_CARD_CLASS}>
+    <SettingsSection title="Default voice" data-testid="default-voice-section">
+      <SettingsCard>
         <SettingRow
           name="Voice for anyone who hasn't picked their own"
           htmlFor="tts-default-voice"
@@ -445,8 +442,8 @@ function DefaultVoiceSection({ disabled }: { disabled: boolean }) {
             />
           }
         />
-      </div>
-    </div>
+      </SettingsCard>
+    </SettingsSection>
   )
 }
 
@@ -495,9 +492,8 @@ export function VoiceTab() {
 
       {showAdminFeatures && (
         <>
-          <div className="space-y-2">
-            <h3 className={SETTINGS_SECTION_HEADING}>Voice provider</h3>
-            <div className={SETTINGS_CARD_CLASS}>
+          <SettingsSection title="Voice provider">
+            <SettingsCard>
               <SettingRow
                 name="Provider"
                 htmlFor="stt-provider"
@@ -553,27 +549,25 @@ export function VoiceTab() {
                   </Select>
                 }
               />
-            </div>
-          </div>
+            </SettingsCard>
+          </SettingsSection>
 
           {selectedProvider && isApiKeyProvider(selectedProvider) && (
-            <div className="space-y-2">
-              <h3 className={SETTINGS_SECTION_HEADING}>API key</h3>
-              <div className={cn(SETTINGS_CARD_CLASS, 'py-3 px-4')}>
+            <SettingsSection title="API key">
+              <SettingsCard className="py-3 px-4">
                 <SttApiKeyInput key={selectedProvider} provider={selectedProvider} disabled={isLoading} />
-              </div>
-            </div>
+              </SettingsCard>
+            </SettingsSection>
           )}
 
           {ttsAvailable && isAuthMode && <DefaultVoiceSection disabled={isLoading} />}
 
           {hasKeyConfigured && selectedProvider && (
-            <div className="space-y-2">
-              <h3 className={SETTINGS_SECTION_HEADING}>Test</h3>
-              <div className={cn(SETTINGS_CARD_CLASS, 'py-3 px-4')}>
+            <SettingsSection title="Test">
+              <SettingsCard className="py-3 px-4">
                 <VoiceTest />
-              </div>
-            </div>
+              </SettingsCard>
+            </SettingsSection>
           )}
         </>
       )}

@@ -17,7 +17,7 @@ import {
   type MicrophoneDeviceOption,
 } from '@renderer/lib/voice/shared/microphone-device'
 import { subscribeToAmbientFrames } from '@renderer/lib/ambient-frames'
-import { SETTINGS_CARD_CLASS, SETTINGS_SECTION_HEADING, SettingRow } from './setting-row'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 const SYSTEM_DEFAULT = 'system-default'
 
@@ -169,9 +169,8 @@ export function MicrophoneSettings() {
     && !devices.some((device) => device.deviceId === selectedDeviceId)
 
   return (
-    <div className="space-y-2" data-testid="microphone-settings">
-      <h3 className={SETTINGS_SECTION_HEADING}>Microphone</h3>
-      <div className={SETTINGS_CARD_CLASS}>
+    <SettingsSection title="Microphone" data-testid="microphone-settings">
+      <SettingsCard>
         <SettingRow
           name="Input device"
           htmlFor="microphone-device"
@@ -264,7 +263,7 @@ export function MicrophoneSettings() {
             <p className="mt-2 text-[11px] text-muted-foreground">Microphone access is not supported in this browser.</p>
           )}
         </SettingRow>
-      </div>
+      </SettingsCard>
 
       {error && (
         <Alert variant="destructive">
@@ -272,6 +271,6 @@ export function MicrophoneSettings() {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-    </div>
+    </SettingsSection>
   )
 }
