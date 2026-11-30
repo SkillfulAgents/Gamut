@@ -146,7 +146,7 @@ describe('widgetRefreshService', () => {
   it('a failed script asks the agent to fix it; a clean run does not', async () => {
     mocks.clientFetch.mockResolvedValue(okResponse(snapshot({ lastError: 'Refresh script failed (exit code 1): boom' })))
     await widgetRefreshService.refreshWidget(AGENT, 'macros', { wake: false, reason: 'after-run' })
-    // The repair service is loaded on first use, so the ask follows the refresh's answer.
+    // The host asks, from the actor's event, so the ask follows the refresh's answer.
     await vi.waitFor(() => expect(mocks.openRepair).toHaveBeenCalledWith(AGENT, 'macros', 'Refresh script failed (exit code 1): boom'))
 
     mocks.openRepair.mockClear()

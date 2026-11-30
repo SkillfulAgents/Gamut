@@ -185,7 +185,7 @@ export abstract class BaseAgentActor implements AgentActor {
     this.inputs = createInputOps(slug, this.state, host)
     this.usage = createUsageOps(this.store)
     this.locks = createLockOps(this.state)
-    this.widgets = createWidgetOps(this.state, (widgetSlug, request) => runWidgetRefresh(this, widgetSlug, request))
+    this.widgets = createWidgetOps(this.state, (widgetSlug, request) => runWidgetRefresh(this, host, widgetSlug, request))
     this.mcpSessions = createMcpSessionOps(this.state)
     this.volumeUploads = createVolumeUploadOps(this.state)
     this.listing = () => listingLimit(async () => {
