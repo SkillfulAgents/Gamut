@@ -104,6 +104,9 @@ const LIVE_CONNECTION_ROUTES = [
   // The relay's connection is one of them: its status is read where the relay runs.
   /^\/api\/webhook-relay(\/|$)/,
   /^\/api\/x-agent\/(chat|meetings)(\/|$)/,
+  // A login card's box that asks for a passkey, and the way the user picks on the card: both start
+  // the agent's tab recording the passkey a page creates, which goes on for up to 30 minutes.
+  /^\/api\/agents\/[^/]+\/sessions\/[^/]+\/(login-request\/method|login-way)$/,
   // A sign-in the user makes from a login card: its session is then watched for minutes, on
   // timers that a request's isolate does not keep after the answer.
   /^\/api\/agents\/[^/]+\/sessions\/[^/]+\/(fill-login|login-via)$/,
