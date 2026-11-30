@@ -559,6 +559,7 @@ describe('requests that need the live chat connections', () => {
       '/api/agents/support-desk/chat-integrations',
       '/api/home-graph',
       '/api/webhook-relay',
+      '/api/x-agent/connections/search',
       '/api/x-agent/chat/send',
       '/api/x-agent/meetings/join',
       '/api/agents/support-desk/sessions/session-1/fill-login',

@@ -103,6 +103,9 @@ const LIVE_CONNECTION_ROUTES = [
   /^\/api\/home-graph(\/|$)/,
   // The relay's connection is one of them: its status is read where the relay runs.
   /^\/api\/webhook-relay(\/|$)/,
+  // An agent's search of the ways to connect a service: GitHub and the other integrations that
+  // receive webhooks are offered only while the relay is available.
+  /^\/api\/x-agent\/connections(\/|$)/,
   /^\/api\/x-agent\/(chat|meetings)(\/|$)/,
   // A sign-in the user makes from a login card: its session is then watched for minutes, on
   // timers that a request's isolate does not keep after the answer.
