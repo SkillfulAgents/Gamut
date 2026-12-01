@@ -1,9 +1,9 @@
 [TEST_PASS]
-[REASON] Ran the 5-step agent chat check: open QA-20261201-001612-1dcc, send the example.com title request, wait up to 3 minutes, and verify the response contains "Example Domain".
-[STEP] 1. Navigated to http://localhost:47891 — Gamut home loaded (page title "Gamut") with the sidebar listing agents QA-20261201-001612-1dcc and QA-20261201-001611-b2g4.
-[STEP] 2. Clicked the QA-20261201-001612-1dcc agent in the sidebar — agent page loaded at /agents/qa-20261201-001612-1dcc-exg7to1mbs with status "idle" and an empty message composer.
-[STEP] 3. Typed "Open a browser and go to https://example.com. Tell me the page title." and clicked Send — message appeared in the chat, a new session "Check Example.com Page Title" was created, and the status changed to "Working...".
-[STEP] 4. Waited for a response (wait_for "Example Domain", 180s limit) — the response arrived within about 5 seconds ("Worked for 5s · 3 tool calls"), and the agent returned to idle.
-[STEP] 5. Verified the response and took a screenshot (step5-response-example-domain.png) — the reply reads 'The page title is "Example Domain". The page at https://example.com loaded normally, and I've closed the browser.' The response contains "Example Domain", so the check passes.
+[REASON] Sent the "Open a browser and go to https://example.com. Tell me the page title." prompt to agent QA-20261201-223231-u428 and confirmed the reply mentions "Example Domain".
+[STEP] Step 1: Navigated to http://localhost:47891 — the Gamut home page loaded with the "QA-20261201-223231-u428" agent listed in the sidebar and in Your Agents.
+[STEP] Step 2: Clicked the QA-20261201-223231-u428 agent — its agent page opened at /agents/qa-20261201-223231-u428-3nbunw2fjf showing an empty prompt box and status "idle".
+[STEP] Step 3: Typed the message into the prompt box and pressed Enter — Enter did not submit; it added a new line and the text stayed in the box. Clicked the Send button — the message was sent, a new session "Browser Page Title Check" started, and the agent showed "Working…". The message appeared in the chat.
+[STEP] Step 4: Waited up to 3 minutes for a reply — the reply appeared within the window. The tool-call card "Open Browser" appeared in the chat, and the turn finished with "Worked for 5s · 3 tool calls".
+[STEP] Step 5: Verified the response text — the agent replied "The page title is "Example Domain". The browser is closed now." The text is visible on screen and the agent returned to idle. Verification screenshot taken.
 
-No bugs found. The browser console showed 0 errors and 4 WebGL driver warnings on the agent page, which I did not treat as a failure.
+Note (not counted as a bug): the new-agent prompt placeholder says "Press cmd+enter to send", but inside the session the input hint says Enter sends. I used the Send button, so this did not block the test.
