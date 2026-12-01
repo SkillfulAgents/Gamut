@@ -1,0 +1,4 @@
+[    6069ms] [WARNING] [.WebGL-0x31840284a600]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels @ http://localhost:47891/agents/qa-20261201-231054-7rft-9i3j2mkek3:0
+[    6435ms] [WARNING] [.WebGL-0x31840284a600]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels @ http://localhost:47891/agents/qa-20261201-231054-7rft-9i3j2mkek3:0
+[    6511ms] [WARNING] [.WebGL-0x31840284a600]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels @ http://localhost:47891/agents/qa-20261201-231054-7rft-9i3j2mkek3:0
+[    6586ms] [WARNING] [.WebGL-0x31840284a600]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat) @ http://localhost:47891/agents/qa-20261201-231054-7rft-9i3j2mkek3:0
