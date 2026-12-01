@@ -300,20 +300,28 @@ describe('Live session wakeups', () => {
     const seen: Array<string | undefined> = []
     const opener = vi.fn<LiveSessionHangup>(async () => {})
     const runner = vi.fn<LiveSessionHangup>(async () => { seen.push(getRequestUserId()) })
-    const handle = await runWithRequestUser('alice-user', () => open(inOneProcess(opener), 'alice', 'rtc-1'))
-    const expiresAt = Date.now() + LIVE_SESSION_MAX_MS
-    // The process that opened the session is gone, and another one runs its wakeup.
+    const set = vi.spyOn(LocalTaskManager.prototype, 'at')
+    await runWithRequestUser('alice-user', () => open(inOneProcess(opener), 'alice', 'rtc-1'))
+    const wakeup = set.mock.calls.at(-1)!
+    set.mockRestore()
+    // The process that opened the session is gone, and another one runs the wakeup it set.
     await managers.at(-1)!.stop()
     inOneProcess(runner)
-    await managers.at(-1)!.at(expiresAt, `hangup:${handle}`, {
-      taskType: 'voice.hangup',
-      payload: { callId: handle, owner: 'alice', provider: 'openai', providerSessionId: 'rtc-1', expiresAt, recorded: true, actingUserId: 'alice-user', attempts: 0 },
-    })
+    await managers.at(-1)!.at(...wakeup)
     await vi.advanceTimersByTimeAsync(LIVE_SESSION_MAX_MS)
     expect(runner).toHaveBeenCalledExactlyOnceWith('openai', 'rtc-1')
     expect(seen).toEqual(['alice-user'])
     expect(opener).not.toHaveBeenCalled()
     expect(await entries('alice')).toEqual([])
+  })
+
+  it('does nothing at a wakeup that carries no session, for a session it does not know', async () => {
+    const hangup = vi.fn<LiveSessionHangup>(async () => {})
+    inOneProcess(hangup)
+    await managers.at(-1)!.at(Date.now(), 'hangup:unknown', { taskType: 'voice.hangup', payload: { callId: 'unknown' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(hangup).not.toHaveBeenCalled()
+    expect(managers.at(-1)!.scheduled()).toEqual([])
   })
 
   it('waits out a slow hangup at the deadline rather than sending a second', async () => {

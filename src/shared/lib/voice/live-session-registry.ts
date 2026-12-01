@@ -106,7 +106,7 @@ interface LocalSession {
  * one restarted since. It holds no key: a hangup uses the provider's key as
  * configured then.
  */
-const hangUpCallPayloadSchema = z.object({
+const sessionWakeupSchema = z.object({
   callId: z.string(),
   owner: z.string(),
   provider: z.enum(VOICE_PROVIDERS),
@@ -118,6 +118,10 @@ const hangUpCallPayloadSchema = z.object({
   retryAt: z.number().optional(),
   removal: z.object({ failures: z.number().int(), at: z.number() }).optional(),
 })
+type SessionWakeup = z.infer<typeof sessionWakeupSchema>
+
+// A wakeup set before wakeups carried the session holds only its id.
+const hangUpCallPayloadSchema = z.union([sessionWakeupSchema, z.object({ callId: z.string() })])
 type HangUpCallPayload = z.infer<typeof hangUpCallPayloadSchema>
 
 const HANG_UP_TASK_TYPE = 'voice.hangup'
@@ -264,7 +268,7 @@ export class LiveSessionRegistry {
       background(this.tasks().cancel(hangUpJobId(handle)), { name: 'live-session-registry.cancel-wakeup' })
       return
     }
-    const payload: HangUpCallPayload = {
+    const payload: SessionWakeup = {
       callId: handle,
       owner: session.owner,
       provider: session.provider,
@@ -280,7 +284,7 @@ export class LiveSessionRegistry {
   }
 
   /** Takes up a session this process does not know, from its wakeup. */
-  private adopt({ callId, ...fields }: HangUpCallPayload): LocalSession {
+  private adopt({ callId, ...fields }: SessionWakeup): LocalSession {
     const session: LocalSession = fields
     this.sessions.set(callId, session)
     return session
@@ -289,7 +293,8 @@ export class LiveSessionRegistry {
   /** A session's wakeup came due: whatever is due for it now, as whoever brought it here. */
   private async wake(wakeup: HangUpCallPayload): Promise<void> {
     const handle = wakeup.callId
-    const session = this.sessions.get(handle) ?? this.adopt(wakeup)
+    const session = this.sessions.get(handle) ?? ('owner' in wakeup ? this.adopt(wakeup) : undefined)
+    if (!session) return
     await runWithOptionalUser(session.actingUserId, async () => {
       const now = Date.now()
       if (session.removal) {
