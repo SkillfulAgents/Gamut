@@ -1,0 +1,24 @@
+{
+  "storyId": "agent-chat",
+  "passed": true,
+  "reason": "Opened agent QA-20261201-025327-nxan, confirmed it was idle, sent \"Hello! What is 2+2?\", and verified the reply contains 4.",
+  "steps": [
+    "Step 1: navigated to http://localhost:47891 — the Gamut home page loaded with the sidebar listing both agents (QA-20261201-025328-5rhg and QA-20261201-025327-nxan).",
+    "Step 2: clicked QA-20261201-025327-nxan in the sidebar — its agent page opened at /agents/qa-20261201-025327-nxan-wp9um930lf. Screenshot: step1-home.png.",
+    "Step 3: verified status — the header shows \"idle\" and the sidebar shows \"Idle\", so the status check passes.",
+    "Step 4: typed \"Hello! What is 2+2?\" into the message input and clicked Send — the page navigated to a new session (/sessions/8a2ad39e-…), and the user message appeared in the message list.",
+    "Step 5: waited for the response — \"2 + 2 = 4.\" appeared in the message list. It was already present in the first screenshot taken after sending, so no further wait was needed.",
+    "Step 6: verified the response mentions \"4\" — it does (\"2 + 2 = 4.\"). Screenshot taken: step4-sent.png."
+  ],
+  "bugs": [],
+  "durationMs": 41096,
+  "sessionId": "e940fbcc-62df-4978-9980-9a7cd53b7337",
+  "cost": {
+    "inputTokens": 8746,
+    "outputTokens": 6141,
+    "cacheCreationTokens": 159159,
+    "cacheReadTokens": 494063,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.287806
+  }
+}
