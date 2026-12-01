@@ -1,24 +1,24 @@
 {
   "storyId": "agent-chat",
   "passed": true,
-  "reason": "Opened the QA-20261201-034246-7fkm agent, confirmed it was idle, sent \"Hello! What is 2+2?\", and verified the reply contains \"4\".",
+  "reason": "Opened agent QA-20261201-040039-kujt, sent \"Hello! What is 2+2?\", and confirmed the reply contains \"4\".",
   "steps": [
-    "1. Navigated to http://localhost:47891 — Gamut home loaded with QA-20261201-034246-7fkm listed in the sidebar as idle. Screenshot step1-home.png.",
-    "2. Clicked QA-20261201-034246-7fkm in the sidebar — agent page opened at /agents/qa-20261201-034246-7fkm-6mt63kzclq with the agent title shown.",
-    "3. Verified agent status — header shows \"idle\", which satisfies the running-or-idle check.",
-    "4. Sent \"Hello! What is 2+2?\" — message was typed into the landing composer and sent. A session \"Basic Arithmetic Question Check\" was created and the user message appears in the chat. One misclick along the way: I clicked the \"Add files\" button by mistake, which opened a file-picker dialog. I closed it with Escape and sent the message with the real Send button. Screenshots step4-typed.png and step4-sent.png.",
-    "5. Waited for a response — the assistant reply \"2 + 2 = 4.\" appeared immediately, well within the 3-minute window. The activity indicator does not show a working state.",
-    "6. Verified the response mentions \"4\" — \"2 + 2 = 4.\" is shown in the message list. Screenshot step6-response.png."
+    "Step 1: Navigated to http://localhost:47891 — the Gamut app loaded with the sidebar listing agents, including QA-20261201-040039-kujt.",
+    "Step 2: Clicked QA-20261201-040039-kujt in the sidebar — its agent page opened at /agents/qa-20261201-040039-kujt-3rrho49cqi.",
+    "Step 3: Checked agent status — the header and sidebar both show \"idle\", so the status check passes.",
+    "Step 4: Typed \"Hello! What is 2+2?\" into the message composer and clicked Send — the app created a session titled \"Basic Arithmetic Question\" and the message appeared in the chat.",
+    "Step 5: Waited for a response — \"2 + 2 = 4.\" was already in the message list when I checked right after sending, and the Send button had returned to disabled, so no extra wait was needed.",
+    "Step 6: Verified the response mentions \"4\" (\"2 + 2 = 4.\") and took a screenshot (step6-response.png) — passes."
   ],
   "bugs": [],
-  "durationMs": 44613,
-  "sessionId": "de64f548-85f1-440e-8021-4c7acf328dcd",
+  "durationMs": 43412,
+  "sessionId": "2fe89e70-f0d9-42db-992e-f0e2343dec05",
   "cost": {
-    "inputTokens": 12143,
-    "outputTokens": 8782,
-    "cacheCreationTokens": 201656,
-    "cacheReadTokens": 846395,
+    "inputTokens": 11428,
+    "outputTokens": 4452,
+    "cacheCreationTokens": 126968,
+    "cacheReadTokens": 459297,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.392763
+    "totalCostUsd": 0.238328
   }
 }

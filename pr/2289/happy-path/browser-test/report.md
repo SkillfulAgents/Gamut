@@ -1,7 +1,8 @@
 [TEST_PASS]
-[REASON] Sent the "Open a browser and go to https://example.com. Tell me the page title." prompt to agent QA-20261201-034247-m81f and confirmed the reply names "Example Domain".
-[STEP] 1. Navigated to http://localhost:47891 — Gamut home loaded (title "Gamut"), sidebar lists QA-20261201-034247-m81f and QA-20261201-034246-7fkm, no errors.
-[STEP] 2. Clicked the QA-20261201-034247-m81f agent in the sidebar — agent page opened at /agents/qa-20261201-034247-m81f-chlxv5z43q, status "idle", composer visible.
-[STEP] 3. Typed the message into the composer and sent it — the first Enter press left the text in the composer and did not send it, so I clicked the Send button. The message then appeared in a new session, "Check Example.com Page Title", and the agent began working. Screenshot: step3-message-typed.png (taken before the send click). The home composer placeholder reads "Press cmd+enter to send", so plain Enter inserting a newline is consistent with the UI hint and I did not record it as a bug.
-[STEP] 4. Waited for the response — the reply was already present after about 5 seconds ("Worked for 5s · 3 tool calls · 164,062 tokens"). A wait for the text "Example Domain" resolved immediately, well inside the 3-minute limit.
-[STEP] 5. Verified the response — the agent replied: The page title of https://example.com is "Example Domain". The page loaded normally, and I closed the browser afterward. Screenshot: step5-response-verified.png.
+[REASON] Agent QA-20261201-040040-lmxr: opened it from the sidebar, sent "Open a browser and go to https://example.com. Tell me the page title.", and confirmed the reply names "Example Domain".
+[STEP] Navigated to http://localhost:47891 — the Gamut home page loaded with the "QA-20261201-040040-lmxr" agent listed under "Your Agents".
+[STEP] Clicked the QA-20261201-040040-lmxr entry in the sidebar — its agent page opened with an empty "How can I help?" composer. Screenshot taken.
+[STEP] Typed the message and pressed Enter — the message stayed in the home composer and was not sent. Clicked the Send button — a new session "Browser Page Title Check" opened, showing the sent message and "Working..." with a ToolSearch tool card. Screenshots taken before and after sending.
+[STEP] Waited up to 180 seconds for "Example Domain" — it appeared well within the limit. The agent went idle after "Worked for 6s · 3 tool calls".
+[STEP] Verified the reply: "The page title of https://example.com is "Example Domain". The page loaded normally, and I closed the browser afterward." The text matches the expected title. Screenshot taken.
+[STEP] Minor observation, not counted as a bug: the home composer placeholder says "Press cmd+enter to send", so plain Enter not sending matches that hint. The session composer footer says "↵ Send", so the two composers give different keyboard hints.
