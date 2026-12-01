@@ -4,8 +4,8 @@ import { buildPptxTextLayer, PptxPresentation, type PptxTextRunInfo } from '@sil
 import { MAX_OFFICE_BYTES } from '@renderer/lib/file-types'
 import { downloadZip } from './zip-archive'
 import { useCommentBox } from '../comments/use-comment-box'
-import { percentIn } from '../comments/kinds/types'
-import type { SlideHit } from '../comments/kinds/slide'
+import type { PointerAt } from '../comments/kinds/types'
+import { slideAtPointer } from '../comments/kinds/slide'
 
 interface FileProps { filePath: string; agentSlug: string }
 
@@ -13,11 +13,21 @@ function Slide({ deck, index, filePath, agentSlug }: FileProps & { deck: PptxPre
   const host = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const layer = useRef<HTMLDivElement>(null)
-  const hit = useRef<SlideHit | null>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const number = index + 1
-  const surface = { slide: { host, number, hit }, part: { label: 'Slide', value: number } }
-  const { box, clickAt, enabled } = useCommentBox(host, status === 'ready' ? surface : null, filePath, agentSlug)
+  const slide = { host, number }
+  async function resolveClick(at: PointerAt) {
+    const anchor = slideAtPointer(slide, at)
+    if (!anchor) return null
+    const object = await deck.getElementContextAt(index, {
+      x: anchor.x / 100 * deck.slideWidth, y: anchor.y / 100 * deck.slideHeight,
+    }, { maxTextCharacters: 200 }).catch(() => null)
+    if (!object) return anchor
+    const fallback = object.shapeId ? object.elementType : `${object.elementType} ${object.elementIndex + 1}`
+    return { ...anchor, shapeId: object.shapeId, name: object.name && object.name !== object.text ? object.name : fallback, quote: object.text }
+  }
+  const surface = { slide, part: { label: 'Slide', value: number }, resolveClick }
+  const { box } = useCommentBox(host, status === 'ready' ? surface : null, filePath, agentSlug)
 
   useEffect(() => {
     const el = host.current!
@@ -55,36 +65,6 @@ function Slide({ deck, index, filePath, agentSlug }: FileProps & { deck: PptxPre
     resize.observe(el)
     return () => { generation++; clearTimeout(timer); resize.disconnect() }
   }, [deck, index])
-
-  useEffect(() => {
-    if (!enabled) return
-    const el = host.current!
-    let generation = 0
-    async function onClick(event: MouseEvent) {
-      const target = event.target
-      if (!(target instanceof Element) || target.closest('[data-comment-overlay], [data-comment-marker]')) return
-      event.stopPropagation()
-      const request = ++generation
-      const selection = window.getSelection()
-      if (selection && !selection.isCollapsed && el.contains(selection.anchorNode)) return
-      const { clientX, clientY } = event
-      const point = percentIn(el.getBoundingClientRect(), clientX, clientY)
-      const object = await deck.getElementContextAt(index, {
-        x: point.x / 100 * deck.slideWidth, y: point.y / 100 * deck.slideHeight,
-      }, { maxTextCharacters: 200 }).catch(() => null)
-      if (request !== generation) return
-      // A pending hit belongs to the original point even if a resize has replaced its text layer.
-      hit.current = point
-      if (object) {
-        const fallback = object.shapeId ? object.elementType : `${object.elementType} ${object.elementIndex + 1}`
-        hit.current = { ...point, shapeId: object.shapeId, name: object.name && object.name !== object.text ? object.name : fallback, quote: object.text }
-      }
-      clickAt({ on: 'click', target: el.contains(target) ? target : el, clientX, clientY })
-      hit.current = null
-    }
-    el.addEventListener('click', onClick)
-    return () => { generation++; el.removeEventListener('click', onClick) }
-  }, [enabled, deck, index, clickAt])
 
   return (
     <div ref={host} data-testid="pptx-slide" className="relative mx-auto w-full bg-white shadow-sm" style={{

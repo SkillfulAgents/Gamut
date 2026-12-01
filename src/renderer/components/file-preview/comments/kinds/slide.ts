@@ -2,32 +2,24 @@ import type { RefObject } from 'react'
 import { describePoint, type Point } from './point'
 import { percentIn, quoted, type AnchorKindSpec, type Part, type PointerAt } from './types'
 
-export interface SlideHit extends Point {
-  shapeId?: string
-  name?: string
-  quote?: string
-}
-
-type SlideAnchor = SlideHit & { kind: 'slide'; part?: Part }
+type SlideAnchor = Point & { kind: 'slide'; shapeId?: string; name?: string; quote?: string; part?: Part }
 interface SlideSurface {
   host: RefObject<HTMLElement | null>
   number: number
-  hit: RefObject<SlideHit | null>
 }
 
-function atPointer({ host, hit }: SlideSurface, at: PointerAt): SlideAnchor | null {
+export function slideAtPointer({ host }: SlideSurface, at: PointerAt): SlideAnchor | null {
   if (!host.current?.contains(at.target)) return null
   const run = at.target.closest<HTMLElement>('[data-shape-id]')
   return {
-    kind: 'slide',
+    kind: 'slide', ...percentIn(host.current.getBoundingClientRect(), at.clientX, at.clientY),
     ...(run && { shapeId: run.dataset.shapeId, quote: run.textContent ?? undefined }),
-    ...(hit.current ?? percentIn(host.current.getBoundingClientRect(), at.clientX, at.clientY)),
   }
 }
 
 export const slideKind: AnchorKindSpec<SlideAnchor, SlideSurface> = {
-  fromMouse: atPointer,
-  fromClick: atPointer,
+  fromMouse: slideAtPointer,
+  fromClick: slideAtPointer,
   fromSelection: ({ host }, { range, text }) => {
     if (!host.current?.contains(range.commonAncestorContainer)) return null
     const shapeAt = (node: Node) =>

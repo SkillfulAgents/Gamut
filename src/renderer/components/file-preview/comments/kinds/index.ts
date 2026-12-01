@@ -3,7 +3,7 @@ import { pointKind } from './point'
 import { textKind } from './text'
 import { timeKind } from './time'
 import { slideKind } from './slide'
-import type { AnchorKindSpec, Part } from './types'
+import type { AnchorKindSpec, Part, PointerAt } from './types'
 
 /** Default: a comment on the whole file, or on the whole part when the viewer shows one. */
 const fileKind: AnchorKindSpec<{ kind: 'file'; part?: Part }, object> = {
@@ -37,6 +37,10 @@ export type CommentAnchor = AnchorOf<AnchorKind> & { part?: Part }
  * What a viewer offers to comment on: each kind's piece, under the kind's name, and the part it shows. `null` turns off
  * a kind that is on by default, as `file: null` does for a viewer that shows only part of its file.
  */
-export type CommentSurface = { [K in AnchorKind]?: SurfaceOf<K> | null } & { part?: Part }
+export type CommentSurface = { [K in AnchorKind]?: SurfaceOf<K> | null } & {
+  part?: Part
+  /** Canvas viewers supply the anchor once their worker identifies the clicked object. */
+  resolveClick?: (at: PointerAt) => Promise<CommentAnchor | null>
+}
 
 export type { CellRef } from './cell'

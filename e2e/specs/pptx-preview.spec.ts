@@ -60,8 +60,12 @@ test('renders authored slides and keeps shape, quote and point feedback on the r
   const bounds = (await second.boundingBox())!
   // Force a drawer reflow after dispatching the click, before the worker can answer.
   // A shape hit belongs at the original point on the slide even if the paper moves.
-  await frame.evaluate(el => el.addEventListener('click', () => { el.style.width = '65%' }, { once: true }))
+  await frame.evaluate(el => {
+    el.addEventListener('click', () => { el.style.width = '65%' }, { once: true })
+    window.addEventListener('click', () => { el.dataset.clickReachedWindow = 'true' }, { once: true })
+  })
   await page.mouse.click(bounds.x + bounds.width * 0.43, bounds.y + bounds.height * 0.52)
+  await expect(frame).toHaveAttribute('data-click-reached-window', 'true')
   await expect(overlay).toContainText(/Slide 2.*chart/i)
   await add('Use the same scale next quarter')
   const pin = frame.getByText('2', { exact: true })
