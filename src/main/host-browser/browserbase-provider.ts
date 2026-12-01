@@ -6,9 +6,13 @@ import {
   type AppSettings,
 } from '@shared/lib/config/settings'
 import { getOrCreateMapping } from './context-map-store'
-import { GooglePasskeyRecovery } from './google-passkey-recovery'
 import { pageWsUrlFromDebuggerUrl } from './browserbase-live-view'
-import type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo, BrowserDebugInfo } from './types'
+import { browserbaseSessionState } from './browserbase-session-status'
+import type { CloudAccount, CloudConnection } from './cloud-browser-provider'
+import { BrowserbaseHostProvider } from './browserbase-host-provider'
+import { DownloadsUnsupportedError } from './downloads'
+import { releaseOutcomeOf, type RecordedSessionState, type ReleaseOutcome } from './live-session'
+import type { HostBrowserProviderStatus, BrowserDebugInfo } from './types'
 
 const BROWSERBASE_API_BASE = 'https://api.browserbase.com/v1'
 
@@ -39,19 +43,20 @@ interface BrowserbaseCredentials {
   projectId: string | undefined
 }
 
+/** Both halves of the account, as a launch or a release needs them. */
+interface BrowserbaseAccount {
+  apiKey: string
+  projectId: string
+}
+
 function credentialsFrom(settings: Pick<AppSettings, 'apiKeys'>): BrowserbaseCredentials {
   return { apiKey: effectiveBrowserbaseApiKeyFrom(settings), projectId: effectiveBrowserbaseProjectIdFrom(settings) }
 }
 
-export class BrowserbaseProvider implements HostBrowserProvider {
+export class BrowserbaseProvider extends BrowserbaseHostProvider {
   readonly id = 'browserbase' as const
   readonly name = 'Browserbase'
-
-  /** Maps instanceId → Browserbase session ID */
-  private sessions: Map<string, string> = new Map()
-  private passkeyRecovery = new GooglePasskeyRecovery()
-
-  onExternalClose: ((instanceId: string) => void) | null = null
+  protected readonly accountMissing = 'Browserbase API key and project ID must be configured'
 
   async detect(): Promise<HostBrowserProviderStatus> {
     const { apiKey, projectId } = credentialsFrom(await getSettings())
@@ -68,38 +73,47 @@ export class BrowserbaseProvider implements HostBrowserProvider {
     return { id: this.id, name: this.name, available: true }
   }
 
-  async launch(instanceId: string, _options?: Record<string, string>, agentId?: string): Promise<BrowserConnectionInfo> {
-    // One read for the account and the stealth / proxy options below.
+  protected async downloadsApi() {
+    const apiKey = await getEffectiveBrowserbaseApiKey()
+    if (!apiKey) throw new DownloadsUnsupportedError('No Browserbase API key is configured')
+    return { base: BROWSERBASE_API_BASE, headers: { 'X-BB-API-Key': apiKey } }
+  }
+
+  protected async account(): Promise<CloudAccount | null> {
+    // One read for the account and the stealth / proxy options a new session takes.
     const settings = await getSettings()
     const { apiKey, projectId } = credentialsFrom(settings)
-
-    if (!apiKey || !projectId) {
-      throw new Error('Browserbase API key and project ID must be configured')
+    if (!apiKey || !projectId) return null
+    const account = { apiKey, projectId }
+    return {
+      connect: (sessionId) => this.connectTo(sessionId, apiKey),
+      create: (instanceId, agentId) => this.createSession(instanceId, agentId, settings, account),
+      release: (sessionId) => this.release(sessionId, account),
     }
+  }
 
-    // If we already have a session for this instance, check if it's still running
-    const existingSessionId = this.sessions.get(instanceId)
-    if (existingSessionId) {
-      try {
-        const session = await this.fetchSession(existingSessionId, apiKey)
-        if (session.status === 'RUNNING') {
-          // Session alive — get a fresh debug browser URL for the CDP connection
-          const debugUrl = await this.getDebugBrowserUrl(existingSessionId, apiKey)
-          if (debugUrl) {
-            console.log(`[BrowserbaseProvider] Reusing session ${existingSessionId} for instance ${instanceId}`)
-            this.passkeyRecovery.watch(instanceId, debugUrl)
-            return { cdpUrl: debugUrl }
-          }
-        }
-      } catch {
-        // Session no longer valid
-      }
-      this.passkeyRecovery.stop(instanceId)
-      this.sessions.delete(instanceId)
+  /** A recorded session while it runs: a fresh debug browser URL for the CDP connection. */
+  private async connectTo(sessionId: string, apiKey: string): Promise<RecordedSessionState<CloudConnection>> {
+    let status: string
+    try {
+      status = (await this.fetchSession(sessionId, apiKey)).status
+    } catch {
+      return { state: 'unknown' }
     }
+    const state = browserbaseSessionState(status)
+    if (state !== 'running') return { state }
+    const debugUrl = await this.getDebugBrowserUrl(sessionId, apiKey)
+    return debugUrl ? { state: 'running', connection: { cdpUrl: debugUrl, watchable: true } } : { state: 'unknown' }
+  }
 
+  /** A new session on the agent's context, with keepAlive so it survives agent-browser disconnecting. */
+  private async createSession(
+    instanceId: string,
+    contextKey: string,
+    settings: Pick<AppSettings, 'app'>,
+    { apiKey, projectId }: BrowserbaseAccount,
+  ): Promise<{ sessionId: string; connection: CloudConnection }> {
     // Get or create a persistent context for this agent (preserves cookies/storage across sessions)
-    const contextKey = agentId || instanceId
     const contextId = await this.getOrCreateContext(contextKey, projectId, apiKey)
 
     // Build session creation payload with optional stealth & proxy settings
@@ -133,7 +147,6 @@ export class BrowserbaseProvider implements HostBrowserProvider {
       }
     }
 
-    // Create a new session with keepAlive so it survives agent-browser disconnecting
     const response = await fetch(`${BROWSERBASE_API_BASE}/sessions`, {
       method: 'POST',
       headers: {
@@ -149,23 +162,17 @@ export class BrowserbaseProvider implements HostBrowserProvider {
     }
 
     const session = await response.json() as BrowserbaseSession
-    this.sessions.set(instanceId, session.id)
     console.log(`[BrowserbaseProvider] Created session ${session.id} for instance ${instanceId} (keepAlive: ${session.keepAlive})`)
 
     // Use the debug browser URL as the CDP endpoint (supports multiple connections,
     // unlike the connectUrl which is single-use)
     const debugUrl = await this.getDebugBrowserUrl(session.id, apiKey)
-    if (debugUrl) {
-      this.passkeyRecovery.watch(instanceId, debugUrl)
-      return { cdpUrl: debugUrl }
-    }
-
     // Fallback to connectUrl (single-use, but better than nothing)
-    return { cdpUrl: session.connectUrl }
+    return { sessionId: session.id, connection: debugUrl ? { cdpUrl: debugUrl, watchable: true } : { cdpUrl: session.connectUrl, watchable: false } }
   }
 
   async getDebugInfo(instanceId: string): Promise<BrowserDebugInfo | null> {
-    const sessionId = this.sessions.get(instanceId)
+    const sessionId = await this.sessionOf(instanceId)
     if (!sessionId) return null
 
     const apiKey = await getEffectiveBrowserbaseApiKey()
@@ -191,23 +198,10 @@ export class BrowserbaseProvider implements HostBrowserProvider {
     return { pages }
   }
 
-  async stop(instanceId: string): Promise<void> {
-    return this.stopWith(instanceId)
-  }
-
-  /** Stop one session, with the account `stopAll` read for every session, else one read now. */
-  private async stopWith(instanceId: string, credentials?: BrowserbaseCredentials): Promise<void> {
-    this.passkeyRecovery.stop(instanceId)
-    const sessionId = this.sessions.get(instanceId)
-    if (!sessionId) return
-
-    this.sessions.delete(instanceId)
-
-    const { apiKey, projectId } = credentials ?? credentialsFrom(await getSettings())
-    if (!apiKey || !projectId) return
-
+  /** Asks Browserbase to end a session, and never throws (`ReleaseOutcome` says what each answer means). */
+  private async release(sessionId: string, { apiKey, projectId }: BrowserbaseAccount): Promise<ReleaseOutcome> {
     try {
-      await fetch(`${BROWSERBASE_API_BASE}/sessions/${sessionId}`, {
+      const response = await fetch(`${BROWSERBASE_API_BASE}/sessions/${sessionId}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -215,34 +209,24 @@ export class BrowserbaseProvider implements HostBrowserProvider {
         },
         body: JSON.stringify({ projectId, status: 'REQUEST_RELEASE' }),
       })
-      console.log(`[BrowserbaseProvider] Released session ${sessionId}`)
+      if (response.ok) {
+        console.log(`[BrowserbaseProvider] Released session ${sessionId}`)
+        return 'released'
+      }
+      console.error(`[BrowserbaseProvider] Releasing session ${sessionId} was answered ${response.status}`)
+      return releaseOutcomeOf(response.status)
     } catch (error) {
       console.error(`[BrowserbaseProvider] Error releasing session ${sessionId}:`, error)
+      return 'failed'
     }
   }
-
-  async stopAll(): Promise<void> {
-    const instanceIds = Array.from(this.sessions.keys())
-    if (instanceIds.length === 0) return
-    // One read for the whole batch.
-    const credentials = credentialsFrom(await getSettings())
-    await Promise.all(instanceIds.map((id) => this.stopWith(id, credentials)))
-  }
-
-  isRunning(instanceId?: string): boolean {
-    if (instanceId) {
-      return this.sessions.has(instanceId)
-    }
-    return this.sessions.size > 0
-  }
-
 
   /** Get or create a Browserbase context for the given instance */
   private async getOrCreateContext(instanceId: string, projectId: string, apiKey: string): Promise<string> {
     // getOrCreateMapping dedups concurrent first-opens for the same instance so
     // we never create (and then orphan/leak) two paid contexts; it re-reads the
     // mapping and commits it with insert-if-absent.
-    return getOrCreateMapping('browserbase', instanceId, async () => {
+    return getOrCreateMapping(this.id, instanceId, async () => {
       const response = await fetch(`${BROWSERBASE_API_BASE}/contexts`, {
         method: 'POST',
         headers: {

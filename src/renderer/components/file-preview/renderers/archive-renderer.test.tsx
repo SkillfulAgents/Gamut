@@ -67,13 +67,13 @@ describe('useZipFiles', () => {
   })
 
   it('gives the reason, and does not unpack a file no renderer shows', () => {
-    const broken = zipSync({ 'a.md': Uint8Array.of(65), 'sheet.xlsx': Uint8Array.of(1) })
+    const broken = zipSync({ 'a.md': Uint8Array.of(65), 'sheet.xls': Uint8Array.of(1) })
     // Every central directory record's compression method: one the reader cannot inflate.
     broken.forEach((_, i) => {
       if (broken[i] === 0x50 && broken[i + 1] === 0x4b && broken[i + 2] === 1 && broken[i + 3] === 2) broken[i + 10] = 99
     })
     const { result } = renderHook(() => useZipFiles(broken))
-    expect(result.current!('sheet.xlsx')).toEqual({ reason: NO_PREVIEW })
+    expect(result.current!('sheet.xls')).toEqual({ reason: NO_PREVIEW })
     expect(result.current!('a.md')).toEqual({ reason: "Can't read this file. Download the zip to open it." })
   })
 

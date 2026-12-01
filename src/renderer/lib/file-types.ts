@@ -31,11 +31,13 @@ export type PreviewKind =
   | 'markdown'
   | 'html'
   | 'csv'
+  | 'xlsx'
   | 'text'
   | 'image'
   | 'video'
   | 'audio'
   | 'pdf'
+  | 'pptx'
   | 'archive'
 
 interface FileTypeGroup {
@@ -96,9 +98,11 @@ const FILE_TYPES: readonly FileTypeGroup[] = [
   { category: 'shell', preview: 'text', exts: ['sh', 'bash', 'zsh', 'fish', 'bat', 'cmd', 'ps1'] },
 
   { category: 'spreadsheet', preview: 'csv', exts: ['csv', 'tsv'] },
-  { category: 'spreadsheet', exts: ['xls', 'xlsx', 'xlsm', 'xlr', 'ods', 'fods', 'numbers'] },
+  { category: 'spreadsheet', preview: 'xlsx', exts: ['xlsx'] },
+  { category: 'spreadsheet', exts: ['xls', 'xlsm', 'xlr', 'ods', 'fods', 'numbers'] },
 
-  { category: 'presentation', exts: ['ppt', 'pptx', 'odp', 'fodp', 'key'] },
+  { category: 'presentation', preview: 'pptx', exts: ['pptx'] },
+  { category: 'presentation', exts: ['ppt', 'odp', 'fodp', 'key'] },
 
   // HEIC/HEIF are converted to JPEG by the authenticated inline-file route;
   // every other format in this group is decoded directly by Chromium.

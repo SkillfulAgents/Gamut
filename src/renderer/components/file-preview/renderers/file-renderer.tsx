@@ -11,9 +11,11 @@ import { UnsupportedRenderer } from './unsupported-renderer'
 import { previewKind } from '@renderer/lib/file-types'
 import { lazyWithReload } from '@renderer/lib/lazy-with-reload'
 
+const XlsxRenderer = lazyWithReload(() => import('./xlsx-renderer').then(m => ({ default: m.XlsxRenderer })))
 const PdfRenderer = lazyWithReload(() => import('./pdf-renderer').then(m => ({ default: m.PdfRenderer })))
 const DocxRenderer = lazyWithReload(() => import('./docx-renderer').then(m => ({ default: m.DocxRenderer })))
 const ArchiveRenderer = lazyWithReload(() => import('./archive-renderer').then(m => ({ default: m.ArchiveRenderer })))
+const PptxRenderer = lazyWithReload(() => import('./pptx-renderer').then(m => ({ default: m.PptxRenderer })))
 
 export const LAZY_FALLBACK = (
   <div className="flex items-center justify-center py-12">
@@ -50,11 +52,25 @@ export function FileRenderer({
     case 'csv':
       return <CsvRenderer key={filePath} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
 
+    case 'xlsx':
+      return (
+        <Suspense fallback={LAZY_FALLBACK}>
+          <XlsxRenderer key={`${filePath}:${fileUrl}`} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
+        </Suspense>
+      )
+
     case 'text':
       return <TextRenderer key={filePath} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
 
     case 'image':
       return <ImageRenderer key={filePath} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
+
+    case 'pptx':
+      return (
+        <Suspense fallback={LAZY_FALLBACK}>
+          <PptxRenderer key={`${filePath}:${fileUrl}`} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
+        </Suspense>
+      )
 
     case 'video':
       return <VideoRenderer key={`${filePath}:${fileUrl}`} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
