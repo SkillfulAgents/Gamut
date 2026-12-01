@@ -106,20 +106,6 @@ export function describeAppStateConformance(name: string, createBackend: () => C
         expect(read.map((entry) => entry?.value ?? null)).toEqual([value(1), null, value(3)])
       })
 
-      it('finds live entries only in the requested namespace and tenant', async () => {
-        await b.set(pending.key('other-tenant'), 'present')
-        await a.set(pendingOauth.key('adjacent-namespace'), 'present')
-        expect(await a.hasAny(pending)).toBe(false)
-
-        await a.set(pending.key('first'), 'present')
-        await a.set(pending.key('last'), 'present', { expiry: { ttlMs: TTL } })
-        await a2.delete(pending.key('first'))
-        expect(await a.hasAny(pending)).toBe(true)
-        await backend.advance(TTL)
-        expect(await a2.hasAny(pending)).toBe(false)
-        expect(await b.hasAny(pending)).toBe(true)
-      })
-
       it('gives every write a new revision, also when the value is the same', async () => {
         const key = lasting.key('same')
         const revisions = new Set<Revision>()
@@ -287,7 +273,6 @@ export function describeAppStateConformance(name: string, createBackend: () => C
         await expect(a.set(key, value(1), { expiry: 'never' })).rejects.toThrow()
         // The types refuse these; a backend must too.
         const loose = key as never
-        await expect(a.hasAny(cache as never)).rejects.toThrow()
         await expect(a.insertIfAbsent(loose, value(1))).rejects.toThrow()
         await expect(a.compareAndSet(loose, entry.revision, value(2))).rejects.toThrow()
         await expect(a.increment(loose)).rejects.toThrow()

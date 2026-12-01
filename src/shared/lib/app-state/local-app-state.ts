@@ -19,7 +19,6 @@ import type {
   IncrementResult,
   InsertResult,
   Listener,
-  Namespace,
   Revision,
   StateKey,
   SubscribeOptions,
@@ -92,13 +91,6 @@ export class LocalAppStateBackend {
 
   remove(fullKey: string): void {
     this.entries.delete(fullKey)
-  }
-
-  hasAny(prefix: string): boolean {
-    for (const key of this.entries.keys()) {
-      if (key.startsWith(prefix) && this.read(key)) return true
-    }
-    return false
   }
 
   /** Entries held, expired ones not yet swept included. */
@@ -202,12 +194,6 @@ class LocalAppState implements AppState {
     return this.entryOf(key, this.backend.read(this.full(key)))
   }
 
-  async hasAny<T>(namespace: Namespace<T, 'strong'>): Promise<boolean> {
-    this.assertOpen()
-    assertStrong(namespace, 'hasAny')
-    return this.backend.hasAny(this.prefix + namespace.name + '/')
-  }
-
   async getMany<T>(keys: readonly StateKey<T>[]): Promise<(Entry<T> | null)[]> {
     this.assertOpen()
     return keys.map((key) => this.entryOf(key, this.backend.read(this.full(key))))
@@ -226,7 +212,7 @@ class LocalAppState implements AppState {
 
   async insertIfAbsent<T>(key: StateKey<T, 'strong'>, value: T, options?: WriteOptions): Promise<InsertResult<T>> {
     this.assertOpen()
-    assertStrong(key.namespace, 'insertIfAbsent')
+    assertStrong(key, 'insertIfAbsent')
     const json = encodeValue(key.namespace.schema, value, key.path)
     const current = this.entryOf(key, this.backend.read(this.full(key)))
     if (current) return { inserted: false, current }
@@ -240,7 +226,7 @@ class LocalAppState implements AppState {
     options?: WriteOptions,
   ): Promise<CompareAndSetResult<T>> {
     this.assertOpen()
-    assertStrong(key.namespace, 'compareAndSet')
+    assertStrong(key, 'compareAndSet')
     const json = encodeValue(key.namespace.schema, value, key.path)
     const stored = this.backend.read(this.full(key))
     if ((stored?.revision ?? null) !== expected) return { ok: false, current: this.entryOf(key, stored) }
@@ -249,7 +235,7 @@ class LocalAppState implements AppState {
 
   async increment(key: StateKey<number, 'strong'>, delta = 1, options: IncrementOptions = {}): Promise<IncrementResult> {
     this.assertOpen()
-    assertStrong(key.namespace, 'increment')
+    assertStrong(key, 'increment')
     if (!Number.isSafeInteger(delta)) throw new RangeError(`AppState increment of ${key.path}: the delta is a safe integer`)
     const stored = this.backend.read(this.full(key))
     const current = this.entryOf(key, stored)
@@ -268,7 +254,7 @@ class LocalAppState implements AppState {
 
   async consume<T>(key: StateKey<T, 'strong'>, options: ConsumeOptions = {}): Promise<ConsumeResult<T>> {
     this.assertOpen()
-    assertStrong(key.namespace, 'consume')
+    assertStrong(key, 'consume')
     const current = this.entryOf(key, this.backend.read(this.full(key)))
     if (!current || (options.revision !== undefined && current.revision !== options.revision)) {
       return { consumed: false, current }

@@ -47,10 +47,8 @@ export function updateAgentRuntimeCache(
     // start after a silent host-side stop corrects itself on the next list fetch.
     ...(status === 'stopped' ? { stale: undefined, missingDrives: undefined } : {}),
   }))
-  // The global settings carry `hasRunningAgents`, which locks Settings →
-  // Runtime. Mark them stale without a request, so the next screen that opens
-  // them reads again instead of trusting the cache for its staleTime.
-  void queryClient.invalidateQueries({ queryKey: ['settings'], exact: true, refetchType: 'none' })
+  // An open Runtime tab rechecks its controls when a container starts or stops.
+  void queryClient.invalidateQueries({ queryKey: ['settings', 'running-agents'], exact: true })
 }
 
 /** All slugs an agent's per-agent queries may be keyed by (canonical + decorative). */

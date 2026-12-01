@@ -32,7 +32,6 @@ import { SavedWorkspace, isHash, isList, isWorkspaceFile, isWorkspacePath, works
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { nearStorage } from '../lib/object-location'
-import { runWithBackground } from '@shared/lib/background'
 
 // The agent server's port: the image's PORT, SuperAgent's CONTAINER_INTERNAL_PORT. Not imported:
 // this module loads when the Worker starts, and the container client pulls in too much for that.
@@ -325,7 +324,7 @@ export class AgentDurableObject extends DurableObject<Env> {
   private syncStatus(actor: CloudflareAgentActorDO): Promise<void> {
     // Reads now whether the container runs: it outlives the object's memory, and its exits are not polled.
     if (this.statusSynced?.actor === actor) return this.statusSynced.done
-    const done = runWithBackground(this.ctx, () => actor.state.runtime().syncAgentStatus()).then(() => {}).catch((error: unknown) => {
+    const done: Promise<void> = actor.state.runtime().syncAgentStatus().then(() => {}).catch((error: unknown) => {
       if (this.statusSynced?.done === done) this.statusSynced = undefined
       console.error(`[AgentDurableObject ${actor.slug}] syncing the container status failed:`, error)
       captureException(error, { tags: { component: 'agent-object', operation: 'sync-status' }, extra: { agent: actor.slug } })
@@ -340,12 +339,11 @@ export class AgentDurableObject extends DurableObject<Env> {
     // The actor's cached status still says running. An object that ran the actor reads it again
     // now, so an agent whose container went away by itself does not go on showing as running.
     this.statusSynced = undefined
-    if (this.actorBooted) this.ctx.waitUntil(this.syncStatusNow())
+    if (this.actorBooted) void this.syncStatusNow()
   }
 
   private async syncStatusNow(): Promise<void> {
     const slug = this.agentSlug()
-    this.actorBooted = true
     try {
       await runAsAgentObject(slug, this, async () => {
         const app = await import('../boot')
@@ -353,7 +351,7 @@ export class AgentDurableObject extends DurableObject<Env> {
         await this.syncStatus(app.ownAgentActor(slug, this))
       })
     } catch (error) {
-      console.error(`[AgentDurableObject ${slug}] refreshing the container status failed:`, error)
+      console.error(`[AgentDurableObject ${slug}] reading the status after the container exited failed:`, error)
     }
   }
 
@@ -663,8 +661,6 @@ export class AgentDurableObject extends DurableObject<Env> {
     await this.routeContainerCalls()
     await this.container.setInactivityTimeout(await this.inactivityTimeout())
     this.watchContainer()
-    // A live container can predate this deploy and its running-status entry.
-    await this.syncStatusNow()
   }
 
   private async routeContainerCalls(): Promise<void> {

@@ -4,7 +4,6 @@ import type { RuntimeReadiness } from '@shared/lib/container/types'
 
 export interface RuntimeStatusResponse {
   runtimeReadiness: RuntimeReadiness
-  hasRunningAgents: boolean
   apiKeyConfigured: boolean
   /** Non-null when background services failed to init and the server runs degraded. */
   servicesInitError: string | null
@@ -18,7 +17,7 @@ export function useRuntimeStatus() {
   return useQuery<RuntimeStatusResponse>({
     queryKey: ['runtime-status'],
     queryFn: async () => {
-      const res = await apiFetch('/api/runtime-status')
+      const res = await apiFetch('/api/runtime-status?runningAgents=omit')
       if (!res.ok) throw new Error('Failed to fetch runtime status')
       return res.json()
     },

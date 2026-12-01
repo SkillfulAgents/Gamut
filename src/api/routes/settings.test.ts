@@ -7,7 +7,6 @@ vi.mock('@shared/lib/llm-provider/connections', () => ({
 vi.mock('@shared/lib/llm-provider/connection-settings', () => ({ syncProviderSettings: vi.fn(async () => undefined) }))
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
-import { reportAgentRunning } from '@shared/lib/container/running-agent-presence'
 
 // ---------------------------------------------------------------------------
 // Mock dependencies
@@ -375,8 +374,8 @@ describe('settings route', () => {
     app = createApp()
   })
 
-  async function putSettings(body: Record<string, unknown>): Promise<Response> {
-    return app.request('http://localhost/api/settings', {
+  async function putSettings(body: Record<string, unknown>, path = '/api/settings'): Promise<Response> {
+    return app.request(path, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -937,7 +936,7 @@ describe('settings route', () => {
 
       const res = await putSettings({
         container: { containerRunner: 'podman' },
-      })
+      }, '/api/settings?runningAgents=omit')
 
       expect(res.status).toBe(409)
       const body = await res.json()
@@ -993,24 +992,34 @@ describe('settings route', () => {
     })
 
     it('allows changing non-restricted settings while agents are running', async () => {
-      await reportAgentRunning('agent-1', true)
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       const res = await putSettings({
         container: { agentImage: 'new-image:v2' },
-      })
+      }, '/api/settings?runningAgents=omit')
 
       expect(res.status).toBe(200)
-      expect((await res.json()).hasRunningAgents).toBe(true)
+      expect(await res.json()).not.toHaveProperty('hasRunningAgents')
       expect(mockRunningAgentSlugs).not.toHaveBeenCalled()
       expect(mockHasRunningAgents).not.toHaveBeenCalled()
     })
 
-    it('answers the settings poll from reported status without querying the fleet', async () => {
-      await reportAgentRunning('agent-1', true)
-      const res = await app.request('/api/settings')
-      expect((await res.json()).hasRunningAgents).toBe(true)
+    it('skips the fleet check for the settings poll', async () => {
+      const res = await app.request('/api/settings?runningAgents=omit')
+      expect(res.status).toBe(200)
+      expect(await res.json()).not.toHaveProperty('hasRunningAgents')
       expect(mockRunningAgentSlugs).not.toHaveBeenCalled()
       expect(mockHasRunningAgents).not.toHaveBeenCalled()
+    })
+
+    it('asks the actors on each Runtime tab check without reading settings', async () => {
+      for (const running of [true, false]) {
+        mockHasRunningAgents.mockResolvedValueOnce(running)
+        const res = await app.request('/api/settings?runningAgents=only')
+        expect(await res.json()).toEqual({ hasRunningAgents: running })
+      }
+      expect(mockHasRunningAgents).toHaveBeenCalledTimes(2)
+      expect(mockGetSettings).not.toHaveBeenCalled()
     })
   })
 

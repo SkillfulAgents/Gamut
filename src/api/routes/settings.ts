@@ -58,7 +58,6 @@ import {
   resolveEffectiveWebVendorFrom,
 } from '@shared/lib/web-provider'
 import { containerHost, hasRunningAgents as anyAgentRunning, runningAgentSlugs, stopAllAgents } from '@shared/lib/agent-actor'
-import { hasReportedRunningAgent } from '@shared/lib/container/running-agent-presence'
 import { checkAllRunnersAvailability, refreshRunnerAvailability, startRunner, restartRunner, getContainerClientClass, getRunnerDisplayName, SUPPORTED_RUNNERS, type ContainerRunner } from '@shared/lib/container/client-factory'
 import { offersRuntime } from '@shared/lib/facts/capabilities'
 import { getServerFacts } from '@shared/lib/facts/server-facts'
@@ -331,8 +330,8 @@ function appPreferencesResponse(app: AppSettings['app']): AppPreferencesResponse
  */
 async function buildSettingsResponse(
   appSettings: AppSettings,
-  hasRunningAgents: boolean,
   runnerAvailability: Awaited<ReturnType<typeof checkAllRunnersAvailability>>,
+  hasRunningAgents?: boolean,
 ): Promise<GlobalSettingsResponse> {
   return {
     dataDir: getDataDir(),
@@ -387,10 +386,14 @@ async function buildSettingsResponse(
 // GET /api/settings - Get global settings
 settings.get('/', async (c) => {
   try {
+    // Older clients expect the full response. Current windows skip the fleet
+    // check in their poll and ask for just this field on the Runtime tab.
+    const runningAgents = c.req.query('runningAgents')
+    if (runningAgents === 'only') return c.json({ hasRunningAgents: await anyAgentRunning() })
     const currentSettings = await getSettings()
-    const hasRunningAgents = await hasReportedRunningAgent()
     const runnerAvailability = await checkAllRunnersAvailability()
-    return c.json(await buildSettingsResponse(currentSettings, hasRunningAgents, runnerAvailability))
+    const hasRunningAgents = runningAgents === 'omit' ? undefined : await anyAgentRunning()
+    return c.json(await buildSettingsResponse(currentSettings, runnerAvailability, hasRunningAgents))
   } catch (error) {
     console.error('Failed to fetch settings:', error)
     return c.json({ error: 'Failed to fetch settings' }, 500)
@@ -413,12 +416,10 @@ settings.put(
         return c.json({ error: 'Select this provider in Settings → Model Providers, where a separate API-capable summarizer can be chosen.' }, 400)
       }
 
-      // Only a runner or resource change needs an authoritative fleet check.
-      // Reuse that result if the change is refused and the response names the agents.
-      const running = body.container?.containerRunner !== undefined || body.container?.resourceLimits !== undefined
-        ? await runningAgentSlugs()
-        : undefined
-      const hasRunningAgents = running ? running.length > 0 : await hasReportedRunningAgent()
+      const includeRunningAgents = c.req.query('runningAgents') !== 'omit'
+      const guardRuntimeChange = body.container?.containerRunner !== undefined || body.container?.resourceLimits !== undefined
+      // One actor read per agent covers validation, a refusal naming the agents, and the legacy response.
+      const running = guardRuntimeChange || includeRunningAgents ? await runningAgentSlugs() : []
       const now = new Date()
 
       // One compare-and-set: the patch is applied to, and validated against,
@@ -453,7 +454,7 @@ settings.put(
           after,
           patch: body,
           context: {
-            hasRunningAgents,
+            hasRunningAgents: running.length > 0,
             hostTotalMemoryBytes: os.totalmem(),
             supportsCustomAgentImage: (runner: ContainerRunner) =>
               getContainerClientClass(runner).supportsCustomAgentImage,
@@ -560,7 +561,8 @@ settings.put(
       // Answer with the settings as committed: the sync's when it ran (it may
       // have written the app default), else this write's. No read after it.
       const responseSettings = syncedSettings ?? newSettings
-      return c.json(await buildSettingsResponse(responseSettings, hasRunningAgents, runnerAvailability))
+      const hasRunningAgents = includeRunningAgents ? running.length > 0 : undefined
+      return c.json(await buildSettingsResponse(responseSettings, runnerAvailability, hasRunningAgents))
     } catch (error) {
       console.error('Failed to update settings:', error)
       return c.json({ error: 'Failed to update settings' }, 500)
