@@ -10,7 +10,7 @@ import type { LoginFillResult } from './login-request'
  * below recalls the account identifier alone.
  */
 
-export type LoginAction = 'fill' | 'via' | 'way' | 'manual' | 'decline'
+export type LoginAction = 'fill' | 'credential' | 'via' | 'way' | 'manual' | 'decline'
 
 /**
  * Why the server turned a fill down, when the form can do something about it:
@@ -33,7 +33,7 @@ export class LoginActionError extends Error {
 }
 
 export type LoginRequestState =
-  | { status: 'idle'; error?: string; recovery?: LoginRecovery }
+  | { status: 'idle'; error?: string; failedAction?: LoginAction; recovery?: LoginRecovery }
   | { status: 'submitting'; action: LoginAction }
   | { status: 'filled'; result: LoginFillResult }
   /** The user signs in through another account: `provider` is that account's username. */
@@ -62,7 +62,7 @@ export function getLoginRequestState(key: string): LoginRequestState {
   return states.get(key) ?? IDLE
 }
 
-export function setLoginRequestState(key: string, state: LoginRequestState): void {
+function setLoginRequestState(key: string, state: LoginRequestState): void {
   states.set(key, state)
   for (const listener of listeners) listener()
 }
@@ -96,6 +96,7 @@ export async function runLoginAction<T extends LoginRequestState>(
   } catch (error) {
     setLoginRequestState(key, {
       status: 'idle',
+      failedAction: action,
       error: error instanceof Error ? error.message : 'Request failed',
       ...(error instanceof LoginActionError && error.recovery ? { recovery: error.recovery } : {}),
     })

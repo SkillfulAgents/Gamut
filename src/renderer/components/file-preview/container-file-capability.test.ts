@@ -14,6 +14,7 @@ const CONTAINER_CAPABILITY: Record<string, string[]> = {
   csv: [],
   html: [],
   image: [],
+  xlsx: ['unzip'],
   markdown: [],
   pdf: ['poppler-utils'],
   pptx: ['unzip'],

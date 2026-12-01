@@ -81,8 +81,9 @@ describe('BrowserCredentialPicker', () => {
     })
   })
 
-  it('sends a sign-in form\'s save choice with the opaque id', async () => {
+  it('shows the sign-in card’s save control alongside the login it picks', async () => {
     const user = userEvent.setup()
+    const fill = vi.fn().mockResolvedValue(undefined)
     mockApiFetch
       .mockResolvedValueOnce(response({
         provider: 'apple-passwords',
@@ -92,18 +93,12 @@ describe('BrowserCredentialPicker', () => {
         origin: 'https://example.com',
         suggestions: [{ id: 'opaque-1', username: 'person@example.com', domain: 'example.com' }],
       }))
-      .mockResolvedValueOnce(response({ success: true, filled: 2, failed: 0, submitted: true, problems: [] }))
 
-    render(<BrowserCredentialPicker {...props} kind="login" loginOptions={{ save: true, sharedAgentAcknowledged: true }} />)
+    render(<BrowserCredentialPicker {...props} login={{ fill, saveControl: <label><input type="checkbox" />Save login</label> }} />)
+    expect(await screen.findByRole('checkbox', { name: 'Save login' })).toBeVisible()
     await user.click(await screen.findByTestId('credential-suggestion-opaque-1'))
-    await waitFor(() => expect(mockApiFetch).toHaveBeenCalledTimes(2))
-    expect(mockApiFetch.mock.calls[1][0]).toBe('/api/agents/agent%20a/sessions/session%2F1/fill-login-credential')
-    expect(JSON.parse(mockApiFetch.mock.calls[1][1].body)).toEqual({
-      toolUseId: 'tool?1',
-      credentialId: 'opaque-1',
-      save: true,
-      sharedAgentAcknowledged: true,
-    })
+    expect(fill).toHaveBeenCalledWith('opaque-1')
+    expect(mockApiFetch).toHaveBeenCalledTimes(1)
   })
 
   it('shows reveal and copy controls when the browser fields cannot be reached', async () => {

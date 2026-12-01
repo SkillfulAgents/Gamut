@@ -169,22 +169,24 @@ choice, not the sign-in.
 
 ### The card
 
-"Save for later" is on by default (off, with a notice, on an agent others can
-use — its user and owner members, and every admin, who may drive any agent
-(`countOtherMembers`): they could have it sign in as the user). It saves the account
-and grants it to the agent, also when the user fills a login from their
-password manager (Apple Passwords): the whole login, username and password,
-even on a step that shows only the username, so the next step needs no one.
-The card also offers the user's saved accounts for
-the site (one click fills one and grants it) and "Or sign in with" a provider.
-The buttons are the page's own: the agent lists the "Sign in with Google"
-buttons it sees in request_login's `providers` (known provider ids only), the
-container passes them through in the login context, and the card shows those,
-never the site itself. The other providers and the user's saved accounts on
-other sites (a company's own sign-in) sit under More, or under "Other ways to
-sign in" when the page lists none. Picking one asks which account there (a
-saved one, or an email), saves a `via` account and tells the agent which
-provider account to use.
+"Securely save in Gamut Vault" saves the account and grants the agent access.
+It defaults on for a personal agent. On a shared agent it defaults off, and
+turning it on shows who else could have the agent sign in as the user
+(`countOtherMembers` includes user and owner members and admins). The same
+choice appears beside the password manager's Fill action. Saving from a
+password manager copies the whole login, including the password on a step
+that asks only for the username. The form explains that the agent can see
+the username and that passwords and codes stay hidden from it.
+
+The card offers the user's saved accounts for the site. Choosing one grants
+the agent access and signs in with it. "Other ways to sign in" includes
+signing in on the page, the password manager when available, and providers.
+On a page with only providers, the ways are shown immediately. "Offered on
+this page" lists the known provider IDs the agent observed, in page order.
+"Other providers" lists the remaining providers and any saved accounts for
+other sites such as a company's own sign-in. Both groups omit the site itself.
+Picking a provider asks which account to use, saves a `via` account, and
+tells the agent which provider account to use.
 
 A fill the vault cannot complete as the card left it is refused with a
 `reason` the card acts on: `fields_needed` (what it was to fill is gone — a

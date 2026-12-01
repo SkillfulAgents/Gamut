@@ -4,9 +4,11 @@ import { BrowserbaseProvider } from './browserbase-provider'
 import { PlatformBrowserProvider } from './platform-provider'
 import { SteelProvider } from './steel-provider'
 import { TabtenderProvider } from './tabtender-provider'
-import type { HostBrowserProvider, HostBrowserProviderStatus } from './types'
+import type { HostBrowserProvider } from './host-browser-provider'
+import type { HostBrowserProviderStatus } from './types'
 
-export type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
+export type { HostBrowserProvider } from './host-browser-provider'
+export type { HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
 export type { HostBrowserProviderId } from './types'
 
 // Singleton instances
@@ -49,6 +51,12 @@ export async function detectAllProviders(): Promise<HostBrowserProviderStatus[]>
   ])
 }
 
+/** Cloud providers decide what teardown must release while holding the agent's browser lease. */
+export async function stopBrowserForTeardown(provider: HostBrowserProvider, instanceId: string): Promise<void> {
+  if (provider.stopRecorded) return provider.stopRecorded(instanceId)
+  if (await provider.isRunning(instanceId)) await provider.stop(instanceId)
+}
+
 /**
  * Stop one instance's browser on EVERY provider, not just the currently
  * selected one. The active provider setting can change while a browser is
@@ -57,13 +65,7 @@ export async function detectAllProviders(): Promise<HostBrowserProviderStatus[]>
  * before the profile directory is removed.
  */
 export async function stopInstanceOnAllProviders(instanceId: string): Promise<void> {
-  await Promise.all(
-    Object.values(providerMap).map(async (provider) => {
-      if (provider.isRunning(instanceId)) {
-        await provider.stop(instanceId)
-      }
-    })
-  )
+  await Promise.all(Object.values(providerMap).map((provider) => stopBrowserForTeardown(provider, instanceId)))
 }
 
 /**

@@ -80,6 +80,7 @@ function folderResponse(folders: Map<string, FolderEntry[]>, path: string): Fold
 
 const INERT_TYPES = new Set([
   'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/x-icon', 'application/pdf', 'application/zip', 'application/json', 'application/octet-stream',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   'text/plain', 'text/csv', 'text/markdown', 'text/yaml', 'text/css', 'text/javascript', 'text/typescript', 'text/x-python', 'text/x-shellscript',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 ])

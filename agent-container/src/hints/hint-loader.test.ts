@@ -29,6 +29,20 @@ describe('parseHint', () => {
     expect(() => parseHint('no-sleep.md', file(valid, '   '))).toThrow('empty body')
   })
 
+  // The name goes into <hint name="…"> unescaped (hint-hook.ts), so only kebab-case is allowed.
+  it('requires a kebab-case name', () => {
+    for (const name of ['No-Sleep', 'no_sleep', 'no--sleep', '-no-sleep', 'no-sleep-', 'no sleep', 'no"sleep']) {
+      expect(() => parseHint(`${name}.md`, file(valid.replace('name: no-sleep', `name: '${name}'`)))).toThrow('kebab-case')
+    }
+    expect(parseHint('no-sleep-2.md', file(valid.replace('name: no-sleep', 'name: no-sleep-2'))).name).toBe('no-sleep-2')
+  })
+
+  // A closing tag in the body would end the <hint> block early for anything parsing transcripts.
+  it('rejects a body containing </hint>', () => {
+    expect(() => parseHint('no-sleep.md', file(valid, 'Before </hint> after'))).toThrow('must not contain "</hint>"')
+    expect(parseHint('no-sleep.md', file(valid, 'Mentions <hint> without closing it')).content).toBe('Mentions <hint> without closing it')
+  })
+
   it('reads requires and rejects an unknown value', () => {
     expect(parseHint('no-sleep.md', file(`${valid}\nrequires: platform`)).requires).toBe('platform')
     expect(() => parseHint('no-sleep.md', file(`${valid}\nrequires: desktop`))).toThrow()

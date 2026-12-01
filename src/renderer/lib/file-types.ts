@@ -30,6 +30,7 @@ export type PreviewKind =
   | 'markdown'
   | 'html'
   | 'csv'
+  | 'xlsx'
   | 'text'
   | 'image'
   | 'video'
@@ -95,7 +96,8 @@ const FILE_TYPES: readonly FileTypeGroup[] = [
   { category: 'shell', preview: 'text', exts: ['sh', 'bash', 'zsh', 'fish', 'bat', 'cmd', 'ps1'] },
 
   { category: 'spreadsheet', preview: 'csv', exts: ['csv', 'tsv'] },
-  { category: 'spreadsheet', exts: ['xls', 'xlsx', 'xlsm', 'xlr', 'ods', 'fods', 'numbers'] },
+  { category: 'spreadsheet', preview: 'xlsx', exts: ['xlsx'] },
+  { category: 'spreadsheet', exts: ['xls', 'xlsm', 'xlr', 'ods', 'fods', 'numbers'] },
 
   { category: 'presentation', preview: 'pptx', exts: ['pptx'] },
   { category: 'presentation', exts: ['ppt', 'odp', 'fodp', 'key'] },

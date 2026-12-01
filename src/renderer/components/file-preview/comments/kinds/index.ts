@@ -1,5 +1,6 @@
 import { cellKind } from './cell'
 import { pointKind } from './point'
+import { sheetRangeKind } from './sheet-range'
 import { textKind } from './text'
 import { timeKind } from './time'
 import { slideKind } from './slide'
@@ -18,6 +19,7 @@ const fileKind: AnchorKindSpec<{ kind: 'file'; part?: Part }, object> = {
  */
 export const ANCHOR_KINDS = {
   cell: cellKind,
+  sheetRange: sheetRangeKind,
   text: textKind,
   time: timeKind,
   slide: slideKind,

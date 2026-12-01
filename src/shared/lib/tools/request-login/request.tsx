@@ -1,14 +1,14 @@
 import { useEffect, useRef } from 'react'
-import { KeyRound } from 'lucide-react'
+import { KeyRound, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@shared/lib/utils/cn'
 import { RequestItemShell } from '../requests/request-item-shell'
 import type { LoginFieldSummary, LoginVaultPayload, LoginWay } from './login-request'
 import { siteLabel } from './login-request'
-import { LoginForm } from './login-form'
+import { LoginForm, LoginSiteHeading } from './login-form'
 import { LoginWays } from './login-ways'
-import { loginRequestKey, useLoginRequestState, type LoginKept } from './login-request-store'
-import { useLoginContext } from './use-login-request'
+import type { LoginKept } from './login-request-store'
+import { useLoginContext, useLoginRequestActions } from './use-login-request'
 
 interface LoginRequestItemProps {
   toolUseId: string
@@ -55,7 +55,9 @@ export function LoginRequestItem({
   readOnly,
   onComplete,
 }: LoginRequestItemProps) {
-  const state = useLoginRequestState(loginRequestKey(agentSlug, sessionId, toolUseId))
+  const { state, decline } = useLoginRequestActions({ agentSlug, sessionId, toolUseId })
+  // Stop can also clear a turn whose container never answers its pending input.
+  const showSessionStop = state.status === 'submitting' || (state.status === 'idle' && state.failedAction === 'decline')
   // Viewers who cannot answer do not read the form's context (they may not).
   const context = useLoginContext(agentSlug, sessionId, toolUseId, !readOnly)
   const origin = context.data?.origin ?? null
@@ -119,10 +121,24 @@ export function LoginRequestItem({
       // The site comes from the browser, never from the agent: it is the
       // one thing a person must read before typing a password.
       title={origin ? `Sign in to ${siteLabel(origin)}` : 'Sign in'}
-      subtitle={message}
+      // Under the title, the address the values go to. The agent's own words
+      // are only for a viewer who cannot answer: the form is the rest.
+      subtitle={readOnly ? message : <LoginSiteHeading context={context.data ?? null} />}
       theme="blue"
       sessionId={sessionId}
       agentSlug={agentSlug}
+      close={showSessionStop ? undefined : (
+        <button
+          type="button"
+          onClick={() => void decline()}
+          aria-label="Decline"
+          title="Decline"
+          data-testid="login-decline"
+          className="inline-flex h-5 w-5 items-center justify-center rounded-control text-foreground transition-colors hover:bg-muted"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
       waitingText="Waiting for sign-in"
       completed={
         done
