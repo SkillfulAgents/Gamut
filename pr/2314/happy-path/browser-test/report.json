@@ -1,0 +1,23 @@
+{
+  "storyId": "browser-test",
+  "passed": true,
+  "reason": "Sent a browser task to agent QA-20261201-221003-8okh and verified the reply reports the example.com page title as \"Example Domain\".",
+  "steps": [
+    "Step 1: Navigated to http://localhost:47891 — the Gamut home page loaded with the \"Your Agents\" sidebar and the QA-20261201-221003-8okh agent listed.",
+    "Step 2: Clicked the QA-20261201-221003-8okh agent — its agent page opened at /agents/qa-20261201-221003-8okh-10uu29ai3s with an empty message input and status \"idle\".",
+    "Step 3: Typed \"Open a browser and go to https://example.com. Tell me the page title.\" into the input and sent it — a new session \"Check Example.com Page Title\" was created, the message appeared in the chat, and the agent status changed to \"working\". Note: my first click hit \"Add files\" instead of Send, which opened a Files/Folder chooser; I dismissed it with Escape and then sent the message. The app behaved correctly; this was a tester mis-click, not an app bug.",
+    "Step 4: Waited for a response (up to 3 minutes) — the reply arrived within about 5 seconds, with the status back to \"idle\" and a \"Worked for 5s · 3 tool calls · 164,249 tokens\" summary.",
+    "Step 5: Verified the response text — it reads 'The page title is \"Example Domain\". The page loaded normally, and I closed the browser afterwards.' Screenshot taken showing the response."
+  ],
+  "bugs": [],
+  "durationMs": 86443,
+  "sessionId": "0b87ad9c-3a30-4623-a544-839cb3877cd4",
+  "cost": {
+    "inputTokens": 8144,
+    "outputTokens": 6885,
+    "cacheCreationTokens": 73408,
+    "cacheReadTokens": 903811,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.22471
+  }
+}
