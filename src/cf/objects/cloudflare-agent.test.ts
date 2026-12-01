@@ -550,7 +550,8 @@ describe("AgentDurableObject starting its agent's container", () => {
     expect(starts[0].containerSnapshot).toEqual(SNAPSHOT)
     expect(starts[0].image).toBeUndefined()
     expect(starts[0].entrypoint.join(' ')).toContain('exec chroot /img')
-    expect(starts[0].env).toEqual({ AGENT_ID: 'sales agent' })
+    // A snapshot start does not apply image env, so the cold-files server's thread pool is sized here.
+    expect(starts[0].env).toEqual({ UV_THREADPOOL_SIZE: '128', AGENT_ID: 'sales agent' })
   })
 
   it('starts from the image when the deployment names no snapshot', async () => {
@@ -560,6 +561,7 @@ describe("AgentDurableObject starting its agent's container", () => {
 
     expect(starts.map((options) => [options.image, options.containerSnapshot])).toEqual([['registry.example.com/agent@sha256:abc', undefined]])
     expect(starts[0].entrypoint).toEqual(['gamut-start', 'node', '/opt/gamut/cloudflare/cf-workspace-server.mjs'])
+    expect(starts[0].env).toEqual({ UV_THREADPOOL_SIZE: '128', AGENT_ID: 'sales agent' })
   })
 
   it('starts from the image in the same call when the snapshot start fails, and reports where it failed', async () => {

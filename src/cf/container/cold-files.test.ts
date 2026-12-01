@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { coldFilesHandler } from './cold-files.mjs'
@@ -62,5 +62,29 @@ describe('the cold files server', () => {
     const part = await fetch(`${origin}/media/launch%20video.mp4`, { headers: { range: 'bytes=2-5' } })
 
     expect(part.status).toBe(502)
+  })
+
+  it('cancels the store read when the reader drops the response early', async () => {
+    let cancelled = 0
+    const store = async () => new Response(new ReadableStream<Uint8Array>({
+      pull: (controller) => controller.enqueue(new Uint8Array(64 * 1024)),
+      cancel: () => void (cancelled += 1),
+    }), { status: 206 })
+    const files = [{ path: 'media/launch video.mp4', hash: HASH, size: 1024 ** 3, mode: 0o644, mtimeMs: 0, kind: 'file' }]
+    server = http.createServer(coldFilesHandler({ files, store: 'http://workspace.internal', fetch: store as unknown as typeof fetch }))
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+
+    await new Promise<void>((resolve) => {
+      const request = http.get(`${origin}/media/launch%20video.mp4`, { headers: { range: 'bytes=0-134217727' } }, (response) => {
+        response.once('data', () => {
+          request.destroy()
+          resolve()
+        })
+      })
+      request.on('error', () => resolve())
+    })
+
+    await vi.waitFor(() => expect(cancelled).toBe(1))
   })
 })

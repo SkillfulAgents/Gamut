@@ -88,6 +88,12 @@ const BYTE_RANGE = /^bytes=(\d+)-(\d+)$/
 // leaves the rest in R2 until the agent uses them (container/cold-files.mjs). Of the instance's
 // 16 GB disk about 13 GiB is free: the rest is room for what a session writes.
 const DISK_BUDGET_BYTES = 6 * 1024 ** 3
+// The cf-workspace-server serves a cold file's bytes by fetching the store, so hashing cold files
+// on a save and that serving fetch both draw on the libuv thread pool. Sized well above the save
+// scan's read concurrency (container/workspace-scan.mjs inPool, 32, with an incremental save able
+// to overlap a stop scan) so a burst of blocking FUSE reads cannot starve the connect the serving
+// path needs. Passed at start so it reaches a snapshot start too, which does not apply image env.
+const WORKSPACE_SERVER_THREADPOOL = '128'
 // The first idle check after a launch; from then on the agent's idle alarm sets each next one.
 const FIRST_IDLE_CHECK_MS = 60_000
 // A failed idle check is tried again after a wait that doubles up to this.
@@ -616,7 +622,7 @@ export class AgentDurableObject extends DurableObject<Env> {
     // Calls to the deploy's hosts are routed before each start, as the container may call them at once:
     // the routes of a container that was destroyed do not carry over to the next one.
     await this.routeContainerCalls()
-    this.container.start({ ...source, instance: this.env.AGENT_INSTANCE_TYPE?.trim() || INSTANCE, enableInternet: true, env })
+    this.container.start({ ...source, instance: this.env.AGENT_INSTANCE_TYPE?.trim() || INSTANCE, enableInternet: true, env: { UV_THREADPOOL_SIZE: WORKSPACE_SERVER_THREADPOOL, ...env } })
     this.watchContainer()
     await this.container.setInactivityTimeout(await this.inactivityTimeout())
     await this.waitForPort(WORKSPACE_SERVER_PORT)

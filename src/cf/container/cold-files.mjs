@@ -6,7 +6,7 @@
 import fs from 'node:fs'
 import http from 'node:http'
 import { execFile, spawn } from 'node:child_process'
-import { Readable } from 'node:stream'
+import { Readable, pipeline } from 'node:stream'
 import { promisify } from 'node:util'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 
@@ -77,7 +77,11 @@ export function coldFilesHandler({ files, store, fetch = globalThis.fetch }) {
         return res.writeHead(stored.status === 404 ? 404 : 502).end()
       }
       res.writeHead(range ? 206 : 200, headers)
-      Readable.fromWeb(stored.body).on('error', () => res.destroy()).pipe(res)
+      // When the reader (rclone) drops the response early, pipeline destroys the source, which
+      // cancels the store body and its Worker and R2 read; a bare pipe() would leave them open.
+      pipeline(Readable.fromWeb(stored.body), res, (error) => {
+        if (error) res.destroy()
+      })
     } catch (error) {
       console.error('[cold-files] request failed:', error)
       if (res.headersSent) res.destroy()
