@@ -13,6 +13,7 @@
  * ended by itself is found out when the record is next used, and replaced.
  */
 import { appState, defineLease, defineNamespace, type LeaseHolding, type Revision } from '@shared/lib/app-state'
+import { withRetry } from '@shared/lib/utils/retry'
 import { liveSessionSchema } from './live-session-schema'
 import type { CloudBrowserProviderId } from './types'
 
@@ -116,12 +117,33 @@ export interface SessionBrowser<C> {
  * Releases each session, one at a time as every other release of the agent's
  * browser, and answers those whose release did not get through.
  */
-async function releaseEach(sessionIds: readonly string[], release: (sessionId: string) => Promise<ReleaseOutcome>): Promise<string[]> {
+async function releaseEach(turn: LeaseHolding, sessionIds: readonly string[], release: (sessionId: string) => Promise<ReleaseOutcome>): Promise<string[]> {
   const left: string[] = []
   for (const sessionId of new Set(sessionIds)) {
+    await turn.confirm()
     if ((await release(sessionId).catch((): ReleaseOutcome => 'failed')) === 'failed') left.push(sessionId)
   }
   return left
+}
+
+/** The first write may have landed, or another opener may have adopted the session since. */
+async function recoverUnpublishedSession(
+  sessions: LiveSessions,
+  instanceId: string,
+  turn: LeaseHolding,
+  sessionId: string,
+  release: (id: string) => Promise<ReleaseOutcome>,
+): Promise<void> {
+  const current = await sessions.read(instanceId)
+  if (current?.sessionId === sessionId || current?.unreleased.includes(sessionId)) return
+
+  const left = await releaseEach(turn, [sessionId], release)
+  if (left.length === 0) return
+  await turn.confirm()
+  await sessions.write(instanceId, {
+    sessionId: current?.sessionId ?? null,
+    unreleased: [...(current?.unreleased ?? []), sessionId],
+  }, current)
 }
 
 /**
@@ -130,6 +152,9 @@ async function releaseEach(sessionIds: readonly string[], release: (sessionId: s
  * stays in the record until its release gets through.
  */
 export async function openLiveSession<C>(sessions: LiveSessions, instanceId: string, browser: SessionBrowser<C>): Promise<{ sessionId: string; connection: C; reused: boolean }> {
+  const release = (id: string) => browser.release(id)
+  const cleanup = (turn: LeaseHolding, sessionId: string) => recoverUnpublishedSession(sessions, instanceId, turn, sessionId, release)
+  let retrySessionId: string | undefined
   return sessions.inTurn(instanceId, async (turn) => {
     const recorded = await sessions.read(instanceId)
     const unreleased = [...(recorded?.unreleased ?? [])]
@@ -146,14 +171,16 @@ export async function openLiveSession<C>(sessions: LiveSessions, instanceId: str
       await turn.confirm()
       written = await sessions.write(instanceId, { sessionId: created.sessionId, unreleased: replaced }, recorded)
     } catch (error) {
-      // Unrecorded, no stop would find it. A session found on the profile is
-      // not this launch's to end: the agent may still be using it.
-      if (!created.found) await browser.release(created.sessionId).catch(() => {})
+      if (!created.found) {
+        // Finish cleanup before a waiting Stop gets the turn. If this turn was
+        // lost or AppState is still unavailable, take a fresh one below.
+        await cleanup(turn, created.sessionId).catch(() => { retrySessionId = created.sessionId })
+      }
       throw error
     }
 
     if (replaced.length > 0) {
-      const left = await releaseEach(replaced, (sessionId) => browser.release(sessionId))
+      const left = await releaseEach(turn, replaced, release)
       // The new session is recorded and the launch has it. A record that keeps
       // a session released since only costs the next stop a refused request.
       if (left.length < replaced.length) {
@@ -163,6 +190,14 @@ export async function openLiveSession<C>(sessions: LiveSessions, instanceId: str
       }
     }
     return { sessionId: created.sessionId, connection: created.connection, reused: false }
+  }).catch(async (error: unknown) => {
+    const sessionId = retrySessionId
+    if (sessionId !== undefined) {
+      await withRetry(() => sessions.inTurn(instanceId, (turn) => cleanup(turn, sessionId))).catch((cleanupError: unknown) => {
+        console.error(`[LiveSession] Could not release or record session ${sessionId} for ${instanceId}:`, cleanupError)
+      })
+    }
+    throw error
   })
 }
 
@@ -176,13 +211,14 @@ export async function openLiveSession<C>(sessions: LiveSessions, instanceId: str
  */
 export async function closeLiveSession(sessions: LiveSessions, instanceId: string, browser: Pick<SessionBrowser<unknown>, 'release' | 'findUnrecorded'>, only?: string): Promise<void> {
   await sessions.inTurn(instanceId, async (turn) => {
-    const recorded = await sessions.read(instanceId)
+    // A transient read can be retried before any provider request, in the same turn.
+    const recorded = await withRetry(() => sessions.read(instanceId), 2, 50)
     if (only !== undefined && recorded?.sessionId !== only) return
     const current = recorded?.sessionId ?? (only === undefined && browser.findUnrecorded ? await browser.findUnrecorded() : null)
     const releasing = [...(current ? [current] : []), ...(recorded?.unreleased ?? [])]
     if (releasing.length === 0) return
 
-    const left = await releaseEach(releasing, (sessionId) => browser.release(sessionId))
+    const left = await releaseEach(turn, releasing, (sessionId) => browser.release(sessionId))
     await turn.confirm()
     await sessions.write(instanceId, { sessionId: current && left.includes(current) ? current : null, unreleased: left.filter((sessionId) => sessionId !== current) }, recorded)
   })

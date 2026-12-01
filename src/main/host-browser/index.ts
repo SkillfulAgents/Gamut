@@ -51,6 +51,12 @@ export async function detectAllProviders(): Promise<HostBrowserProviderStatus[]>
   ])
 }
 
+/** Cloud providers decide what teardown must release while holding the agent's browser lease. */
+export async function stopBrowserForTeardown(provider: HostBrowserProvider, instanceId: string): Promise<void> {
+  if (provider.stopRecorded) return provider.stopRecorded(instanceId)
+  if (await provider.isRunning(instanceId)) await provider.stop(instanceId)
+}
+
 /**
  * Stop one instance's browser on EVERY provider, not just the currently
  * selected one. The active provider setting can change while a browser is
@@ -59,13 +65,7 @@ export async function detectAllProviders(): Promise<HostBrowserProviderStatus[]>
  * before the profile directory is removed.
  */
 export async function stopInstanceOnAllProviders(instanceId: string): Promise<void> {
-  await Promise.all(
-    Object.values(providerMap).map(async (provider) => {
-      if (await provider.isRunning(instanceId)) {
-        await provider.stop(instanceId)
-      }
-    })
-  )
+  await Promise.all(Object.values(providerMap).map((provider) => stopBrowserForTeardown(provider, instanceId)))
 }
 
 /**

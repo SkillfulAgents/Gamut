@@ -1,4 +1,3 @@
-import { LeaseWaitTimeoutError } from '@shared/lib/app-state'
 import { GooglePasskeyRecovery } from './google-passkey-recovery'
 import { HostBrowserProvider } from './host-browser-provider'
 import { closeLiveSession, defineLiveSessions, openLiveSession, type LiveSessions, type RecordedSessionState, type ReleaseOutcome } from './live-session'
@@ -92,10 +91,12 @@ export abstract class CloudBrowserProvider extends HostBrowserProvider {
    * the next. A stop that finds no record asks the provider for a live
    * session on the agent's profile (`findUnrecorded`).
    */
-  async stop(instanceId: string): Promise<void> {
-    // A launch under way would create a session after this stop: wait for it, and release that.
-    await this.launches.get(instanceId)?.catch(() => {})
-    await this.stopWith(instanceId, await this.account())
+  stop(instanceId: string): Promise<void> {
+    return this.stopWith(instanceId, 'profile')
+  }
+
+  override stopRecorded(instanceId: string): Promise<void> {
+    return this.stopWith(instanceId, 'recorded')
   }
 
   /**
@@ -107,33 +108,26 @@ export abstract class CloudBrowserProvider extends HostBrowserProvider {
     if (instanceIds.length === 0) return
     // One read for the whole batch.
     const account = await this.account()
-    await Promise.all(instanceIds.map((id) => this.stopWith(id, account, true)))
+    await Promise.all(instanceIds.map((id) => this.stopWith(id, 'owned', account)))
   }
 
-  /** `ownOnly`: only the session this process launched. */
-  private async stopWith(instanceId: string, account: CloudAccount | null, ownOnly = false): Promise<void> {
-    this.passkeyRecovery.stop(instanceId)
+  private async stopWith(instanceId: string, scope: 'profile' | 'recorded' | 'owned', batchAccount?: CloudAccount | null): Promise<void> {
+    await this.launches.get(instanceId)?.catch(() => {})
     const own = this.held.get(instanceId)
-    this.held.delete(instanceId)
-    // Without the account nothing can be released, so the record stays: the
-    // next launch uses the session, or a stop that has the account releases it.
-    if (!account || (ownOnly && !own)) return
+    const account = batchAccount === undefined ? await this.account() : batchAccount
+    this.passkeyRecovery.stop(instanceId)
+    if (!account || (scope === 'owned' && !own)) return
 
-    const findUnrecorded = account.findUnrecorded?.bind(account)
-    try {
-      await closeLiveSession(this.liveSessions, instanceId, {
-        release: (sessionId) => account.release(sessionId, instanceId),
-        findUnrecorded: findUnrecorded && (() => findUnrecorded(instanceId).catch((error: unknown) => {
-          console.error(`[${this.name}] Could not look up the live session of ${instanceId}:`, error)
-          return null
-        })),
-      }, ownOnly ? own : undefined)
-    } catch (error) {
-      console.error(`[${this.name}] Could not stop the recorded session of ${instanceId}:`, error)
-      // The record could not be reached: what this process launched can still
-      // be released. Not while another process has the turn: it may be using it.
-      if (own && !(error instanceof LeaseWaitTimeoutError)) await account.release(own, instanceId)
-    }
+    const findUnrecorded = scope === 'profile' && account.findUnrecorded?.bind(account)
+    await closeLiveSession(this.liveSessions, instanceId, {
+      release: (sessionId) => account.release(sessionId, instanceId),
+      findUnrecorded: findUnrecorded ? () => findUnrecorded(instanceId).catch((error: unknown) => {
+        console.error(`[${this.name}] Could not look up the live session of ${instanceId}:`, error)
+        return null
+      }) : undefined,
+    }, scope === 'owned' ? own : undefined)
+    // A failed lease or record read leaves shutdown able to retry this session.
+    if (this.held.get(instanceId) === own) this.held.delete(instanceId)
   }
 
   /**
@@ -144,7 +138,7 @@ export abstract class CloudBrowserProvider extends HostBrowserProvider {
   async isRunning(instanceId?: string): Promise<boolean> {
     if (!instanceId) return this.held.size > 0
     try {
-      return (await this.liveSessions.read(instanceId)) !== null || (await this.liveSessions.busy(instanceId))
+      return (await this.liveSessions.busy(instanceId)) || (await this.liveSessions.read(instanceId)) !== null
     } catch (error) {
       console.error(`[${this.name}] Could not read the recorded session of ${instanceId}:`, error)
       return this.held.has(instanceId)

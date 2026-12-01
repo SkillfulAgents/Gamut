@@ -18,7 +18,7 @@ import { apiLogAutoDeleteMonitor } from './scheduler/api-log-auto-delete-monitor
 import { McpClientCleanupService } from './mcp-server/oauth/client-cleanup'
 import { accountSyncService } from './scheduler/account-sync-service'
 import { platformService } from './services/platform-service'
-import { getActiveProvider, stopAllProviders } from '../../main/host-browser'
+import { getActiveProvider, stopAllProviders, stopBrowserForTeardown } from '../../main/host-browser'
 import { startBrowserProfileCleanup, stopBrowserProfileCleanup } from '../../main/host-browser/profile-maintenance'
 import { listAgents } from './services/agent-service'
 import { isAuthMode } from './auth/mode'
@@ -75,9 +75,7 @@ class ContainerHostService implements Service {
     // so the browser closes gracefully instead of getting a "socket hang up".
     containerHost.onBeforeContainerStop = async (agentId) => {
       const provider = await getActiveProvider()
-      if (provider && await provider.isRunning(agentId)) {
-        await provider.stop(agentId)
-      }
+      if (provider) await stopBrowserForTeardown(provider, agentId)
     }
   }
 

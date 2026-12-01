@@ -20,6 +20,9 @@ export abstract class HostBrowserProvider {
   /** Stop a browser instance */
   abstract stop(instanceId: string): Promise<void>
 
+  /** Stop recorded sessions under the same lease as launch, for providers shared across processes. */
+  stopRecorded?(instanceId: string): Promise<void>
+
   /** Stop all instances this process holds */
   abstract stopAll(): Promise<void>
 

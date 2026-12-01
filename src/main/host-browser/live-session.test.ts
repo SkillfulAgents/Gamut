@@ -247,6 +247,65 @@ describe('openLiveSession', () => {
     expect(await sessions.read('agent-a')).toBeNull()
   })
 
+  it('keeps a new session for a later Stop when both its first write and release fail', async () => {
+    const { browser, running, releaseAnswers } = fakeBrowser()
+    failNextRecordWrite()
+    releaseAnswers.push('failed')
+
+    await expect(openLiveSession(sessions, 'agent-a', browser)).rejects.toThrow('AppState is unreachable')
+    expect(await sessions.read('agent-a')).toMatchObject({ sessionId: null, unreleased: ['sess-1'] })
+
+    await closeLiveSession(defineLiveSessions('browserbase'), 'agent-a', browser)
+    expect(running()).toEqual([])
+    expect(await sessions.read('agent-a')).toBeNull()
+  })
+
+  it('preserves the previous browser and pending releases when a replacement cannot be recorded', async () => {
+    const { browser, state, releaseAnswers } = fakeBrowser()
+    await sessions.write('agent-a', { sessionId: 'current', unreleased: ['older'] }, null)
+    state.set('current', 'unknown')
+    const failure = new Error('record store temporarily unavailable')
+    vi.spyOn(sessions, 'write').mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+    releaseAnswers.push('failed', 'failed')
+
+    await expect(openLiveSession(sessions, 'agent-a', browser)).rejects.toThrow(failure.message)
+    expect(await sessions.read('agent-a')).toMatchObject({ sessionId: 'current', unreleased: ['older', 'sess-1'] })
+  })
+
+  it('preserves a newly recorded browser when only the reply to its write was lost', async () => {
+    const { browser, log, running } = fakeBrowser()
+    const write = sessions.write.bind(sessions)
+    vi.spyOn(sessions, 'write').mockImplementationOnce(async (...args) => {
+      await write(...args)
+      throw new Error('reply lost')
+    })
+
+    await expect(openLiveSession(sessions, 'agent-a', browser)).rejects.toThrow('reply lost')
+    expect(log).toEqual(['create sess-1'])
+    expect(running()).toEqual(['sess-1'])
+    expect(await sessions.read('agent-a')).toMatchObject({ sessionId: 'sess-1', unreleased: [] })
+  })
+
+  it('takes a fresh lease to release a browser created just as the original lease was lost', async () => {
+    const { browser, running } = fakeBrowser()
+    const compareAndSet = appState().compareAndSet.bind(appState())
+    vi.spyOn(appState(), 'compareAndSet').mockImplementationOnce(async (key, ...rest) => {
+      expect(key.namespace.name).toBe('claim:browser-session')
+      await appState().consume(key)
+      return compareAndSet(key, ...rest)
+    })
+    const release = browser.release
+    const heldAtRelease: boolean[] = []
+    browser.release = async (id) => {
+      heldAtRelease.push(await sessions.busy('agent-a'))
+      return release(id)
+    }
+
+    await expect(openLiveSession(sessions, 'agent-a', browser)).rejects.toThrow(/lease/i)
+    expect(heldAtRelease).toEqual([true])
+    expect(running()).toEqual([])
+  })
+
   it('does not release a session found on the profile when it cannot be recorded: the agent may be using it', async () => {
     const { browser, state, log, running } = fakeBrowser()
     state.set('sess-0', 'running')
@@ -267,6 +326,7 @@ describe('openLiveSession', () => {
     }
 
     await expect(openLiveSession(sessions, 'agent-a', browser)).rejects.toThrow('AppState is unreachable')
+    expect(await sessions.read('agent-a')).toMatchObject({ sessionId: null, unreleased: ['sess-1'] })
   })
 
   it('creates nothing when the record cannot be read', async () => {

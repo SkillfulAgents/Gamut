@@ -4,6 +4,7 @@
  * the tenant: they share nothing but the record and the provider's cloud.
  */
 import { describe, expect, it, vi } from 'vitest'
+import { appState } from '@shared/lib/app-state'
 import { CloudBrowserProvider, type CloudAccount } from './cloud-browser-provider'
 import { defineLiveSessions, type RecordedSessionState, type ReleaseOutcome } from './live-session'
 import type { HostBrowserProviderStatus } from './types'
@@ -197,7 +198,10 @@ describe('a cloud browser', () => {
     await new FakeCloudProvider(cloud).stop('agent-a')
     expect(cloud.running()).toEqual(['sess-0'])
 
-    await new FakeCloudProvider(cloud, true).stop('agent-a')
+    const restarted = new FakeCloudProvider(cloud, true)
+    await restarted.stopRecorded('agent-a')
+    expect(cloud.running()).toEqual(['sess-0'])
+    await restarted.stop('agent-a')
     expect(cloud.running()).toEqual([])
   })
 })
@@ -211,13 +215,41 @@ describe("the agent's turn", () => {
 
     const deleting = new FakeCloudProvider(cloud)
     expect(await deleting.isRunning('agent-a')).toBe(true)
-    const stopping = deleting.stop('agent-a')
+    const stopping = deleting.stopRecorded('agent-a')
     resume()
     await opening
     await stopping
 
     expect(cloud.running()).toEqual([])
     expect(await deleting.isRunning('agent-a')).toBe(false)
+  })
+
+  it('leaves the browser usable when Stop cannot acquire the lease, and lets shutdown retry', async () => {
+    const cloud = fakeCloud()
+    const opener = new FakeCloudProvider(cloud)
+    const connection = await opener.launch('agent-a')
+    vi.spyOn(appState(), 'insertIfAbsent').mockRejectedValueOnce(new Error('lease unavailable'))
+
+    await expect(opener.stop('agent-a')).rejects.toThrow('lease unavailable')
+    expect(await new FakeCloudProvider(cloud).launch('agent-a')).toEqual(connection)
+    expect(cloud.running()).toEqual(['sess-1'])
+
+    await opener.stopAll()
+    expect(cloud.running()).toEqual([])
+    expect(cloud.log.filter((line) => line.startsWith('release '))).toEqual(['release sess-1'])
+  })
+
+  it('keeps a held session for the next shutdown when the record stays unreadable', async () => {
+    const cloud = fakeCloud()
+    const provider = new FakeCloudProvider(cloud)
+    await provider.launch('agent-a')
+    const read = vi.spyOn(appState(), 'get').mockRejectedValue(new Error('record unavailable'))
+
+    await expect(provider.stopAll()).rejects.toThrow('record unavailable')
+    expect(cloud.running()).toEqual(['sess-1'])
+    read.mockRestore()
+    await provider.stopAll()
+    expect(cloud.running()).toEqual([])
   })
 
   it('shows the browser as running while sessions are still to be released, and a stop releases them', async () => {
