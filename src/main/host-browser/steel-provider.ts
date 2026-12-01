@@ -5,7 +5,8 @@ import { SteelApi, SteelApiError } from './steel-api'
 import { steelPendingSaveSchema, type SteelSession } from './steel-schemas'
 import { CloudBrowserProvider, type CloudAccount, type CloudConnection } from './cloud-browser-provider'
 import { releaseOutcomeOf, type RecordedSessionState, type ReleaseOutcome } from './live-session'
-import type { HostBrowserProviderStatus } from './types'
+import { DownloadTooLargeError, DownloadsUnsupportedError, MAX_BROWSER_DOWNLOAD_BYTES, SessionNotOwnedError, assertSessionOwned, findStoredDownload } from './downloads'
+import type { BrowserDownloadRef, HostBrowserProviderStatus, StoredDownload } from './types'
 
 /**
  * How long a session may run. Steel releases a session at its timeout (5
@@ -69,6 +70,11 @@ export function planTimeoutCapFrom(message: string): number | null {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** A session file's name under `/files` (`/files/report.pdf` → `report.pdf`). */
+function storedName(filePath: string): string {
+  return filePath.replace(/^\/?files\//, '')
+}
+
 /** The timeout one launch asks for: lowered to the plan's cap once Steel names it. */
 interface SessionTimeout { ms: number }
 
@@ -116,6 +122,39 @@ export class SteelProvider extends CloudBrowserProvider {
       return { id: this.id, name: this.name, available: false, reason: 'API key not configured' }
     }
     return { id: this.id, name: this.name, available: true }
+  }
+
+  /**
+   * The downloads in the session's `/files` folder: Steel saves every download
+   * there whatever path the browser is given (under the page's name, or the
+   * guid under `allowAndName`), and keeps them after the session ends.
+   */
+  override async listDownloads(agentId: string, sessionId: string): Promise<StoredDownload[]> {
+    const steel = await this.steelForSession(agentId, sessionId)
+    return (await steel.listSessionFiles(sessionId)).map((file) => ({ name: storedName(file.path), size: file.size ?? null }))
+  }
+
+  override async readDownload(agentId: string, sessionId: string, download: BrowserDownloadRef): Promise<ReadableStream<Uint8Array> | null> {
+    const steel = await this.steelForSession(agentId, sessionId)
+    const stored = findStoredDownload(await steel.listSessionFiles(sessionId), (file) => file.path, download)
+    if (!stored) return null
+    if (stored.size != null && stored.size > MAX_BROWSER_DOWNLOAD_BYTES) throw new DownloadTooLargeError(stored.size)
+    return steel.readSessionFile(sessionId, stored.path)
+  }
+
+  /** The account's API, once the session is checked to be on the agent's profile (it keeps `profileId` once released). */
+  private async steelForSession(agentId: string, sessionId: string): Promise<SteelApi> {
+    const steel = steelApiFrom(await getSettings())
+    if (!steel) throw new DownloadsUnsupportedError('No Steel API key is configured')
+    let session: SteelSession
+    try {
+      session = await steel.getSession(sessionId)
+    } catch (error) {
+      if (error instanceof SteelApiError && error.status === 404) throw new SessionNotOwnedError()
+      throw error
+    }
+    assertSessionOwned(session.profileId, await readContextMapping('steel', agentId))
+    return steel
   }
 
   protected async account(): Promise<CloudAccount | null> {

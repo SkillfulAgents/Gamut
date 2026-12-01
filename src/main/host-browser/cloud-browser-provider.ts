@@ -82,7 +82,10 @@ export abstract class CloudBrowserProvider extends HostBrowserProvider {
     // The observer of an earlier session goes before its replacement's is started.
     if (!reused) this.passkeyRecovery.stop(instanceId)
     if (connection.watchable) this.passkeyRecovery.watch(instanceId, connection.cdpUrl)
-    return { cdpUrl: connection.cdpUrl }
+    const info: BrowserConnectionInfo = { cdpUrl: connection.cdpUrl }
+    // The container uses this ID to retrieve downloads from providers that keep a readable copy.
+    if (this.readDownload) info.sessionId = sessionId
+    return info
   }
 
   /**

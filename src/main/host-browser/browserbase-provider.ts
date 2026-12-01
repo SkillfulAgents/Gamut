@@ -8,7 +8,9 @@ import {
 import { getOrCreateMapping } from './context-map-store'
 import { pageWsUrlFromDebuggerUrl } from './browserbase-live-view'
 import { browserbaseSessionState } from './browserbase-session-status'
-import { CloudBrowserProvider, type CloudAccount, type CloudConnection } from './cloud-browser-provider'
+import type { CloudAccount, CloudConnection } from './cloud-browser-provider'
+import { BrowserbaseHostProvider } from './browserbase-host-provider'
+import { DownloadsUnsupportedError } from './downloads'
 import { releaseOutcomeOf, type RecordedSessionState, type ReleaseOutcome } from './live-session'
 import type { HostBrowserProviderStatus, BrowserDebugInfo } from './types'
 
@@ -51,7 +53,7 @@ function credentialsFrom(settings: Pick<AppSettings, 'apiKeys'>): BrowserbaseCre
   return { apiKey: effectiveBrowserbaseApiKeyFrom(settings), projectId: effectiveBrowserbaseProjectIdFrom(settings) }
 }
 
-export class BrowserbaseProvider extends CloudBrowserProvider {
+export class BrowserbaseProvider extends BrowserbaseHostProvider {
   readonly id = 'browserbase' as const
   readonly name = 'Browserbase'
   protected readonly accountMissing = 'Browserbase API key and project ID must be configured'
@@ -69,6 +71,12 @@ export class BrowserbaseProvider extends CloudBrowserProvider {
     }
 
     return { id: this.id, name: this.name, available: true }
+  }
+
+  protected async downloadsApi() {
+    const apiKey = await getEffectiveBrowserbaseApiKey()
+    if (!apiKey) throw new DownloadsUnsupportedError('No Browserbase API key is configured')
+    return { base: BROWSERBASE_API_BASE, headers: { 'X-BB-API-Key': apiKey } }
   }
 
   protected async account(): Promise<CloudAccount | null> {
@@ -218,7 +226,7 @@ export class BrowserbaseProvider extends CloudBrowserProvider {
     // getOrCreateMapping dedups concurrent first-opens for the same instance so
     // we never create (and then orphan/leak) two paid contexts; it re-reads the
     // mapping and commits it with insert-if-absent.
-    return getOrCreateMapping('browserbase', instanceId, async () => {
+    return getOrCreateMapping(this.id, instanceId, async () => {
       const response = await fetch(`${BROWSERBASE_API_BASE}/contexts`, {
         method: 'POST',
         headers: {

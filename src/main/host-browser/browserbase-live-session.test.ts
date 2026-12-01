@@ -99,7 +99,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
     it("opens one session and hands the container its debug URL", async () => {
       const provider = make()
 
-      expect(await provider.launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-1' })
+      expect(await provider.launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-1', sessionId: 'sess-1' })
 
       expect(bb.created).toEqual(['sess-1'])
       expect(await provider.isRunning('agent-a')).toBe(true)
@@ -110,7 +110,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       const provider = make()
       await provider.launch('agent-a', {}, 'agent-a')
 
-      expect(await provider.launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-1' })
+      expect(await provider.launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-1', sessionId: 'sess-1' })
       await provider.stop('agent-a')
 
       expect(bb.created).toEqual(['sess-1'])
@@ -125,7 +125,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       await provider.launch('agent-a', {}, 'agent-a')
       await provider.stop('agent-a')
 
-      expect(await provider.launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2' })
+      expect(await provider.launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2', sessionId: 'sess-2' })
       expect(bb.running()).toEqual(['sess-2'])
     })
 
@@ -133,7 +133,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       const provider = make()
       bb.debugBroken.add('sess-1')
 
-      expect(await provider.launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://connect.test/sess-1' })
+      expect(await provider.launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://connect.test/sess-1', sessionId: 'sess-1' })
 
       expect(h.watch).not.toHaveBeenCalled()
       expect(h.stopWatch).toHaveBeenCalledWith('agent-a')
@@ -192,7 +192,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       await make().stop('agent-a')
 
       // The first process still holds the old session in its own map.
-      expect(await first.launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2' })
+      expect(await first.launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2', sessionId: 'sess-2' })
       expect(bb.running()).toEqual(['sess-2'])
     })
 
@@ -203,7 +203,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       await make().launch('agent-a', {}, 'agent-a')
 
       // The first process holds sess-1; the agent's browser is sess-2 now.
-      expect(await first.launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2' })
+      expect(await first.launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2', sessionId: 'sess-2' })
       await first.stop('agent-a')
 
       expect(bb.created).toEqual(['sess-1', 'sess-2'])
@@ -230,7 +230,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       const [one, two] = await Promise.all(launches)
 
       expect(bb.created).toEqual(['sess-1'])
-      expect(one).toEqual({ cdpUrl: 'wss://debug.test/sess-1' })
+      expect(one).toEqual({ cdpUrl: 'wss://debug.test/sess-1', sessionId: 'sess-1' })
       expect(two).toEqual(one)
       expect(bb.releaseAsked).toEqual([])
       // And it is the one a later stop releases.
@@ -266,7 +266,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       await make().launch('agent-a', {}, 'agent-a')
       bb.sessions.set('sess-1', status)
 
-      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2' })
+      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2', sessionId: 'sess-2' })
 
       expect(bb.releaseAsked).toEqual([])
       await make().stop('agent-a')
@@ -277,7 +277,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       await make().launch('agent-a', {}, 'agent-a')
       bb.debugBroken.add('sess-1')
 
-      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2' })
+      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2', sessionId: 'sess-2' })
 
       expect(bb.releaseAsked).toEqual(['sess-1'])
       expect(bb.running()).toEqual(['sess-2'])
@@ -299,7 +299,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       bb.sessions.delete('sess-1')
       bb.releaseAnswers.push(404)
 
-      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2' })
+      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2', sessionId: 'sess-2' })
       await make().stop('agent-a')
 
       expect(bb.releaseAsked).toEqual(['sess-1', 'sess-2'])
@@ -338,7 +338,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       expect(bb.running()).toEqual(['sess-1'])
 
       // The next launch finds it, and the next stop releases it.
-      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-1' })
+      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-1', sessionId: 'sess-1' })
       await make().stop('agent-a')
       expect(bb.created).toEqual(['sess-1'])
       expect(bb.running()).toEqual([])
@@ -397,7 +397,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       expect(bb.running()).toEqual(['sess-3'])
       expect(await mine.isRunning()).toBe(false)
       // The records went with them: the next launch opens a new session.
-      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-4' })
+      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-4', sessionId: 'sess-4' })
     })
 
     it('stopAll leaves alone a browser the agent got from another process since', async () => {
@@ -412,7 +412,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       expect(bb.releaseAsked).toEqual([])
       expect(bb.running()).toEqual(['sess-2'])
       // It is still the agent's browser: the next launch uses it, and a stop releases it.
-      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2' })
+      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2', sessionId: 'sess-2' })
       await make().stop('agent-a')
       expect(bb.releaseAsked).toEqual(['sess-2'])
     })
@@ -445,7 +445,7 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       await expect(make().launch('agent-a', {}, 'agent-a')).rejects.toThrow(/Failed to create .*session: 500/)
 
       bb.createStatus = 200
-      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-1' })
+      expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-1', sessionId: 'sess-1' })
     })
 
     it('releases the new session when it cannot be recorded', async () => {

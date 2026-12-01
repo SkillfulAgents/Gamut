@@ -1,4 +1,4 @@
-import type { BrowserConnectionInfo, BrowserDebugInfo, HostBrowserProviderId, HostBrowserProviderStatus } from './types'
+import type { BrowserConnectionInfo, BrowserDebugInfo, BrowserDownloadRef, HostBrowserProviderId, HostBrowserProviderStatus, StoredDownload } from './types'
 
 /** A browser an agent's container drives over CDP: on this machine (Chrome) or in a provider's cloud (`CloudBrowserProvider`). */
 export abstract class HostBrowserProvider {
@@ -16,6 +16,11 @@ export abstract class HostBrowserProvider {
 
   /** Get debug/screencast connection info for an active instance (optional — for remote providers) */
   getDebugInfo?(instanceId: string): Promise<BrowserDebugInfo | null>
+
+  /** List files retained by the provider after verifying the named session belongs to this agent. */
+  listDownloads?(agentId: string, sessionId: string): Promise<StoredDownload[]>
+  /** Stream one file from the agent's session, returning null while it is unavailable. */
+  readDownload?(agentId: string, sessionId: string, download: BrowserDownloadRef): Promise<ReadableStream<Uint8Array> | null>
 
   /** Stop a browser instance */
   abstract stop(instanceId: string): Promise<void>

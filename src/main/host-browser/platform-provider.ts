@@ -4,7 +4,9 @@ import { getPlatformProxyBaseUrl } from '@shared/lib/platform-auth/config'
 import { getOrCreateMapping } from './context-map-store'
 import { pageWsUrlFromDebuggerUrl } from './browserbase-live-view'
 import { browserbaseSessionState } from './browserbase-session-status'
-import { CloudBrowserProvider, type CloudAccount, type CloudConnection } from './cloud-browser-provider'
+import type { CloudAccount, CloudConnection } from './cloud-browser-provider'
+import { BrowserbaseHostProvider } from './browserbase-host-provider'
+import { DownloadsUnsupportedError } from './downloads'
 import { releaseOutcomeOf, type RecordedSessionState, type ReleaseOutcome } from './live-session'
 import type { HostBrowserProviderStatus, BrowserDebugInfo } from './types'
 
@@ -26,7 +28,7 @@ interface BrowserbaseDebugResponse {
   }>
 }
 
-export class PlatformBrowserProvider extends CloudBrowserProvider {
+export class PlatformBrowserProvider extends BrowserbaseHostProvider {
   readonly id = 'platform' as const
   readonly name = 'Platform'
   protected readonly accountMissing = 'Not signed in to Platform — cannot use platform-managed Browserbase'
@@ -49,6 +51,16 @@ export class PlatformBrowserProvider extends CloudBrowserProvider {
       }
     }
     return { id: this.id, name: this.name, available: true }
+  }
+
+  protected async downloadsApi() {
+    const token = await getPlatformAccessToken()
+    if (!token) throw new DownloadsUnsupportedError('Not signed in to Platform')
+    return {
+      base: this.proxyBase(),
+      headers: this.authHeaders(token),
+      unsupportedOn404: "The platform's browser proxy does not serve the browser's downloads",
+    }
   }
 
   protected async account(): Promise<CloudAccount | null> {
@@ -197,7 +209,7 @@ export class PlatformBrowserProvider extends CloudBrowserProvider {
     // getOrCreateMapping dedups concurrent first-opens for the same key so we
     // never create (and then orphan/leak) two paid contexts; it re-reads the mapping
     // and commits it with insert-if-absent.
-    return getOrCreateMapping('platform', contextKey, async () => {
+    return getOrCreateMapping(this.id, contextKey, async () => {
       const response = await fetch(`${this.proxyBase()}/contexts`, {
         method: 'POST',
         headers: this.authHeaders(token, true),

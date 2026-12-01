@@ -122,7 +122,7 @@ describe.each(['browserbase', 'platform'])('host browser routes with the %s prov
 
   it('hands back the same browser when the next open reaches another process', async () => {
     const opened = await (await startProcess()).post('launch-host-browser')
-    expect(opened).toEqual({ status: 200, body: { cdpUrl: 'wss://debug.test/sess-1' } })
+    expect(opened).toEqual({ status: 200, body: { cdpUrl: 'wss://debug.test/sess-1', sessionId: 'sess-1' } })
 
     const again = await (await startProcess()).post('launch-host-browser')
 
@@ -151,7 +151,7 @@ describe.each(['browserbase', 'platform'])('host browser routes with the %s prov
     expect(bb.created).toEqual(['sess-1'])
     expect(bb.releaseAsked).toEqual(['sess-1'])
     // And the browser after that is a new one.
-    expect((await (await startProcess()).post('launch-host-browser')).body).toEqual({ cdpUrl: 'wss://debug.test/sess-2' })
+    expect((await (await startProcess()).post('launch-host-browser')).body).toEqual({ cdpUrl: 'wss://debug.test/sess-2', sessionId: 'sess-2' })
   })
 
   it('releases the browser when the agent is deleted from a process that never opened it', async () => {
@@ -198,7 +198,8 @@ describe.each(['browserbase', 'platform'])('host browser routes with the %s prov
     expect(one.status).toBe(200)
     expect(two).toEqual(one)
     expect(bb.created).toHaveLength(1)
-    expect(bb.running()).toHaveLength(1)
-    expect(one.body).toEqual({ cdpUrl: `wss://debug.test/${bb.running()[0]}` })
+    const running = bb.running()
+    expect(running).toHaveLength(1)
+    expect(one.body).toEqual({ cdpUrl: `wss://debug.test/${running[0]}`, sessionId: running[0] })
   })
 })
