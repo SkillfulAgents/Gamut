@@ -1,8 +1,8 @@
 [TEST_PASS]
-[REASON] Sent "Hello! What is 2+2?" to agent QA-20261127-233537-87yo in the Gamut UI and verified the reply contains "4".
-[STEP] Step 1: Navigated to http://localhost:47891 — the Gamut home page loaded with the sidebar listing both agents, no errors.
-[STEP] Step 2: Clicked "QA-20261127-233537-87yo" in the sidebar — its agent page opened (URL /agents/qa-20261127-233537-87yo-lvi6ouakg3). Screenshot step2-agent-selected.png taken.
-[STEP] Step 3: Checked agent status — the header and sidebar both show "idle", which is an allowed status.
-[STEP] Step 4: Typed "Hello! What is 2+2?" into the composer and clicked Send — the message was submitted and the view navigated to a new session "Simple Arithmetic Question". Screenshots step4-message-typed.png and step4-message-sent.png taken.
-[STEP] Step 5: Waited for a response — the assistant reply "2 + 2 = 4." was already rendered in the message list by the time of the first check, so no wait was needed.
-[STEP] Step 6: Verified the response — the message list shows "2 + 2 = 4.", which mentions 4. Screenshot step4-message-sent.png taken.
+[REASON] Opened the QA-20261201-001611-b2g4 agent, confirmed it was idle, sent "Hello! What is 2+2?", and verified the reply contains "4".
+[STEP] Step 1, navigate to http://localhost:47891 — Gamut home loaded with the sidebar listing QA-20261201-001612-1dcc and QA-20261201-001611-b2g4, both idle.
+[STEP] Step 2, click QA-20261201-001611-b2g4 in the sidebar — agent page opened at /agents/qa-20261201-001611-b2g4-vzy9e011uy. Screenshot saved as step1-2-agent-selected.png.
+[STEP] Step 3, verify status is "running" or "idle" — header status shows "idle" and the sidebar says "idle". Passed.
+[STEP] Step 4, send "Hello! What is 2+2?" — typed into the message box. Enter inserted a new line rather than sending, which matches the input's "Press cmd+enter to send" placeholder, so I did not treat it as a bug. Clicked the Send button; the app navigated to a new session (Basic Arithmetic Greeting Check) and the user message appeared in the list.
+[STEP] Step 5, wait up to 3 minutes for a response — the assistant reply "2+2 = 4." appeared in the message list immediately, so no waiting was needed.
+[STEP] Step 6, verify the response mentions "4" and take a screenshot — the reply "2+2 = 4." is visible in the chat. Screenshot saved as step6-response-verified.png.
