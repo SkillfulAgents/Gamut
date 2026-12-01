@@ -825,10 +825,10 @@ import { classifyWaitTarget, WAIT_PAGE_PROBE_SCRIPT, parseWaitPageProbe } from '
 /** Budget for the page probe around a wait — independent of the exec ceiling. */
 const WAIT_PAGE_PROBE_TIMEOUT_MS = 3000;
 import { resolveCommittedValue } from './field-value-readback';
-import { capBrowserOutput, redactCdpUrls, describeExecFailure, stripWebMcpNotices, cliJsonError, extractScreenshotPath, navigationNetError, BROWSER_EXEC_TIMEOUT_MS, MAX_BROWSER_OUTPUT_CHARS, MAX_SNAPSHOT_RAW_CHARS, MAX_BROWSER_ERROR_CHARS } from './browser-output';
+import { capBrowserOutput, redactCdpUrls, describeExecFailure, stripWebMcpNotices, cliJsonError, extractScreenshotPath, navigationNetError, navigationLoadTimeoutMs, BROWSER_EXEC_TIMEOUT_MS, MAX_BROWSER_OUTPUT_CHARS, MAX_SNAPSHOT_RAW_CHARS, MAX_BROWSER_ERROR_CHARS } from './browser-output';
 import { capSnapshot, capReadText, compactWithText, countRefs, formatIframePlaceholders, formatTextFooter, THIN_TREE_REFS } from './snapshot-format';
 import { observerScript, parseObservation, EMPTY_OBSERVATION, PREVIEW_CHARS, THIN_TREE_PREVIEW_CHARS, type PageObservation } from './page-observer';
-import { formatStatusLine, waitForLoaded } from './page-status';
+import { formatStatusLine, isBlankPage, unconfirmedNavigation, waitForLoaded } from './page-status';
 import { activeTabAddress, resolveErrorPageUrl } from './error-page-url';
 import { observeAction, pressPolicy, effectWantsTree, sameDocument, newDocument, ACTION_POLICIES, type ActionEffect, type ActionPolicy, type EffectTreeDiff } from './action-settle';
 import { diffTrees, formatUnknownRef, goneRefOf, lineWithoutRef, parseTreeRefs } from './tree-diff';
@@ -951,8 +951,8 @@ async function observeUrlDigest(s: BrowserSession): Promise<UrlDigest | null> {
 }
 
 /** Run a page-observer script in the session's page; null when the page cannot be read. */
-async function observePage(s: BrowserSession, script: string): Promise<string | null> {
-  const r = await execBrowser(['eval', script], s);
+async function observePage(s: BrowserSession, script: string, timeoutMs?: number): Promise<string | null> {
+  const r = await execBrowser(['eval', script], s, { timeoutMs });
   return r.exitCode === 0 ? r.stdout : null;
 }
 
@@ -970,8 +970,8 @@ async function screenshotCssScale(s: BrowserSession): Promise<number | undefined
 }
 
 /** One observation of the session's current page. */
-async function observeNow(s: BrowserSession, opts: { previewChars?: number } = {}): Promise<PageObservation> {
-  const out = await observePage(s, observerScript(opts));
+async function observeNow(s: BrowserSession, opts: { previewChars?: number; timeoutMs?: number } = {}): Promise<PageObservation> {
+  const out = await observePage(s, observerScript(opts), opts.timeoutMs);
   const obs = out === null ? null : parseObservation(out);
   return obs ? withAddressBarUrl(s, obs) : EMPTY_OBSERVATION;
 }
@@ -1414,11 +1414,6 @@ function inBrowserLifecycle<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** Page targets that are blank: what a launched Chrome starts with, and what an attaching session's instance opens. */
-function isBlankPage(url: string): boolean {
-  return url === 'about:blank' || url.startsWith('chrome://newtab') || url.startsWith('chrome://new-tab-page');
-}
-
 /** Run `work` over a short-lived connection to the browser itself. */
 async function withBrowserConnection<T>(work: (cdp: CdpConnection) => Promise<T>): Promise<T> {
   const cdp = await CdpConnection.openBrowser(await browserWsUrl());
@@ -1731,6 +1726,9 @@ function urlHash(url: string): string {
   try { return new URL(url).hash; } catch { return ''; }
 }
 
+/** A document probe on a slow tab must not consume another full CLI deadline. */
+const OPEN_PROBE_TIMEOUT_MS = 2_000;
+
 // POST /browser/open - Start browser and navigate to URL
 app.post('/browser/open', async (c) => {
   try {
@@ -1826,15 +1824,23 @@ app.post('/browser/open', async (c) => {
         }
       }
     }
+    // A timed-out navigation can leave the old page in place. Compare browser document
+    // identities across the open, including redirects, without relying on the host's clock.
+    let previousDocument: Pick<PageObservation, 'url' | 'docStart'> | null = null;
+    if (!launched) {
+      const before = await observePage(s, 'JSON.stringify({url: location.href, docStart: performance.timeOrigin})', OPEN_PROBE_TIMEOUT_MS);
+      previousDocument = parseObservation(before ?? '') ?? EMPTY_OBSERVATION;
+    }
 
     let result = await execBrowser(['open', body.url], s);
     // The session's tab was closed under it (by another session, or the
     // user): the page opens in a new tab of its own.
-    if (result.exitCode !== 0 && /tab_gone/.test(result.stdout)) {
+    const replaceClosedTab = result.exitCode !== 0 && /tab_gone/.test(result.stdout);
+    if (replaceClosedTab) {
       const opened = await prepareNewTabWindow(s);
       result = await execBrowser(['tab', 'new', body.url], s);
       await opened();
-      if (result.exitCode === 0) await noteOpenedTab(s);
+      previousDocument = null;
     }
 
     // A navigation Chrome answered with its own error page (refused
@@ -1842,23 +1848,33 @@ app.post('/browser/open', async (c) => {
     // exits non-zero, but the tab is on Chrome's error document for that
     // address, and the landing report below says so.
     const navNetError = result.exitCode !== 0 ? navigationNetError(result.stdout) : null;
-    if (result.exitCode !== 0 && !navNetError) {
+    const loadTimeoutMs = result.exitCode !== 0 ? navigationLoadTimeoutMs(result.stdout) : null;
+    if (result.exitCode !== 0 && !navNetError && loadTimeoutMs === null) {
       return c.json({ error: `${result.stdout} [location=${location}]`, success: false }, 500);
     }
 
+    // Probe the landing document once. It supplies the tool result and the URL
+    // baseline for the next action, even when a subresource held up load.
+    const observed = browserSessionOf(s.sessionId) === s
+      ? await observeNow(s, {
+        previewChars: THIN_TREE_PREVIEW_CHARS,
+        timeoutMs: loadTimeoutMs === null ? undefined : OPEN_PROBE_TIMEOUT_MS,
+      })
+      : EMPTY_OBSERVATION;
+    if (browserSessionOf(s.sessionId) !== s) {
+      return c.json({ error: 'The session stopped using this browser during navigation.', success: false }, 409);
+    }
+    if (loadTimeoutMs !== null) {
+      const issue = unconfirmedNavigation(body.url, observed, previousDocument);
+      if (issue) return c.json({ error: `${result.stdout} [location=${location}]. ${issue}`, success: false }, 500);
+    }
+    if (replaceClosedTab) await noteOpenedTab(s);
     // The daemon's count, not the one from before: the launch tabs closed
     // after the session attached, and a stale count reads as a tab more.
     await syncTabCount(s);
     s.urls.reset();
     // A new document: no tree from before it can be diffed against.
     s.trees.reset();
-    // Read the landing page once: it seeds the URL baseline so the FIRST
-    // post-action digest can distinguish "navigated" from "unchanged", and it
-    // tells the tool where the browser actually ended up — final URL, title,
-    // HTTP status, challenge wall, net error — instead of echoing the requested
-    // URL (transcript-mining theme 2: a 429, a login redirect and about:blank
-    // all used to read "Browser opened and navigating to <url>").
-    const observed = await observeNow(s, { previewChars: THIN_TREE_PREVIEW_CHARS });
     // The headless shell's error page carries no ERR_ code in its text; the
     // CLI's navigation error does.
     const page = navNetError && observed.url && (!observed.netError || observed.netError === 'net error')
@@ -1874,7 +1890,7 @@ app.post('/browser/open', async (c) => {
     broadcastBrowserEvent(true, s);
     notifyBrowserAction();
 
-    return c.json({ success: true, location, switchedFrom, page, launched });
+    return c.json({ success: true, location, switchedFrom, page, launched, ...(loadTimeoutMs !== null && { loadTimeoutMs }) });
   } catch (error: any) {
     if (error instanceof BrowserOpenRefusal) return c.json({ error: error.message }, 409);
     console.error('[Browser] Error opening browser:', error);

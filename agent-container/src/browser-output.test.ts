@@ -1,6 +1,22 @@
 import { describe, it, expect } from 'vitest'
-import { capBrowserOutput, redactCdpUrls, describeExecFailure, stripWebMcpNotices, cliJsonError, navigationNetError, MAX_BROWSER_ERROR_CHARS, MAX_BROWSER_OUTPUT_CHARS, MAX_SNAPSHOT_RAW_CHARS } from './browser-output'
+import { capBrowserOutput, redactCdpUrls, describeExecFailure, stripWebMcpNotices, cliJsonError, navigationNetError, navigationLoadTimeoutMs, MAX_BROWSER_ERROR_CHARS, MAX_BROWSER_OUTPUT_CHARS, MAX_SNAPSHOT_RAW_CHARS } from './browser-output'
 import { SNAPSHOT_SOFT_CAP_CHARS } from './snapshot-format'
+
+describe('navigationLoadTimeoutMs', () => {
+  it('reads the deadline reported by the navigation command', () => {
+    expect(navigationLoadTimeoutMs("✗ Timed out after 25000ms waiting for load state 'load'")).toBe(25_000)
+    expect(navigationLoadTimeoutMs("\u001b[31m✗\u001b[0m Timed out after 1500ms waiting for load state 'load'")).toBe(1500)
+  })
+
+  it.each([
+    'agent-browser open produced no result within 30000 ms and was stopped.',
+    "Timed out after 25000ms waiting for load state 'networkidle'",
+    '✗ Navigation failed: net::ERR_TIMED_OUT',
+    'The daemon connection timed out',
+  ])('preserves other failures: %s', output => {
+    expect(navigationLoadTimeoutMs(output)).toBeNull()
+  })
+})
 
 describe('capBrowserOutput', () => {
   it('passes short output through unchanged', () => {
