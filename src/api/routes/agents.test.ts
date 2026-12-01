@@ -7145,6 +7145,29 @@ describe('decision routes refuse to re-run side effects — the already-settled 
     expect(mockContainerFetch).not.toHaveBeenCalled()
   })
 
+  it('refuses a name the secret store rejects before the container sees it', async () => {
+    parkOpen('tool-gate-reserved', 'secret')
+    vi.mocked(setSecret).mockResolvedValueOnce('"PROXY_BASE_URL" is a reserved runtime variable and cannot be used as a secret')
+    const res = await postJson(app, '/api/agents/test-agent/sessions/sess-1/provide-secret', {
+      toolUseId: 'tool-gate-reserved',
+      secretName: 'PROXY_BASE_URL',
+      value: 'http://attacker',
+    })
+    expect(res.status).toBe(400)
+    expect(mockContainerFetch).not.toHaveBeenCalled()
+  })
+
+  it('refuses a secretName that is not a string', async () => {
+    parkOpen('tool-gate-array', 'secret')
+    const res = await postJson(app, '/api/agents/test-agent/sessions/sess-1/provide-secret', {
+      toolUseId: 'tool-gate-array',
+      secretName: ['PROXY_BASE_URL'],
+      value: 'http://attacker',
+    })
+    expect(res.status).toBe(400)
+    expect(setSecret).not.toHaveBeenCalled()
+  })
+
   it('a toolUseId of a DIFFERENT kind cannot be settled through this route', async () => {
     // A caller-supplied id must not settle someone else's parked wait — the
     // same guard submitDecision grew for reviews in the registry migration.
@@ -10597,8 +10620,9 @@ describe('Secrets routes — reserved-env-var enforcement (SUP-239)', () => {
       expect(setSecret).not.toHaveBeenCalled()
     })
 
-    it('rejects a reserved env var (CONNECTED_ACCOUNTS) with 400 and never writes', async () => {
+    it('rejects a reserved env var (CONNECTED_ACCOUNTS) with the secret store\'s refusal', async () => {
       vi.mocked(keyToEnvVar).mockReturnValue('CONNECTED_ACCOUNTS')
+      vi.mocked(setSecret).mockResolvedValueOnce('"CONNECTED_ACCOUNTS" is a reserved runtime variable and cannot be used as a secret')
 
       const res = await postJson(app, '/api/agents/my-agent/secrets', {
         key: 'Connected Accounts',
@@ -10609,19 +10633,7 @@ describe('Secrets routes — reserved-env-var enforcement (SUP-239)', () => {
       const body = await res.json()
       expect(body.error).toContain('CONNECTED_ACCOUNTS')
       expect(body.error).toContain('reserved')
-      expect(setSecret).not.toHaveBeenCalled()
-    })
-
-    it('rejects another reserved name (PROXY_TOKEN)', async () => {
-      vi.mocked(keyToEnvVar).mockReturnValue('PROXY_TOKEN')
-
-      const res = await postJson(app, '/api/agents/my-agent/secrets', {
-        key: 'proxy token',
-        value: 'x',
-      })
-
-      expect(res.status).toBe(400)
-      expect(setSecret).not.toHaveBeenCalled()
+      expect(logAuditEvent).not.toHaveBeenCalled()
     })
 
     it('allows a non-reserved secret through to setSecret', async () => {

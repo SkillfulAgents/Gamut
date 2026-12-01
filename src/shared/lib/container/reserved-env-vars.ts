@@ -59,6 +59,17 @@ export function isReservedEnvVar(key: string): boolean {
   return RESERVED_ENV_VAR_KEYS.has(key)
 }
 
+/** Why `envVar` cannot be an agent secret, or null. Other characters can break or add `.env` lines. */
+export function secretNameError(envVar: string): string | null {
+  if (!/^[A-Za-z0-9_]+$/.test(envVar)) {
+    return 'Secret names use only letters, numbers and underscores, like GITHUB_TOKEN'
+  }
+  if (isReservedEnvVar(envVar)) {
+    return `"${envVar}" is a reserved runtime variable and cannot be used as a secret`
+  }
+  return null
+}
+
 /**
  * Merge user-defined custom env vars into the computed runtime env map without
  * letting them override reserved keys. Reserved keys are skipped (with a
