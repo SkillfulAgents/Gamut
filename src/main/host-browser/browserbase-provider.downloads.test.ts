@@ -66,7 +66,8 @@ describe.each([
   it("lists and reads the agent's session, with nothing kept from a launch", async () => {
     const provider = create()
     expect(await provider.listDownloads('agent-a', 'sess-a')).toEqual([{ name: 'guid-1', size: 4 }])
-    expect((await provider.readDownload('agent-a', 'sess-a', { guid: 'guid-1' }))?.toString()).toBe('file')
+    const stream = await provider.readDownload('agent-a', 'sess-a', { guid: 'guid-1' })
+    expect(await new Response(stream).text()).toBe('file')
     expect(await provider.readDownload('agent-a', 'sess-a', { guid: 'guid-2' })).toBeNull()
   })
 

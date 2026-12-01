@@ -97,7 +97,7 @@ beforeEach(() => {
   read = vi.fn(async (guid: string) => {
     const copy = browser.stored.get(guid)
     if (!copy || copy.pendingReads-- > 0) return { kind: 'pending' as const }
-    return { kind: 'file' as const, bytes: copy.bytes }
+    return { kind: 'file' as const, body: new Response(new Uint8Array(copy.bytes)).body }
   })
   list = vi.fn(async () => ({ kind: 'files' as const, names: [...browser.stored.keys()] }))
 })
@@ -146,6 +146,28 @@ describe('DownloadWatcher', () => {
     expect(report.saved?.path).toBe(saved('passwd'))
   })
 
+  it('discards a partial transfer and publishes a complete retry under a free filename', async () => {
+    let upstream!: ReadableStreamDefaultController<Uint8Array>
+    const interrupted = new ReadableStream<Uint8Array>({
+      start(controller) { upstream = controller; controller.enqueue(Buffer.from('partial')) },
+    })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(interrupted))
+      .mockResolvedValueOnce(new Response('complete'))
+    vi.stubGlobal('fetch', fetchMock)
+    const host = hostDownloads('sess', { HOST_APP_URL: 'http://host', PROXY_TOKEN: 'tok' })
+    const w = await connected({ host: { read: host.read, list } })
+    fs.writeFileSync(saved('report.txt'), 'existing')
+    browser.download('g', 'report.txt', '')
+    await vi.waitFor(() => expect(fs.readdirSync(dir).some((name) => name.endsWith('.tmp') && fs.statSync(saved(name)).size > 0)).toBe(true))
+    expect(fs.existsSync(saved('report-1.txt'))).toBe(false)
+    upstream.error(new Error('connection lost'))
+    expect(await w.report(0, 2_000)).toEqual([{ suggestedFilename: 'report.txt', saved: { path: saved('report-1.txt'), size: 8 } }])
+    expect(fs.readFileSync(saved('report.txt'), 'utf8')).toBe('existing')
+    expect(fs.readFileSync(saved('report-1.txt'), 'utf8')).toBe('complete')
+    expect(fs.readdirSync(dir).sort()).toEqual(['report-1.txt', 'report.txt'])
+  })
+
   it('reports a canceled download as not saved, without asking the host', async () => {
     const w = await connected()
     browser.download('g', 'big.zip', '', { complete: false })
@@ -191,20 +213,18 @@ describe('DownloadWatcher', () => {
     expect(await w.report(0, 50, (frameId) => frameId === 'FRAME-B')).toEqual([{ suggestedFilename: 'theirs.txt', saved: { path: saved('theirs.txt'), size: 1 } }])
   })
 
-  it('does not save again the download a browser_download call starts for its own URL, then or later', async () => {
+  it('keeps a simultaneous click on the same URL and skips only the temporary tab, including on catch-up', async () => {
     const w = await connected()
     const url = 'https://example.com/report.pdf'
-    await w.ignoring(url, () => false, async () => browser.download('own', 'report.pdf', 'pdf', { url }))
-    expect(await w.report(0, 50)).toEqual([])
-    expect(read).not.toHaveBeenCalled()
-    // Nor does a catch-up take it for one it missed.
+    w.ignoreDownloadFrame('EXPLICIT-TAB')
+    browser.download('click', 'report.pdf', 'clicked', { url, frameId: 'SESSION-IFRAME' })
+    browser.download('own', 'report.pdf', 'explicit', { url, frameId: 'EXPLICIT-TAB' })
+    expect(await w.report(0, 2_000)).toEqual([{ suggestedFilename: 'report.pdf', saved: { path: saved('report.pdf'), size: 7 } }])
+    expect(fs.readFileSync(saved('report.pdf'), 'utf8')).toBe('clicked')
     browser.current.close()
     await w.ensure()
     await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2))
-    expect(read).not.toHaveBeenCalled()
-    // A click on the same link once the call is over is saved.
-    browser.download('click', 'report.pdf', 'pdf', { url })
-    expect((await w.report(0, 2_000))[0].saved?.path).toBe(saved('report.pdf'))
+    expect(read.mock.calls).toEqual([['click']])
   })
 
   it('sets the behaviour again on reapply, and connects again when its socket has gone', async () => {
@@ -219,12 +239,18 @@ describe('DownloadWatcher', () => {
 
   it("does not save the download of browser_download's own tab when a redirect changed its URL", async () => {
     const w = await connected()
-    const ownTab = (frameId: string | undefined) => frameId === 'PLAYWRIGHT-TAB'
-    await w.ignoring('https://example.com/export', ownTab, async () => {
-      browser.download('own', 'export.csv', 'a,b', { url: 'https://cdn.example.com/signed/export.csv?sig=1', frameId: 'PLAYWRIGHT-TAB' })
-    })
+    w.ignoreDownloadFrame('PLAYWRIGHT-TAB')
+    browser.download('own', 'export.csv', 'a,b', { url: 'https://cdn.example.com/signed/export.csv?sig=1', frameId: 'PLAYWRIGHT-TAB' })
     expect(await w.report(0, 50)).toEqual([])
     expect(read).not.toHaveBeenCalled()
+  })
+
+  it('keeps a download whose event did not identify the frame', async () => {
+    const w = await connected()
+    w.ignoreDownloadFrame('PLAYWRIGHT-TAB')
+    browser.current.emit('Browser.downloadWillBegin', { guid: 'g', url: 'https://example.com/export', suggestedFilename: 'report.txt' })
+    browser.complete('g', 'clicked')
+    expect(await w.report(0, 2_000)).toEqual([{ suggestedFilename: 'report.txt', saved: { path: saved('report.txt'), size: 7 } }])
   })
 
   it('fetches nothing the provider had before it first connected', async () => {
@@ -421,7 +447,9 @@ describe('hostDownloads', () => {
   it("asks the host for the session's file by guid and name, with the agent's token, and returns the bytes", async () => {
     const fetchMock = vi.fn(async () => new Response(new Uint8Array([1, 2, 3]), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
-    expect(await hostDownloads('sess-1', env).read('g')).toEqual({ kind: 'file', bytes: Buffer.from([1, 2, 3]) })
+    const answer = await hostDownloads('sess-1', env).read('g')
+    expect(answer.kind).toBe('file')
+    if (answer.kind === 'file') expect(new Uint8Array(await new Response(answer.body).arrayBuffer())).toEqual(Uint8Array.of(1, 2, 3))
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toBe('http://host:47891/api/browser/download-file')
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok')

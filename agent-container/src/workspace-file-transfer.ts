@@ -269,6 +269,25 @@ function suffixedFilename(filename: string, attempt: number): string {
   return `${stem}-${attempt}${extension}`
 }
 
+/** Publish a staged file without replacing a competing exclusive writer. Works on S3 Files, which rejects hard links. */
+export async function publishNewFile(staged: string, destination: string): Promise<boolean> {
+  try {
+    await fs.promises.writeFile(destination, '', { flag: 'wx' })
+  } catch (error) {
+    if (errorCode(error) === 'EEXIST') return false
+    throw error
+  }
+  try {
+    await fs.promises.rename(staged, destination)
+    return true
+  } catch (error) {
+    // Remove the claim only while it is still empty.
+    const claim = await fs.promises.lstat(destination).catch(() => null)
+    if (claim?.size === 0) await fs.promises.unlink(destination).catch(() => {})
+    throw error
+  }
+}
+
 function readableSource(source: WorkspaceBinarySource | null): Readable {
   if (source === null) return Readable.from([])
   if (source instanceof Readable) return source
@@ -318,26 +337,9 @@ export async function writeWorkspaceFile(
         if (existing && !existing.isFile()) throw new WorkspaceFileError('Destination is not a regular file', 409, {}, 'not-a-file')
         if (existing && options.mode === undefined) await fs.promises.chmod(tempPath, existing.mode & 0o7777)
         await fs.promises.rename(tempPath, destination)
-      } else {
-        // The exclusive create is the collision check, then the staged file
-        // replaces that empty claim. This needs no hard link, which S3 Files
-        // refuses. A competing writer that also creates exclusively is never
-        // replaced; one that writes the name between claim and rename is.
-        try {
-          await fs.promises.writeFile(destination, '', { flag: 'wx' })
-        } catch (error) {
-          if (errorCode(error) !== 'EEXIST') throw error
-          if (collisionSafe) continue
-          throw new WorkspaceFileError('File already exists', 409)
-        }
-        try {
-          await fs.promises.rename(tempPath, destination)
-        } catch (error) {
-          // Remove the claim only while it is still empty.
-          const claim = await fs.promises.lstat(destination).catch(() => null)
-          if (claim?.size === 0) await fs.promises.unlink(destination).catch(() => {})
-          throw error
-        }
+      } else if (!await publishNewFile(tempPath, destination)) {
+        if (collisionSafe) continue
+        throw new WorkspaceFileError('File already exists', 409)
       }
       tempPath = undefined
       const stats = await fs.promises.stat(destination)

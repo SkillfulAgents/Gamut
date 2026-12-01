@@ -94,7 +94,7 @@ export interface DownloadReport {
 
 /** What the host answered for a download. */
 export type HostFileAnswer =
-  | { kind: 'file'; bytes: Buffer }
+  | { kind: 'file'; body: ReadableStream<Uint8Array> | null }
   /** The provider does not have it yet: ask again. */
   | { kind: 'pending' }
   /** The provider never will (no downloads API, the file is too large): asking again changes nothing. */
@@ -123,13 +123,6 @@ export interface DownloadWatcherDeps {
   reconnectBackoffMs?: number
 }
 
-/** A browser_download call under way: the downloads its own tab starts are its own. */
-interface Ignored {
-  url: string
-  /** Whether a download from this frame is the call's (its tab is no session's). */
-  ownFrame: (frameId: string | undefined) => boolean
-}
-
 interface Tracked {
   guid: string
   suggestedFilename: string
@@ -152,6 +145,33 @@ async function within(work: Promise<unknown>, ms: number): Promise<void> {
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+/** A provider transfer interrupted after the host sent its headers can be retried. */
+class HostDownloadReadError extends Error {}
+
+async function saveHostFile(dir: string, filename: string, body: ReadableStream<Uint8Array> | null) {
+  const reader = body?.getReader()
+  let size = 0
+  async function* chunks() {
+    if (!reader) return
+    for (;;) {
+      const { done, value } = await reader.read().catch((error: unknown) => {
+        throw new HostDownloadReadError(message(error), { cause: error })
+      })
+      if (done) return
+      size += value.byteLength
+      if (size > MAX_DOWNLOAD_BYTES) throw new Error(`The file is ${size} bytes, over the ${MAX_DOWNLOAD_BYTES} byte limit.`)
+      yield value
+    }
+  }
+  try {
+    const saved = await writeDownloadFile(dir, filename, chunks())
+    return { path: saved, size }
+  } finally {
+    await reader?.cancel().catch(() => {})
+    reader?.releaseLock()
+  }
+}
+
 export class DownloadWatcher {
   private connection: CdpConnection | null = null
   private connecting: Promise<void> | null = null
@@ -165,7 +185,7 @@ export class DownloadWatcher {
   private baselined = false
   /** Catch-ups run one at a time, in order. */
   private catchUps: Promise<void> = Promise.resolve()
-  private readonly ignored = new Set<Ignored>()
+  private readonly explicitDownloadFrames = new Set<string>()
   private closed = false
 
   constructor(private readonly deps: DownloadWatcherDeps) {}
@@ -225,19 +245,9 @@ export class DownloadWatcher {
     await this.ensure()
   }
 
-  /**
-   * Run a browser_download fetch of `url`: the download its own tab starts is
-   * not one to save again. That tab's download is recognised by the URL, or
-   * (when a redirect changed the URL) by coming from a frame `ownFrame` takes.
-   */
-  async ignoring<T>(url: string, ownFrame: (frameId: string | undefined) => boolean, work: () => Promise<T>): Promise<T> {
-    const entry: Ignored = { url, ownFrame }
-    this.ignored.add(entry)
-    try {
-      return await work()
-    } finally {
-      this.ignored.delete(entry)
-    }
+  /** Events on this socket can arrive after browser_download has already closed its temporary tab. */
+  ignoreDownloadFrame(frameId: string): void {
+    this.explicitDownloadFrames.add(frameId)
   }
 
   /**
@@ -340,11 +350,10 @@ export class DownloadWatcher {
     if (event.method === 'Browser.downloadWillBegin') {
       const parsed = downloadWillBeginSchema.safeParse(event.params)
       if (!parsed.success) return
-      const { guid, url, suggestedFilename, frameId } = parsed.data
+      const { guid, suggestedFilename, frameId } = parsed.data
       if (this.known.has(guid)) return
       this.known.add(guid)
-      const ownedByCall = [...this.ignored].some((entry) => entry.url === url || entry.ownFrame(frameId))
-      if (!ownedByCall) this.track(guid, suggestedFilename, frameId)
+      if (!frameId || !this.explicitDownloadFrames.has(frameId)) this.track(guid, suggestedFilename, frameId)
       return
     }
     if (event.method === 'Browser.downloadProgress') {
@@ -392,11 +401,13 @@ export class DownloadWatcher {
         lastError = message(error)
       }
       if (answer?.kind === 'file') {
-        if (answer.bytes.length > MAX_DOWNLOAD_BYTES) {
-          return this.finish(t, { failed: `The file is ${answer.bytes.length} bytes, over the ${MAX_DOWNLOAD_BYTES} byte limit.` })
+        try {
+          const saved = await saveHostFile(this.downloadsDir, sanitizeFilename(t.suggestedFilename || t.guid), answer.body)
+          return this.finish(t, { saved })
+        } catch (error) {
+          if (!(error instanceof HostDownloadReadError)) throw error
+          lastError = error.message
         }
-        const saved = await writeDownloadFile(this.deps.downloadsDir ?? DOWNLOADS_DIR, sanitizeFilename(t.suggestedFilename || t.guid), answer.bytes)
-        return this.finish(t, { saved: { path: saved, size: answer.bytes.length } })
       }
       if (answer?.kind === 'unavailable') return this.finish(t, { failed: answer.message })
       if (answer?.kind === 'pending') lastError = null
@@ -438,7 +449,7 @@ export function hostDownloads(sessionId: string, env: NodeJS.ProcessEnv = proces
       const request = post('download-file', { guid }, HOST_READ_TIMEOUT_MS)
       if (!request) return noHost
       const response = await request
-      if (response.status === 200) return { kind: 'file', bytes: Buffer.from(await response.arrayBuffer()) }
+      if (response.status === 200) return { kind: 'file', body: response.body }
       if (response.status === 404) return { kind: 'pending' }
       const { message: error, final } = await refusal(response)
       if (final) return { kind: 'unavailable', message: error }

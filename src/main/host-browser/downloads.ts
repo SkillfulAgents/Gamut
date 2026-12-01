@@ -14,10 +14,7 @@
  */
 import type { BrowserDownloadRef } from './types'
 
-/**
- * The most a download read hands over: the container buffers the whole file,
- * as it does for `browser_download` (agent-container browser-download.ts).
- */
+/** Same download limit as the agent container (agent-container/src/browser-download.ts). */
 export const MAX_BROWSER_DOWNLOAD_BYTES = 100 * 1024 * 1024
 
 /** The provider keeps no copy of downloads this app can read (no API, or one the account cannot reach). */
@@ -34,6 +31,24 @@ export class DownloadTooLargeError extends Error {
     super(`The file is ${size} bytes, over the ${MAX_BROWSER_DOWNLOAD_BYTES} byte limit for a browser download`)
     this.name = 'DownloadTooLargeError'
   }
+}
+
+/** A provider can omit or understate the size. Check the bytes as they pass through the host. */
+export async function streamBrowserDownload(response: Response): Promise<ReadableStream<Uint8Array>> {
+  const length = Number(response.headers.get('content-length'))
+  if (length > MAX_BROWSER_DOWNLOAD_BYTES) {
+    await response.body?.cancel().catch(() => {})
+    throw new DownloadTooLargeError(length)
+  }
+  let received = 0
+  const body = response.body ?? new Blob([]).stream()
+  return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      received += chunk.byteLength
+      if (received > MAX_BROWSER_DOWNLOAD_BYTES) throw new DownloadTooLargeError(received)
+      controller.enqueue(chunk)
+    },
+  }))
 }
 
 /** The session the container named is not one of this agent's browsers. */

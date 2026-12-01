@@ -66,7 +66,7 @@ export interface HostBrowserProvider {
    * browser that saves into the agent's workspace itself (Chrome here).
    */
   listDownloads?(agentId: string, sessionId: string): Promise<StoredDownload[]>
-  readDownload?(agentId: string, sessionId: string, download: BrowserDownloadRef): Promise<Buffer | null>
+  readDownload?(agentId: string, sessionId: string, download: BrowserDownloadRef): Promise<ReadableStream<Uint8Array> | null>
 
   /** Stop a browser instance */
   stop(instanceId: string): Promise<void>

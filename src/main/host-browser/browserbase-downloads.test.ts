@@ -105,8 +105,8 @@ describe('readBrowserbaseDownload', () => {
     store('guid-other', 'nope')
     store('guid-1', 'keyword,volume\n')
     store('guid-1', 'another session', 'sess-2')
-    const bytes = await readBrowserbaseDownload(API, 'sess-1', { guid: 'guid-1' })
-    expect(bytes?.toString()).toBe('keyword,volume\n')
+    const stream = await readBrowserbaseDownload(API, 'sess-1', { guid: 'guid-1' })
+    expect(await new Response(stream).text()).toBe('keyword,volume\n')
     expect(calls[0].url).toBe('https://api.browserbase.com/v1/downloads?sessionId=sess-1&limit=100&offset=0')
     expect(calls[1]).toEqual({ url: 'https://api.browserbase.com/v1/downloads/dl-2', accept: 'application/octet-stream' })
   })
@@ -118,7 +118,8 @@ describe('readBrowserbaseDownload', () => {
   it('reads past the first page', async () => {
     for (let i = 0; i < 100; i++) store(`guid-${i}`, 'x')
     store('guid-last', 'last')
-    expect((await readBrowserbaseDownload(API, 'sess-1', { guid: 'guid-last' }))?.toString()).toBe('last')
+    const stream = await readBrowserbaseDownload(API, 'sess-1', { guid: 'guid-last' })
+    expect(await new Response(stream).text()).toBe('last')
   })
 
   it('refuses a file over the limit before reading it', async () => {

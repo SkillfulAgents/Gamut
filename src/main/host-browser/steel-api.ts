@@ -3,6 +3,7 @@
  * provider and the settings key check make. One instance per operation, from
  * the key that operation read; nothing is kept past it.
  */
+import { streamBrowserDownload } from './downloads'
 import {
   steelErrorSchema,
   steelProfileSchema,
@@ -85,12 +86,12 @@ export class SteelApi {
   }
 
   /** One session file's bytes, by the path the listing gave (`/files/report.pdf`). */
-  async readSessionFile(sessionId: string, filePath: string): Promise<Buffer> {
+  async readSessionFile(sessionId: string, filePath: string): Promise<ReadableStream<Uint8Array>> {
     // Steel takes the path without its `/files/` prefix; one that starts with `/` fails.
     const relative = filePath.replace(/^\/?files\//, '').replace(/^\/+/, '')
     const encoded = relative.split('/').map(encodeURIComponent).join('/')
     const response = await this.send('GET', `/sessions/${encodeURIComponent(sessionId)}/files/${encoded}`, undefined, FILE_READ_TIMEOUT_MS)
-    return Buffer.from(await response.arrayBuffer())
+    return streamBrowserDownload(response)
   }
 
   /** One authenticated read, which creates nothing billable: does Steel accept this key? */

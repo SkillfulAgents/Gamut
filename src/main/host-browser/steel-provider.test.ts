@@ -486,8 +486,8 @@ describe('downloads', () => {
     await provider.launch('agent-a', {}, 'agent-a')
     steel.save('session-1', 'report.csv', 'an earlier report.csv')
     steel.save('session-1', 'guid-1', 'keyword,volume')
-    const bytes = await provider.readDownload('agent-a', 'session-1', { guid: 'guid-1' })
-    expect(bytes?.toString()).toBe('keyword,volume')
+    const stream = await provider.readDownload('agent-a', 'session-1', { guid: 'guid-1' })
+    expect(await new Response(stream).text()).toBe('keyword,volume')
     expect(steel.fileReads).toEqual(['guid-1'])
   })
 
@@ -495,7 +495,8 @@ describe('downloads', () => {
     const provider = new SteelProvider()
     await provider.launch('agent-a', {}, 'agent-a')
     steel.save('session-1', 'my report.pdf', '%PDF')
-    expect((await provider.readDownload('agent-a', 'session-1', { guid: 'my report.pdf' }))?.toString()).toBe('%PDF')
+    const stream = await provider.readDownload('agent-a', 'session-1', { guid: 'my report.pdf' })
+    expect(await new Response(stream).text()).toBe('%PDF')
     expect(steel.fileReads).toEqual(['my%20report.pdf'])
     // A download not stored yet is not answered with an older file of its name.
     expect(await provider.readDownload('agent-a', 'session-1', { guid: 'guid-new' })).toBeNull()
@@ -521,7 +522,8 @@ describe('downloads', () => {
     steel.save('session-1', 'guid-1', 'kept')
     await provider.stop('agent-a')
     expect(steel.sessions.get('session-1')!.status).toBe('released')
-    expect((await new SteelProvider().readDownload('agent-a', 'session-1', { guid: 'guid-1' }))?.toString()).toBe('kept')
+    const stream = await new SteelProvider().readDownload('agent-a', 'session-1', { guid: 'guid-1' })
+    expect(await new Response(stream).text()).toBe('kept')
   })
 
   it("refuses another agent's session, and one Steel does not know", async () => {

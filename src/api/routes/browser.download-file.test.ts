@@ -61,11 +61,18 @@ describe('POST /api/browser/download-file', () => {
   })
 
   it("answers the provider's bytes, for the token's own agent and the session the container names", async () => {
-    mockProvider.readDownload!.mockResolvedValue(Buffer.from('{"type":"service_account"}'))
+    let source!: ReadableStreamDefaultController<Uint8Array>
+    const first = Uint8Array.of(0, 255)
+    mockProvider.readDownload!.mockResolvedValue(new ReadableStream<Uint8Array>({
+      start(controller) { source = controller; controller.enqueue(first) },
+    }))
     const res = await post('download-file', { agentId: 'agent-a', sessionId: 'sess-1', guid: 'guid-1' })
     expect(res.status).toBe(200)
     expect(res.headers.get('content-type')).toBe('application/octet-stream')
-    expect(await res.text()).toBe('{"type":"service_account"}')
+    const reader = res.body!.getReader()
+    expect((await reader.read()).value).toEqual(first)
+    source.close()
+    expect((await reader.read()).done).toBe(true)
     expect(mockProvider.readDownload).toHaveBeenCalledWith('agent-a', 'sess-1', { guid: 'guid-1' })
   })
 

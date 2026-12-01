@@ -24,6 +24,7 @@
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
+import { createHash } from 'node:crypto'
 import type { AddressInfo } from 'net'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -82,6 +83,7 @@ import { SteelProvider } from './steel-provider'
 import type { HostBrowserProvider } from './types'
 import { CdpConnection } from '../../../agent-container/src/login-cdp'
 import { DownloadWatcher, hostDownloads, type DownloadReport } from '../../../agent-container/src/download-watcher'
+import { runBrowserDownload } from '../../../agent-container/src/browser-download'
 
 const BROWSERBASE_API = 'https://api.browserbase.com/v1'
 
@@ -106,9 +108,24 @@ for (const { name, key, create } of providers) {
     /** The watcher's live socket, to drop it as a network blip would. */
     let watcherSocket: CdpConnection | null = null
     let driver: CdpConnection
+    let targetId: string
     let page: string
 
-    const inPage = (expression: string) => driver.send('Runtime.evaluate', { expression, awaitPromise: true }, page)
+    async function attachDriver() {
+      driver = await CdpConnection.openBrowser(cdpUrl, { callTimeoutMs: 30_000 })
+      if (!targetId) {
+        const { targetInfos } = await driver.send<{ targetInfos: Array<{ targetId: string; type: string }> }>('Target.getTargets')
+        targetId = targetInfos.find((t) => t.type === 'page')?.targetId
+          ?? (await driver.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })).targetId
+      }
+      page = (await driver.send<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true })).sessionId
+      await driver.send('Page.enable', {}, page)
+    }
+    async function inPage(expression: string) {
+      // A provider can close the idle driver socket while the host is transferring a large file.
+      if (driver.isClosed) await attachDriver()
+      return driver.send('Runtime.evaluate', { expression, awaitPromise: true }, page)
+    }
     const content = (file: string) => fs.readFileSync(path.join(dir, file), 'utf8')
     /** Reports until `count` have finished (one still under way is named again once done). */
     async function finished(since: number, count: number, timeoutMs = 60_000): Promise<DownloadReport[]> {
@@ -152,12 +169,7 @@ for (const { name, key, create } of providers) {
       await watcher.ensure()
 
       // agent-browser's part: its own connection, driving the tab.
-      driver = await CdpConnection.openBrowser(cdpUrl, { callTimeoutMs: 30_000 })
-      const { targetInfos } = await driver.send<{ targetInfos: Array<{ targetId: string; type: string }> }>('Target.getTargets')
-      const target = targetInfos.find((t) => t.type === 'page')
-        ?? { targetId: (await driver.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })).targetId }
-      page = (await driver.send<{ sessionId: string }>('Target.attachToTarget', { targetId: target.targetId, flatten: true })).sessionId
-      await driver.send('Page.enable', {}, page)
+      await attachDriver()
       await driver.send('Page.navigate', { url: 'https://example.com/' }, page)
       await new Promise((resolve) => setTimeout(resolve, 3_000))
     }, 180_000)
@@ -198,6 +210,45 @@ for (const { name, key, create } of providers) {
       expect(reports.map((r) => r.saved?.path).sort()).toEqual([path.join(dir, 'twin-1.txt'), path.join(dir, 'twin.txt')])
       expect([content('twin.txt'), content('twin-1.txt')].sort()).toEqual(['first', 'second'])
     }, 120_000)
+
+    it('saves both an explicit attachment and a simultaneous click on the same URL', async () => {
+      const url = 'https://httpbin.org/response-headers?Content-Type=text/plain&Content-Disposition=attachment%3B%20filename%3D%22concurrent.txt%22'
+      const before = new Set(fs.readdirSync(dir))
+      const since = Date.now()
+      const explicit = await runBrowserDownload({ sessionId, url, filename: 'explicit.txt' }, {
+        validateSession: () => null,
+        isBrowserActive: () => true,
+        getConnectionUrl: () => cdpUrl,
+        getActiveTargetUrl: async () => null,
+        urlsMatch: (left, right) => left === right,
+        downloadsDir: dir,
+        onDownloadFrame: async (frameId) => {
+          watcher.ignoreDownloadFrame(frameId)
+          await inPage(saveScript(JSON.stringify(url)))
+          // Keep the explicit tab open until the click has really downloaded.
+          expect(await finished(since, 1)).toMatchObject([{ suggestedFilename: 'concurrent.txt', saved: { path: path.join(dir, 'concurrent.txt') } }])
+        },
+      })
+      await watcher.reapply()
+      expect(explicit).toMatchObject({ success: true })
+      expect(content('concurrent.txt')).toBe(content('explicit.txt'))
+      expect(await watcher.report(since, 5_000)).toEqual([])
+      expect(fs.readdirSync(dir).filter((file) => !before.has(file)).sort()).toEqual(['concurrent.txt', 'explicit.txt'])
+    }, 120_000)
+
+    it('delivers an 80 MiB browser-generated file with its original digest', async () => {
+      const since = Date.now()
+      const size = 80 * 1024 * 1024
+      const chunk = Buffer.alloc(1024 * 1024, 0x5a)
+      const expected = createHash('sha256')
+      for (let produced = 0; produced < size; produced += chunk.length) expected.update(chunk)
+      await inPage(saveScript('URL.createObjectURL(new Blob(Array(80).fill(new Uint8Array(1024 * 1024).fill(0x5a))))', 'large.bin'))
+      const file = path.join(dir, 'large.bin')
+      expect(await finished(since, 1, 150_000)).toEqual([{ suggestedFilename: 'large.bin', saved: { path: file, size } }])
+      const actual = createHash('sha256')
+      for await (const bytes of fs.createReadStream(file)) actual.update(bytes)
+      expect(actual.digest('hex')).toBe(expected.digest('hex'))
+    }, 180_000)
 
     it('still saves downloads after a Playwright connection came and went', async () => {
       const { chromium } = await import('playwright-core')

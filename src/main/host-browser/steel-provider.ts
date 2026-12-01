@@ -336,14 +336,12 @@ export class SteelProvider implements HostBrowserProvider {
     return (await steel.listSessionFiles(sessionId)).map((file) => ({ name: storedName(file.path), size: file.size ?? null }))
   }
 
-  async readDownload(agentId: string, sessionId: string, download: BrowserDownloadRef): Promise<Buffer | null> {
+  async readDownload(agentId: string, sessionId: string, download: BrowserDownloadRef): Promise<ReadableStream<Uint8Array> | null> {
     const steel = await this.steelForSession(agentId, sessionId)
     const stored = findStoredDownload(await steel.listSessionFiles(sessionId), (file) => file.path, download)
     if (!stored) return null
     if (stored.size != null && stored.size > MAX_BROWSER_DOWNLOAD_BYTES) throw new DownloadTooLargeError(stored.size)
-    const bytes = await steel.readSessionFile(sessionId, stored.path)
-    if (bytes.length > MAX_BROWSER_DOWNLOAD_BYTES) throw new DownloadTooLargeError(bytes.length)
-    return bytes
+    return steel.readSessionFile(sessionId, stored.path)
   }
 
   /** The account's API, once the session is checked to be on the agent's profile (it keeps `profileId` once released). */

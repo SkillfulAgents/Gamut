@@ -197,7 +197,7 @@ export class BrowserbaseProvider implements HostBrowserProvider {
     return listBrowserbaseDownloads(await this.downloadsApiFor(agentId, sessionId), sessionId)
   }
 
-  async readDownload(agentId: string, sessionId: string, download: BrowserDownloadRef): Promise<Buffer | null> {
+  async readDownload(agentId: string, sessionId: string, download: BrowserDownloadRef): Promise<ReadableStream<Uint8Array> | null> {
     return readBrowserbaseDownload(await this.downloadsApiFor(agentId, sessionId), sessionId, download)
   }
 

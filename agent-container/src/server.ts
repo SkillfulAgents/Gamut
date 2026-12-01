@@ -2723,21 +2723,15 @@ app.post('/browser/download', async (c) => {
   try {
     const rawBody = await c.req.json().catch(() => ({}));
     const s = browserSessionOf(String(rawBody?.sessionId ?? ''));
-    const download = () => runBrowserDownload(rawBody, {
+    const watcher = downloadWatcher;
+    const result = await runBrowserDownload(rawBody, {
       validateSession: browserSessionRefusal,
       isBrowserActive: () => s !== null,
       getConnectionUrl: () => browserState.cdpUrl || getCdpHttpEndpoint(),
       getActiveTargetUrl: async () => (s ? (await findActivePageTarget(s))?.url ?? null : null),
       urlsMatch: (left, right) => tabManager.urlsMatch(left, right),
+      onDownloadFrame: watcher ? (frameId) => watcher.ignoreDownloadFrame(frameId) : undefined,
     });
-    // The attachment fallback opens a tab of its own on the URL, and a cloud
-    // browser keeps that tab's download too: it is this call's file, not one
-    // to save again. Its tab is no session's, which finds it after a redirect.
-    const url = typeof rawBody?.url === 'string' ? rawBody.url : '';
-    const watcher = downloadWatcher;
-    const result = watcher && url
-      ? await watcher.ignoring(url, (frameId) => !frameId || !openerOf(frameId), download)
-      : await download();
 
     // Playwright's CDP connection resets Browser.setDownloadBehavior when it
     // leaves: the download watcher sets it again.

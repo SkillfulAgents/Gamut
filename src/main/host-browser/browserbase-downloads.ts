@@ -21,6 +21,7 @@ import {
   SessionNotOwnedError,
   assertSessionOwned,
   findStoredDownload,
+  streamBrowserDownload,
 } from './downloads'
 import type { BrowserDownloadRef, StoredDownload } from './types'
 
@@ -82,7 +83,7 @@ export async function readBrowserbaseDownload(
   api: BrowserbaseDownloadsApi,
   sessionId: string,
   download: BrowserDownloadRef,
-): Promise<Buffer | null> {
+): Promise<ReadableStream<Uint8Array> | null> {
   const stored = findStoredDownload(await listStored(api, sessionId), (file) => file.filename, download)
   if (!stored) return null
   if (stored.size != null && stored.size > MAX_BROWSER_DOWNLOAD_BYTES) throw new DownloadTooLargeError(stored.size)
@@ -92,7 +93,5 @@ export async function readBrowserbaseDownload(
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   })
   if (!response.ok) throw await failed(response, `reading download ${stored.id}`)
-  const bytes = Buffer.from(await response.arrayBuffer())
-  if (bytes.length > MAX_BROWSER_DOWNLOAD_BYTES) throw new DownloadTooLargeError(bytes.length)
-  return bytes
+  return streamBrowserDownload(response)
 }

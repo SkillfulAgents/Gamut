@@ -142,7 +142,8 @@ browser.post('/debug-info', IsAgent(), async (c) => {
 // POST /api/browser/download-file - one file's bytes: 404 while the provider
 // does not have it yet (the container asks again).
 // Both: 501 when the provider keeps no downloads to read, 403 for another
-// agent's session; the read 413 for a file over the limit.
+// agent's session. A known oversized file gets 413. If it crosses the limit
+// after headers have been sent, the response stream errors.
 browser.post('/downloads', IsAgent(), (c) => serveDownloads(c, hostBrowserDownloadsRequestSchema, async (provider, agentId, body) => {
   if (!provider.listDownloads) return null
   return c.json({ files: await provider.listDownloads(agentId, body.sessionId) })
@@ -150,9 +151,9 @@ browser.post('/downloads', IsAgent(), (c) => serveDownloads(c, hostBrowserDownlo
 
 browser.post('/download-file', IsAgent(), (c) => serveDownloads(c, hostBrowserDownloadRequestSchema, async (provider, agentId, body) => {
   if (!provider.readDownload) return null
-  const bytes = await provider.readDownload(agentId, body.sessionId, { guid: body.guid })
-  if (!bytes) return c.json({ error: 'not_found' }, 404)
-  return c.body(new Uint8Array(bytes), 200, { 'Content-Type': 'application/octet-stream' })
+  const stream = await provider.readDownload(agentId, body.sessionId, { guid: body.guid })
+  if (!stream) return c.json({ error: 'not_found' }, 404)
+  return c.body(stream, 200, { 'Content-Type': 'application/octet-stream' })
 }))
 
 /** One downloads request: the body checked, the provider asked, its errors mapped to statuses. Null from `serve`: the provider has no downloads to read. */
