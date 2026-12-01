@@ -27,10 +27,12 @@ const hostTools = vi.hoisted(() => ({ runHostTool: vi.fn() }))
 vi.mock('@shared/lib/host/tools', () => ({ runHostTool: hostTools.runHostTool }))
 const loginHost = vi.hoisted(() => ({ decideLoginRequest: vi.fn() }))
 vi.mock('@shared/lib/browser-vault/login-host', () => ({ decideLoginRequest: loginHost.decideLoginRequest }))
+const services = vi.hoisted(() => ({ serveServiceCall: vi.fn() }))
+vi.mock('../lib/task-manager-services', () => ({ serveServiceCall: services.serveServiceCall }))
 const relay = vi.hoisted(() => ({ available: false }))
 vi.mock('@shared/lib/webhook-relay', () => ({ getWebhookRelay: () => ({ snapshot: () => ({ available: relay.available }) }) }))
 
-import { CloudflareTaskManager, DeployStepNotReady, TaskManagerDurableObject, announceSessionStart, decideLoginRequestInTaskManager, runHostToolInTaskManager, servingTaskManager, ensureMigrated, ensureOrgPrepared, needsLiveConnections, prepareDeploy, serveInTaskManager } from './cloudflare-task-manager'
+import { CloudflareTaskManager, DeployStepNotReady, TaskManagerDurableObject, announceSessionStart, callServiceInTaskManager, decideLoginRequestInTaskManager, runHostToolInTaskManager, servingTaskManager, ensureMigrated, ensureOrgPrepared, needsLiveConnections, prepareDeploy, serveInTaskManager } from './cloudflare-task-manager'
 import type { Env } from '../index'
 import { captureException } from '@shared/lib/error-reporting'
 
@@ -582,18 +584,37 @@ describe("an agent session's sign-in request", () => {
   })
 })
 
-describe('requests that need the live chat connections', () => {
-  it('names the routes that read or change a connection, and no other', () => {
+describe('a call to a background service', () => {
+  it('is served in the task manager object, after its services started', async () => {
+    app.startBackgroundServices.mockClear()
+    services.serveServiceCall.mockReset()
+    const { object } = testObject()
+    managerFor(object)
+    const objects = { getByName: () => object } as unknown as DurableObjectNamespace<TaskManagerDurableObject>
+    let servedBy: unknown
+    services.serveServiceCall.mockImplementationOnce(async () => {
+      servedBy = servingTaskManager()
+      return '{"value":true}'
+    })
+
+    expect(await callServiceInTaskManager({ TASK_MANAGER: objects }, 'integrations', 'isIntegrationConnected', '["int_1"]')).toBe('{"value":true}')
+
+    expect(services.serveServiceCall).toHaveBeenCalledExactlyOnceWith('integrations', 'isIntegrationConnected', '["int_1"]')
+    expect(servedBy).toBe(object)
+    expect(app.startBackgroundServices.mock.invocationCallOrder[0]).toBeLessThan(services.serveServiceCall.mock.invocationCallOrder[0])
+    object.stopDispatch()
+  })
+
+  it('rejects when the task manager object cannot be reached', async () => {
+    const unreachable = { getByName: () => ({ callService: async () => { throw new Error('Network connection lost.') } }) } as unknown as DurableObjectNamespace<TaskManagerDurableObject>
+
+    await expect(callServiceInTaskManager({ TASK_MANAGER: unreachable }, 'relay', 'snapshot', '[]')).rejects.toThrow('Network connection lost.')
+  })
+})
+
+describe('requests the task manager object still serves itself', () => {
+  it('names the routes that keep state or work in the object, and no other', () => {
     for (const path of [
-      '/api/agent-integrations',
-      '/api/agent-integrations/int_1/pause',
-      '/api/chat-integrations/int_1',
-      '/api/agents/support-desk/chat-integrations',
-      '/api/home-graph',
-      '/api/webhook-relay',
-      '/api/x-agent/connections/search',
-      '/api/x-agent/chat/send',
-      '/api/x-agent/meetings/join',
       '/api/agents/support-desk/sessions/session-1/fill-login',
       '/api/agents/support-desk/sessions/session-1/login-via',
       '/api/agents/support-desk/sessions/session-1/complete-login',
@@ -610,6 +631,15 @@ describe('requests that need the live chat connections', () => {
     ]) expect(needsLiveConnections(path, 'POST'), path).toBe(true)
     for (const path of [
       '/api/agents',
+      '/api/agent-integrations',
+      '/api/agent-integrations/int_1/pause',
+      '/api/chat-integrations/int_1',
+      '/api/agents/support-desk/chat-integrations',
+      '/api/home-graph',
+      '/api/webhook-relay',
+      '/api/x-agent/connections/search',
+      '/api/x-agent/chat/send',
+      '/api/x-agent/meetings/join',
       '/api/agents/support-desk/sessions',
       '/api/agents/support-desk/sessions/session-1/login-request',
       '/api/agents/support-desk/sessions/session-1/login-request/vault',
@@ -662,9 +692,9 @@ describe('requests that need the live chat connections', () => {
     const { object } = testObject()
     const objects = { getByName: () => object } as unknown as DurableObjectNamespace<TaskManagerDurableObject>
 
-    const response = await serveInTaskManager(new Request('https://acme.example/api/agent-integrations/int_1/pause', { method: 'POST' }), { TASK_MANAGER: objects })
+    const response = await serveInTaskManager(new Request('https://acme.example/api/x-agent/rules/create', { method: 'POST' }), { TASK_MANAGER: objects })
 
-    expect(await response.text()).toBe('/api/agent-integrations/int_1/pause')
+    expect(await response.text()).toBe('/api/x-agent/rules/create')
     expect(app.startBackgroundServices).toHaveBeenCalledTimes(1)
     expect(app.startBackgroundServices.mock.invocationCallOrder[0]).toBeLessThan(app.serveInObject.mock.invocationCallOrder[0])
     object.stopDispatch()
