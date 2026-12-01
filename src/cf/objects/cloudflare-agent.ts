@@ -83,6 +83,11 @@ const INSTANCE = 'standard-3'
 const HOST = 'host.internal'
 const WORKSPACE = 'workspace.internal'
 const BLOB = /^\/blobs\/([0-9a-f]{64})$/
+const BYTE_RANGE = /^bytes=(\d+)-(\d+)$/
+// On a start the container copies files to its disk up to this many bytes, the smallest first, and
+// leaves the rest in R2 until the agent uses them (container/cold-files.mjs). Of the instance's
+// 16 GB disk about 13 GiB is free: the rest is room for what a session writes.
+const DISK_BUDGET_BYTES = 6 * 1024 ** 3
 // The first idle check after a launch; from then on the agent's idle alarm sets each next one.
 const FIRST_IDLE_CHECK_MS = 60_000
 // A failed idle check is tried again after a wait that doubles up to this.
@@ -99,8 +104,10 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
   if (pathname === '/warm' && request.method === 'GET') return new Response(null, { status: 204 })
   const hash = BLOB.exec(pathname)?.[1]
   if (hash && request.method === 'GET') {
-    const object = await env.WORKSPACES.get(workspaceBlobKey(objectId, hash))
-    return object ? new Response(object.body) : new Response(null, { status: 404 })
+    // A file left in R2 is read in pieces, each a range with both ends.
+    const range = BYTE_RANGE.exec(request.headers.get('range') ?? '')
+    const object = await env.WORKSPACES.get(workspaceBlobKey(objectId, hash), range ? { range: { offset: Number(range[1]), length: Number(range[2]) - Number(range[1]) + 1 } } : undefined)
+    return object ? new Response(object.body, { status: range ? 206 : 200 }) : new Response(null, { status: 404 })
   }
   if (hash && request.method === 'PUT') {
     const sent = request.headers.get('x-content-length') ?? ''
@@ -762,11 +769,11 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   private async restoreWorkspace(): Promise<void> {
-    // The container reads every file from R2.
+    // The container reads from R2 every file it copies, and later the ones it leaves there.
     await this.workspace.uploadHeld()
     const files = this.workspace.files()
     if (files.length === 0) return
-    const response = await this.containerFetch(new Request('http://container/restore', { method: 'POST', body: JSON.stringify({ files }) }), WORKSPACE_SERVER_PORT)
+    const response = await this.containerFetch(new Request('http://container/restore', { method: 'POST', body: JSON.stringify({ files, diskBudget: DISK_BUDGET_BYTES }) }), WORKSPACE_SERVER_PORT)
     if (!response.ok) throw new Error(`Workspace restore failed: ${await response.text()}`)
   }
 

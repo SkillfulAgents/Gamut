@@ -3,12 +3,17 @@
 import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { createWorkspaceService } from './cf-workspace-service.mjs'
+import { mountColdFiles } from './cold-files.mjs'
 
 const PORT = 8090
 
+const WORKSPACE = '/workspace'
+const STORE = 'http://workspace.internal'
+
 const service = createWorkspaceService({
-  workspace: '/workspace',
-  store: 'http://workspace.internal',
+  workspace: WORKSPACE,
+  store: STORE,
+  mountCold: (files) => mountColdFiles({ files, workspace: WORKSPACE, store: STORE }),
   launch: () => spawn('gamut-start', [], { cwd: '/app', stdio: 'inherit' }),
   exit: (code) => process.exit(code),
 })

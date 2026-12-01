@@ -51,7 +51,11 @@ function bucket(hashOf: (bytes: string) => string) {
   const objects = new Map<string, string>()
   return {
     objects,
-    get: vi.fn(async (key: string) => (objects.has(key) ? { body: new Response(objects.get(key)).body } : null)),
+    get: vi.fn(async (key: string, options?: { range?: { offset: number; length: number } }) => {
+      const bytes = objects.get(key)
+      if (bytes === undefined) return null
+      return { body: new Response(options?.range ? bytes.slice(options.range.offset, options.range.offset + options.range.length) : bytes).body }
+    }),
     put: vi.fn(async (key: string, body: ReadableStream, options: { sha256: string }) => {
       const bytes = await new Response(body).text()
       if (hashOf(bytes) !== options.sha256) throw new Error('The SHA-256 checksum you specified did not match what we received.')
@@ -85,6 +89,16 @@ describe('serveWorkspaceRequest', () => {
 
     expect(await response.text()).toBe('# Lead research')
     expect(agent.workspaceRequest).not.toHaveBeenCalled()
+  })
+
+  it('serves only the bytes a range asks for', async () => {
+    const r2 = bucket(() => HASH)
+    r2.objects.set(workspaceBlobKey(OBJECT, HASH), '# Lead research')
+    const { value } = env(r2)
+
+    const response = await serveWorkspaceRequest(new Request(`http://workspace.internal/blobs/${HASH}`, { headers: { range: 'bytes=2-5' } }), value, OBJECT)
+
+    expect([response.status, await response.text()]).toEqual([206, 'Lead'])
   })
 
   it("stores uploaded bytes in R2 without a call to the agent's object", async () => {
@@ -708,9 +722,10 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     await agent.object.storedWrite('AGENTS.md', new TextEncoder().encode('first'))
     agent.ctx.storage.sql.exec('UPDATE workspace_file SET mtime = ?', Date.UTC(2026, 9, 22, 12))
     let restored: Array<{ path: string; mtimeMs: number }> = []
+    let diskBudget = 0
     Object.assign(agent.object, {
       containerFetch: async (request: Request) => {
-        restored = ((await request.json()) as { files: typeof restored }).files
+        ;({ files: restored, diskBudget } = (await request.json()) as { files: typeof restored; diskBudget: number })
         return new Response('restored')
       },
     })
@@ -718,6 +733,8 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
 
     expect(restored).toEqual([expect.objectContaining({ path: 'AGENTS.md', mtimeMs: Date.UTC(2026, 9, 22, 12) })])
+    // The container copies files up to this many bytes and leaves the others in R2.
+    expect(diskBudget).toBe(6 * 1024 ** 3)
   })
 })
 
