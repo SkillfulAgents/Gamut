@@ -1,0 +1,25 @@
+{
+  "storyId": "browser-test",
+  "passed": false,
+  "reason": "Ran the browser-agent smoke test on QA-20261201-175820-ulhk: send a request to open example.com and report the page title, then confirm the reply contains \"Example Domain\". The reply did contain it, but pressing Enter did not send the message.\n  Bugs found:\n    - Pressing Enter in the new-session message box (Home textbox, \"How can I help? Press cmd+enter to send\") did not submit the message. Expected: Enter sends the message, since the UI says \"Press cmd+enter to send\". Actual: the text stayed in the input, the Send button became enabled, and the message was only sent after clicking the Send button.",
+  "steps": [
+    "Step 1: Navigated to http://localhost:47891 — the Gamut app loaded with the sidebar listing \"QA-20261201-175820-ulhk\" under Your Agents. PASS.",
+    "Step 2: Clicked the \"QA-20261201-175820-ulhk\" agent in the sidebar — the agent page at /agents/qa-20261201-175820-ulhk-jd1xhi6gmb opened with the message input, status \"idle\". PASS.",
+    "Step 3: Typed \"Open a browser and go to https://example.com. Tell me the page title.\" and pressed Enter — the text remained in the input and nothing was sent (see BUG above). Clicked the Send button — the message appeared in the chat, the session \"Check Example.com Page Title\" was created, and the agent showed \"Working...\". Message delivered via the Send button. PASS with the bug noted.",
+    "Step 4: Waited up to 180 seconds for \"Example Domain\" to appear — it appeared within the wait window, and the agent reported \"Worked for 5s · 3 tool calls\". PASS.",
+    "Step 5: Verified the response — the agent replied \"The page title is \"Example Domain\". The page at https://example.com loaded normally, and I've closed the browser.\" The response contains \"Example Domain\". Took a screenshot of the conversation. PASS."
+  ],
+  "bugs": [
+    "Pressing Enter in the new-session message box (Home textbox, \"How can I help? Press cmd+enter to send\") did not submit the message. Expected: Enter sends the message, since the UI says \"Press cmd+enter to send\". Actual: the text stayed in the input, the Send button became enabled, and the message was only sent after clicking the Send button."
+  ],
+  "durationMs": 83438,
+  "sessionId": "054b0a20-0786-4c14-9bf0-ab2c5c8b8e7b",
+  "cost": {
+    "inputTokens": 8395,
+    "outputTokens": 5658,
+    "cacheCreationTokens": 100000,
+    "cacheReadTokens": 676202,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.229305
+  }
+}
