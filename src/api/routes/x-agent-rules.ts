@@ -75,6 +75,8 @@ const createSchema = targetSchema.extend({
   tests: z.array(testCaseSchema).min(1).max(100),
   appliesTo: z.enum(['agent', 'all_agents']).default('agent'),
   replacesRuleId: z.string().optional(),
+  // The calling Claude session, so the approval card shows in that session and its chat.
+  _callerSessionId: z.string().optional(),
 })
 
 const proposalSchema = z.object({ proposalId: z.string().min(1) })
@@ -132,9 +134,10 @@ xAgentRules.post('/cancel', zValidator('json', proposalSchema), (c) => {
   return c.json({ ok: proposals.cancel(c.req.valid('json').proposalId, c.get('callerSlug')) })
 })
 
-xAgentRules.post('/delete', zValidator('json', z.object({ ruleId: z.string().min(1) })), async (c) => {
+xAgentRules.post('/delete', zValidator('json', z.object({ ruleId: z.string().min(1), _callerSessionId: z.string().optional() })), async (c) => {
   const callerSlug = c.get('callerSlug')
-  const existing = await getRule(c.req.valid('json').ruleId)
+  const { ruleId, _callerSessionId } = c.req.valid('json')
+  const existing = await getRule(ruleId)
   const target = existing ? ruleTarget(existing.rule) : null
   if (!existing || !target || !await agentCanUseTarget(callerSlug, target)
     || (existing.rule.agentSlug !== null && existing.rule.agentSlug !== callerSlug)) {
@@ -179,6 +182,7 @@ xAgentRules.post('/delete', zValidator('json', z.object({ ruleId: z.string().min
         scopeDescriptions: {},
         endpointDescription: `Delete rule "${rule.name}" on ${context.name}?`,
         ruleProposal: proposal,
+        callerSessionId: _callerSessionId,
       }, raise), { signal })).decision
     } catch {
       await auditRuleDecision({ proposal, approved: false, agentSlug: callerSlug, via: 'timeout' })
@@ -290,6 +294,7 @@ async function proposeRule({ callerSlug, body, target, context, replaces, signal
         ? `Update rule "${prepared.name}" on ${context.name}?`
         : `Add rule "${prepared.name}" on ${context.name}?`,
       ruleProposal: proposal,
+      callerSessionId: body._callerSessionId,
     }, raise), { signal })).decision
   } catch {
     await auditRuleDecision({ proposal, approved: false, agentSlug: callerSlug, via: 'timeout' })

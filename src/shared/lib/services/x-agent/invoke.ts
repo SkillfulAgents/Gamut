@@ -329,8 +329,6 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
   const policy = await checkCallerPolicy(caller, 'invoke', targetSlug, target.name, {
     preview: prompt.slice(0, 200),
     fileTransfer: attachments.length ? { kind: 'send', paths: attachments } : undefined,
-    // Shows the review in the calling session, so a chat can answer it.
-    callerSessionId,
     savedDecision,
     runtime,
   })
