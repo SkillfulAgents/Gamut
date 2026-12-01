@@ -125,8 +125,9 @@ describe('Teams visuals in agent replies', () => {
     microsoft.containerStatus.mockResolvedValue({ status: 'running' })
     microsoft.containerFetch.mockResolvedValue(new Response(null, { status: 404 }))
     await deliverMarkdown(connector, record.agentSlug, chatId, '![Screenshot](/workspace/screenshot.png)', {})
-    const [attachment] = microsoft.send.mock.lastCall?.[2].attachments
-    expect(attachment).toMatchObject({ contentType: 'application/vnd.microsoft.teams.card.file.consent', name: 'screenshot.png', content: { sizeInBytes: original.length } })
+    expect(microsoft.send.mock.lastCall?.[2].attachments).toMatchObject([{
+      contentType: 'application/vnd.microsoft.teams.card.file.consent', name: 'screenshot.png', content: { sizeInBytes: original.length },
+    }])
   })
 
   it('keeps an unsupported channel image as its source without reporting an incident', async () => {
