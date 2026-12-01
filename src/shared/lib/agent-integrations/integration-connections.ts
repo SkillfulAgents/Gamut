@@ -1,5 +1,6 @@
 import { getAgentIntegration } from '../services/agent-integration-service'
 import { agentIntegrationManager } from './agent-integration-manager'
+import { integrationRelays } from './relay-transport'
 import type { IntegrationTransport } from './transport'
 import type { IntegrationToolInvocation } from './types'
 
@@ -24,6 +25,8 @@ export interface IntegrationConnections {
   clearSessionById(sessionId: string): Promise<void>
   notifyAccessApproved(integrationId: string, externalId: string): Promise<void>
   releaseExternalSession(integrationId: string, externalId: string): Promise<void>
+  /** A deleted integration's registration with the webhook relay ends: what was already claimed for it is discarded. */
+  removeRelayRegistration(id: string): Promise<void>
   isIntegrationConnected(id: string): Promise<boolean>
   /** The path the live connection runs on, if it has one and reports it. */
   integrationTransport(id: string): Promise<IntegrationTransport | null>
@@ -56,6 +59,7 @@ export const localIntegrationConnections: IntegrationConnections = {
   clearSessionById: (sessionId) => agentIntegrationManager.clearSessionById(sessionId),
   notifyAccessApproved: (integrationId, externalId) => agentIntegrationManager.notifyAccessApproved(integrationId, externalId),
   releaseExternalSession: (integrationId, externalId) => agentIntegrationManager.releaseExternalSession(integrationId, externalId),
+  removeRelayRegistration: async (id) => integrationRelays.remove(id),
   isIntegrationConnected: async (id) => agentIntegrationManager.isIntegrationConnected(id),
   integrationTransport: async (id) => agentIntegrationManager.integrationTransport(id),
 
