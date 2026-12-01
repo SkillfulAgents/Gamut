@@ -668,6 +668,35 @@ Instructions`
     const frontmatterName = async (slug: string) =>
       (await getAgentInstructionsContent(slug))?.match(/^name: (.*)$/m)?.[1]
 
+    it('keeps the actor released when its agent is deleted during a rename', async () => {
+      const slug = 'test-agent'
+      await createTestAgent(slug, SAMPLE_INSTRUCTIONS)
+      const locked = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const locks = agentRegistry.get(slug).locks
+      const acquire = locks.acquire.bind(locks)
+      const release = vi.spyOn(locks, 'release')
+      vi.spyOn(locks, 'acquire').mockImplementationOnce(async (key) => {
+        const token = await acquire(key)
+        locked.resolve()
+        await resume.promise
+        return token
+      })
+
+      const rename = updateAgent(slug, { name: 'Renamed' })
+      await locked.promise
+      try {
+        expect(await deleteAgent(slug)).toBe(true)
+        expect(agentRegistry.peek(slug)).toBeUndefined()
+      } finally {
+        resume.resolve()
+      }
+      expect(await rename).toBeNull()
+      expect(await agents.get(slug)).toBeNull()
+      expect(release).toHaveBeenCalledWith('identity', expect.any(String))
+      expect(agentRegistry.peek(slug)).toBeUndefined()
+    })
+
     it('leaves the old identity in the row and the document when the projection write fails', async () => {
       await createTestAgent('test-agent', SAMPLE_INSTRUCTIONS)
       const before = await getAgentInstructionsContent('test-agent')

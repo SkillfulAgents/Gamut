@@ -25,6 +25,8 @@ function lazyGroup<T extends object>(owner: () => T, groups: Partial<T> = {}): T
 
 /** Only the record's fields are enumerable, so spreading or serializing an agent carries plain data. */
 class AgentMethods implements AgentOperations {
+  #lockOwner?: AgentActor['locks']
+
   constructor(readonly slug: string) {}
 
   private actor(): AgentActor { return agentRegistry.get(this.slug) }
@@ -44,7 +46,10 @@ class AgentMethods implements AgentOperations {
   }
   get memories() { return lazyGroup(() => this.actor().memories) }
   get config() { return lazyGroup(() => this.actor().config) }
-  get locks() { return lazyGroup(() => this.actor().locks) }
+  get locks() {
+    // Release a token on the actor that granted it, even if deletion has since evicted that actor.
+    return lazyGroup(() => this.#lockOwner ??= this.actor().locks)
+  }
   get widgets() { return lazyGroup(() => this.actor().widgets) }
   get mcpSessions() { return lazyGroup(() => this.actor().mcpSessions) }
   get volumeUploads() { return lazyGroup(() => this.actor().volumeUploads) }

@@ -102,8 +102,9 @@ describe('lazy agent references', () => {
     const status = vi.fn(async () => ({ status: 'stopped' }))
     const ready = vi.fn(async () => {})
     const getReview = vi.fn(async () => null)
+    const locks = { tryAcquire: vi.fn(async () => 'token'), release: vi.fn(async () => {}) }
     const make = vi.fn((slug: string) => ({
-      slug, ready, container: { status }, inputs: { reviews: { get: getReview } }, dispose: vi.fn(),
+      slug, ready, locks, container: { status }, inputs: { reviews: { get: getReview } }, dispose: vi.fn(),
     }) as unknown as AgentActor)
     _resetAgentRegistryForTest(make)
     try {
@@ -111,6 +112,7 @@ describe('lazy agent references', () => {
       await catalog.insert({ slug: 'b', name: 'Ben', createdAt: new Date(0) })
       const [a, b] = await catalog.list()
       const { ready: initialize } = a
+      const { tryAcquire } = a.locks
       const { get: readReview } = a.inputs.reviews
       const { status: readStatus } = a.container
       expect(Object.keys(b).sort()).toEqual(['avatar', 'createdAt', 'name', 'placement', 'slug'])
@@ -126,9 +128,13 @@ describe('lazy agent references', () => {
       expect(getReview).toHaveBeenCalledWith('r1')
       expect(make.mock.calls).toEqual([['a']])
       expect(status).toHaveBeenCalledTimes(2)
+      const token = await tryAcquire('test-lock')
       await catalog.remove('a')
       expect(await catalog.get('a')).toBeNull()
       expect(make.mock.results[0].value.dispose).toHaveBeenCalledOnce()
+      await a.locks.release('test-lock', token!)
+      expect(locks.release).toHaveBeenCalledWith('test-lock', token)
+      expect(make).toHaveBeenCalledTimes(1)
     } finally {
       _resetAgentRegistryForTest()
     }

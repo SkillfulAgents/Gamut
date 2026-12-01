@@ -19,7 +19,6 @@ import { normalizeWorkspacePath } from '@shared/lib/agent-actor/workspace-path'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import type { TodoRow } from '@shared/lib/db/schema'
 import { assertConnectionSelectionAccess } from '@shared/lib/llm-provider/connection-runtime'
-import { agentExists } from '@shared/lib/services/agent-service'
 import { listPendingWakesByAgent } from '@shared/lib/services/scheduled-task-service'
 import {
   addSessionTodo,
@@ -157,8 +156,14 @@ async function parseBody<T extends z.ZodType>(c: Context, schema: T): Promise<z.
 }
 
 /** An agent a draft may be given to: one that exists and that this person can see. */
-async function canAssign(c: Context, agentSlug: string): Promise<boolean> {
-  return (await agentExists(agentSlug)) && (await getReadableAgentIds(c, [agentSlug])).has(agentSlug)
+async function getAssignableAgent(c: Context, agentSlug: string): Promise<AgentReference | null> {
+  const readable = await getReadableAgentIds(c, [agentSlug])
+  return readable.has(agentSlug) ? agents.get(agentSlug) : null
+}
+
+async function agentWithSession(agentSlug: string, sessionId: string): Promise<AgentReference | null> {
+  const agent = await agents.get(agentSlug)
+  return agent && await agent.sessions.isKnown(sessionId) ? agent : null
 }
 
 /**
@@ -191,7 +196,7 @@ todosRouter.get('/', async (c) => {
 todosRouter.post('/', async (c) => {
   const input = await parseBody(c, createTodoSchema)
   if (!input) return c.json({ error: 'Invalid todo' }, 400)
-  if (input.agentSlug && !(await canAssign(c, input.agentSlug))) {
+  if (input.agentSlug && !(await getAssignableAgent(c, input.agentSlug))) {
     return c.json({ error: 'Agent not found' }, 404)
   }
   const refusal = await connectionRefusal(input.llmProviderId)
@@ -207,7 +212,7 @@ todosRouter.post('/sessions', async (c) => {
   const input = await parseBody(c, addSessionTodoSchema)
   if (!input) return c.json({ error: 'Invalid todo' }, 400)
   const readable = await getReadableAgentIds(c, [input.agentSlug])
-  if (!readable.has(input.agentSlug) || !(await (await agents.require(input.agentSlug)).sessions.isKnown(input.sessionId))) {
+  if (!readable.has(input.agentSlug) || !(await agentWithSession(input.agentSlug, input.sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
   const result = await addSessionTodo(getCurrentUserId(c), input)
@@ -219,7 +224,7 @@ todosRouter.post('/sessions', async (c) => {
 todosRouter.patch('/:id', async (c) => {
   const patch = await parseBody(c, updateTodoSchema)
   if (!patch) return c.json({ error: 'Invalid todo' }, 400)
-  if (patch.agentSlug && !(await canAssign(c, patch.agentSlug))) {
+  if (patch.agentSlug && !(await getAssignableAgent(c, patch.agentSlug))) {
     return c.json({ error: 'Agent not found' }, 404)
   }
   const userId = getCurrentUserId(c)
@@ -229,9 +234,9 @@ todosRouter.patch('/:id', async (c) => {
   const refusal = await connectionRefusal(patch.llmProviderId, before.llmProviderId)
   if (refusal) return refusal
   // Attachments live in the agent's workspace, so the agent is fixed while there are any.
-  const agent = patch.newAgent ? null : patch.agentSlug !== undefined ? patch.agentSlug : before.agentSlug
+  const agentSlug = patch.newAgent ? null : patch.agentSlug !== undefined ? patch.agentSlug : before.agentSlug
   const stored = parseTodoAttachments(before.attachments)
-  if (agent !== before.agentSlug && stored.length > 0) {
+  if (agentSlug !== before.agentSlug && stored.length > 0) {
     return c.json({ error: 'Remove attached files to change the agent' }, 409)
   }
   // Only what is new is checked: a stored file that has since gone must not block removing it or typing.
@@ -239,10 +244,11 @@ todosRouter.patch('/:id', async (c) => {
   // The list applies only over the stored list it was checked against.
   const checked = patch.attachments ? before.attachments : undefined
   if (added.length > 0) {
-    if (!agent || !(await canAssign(c, agent))) return c.json({ error: 'Pick an agent to attach files' }, 400)
+    const agent = agentSlug ? await getAssignableAgent(c, agentSlug) : null
+    if (!agent) return c.json({ error: 'Pick an agent to attach files' }, 400)
     if (!(await allUploaded(agent, added))) return c.json({ error: 'Invalid attachment' }, 400)
     // Sent with the list, the agent is part of the write's condition: the list cannot land on another agent.
-    return respond(c, await updateDraft(userId, id, { ...patch, agentSlug: agent }, checked))
+    return respond(c, await updateDraft(userId, id, { ...patch, agentSlug: agent.slug }, checked))
   }
   return respond(c, await updateDraft(userId, id, patch, checked))
 })
@@ -259,7 +265,7 @@ todosRouter.post('/:id/claim', async (c) => {
   if (todo.status !== 'draft' || !todo.agentSlug) {
     return c.json({ error: 'Only a draft with an agent can be started' }, 409)
   }
-  if (!(await canAssign(c, todo.agentSlug))) return c.json({ error: 'Agent not found' }, 404)
+  if (!(await getAssignableAgent(c, todo.agentSlug))) return c.json({ error: 'Agent not found' }, 404)
   const result = await claimStart(userId, todo.id, todo.agentSlug)
   if (!result.ok) {
     return result.reason === 'not_found'
@@ -288,7 +294,7 @@ todosRouter.post('/:id/start', async (c) => {
     return c.json({ error: 'Only a draft with an agent can be started' }, 409)
   }
   const readable = await getReadableAgentIds(c, [todo.agentSlug])
-  if (!readable.has(todo.agentSlug) || !(await (await agents.require(todo.agentSlug)).sessions.isKnown(input.sessionId))) {
+  if (!readable.has(todo.agentSlug) || !(await agentWithSession(todo.agentSlug, input.sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
   return respond(c, await startTodo(userId, todo.id, todo.agentSlug, input.sessionId, input.claim))
@@ -311,9 +317,9 @@ todosRouter.post('/:id/title', async (c) => {
   const todo = await getTodo(userId, c.req.param('id'))
   if (todo && todo.status !== 'draft' && todo.agentSlug && todo.sessionId) {
     if (!(await canUseAgent(c, todo.agentSlug))) return c.json({ error: 'Forbidden' }, 403)
-    const sessions = (await agents.require(todo.agentSlug)).sessions
-    if (await sessions.isKnown(todo.sessionId)) {
-      await sessions.rename(todo.sessionId, input.title)
+    const agent = await agentWithSession(todo.agentSlug, todo.sessionId)
+    if (agent) {
+      await agent.sessions.rename(todo.sessionId, input.title)
       return c.json(await viewOf(c, todo))
     }
   }
@@ -337,8 +343,7 @@ function uploadRelative(raw: string): string | null {
 }
 
 /** Every file and folder is an upload in the agent's workspace. A mount is bound at Start. */
-async function allUploaded(agentSlug: string, list: TodoAttachment[]): Promise<boolean> {
-  const files = (await agents.require(agentSlug)).files
+async function allUploaded({ files }: AgentReference, list: TodoAttachment[]): Promise<boolean> {
   for (const att of list) {
     if (att.kind === 'mount') continue
     const rel = uploadRelative(att.path)
