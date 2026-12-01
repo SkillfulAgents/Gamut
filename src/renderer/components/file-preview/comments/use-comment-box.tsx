@@ -55,7 +55,7 @@ export function useCommentBox(
   filePath: string,
   agentSlug: string,
   onAdd?: (comment: FileCommentContent) => void,
-): { box: ReactNode; open: (at?: Situation) => void; enabled: boolean; isOpen: boolean } {
+): { box: ReactNode; open: (at?: Situation) => void; clickAt: (at: PointerAt) => void; enabled: boolean; isOpen: boolean } {
   const { commentsEnabled, commentsFor } = useFilePreview()
   const enabled = !!commentsEnabled && surface != null
   const [pending, setPending] = useState<Pending | null>(null)
@@ -128,6 +128,12 @@ export function useCommentBox(
     if (!latest.current.pending) begin(at ? [at, { on: 'elsewhere' }] : [{ on: 'elsewhere' }], false)
   }, [begin])
 
+  // A canvas viewer can resolve the clicked element in a worker before opening the box.
+  const clickAt = useCallback((at: PointerAt) => {
+    if (latest.current.pending) refine(at, true)
+    else begin([at], false)
+  }, [begin, refine])
+
   useEffect(() => {
     if (!enabled) return
     const inFile = (target: EventTarget | null): target is Element =>
@@ -136,8 +142,7 @@ export function useCommentBox(
     const onClick = (e: MouseEvent) => {
       if (!inFile(e.target) || e.target.closest(OWN_UI)) return
       const at: PointerAt = { on: 'click', target: e.target, clientX: e.clientX, clientY: e.clientY }
-      if (latest.current.pending) refine(at, true)
-      else begin([at], false)
+      clickAt(at)
     }
     const onPointerMove = (e: PointerEvent | MouseEvent) => {
       pointer.current = inFile(e.target) ? { on: 'mouse', target: e.target, clientX: e.clientX, clientY: e.clientY } : null
@@ -201,7 +206,7 @@ export function useCommentBox(
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keydown', onKeyDownTargeted, true)
     }
-  }, [enabled, containerRef, begin, refine, close])
+  }, [enabled, containerRef, begin, clickAt, close])
 
   const comments = commentsFor(filePath, agentSlug)
   const box = enabled && surface && (
@@ -224,7 +229,7 @@ export function useCommentBox(
     </>
   )
 
-  return { box, open, enabled, isOpen: pending != null }
+  return { box, open, clickAt, enabled, isOpen: pending != null }
 }
 
 /** The same markers at the same places: nothing to redraw. */

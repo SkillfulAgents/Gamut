@@ -16,6 +16,7 @@ const CONTAINER_CAPABILITY: Record<string, string[]> = {
   image: [],
   markdown: [],
   pdf: ['poppler-utils'],
+  pptx: ['unzip'],
   text: [],
   video: ['ffmpeg'],
 }

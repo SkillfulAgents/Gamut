@@ -13,6 +13,7 @@ import { lazyWithReload } from '@renderer/lib/lazy-with-reload'
 
 const PdfRenderer = lazyWithReload(() => import('./pdf-renderer').then(m => ({ default: m.PdfRenderer })))
 const ArchiveRenderer = lazyWithReload(() => import('./archive-renderer').then(m => ({ default: m.ArchiveRenderer })))
+const PptxRenderer = lazyWithReload(() => import('./pptx-renderer').then(m => ({ default: m.PptxRenderer })))
 
 export const LAZY_FALLBACK = (
   <div className="flex items-center justify-center py-12">
@@ -52,6 +53,13 @@ export function FileRenderer({
 
     case 'image':
       return <ImageRenderer key={filePath} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
+
+    case 'pptx':
+      return (
+        <Suspense fallback={LAZY_FALLBACK}>
+          <PptxRenderer key={`${filePath}:${fileUrl}`} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
+        </Suspense>
+      )
 
     case 'video':
       return <VideoRenderer key={`${filePath}:${fileUrl}`} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />

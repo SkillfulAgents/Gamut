@@ -2,6 +2,7 @@ import { cellKind } from './cell'
 import { pointKind } from './point'
 import { textKind } from './text'
 import { timeKind } from './time'
+import { slideKind } from './slide'
 import type { AnchorKindSpec, Part } from './types'
 
 /** Default: a comment on the whole file, or on the whole part when the viewer shows one. */
@@ -19,6 +20,7 @@ export const ANCHOR_KINDS = {
   cell: cellKind,
   text: textKind,
   time: timeKind,
+  slide: slideKind,
   point: pointKind,
   file: fileKind,
 }

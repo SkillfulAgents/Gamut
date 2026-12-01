@@ -11,6 +11,9 @@ const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'ut
 const analyticsConfig = JSON.parse(readFileSync(path.resolve(__dirname, 'src/shared/lib/analytics/config.json'), 'utf-8'))
 const viteCacheDir = process.env.VITE_CACHE_DIR ? path.resolve(__dirname, process.env.VITE_CACHE_DIR) : undefined
 
+// Office files come from the API. Fetch their optional rendering engine when a file opens.
+const officeAssets = new Set<string>()
+
 export default defineConfig({
   cacheDir: viteCacheDir,
   define: {
@@ -26,9 +29,20 @@ export default defineConfig({
   },
   plugins: [
     react(),
+    {
+      name: 'office-preview-assets',
+      apply: 'build',
+      generateBundle(_options, bundle) {
+        officeAssets.clear()
+        for (const [name, entry] of Object.entries(bundle)) {
+          const sources = entry.type === 'chunk' ? entry.moduleIds : entry.originalFileNames
+          if (sources.length && sources.every(id => id.includes('/@silurus/ooxml/'))) officeAssets.add(name)
+        }
+      },
+    },
     // Web-only precaching service worker (this config never builds the Electron
     // renderer — that's electron.vite.config.ts). After first paint the SW pulls
-    // the FULL hashed asset set in the background, so:
+    // the app shell and its hashed UI assets in the background, so:
     //  - lazy route chunks are already local when a surface is first visited
     //    (instant navigation; unvisited surfaces survive flaky/offline networks)
     //  - each deploy activates as one atomic asset set — a stale open tab keeps
@@ -65,7 +79,7 @@ export default defineConfig({
         // facts would leave every installed worker serving the old ones.
         manifestTransforms: [
           (entries) => ({
-            manifest: entries.map((entry) =>
+            manifest: entries.filter(entry => !officeAssets.has(entry.url)).map((entry) =>
               entry.url === 'index.html'
                 ? { ...entry, revision: `${entry.revision}-${SERVER_FACTS_REVISION_PLACEHOLDER}` }
                 : entry,
@@ -205,7 +219,7 @@ export default defineConfig({
     },
   },
   root: './src/renderer',
-  optimizeDeps: { esbuildOptions: { plugins: [monacoOptimizerPlugin] } },
+  optimizeDeps: { exclude: ['@silurus/ooxml'], esbuildOptions: { plugins: [monacoOptimizerPlugin] } },
   // outDir sits OUTSIDE the Vite root, so Vite does not clean it by default —
   // consecutive builds would accumulate old hashed chunks, and the SW precache
   // manifest globs the output dir, so stale generations would be precached as
