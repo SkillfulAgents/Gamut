@@ -120,3 +120,32 @@ describe('UserProvider identity isolation', () => {
     await waitFor(() => expect(generations.at(-1)).not.toBe(first))
   })
 })
+
+describe('UserProvider agent roles', () => {
+  it('keeps the roles it had when a refetch answers with an error status, and retries', async () => {
+    let rolesRequests = 0
+    state.apiFetch.mockImplementation(async (path: string) => {
+      if (path === '/api/agents') return json([{ slug: 'agent-a', displaySlug: 'alpha-agent-a' }])
+      if (path !== '/api/agents/my-roles') throw new Error(`Unexpected API request: ${path}`)
+      rolesRequests += 1
+      return rolesRequests === 2
+        ? new Response(JSON.stringify({ error: 'cloud_workspace_unreachable' }), { status: 502 })
+        : json({ roles: { 'agent-a': { role: 'owner', memberCount: 1 } } })
+    })
+    const seen: boolean[] = []
+    function Probe() {
+      const { canUseAgent, rolesReady } = useUser()
+      const canUse = canUseAgent('agent-a')
+      useEffect(() => { if (rolesReady) seen.push(canUse) }, [rolesReady, canUse])
+      return <div data-testid="access">{canUse ? 'allowed' : 'denied'}</div>
+    }
+    render(<QueryClientProvider client={client}><UserProvider><AuthGate><Probe /></AuthGate></UserProvider></QueryClientProvider>)
+    await screen.findByText('allowed')
+
+    await act(async () => { await client.invalidateQueries({ queryKey: ['my-agent-roles'] }) })
+
+    expect(rolesRequests).toBe(3)
+    expect(screen.getByTestId('access')).toHaveTextContent('allowed')
+    expect(seen).toEqual([true])
+  })
+})
