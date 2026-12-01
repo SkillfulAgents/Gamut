@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { background } from '@shared/lib/background'
 import { passkeySchema, type Passkey } from './vault-schemas'
 import { passkeyWorksOn, savePasskey, type VaultAccount } from './vault-service'
@@ -34,8 +34,8 @@ interface Recording {
 
 const recordings = new Map<string, Recording>()
 
-function post(agentSlug: string, path: string, body: Record<string, unknown>): Promise<Response> {
-  return agentRegistry.get(agentSlug).container.fetch(path, {
+async function post(agentSlug: string, path: string, body: Record<string, unknown>): Promise<Response> {
+  return (await agents.require(agentSlug)).container.fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -88,7 +88,7 @@ async function watchCreated(recording: Recording, key: string): Promise<void> {
       }
       if (recording.stopped) return
       // The tab let go (the time is up, the browser went, a sign-in's passkeys replaced it): nothing more comes.
-      const state = stateSchema.safeParse(await (await agentRegistry.get(agentSlug).container.fetch('/browser/passkey/state')).json().catch(() => null))
+      const state = stateSchema.safeParse(await (await (await agents.require(agentSlug)).container.fetch('/browser/passkey/state')).json().catch(() => null))
       if (!state.success || !state.data.armed || state.data.mode !== 'record') return
     }
   } catch (error) {

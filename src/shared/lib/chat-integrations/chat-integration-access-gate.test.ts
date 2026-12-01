@@ -1,3 +1,4 @@
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { testDeliveryAttempt } from '../agent-integrations/testing/delivery-attempt'
 import type { IntegrationRoute } from '../agent-integrations/types'
 import type { DeliveryAttempt } from '../agent-integrations/delivery-queue'
@@ -158,6 +159,7 @@ describe('chat-integration inbound access gate', () => {
     testSqlite = new Database(':memory:')
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
+    await seedAgents(testDb, 'test-agent')
     seedIntegration(true)
 
     // The spend-stop stub rejects ensureRunning, which the handler logs via
@@ -332,6 +334,7 @@ describe('chat-integration callback access gate', () => {
     testSqlite = new Database(':memory:')
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
+    await seedAgents(testDb, 'test-agent')
     seedIntegration(true)
 
     mockSubmitReview.mockReset()

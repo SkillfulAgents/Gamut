@@ -41,7 +41,8 @@ vi.mock('../config/settings', async original => ({
 vi.mock('@shared/lib/agent-integrations/registry', () => ({ agentIntegrationRegistry: { listAvailableDefinitions: async () => [] } }))
 vi.mock('./host-token-store', () => ({ getOrCreateHostToken: async () => 'host-test-token' }))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: { get: () => ({
+  agents: {
+    require: () => ({
     sessions: {
       metadata: async () => { state.reads.push('metadata'); return state.metadata },
       updateMetadata: async (_id: string, patch: typeof state.metadata) => {
@@ -50,7 +51,8 @@ vi.mock('@shared/lib/agent-actor', () => ({
       },
     },
     config: { get: async () => { state.reads.push('preferences'); return state.preferences } },
-  }) },
+  }),
+  },
 }))
 import { BaseContainerClient } from './base-container-client'
 import { findAgentRuntimeError } from '../agent-runtime-errors/agent-runtime-error'

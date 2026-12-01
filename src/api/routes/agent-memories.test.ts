@@ -11,7 +11,7 @@ let memories: MemoryOps
 const get = vi.fn((_slug: string) => ({ memories }))
 vi.mock('@shared/lib/agent-actor', async () => ({
   ...await import('@shared/lib/agent-actor/memory-schema'),
-  agentRegistry: { get: (slug: string) => get(slug) },
+  agents: { require: (slug: string) => get(slug) },
   get WorkspaceFileError() { return WorkspaceFileError },
 }))
 vi.mock('../middleware/auth', () => ({
@@ -19,7 +19,7 @@ vi.mock('../middleware/auth', () => ({
     if (c.req.header('x-test-role') !== 'admin') return c.json({ error: 'Forbidden' }, 403)
     return next()
   },
-  getAgentId: () => 'resolved-agent-slug',
+  getResolvedAgent: () => get('resolved-agent-slug'),
 }))
 import { agentMemoryRoutes } from './agent-memories'
 import { apiErrorHandler } from '../error-handler'

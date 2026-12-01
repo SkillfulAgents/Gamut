@@ -1,4 +1,5 @@
 // @libsql-must-pass
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
@@ -105,6 +106,7 @@ const sourceMeta = {
 describe('forkSession', () => {
   beforeEach(async () => {
     handle = await createTestDatabase()
+    await seedAgents(handle.db, 'research-agent', 'test-agent')
     vi.clearAllMocks()
     isSessionActive.mockReturnValue(false)
     sessionIsKnown.mockResolvedValue(true)

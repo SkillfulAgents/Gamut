@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { runtimeCapabilities } from '@shared/lib/facts/capabilities'
 import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
 
-vi.mock('@shared/lib/agent-actor', () => ({ agentRegistry: {}, containerHost: {} }))
+vi.mock('@shared/lib/agent-actor', () => ({ agents: { undefined }, containerHost: {} }))
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>()
   const fs = { ...actual, existsSync: () => true }

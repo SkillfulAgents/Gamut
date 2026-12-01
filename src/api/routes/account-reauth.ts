@@ -6,11 +6,11 @@ import { batch, changesOf, insertWhere } from '@shared/lib/db/batch'
 import { agentConnectedAccounts, connectedAccounts } from '@shared/lib/db/schema'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import { ownerScope } from '@shared/lib/auth/ownership'
-import { agentRegistry } from '@shared/lib/agent-actor'
+
 import { finishConnectionReplacement } from '@shared/lib/container/connection-replacement'
 import { getProvider } from '@shared/lib/account-providers/service-catalog'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
-import { AgentUser, getAgentId } from '../middleware/auth'
+import { AgentUser, getAgentId, getResolvedAgent } from '../middleware/auth'
 
 const accountReauth = new Hono()
 const replacementSchema = z.object({ accountIds: z.array(z.string().min(1)).length(1) })
@@ -25,7 +25,7 @@ accountReauth.post('/:id/reauth-request/:requestId/replace-account', AgentUser()
 
   try {
     // The actor only hands back this agent's requests; another agent's reads as absent.
-    const request = await agentRegistry.get(slug).inputs.get(requestId)
+    const request = await getResolvedAgent(c).inputs.get(requestId)
     if (request?.kind !== 'account_reauth_required') {
       return c.json({ error: 'Reconnection request is no longer available' }, 404)
     }
@@ -51,7 +51,7 @@ accountReauth.post('/:id/reauth-request/:requestId/replace-account', AgentUser()
     )).get()
     if (!mapping) return c.json({ error: 'The original account is no longer assigned to this agent' }, 409)
     // The reads above yielded; make sure the card did not settle meanwhile.
-    if ((await agentRegistry.get(slug).inputs.get(requestId))?.kind !== 'account_reauth_required') {
+    if ((await getResolvedAgent(c).inputs.get(requestId))?.kind !== 'account_reauth_required') {
       return c.json({ error: 'Reconnection request is no longer available' }, 404)
     }
 
@@ -85,7 +85,7 @@ accountReauth.post('/:id/reauth-request/:requestId/replace-account', AgentUser()
       name: getProvider(result.toolkit)?.displayName ?? result.toolkit,
       previousId: result.previousAccountId,
       replacementId: result.accountId,
-    }, () => agentRegistry.get(slug).inputs.accountReauth.settleReplaced(requestId, result.accountId))
+    }, () => getResolvedAgent(c).inputs.accountReauth.settleReplaced(requestId, result.accountId))
     return c.json({ success: true, ...recovery })
   } catch (error) {
     console.error('Failed to replace account connection:', error)

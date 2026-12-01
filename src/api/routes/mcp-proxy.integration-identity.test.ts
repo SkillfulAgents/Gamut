@@ -20,11 +20,12 @@ vi.mock('@shared/lib/proxy/policy-resolver', () => ({ resolveMcpPolicy: policy.r
 // The reviews and re-auth waits are the policy's doubles; the proxy's sessions and their locks are the agent's own.
 vi.mock('@shared/lib/agent-actor', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@shared/lib/agent-actor')>()
+  const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
   return {
     ...actual,
-    agentRegistry: {
-      get: (slug: string) => {
-        const { mcpSessions, locks } = actual.agentRegistry.get(slug)
+    agents: {
+      require: (slug: string) => {
+        const { mcpSessions, locks } = agentRegistry.get(slug)
         return { inputs: { reviews: { request: policy.review }, mcpReauth: { request: policy.reauth } }, mcpSessions, locks }
       },
     },

@@ -8,6 +8,8 @@
  * event.
  */
 vi.mock('./delivery-store', async () => ({ deliveryStore: (await import('./testing/memory-delivery-store')).memoryDeliveryStore() }))
+import { agentFixture } from '../agent-actor/testing/agent-fixture'
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as schema from '@shared/lib/db/schema'
 import type { AppDatabase } from '@shared/lib/db/drivers/types'
@@ -43,6 +45,7 @@ const CHAT = 'chat-1'
 const SESSION = 'session-1'
 
 interface ManagedSession {
+  agent: ReturnType<typeof agentFixture>
   connector: AgentIntegration
   integration: AgentIntegrationRecord
   chatId: string
@@ -62,6 +65,7 @@ beforeEach(async () => {
   registerTasks(agentIntegrationManager)
   handle = await createTestDatabase()
   testDb = handle.db
+  await seedAgents(testDb, AGENT)
 })
 afterEach(async () => {
   vi.useRealTimers()
@@ -134,6 +138,7 @@ function follow(connector: AgentIntegration, integration: AgentIntegrationRecord
   const delivered: IntegrationOutput[] = []
   vi.spyOn(connector, 'deliver').mockImplementation(async (_context, output) => { delivered.push(output) })
   const session: ManagedSession = {
+    agent: agentFixture(integration.agentSlug),
     connector, integration, chatId: CHAT, sessionId: SESSION, sseUnsubscribe: null,
     context: { integration, externalId: CHAT, sessionId: SESSION },
   }

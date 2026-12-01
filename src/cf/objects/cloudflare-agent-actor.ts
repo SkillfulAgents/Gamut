@@ -115,7 +115,7 @@ type OpAt<T, P extends string> = P extends `${infer K}.${infer Rest}` ? (K exten
 
 /**
  * The agent's actor in every isolate: the entry point registers it as the actor its agents run as
- * (`initializeAgentRegistry((slug) => new CloudflareAgentActor(slug, env))`). It is a thin shim
+ * (`initializeAgentActors((slug) => new CloudflareAgentActor(slug, env))`). It is a thin shim
  * and holds nothing of the agent. Every op below is one call to the agent's own object, reached
  * through `env.AGENT` on the code `env.VERSION` names, which runs it on the actor the object
  * holds. Inside that object a call goes straight to that actor, with no call to itself. Chosen at

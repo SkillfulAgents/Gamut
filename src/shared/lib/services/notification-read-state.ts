@@ -2,7 +2,7 @@ import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import pLimit from 'p-limit'
 import { db } from '../db'
 import { notifications } from '../db/schema'
-import { agentRegistry } from '../agent-actor'
+import { agents as catalog } from '../agent-actor'
 import { agentNotificationPreview } from '../notifications/agent-notification-preview'
 import type { NotificationReadState, NotificationReadTarget } from '../notifications/read-state-schema'
 import {
@@ -35,7 +35,7 @@ export async function notificationReadState(slugs: string[], viewerId?: string):
   ])
   const limit = pLimit(5)
   const agents = await Promise.all(slugs.map(slug => limit(async () => {
-    const actor = agentRegistry.get(slug)
+    const actor = await catalog.require(slug)
     const [summary, live] = await Promise.all([actor.sessions.summary(), actor.live()])
     const { metadata } = summary
     const markedIds = marked.get(slug) ?? new Set<string>()

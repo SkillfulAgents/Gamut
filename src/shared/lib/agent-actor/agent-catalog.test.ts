@@ -16,7 +16,8 @@ import { createAgentCatalog, existingAgentSlugsQuery, resolveAgentRecordWithRole
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
 import * as avatarAssignment from './agent-avatar'
 import { AGENT_ID_LENGTH, ensureDirectory, getAgentDir, getAgentInstructionsPath } from '@shared/lib/utils/file-storage'
-import type { AgentCatalog } from './types'
+import { _resetAgentRegistryForTest } from './registry'
+import type { AgentActor, AgentCatalog } from './types'
 
 let dataDir: string
 let previousDataDir: string | undefined
@@ -96,6 +97,44 @@ describe('minting and resolving slugs', () => {
   )
 })
 
+describe('lazy agent references', () => {
+  it('materializes only on an actor method call and shares that handle across lookups', async () => {
+    const status = vi.fn(async () => ({ status: 'stopped' }))
+    const ready = vi.fn(async () => {})
+    const getReview = vi.fn(async () => null)
+    const make = vi.fn((slug: string) => ({
+      slug, ready, container: { status }, inputs: { reviews: { get: getReview } }, dispose: vi.fn(),
+    }) as unknown as AgentActor)
+    _resetAgentRegistryForTest(make)
+    try {
+      await catalog.insert({ slug: 'a', name: 'Ada', createdAt: new Date(0) })
+      await catalog.insert({ slug: 'b', name: 'Ben', createdAt: new Date(0) })
+      const [a, b] = await catalog.list()
+      const { ready: initialize } = a
+      const { get: readReview } = a.inputs.reviews
+      const { status: readStatus } = a.container
+      expect(Object.keys(b).sort()).toEqual(['avatar', 'createdAt', 'name', 'placement', 'slug'])
+      expect(JSON.stringify(b)).toContain('"name":"Ben"')
+      expect((await catalog.get('a'))?.name).toBe('Ada')
+      expect(await catalog.get('missing')).toBeNull()
+      await expect(catalog.require('missing')).rejects.toThrow('Agent not found')
+      expect(make).not.toHaveBeenCalled()
+
+      const again = await catalog.require('a')
+      await Promise.all([initialize(), readReview('r1'), readStatus(), again.container.status()])
+      expect(ready).toHaveBeenCalledOnce()
+      expect(getReview).toHaveBeenCalledWith('r1')
+      expect(make.mock.calls).toEqual([['a']])
+      expect(status).toHaveBeenCalledTimes(2)
+      await catalog.remove('a')
+      expect(await catalog.get('a')).toBeNull()
+      expect(make.mock.results[0].value.dispose).toHaveBeenCalledOnce()
+    } finally {
+      _resetAgentRegistryForTest()
+    }
+  })
+})
+
 describe('records', () => {
   it('keeps the avatar picked at creation instead of drawing one', async () => {
     const assignment = vi.spyOn(avatarAssignment, 'randomAgentAvatar')
@@ -135,8 +174,7 @@ describe('records', () => {
       slug: 'newer', name: 'Newer', description: 'The newer one', createdAt: new Date('2026-02-01T00:00:00Z'),
     })
 
-    expect(await catalog.list()).toEqual(['newer', 'older'])
-    expect((await catalog.records()).map((record) => record.slug)).toEqual(['newer', 'older'])
+    expect((await catalog.list()).map((record) => record.slug)).toEqual(['newer', 'older'])
     expect(await catalog.get('newer')).toEqual({
       slug: 'newer',
       name: 'Newer',

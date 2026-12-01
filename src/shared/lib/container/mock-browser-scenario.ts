@@ -257,10 +257,10 @@ export class BrowserScenario implements MockScenario {
     // 10. Update the runtime's cached status to point to the mock WS server's port.
     //     browser-stream-proxy reads the cached status to know where to connect.
     //     The agent's actor holds the runtime. Dynamic imports: the actor package imports this one.
-    const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
+    const { agents } = await import('@shared/lib/agent-actor/agent-catalog')
     const { LocalAgentActor } = await import('@shared/lib/agent-actor/local-agent-actor')
     const agentId = client.getAgentId()
-    const actor = agentRegistry.get(agentId)
+    const actor = await agents.require(agentId)
     if (actor instanceof LocalAgentActor) actor.state.runtime().updateCachedStatus('running', mockPort)
 
     // 11. Track active browser on the mock client (for /browser/status responses)

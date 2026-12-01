@@ -24,7 +24,7 @@ import type { ObserveUnexpectedDeathInput, RuntimeFatalKind, UnexpectedDeathPlan
 import { resolveContainerModel } from './resolve-model'
 import { getAgentWorkspaceDir, getSessionJsonlPath, readJsonlFile } from '../utils/file-storage'
 import { awaitReview } from '../proxy/review-request'
-import { agentRegistry } from '../agent-actor/registry'
+import { agents } from '../agent-actor/agent-catalog'
 import { matchScopes } from '../proxy/scope-matcher'
 import { withUserReason } from '../proxy/user-reason'
 import { db } from '../db'
@@ -1656,7 +1656,7 @@ export class ProxyReviewScenario implements MockScenario {
     setTimeout(() => background(async () => {
       await seedMockConnectedAccount(accountId)
       // Fire-and-forget — the promise resolves when the user decides
-      const reviews = agentRegistry.get(agentSlug).inputs.reviews
+      const reviews = (await agents.require(agentSlug)).inputs.reviews
       background(awaitReview(reviews, (raise) => reviews.request({
         accountId,
         callerSessionId,
@@ -1736,7 +1736,7 @@ export class MixedPendingRequestsScenario implements MockScenario {
     // specs wait for all three cards independently.
     setTimeout(() => background(async () => {
       await seedMockConnectedAccount(accountId)
-      const reviews = agentRegistry.get(agentSlug).inputs.reviews
+      const reviews = (await agents.require(agentSlug)).inputs.reviews
       background(awaitReview(reviews, (raise) => reviews.request({
         accountId,
         reviewType: 'api',
@@ -1807,12 +1807,14 @@ export class XAgentReviewScenario implements MockScenario {
 
     const capturedDelay = delay
     setTimeout(() => {
-      const reviews = agentRegistry.get(agentSlug).inputs.reviews
-      background(awaitReview(reviews, (raise) => reviews.requestXAgent({
-        targetAgentSlug: this.targetAgentSlug,
-        targetAgentName: this.targetAgentName,
-        operation: this.operation,
-      }, raise)).then(({ decision }) => {
+      const review = agents.require(agentSlug).then(({ inputs: { reviews } }) =>
+        awaitReview(reviews, (raise) => reviews.requestXAgent({
+          targetAgentSlug: this.targetAgentSlug,
+          targetAgentName: this.targetAgentName,
+          operation: this.operation,
+        }, raise)),
+      )
+      background(review.then(({ decision }) => {
         client.writeJsonlEntry(sessionId, {
           type: 'user',
           message: { content: userMessage },
@@ -3792,8 +3794,8 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
     const settings = await getSettings()
     const result: SendMessageResult = { llmDefault: Boolean(settings.llmDefault) }
     if (settings.llmDefault && !options?.preserveRuntime) {
-      const { agentRegistry } = await import('../agent-actor')
-      const actor = agentRegistry.get(this.config.agentId)
+      const { agents } = await import('../agent-actor')
+      const actor = await agents.require(this.config.agentId)
       const metadata = options?.sessionMetadata !== undefined ? options.sessionMetadata : await actor.sessions.metadata(sessionId)
       const selected = await resolveSelectionHierarchyFrom(
         settings,

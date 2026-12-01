@@ -1,6 +1,6 @@
 import { getSettings, type AppSettings } from '@shared/lib/config/settings'
 import { resolveConnectionSelection, storedSelection } from '@shared/lib/llm-provider/connections'
-import { agentRegistry, ConfigDocError, updateConfigDoc } from '@shared/lib/agent-actor'
+import { agents, ConfigDocError, updateConfigDoc } from '@shared/lib/agent-actor'
 import { captureException } from '@shared/lib/error-reporting'
 import {
   agentPreferencesSchema,
@@ -13,7 +13,7 @@ import {
  * overwriting.
  */
 async function readAgentPreferencesStrict(agentSlug: string): Promise<AgentPreferences> {
-  return (await agentRegistry.get(agentSlug).config.get('preferences')) ?? {}
+  return (await (await agents.require(agentSlug)).config.get('preferences')) ?? {}
 }
 
 /**
@@ -77,7 +77,7 @@ export async function writeAgentPreferences(
   prefs: AgentPreferences
 ): Promise<void> {
   const validated = agentPreferencesSchema.parse(prefs)
-  await agentRegistry.get(agentSlug).config.put('preferences', validated)
+  await (await agents.require(agentSlug)).config.put('preferences', validated)
 }
 
 export async function updateAgentPreferences(
@@ -91,7 +91,7 @@ export async function updateAgentPreferences(
   const defaultLlmProviderId = bindsToDefault ? (await getSettings()).llmDefault?.llmProviderId : undefined
   // Serialized read-modify-write: fresh STRICT read (a corrupt document aborts
   // the update, never synthesizes {} from a parse error), merge, atomic write.
-  const updated = await updateConfigDoc(agentRegistry.get(agentSlug).config, 'preferences', (current) => {
+  const updated = await updateConfigDoc((await agents.require(agentSlug)).config, 'preferences', (current) => {
     const merged: Record<string, unknown> = { ...(current ?? {}) }
     for (const [key, value] of Object.entries(updates)) {
       if (value === null || value === undefined) {

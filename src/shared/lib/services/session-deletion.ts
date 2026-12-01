@@ -1,5 +1,5 @@
 import { and, eq } from 'drizzle-orm'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { messageAuthor } from '@shared/lib/db/schema'
@@ -19,7 +19,7 @@ import { unlinkTodosFromSessions } from './todo-service'
  * neither existed, in which case nothing else is touched.
  */
 export async function deleteSessionAndRecords(agentSlug: string, sessionId: string): Promise<boolean> {
-  if (!(await agentRegistry.get(agentSlug).sessions.delete(sessionId))) return false
+  if (!(await (await agents.require(agentSlug)).sessions.delete(sessionId))) return false
 
   // A pending wake targeting this session would otherwise fire into nothing
   // and be marked failed — cancel it alongside the session.

@@ -110,11 +110,10 @@ export default defineConfig({
           // way the current code makes them from here on. The agents' state
           // outlives the edit, and each agent that had any gets its actor again at
           // once, so what it holds is seen without waiting for a use.
-          const { agentRegistry, isAgentRegistryInitialized, reinstallAgentRegistry } = await server.ssrLoadModule(registryModule)
+          const { isAgentRegistryInitialized, reinstallAgentRegistry } = await server.ssrLoadModule(registryModule)
           const { agentStatesSurvivingReloads, createLocalAgentActor } = await server.ssrLoadModule(localAgentsModule)
           if (!isAgentRegistryInitialized(createLocalAgentActor)) {
-            reinstallAgentRegistry(createLocalAgentActor)
-            for (const slug of agentStatesSurvivingReloads.keys()) agentRegistry.get(slug)
+            reinstallAgentRegistry(createLocalAgentActor, agentStatesSurvivingReloads.keys())
           }
           // Then key custody, as the web server does: the vault seals through it.
           // Concurrent requests share one install (ensureKeyManager).

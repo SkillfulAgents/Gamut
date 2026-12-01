@@ -14,7 +14,7 @@
 
 import { getRequestDefinition } from '@shared/lib/tools/registry'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import {
   createNotification,
   deleteMessageNotifications,
@@ -142,7 +142,7 @@ class NotificationManager {
     // and before the settings check: visibility isn't a notification pref.
     if (type === 'session_waiting') {
       try {
-        await agentRegistry.get(agentSlug).sessions.promoteAutomated(sessionId)
+        await (await agents.require(agentSlug)).sessions.promoteAutomated(sessionId)
       } catch (error) {
         console.error('[NotificationManager] Failed to promote automated session:', error)
       }
@@ -236,13 +236,14 @@ class NotificationManager {
     agentSlug: string,
     options: SessionCompleteNotificationOptions,
   ): Promise<void> {
-    const meta = await agentRegistry.get(agentSlug).sessions.metadata(sessionId)
+    const { sessions } = await agents.require(agentSlug)
+    const meta = await sessions.metadata(sessionId)
     if (isHiddenAutomatedSession(meta)) {
       // A hidden run that tagged a member is shown, so the tag opens something
       // they can find. Its own completion stays muted.
       try {
         if ((await this.membersAmong(agentSlug, options.taggedUserIds ?? [])).length > 0) {
-          await agentRegistry.get(agentSlug).sessions.promoteAutomated(sessionId, meta)
+          await sessions.promoteAutomated(sessionId, meta)
         }
       } catch (error) {
         console.error('[NotificationManager] Failed to promote a session that tagged a member:', error)

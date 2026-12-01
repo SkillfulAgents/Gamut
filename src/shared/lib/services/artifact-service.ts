@@ -1,4 +1,4 @@
-import { agentRegistry, joinWorkspacePath } from '@shared/lib/agent-actor'
+import { agents, joinWorkspacePath } from '@shared/lib/agent-actor'
 import { ARTIFACT_MANIFEST_FILENAME, artifactPath, scanArtifactsIn, type ArtifactInfo } from './artifact-scan'
 
 /**
@@ -8,7 +8,8 @@ import { ARTIFACT_MANIFEST_FILENAME, artifactPath, scanArtifactsIn, type Artifac
 export async function listArtifactsFromFilesystem(
   agentSlug: string
 ): Promise<ArtifactInfo[]> {
-  return (await scanArtifactsIn(agentRegistry.get(agentSlug).files, { includeWidgets: false, agentSlug })).dashboards
+  const agent = await agents.get(agentSlug)
+  return agent ? (await scanArtifactsIn(agent.files, { includeWidgets: false, agentSlug })).dashboards : []
 }
 
 /**
@@ -32,7 +33,7 @@ export async function renameArtifactOnFilesystem(
   newName: string
 ): Promise<void> {
   const manifestPath = joinWorkspacePath(artifactDirFor(agentSlug, artifactSlug), ARTIFACT_MANIFEST_FILENAME)
-  const files = agentRegistry.get(agentSlug).files
+  const files = (await agents.require(agentSlug)).files
 
   const manifest = await files.getDoc(manifestPath)
   if (manifest === null) throw new Error(`No such file: ${manifestPath}`)
@@ -55,5 +56,5 @@ export async function deleteArtifactFromFilesystem(
   agentSlug: string,
   artifactSlug: string
 ): Promise<void> {
-  await agentRegistry.get(agentSlug).files.delete(artifactDirFor(agentSlug, artifactSlug), { recursive: true })
+  await (await agents.require(agentSlug)).files.delete(artifactDirFor(agentSlug, artifactSlug), { recursive: true })
 }

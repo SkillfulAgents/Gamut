@@ -7,7 +7,7 @@ import { requestBodyPreview } from '@shared/lib/proxy/review-display'
 import { isPreviewableContentType } from '@shared/lib/proxy/body-translation'
 import { canonicalizeTargetPath, rawRouteTail } from '@shared/lib/proxy/target-path'
 import { resolveApiPolicy } from '@shared/lib/proxy/policy-resolver'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { withUserReason } from '@shared/lib/proxy/user-reason'
 import { awaitReauth } from '@shared/lib/proxy/reauth-request'
 import { getAccountProviderByName } from '@shared/lib/account-providers'
@@ -163,7 +163,7 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
     | { ok: false; reason: 'timeout' | 'dismissed' | 'missing' | 'inactive'; dismissReason?: string }
 
   const holdForReauth = async (status: 'expired' | 'revoked'): Promise<ReauthResult> => {
-    const wait = await awaitReauth(agentRegistry.get(agentSlug).inputs.accountReauth, {
+    const wait = await awaitReauth((await agents.require(agentSlug)).inputs.accountReauth, {
       accountId,
       toolkit: account!.toolkitSlug,
       accountStatus: status,
@@ -308,7 +308,7 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
   const allowedForSession = async (policy: typeof policyResult): Promise<boolean> => {
     if (policy.decision !== 'review' || !callerSessionId) return false
     try {
-      return await agentRegistry.get(agentSlug).inputs.reviews.sessionAllows({
+      return await (await agents.require(agentSlug)).inputs.reviews.sessionAllows({
         callerSessionId,
         kind: 'api',
         targetId: accountId,
@@ -373,7 +373,7 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
     const ruleOutcomes = reviewRuleOutcomes(ruleGate.evaluations)
     const rules = reportedRules(ruleGate)
     try {
-      const reviews = agentRegistry.get(agentSlug).inputs.reviews
+      const reviews = (await agents.require(agentSlug)).inputs.reviews
       const review = await awaitReview(reviews, (raise) => reviews.request({
         accountId,
         reviewType: 'api',

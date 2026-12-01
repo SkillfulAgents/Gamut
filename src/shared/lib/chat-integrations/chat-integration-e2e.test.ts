@@ -1,3 +1,4 @@
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { MessageNotAcceptedError } from '../container/message-dispatch-error'
 /**
  * Chat integration E2E tests.
@@ -186,6 +187,7 @@ describe('Chat integration E2E', () => {
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
 
+    await seedAgents(testDb, 'test-agent', 'other-agent')
     // Fresh mock connector
     mockConnector = new MockChatAgentIntegration()
 

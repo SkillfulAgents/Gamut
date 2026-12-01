@@ -14,7 +14,7 @@
 import { Hono, type Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
-import { agentCatalog } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { background } from '@shared/lib/background'
 import { getIntegrationSession } from '@shared/lib/agent-integrations/store'
 import { getAgentIntegration } from '@shared/lib/services/agent-integration-service'
@@ -53,7 +53,7 @@ router.get('/:meetingId', async (c) => {
   // request; the bot usually takes longer to get into the call than that takes.
   const sessionId = meeting.sessionId ?? (await getIntegrationSession(meeting.integrationId, meeting.id))?.sessionId
   if (!sessionId) return c.json({ error: 'The agent is still preparing', retryAfterMs: 2000 }, 503)
-  const agent = await agentCatalog.get(meeting.agentSlug)
+  const agent = await agents.get(meeting.agentSlug)
   // The page is only ever loaded over https (the bot is on the internet); the
   // cookie outlives any meeting and dies with the meeting's row regardless.
   c.header('Set-Cookie', participantCookieHeader(participantCookieValue(meeting.id, c.req.query('token')!), { secure: true, maxAgeSeconds: MAX_MEETING_AGE_MS / 1000 }))

@@ -22,7 +22,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { z } from 'zod'
 import { zValidator } from '@hono/zod-validator'
 import { requireAgentCaller } from '../middleware/agent-caller'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { auditRuleChange, auditRuleDecision } from '@shared/lib/proxy/rules/audit-events'
 import { createRule, addRuleVersion, deleteRule, getRule, listRules, toRuleView, type RuleTarget } from '@shared/lib/proxy/rules/store'
 import { agentCanUseTarget, coverageLabels, loadTargetContext, prepareDraft, type TargetContext } from '@shared/lib/proxy/rules/service'
@@ -168,7 +168,7 @@ xAgentRules.post('/delete', zValidator('json', z.object({ ruleId: z.string().min
     }
     let decision: 'allow' | 'deny'
     try {
-      const reviews = agentRegistry.get(callerSlug).inputs.reviews
+      const reviews = (await agents.require(callerSlug)).inputs.reviews
       decision = (await awaitReview(reviews, (raise) => reviews.request({
         accountId: target.targetId,
         reviewType: target.kind,
@@ -277,7 +277,7 @@ async function proposeRule({ callerSlug, body, target, context, replaces, signal
 
   let decision: 'allow' | 'deny'
   try {
-    const reviews = agentRegistry.get(callerSlug).inputs.reviews
+    const reviews = (await agents.require(callerSlug)).inputs.reviews
     decision = (await awaitReview(reviews, (raise) => reviews.request({
       accountId: body.targetId,
       reviewType: body.kind,

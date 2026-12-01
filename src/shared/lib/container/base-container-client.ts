@@ -108,8 +108,8 @@ const COMMON_BINARY_PATHS: Record<string, string[]> = {
  */
 async function recordSessionRuntime(agentId: string, sessionId: string, runtime: ConnectionRuntime): Promise<void> {
   try {
-    const { agentRegistry } = await import('@shared/lib/agent-actor')
-    await agentRegistry.get(agentId).sessions.recordRuntime(sessionId, { provider: runtime.provider })
+    const { agents } = await import('@shared/lib/agent-actor')
+    await (await agents.require(agentId)).sessions.recordRuntime(sessionId, { provider: runtime.provider })
   } catch (error) {
     console.error(`[ContainerClient] Could not record the runtime of session ${sessionId}:`, error)
   }
@@ -1654,8 +1654,8 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     const result: SendMessageResult = { llmDefault: Boolean(settings.llmDefault) }
     if (!preserveRuntime) {
       try {
-        const { agentRegistry } = await import('@shared/lib/agent-actor')
-        const actor = agentRegistry.get(this.config.agentId)
+        const { agents } = await import('@shared/lib/agent-actor')
+        const actor = await agents.require(this.config.agentId)
         const metadata = options?.sessionMetadata !== undefined ? options.sessionMetadata : await actor.sessions.metadata(sessionId)
         const selected = await resolveSelectionHierarchyFrom(
           settings,

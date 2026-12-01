@@ -50,8 +50,8 @@ vi.mock('../middleware/auth', () => ({
   },
 }))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: {
-    get: () => ({
+  agents: {
+    require: () => ({
       sessions: {
         isKnown: () => state.wrap('known', state.known),
         metadata: () => state.wrap('metadata', state.metadata),
@@ -63,7 +63,7 @@ vi.mock('@shared/lib/agent-actor', () => ({
 }))
 import routes from './llm-runtime'
 import { IsAgent } from '../middleware/auth'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { getSettings } from '@shared/lib/config/settings'
 import { CredentialRefreshError } from '../../../agent-container/src/credential-refresh-error'
 import { resolveConnectionCredential } from '@shared/lib/llm-provider/connection-credentials'
@@ -91,7 +91,7 @@ sequential.post('/resolve', async function sequentialResolve(c) {
   if (!parsed.success) return c.json({ error: 'Invalid credential request' }, 400)
   const input = parsed.data
   const slug = c.get('agentSlug' as never) as string
-  const actor = agentRegistry.get(slug)
+  const actor = await agents.require(slug)
   if (!(await actor.sessions.isKnown(input.sessionId)))
     return c.json({ error: 'Session not found' }, 404)
   const metadata = await actor.sessions.metadata(input.sessionId)

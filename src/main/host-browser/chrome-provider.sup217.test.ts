@@ -19,6 +19,9 @@ import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
 
 // Hoisted shared mock state — referenced by the vi.mock factories (which are
 // hoisted above the imports) and by the tests.
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent1'))
+
 const h = vi.hoisted(() => {
   const listenCalls: Array<{ port: unknown; host: unknown }> = []
   const killedPids: number[] = []

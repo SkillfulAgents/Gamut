@@ -1,6 +1,6 @@
 import { and, eq, gte, inArray, sql, type SQL } from 'drizzle-orm'
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import type { AgentSlug, SessionOps } from '@shared/lib/agent-actor'
 import { db } from '@shared/lib/db'
 import {
   agentConnectedAccounts,
@@ -243,9 +243,10 @@ function requestEventsByConnection(
 }
 
 export async function getAgentActivityStats(
-  agentSlug: string,
+  agent: { slug: AgentSlug; sessions: Pick<SessionOps, 'readMetadata'> },
   options: ActivityStatsOptions,
 ): Promise<AgentActivityStats> {
+  const agentSlug = agent.slug
   const now = options.now ?? new Date()
   const tzOffsetMinutes = options.tzOffsetMinutes ?? 0
   const from = getActivityWindowStart(options.days, now, tzOffsetMinutes)
@@ -267,7 +268,7 @@ export async function getAgentActivityStats(
   ] = await Promise.all([
     db.select().from(scheduledTasks).where(eq(scheduledTasks.agentSlug, agentSlug)),
     db.select().from(webhookTriggers).where(eq(webhookTriggers.agentSlug, agentSlug)),
-    agentRegistry.get(agentSlug).sessions.readMetadata(),
+    agent.sessions.readMetadata(),
     db.select({ id: agentConnectedAccounts.connectedAccountId })
       .from(agentConnectedAccounts)
       .innerJoin(

@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { background } from '@shared/lib/background'
 import { db } from '@shared/lib/db'
@@ -52,7 +52,7 @@ export async function askForSignInMethod(input: Asking): Promise<boolean> {
 /** The turn the request joined ended with it still open: asked again, as a turn of its own. */
 async function askAgainAfterTurn(input: Asking): Promise<void> {
   const { agentSlug, sessionId } = input
-  if ((await agentRegistry.get(agentSlug).sessions.waitForIdle(sessionId, { timeoutMs: TURN_WAIT_MS })) === 'timeout') return
+  if ((await (await agents.require(agentSlug)).sessions.waitForIdle(sessionId, { timeoutMs: TURN_WAIT_MS })) === 'timeout') return
   // Answered meanwhile (a method added, none to add) or taken back: nothing to ask.
   const account = await getAccount(input.account.id)
   if (!account?.signInMethods.requested) return
@@ -66,7 +66,7 @@ async function deliverRequest(input: Asking & { again: boolean }) {
   // The owner's message: attributed to them where messages are.
   if (isAuthMode() && account.ownerId) await db.insert(messageAuthor).values({ id: uuid, sessionId, agentSlug, userId: account.ownerId })
   const content = buildSignInMethodRequestMessage({ username: account.username, site: account.site, from: input.from, again: input.again })
-  return agentRegistry.get(agentSlug).messages.deliver({
+  return (await agents.require(agentSlug)).messages.deliver({
     sessionId,
     content,
     uuid,
@@ -93,7 +93,7 @@ export async function requestedOnCard(input: { agentSlug: string; sessionId: str
   const { agentSlug, sessionId, account } = input
   await recordPasskeyFor({ agentSlug, sessionId, account, asked: { request: true } })
   background((async () => {
-    if ((await agentRegistry.get(agentSlug).sessions.waitForIdle(sessionId, { timeoutMs: TURN_WAIT_MS })) === 'timeout') return
+    if ((await (await agents.require(agentSlug)).sessions.waitForIdle(sessionId, { timeoutMs: TURN_WAIT_MS })) === 'timeout') return
     const current = await getAccount(account.id)
     const requested = current?.signInMethods.requested
     if (!current || !requested || requested.askedIn === sessionId) return

@@ -66,7 +66,7 @@ import {
 } from '@shared/lib/services/agent-service'
 import { AGENT_DESCRIPTION_MAX_LENGTH, AGENT_NAME_MAX_LENGTH } from '@shared/lib/services/agent-identity-schema'
 import {
-  agentRegistry,
+  agents as catalog,
   containerHost,
   WorkspaceFileError,
   joinWorkspacePath,
@@ -75,7 +75,7 @@ import {
   sortSessionsNewestFirst,
   SESSIONS_LIST_MAX_LIMIT,
   deliveryFailure,
-  type AgentActor,
+  type AgentOperations,
   type DeliverResult,
   type FileStat,
   type SessionSortBy,
@@ -428,7 +428,7 @@ function isContainerPathWithin(basePath: string, candidatePath: string): boolean
 const BOOKMARKS_FILE = 'bookmarks.json'
 
 async function readWorkspaceBookmarks(agentSlug: string): Promise<WorkspaceBookmark[]> {
-  const bytes = await agentRegistry.get(agentSlug).files.getDoc(BOOKMARKS_FILE).catch(() => null)
+  const bytes = await (await catalog.require(agentSlug)).files.getDoc(BOOKMARKS_FILE).catch(() => null)
   if (!bytes || bytes.byteLength === 0) return []
   try {
     const parsed = JSON.parse(new TextDecoder().decode(bytes))
@@ -493,7 +493,7 @@ async function resolveBookmarkedWorkspacePath(
   // stay under the root's, which lets a link that stays inside the shared
   // tree be browsed and refuses one that leaves it. An escaping link is the
   // same 400 it always was.
-  const files = agentRegistry.get(agentSlug).files
+  const files = (await catalog.require(agentSlug)).files
   let stat: FileStat | null
   try {
     // The workspace root is where it is; only a bookmarked sub-tree can itself
@@ -541,8 +541,9 @@ async function requestContainerWorkspaceMutation<T>(
     name?: string
   },
 ): Promise<T> {
-  await agentRegistry.get(agentSlug).container.start()
-  const response = await agentRegistry.get(agentSlug).container.fetch('/workspace/entries', {
+  const { container } = await catalog.require(agentSlug)
+  await container.start()
+  const response = await container.fetch('/workspace/entries', {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -649,7 +650,7 @@ async function getAttentionOutsideLatest(
 
   const hasUnreadNotification = [...unreadSessionIds].some(countsOutside)
 
-  const live = await agentRegistry.get(agentSlug).live()
+  const live = await (await catalog.require(agentSlug)).live()
   // The registry is authoritative for open requests and exposes explicit
   // session attribution when it exists. Agent-scoped requests have no unique
   // session, so they must conservatively count as outside latest. The live
@@ -670,7 +671,7 @@ async function getLatestVisibleSessionTail(
   sessionMetadata: SessionMetadataMap,
   signal?: AbortSignal,
 ): Promise<NonNullable<ApiAgent['latestVisibleSession']>> {
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await catalog.require(agentSlug)
   // KNOWN RESIDUAL (accepted, out of scope): `session` comes from the listing,
   // which drops symlinked transcripts by dirent type but still readdir's THROUGH
   // a symlinked ancestor directory (e.g. an agent that replaced its own
@@ -744,7 +745,7 @@ async function getVisibleSessionExpansion(
     // booleans without loading older transcripts. Listed from the agent's
     // session index, so a warm poll costs one directory stat per agent
     // instead of one stat per transcript.
-    visibleSessions = await agentRegistry.get(agentSlug).sessions.list({
+    visibleSessions = await (await catalog.require(agentSlug)).sessions.list({
       excludeAutomated: true,
       sortBy: 'last_activity_at',
     })
@@ -853,7 +854,7 @@ async function enrichAgentsWithSummary(
             // Read again after the tail: reading it can recover an ask whose
             // event was missed, and the row's flags below must agree with
             // what the tail says of its session.
-            return { expansion, live: await agentRegistry.get(agent.slug).live() }
+            return { expansion, live: await (await catalog.require(agent.slug)).live() }
           })
         : undefined
       const visibleSessionExpansion = tail?.expansion
@@ -949,7 +950,7 @@ async function reconcileOpenToolCalls(items: TransformedItem[], agentSlug: strin
     }
   }
   if (open.length === 0) return
-  const { settled } = await agentRegistry.get(agentSlug).sessions.reconcileTranscript(
+  const { settled } = await (await catalog.require(agentSlug)).sessions.reconcileTranscript(
     sessionId,
     open.map(({ toolCall, awaitsInput }) => ({ toolUseId: toolCall.id, toolName: toolCall.name, awaitsInput })),
   )
@@ -990,7 +991,7 @@ export async function resolveInterruptedSubagents(
   // The subagent sidecars carry the toolUseId that launched each one. The
   // subagents already resolved are not read: an already-completed one must
   // not be re-marked cancelled, and its sidecar is one read saved.
-  const subagents = await agentRegistry.get(agentSlug).sessions.subagents(sessionId, { except: resolvedAgentIds })
+  const subagents = await (await catalog.require(agentSlug)).sessions.subagents(sessionId, { except: resolvedAgentIds })
 
   // Build toolUseId → agentId map (deterministic, no FIFO)
   const toolUseToAgentId = new Map<string, string>()
@@ -1390,7 +1391,7 @@ async function createOwnerAclOrRollback(c: Context, agentSlug: string) {
  * not name the session; the agent remembers which sessions wait for this
  * (`sessions.deferNaming`).
  */
-async function nameSessionFromFirstHumanMessage(actor: AgentActor, sessionId: string, message: string, agentName: string): Promise<void> {
+async function nameSessionFromFirstHumanMessage(actor: AgentOperations, sessionId: string, message: string, agentName: string): Promise<void> {
   if (isSystemMessageText(message) || !(await actor.sessions.takeDeferredNaming(sessionId))) return
   background(generateAndUpdateSessionNameAsync(actor.slug, sessionId, message, agentName).catch(console.error), { name: 'agents-route.generate-session-name' })
 }
@@ -1443,7 +1444,7 @@ Respond with ONLY the session name, nothing else. No quotes, no explanation.`,
       ? clampGeneratedName(sessionName)
       : message.trim().split(/\s+/).slice(0, 6).join(' ').substring(0, 60)
     if (finalName) {
-      await agentRegistry.get(agentSlug).sessions.rename(sessionId, finalName)
+      await (await catalog.require(agentSlug)).sessions.rename(sessionId, finalName)
     }
   } catch (error) {
     console.error('Failed to update session name:', error)
@@ -1985,7 +1986,7 @@ async function sessionToPreResume(c: Context): Promise<string | null> {
 // Never delays or fails the start. The id is the caller's, so it is acted on
 // only when it names one of this agent's sessions — the containment check
 // every session route makes. Any other id is dropped without a trace.
-async function preResumeSession(actor: AgentActor, sessionId: string): Promise<void> {
+async function preResumeSession(actor: AgentOperations, sessionId: string): Promise<void> {
   try {
     if (!(await actor.sessions.isKnown(sessionId))) return
     await actor.sessions.warm(sessionId)
@@ -1998,7 +1999,7 @@ agents.post('/:id/start', AgentUser(), async (c) => {
   try {
     const slug = getAgentId(c)
     const sessionId = await sessionToPreResume(c)
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
 
     await actor.container.start()
     if (sessionId) background(preResumeSession(actor, sessionId), { name: 'agents-route.pre-resume-session' })
@@ -2029,7 +2030,7 @@ agents.post('/:id/stop', AgentUser(), async (c) => {
     }
 
     // Use cached status to avoid spawning docker process
-    const info = await agentRegistry.get(slug).container.status()
+    const info = await getResolvedAgent(c).container.status()
 
     if (info.status === 'stopped') {
       return c.json({
@@ -2044,7 +2045,7 @@ agents.post('/:id/stop', AgentUser(), async (c) => {
       })
     }
 
-    await agentRegistry.get(slug).container.stop()
+    await getResolvedAgent(c).container.stop()
 
     return c.json({
       slug: agent.slug,
@@ -2063,8 +2064,7 @@ agents.post('/:id/stop', AgentUser(), async (c) => {
 
 // POST /api/agents/:id/keep-alive - Prevent auto-sleep (e.g. dashboard is open)
 agents.post('/:id/keep-alive', AgentRead(), async (c) => {
-  const slug = getAgentId(c)
-  await agentRegistry.get(slug).container.keepAlive()
+  await getResolvedAgent(c).container.keepAlive()
   return c.json({ ok: true })
 })
 
@@ -2077,7 +2077,7 @@ agents.post('/:id/open-directory', AgentAdmin(), async (c) => {
 
     // Ensure the workspace exists, then find where it lives on this machine —
     // opening it in the OS file manager is a host capability, not a file operation.
-    await agentRegistry.get(slug).files.mkdir('')
+    await getResolvedAgent(c).files.mkdir('')
     const workspaceDir = containerHost.workspaceHostPath(slug)
 
     const raw = await c.req.json().catch(() => ({}))
@@ -2114,7 +2114,7 @@ agents.post('/:id/open-directory', AgentAdmin(), async (c) => {
 agents.get('/:id/sessions', AgentRead(), async (c) => {
   try {
     const slug = getAgentId(c)
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
     const sortByRaw = c.req.query('sort_by')
     const notableRaw = c.req.query('notable')
     const limitRaw = c.req.query('limit')
@@ -2241,7 +2241,7 @@ agents.get('/:id/llm-connections', AgentRead(), async c => {
 
 agents.get('/:id/sessions/:sessionId/llm-connections', AgentUser(), async c => {
   const slug = getAgentId(c)
-  const actor = agentRegistry.get(slug)
+  const actor = getResolvedAgent(c)
   const sessionId = c.req.param('sessionId')
   if (!await actor.sessions.isKnown(sessionId)) return c.json({ error: 'Session not found' }, 404)
   const metadata = await actor.sessions.metadata(sessionId)
@@ -2303,7 +2303,7 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
     const mentions = await readSessionMentions(c, slug, message.trim())
     if ('error' in mentions) return c.json({ error: mentions.error }, 400)
 
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
 
     // One read of the settings for this session's start: limits, custom env,
     // tab limit, models and the runtime below all come from it.
@@ -2467,9 +2467,10 @@ async function attachProviderErrorPresentations(transformed: TransformedItem[], 
   if (!transformed.some(item => item?.type === 'assistant' && item.apiError)) return
   // One read for the page, however many errors it holds; the next page reads again.
   const settings = await getSettings()
-  const runtimeProvider = (await agentRegistry.get(agentSlug).sessions.live(sessionId)).runtime?.provider
+  const { sessions } = await catalog.require(agentSlug)
+  const runtimeProvider = (await sessions.live(sessionId)).runtime?.provider
   let provider = runtimeProvider ? getLlmProvider(runtimeProvider) : undefined
-  const metadata = await agentRegistry.get(agentSlug).sessions.metadata(sessionId)
+  const metadata = await sessions.metadata(sessionId)
   if (!provider) {
     // Resolve the saved account even if its selected model has since retired.
     const id = (await storedSelection(metadata?.model, metadata?.llmProviderId, settings))?.llmProviderId
@@ -2557,7 +2558,7 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     const rawLimit = c.req.query('limit')
     const rawCursor = c.req.query('cursor')
@@ -2695,9 +2696,8 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
 // materialized here.
 agents.get('/:id/sessions/:sessionId/media/:ref', AgentRead(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     // Ownership only. There is deliberately no existence preflight here:
     // fileExists() answers false for any stat failure, so EIO/EACCES/EMFILE
     // would 404 — telling the client the image is gone when the truth is that
@@ -2747,12 +2747,11 @@ agents.get('/:id/sessions/:sessionId/media/:ref', AgentRead(), async (c) => {
 // DELETE /api/agents/:id/sessions/:sessionId/messages/:messageId - Remove a message from history
 agents.delete('/:id/sessions/:sessionId/messages/:messageId', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const messageId = c.req.param('messageId')
 
 
-    const removed = await agentRegistry.get(agentSlug).messages.remove(sessionId, messageId)
+    const removed = await getResolvedAgent(c).messages.remove(sessionId, messageId)
     if (!removed) {
       return c.json({ error: 'Message not found' }, 404)
     }
@@ -2767,12 +2766,11 @@ agents.delete('/:id/sessions/:sessionId/messages/:messageId', AgentUser(), async
 // DELETE /api/agents/:id/sessions/:sessionId/tool-calls/:toolCallId - Remove a tool call from history
 agents.delete('/:id/sessions/:sessionId/tool-calls/:toolCallId', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const toolCallId = c.req.param('toolCallId')
 
 
-    const removed = await agentRegistry.get(agentSlug).messages.removeToolCall(sessionId, toolCallId)
+    const removed = await getResolvedAgent(c).messages.removeToolCall(sessionId, toolCallId)
     if (!removed) {
       return c.json({ error: 'Tool call not found' }, 404)
     }
@@ -2788,7 +2786,7 @@ agents.delete('/:id/sessions/:sessionId/tool-calls/:toolCallId', AgentUser(), as
 agents.get('/:id/sessions/:sessionId/invocations', AgentRead(), async (c) => {
   const slug = getAgentId(c)
   const sessionId = c.req.param('sessionId')
-  const actor = agentRegistry.get(slug)
+  const actor = getResolvedAgent(c)
   if (!(await actor.sessions.fileRealPathWithinAgent(sessionId))) return c.json({ error: 'Session not found' }, 404)
   const recorded = (await actor.sessions.metadata(sessionId))?.invokedSessions ?? []
   if (c.req.query('history') !== 'true') return c.json(recorded)
@@ -2811,7 +2809,7 @@ agents.get('/:id/sessions/:sessionId/invocations', AgentRead(), async (c) => {
 })
 
 agents.get('/:id/sessions/:sessionId/subagents', AgentRead(), async (c) => {
-  const actor = agentRegistry.get(getAgentId(c))
+  const actor = getResolvedAgent(c)
   const sessionId = c.req.param('sessionId')
   if (!(await actor.sessions.fileRealPathWithinAgent(sessionId))) return c.json({ error: 'Session not found' }, 404)
   return c.json(await actor.sessions.subagents(sessionId))
@@ -2829,7 +2827,7 @@ agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), a
     // that cannot name a transcript. Either refusal is "no such transcript".
     let entries: JsonlEntry[]
     try {
-      entries = await agentRegistry.get(agentSlug).sessions.subagentTranscript(sessionId, subagentId)
+      entries = await getResolvedAgent(c).sessions.subagentTranscript(sessionId, subagentId)
     } catch (error) {
       if (error instanceof WorkspaceFileError) {
         return c.json({ error: 'Subagent transcript not found' }, 404)
@@ -2857,10 +2855,9 @@ agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), a
 // GET /api/agents/:id/sessions/:sessionId/raw-log - Get raw JSONL log for a session
 agents.get('/:id/sessions/:sessionId/raw-log', AgentRead(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     // Ownership + containment first: the transcript is opened by path below,
     // so without the gate a traversal-shaped id throws into the catch (500,
@@ -2893,9 +2890,8 @@ agents.get('/:id/sessions/:sessionId/raw-log', AgentRead(), async (c) => {
 // GET /api/agents/:id/sessions/:sessionId/usage - Calculate all-time usage for a session
 agents.get('/:id/sessions/:sessionId/usage', AgentRead(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (!(await actor.sessions.exists(sessionId))) {
       return c.json({ error: 'Session not found' }, 404)
@@ -2929,7 +2925,7 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     const body = await c.req.json()
     const { content } = body
 
@@ -3038,14 +3034,13 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
 // picked up (or the session isn't live) — the message will materialize normally.
 agents.delete('/:id/sessions/:sessionId/queued-messages/:uuid', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const uuidParam = z.string().uuid().safeParse(c.req.param('uuid'))
     if (!uuidParam.success) {
       return c.json({ error: 'Invalid message uuid' }, 400)
     }
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     if (!(await actor.sessions.isKnown(sessionId))) {
       return c.json({ error: 'Session not found' }, 404)
     }
@@ -3072,11 +3067,11 @@ agents.post('/:id/sessions/:sessionId/typing', AgentUser(), async (c) => {
 
   // Otherwise this puts the caller's name in the typing indicator of a session
   // in someone else's agent.
-  if (!(await agentRegistry.get(getAgentId(c)).sessions.isKnown(sessionId))) {
+  if (!(await getResolvedAgent(c).sessions.isKnown(sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
 
-  await agentRegistry.get(getAgentId(c)).messages.broadcastEvent(sessionId, {
+  await getResolvedAgent(c).messages.broadcastEvent(sessionId, {
     type: 'user_typing',
     sender: toUserSender(c.get('user' as never) as UserSenderSource),
   })
@@ -3089,7 +3084,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     // The session's one index entry serves the session and the fields below:
     // this runs on every session open, and an agent can have thousands of
@@ -3172,11 +3167,10 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
 // PATCH /api/agents/:id/sessions/:sessionId - Update a session (e.g., rename)
 agents.patch('/:id/sessions/:sessionId', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const body = await c.req.json()
     const { name } = body
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     // Guard before renaming so an unknown session never gets metadata written
     // for it — the rename below would otherwise register one.
@@ -3229,7 +3223,7 @@ async function setUnreadFlag(c: Context, sessionId: string, markedUnread: boolea
 
     // Guard first: writing the flag registers metadata under this id, so an
     // unknown session would otherwise be conjured into the map.
-    if (!(await agentRegistry.get(agentSlug).sessions.isKnown(sessionId))) {
+    if (!(await getResolvedAgent(c).sessions.isKnown(sessionId))) {
       return c.json({ error: 'Session not found' }, 404)
     }
 
@@ -3279,7 +3273,7 @@ agents.delete('/:id/sessions/:sessionId', AgentAdmin(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     // Ownership first: the delete lets go of the session's stream, keyed by
     // session id alone, so on a foreign id it would tear down another agent's
@@ -3314,9 +3308,8 @@ agents.delete('/:id/sessions/:sessionId', AgentAdmin(), async (c) => {
 agents.get('/:id/sessions/:sessionId/stream', AgentRead(), async (c) => {
   // Taken before the first await, so a hangup during it is heard (see waitForClientGone).
   const clientSignal = c.req.raw.signal
-  const agentSlug = getAgentId(c)
   const sessionId = c.req.param('sessionId')
-  const actor = agentRegistry.get(agentSlug)
+  const actor = getResolvedAgent(c)
   if (!(await actor.sessions.isKnown(sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
@@ -3351,13 +3344,12 @@ const interruptSessionBodySchema = z.object({
 })
 
 agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
-  const agentSlug = getAgentId(c)
   const sessionId = c.req.param('sessionId')
 
   // Outside the try on purpose. The stop below marks the session stopped on
   // every path and is keyed by session id alone, so an unowned id reaching it
   // would wipe another agent's live session state and tell its viewers it went idle.
-  if (!(await agentRegistry.get(agentSlug).sessions.isKnown(sessionId))) {
+  if (!(await getResolvedAgent(c).sessions.isKnown(sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
 
@@ -3380,7 +3372,7 @@ agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
     // the task list is empty. A container that is not running (crashed or
     // restarted while the UI still shows the session active), or an
     // interrupt that fails, still marks the session stopped.
-    const result = await agentRegistry.get(agentSlug).messages.stop(sessionId, {
+    const result = await getResolvedAgent(c).messages.stop(sessionId, {
       scope: body.data.scope,
       escalateUntracked: true,
       denyReviews: true,
@@ -3402,9 +3394,8 @@ agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
 agents.get('/:id/sessions/:sessionId/context', AgentUser(), async (c) => {
   // A meeting page can read its transcript, but does not need a paid runtime count.
   if (getMeetingParticipant(c)) return c.json({ error: 'Forbidden' }, 403)
-  const agentSlug = getAgentId(c)
   const sessionId = c.req.param('sessionId')
-  const actor = agentRegistry.get(agentSlug)
+  const actor = getResolvedAgent(c)
   if (!(await actor.sessions.isKnown(sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
@@ -3424,14 +3415,13 @@ agents.get('/:id/sessions/:sessionId/context', AgentUser(), async (c) => {
 const taskIdParamSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9_.:-]+$/)
 
 agents.post('/:id/sessions/:sessionId/tasks/:taskId/stop', AgentUser(), async (c) => {
-  const agentSlug = getAgentId(c)
   const sessionId = c.req.param('sessionId')
   const taskIdParam = taskIdParamSchema.safeParse(c.req.param('taskId'))
   if (!taskIdParam.success) {
     return c.json({ error: 'Invalid task id' }, 400)
   }
 
-  const actor = agentRegistry.get(agentSlug)
+  const actor = getResolvedAgent(c)
   if (!(await actor.sessions.isKnown(sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
@@ -3499,7 +3489,7 @@ async function gateRequestDecision(
   // The actor only ever hands back this agent's requests: another agent's
   // parked ask, or one with no agent in its scope, reads as unknown here and
   // falls through to the settled shape below with nothing disclosed.
-  const open = await agentRegistry.get(agentSlug).inputs.get(toolUseId)
+  const open = await getResolvedAgent(c).inputs.get(toolUseId)
   if (open) {
     if (!requestMatchesRoute(open, kind, agentSlug, sessionId)) {
       // A caller-supplied id must not settle a wait parked for another kind or
@@ -3512,7 +3502,7 @@ async function gateRequestDecision(
   // still route-bound: report its outcome only to the route that could have
   // decided it, so settling a request can never widen who may read it. A record
   // that fails the match is as good as absent — same 404 an open mismatch gets.
-  const settled = await agentRegistry.get(agentSlug).inputs.recentResolution(toolUseId)
+  const settled = await getResolvedAgent(c).inputs.recentResolution(toolUseId)
   if (settled && !requestMatchesRoute(settled, kind, agentSlug, sessionId)) {
     return c.json({ error: 'Request not found' }, 404)
   }
@@ -3533,7 +3523,7 @@ async function gateOpenRequestAccess(
   toolUseId: string,
   kind: UserInputRequestKind,
 ): Promise<Response | null> {
-  const open = await agentRegistry.get(getAgentId(c)).inputs.get(toolUseId)
+  const open = await getResolvedAgent(c).inputs.get(toolUseId)
   if (!open || !requestMatchesRoute(
     open,
     kind,
@@ -3564,7 +3554,7 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
     }
 
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       const reason = declineReason || 'User declined to provide the secret'
@@ -3584,7 +3574,7 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
         return c.json({ error: 'Failed to reject secret request' }, 500)
       }
 
-      await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
       trackServerEvent('request_declined', { type: 'secret', withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -3649,7 +3639,7 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
       return c.json({ error: 'Secret saved but failed to notify agent' }, 500)
     }
     console.log(`[provide-secret] Request ${toolUseId} resolved successfully`)
-    await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
 
     return c.json({ success: true, saved: true })
   } catch (error) {
@@ -3677,7 +3667,7 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
     }
 
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       const reason = declineReason || 'User declined to provide access'
@@ -3697,7 +3687,7 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
         return c.json({ error: 'Failed to reject request' }, 500)
       }
 
-      await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
       trackServerEvent('request_declined', { type: 'connected_account', withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -3795,7 +3785,7 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
     console.log(
       `[provide-connected-account] Request ${toolUseId} resolved successfully`
     )
-    await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
 
     return c.json({
       success: true,
@@ -3817,7 +3807,6 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
 // answered by the integration connecting, so there is no provide route.
 agents.post('/:id/sessions/:sessionId/decline-integration-setup', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const { toolUseId, declineReason } = await c.req.json()
     if (!toolUseId) {
       return c.json({ error: 'toolUseId is required' }, 400)
@@ -3826,7 +3815,7 @@ agents.post('/:id/sessions/:sessionId/decline-integration-setup', AgentUser(), a
     const gated = await gateRequestDecision(c, toolUseId, 'integration_setup')
     if (gated) return gated
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     const rejectResponse = await actor.container.fetch(`/inputs/${encodeURIComponent(toolUseId)}/reject`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3849,7 +3838,6 @@ agents.post('/:id/sessions/:sessionId/decline-integration-setup', AgentUser(), a
 // POST /api/agents/:id/sessions/:sessionId/answer-question - Answer or decline a question request
 agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const body = await c.req.json()
     const { toolUseId, answers, decline, declineReason } = body
 
@@ -3861,7 +3849,7 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
     if (gated) return gated
 
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       const reason = declineReason || 'User declined to answer'
@@ -3884,7 +3872,7 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
         return c.json({ error: 'Failed to reject question request' }, 500)
       }
 
-      await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
       trackServerEvent('request_declined', { type: 'question', withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -3916,7 +3904,7 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
       return c.json({ error: 'Failed to submit answers' }, 500)
     }
     console.log(`[answer-question] Request ${toolUseId} resolved successfully`)
-    await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
 
     return c.json({ success: true })
   } catch (error) {
@@ -3931,7 +3919,6 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
 // (the reason becomes the deny message the model adapts to).
 agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const body = await c.req.json()
     const { toolUseId, capability, decline, declineReason } = body
@@ -3947,7 +3934,7 @@ agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c)
     const gated = await gateRequestDecision(c, toolUseId, 'capability_review')
     if (gated) return gated
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       const reason = declineReason || 'User declined'
@@ -3967,7 +3954,7 @@ agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c)
         return c.json({ error: 'Failed to reject capability launch' }, 500)
       }
 
-      await agentRegistry.get(agentSlug).inputs.completeCapabilityReview(sessionId, toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.completeCapabilityReview(sessionId, toolUseId, 'declined')
       trackServerEvent('request_declined', { type: 'capability_review', capability, withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -3996,9 +3983,9 @@ agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c)
     // Mirror the container's grant so later launches in this session don't
     // produce review cards nothing is waiting on.
     if (scope === 'session') {
-      await agentRegistry.get(agentSlug).sessions.grantCapability(sessionId, capability)
+      await getResolvedAgent(c).sessions.grantCapability(sessionId, capability)
     }
-    await agentRegistry.get(agentSlug).inputs.completeCapabilityReview(sessionId, toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.completeCapabilityReview(sessionId, toolUseId, 'answered')
 
     trackServerEvent('capability_launch_approved', { capability, scope })
     return c.json({ success: true })
@@ -4009,7 +3996,7 @@ agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c)
 })
 
 async function readCredentialBrowserUrl(agentSlug: string, sessionId: string): Promise<string> {
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await catalog.require(agentSlug)
   const response = await actor.container.fetch(
     `/browser/credential-context?sessionId=${encodeURIComponent(sessionId)}`,
   )
@@ -4077,7 +4064,7 @@ const browserCredentialAutofillBodySchema = z.object({
 }).strict()
 
 async function capturedBrowserInputUrl(agentSlug: string, toolUseId: string, now = Date.now()): Promise<string | null> {
-  const request = await agentRegistry.get(agentSlug).inputs.get(toolUseId)
+  const request = await (await catalog.require(agentSlug)).inputs.get(toolUseId)
   if (!request || request.kind !== 'browser_input') return null
   const parsed = browserInputContextSchema.safeParse(request.payload.browserContext)
   if (!parsed.success) return null
@@ -4091,7 +4078,7 @@ async function refreshBrowserInputUrl(
   toolUseId: string,
 ): Promise<string> {
   const url = await readCredentialBrowserUrl(agentSlug, sessionId)
-  await agentRegistry.get(agentSlug).inputs.enrich(toolUseId, 'browser_input', {
+  await (await catalog.require(agentSlug)).inputs.enrich(toolUseId, 'browser_input', {
     browserContext: { url, capturedAt: Date.now() },
   })
   return url
@@ -4102,7 +4089,7 @@ async function refreshBrowserInputUrl(
  * or a sign-in form (request_login), whose fields' frame is the page.
  */
 async function gateCredentialRequest(c: Context, toolUseId: string): Promise<Response | 'browser_input' | 'login'> {
-  const open = await agentRegistry.get(getAgentId(c)).inputs.get(toolUseId)
+  const open = await getResolvedAgent(c).inputs.get(toolUseId)
   const kind = open?.kind === 'login' ? 'login' : 'browser_input'
   return (await gateOpenRequestAccess(c, toolUseId, kind)) ?? kind
 }
@@ -4211,7 +4198,7 @@ agents.post(
     const body = c.req.valid('json')
     const gated = await gateOpenRequestAccess(c, body.toolUseId, 'browser_input')
     if (gated) return gated
-    const claim = await agentRegistry.get(getAgentId(c)).inputs.claim(body.toolUseId)
+    const claim = await getResolvedAgent(c).inputs.claim(body.toolUseId)
     if (!claim) {
       return c.json({ error: 'This browser request is already being handled' }, 409)
     }
@@ -4230,7 +4217,7 @@ agents.post(
     const filledSite = siteOfOrigin(retrieved.expectedOrigin)
     if (filledSite) beginSignInStep(agentSlug, { site: filledSite, username: credential.username || null, accountId: null })
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     const fillResponse = await actor.container.fetch('/browser/fill-credential', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -4285,7 +4272,7 @@ agents.post(
     )
     const requestSettled = resolveResponse.ok
     if (requestSettled) {
-      await agentRegistry.get(agentSlug).inputs.complete(sessionId, body.toolUseId, 'answered')
+      await getResolvedAgent(c).inputs.complete(sessionId, body.toolUseId, 'answered')
     } else {
       console.error('[autofill-browser-credential] Credentials filled but browser input could not be resolved')
     }
@@ -4299,7 +4286,7 @@ agents.post(
   } catch (error) {
     return credentialBrokerErrorResponse(c, error)
   } finally {
-    if (claimed) await agentRegistry.get(getAgentId(c)).inputs.releaseClaim(claimed.id, claimed.token)
+    if (claimed) await getResolvedAgent(c).inputs.releaseClaim(claimed.id, claimed.token)
   }
   },
 )
@@ -4483,7 +4470,7 @@ async function finishInterruptedLogin(
     const saved = outcome.type === 'fill_unconfirmed' || outcome.kept?.how === 'saved'
     return c.json({ error: saved ? 'Your account was saved. The agent could not be reached. Try again.' : 'The agent could not be reached. Try again.' }, 502)
   }
-  await agentRegistry.get(agentSlug).inputs.complete(sessionId, toolUseId, 'answered')
+  await getResolvedAgent(c).inputs.complete(sessionId, toolUseId, 'answered')
   if (outcome.type === 'fill_unconfirmed') {
     return c.json({ success: true, fillUnconfirmed: true, saved: { site, username: outcome.account.username } })
   }
@@ -4505,7 +4492,7 @@ async function finishInterruptedLogin(
 async function twoStepAccount(viewer: VaultOwner, agentSlug: string, toolUseId: string, context: LoginContext, site: string): Promise<VaultAccount | null> {
   const twoStep = context.ways.length > 0 || (context.fields.length > 0 && context.fields.every((field) => field.kind === 'otp'))
   if (!twoStep) return null
-  const request = await agentRegistry.get(agentSlug).inputs.get(toolUseId)
+  const request = await (await catalog.require(agentSlug)).inputs.get(toolUseId)
   const vault = loginVaultPayloadSchema.safeParse(request?.kind === 'login' ? request.payload.vault : undefined)
   if (!vault.success || (!vault.data.accountId && !vault.data.username)) return null
   const { accountId, username } = vault.data
@@ -4530,7 +4517,7 @@ agents.post('/:id/sessions/:sessionId/fill-login', AgentUser(), async (c) => {
 
     const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     // The values go only to the origin the browser reported and the form
     // showed — never to one the client names.
     const read = await readLoginContext(agentSlug, body.toolUseId)
@@ -4777,7 +4764,7 @@ agents.post('/:id/sessions/:sessionId/fill-login', AgentUser(), async (c) => {
     console.error('[fill-login] Failed:', error instanceof Error ? error.message : 'Unknown error')
     return c.json({ error: 'The sign-in form could not be filled' }, 500)
   } finally {
-    if (claimed) await agentRegistry.get(getAgentId(c)).inputs.releaseClaim(claimed.id, claimed.token)
+    if (claimed) await getResolvedAgent(c).inputs.releaseClaim(claimed.id, claimed.token)
   }
 })
 
@@ -4791,7 +4778,7 @@ agents.post('/:id/sessions/:sessionId/login-via', AgentUser(), zValidator('json'
 
     const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     const read = await readLoginContext(agentSlug, body.toolUseId)
     if (!read.ok || read.context.origin !== body.origin) {
       return c.json({ error: 'The sign-in form changed. Reload it and try again.' }, 409)
@@ -4880,7 +4867,7 @@ agents.post('/:id/sessions/:sessionId/login-via', AgentUser(), zValidator('json'
     console.error('[login-via] Failed:', error instanceof Error ? error.message : 'Unknown error')
     return c.json({ error: 'The account could not be saved' }, 500)
   } finally {
-    if (claimed) await agentRegistry.get(getAgentId(c)).inputs.releaseClaim(claimed.id, claimed.token)
+    if (claimed) await getResolvedAgent(c).inputs.releaseClaim(claimed.id, claimed.token)
   }
 })
 
@@ -4911,7 +4898,7 @@ agents.post(
       const refused = await sharedAgentRefusal(c, agentSlug, body.sharedAgentAcknowledged)
       if (refused) return refused
     }
-    const claim = await agentRegistry.get(agentSlug).inputs.claim(body.toolUseId)
+    const claim = await getResolvedAgent(c).inputs.claim(body.toolUseId)
     if (!claim) return c.json({ error: 'This sign-in request is already being handled' }, 409)
     claimed = { id: body.toolUseId, token: claim.token }
 
@@ -4982,7 +4969,7 @@ agents.post(
   } catch (error) {
     return credentialBrokerErrorResponse(c, error)
   } finally {
-    if (claimed) await agentRegistry.get(getAgentId(c)).inputs.releaseClaim(claimed.id, claimed.token)
+    if (claimed) await getResolvedAgent(c).inputs.releaseClaim(claimed.id, claimed.token)
   }
   },
 )
@@ -4997,7 +4984,7 @@ agents.post('/:id/sessions/:sessionId/complete-login', AgentUser(), zValidator('
 
     const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     const claim = await actor.inputs.claim(body.toolUseId)
     if (!claim) return c.json({ error: 'This sign-in request is already being handled' }, 409)
     claimed = { id: body.toolUseId, token: claim.token }
@@ -5040,7 +5027,7 @@ agents.post('/:id/sessions/:sessionId/complete-login', AgentUser(), zValidator('
     console.error('[complete-login] Failed:', error instanceof Error ? error.message : 'Unknown error')
     return c.json({ error: 'Failed to answer the sign-in request' }, 500)
   } finally {
-    if (claimed) await agentRegistry.get(getAgentId(c)).inputs.releaseClaim(claimed.id, claimed.token)
+    if (claimed) await getResolvedAgent(c).inputs.releaseClaim(claimed.id, claimed.token)
   }
 })
 
@@ -5058,13 +5045,13 @@ agents.post('/:id/sessions/:sessionId/complete-browser-input', AgentUser(), asyn
 
     const gated = await gateRequestDecision(c, toolUseId, 'browser_input')
     if (gated) return gated
-    const claim = await agentRegistry.get(agentSlug).inputs.claim(toolUseId)
+    const claim = await getResolvedAgent(c).inputs.claim(toolUseId)
     if (!claim) {
       return c.json({ error: 'This browser request is already being handled' }, 409)
     }
     claimed = { id: toolUseId, token: claim.token }
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       const reason = declineReason || 'User wants to chat with the agent'
@@ -5091,7 +5078,7 @@ agents.post('/:id/sessions/:sessionId/complete-browser-input', AgentUser(), asyn
       }
 
       const sessionId = c.req.param('sessionId')
-      await agentRegistry.get(agentSlug).inputs.complete(sessionId, toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.complete(sessionId, toolUseId, 'declined')
       watchAfterHandOver({ agentSlug, sessionId, viewer: getViewerUserId(c), site: null })
 
       // Stop the turn so the user can chat directly with the agent.
@@ -5124,7 +5111,7 @@ agents.post('/:id/sessions/:sessionId/complete-browser-input', AgentUser(), asyn
       return c.json({ error: 'Failed to complete browser input request' }, 500)
     }
 
-    await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
     // A step the user did by hand may have finished a sign-in (a passkey, a phone prompt): on the page it was asked on.
     const handedOver = claim.request.kind === 'browser_input' ? claim.request.payload.browserContext?.url : undefined
     watchAfterHandOver({ agentSlug, sessionId: c.req.param('sessionId'), viewer: getViewerUserId(c), site: handedOver ? siteOfOrigin(handedOver) : null })
@@ -5133,7 +5120,7 @@ agents.post('/:id/sessions/:sessionId/complete-browser-input', AgentUser(), asyn
     console.error('Failed to complete browser input:', error)
     return c.json({ error: 'Failed to complete browser input' }, 500)
   } finally {
-    if (claimed) await agentRegistry.get(getAgentId(c)).inputs.releaseClaim(claimed.id, claimed.token)
+    if (claimed) await getResolvedAgent(c).inputs.releaseClaim(claimed.id, claimed.token)
   }
 })
 
@@ -5174,7 +5161,7 @@ async function declineHostRun(
   settle: () => Promise<void>,
   what: 'script run' | 'computer use',
 ): Promise<Response> {
-  const actor = agentRegistry.get(getAgentId(c))
+  const actor = getResolvedAgent(c)
   const claim = await actor.inputs.claim(toolUseId)
   if (!claim) {
     return c.json({ error: `This ${what} request is already being handled` }, 409)
@@ -5195,7 +5182,6 @@ async function declineHostRun(
 // POST /api/agents/:id/sessions/:sessionId/run-script - Run or deny a script execution request
 agents.post('/:id/sessions/:sessionId/run-script', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const body = await c.req.json()
     const { toolUseId, script, scriptType, decline, declineReason } = body
@@ -5207,7 +5193,7 @@ agents.post('/:id/sessions/:sessionId/run-script', AgentUser(), async (c) => {
     const gated = await gateRequestDecision(c, toolUseId, 'script_run')
     if (gated) return gated
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       return await declineHostRun(c, toolUseId, declineReason || 'User denied script execution', async () => {
@@ -5242,7 +5228,6 @@ agents.post('/:id/sessions/:sessionId/run-script', AgentUser(), async (c) => {
 // POST /api/agents/:id/sessions/:sessionId/computer-use - Execute or deny a computer use request
 agents.post('/:id/sessions/:sessionId/computer-use', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const body = computerUseDecisionSchema.safeParse(await c.req.json())
     if (!body.success) {
@@ -5253,7 +5238,7 @@ agents.post('/:id/sessions/:sessionId/computer-use', AgentUser(), async (c) => {
     const gated = await gateRequestDecision(c, toolUseId, 'computer_use')
     if (gated) return gated
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     if (!(await actor.sessions.isKnown(sessionId))) {
       return c.json({ error: 'Session not found' }, 404)
     }
@@ -5302,17 +5287,16 @@ agents.post('/:id/sessions/:sessionId/computer-use', AgentUser(), async (c) => {
 // POST /api/agents/:id/sessions/:sessionId/computer-use/revoke - Take back the app the agent is acting in and revoke its permission
 agents.post('/:id/sessions/:sessionId/computer-use/revoke', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
 
-    if (!(await agentRegistry.get(agentSlug).sessions.isKnown(sessionId))) {
+    if (!(await getResolvedAgent(c).sessions.isKnown(sessionId))) {
       return c.json({ error: 'Session not found' }, 404)
     }
 
     // Forgets the active app, revokes use_application for it and tells the
     // session's viewers. Before the session ends: the app revoked is the one
     // the user saw, not one a command reached while the session ended.
-    const { appName } = await agentRegistry.get(agentSlug).inputs.computerUse.releaseApp(sessionId)
+    const { appName } = await getResolvedAgent(c).inputs.computerUse.releaseApp(sessionId)
     // Ending the session's agent-desktop session takes its cursor away; the
     // next command starts a new one, under whatever permission it then has.
     await endComputerUseSessions({ sessionId })
@@ -5398,7 +5382,7 @@ agents.get('/:id/scheduled-tasks', AgentRead(), async (c) => {
 agents.get('/:id/scheduled-tasks/completed-sessions', AgentRead(), async (c) => {
   try {
     const slug = getAgentId(c)
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
     const tasks = await listCompletedOneTimeTasks(slug)
     const metadata = await actor.sessions.readMetadata()
     const live = await actor.live()
@@ -5744,7 +5728,7 @@ agents.post('/:id/connected-accounts', AgentUser(), async (c) => {
       ))
 
     for (const accountId of insertedAccountIds) { await logAuditEvent({ userId: getCurrentUserId(c), object: 'account', objectId: accountId, action: 'assigned', details: { agentSlug: slug } }) }
-    const liveRefresh = await agentRegistry.get(slug).container.syncConnectionEnvironment('connected-accounts')
+    const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('connected-accounts')
     return c.json({ accounts, liveRefresh })
   } catch (error) {
     console.error('Failed to map connected accounts to agent:', error)
@@ -5781,7 +5765,7 @@ agents.delete('/:id/connected-accounts/:accountId', AgentUser(), async (c) => {
       .where(eq(agentConnectedAccounts.id, found.id))
 
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'account', objectId: accountId, action: 'unassigned', details: { agentSlug: slug } })
-    const liveRefresh = await agentRegistry.get(slug).container.syncConnectionEnvironment('connected-accounts')
+    const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('connected-accounts')
     return c.json({ success: true, liveRefresh })
   } catch (error) {
     console.error('Failed to remove account mapping:', error)
@@ -5828,7 +5812,7 @@ agents.delete('/:id/connected-accounts/mapping/:mappingId', AgentAdmin(), async 
       .where(eq(agentConnectedAccounts.id, found.id))
 
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'account', objectId: found.connectedAccountId, action: 'unassigned', details: { agentSlug: slug } })
-    const liveRefresh = await agentRegistry.get(slug).container.syncConnectionEnvironment('connected-accounts')
+    const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('connected-accounts')
     return c.json({ success: true, liveRefresh })
   } catch (error) {
     console.error('Failed to remove account mapping:', error)
@@ -5910,7 +5894,7 @@ agents.post('/:id/remote-mcps', AgentUser(), async (c) => {
     await db.insert(agentRemoteMcps).values(values).onConflictDoNothing()
 
     for (const mcpId of newMcpIds) { await logAuditEvent({ userId: getCurrentUserId(c), object: 'mcp', objectId: mcpId, action: 'assigned', details: { agentSlug: slug } }) }
-    const liveRefresh = await agentRegistry.get(slug).container.syncConnectionEnvironment('remote-mcps')
+    const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('remote-mcps')
     return c.json({ success: true, added: newMcpIds.length, liveRefresh })
   } catch (error) {
     console.error('Failed to assign remote MCPs to agent:', error)
@@ -5945,7 +5929,7 @@ agents.delete('/:id/remote-mcps/:mcpId', AgentUser(), async (c) => {
 
     await db.delete(agentRemoteMcps).where(eq(agentRemoteMcps.id, mapping.id))
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'mcp', objectId: mcpId, action: 'unassigned', details: { agentSlug: slug } })
-    const liveRefresh = await agentRegistry.get(slug).container.syncConnectionEnvironment('remote-mcps')
+    const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('remote-mcps')
     return c.json({ success: true, liveRefresh })
   } catch (error) {
     console.error('Failed to remove remote MCP from agent:', error)
@@ -5975,7 +5959,7 @@ agents.delete('/:id/remote-mcps/mapping/:mappingId', AgentAdmin(), async (c) => 
 
     await db.delete(agentRemoteMcps).where(eq(agentRemoteMcps.id, mapping.id))
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'mcp', objectId: mapping.remoteMcpId, action: 'unassigned', details: { agentSlug: slug } })
-    const liveRefresh = await agentRegistry.get(slug).container.syncConnectionEnvironment('remote-mcps')
+    const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('remote-mcps')
     return c.json({ success: true, liveRefresh })
   } catch (error) {
     console.error('Failed to remove remote MCP from agent:', error)
@@ -6026,7 +6010,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
       }
     }
 
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
 
     if (body.decline) {
       // Decline the request
@@ -6041,7 +6025,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
         console.error('Failed to reject remote MCP request:', await rejectResponse.text())
         return c.json({ error: 'Failed to decline the request in container' }, 502)
       }
-      await agentRegistry.get(getAgentId(c)).inputs.complete(c.req.param('sessionId'), body.toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), body.toolUseId, 'declined')
       trackServerEvent('request_declined', { type: 'remote_mcp', withReason: !!body.declineReason })
       return c.json({ success: true, status: 'declined' })
     }
@@ -6115,7 +6099,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
       return c.json({ error: 'Failed to resolve the request in container' }, 502)
     }
 
-    await agentRegistry.get(getAgentId(c)).inputs.complete(c.req.param('sessionId'), body.toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), body.toolUseId, 'answered')
     return c.json({ success: true, status: 'provided' })
   } catch (error) {
     console.error('Failed to provide remote MCP:', error)
@@ -6641,14 +6625,13 @@ function resolveSkillFilePath(dir: string, filePath: string): string | null {
 // GET /api/agents/:id/skills/:dir/files - List all files in a skill directory
 agents.get('/:id/skills/:dir/files', AgentAdmin(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const dir = c.req.param('dir')
 
     if (!dir || dir.includes('/') || dir.includes('\\') || dir.includes('..')) {
       return c.json({ error: 'Invalid skill directory name' }, 400)
     }
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     const skillDir = skillWorkspaceDir(dir)
 
     const skillStat = await actor.files.stat(skillDir)
@@ -6693,7 +6676,6 @@ agents.get('/:id/skills/:dir/files', AgentAdmin(), async (c) => {
 // GET /api/agents/:id/skills/:dir/files/content - Read a skill file
 agents.get('/:id/skills/:dir/files/content', AgentAdmin(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const dir = c.req.param('dir')
     const filePath = c.req.query('path')
 
@@ -6709,7 +6691,7 @@ agents.get('/:id/skills/:dir/files/content', AgentAdmin(), async (c) => {
       return c.json({ error: 'Invalid file path' }, 400)
     }
 
-    const bytes = await agentRegistry.get(agentSlug).files.getDoc(target)
+    const bytes = await getResolvedAgent(c).files.getDoc(target)
     if (!bytes) {
       return c.json({ error: 'File not found' }, 404)
     }
@@ -6726,7 +6708,6 @@ agents.get('/:id/skills/:dir/files/content', AgentAdmin(), async (c) => {
 // PUT /api/agents/:id/skills/:dir/files/content - Write a skill file
 agents.put('/:id/skills/:dir/files/content', AgentAdmin(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const dir = c.req.param('dir')
     const { path: filePath, content } = await c.req.json()
 
@@ -6742,7 +6723,7 @@ agents.put('/:id/skills/:dir/files/content', AgentAdmin(), async (c) => {
       return c.json({ error: 'Invalid file path' }, 400)
     }
 
-    await agentRegistry.get(agentSlug).files.putDoc(target, content)
+    await getResolvedAgent(c).files.putDoc(target, content)
     return c.json({ saved: true })
   } catch (error) {
     if (error instanceof WorkspaceFileError) {
@@ -6816,7 +6797,7 @@ async function handleFileUpload(agentSlug: string, file: File, relativePath?: st
   // Stream into the workspace instead of Buffer.from(await file.arrayBuffer()) —
   // avoids a second full in-memory copy of the file on top of formData()'s
   // buffering. A write that fails part-way leaves nothing behind.
-  await agentRegistry.get(agentSlug).files.write(uploadPath, file.stream() as ReadableStream<Uint8Array>)
+  await (await catalog.require(agentSlug)).files.write(uploadPath, file.stream() as ReadableStream<Uint8Array>)
 
   return {
     success: true,
@@ -6854,7 +6835,7 @@ async function handleChunkedFileUpload(c: Context, agentSlug: string, formData: 
     const uploadPath = resolveUploadDestPath(filename, relativePath || undefined)
     // Straight from the chunks into the workspace. A read that fails fails the
     // write, which leaves nothing behind.
-    const { size } = await agentRegistry.get(agentSlug).files.write(uploadPath, stream())
+    const { size } = await (await catalog.require(agentSlug)).files.write(uploadPath, stream())
     return { success: true, path: `/workspace/${uploadPath}`, filename, size }
   })
 
@@ -6939,7 +6920,7 @@ async function handleFolderUpload(agentSlug: string, sourcePath: string) {
     throw new Error('Invalid path')
   }
 
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await catalog.require(agentSlug)
   const copyDirectory = async (hostDir: string, destDir: string) => {
     // Created up front so an empty folder still arrives.
     await actor.files.mkdir(destDir)
@@ -7139,7 +7120,7 @@ agents.get('/:id/folders', AgentRead(), async (c) => {
     }
 
     // One level only; the actor never lists symbolic links.
-    const entries = (await agentRegistry.get(agentSlug).files.list(currentPath))
+    const entries = (await getResolvedAgent(c).files.list(currentPath))
       .map(entry => ({
         name: entry.name,
         path: path.posix.join(currentPath, entry.name),
@@ -7377,7 +7358,7 @@ function cacheHeicPreview(key: string, preview: Uint8Array) {
   heicPreviewCacheBytes += preview.byteLength
 }
 
-async function renderHeicPreview(actor: AgentActor, resolvedPath: string, stat: FileStat): Promise<Uint8Array> {
+async function renderHeicPreview(actor: AgentOperations, resolvedPath: string, stat: FileStat): Promise<Uint8Array> {
   if (stat.size > HEIC_PREVIEW_MAX_SOURCE_BYTES) {
     throw new Error('HEIC file exceeds the preview size limit')
   }
@@ -7447,7 +7428,7 @@ agents.get('/:id/files/*', AgentRead(), async (c) => {
     const workspacePath = normalizeWorkspacePath(filePath)
     // Members see secret names on the Secrets page; only an owner reads the values.
     if (isSecretsDocumentPath(workspacePath) && getAuthorizedAgentRole(c) !== 'owner') return c.json({ error: SECRETS_FILE_OWNER_ONLY }, 403)
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     const resolved = await actor.files.resolve(workspacePath)
     const stat = resolved === null ? null : await actor.files.stat(resolved)
     if (resolved === null || !stat || stat.kind !== 'file') {
@@ -7575,7 +7556,6 @@ agents.get('/:id/mount-files/*', AgentRead(), async (c) => {
 // POST /api/agents/:id/sessions/:sessionId/provide-file - Provide or decline a file request
 agents.post('/:id/sessions/:sessionId/provide-file', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const body = await c.req.json()
     const { toolUseId, filePath, decline, declineReason } = body
 
@@ -7587,7 +7567,7 @@ agents.post('/:id/sessions/:sessionId/provide-file', AgentUser(), async (c) => {
     if (gated) return gated
 
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       const reason = declineReason || 'User declined to provide the file'
@@ -7607,7 +7587,7 @@ agents.post('/:id/sessions/:sessionId/provide-file', AgentUser(), async (c) => {
         return c.json({ error: 'Failed to reject file request' }, 500)
       }
 
-      await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
       trackServerEvent('request_declined', { type: 'file', withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -7639,7 +7619,7 @@ agents.post('/:id/sessions/:sessionId/provide-file', AgentUser(), async (c) => {
       return c.json({ error: 'Failed to notify agent of uploaded file' }, 500)
     }
     console.log(`[provide-file] Request ${toolUseId} resolved successfully`)
-    await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
 
     return c.json({ success: true, filePath })
   } catch (error) {
@@ -7662,7 +7642,7 @@ agents.get('/:id/artifacts', AgentRead(), async (c) => {
     // alongside the running container's list (live status + port).
     const readContainerDashboards = async (): Promise<ArtifactInfo[] | null> => {
       try {
-        const actor = agentRegistry.get(slug)
+        const actor = getResolvedAgent(c)
         // Use cached status to avoid spawning docker process
         const info = await actor.container.status()
         if (info.status !== 'running') return null
@@ -7712,8 +7692,8 @@ agents.delete('/:id/artifacts/:artifactSlug', AgentAdmin(), async (c) => {
 
     // Stop the dashboard process in the container (if running), then delete files
     try {
-      const actor = agentRegistry.get(agentSlug)
-      const info = await agentRegistry.get(agentSlug).container.status()
+      const actor = getResolvedAgent(c)
+      const info = await getResolvedAgent(c).container.status()
       if (info.status === 'running') {
         await actor.container.fetch(`/artifacts/${encodeURIComponent(artifactSlug)}`, { method: 'DELETE' })
       }
@@ -7854,7 +7834,7 @@ agents.get('/:id/artifacts/:artifactSlug/widget/snapshot', AgentRead(), async (c
     // Where the file really is, the check this route always made; an
     // unexpected read failure is still this route's 500, not an absence.
     const realPngPath = await containedArtifactPath(slug, pngPath)
-    const png = realPngPath === null ? null : await agentRegistry.get(slug).files.getDoc(realPngPath)
+    const png = realPngPath === null ? null : await getResolvedAgent(c).files.getDoc(realPngPath)
     if (png === null) return c.json({ error: 'No snapshot rendered yet' }, 404)
     // The bytes as read, not a copy: a typed view is all Response needs.
     return new Response(png as Uint8Array<ArrayBuffer>, {
@@ -7878,7 +7858,6 @@ agents.get('/:id/artifacts/:artifactSlug/widget/snapshot', AgentRead(), async (c
 // regardless of whether the container is running. Must be registered before
 // the catch-all artifact proxy below.
 agents.get('/:id/artifacts/:artifactSlug/screenshot.png', AgentRead(), async (c) => {
-  const agentSlug = getAgentId(c)
   const artifactSlug = c.req.param('artifactSlug')
 
   // A bad slug is answered here; containment of the path is the actor's job.
@@ -7892,7 +7871,7 @@ agents.get('/:id/artifacts/:artifactSlug/screenshot.png', AgentRead(), async (c)
   try {
     // Read as named, the way the plain read did; a real-location check for
     // dashboard files is part of the containment work tracked separately.
-    const png = await agentRegistry.get(agentSlug).files.getDoc(screenshotPath)
+    const png = await getResolvedAgent(c).files.getDoc(screenshotPath)
     if (png === null) {
       return c.json({ error: 'No screenshot available' }, 404)
     }
@@ -8111,9 +8090,9 @@ async function proxyArtifactRequest(c: any) {
   const agentSlug = getAgentId(c)
   const artifactSlug = c.req.param('artifactSlug')
 
-  const actor = agentRegistry.get(agentSlug)
+  const actor = getResolvedAgent(c)
   // Use cached status to avoid spawning docker process
-  const info = await agentRegistry.get(agentSlug).container.status()
+  const info = await getResolvedAgent(c).container.status()
 
   if (info.status !== 'running') {
     return c.json({ error: 'Agent is not running. Start the agent to view this dashboard.' }, 503)
@@ -8234,12 +8213,11 @@ agents.all('/:id/artifacts/:artifactSlug', AgentRead(), async (c) => {
 // GET /api/agents/:id/browser/status - Check browser state
 agents.get('/:id/browser/status', AgentRead(), async (c) => {
   try {
-    const slug = getAgentId(c)
 
 
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
     // Use cached status to avoid spawning docker process
-    const info = await agentRegistry.get(slug).container.status()
+    const info = await getResolvedAgent(c).container.status()
 
     if (info.status !== 'running') {
       return c.json({ active: false, sessionIds: [] })
@@ -8256,13 +8234,12 @@ agents.get('/:id/browser/status', AgentRead(), async (c) => {
 // POST /api/agents/:id/browser/:action - Proxy browser tool actions
 agents.post('/:id/browser/:action', AgentUser(), async (c) => {
   try {
-    const slug = getAgentId(c)
     const action = c.req.param('action')
 
 
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
     // Use cached status to avoid spawning docker process
-    const info = await agentRegistry.get(slug).container.status()
+    const info = await getResolvedAgent(c).container.status()
 
     if (info.status !== 'running') {
       return c.json({ error: 'Agent container is not running' }, 400)
@@ -8296,9 +8273,8 @@ agents.post('/:id/browser/:action', AgentUser(), async (c) => {
 // global SSE streams; clients treat those as invalidation triggers and read
 // the resulting state from here.
 agents.get('/:id/pending-requests', AgentRead(), async (c) => {
-  const agentSlug = getAgentId(c)
   const sessionId = c.req.query('sessionId') || undefined
-  return c.json({ requests: await agentRegistry.get(agentSlug).inputs.snapshot(sessionId) })
+  return c.json({ requests: await getResolvedAgent(c).inputs.snapshot(sessionId) })
 })
 
 // =============================================================================
@@ -8328,7 +8304,7 @@ agents.post('/:id/reauth-request/:requestId/dismiss', AgentUser(), async (c) => 
   const body = await c.req.json<{ reason?: string }>().catch(() => ({} as { reason?: string }))
   const reason = cleanUserReason(body.reason)
 
-  const open = await agentRegistry.get(slug).inputs.get(requestId)
+  const open = await getResolvedAgent(c).inputs.get(requestId)
   if (open) {
     // A caller-supplied id points into a global, cross-agent registry, so both
     // the kind and the agent are re-checked against the URL before we settle
@@ -8341,15 +8317,15 @@ agents.post('/:id/reauth-request/:requestId/dismiss', AgentUser(), async (c) => 
     }
 
     const dismissed = open.kind === 'account_reauth_required'
-      ? await agentRegistry.get(slug).inputs.accountReauth.dismiss(requestId, reason)
-      : await agentRegistry.get(slug).inputs.mcpReauth.dismiss(requestId, reason)
+      ? await getResolvedAgent(c).inputs.accountReauth.dismiss(requestId, reason)
+      : await getResolvedAgent(c).inputs.mcpReauth.dismiss(requestId, reason)
 
     // An open envelope whose parked group is already gone (every waiter
     // aborted, but the entry outlived them) would otherwise leave the card —
     // and the awaiting-input state behind it — on screen forever. Clearing it
     // is the whole point of this route, so do it rather than report success
     // and change nothing.
-    if (!dismissed) await agentRegistry.get(slug).inputs.resolve(requestId, 'cancelled')
+    if (!dismissed) await getResolvedAgent(c).inputs.resolve(requestId, 'cancelled')
 
     // Short form, matching the `type` its sibling decline routes emit
     // ('secret', 'connected_account') rather than the raw registry kind.
@@ -8360,7 +8336,7 @@ agents.post('/:id/reauth-request/:requestId/dismiss', AgentUser(), async (c) => 
 
   // Settled or unknown. Report on it only through the route that could have
   // decided it, so settling a request never widens who may read its outcome.
-  const settled = await agentRegistry.get(slug).inputs.recentResolution(requestId)
+  const settled = await getResolvedAgent(c).inputs.recentResolution(requestId)
   if (settled && (
     settled.scope.agentSlug !== slug ||
     (settled.kind !== 'account_reauth_required' && settled.kind !== 'mcp_reauth_required')
@@ -8430,7 +8406,7 @@ agents.post('/:id/proxy-review/:reviewId', AgentUser(), async (c) => {
 
   // Approving an agent's proxy rule persists access on the account or MCP
   // server, so (like "always allow") only its owner may approve it.
-  const pendingReview = await agentRegistry.get(slug).inputs.reviews.get(reviewId)
+  const pendingReview = await getResolvedAgent(c).inputs.reviews.get(reviewId)
   const proposal = pendingReview?.ruleProposal
   if (body.decision === 'allow' && !(await canAllowXAgentCard(c, slug, pendingReview?.xAgent))) {
     return c.json({ error: ALLOW_NEEDS_BOTH }, 403)
@@ -8449,7 +8425,7 @@ agents.post('/:id/proxy-review/:reviewId', AgentUser(), async (c) => {
   // Pass slug so submitDecision rejects cross-agent attempts. AgentUser()
   // verifies the URL agent only — without this, a user with role on agent A
   // could resolve agent B's review by sending B's reviewId to A's URL.
-  const success = await agentRegistry.get(slug).inputs.reviews.submit(reviewId, body.decision, { reason: cleanUserReason(body.reason), pick: checked.pick })
+  const success = await getResolvedAgent(c).inputs.reviews.submit(reviewId, body.decision, { reason: cleanUserReason(body.reason), pick: checked.pick })
   if (!success) {
     return c.json({ error: 'Review not found or already resolved' }, 404)
   }
@@ -8467,7 +8443,7 @@ agents.post('/:id/proxy-review/:reviewId', AgentUser(), async (c) => {
 // once" it saves nothing on the account, so anyone who can decide the review
 // can grant it.
 agents.post('/:id/proxy-review/:reviewId/session', AgentUser(), async (c) => {
-  const result = await agentRegistry.get(getAgentId(c)).inputs.reviews.allowForSession(c.req.param('reviewId'))
+  const result = await getResolvedAgent(c).inputs.reviews.allowForSession(c.req.param('reviewId'))
   // The 404 the card already reads as settled elsewhere.
   if (result === 'not_found') return c.json({ error: 'Review not found or already resolved' }, 404)
   if (result === 'not_offered') {
@@ -8494,7 +8470,7 @@ agents.post('/:id/proxy-review/:reviewId/always', AgentUser(), async (c) => {
     return c.json({ error: 'Invalid decision' }, 400)
   }
 
-  const pendingReview = await agentRegistry.get(slug).inputs.reviews.get(reviewId)
+  const pendingReview = await getResolvedAgent(c).inputs.reviews.get(reviewId)
   if (body.decision === 'allow' && requiresOneTimeXAgentReview(pendingReview?.xAgent)) {
     return c.json({ error: 'Creating an agent can only be allowed once' }, 400)
   }
@@ -8654,15 +8630,15 @@ agents.post('/:id/proxy-review/:reviewId/always', AgentUser(), async (c) => {
 
   // Submit decision for this review (and any others matching the same scope).
   // Pass slug so submitDecision rejects cross-agent attempts (see B1).
-  await agentRegistry.get(slug).inputs.reviews.submit(reviewId, body.decision, { pick: checked.pick })
-  await agentRegistry.get(slug).inputs.reviews.resolveMatching(body.scope, body.decision)
+  await getResolvedAgent(c).inputs.reviews.submit(reviewId, body.decision, { pick: checked.pick })
+  await getResolvedAgent(c).inputs.reviews.resolveMatching(body.scope, body.decision)
 
   // "Allow all <label>" saves a label sentinel ('*read'/'*write'/'*destructive'),
   // which the exact-scope sweep above can't match. Sweep sibling pending API
   // reviews whose matched scopes carry the same risk label so they resolve now
   // instead of timing out.
   if (isLabelDefaultKey(body.scope)) {
-    await agentRegistry.get(slug).inputs.reviews.resolveMatchingByLabel(body.scope.slice(1) as ScopeLabel, body.decision)
+    await getResolvedAgent(c).inputs.reviews.resolveMatchingByLabel(body.scope.slice(1) as ScopeLabel, body.decision)
   }
 
   // For x-agent "always allow for all agents" (targetSlug=null on read/invoke),
@@ -8671,7 +8647,7 @@ agents.post('/:id/proxy-review/:reviewId/always', AgentUser(), async (c) => {
   // (e.g. an in-flight read:bob when the user just allowed read:* globally)
   // also resolve immediately instead of timing out.
   if (body.reviewType === 'xagent' && body.xAgent && body.xAgent.targetSlug === null) {
-    await agentRegistry.get(slug).inputs.reviews.resolveMatchingXAgent(body.xAgent.operation, body.decision)
+    await getResolvedAgent(c).inputs.reviews.resolveMatchingXAgent(body.xAgent.operation, body.decision)
   }
 
   return c.json({ ok: true })
@@ -8879,14 +8855,13 @@ agents.get('/:id/bookmarks', AgentRead(), async (c) => {
 // PUT /api/agents/:id/bookmarks - Write bookmarks to agent workspace
 agents.put('/:id/bookmarks', AgentAdmin(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const parsed = WorkspaceBookmarksSchema.safeParse(await c.req.json())
     if (!parsed.success) {
       return c.json({ error: 'Invalid bookmarks', issues: parsed.error.issues }, 400)
     }
     // Atomic write: full-replace from client input, but crash-safe so
     // an interrupted write can't truncate bookmarks.json.
-    await agentRegistry.get(agentSlug).files.putDoc(BOOKMARKS_FILE, JSON.stringify(parsed.data, null, 2))
+    await getResolvedAgent(c).files.putDoc(BOOKMARKS_FILE, JSON.stringify(parsed.data, null, 2))
     return c.json(parsed.data)
   } catch (error) {
     console.error('Failed to update bookmarks:', error)

@@ -9,8 +9,8 @@
  */
 
 import { sql } from 'drizzle-orm'
-import { agentRegistry } from '@shared/lib/agent-actor'
-import type { AgentActor } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
+import type { AgentOperations } from '@shared/lib/agent-actor'
 import { ContainerNotFoundError } from '@shared/lib/container/types'
 import { db } from '@shared/lib/db'
 import { messageAuthor } from '@shared/lib/db/schema'
@@ -50,7 +50,7 @@ export async function forkSession(
   sourceId: string,
   opts: ForkSessionOpts = {},
 ): Promise<ForkedSession> {
-  const actor = agentRegistry.get(slug)
+  const actor = await agents.require(slug)
 
   const [known, metadataMap] = await Promise.all([
     actor.sessions.isKnown(sourceId),
@@ -135,7 +135,7 @@ export async function forkSession(
  * both sessions. An integration delivery ID is globally unique for retries,
  * so a queued integration card stays with its original delivery.
  */
-async function copyForkAttribution(actor: AgentActor, sourceId: string, newId: string, opts: { authors: boolean }): Promise<void> {
+async function copyForkAttribution(actor: AgentOperations, sourceId: string, newId: string, opts: { authors: boolean }): Promise<void> {
   const slug = actor.slug
   if (!opts.authors && !(await hasIntegrationMessages(slug, sourceId))) return
   const pairs = await actor.messages.forkedUserUuids(newId)

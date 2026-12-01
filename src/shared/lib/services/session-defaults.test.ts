@@ -19,7 +19,7 @@ vi.mock('../config/settings', async original => ({
   mutateSettings: (change: (s: AppSettings) => void) => change(state.settings),
 }))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: { get: () => ({ config: { get: async () => state.preferences } }) },
+  agents: { require: () => ({ config: { get: async () => state.preferences } }) },
 }))
 
 import { saveConnection, setGlobalSelection } from '../llm-provider/connections'

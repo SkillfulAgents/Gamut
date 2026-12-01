@@ -38,8 +38,8 @@ const container = vi.hoisted(() => ({
 }))
 
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: {
-    get: () => ({
+  agents: {
+    require: () => ({
       inputs: { complete: async () => {} },
       container: {
         fetch: async (url: string, init?: RequestInit) => {

@@ -18,7 +18,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
 
-import { agentRegistry } from '../src/shared/lib/agent-actor/registry'
+import { agents } from '../src/shared/lib/agent-actor/agent-catalog'
 import { LocalAgentActor } from '../src/shared/lib/agent-actor/local-agent-actor'
 import { createAgent, agentExists } from '../src/shared/lib/services/agent-service'
 import { getSessionJsonlPath } from '../src/shared/lib/utils/file-storage'
@@ -86,7 +86,7 @@ async function main(): Promise<void> {
     console.log(`[validate] Created agent ${agentSlug}`)
   }
 
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await agents.require(agentSlug)
   if (!(actor instanceof LocalAgentActor)) throw new Error('Expected a local agent actor')
   const client = await actor.state.runtime().ensureRunning()
   console.log(`[validate] Container running for ${agentSlug}`)

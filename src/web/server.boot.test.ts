@@ -22,8 +22,8 @@ const initializeLocalAppState = vi.fn(async () => {
   calls.push('initializeLocalAppState')
 })
 // The entry says which actor its agents run as: the one whose container and files this process manages.
-const initializeAgentRegistry = vi.fn((_createActor: (slug: string) => object) => {
-  calls.push('initializeAgentRegistry')
+const initializeAgentActors = vi.fn((_createActor: (slug: string) => object) => {
+  calls.push('initializeAgentActors')
 })
 class LocalAgentActor {
   constructor(readonly slug: string, readonly parts: object) {}
@@ -55,7 +55,7 @@ vi.mock('@shared/lib/db', () => ({ openDatabase }))
 vi.mock('@shared/lib/error-reporting', () => ({ initErrorReporting, flushErrorReporting, attachErrorReportingIdentity }))
 vi.mock('@shared/lib/error-reporting/sentry-provider', () => ({ createServerProvider: () => null }))
 vi.mock('@shared/lib/app-state', () => ({ initializeLocalAppState }))
-vi.mock('@shared/lib/agent-actor', () => ({ containerHost, initializeAgentRegistry }))
+vi.mock('@shared/lib/agent-actor', () => ({ containerHost, initializeAgentActors }))
 vi.mock('@shared/lib/agent-actor/local-agent-actor', () => ({ LocalAgentActor }))
 vi.mock('@shared/lib/host/local-host-port', () => ({ localHostPort }))
 vi.mock('@shared/lib/background-work', () => ({ initializeBackgroundWork }))
@@ -105,7 +105,7 @@ describe('web server boot order', () => {
       'openDatabase',
       'attachErrorReportingIdentity',
       'initializeLocalAppState',
-      'initializeAgentRegistry',
+      'initializeAgentActors',
       'initializeBackgroundWork',
       'registerBackgroundWork',
       'bind',
@@ -116,7 +116,7 @@ describe('web server boot order', () => {
   it('runs each agent as a local actor, given this machine\'s container layer and the local host port', async () => {
     process.env.NODE_ENV = 'test'
     await boot()
-    const actor = initializeAgentRegistry.mock.lastCall?.[0]('agent-1') as LocalAgentActor
+    const actor = initializeAgentActors.mock.lastCall?.[0]('agent-1') as LocalAgentActor
     expect(actor).toBeInstanceOf(LocalAgentActor)
     expect(actor.slug).toBe('agent-1')
     const parts = actor.parts as { containers: object; host: object }
@@ -133,7 +133,7 @@ describe('web server boot order', () => {
   it('skips error reporting outside production, as afterBindInitialize does', async () => {
     process.env.NODE_ENV = 'test'
     await boot()
-    expect(calls).toEqual(['openDatabase', 'attachErrorReportingIdentity', 'initializeLocalAppState', 'initializeAgentRegistry', 'initializeBackgroundWork', 'registerBackgroundWork', 'bind', 'afterBindInitialize'])
+    expect(calls).toEqual(['openDatabase', 'attachErrorReportingIdentity', 'initializeLocalAppState', 'initializeAgentActors', 'initializeBackgroundWork', 'registerBackgroundWork', 'bind', 'afterBindInitialize'])
   })
 
   it('flushes error reporting before exiting when the database fails to open', async () => {
@@ -176,7 +176,7 @@ describe('web server shutdown during boot', () => {
       'exit',
       'attachErrorReportingIdentity',
       'initializeLocalAppState',
-      'initializeAgentRegistry',
+      'initializeAgentActors',
       'initializeBackgroundWork',
       'registerBackgroundWork',
     ])

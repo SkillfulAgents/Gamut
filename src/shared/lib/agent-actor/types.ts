@@ -3,7 +3,7 @@ export type { SubagentRef } from './subagent-metadata'
 /**
  * Agent actor — the single entry point for everything that acts on one agent.
  *
- * `agentRegistry.get(slug)` returns an `AgentActor`: a handle with typed method
+ * A catalog reference reaches an `AgentActor`: a handle with typed method
  * groups (`container`, `sessions`, `messages`, `inputs`, `files`, `memories`). Consumers
  * outside `src/shared/lib/container/**` and this package talk to an agent only
  * through this handle; the container manager, the live sessions, and the
@@ -21,7 +21,7 @@ export type { SubagentRef } from './subagent-metadata'
  *
  * Every op returns a Promise and takes and returns data, so the same callers
  * work whether the actor is an object in this process or one behind a
- * transport; only `agentRegistry.get()` and `actor.slug` are synchronous. What
+ * transport. What
  * the agent and one of its sessions are doing is read as one snapshot
  * (`live()`, `sessions.live()`): reads consumed together are taken together,
  * and a read → decide → write is one op, so no state changes between them.
@@ -84,20 +84,6 @@ import type { VolumeUploadOutcome } from '@shared/lib/volumes/volume-upload-guar
 
 /** The agent's directory-name slug. Not the URL `displaySlug`. */
 export type AgentSlug = string
-
-export interface AgentRegistry {
-  /** Never fails and never does I/O; makes the agent's actor on first use. */
-  get(slug: AgentSlug): AgentActor
-  /** The actors made so far and not evicted: what this process knows of its agents. */
-  held(): AgentActor[]
-  /**
-   * Drop the actor, which releases everything it holds here
-   * (`AgentActor.dispose`). Does not stop the container.
-   */
-  evict(slug: AgentSlug): Promise<void>
-  /** `evict` for every actor, at shutdown: parked callers are let go. Does not stop containers. */
-  evictAll(): Promise<void>
-}
 
 /**
  * The keys of `AgentActor` that hold op groups, for a transport that wraps
@@ -250,6 +236,12 @@ export interface AgentRecord {
   placement: AgentPlacement
 }
 
+/** Operations on one agent. Releasing a process's handles belongs to its runtime. */
+export type AgentOperations = Omit<AgentActor, 'dispose'>
+
+/** A snapshot of the saved identity with operations that reach its actor on first call. */
+export type AgentReference = AgentRecord & AgentOperations
+
 export interface AgentIdentityChanges {
   name?: string
   avatar?: AgentAvatar
@@ -268,14 +260,14 @@ export interface AgentIdentityChanges {
  * the host, so the agent still sees who it is and exports still carry it.
  */
 export interface AgentCatalog {
-  /** Every agent slug on this host, newest first. */
-  list(): Promise<AgentSlug[]>
-  /** Every agent, newest first. */
-  records(): Promise<AgentRecord[]>
+  /** Every saved agent, newest first. Reading its identity does not materialize an actor. */
+  list(): Promise<AgentReference[]>
   /** The agent for a slug, or null when there is no such agent. */
-  get(slug: AgentSlug): Promise<AgentRecord | null>
+  get(slug: AgentSlug): Promise<AgentReference | null>
+  /** The saved agent for a required slug. Throws if the agent no longer exists. */
+  require(slug: AgentSlug): Promise<AgentReference>
   /** The agents for these slugs, newest first; unknown slugs are skipped. */
-  getMany(slugs: AgentSlug[]): Promise<AgentRecord[]>
+  getMany(slugs: AgentSlug[]): Promise<AgentReference[]>
   exists(slug: AgentSlug): Promise<boolean>
   /** A fresh, unused agent slug. Nothing exists until `insert` records it. */
   mint(): Promise<AgentSlug>
@@ -283,13 +275,15 @@ export interface AgentCatalog {
    * Record a new local agent. The caller has written its workspace already.
    * Without an avatar it is given a random one.
    */
-  insert(record: { slug: AgentSlug; name: string; description?: string; avatar?: AgentAvatar; createdAt: Date }, request?: { receiptKey: string; ownerId?: string }): Promise<AgentRecord>
+  insert(record: { slug: AgentSlug; name: string; description?: string; avatar?: AgentAvatar; createdAt: Date }, request?: { receiptKey: string; ownerId?: string }): Promise<AgentReference>
   /** Change an agent's identity or appearance; null when there is no such agent. */
-  update(slug: AgentSlug, changes: AgentIdentityChanges): Promise<AgentRecord | null>
+  update(slug: AgentSlug, changes: AgentIdentityChanges): Promise<AgentReference | null>
   /** The agent slug for a display slug or a slug, or null when there is no such agent. */
   resolve(input: string): Promise<AgentSlug | null>
   /** The agent for a display slug or a slug, or null when there is no such agent. */
-  resolveRecord(input: string): Promise<AgentRecord | null>
+  resolveRecord(input: string): Promise<AgentReference | null>
+  /** Resolve several externally supplied identifiers in one database read. */
+  resolveMany(inputs: readonly string[]): Promise<Map<string, AgentReference | null>>
   /**
    * Remove an agent from the catalog. What the agent stored is deleted
    * first, by its actor (`AgentActor.delete`).

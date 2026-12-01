@@ -1,6 +1,8 @@
 // @libsql-must-pass
+import { agentFixture } from '../agent-actor/testing/agent-fixture'
+import '../agent-actor/local-agent-registry'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import type { AgentConfig, SessionInfo } from '@shared/lib/types/agent'
+import type { SessionInfo } from '@shared/lib/types/agent'
 import { perTestDatabase } from '@shared/lib/db/testing/per-test-database'
 import { notifications } from '@shared/lib/db/schema'
 import { createNotification, deleteNotificationsBySessionIds } from '@shared/lib/services/notification-service'
@@ -89,13 +91,6 @@ function makeSession(
   }
 }
 
-function makeAgent(slug: string): AgentConfig {
-  return {
-    slug,
-    frontmatter: { name: slug, createdAt: '2026-01-01T00:00:00Z' },
-    instructions: '',
-  }
-}
 
 async function seedNotifications(agentSlug: string, sessionIds: string[]) {
   for (const sessionId of sessionIds) {
@@ -149,7 +144,7 @@ describe('SUP-228: session auto-delete removes stale notifications', () => {
     const s3 = makeSession('s3', new Date(now - 60 * 86_400_000))
     await seedNotifications('test-agent', ['s1', 's2', 's3'])
 
-    mockListAgents.mockResolvedValue([makeAgent('test-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
     mockListSessions.mockResolvedValue([s1, s2, s3])
     mockReadSessionMetadata.mockResolvedValue({})
     // s3 simulates a filesystem-delete failure: deletedIds excludes it.
@@ -167,7 +162,7 @@ describe('SUP-228: session auto-delete removes stale notifications', () => {
     const s1 = makeSession('s1', new Date(now - 60 * 86_400_000))
     await seedNotifications('test-agent', ['s1'])
 
-    mockListAgents.mockResolvedValue([makeAgent('test-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
     mockListSessions.mockResolvedValue([s1])
     mockReadSessionMetadata.mockResolvedValue({})
     // Every filesystem delete failed → deletedIds is empty.

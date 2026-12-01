@@ -8,6 +8,7 @@
  * with the message-prefix decision from the same classify signal.
  */
 
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -322,6 +323,7 @@ describe('chat session system prompt wiring', () => {
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
 
+    await seedAgents(testDb, 'test-agent')
     mockConnector = new MockChatAgentIntegration()
 
     mockContainerClient = new PromptTestContainerClient({ agentId: 'test-agent' })

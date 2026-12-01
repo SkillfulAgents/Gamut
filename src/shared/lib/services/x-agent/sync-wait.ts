@@ -3,7 +3,7 @@
  * the target's turn, when a prompt may no longer be delivered, and the bounded
  * reads around them.
  */
-import { agentRegistry } from '@shared/lib/agent-actor'
+import type { AgentOperations } from '@shared/lib/agent-actor'
 import { compactMessage } from '@shared/lib/services/x-agent-transcript-view'
 import { DEADLINE, raceDeadline } from '@shared/lib/utils/race-deadline'
 
@@ -123,7 +123,7 @@ export async function subscribeWithTimeout(subscribe: Promise<void>): Promise<vo
  * resolving at once is correct, not a startup race.
  */
 export async function waitForTurnWithinBudget(
-  targetSlug: string,
+  actor: AgentOperations,
   sessionId: string,
   deadline: number,
 ): Promise<'completed' | 'timeout'> {
@@ -132,9 +132,9 @@ export async function waitForTurnWithinBudget(
     // Pre-wait work can eat the whole budget; if the turn already finished
     // during it, that's a completion — reporting 'timeout' here would label a
     // finished turn 'running' and make the caller poll for a result it has.
-    return (await agentRegistry.get(targetSlug).sessions.live(sessionId)).isActive ? 'timeout' : 'completed'
+    return (await actor.sessions.live(sessionId)).isActive ? 'timeout' : 'completed'
   }
-  const outcome = await agentRegistry.get(targetSlug).sessions.waitForIdle(sessionId, { timeoutMs: remainingMs })
+  const outcome = await actor.sessions.waitForIdle(sessionId, { timeoutMs: remainingMs })
   return outcome === 'idle' ? 'completed' : 'timeout'
 }
 
@@ -165,11 +165,11 @@ export function syncWaitPromotedNote(wait: SyncWait): string {
  * as if it were this one's.
  */
 export async function readLastAssistantMessage(
-  targetSlug: string,
+  actor: AgentOperations,
   sessionId: string,
   boundaryUuid?: string,
 ): Promise<{ role: string; content: string; toolName?: string } | null> {
-  const reply = await readLastAssistantReply(targetSlug, sessionId, { boundaryUuid })
+  const reply = await readLastAssistantReply(actor, sessionId, { boundaryUuid })
   if (!reply) return null
   return {
     role: reply.role,
@@ -207,12 +207,11 @@ export interface ReadLastAssistantOptions {
  * may still be flushing, or null when none appears.
  */
 export async function readLastAssistantReply(
-  targetSlug: string,
+  actor: AgentOperations,
   sessionId: string,
   options: ReadLastAssistantOptions = {},
 ): Promise<LastAssistantReply | null> {
   const { boundaryUuid, attempts = READ_RETRY_ATTEMPTS, intervalMs = READ_RETRY_INTERVAL_MS, includeSystem = true } = options
-  const actor = agentRegistry.get(targetSlug)
   for (let i = 0; i < attempts; i++) {
     // Only the most recent assistant entry matters, so read the transcript
     // from the tail instead of full-parsing it (transcripts reach 100MB+, and

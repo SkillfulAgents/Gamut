@@ -1,4 +1,4 @@
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { background } from '@shared/lib/background'
 import type { ApiAgentWidget } from '@shared/lib/widgets/widget-schema'
 import type { WidgetRefreshOutcome, WidgetRefreshReason, WidgetRefreshRequest } from '@shared/lib/widgets/agent-widget-refreshes'
@@ -75,8 +75,8 @@ class WidgetRefreshService {
     return (await this.refreshingSlugs(agentSlug)).includes(widgetSlug)
   }
 
-  refreshingSlugs(agentSlug: string): Promise<string[]> {
-    return agentRegistry.get(agentSlug).widgets.refreshing()
+  async refreshingSlugs(agentSlug: string): Promise<string[]> {
+    return (await agents.require(agentSlug)).widgets.refreshing()
   }
 
   /** Attach live `refreshing` flags to a filesystem listing. */
@@ -89,8 +89,8 @@ class WidgetRefreshService {
    * the widget is in flight gets that refresh's outcome. With `wake: false`
    * a sleeping container is left asleep and the call reports `skipped`.
    */
-  refreshWidget(agentSlug: string, widgetSlug: string, request: WidgetRefreshRequest): Promise<RefreshOutcome> {
-    return agentRegistry.get(agentSlug).widgets.refresh(widgetSlug, request)
+  async refreshWidget(agentSlug: string, widgetSlug: string, request: WidgetRefreshRequest): Promise<RefreshOutcome> {
+    return (await agents.require(agentSlug)).widgets.refresh(widgetSlug, request)
   }
 
   /**
@@ -98,8 +98,8 @@ class WidgetRefreshService {
    * does not wait on it. Resolves once it is in flight (so a listing read next
    * sees it), not when it ends.
    */
-  private startRefresh(agentSlug: string, widgetSlug: string, request: WidgetRefreshRequest): Promise<void> {
-    return agentRegistry.get(agentSlug).widgets.startRefresh(widgetSlug, request)
+  private async startRefresh(agentSlug: string, widgetSlug: string, request: WidgetRefreshRequest): Promise<void> {
+    return (await agents.require(agentSlug)).widgets.startRefresh(widgetSlug, request)
   }
 
   /**
@@ -111,7 +111,7 @@ class WidgetRefreshService {
     agentSlug: string,
     opts: { wake: boolean; force?: boolean },
   ): Promise<{ refreshing: string[] }> {
-    const claimed = await agentRegistry.get(agentSlug).widgets.claimStaleSweep(opts.force ? 0 : STALE_SWEEP_THROTTLE_MS)
+    const claimed = await (await agents.require(agentSlug)).widgets.claimStaleSweep(opts.force ? 0 : STALE_SWEEP_THROTTLE_MS)
     if (!claimed) {
       return { refreshing: await this.refreshingSlugs(agentSlug) }
     }
@@ -135,7 +135,7 @@ class WidgetRefreshService {
     // the sweep for the newest one runs.
     const generation = this.generation
     const sweep = async () => {
-      const widgets = agentRegistry.get(agentSlug).widgets
+      const widgets = (await agents.require(agentSlug)).widgets
       const [stamp] = await Promise.all([
         widgets.notePostRun(),
         new Promise<void>((resolve) => setTimeout(resolve, POST_RUN_DEBOUNCE_MS).unref?.()),
@@ -149,7 +149,7 @@ class WidgetRefreshService {
   }
 
   async runPostRun(agentSlug: string): Promise<string[]> {
-    const actor = agentRegistry.get(agentSlug)
+    const actor = await agents.require(agentSlug)
     if ((await actor.container.status()).status !== 'running') return []
     const widgets = await listWidgetsFromFilesystem(agentSlug)
     const refreshedAt = await actor.widgets.refreshedAt()

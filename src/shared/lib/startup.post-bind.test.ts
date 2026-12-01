@@ -51,9 +51,9 @@ vi.mock('./auth/clear-pending-approval-bans', () => ({
 // migration imports the directories); startup itself never touches the
 // catalog. Any use of it here is a regression.
 vi.mock('./agent-actor/agent-catalog', () => ({
-  agentCatalog: new Proxy({}, {
+  agents: new Proxy({}, {
     get(_target, property) {
-      throw new Error(`startup used agentCatalog.${String(property)}`)
+      throw new Error(`startup used agents.${String(property)}`)
     },
   }),
 }))
@@ -405,8 +405,8 @@ describe('initializeServices post-bind critical path', () => {
 
     /** Records the two releases startup's own mocks cannot see. */
     async function recordAgentsAndWatcher() {
-      const { agentRegistry } = await import('./agent-actor')
-      vi.spyOn(agentRegistry, 'evictAll').mockImplementation(async () => { released.push('agents') })
+      const handles = await import('./agent-actor/registry')
+      vi.spyOn(handles, 'releaseAgentHandles').mockImplementation(async () => { released.push('agents') })
       watchWebhookRelay.mockReturnValue(() => { released.push('relay-watcher') })
     }
 

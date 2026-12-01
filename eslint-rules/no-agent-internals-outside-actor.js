@@ -7,7 +7,7 @@
  * session service and its transcript-append, summary-cache and media modules,
  * the connection runtime sync, and the workflow tree. Code outside the
  * container layer and the actor package must reach them through
- * `agentRegistry.get(slug)` from `@shared/lib/agent-actor`, never by import.
+ * the `agents` catalog from `@shared/lib/agent-actor`, never by import.
  *
  * A few otherwise-open modules have fenced named exports for the same reason:
  * the agent path helpers (`getAgentWorkspaceDir`, `getAgentDir`,
@@ -56,6 +56,7 @@ const FENCED_MODULES = new Set([
 
 // Named exports fenced from modules that are otherwise open.
 const FENCED_EXPORTS = new Map([
+  ['src/shared/lib/agent-actor/registry', new Set(['agentRegistry', 'createAgentRegistry'])],
   ['src/shared/lib/config/data-dir', new Set(['getAgentWorkspaceDir', 'getAgentDownloadsDir'])],
   [
     'src/shared/lib/utils/file-storage',
@@ -115,12 +116,12 @@ module.exports = {
     type: 'problem',
     docs: {
       description:
-        'Agent internals (container host and runtime, live sessions, input/review/re-auth/permission stores and routers, session storage and transcript modules, agent path helpers, usage loaders) may only be imported by the actor package; everything else goes through agentRegistry.get(slug)',
+        'Agent internals (container host and runtime, live sessions, input/review/re-auth/permission stores and routers, session storage and transcript modules, agent path helpers, usage loaders) may only be imported by the actor package; everything else goes through the agents catalog',
     },
     schema: [],
     messages: {
       fenced:
-        "Agent-internal import '{{key}}': go through agentRegistry.get(slug) from '@shared/lib/agent-actor' instead.",
+        "Agent-internal import '{{key}}': go through the agents catalog from '@shared/lib/agent-actor' instead.",
       fencedNamespace:
         "Namespace import of '{{module}}' can reach its fenced exports; import the names you need instead.",
     },

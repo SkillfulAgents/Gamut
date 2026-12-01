@@ -12,8 +12,8 @@
  */
 
 import pLimit from 'p-limit'
-import { agentRegistry } from '@shared/lib/agent-actor'
-import type { AgentActor } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
+import type { AgentOperations } from '@shared/lib/agent-actor'
 import { getSettings } from '@shared/lib/config/settings'
 import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
@@ -64,7 +64,7 @@ const WAKE_RETRY_WINDOW_MS = 6 * 60 * 60 * 1000
  * slot; a run whose turn ended with background work still going stays active
  * and keeps it.
  */
-async function isRunBusy(actor: AgentActor, sessionId: string): Promise<boolean> {
+async function isRunBusy(actor: AgentOperations, sessionId: string): Promise<boolean> {
   const live = await actor.sessions.live(sessionId)
   return live.isActive && !live.isAwaitingInput
 }
@@ -257,7 +257,7 @@ class TaskScheduler implements Service {
       return this.executeSessionWake(task, task.resumeSessionId)
     }
 
-    const actor = agentRegistry.get(task.agentSlug)
+    const actor = await agents.require(task.agentSlug)
 
     const existingSession = await actor.sessions.forScheduledExecution(task.id, task.nextExecutionAt)
 

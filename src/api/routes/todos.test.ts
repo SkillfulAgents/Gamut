@@ -62,29 +62,34 @@ function workspacePath(raw: string) {
   return raw.replace(/^\/workspace\//, '').replace(/^\/+/, '')
 }
 
+function todoAgent(slug: string) {
+  return {
+    slug,
+    sessions: {
+      isKnown: async (id: string) => state.sessions.has(`${slug}/${id}`),
+      readMetadata: async () => Object.fromEntries([...state.names].flatMap(([key, name]) =>
+        key.startsWith(`${slug}/`) ? [[key.slice(slug.length + 1), { name }]] : [])),
+      rename: async (id: string, name: string) => { state.names.set(`${slug}/${id}`, name) },
+      live: async (id: string) => ({
+        isActive: state.sessions.get(`${slug}/${id}`)?.isActive ?? false,
+        isAwaitingInput: state.sessions.get(`${slug}/${id}`)?.isAwaitingInput ?? false,
+      }),
+    },
+    inputs: { snapshot: (id: string) => state.requests.get(`${slug}/${id}`) ?? [] },
+    files: {
+      stat: async (p: string) => {
+        const item = workspaceOf(slug).get(workspacePath(p))
+        if (!item) return null
+        return { kind: item.kind, size: item.bytes?.length ?? 0, mtimeMs: 0 }
+      },
+    },
+  }
+}
+
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: {
-    get: (slug: string) => ({
-      slug,
-      sessions: {
-        isKnown: async (id: string) => state.sessions.has(`${slug}/${id}`),
-        readMetadata: async () => Object.fromEntries([...state.names].flatMap(([key, name]) =>
-          key.startsWith(`${slug}/`) ? [[key.slice(slug.length + 1), { name }]] : [])),
-        rename: async (id: string, name: string) => { state.names.set(`${slug}/${id}`, name) },
-        live: async (id: string) => ({
-          isActive: state.sessions.get(`${slug}/${id}`)?.isActive ?? false,
-          isAwaitingInput: state.sessions.get(`${slug}/${id}`)?.isAwaitingInput ?? false,
-        }),
-      },
-      inputs: { snapshot: (id: string) => state.requests.get(`${slug}/${id}`) ?? [] },
-      files: {
-        stat: async (p: string) => {
-          const item = workspaceOf(slug).get(workspacePath(p))
-          if (!item) return null
-          return { kind: item.kind, size: item.bytes?.length ?? 0, mtimeMs: 0 }
-        },
-      },
-    }),
+  agents: {
+    require: async (slug: string) => todoAgent(slug),
+    getMany: async (slugs: string[]) => slugs.map(todoAgent),
   },
 }))
 

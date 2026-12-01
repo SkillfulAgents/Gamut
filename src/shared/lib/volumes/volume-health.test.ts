@@ -4,8 +4,7 @@ import { volumeProblem } from './volume-health'
 
 const noteDriveHealth = vi.fn()
 vi.mock('@shared/lib/agent-actor/registry', () => ({
-  isAgentRegistryInitialized: () => true,
-  agentRegistry: { held: () => [{ slug: 'agent-a', container: { noteDriveHealth } }] },
+  noteAgentDriveHealth: (...args: unknown[]) => noteDriveHealth(...args),
 }))
 vi.mock('@shared/lib/notifications/global-feed', () => ({ globalFeed: { publish: vi.fn() } }))
 
@@ -18,13 +17,13 @@ describe('volumeProblem', () => {
     noteDriveHealth.mockResolvedValue(true)
     const reason = await volumeProblem(mount, 'agent-a')
     await vi.waitFor(() => expect(globalFeed.publish).toHaveBeenCalledWith({ type: 'agent_updated', agentSlug: 'agent-a' }))
-    expect(noteDriveHealth).toHaveBeenCalledExactlyOnceWith('drive-1', reason)
+    expect(noteDriveHealth).toHaveBeenCalledExactlyOnceWith('agent-a', 'drive-1', reason)
   })
 
   it('refreshes no window when the read changed nothing for the agent', async () => {
     noteDriveHealth.mockResolvedValue(false)
     const reason = await volumeProblem(mount, 'agent-a')
-    await vi.waitFor(() => expect(noteDriveHealth).toHaveBeenCalledWith('drive-1', reason))
+    await vi.waitFor(() => expect(noteDriveHealth).toHaveBeenCalledWith('agent-a', 'drive-1', reason))
     expect(globalFeed.publish).not.toHaveBeenCalled()
   })
 })

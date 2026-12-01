@@ -8,7 +8,7 @@
  * container can read.
  */
 
-import { agentRegistry, WorkspaceFileError, updateConfigDoc } from '@shared/lib/agent-actor'
+import { agents, WorkspaceFileError, updateConfigDoc } from '@shared/lib/agent-actor'
 import { AgentSecret } from '@shared/lib/types/agent'
 import { isReservedEnvVar } from '@shared/lib/container/reserved-env-vars'
 import { keyToEnvVar } from '@shared/lib/utils/secrets'
@@ -145,7 +145,7 @@ function secretsFromEnv(content: string): AgentSecret[] {
  * List all secrets for an agent
  */
 export async function listSecrets(agentSlug: string): Promise<AgentSecret[]> {
-  const content = await agentRegistry.get(agentSlug).config.get('secrets')
+  const content = await (await agents.require(agentSlug)).config.get('secrets')
 
   if (!content) {
     return []
@@ -193,7 +193,7 @@ export async function setSecret(agentSlug: string, secret: AgentSecret): Promise
   // atomically at the mode the container can read, so an interleaved or
   // interrupted write can't drop other secrets or truncate the file (which
   // doubles as the container runtime env).
-  await updateConfigDoc(agentRegistry.get(agentSlug).config, 'secrets', (current) => {
+  await updateConfigDoc((await agents.require(agentSlug)).config, 'secrets', (current) => {
     const secrets = secretsFromEnv(current ?? '')
 
     const existingIndex = secrets.findIndex((s) => s.envVar === secret.envVar)
@@ -209,7 +209,9 @@ export async function setSecret(agentSlug: string, secret: AgentSecret): Promise
 
 /** Missing secrets are empty; an existing directory is malformed configuration. */
 async function secretsFileExists(agentSlug: string): Promise<boolean> {
-  const stat = await agentRegistry.get(agentSlug).files.stat('.env')
+  const agent = await agents.get(agentSlug)
+  if (!agent) return false
+  const stat = await agent.files.stat('.env')
   if (stat === null) return false
   if (stat.kind !== 'file') throw new WorkspaceFileError('not-a-file')
   return true
@@ -234,7 +236,7 @@ async function updateSecrets<T>(
   mutate: (secrets: AgentSecret[], current: string) => { next: string; result: T },
 ): Promise<T> {
   let outcome: { result: T } | undefined
-  await updateConfigDoc(agentRegistry.get(agentSlug).config, 'secrets', (current) => {
+  await updateConfigDoc((await agents.require(agentSlug)).config, 'secrets', (current) => {
     const text = current ?? ''
     const step = mutate(secretsFromEnv(text), text)
     outcome = { result: step.result }

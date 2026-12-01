@@ -8,8 +8,8 @@ import { agentAcl, connectedAccounts, remoteMcpServers, notifications } from '@s
 import { validateProxyToken, validateProxyTokenWithOwner } from '@shared/lib/proxy/token-store'
 // The catalog leaf, not the actor package index: the index loads the
 // container layer, which every route test would then have to mock.
-import { agentCatalog, resolveAgentRecordWithRole } from '@shared/lib/agent-actor/agent-catalog'
-import type { AgentRecord } from '@shared/lib/agent-actor/types'
+import { agents, resolveAgentRecordWithRole } from '@shared/lib/agent-actor/agent-catalog'
+import type { AgentReference } from '@shared/lib/agent-actor/types'
 import { getUserAgentRole, userHasMinRoleOnAgent } from '@shared/lib/services/agent-acl-role'
 
 // Lazy import to avoid pulling in better-auth ESM at import time
@@ -174,7 +174,7 @@ export function ResolveAgent(): MiddlewareHandler {
     if (c.get('agentRecord' as never) === undefined) {
       const input = c.req.param('id') ?? ''
       const member = memberWhoseRoleDecides(c)
-      let agent: AgentRecord | null
+      let agent: AgentReference | null
       if (member) {
         const resolved = await resolveAgentRecordWithRole(input, member.id)
         agent = resolved?.agent ?? null
@@ -183,7 +183,7 @@ export function ResolveAgent(): MiddlewareHandler {
           c.set(RESOLVED_AGENT_ROLE_CONTEXT_KEY as never, known as never)
         }
       } else {
-        agent = await agentCatalog.resolveRecord(input)
+        agent = await agents.resolveRecord(input)
       }
       if (!agent) return c.json({ error: 'Agent not found' }, 404)
       c.set('agentId' as never, agent.slug as never)
@@ -223,8 +223,8 @@ async function roleFromResolveAgent(c: Context, userId: string, agentSlug: strin
  * that only reads it does not read its row again. A handler that changes the
  * agent reads it again after the change. Throws if ResolveAgent() did not run.
  */
-export function getResolvedAgent(c: Context): AgentRecord {
-  const agent = c.get('agentRecord' as never) as AgentRecord | undefined
+export function getResolvedAgent(c: Context): AgentReference {
+  const agent = c.get('agentRecord' as never) as AgentReference | undefined
   if (!agent) throw new Error('agentRecord not resolved — ResolveAgent() middleware missing?')
   return agent
 }

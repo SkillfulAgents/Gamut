@@ -1,5 +1,5 @@
 import { inArray } from 'drizzle-orm'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents as catalog } from '@shared/lib/agent-actor'
 import { db } from '@shared/lib/db'
 import { agentAcl } from '@shared/lib/db/schema'
 import type { ApiAgent } from '@shared/lib/types/api'
@@ -125,7 +125,7 @@ export async function getInboundXAgentDetails(
   options: { authMode: boolean; viewerUserId?: string; viewerCanAccessAll?: boolean },
 ): Promise<InboundXAgentDetails> {
   const [metadata, agents] = await Promise.all([
-    agentRegistry.get(targetSlug).sessions.readMetadata(),
+    (await catalog.require(targetSlug)).sessions.readMetadata(),
     listAgentsWithStatus(),
   ])
 

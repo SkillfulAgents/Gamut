@@ -5,6 +5,9 @@ import * as dnsPromises from 'node:dns/promises'
 // ---------------------------------------------------------------------------
 // Mock dependencies
 // ---------------------------------------------------------------------------
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('my-agent', 'other-agent'))
+
 const mockValidateProxyToken = vi.fn()
 
 vi.mock('node:dns/promises', async (importOriginal) => {

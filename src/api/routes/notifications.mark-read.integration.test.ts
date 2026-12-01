@@ -41,10 +41,12 @@ vi.mock('@shared/lib/meeting-integrations/participant-credential', () => ({
     cookie === 'participant' ? { userId: 'member', agentSlug: 'shared', sessionId: 's1' } : null,
   meetingParticipantMayRequest: () => true,
 }))
-vi.mock('@shared/lib/agent-actor', () => ({ agentRegistry: { get: () => ({
+vi.mock('@shared/lib/agent-actor', () => ({ agents: {
+  require: () => ({
   live: async () => ({ awaitingSessionIds: [], pendingReviews: [] }),
   sessions: { summary: async () => ({ sessionIds: ['s1', 's2'], sessionCount: 2, lastActivityAt: null, metadata: {} }) },
-}) } }))
+}),
+} }))
 
 import notificationsRouter from './notifications'
 import { createNotification, getNotification } from '@shared/lib/services/notification-service'

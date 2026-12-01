@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { AgentActor } from '@shared/lib/agent-actor'
+import type { AgentOperations } from '@shared/lib/agent-actor'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 
 type Receipt = NonNullable<SessionMetadata['creationSetup']>
@@ -7,7 +7,7 @@ type Start = (initialMessageUuid: string, receipt?: Receipt) => Promise<{ id: st
 
 /** The session index records acceptance in the same operation that starts the turn. */
 export async function startWithCreationSetup(
-  actor: AgentActor,
+  actor: AgentOperations,
   options: { userId: string; requestId?: string },
   start: Start,
 ) {

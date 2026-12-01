@@ -1,3 +1,4 @@
+import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
 import path from 'path'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { TransformedItem, TransformedMessage } from '@shared/lib/utils/message-transform'
@@ -5,6 +6,9 @@ import type { TransformedItem, TransformedMessage } from '@shared/lib/utils/mess
 // ============================================================================
 // Mocks — must be declared before import
 // ============================================================================
+
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-abc', 'my-agent'))
 
 const mockReaddir = vi.fn()
 const mockReadFile = vi.fn()
@@ -115,6 +119,7 @@ vi.mock('../middleware/auth', () => ({
   IsAdmin: () => vi.fn((_c: unknown, next: () => Promise<void>) => next()),
   ResolveAgent: () => async (c: any, next: () => Promise<void>) => { c.set('agentId', c.req.param('id')); return next() },
   getAgentId: (c: any) => c.get('agentId') ?? c.req.param('id'),
+  getResolvedAgent: (c: any) => agentFixture(c.get('agentId') ?? c.req.param('id')),
 }))
 
 // Import after mocks

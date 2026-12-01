@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { getActiveProvider, setOnExternalClose, type HostBrowserProvider } from '../../main/host-browser'
 import { getSettings } from '@shared/lib/config/settings'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { IsAgent } from '../middleware/auth'
 import { captureException } from '@shared/lib/error-reporting'
@@ -196,7 +196,7 @@ setOnExternalClose((instanceId: string) => background(async () => {
 
   // Notify the affected container to clean up its internal browser state.
   try {
-    await agentRegistry.get(instanceId).container.fetch('/browser/notify-closed', { method: 'POST' })
+    await (await agents.require(instanceId)).container.fetch('/browser/notify-closed', { method: 'POST' })
   } catch {
     // Non-critical — frontend is already notified
   }

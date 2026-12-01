@@ -7,9 +7,9 @@ import { WebSocket, WebSocketServer } from 'ws'
 let upstreamPort = 0
 
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentCatalog: { resolve: async (routeAgentId: string) => routeAgentId },
-  agentRegistry: {
-    get: () => ({
+  agents: {
+    resolveRecord: async (slug: string) => ({
+      slug,
       container: {
         webSocketTarget: async (path: string) => ({ url: `ws://127.0.0.1:${upstreamPort}${path}`, headers: {} }),
       },

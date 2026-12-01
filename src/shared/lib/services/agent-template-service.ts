@@ -32,12 +32,11 @@ import {
   serializeMarkdownWithFrontmatter,
 } from '@shared/lib/utils/file-storage'
 import {
-  agentCatalog,
-  agentRegistry,
+  agents as catalog,
   CONFIG_DOCS,
   ConfigDocError,
   WorkspaceFileError,
-  type AgentActor,
+  type AgentOperations,
   type FileEntry,
   type FileOps,
 } from '@shared/lib/agent-actor'
@@ -169,7 +168,7 @@ const SKILLSET_METADATA_PATH = CONFIG_DOCS.skillsetMetadata.path
  * object literal: the interface has no index signature, the loose document
  * type does.
  */
-async function putInstalledAgentMetadata(actor: AgentActor, meta: InstalledAgentMetadata): Promise<void> {
+async function putInstalledAgentMetadata(actor: AgentOperations, meta: InstalledAgentMetadata): Promise<void> {
   await actor.config.put('skillsetMetadata', { ...meta })
 }
 
@@ -585,11 +584,9 @@ function createWorkspaceZipStream(
 
 export async function exportAgentTemplate(agentSlug: string, signal?: AbortSignal): Promise<Readable> {
   return withHostExportLock(async () => {
-    if (!(await agentCatalog.exists(agentSlug))) {
-      throw new Error('Agent workspace not found')
-    }
+    const actor = await catalog.get(agentSlug)
+    if (!actor) throw new Error('Agent workspace not found')
 
-    const actor = agentRegistry.get(agentSlug)
     const instructionsContent = await actor.config.get('instructions')
     if (!instructionsContent) {
       throw new Error('Agent instructions not found in agent workspace')
@@ -607,11 +604,10 @@ export async function exportAgentTemplate(agentSlug: string, signal?: AbortSigna
 
 export async function exportAgentFull(agentSlug: string, signal?: AbortSignal): Promise<Readable> {
   return withHostExportLock(async () => {
-    if (!(await agentCatalog.exists(agentSlug))) {
-      throw new Error('Agent workspace not found')
-    }
+    const agent = await catalog.get(agentSlug)
+    if (!agent) throw new Error('Agent workspace not found')
 
-    const { files, sessions } = agentRegistry.get(agentSlug)
+    const { files, sessions } = agent
     // A file the actor did not find when it first used the index (its
     // volume came back since) would otherwise be skipped below, not exported.
     await sessions.ingestMetadataFile()
@@ -753,7 +749,7 @@ export async function importAgentFromTemplate(
 
     const agent = await createAgentFromExistingWorkspace(effectiveName || 'Imported Agent')
     createdAgentSlug = agent.slug
-    const actor = agentRegistry.get(agent.slug)
+    const actor = await catalog.require(agent.slug)
 
     const stripPrefix = validation.stripPrefix
     let totalExtracted = 0
@@ -850,7 +846,7 @@ export async function installAgentFromSkillset(
 
   // Create a new agent
   const agent = await createAgentFromExistingWorkspace(agentName)
-  const actor = agentRegistry.get(agent.slug)
+  const actor = await catalog.require(agent.slug)
 
   // Start with the avatar the library showed for this template, when the
   // skillset names one; otherwise keep the random one creation assigned.
@@ -930,7 +926,7 @@ export async function updateAgentFromSkillset(
     return { updated: false }
   }
 
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await catalog.require(agentSlug)
 
   // Walk the template source and copy files, preserving the agent's own .env
   await copyTemplateFiles(agentDirInRepo, actor.files)
@@ -1022,7 +1018,7 @@ export async function getInstalledAgentMetadata(
   agentSlug: string,
   screen?: SkillsetAuthContext,
 ): Promise<InstalledAgentMetadata | null> {
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await catalog.require(agentSlug)
 
   let meta: InstalledAgentMetadata | null
   try {
@@ -1053,7 +1049,7 @@ export async function hasOnboardingSkill(agentSlug: string): Promise<{
   hasOnboarding: boolean
   firstPrompt?: string
 }> {
-  const { files } = agentRegistry.get(agentSlug)
+  const { files } = await catalog.require(agentSlug)
   try {
     const stat = await files.stat(ONBOARDING_SKILL_PATH)
     if (!stat || stat.kind !== 'file') return { hasOnboarding: false }
@@ -1089,7 +1085,7 @@ function onboardingFirstPromptFromValue(value: unknown): string | undefined {
  * so this best-effort probe can never fail an otherwise successful install.
  */
 export async function getAgentTemplatePrompt(agentSlug: string): Promise<string | undefined> {
-  const { files } = agentRegistry.get(agentSlug)
+  const { files } = await catalog.require(agentSlug)
   for (const fileName of TEMPLATE_PROMPT_FILE_NAMES) {
     try {
       const stat = await files.stat(fileName)
@@ -1135,7 +1131,7 @@ export async function getAgentTemplateStatus(
   const info = hostingProvider.getSourceInfo(metaRef, skillsetConfig)
   const skillsetName = info.skillsetName
   const sourceLabel = info.sourceLabel
-  const { files } = agentRegistry.get(agentSlug)
+  const { files } = await catalog.require(agentSlug)
 
   // Queue status — single request, surfaces as optimistic "up_to_date" while
   // the actual file adoption waits for refreshAgentTemplates.
@@ -1374,7 +1370,7 @@ export async function refreshAgentTemplates(
   }))
 
   for (const [slug, meta] of metaByAgent) {
-    const actor = agentRegistry.get(slug)
+    const actor = await catalog.require(slug)
     const repoDir = getSkillsetRepoDirForRef(toSkillsetRefFromMeta(meta))
     const agentDirInRepo = path.join(repoDir, agentTemplateRoot(meta.agentPath))
 
@@ -1459,7 +1455,7 @@ async function generateAgentPRSuggestions(
     suggestedVersion: meta.installedVersion,
   }
 
-  const modifiedContent = await agentRegistry.get(agentSlug).config.get('instructions')
+  const modifiedContent = await (await catalog.require(agentSlug)).config.get('instructions')
   if (!modifiedContent) return fallback
 
   let setup: Awaited<ReturnType<typeof getConfiguredLlmClientAndModel>>
@@ -1638,7 +1634,7 @@ export async function createAgentPR(
     throw new Error('Agent has no skillset metadata - cannot create PR')
   }
 
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await catalog.require(agentSlug)
   const instructionsContent = await actor.config.get('instructions')
   if (!instructionsContent) {
     throw new Error('Agent instructions not found')
@@ -1730,7 +1726,7 @@ export async function getAgentPublishInfo(
     throw new Error('Agent already belongs to a skillset - use Open PR instead')
   }
 
-  const instructionsContent = await agentRegistry.get(agentSlug).config.get('instructions')
+  const instructionsContent = await (await catalog.require(agentSlug)).config.get('instructions')
   if (!instructionsContent) {
     throw new Error('Agent instructions not found')
   }
@@ -1758,7 +1754,7 @@ export async function publishAgentToSkillset(
   skillsetConfig: SkillsetConfig,
   options: { title: string; body: string; newVersion?: string },
 ): Promise<{ prUrl?: string; successMessage: string }> {
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await catalog.require(agentSlug)
   let instructionsContent = await actor.config.get('instructions')
   if (!instructionsContent) {
     throw new Error('Agent instructions not found')

@@ -6,7 +6,7 @@
  */
 import { listAgents } from '@shared/lib/services/agent-service'
 import { displaySlug } from '@shared/lib/utils/file-storage'
-import { agentCatalog, agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import {
   normalizeXAgentAttachmentPaths,
   openXAgentFile,
@@ -110,7 +110,7 @@ export async function getTargetSessions(
 
   // Resolve the model-supplied display slug to the agent and rebind, so every
   // downstream ACL / policy / fs use below keys on the id, not the prefix.
-  const target = await agentCatalog.resolveRecord(rawTargetSlug)
+  const target = await agents.resolveRecord(rawTargetSlug)
   if (!target) return fail(404, 'Target agent not found')
   const targetSlug = target.slug
 
@@ -123,19 +123,18 @@ export async function getTargetSessions(
   const policy = await checkCallerPolicy(caller, 'read', targetSlug, target.name, { savedDecision })
   if (!policy.allowed) return fail(403, policy.reason ?? 'Forbidden')
 
-  const actor = agentRegistry.get(targetSlug)
   let allSessions = excludeAutomated && !alsoIncludeHidden
-    ? await actor.sessions.list({ excludeAutomated: true })
-    : await actor.sessions.list()
+    ? await target.sessions.list({ excludeAutomated: true })
+    : await target.sessions.list()
   if (excludeAutomated && alsoIncludeHidden) {
-    const metadata = await actor.sessions.readMetadata()
+    const metadata = await target.sessions.readMetadata()
     allSessions = allSessions.filter((session) => {
       const meta = metadata[session.id]
       return !isHiddenAutomatedSession(meta) || (!!meta && alsoIncludeHidden(meta))
     })
   }
   const page = allSessions.slice(offset, offset + limit)
-  const active = new Set((await actor.live()).activeSessionIds)
+  const active = new Set((await target.live()).activeSessionIds)
   return ok({
     sessions: page.map((s) => ({
       id: s.id,
@@ -184,7 +183,7 @@ export async function getTargetTranscript(
   const { slug: rawTargetSlug, sessionId, sync, limit, fullTranscript } = input
 
   // Resolve the model-supplied display slug to the agent and rebind.
-  const target = await agentCatalog.resolveRecord(rawTargetSlug)
+  const target = await agents.resolveRecord(rawTargetSlug)
   if (!target) return fail(404, 'Target agent not found')
   const targetSlug = target.slug
 
@@ -197,26 +196,25 @@ export async function getTargetTranscript(
   const policy = await checkCallerPolicy(caller, 'read', targetSlug, target.name, { savedDecision })
   if (!policy.allowed) return fail(403, policy.reason ?? 'Forbidden')
 
-  const actor = agentRegistry.get(targetSlug)
 
   // Status and wait state live in the target's live sessions. Validate the
   // target/session pair before consulting them, not only before reading the
   // target-scoped transcript below.
-  if (!(await actor.sessions.isKnown(sessionId))) {
+  if (!(await target.sessions.isKnown(sessionId))) {
     return fail(404, 'Session not found')
   }
 
-  if (sync && (await actor.sessions.live(sessionId)).isActive) {
+  if (sync && (await target.sessions.live(sessionId)).isActive) {
     // Last reply flushed before we started waiting — used below to detect that
     // the turn we waited out has actually reached the transcript file.
-    const boundaryEntry = await actor.messages.findLastEntry(sessionId, { kind: 'assistant' })
+    const boundaryEntry = await target.messages.findLastEntry(sessionId, { kind: 'assistant' })
     try {
       // 'timeout' falls through: return the transcript so far with status
       // 'running'. Sync get-transcript is a bounded long-poll the caller can
       // repeat, not an unbounded wait — an unbounded wait would outlive the
       // container's 300s fetch header timeout and surface as a retry-inducing
       // network error. Other failures stay hard errors.
-      const outcome = await waitForTurnWithinBudget(targetSlug, sessionId, syncDeadline)
+      const outcome = await waitForTurnWithinBudget(target, sessionId, syncDeadline)
       // The turn's 'result' event clears isActive before its final assistant
       // entry hits the JSONL file. When the turn we observed running has ended
       // — the wait said so, or it timed out and the turn ended in the gap
@@ -230,22 +228,22 @@ export async function getTargetTranscript(
       // poll budget on sessions that are simply idle. A session that went idle
       // just before the isSessionActive check above keeps plain read-what's-
       // flushed semantics.
-      if (outcome === 'completed' || !(await actor.sessions.live(sessionId)).isActive) {
-        await readLastAssistantMessage(targetSlug, sessionId, boundaryEntry?.uuid)
+      if (outcome === 'completed' || !(await target.sessions.live(sessionId)).isActive) {
+        await readLastAssistantMessage(target, sessionId, boundaryEntry?.uuid)
       }
     } catch (error) {
       return fail(504, `Session did not idle: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
-  const live = await actor.sessions.live(sessionId)
+  const live = await target.sessions.live(sessionId)
   const status: TranscriptStatus = live.isAwaitingInput
     ? 'awaiting_input'
     : live.isActive
       ? 'running'
       : 'idle'
 
-  const { messages, total, deliveredFiles } = await actor.messages.transcriptView(sessionId, { fullTranscript, limit })
+  const { messages, total, deliveredFiles } = await target.messages.transcriptView(sessionId, { fullTranscript, limit })
 
   return ok({ status, messages, total, deliveredFiles })
 }
@@ -265,7 +263,7 @@ export async function openDeliveredFile(
   input: { slug: string; sessionId: string; deliveryId: string },
 ): Promise<XAgentResult<OpenedDeliveredFile>> {
   const { slug: rawTargetSlug, sessionId, deliveryId } = input
-  const target = await agentCatalog.resolveRecord(rawTargetSlug)
+  const target = await agents.resolveRecord(rawTargetSlug)
   if (!target) return fail(404, 'Target agent not found')
   const targetSlug = target.slug
   // The policy is read where it always was, after the delivery is found: that
@@ -273,12 +271,11 @@ export async function openDeliveredFile(
   if (!(await callerHasRoleOnTarget(caller, targetSlug, 'viewer'))) {
     return fail(403, 'Forbidden: caller has no access to target agent')
   }
-  const actor = agentRegistry.get(targetSlug)
-  if (!(await actor.sessions.isKnown(sessionId))) {
+  if (!(await target.sessions.isKnown(sessionId))) {
     return fail(404, 'Session not found')
   }
 
-  const delivery = await actor.messages.findDeliveredFile(sessionId, deliveryId)
+  const delivery = await target.messages.findDeliveredFile(sessionId, deliveryId)
   if (!delivery) return fail(404, 'Delivered file not found')
   const policy = await checkCallerPolicy(caller, 'read', targetSlug, target.name, {
     fileTransfer: { kind: 'download', filename: delivery.filename },
@@ -292,7 +289,7 @@ export async function openDeliveredFile(
     return fail(400, 'Delivered file path is invalid')
   }
   try {
-    const upstream = await openXAgentFile(actor.files, sourcePath)
+    const upstream = await openXAgentFile(target.files, sourcePath)
     const currentSize = upstream.sizeBytes
     if (currentSize !== delivery.sizeBytes) {
       await upstream.body.cancel().catch(() => {})
