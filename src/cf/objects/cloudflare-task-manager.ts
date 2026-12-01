@@ -123,9 +123,6 @@ const LIVE_CONNECTION_ROUTES = [
   // An agent's proxy rule request waits in memory for its review card, so the calls that make it,
   // wait for it and cancel it must reach one copy.
   /^\/api\/x-agent\/rules(\/|$)/,
-  // A Live voice session's start and release: the session is kept where its hangup wakeup runs
-  // (live-session-registry.ts), so a retry or the deadline hangup finds it.
-  /^\/api\/(voice|stt)\/live\/(session|agents\/[^/]+\/session)(\/|$)/,
   // A factory reset stops every integration before it clears their rows.
   /^\/api\/settings\/factory-reset$/,
 ]
