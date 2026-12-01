@@ -2,25 +2,26 @@ import type { RefObject } from 'react'
 import { describePoint, type Point } from './point'
 import { percentIn, quoted, type AnchorKindSpec, type Part, type PointerAt } from './types'
 
-export interface SlideObject {
+export interface SlideHit extends Point {
   shapeId?: string
   name?: string
   quote?: string
 }
 
-type SlideAnchor = Point & SlideObject & { kind: 'slide'; part?: Part }
+type SlideAnchor = SlideHit & { kind: 'slide'; part?: Part }
 interface SlideSurface {
   host: RefObject<HTMLElement | null>
   number: number
-  hit: RefObject<SlideObject | null>
+  hit: RefObject<SlideHit | null>
 }
 
 function atPointer({ host, hit }: SlideSurface, at: PointerAt): SlideAnchor | null {
   if (!host.current?.contains(at.target)) return null
   const run = at.target.closest<HTMLElement>('[data-shape-id]')
   return {
-    kind: 'slide', ...percentIn(host.current.getBoundingClientRect(), at.clientX, at.clientY),
-    ...(hit.current ?? (run && { shapeId: run.dataset.shapeId, quote: run.textContent ?? undefined })),
+    kind: 'slide',
+    ...(run && { shapeId: run.dataset.shapeId, quote: run.textContent ?? undefined }),
+    ...(hit.current ?? percentIn(host.current.getBoundingClientRect(), at.clientX, at.clientY)),
   }
 }
 

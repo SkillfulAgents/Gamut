@@ -58,6 +58,9 @@ test('renders authored slides and keeps shape, quote and point feedback on the r
 
   // Hit-test the chart body (it has no selectable DOM text).
   const bounds = (await second.boundingBox())!
+  // Force a drawer reflow after dispatching the click, before the worker can answer.
+  // A shape hit belongs at the original point on the slide even if the paper moves.
+  await frame.evaluate(el => el.addEventListener('click', () => { el.style.width = '65%' }, { once: true }))
   await page.mouse.click(bounds.x + bounds.width * 0.43, bounds.y + bounds.height * 0.52)
   await expect(overlay).toContainText(/Slide 2.*chart/i)
   await add('Use the same scale next quarter')
@@ -74,6 +77,7 @@ test('renders authored slides and keeps shape, quote and point feedback on the r
   }
   await expect(pin).toBeVisible()
   await assertPin()
+  await frame.evaluate(el => el.style.removeProperty('width'))
   await page.getByRole('button', { name: 'Exit full screen' }).click()
   await expect.poll(async () => (await second.boundingBox())!.width).toBeLessThan(bounds.width * 0.7)
   await assertPin()
