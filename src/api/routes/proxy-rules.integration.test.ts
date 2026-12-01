@@ -51,7 +51,11 @@ vi.mock('@shared/lib/proxy/rules/author', () => ({
 
 import proxy from './proxy'
 import mcpProxy from './mcp-proxy'
-import xAgentRules, { _setProposalTimingForTest } from './x-agent-rules'
+import xAgentRules from './x-agent-rules'
+import { _setProposalTimingForTest, createRuleSchema, ruleProposalTask } from '@shared/lib/proxy/rules/proposals'
+import { taskManager } from '@shared/lib/background-work'
+import { closeBackgroundWork, initializeBackgroundWork } from '@shared/lib/background-work/global'
+import { LocalTaskManager } from '@shared/lib/background-work/local-task-manager'
 import proxyRules from './proxy-rules'
 import { restateRule } from '@shared/lib/proxy/rules/author'
 import { agentRegistry } from '@shared/lib/agent-actor/registry'
@@ -139,6 +143,7 @@ beforeEach(async () => {
       id: `${agentSlug}-gmail`, agentSlug, connectedAccountId: 'acct-gmail', createdAt: now,
     }).run()
   }
+  taskManager().register(ruleProposalTask)
   app = new Hono()
   app.route('/api/proxy', proxy)
   app.route('/api/x-agent/rules', xAgentRules)
@@ -529,6 +534,81 @@ describe('agent rule tools', () => {
     expect(settled.status).toBe(408)
     expect(pendingReviews('agent-a')).toHaveLength(0)
     expect(await listRules({ kind: 'api', targetId: 'acct-gmail' })).toEqual([])
+  })
+
+  it('keeps the answer of the run that took a proposal over, not of the run it replaced', async () => {
+    _setProposalTimingForTest({ waitMs: 20 })
+    const { proposalId } = await (await call('agent-a', 'create', draft)).json() as { proposalId: string }
+    const first = await waitForReview('agent-a')
+
+    // A replaced task manager: the new one runs the stored job again, then the old one stops its run.
+    const jobId = `proxy-rules.proposal:${proposalId}`
+    const again = ruleProposalTask.execute(
+      { agentSlug: 'agent-a', proposalId, work: { op: 'create', request: createRuleSchema.parse(draft) } },
+      { jobId, executionId: 'again', attempt: 2, signal: new AbortController().signal, now: Date.now },
+    )
+    await vi.waitFor(() => expect(pendingReviews('agent-a')).toHaveLength(2))
+    await taskManager().cancel(jobId)
+    await vi.waitFor(() => expect(vi.mocked(logAuditEvent).mock.calls.map(([event]) => event.action)).toContain('rejected'))
+    expect((await call('agent-a', 'wait', { proposalId })).status).toBe(202)
+
+    const [second] = pendingReviews('agent-a')
+    expect(second.id).not.toBe(first.id)
+    await agentRegistry.get('agent-a').inputs.reviews.submit(second.id, 'allow')
+    await again
+    expect((await call('agent-a', 'wait', { proposalId })).status).toBe(200)
+    expect(await listRules({ kind: 'api', targetId: 'acct-gmail' })).toHaveLength(1)
+  })
+
+  /**
+   * Starts a proposal on a task manager that is replaced before it runs the job. The new
+   * manager finds the job, as one that stores its jobs does. The proposal's record is in
+   * AppState, which both share.
+   */
+  async function proposeAcrossAReplacedManager() {
+    const scheduled = vi.spyOn(taskManager(), 'at').mockResolvedValue()
+    const { proposalId } = await (await call('agent-a', 'create', draft)).json() as { proposalId: string }
+    expect((await call('agent-a', 'wait', { proposalId })).status).toBe(202)
+    expect(pendingReviews('agent-a')).toHaveLength(0)
+
+    await closeBackgroundWork()
+    await initializeBackgroundWork(new LocalTaskManager())
+    taskManager().register(ruleProposalTask)
+    await taskManager().at(...scheduled.mock.calls[0])
+    return { proposalId, review: await waitForReview('agent-a') }
+  }
+
+  async function settledAnswer(proposalId: string) {
+    let res = await call('agent-a', 'wait', { proposalId })
+    for (let i = 0; res.status === 202 && i < 50; i++) res = await call('agent-a', 'wait', { proposalId })
+    return res
+  }
+
+  it('answers a wait with what a replaced task manager decided', async () => {
+    _setProposalTimingForTest({ waitMs: 20 })
+    const { proposalId, review } = await proposeAcrossAReplacedManager()
+    expect((await call('agent-a', 'wait', { proposalId })).status).toBe(202)
+    await agentRegistry.get('agent-a').inputs.reviews.submit(review.id, 'allow')
+    expect((await settledAnswer(proposalId)).status).toBe(200)
+    expect(await listRules({ kind: 'api', targetId: 'acct-gmail' })).toHaveLength(1)
+  })
+
+  it('cancels a proposal that a replaced task manager runs', async () => {
+    _setProposalTimingForTest({ waitMs: 20 })
+    const { proposalId } = await proposeAcrossAReplacedManager()
+    expect(await (await call('agent-a', 'cancel', { proposalId })).json()).toEqual({ ok: true })
+    expect((await settledAnswer(proposalId)).status).toBe(408)
+    expect(pendingReviews('agent-a')).toHaveLength(0)
+    expect(await listRules({ kind: 'api', targetId: 'acct-gmail' })).toEqual([])
+  })
+
+  it('holds the limit of five running proposals when starts race', async () => {
+    // No job runs: the limit is decided on the record alone.
+    vi.spyOn(taskManager(), 'at').mockResolvedValue()
+    const answers = await Promise.all(Array.from({ length: 7 }, () => call('agent-a', 'create', draft)))
+    expect(answers.map((res) => res.status).sort()).toEqual([202, 202, 202, 202, 202, 429, 429])
+    // The limit is each agent's own.
+    expect((await call('agent-b', 'create', draft)).status).toBe(202)
   })
 
   it('withdraws the card of a proposal its agent stopped waiting for', async () => {
