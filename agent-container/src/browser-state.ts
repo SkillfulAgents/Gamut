@@ -22,6 +22,8 @@ export class BrowserSession {
   readonly trees = new TreeBaselines()
   readonly urls = new UrlTracker()
   capture: CaptureState | null = null
+  /** The tab confirmed at attach, so a viewer can connect while the first navigation occupies the daemon. */
+  openingTargetId?: string
   /** The tabs (CDP target ids) this session opened: its first tab, `tab new`, and the pages its tabs opened. */
   readonly opened = new Set<string>()
   /** The browser's tabs when this session last looked: a tab not among them is new. */

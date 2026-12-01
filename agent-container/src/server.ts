@@ -1557,7 +1557,8 @@ async function attachSession(sessionId: string): Promise<BrowserSession> {
     await execBrowser(['close'], s);
     throw new Error(attached.stdout);
   }
-  await noteOpenedTab(s);
+  s.openingTargetId = await noteOpenedTab(s);
+  broadcastBrowserEvent(true, s);
   return s;
 }
 
@@ -1589,12 +1590,13 @@ async function prepareNewTabWindow(s: BrowserSession): Promise<() => Promise<voi
 }
 
 /** The tab the session just attached on is one it opened; the browser's other tabs are not new to it. */
-async function noteOpenedTab(s: BrowserSession): Promise<void> {
+async function noteOpenedTab(s: BrowserSession): Promise<string | undefined> {
   const tabs = await tabManager.queryTabs(s.key).catch(() => []);
   s.seenTabs = new Set(tabs.flatMap(t => (t.targetId ? [t.targetId] : [])));
   const current = tabs.find(t => t.active)?.targetId;
   if (current && !openerOf(current)) s.opened.add(current);
   s.tabCount = ownTabCount(tabs, s.opened);
+  return current;
 }
 
 /** Count the session's tabs as its instance lists them now. */
@@ -1759,9 +1761,7 @@ app.post('/browser/open', async (c) => {
     let switchedFrom: BrowserRuntimeLocation | null = null;
 
     let s = browserSessionOf(body.sessionId);
-    // A browser net-new to this session (it just attached: to a browser it
-    // launched, or one another session uses) is the one moment the
-    // browser-guide hint belongs on the result.
+    // An open that attached the session owns its initial preview target and guide hint.
     let launched = false;
     // A session's first open lands in the tab its instance opened on attaching.
     const attaching = !s || requiresBrowserLocationSwitch(browserState.location, location);
@@ -1799,6 +1799,8 @@ app.post('/browser/open', async (c) => {
     }
     if (!s) throw new Error('The browser session is missing');
     if (!attaching) {
+      // A viewer that lost its stream can reconnect on the next open, too.
+      broadcastBrowserEvent(true, s);
       // A tab already at this URL, unless another session is on it now (its
       // instance holds that tab: the switch would fail).
       const inUse = await currentTabs(browserSessions().filter(other => other !== s));
@@ -1827,7 +1829,12 @@ app.post('/browser/open', async (c) => {
       }
     }
 
-    let result = await execBrowser(['open', body.url], s);
+    let result;
+    try {
+      result = await execBrowser(['open', body.url], s);
+    } finally {
+      if (launched) s.openingTargetId = undefined;
+    }
     // The session's tab was closed under it (by another session, or the
     // user): the page opens in a new tab of its own.
     if (result.exitCode !== 0 && /tab_gone/.test(result.stdout)) {
@@ -1871,7 +1878,6 @@ app.post('/browser/open', async (c) => {
       const fallback = await execBrowser(['get', 'url'], s);
       if (fallback.exitCode === 0 && fallback.stdout.trim()) s.urls.observe(await addressBarUrl(s, fallback.stdout.trim()));
     }
-    broadcastBrowserEvent(true, s);
     notifyBrowserAction();
 
     return c.json({ success: true, location, switchedFrom, page, launched });
@@ -4159,9 +4165,21 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
   cleanupCdpScreencast(s);
 
   const generationAtDetection = browserOpenGeneration;
-  findActivePageTarget(s).then(async (target) => {
+  // The first open already knows the session's pinned tab. Asking the same
+  // daemon for it again can queue behind the navigation we want to show.
+  async function findStreamTarget() {
+    const id = s.openingTargetId;
+    if (id) return (await getAllPageTargets()).find(target => target.id === id) ?? null;
+    return findActivePageTarget(s);
+  }
+  findStreamTarget().then(async (target) => {
     if (!target) {
-      target = await recheckPageTarget(() => findActivePageTarget(s), sleep);
+      target = await recheckPageTarget(findStreamTarget, sleep);
+    }
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (browserSessionOf(s.sessionId) !== s) {
+      ws.close();
+      return;
     }
     if (!target) {
       if (
