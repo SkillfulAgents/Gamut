@@ -37,10 +37,10 @@ import { nearStorage } from '../lib/object-location'
 // this module loads when the Worker starts, and the container client pulls in too much for that.
 const CONTAINER_INTERNAL_PORT = 3000
 // container/cf-workspace-server.mjs: restores and saves /workspace, launches the agent, and adds to its files.
-// The image starts as root here (container/Dockerfile): gamut-start opens /dev/fuse, then runs
-// the cf-workspace-server as claude.
+// The image starts as root here (container/Dockerfile): cf-workspace-start.sh leaves a root helper
+// for the one mount of /workspace, then gamut-start opens /dev/fuse and runs the cf-workspace-server as claude.
 const WORKSPACE_SERVER_PORT = 8090
-const WORKSPACE_SERVER = ['gamut-start', 'node', '/opt/gamut/cloudflare/cf-workspace-server.mjs']
+const WORKSPACE_SERVER = ['/opt/gamut/cloudflare/cf-workspace-start.sh']
 // How often a boot checks whether a port in the starting container answers, and for how long.
 const PORT_POLL_MS = 50
 const PORT_WAIT_MS = 120_000

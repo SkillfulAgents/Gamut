@@ -3,18 +3,72 @@
 // the kernel lays the local disk over the mount (overlayfs), so the agent sees one /workspace:
 // a cold file's bytes come from the store when it is read, and every write lands on the local disk.
 // The list is fixed for the life of the mount: overlayfs needs the files under it to stay as they are.
+// Only root may mount an overlay, and this runs as the agent's user, so a root helper that the
+// container starts with makes that one mount when asked (cf-workspace-start.sh).
 import fs from 'node:fs'
 import http from 'node:http'
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { Readable, pipeline } from 'node:stream'
-import { promisify } from 'node:util'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 
-// Dockerfile makes these folders and names them in the /workspace line of /etc/fstab.
+// Dockerfile makes these folders, and cf-workspace-start.sh names them in its mount.
 const DIR = '/var/lib/gamut/cold'
+// The pipe the root helper reads its one word from.
+const MOUNT_PIPE = `${DIR}/mount`
 const MOUNT_MS = 20_000
-// Bytes of cold files that rclone keeps on the local disk after a read.
-const CACHE_MAX = '1G'
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Waits until something is mounted on `folder`, whose device was `before`. */
+async function untilMounted(folder, before, what) {
+  for (const deadline = Date.now() + MOUNT_MS; (await fs.promises.stat(folder)).dev === before; ) {
+    if (Date.now() > deadline) throw new Error(`the mount of ${what} timed out`)
+    await wait(50)
+  }
+}
+
+/** Opens the helper's pipe to write to it: null while the helper has not opened its end, as a plain open would wait for it for ever. */
+function openMountPipe() {
+  try {
+    return fs.openSync(MOUNT_PIPE, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK)
+  } catch (error) {
+    if (error?.code === 'ENXIO') return null
+    throw error
+  }
+}
+
+/** Has the root helper lay the local disk over the cold files, at `workspace`. */
+async function mountWorkspace(workspace) {
+  const before = (await fs.promises.stat(workspace)).dev
+  let pipe = openMountPipe()
+  for (const deadline = Date.now() + MOUNT_MS; pipe === null; pipe = openMountPipe()) {
+    if (Date.now() > deadline) throw new Error('the mount helper does not listen')
+    await wait(50)
+  }
+  try {
+    fs.writeSync(pipe, 'mount\n')
+  } finally {
+    fs.closeSync(pipe)
+  }
+  await untilMounted(workspace, before, 'the workspace')
+}
+
+/**
+ * Ends the root helper without a mount, and removes its pipe, so that nothing started later (the
+ * agent) can have /workspace mounted: an overlay laid over a workspace in use would hide every
+ * file from the next save. For the cf-workspace-server to call before it launches the agent.
+ */
+export function endMounting() {
+  try {
+    const pipe = openMountPipe()
+    if (pipe !== null) fs.closeSync(pipe)
+    // A helper that had not opened the pipe yet finds none, and ends too.
+    fs.rmSync(MOUNT_PIPE, { force: true })
+  } catch (error) {
+    // No pipe: the helper made its mount, or this is not the container.
+    if (error?.code !== 'ENOENT') throw error
+  }
+}
 
 const escapeXml = (text) => text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
 
@@ -106,7 +160,9 @@ export async function mountColdFiles({ files, workspace, store }) {
     '--webdav-url', `http://127.0.0.1:${port}`,
     // The kernel reads the files for the overlay as root, and rclone runs as the agent's user.
     '--read-only', '--allow-other',
-    '--vfs-cache-mode', 'full', '--vfs-cache-max-size', CACHE_MAX, '--cache-dir', `${DIR}/cache`,
+    // Nothing a read fetches is kept on the local disk: a cold file can be larger than what is
+    // free there, and rclone cannot let go of a file's bytes while the file is open.
+    '--vfs-cache-mode', 'off',
     // The list never changes, so nothing is asked twice.
     '--dir-cache-time', '8760h', '--attr-timeout', '1h',
     '--file-perms', '0644', '--dir-perms', '0755',
@@ -116,15 +172,8 @@ export async function mountColdFiles({ files, workspace, store }) {
     rclone.once('exit', (code) => reject(new Error(`rclone exited with code ${code}`)))
   })
   exited.catch(() => {})
-  const mounted = (async () => {
-    for (const deadline = Date.now() + MOUNT_MS; (await fs.promises.stat(`${DIR}/files`)).dev === unmounted; ) {
-      if (Date.now() > deadline) throw new Error('the mount of the cold files timed out')
-      await new Promise((resolve) => setTimeout(resolve, 50))
-    }
-  })()
-  await Promise.race([mounted, exited])
-  // The /workspace line of /etc/fstab lets the agent's user make this one mount.
-  await promisify(execFile)('mount', [workspace])
+  await Promise.race([untilMounted(`${DIR}/files`, unmounted, 'the cold files'), exited])
+  await mountWorkspace(workspace)
 }
 
 // As the thread mountColdFiles starts: serve the files, and say on which port.

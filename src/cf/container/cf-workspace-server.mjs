@@ -1,9 +1,9 @@
-// Runs first in the agent's Cloudflare Container: serves cf-workspace-service.mjs on the port AgentDurableObject
+// Runs in the agent's Cloudflare Container, started by cf-workspace-start.sh: serves cf-workspace-service.mjs on the port AgentDurableObject
 // (src/cf/objects/cloudflare-agent.ts) calls, for /workspace and the store at http://workspace.internal.
 import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { createWorkspaceService } from './cf-workspace-service.mjs'
-import { mountColdFiles } from './cold-files.mjs'
+import { endMounting, mountColdFiles } from './cold-files.mjs'
 
 const PORT = 8090
 
@@ -14,7 +14,11 @@ const service = createWorkspaceService({
   workspace: WORKSPACE,
   store: STORE,
   mountCold: (files) => mountColdFiles({ files, workspace: WORKSPACE, store: STORE }),
-  launch: () => spawn('gamut-start', [], { cwd: '/app', stdio: 'inherit' }),
+  launch: () => {
+    // From here on nothing can have /workspace mounted (cold-files.mjs).
+    endMounting()
+    return spawn('gamut-start', [], { cwd: '/app', stdio: 'inherit' })
+  },
   exit: (code) => process.exit(code),
 })
 

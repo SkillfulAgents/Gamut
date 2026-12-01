@@ -591,7 +591,7 @@ describe("AgentDurableObject starting its agent's container", () => {
     await start()
 
     expect(starts.map((options) => [options.image, options.containerSnapshot])).toEqual([['registry.example.com/agent@sha256:abc', undefined]])
-    expect(starts[0].entrypoint).toEqual(['gamut-start', 'node', '/opt/gamut/cloudflare/cf-workspace-server.mjs'])
+    expect(starts[0].entrypoint).toEqual(['/opt/gamut/cloudflare/cf-workspace-start.sh'])
     expect(starts[0].env).toEqual({ UV_THREADPOOL_SIZE: '128', AGENT_ID: 'sales agent' })
   })
 
