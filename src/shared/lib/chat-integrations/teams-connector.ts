@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { agentRegistry } from '../agent-actor'
+import { captureException } from '../error-reporting'
 import { isAuthMode } from '../auth/mode'
 import { resolveInternetAppBaseUrl, withSessionUrl, type AppLinkContext } from '../agent-integrations/app-link'
 import { relayAcceptResult } from '../agent-integrations/relay-transport'
@@ -9,7 +10,6 @@ import type { AgentIntegrationRecord, IntegrationInputEvent, IntegrationInputRes
 import { isChatAllowed } from '../services/chat-integration-access-service'
 import { webhookEnvelopeSchema } from '../services/webhook-endpoint-schema'
 import type { UserRequestEvent } from '../tools/types'
-import { imageDimensions } from '../utils/image-dimensions'
 import { guessMimeType } from '../utils/mime'
 import { publicWorkspaceFileUrl } from '../utils/workspace-file-url'
 import type { RelayAcceptResult } from '../webhook-relay/types'
@@ -17,8 +17,10 @@ import { ChatAgentIntegration, type ChatClassifyContext, type OutgoingMessage, t
 import type { TeamsConfig } from './config-schema'
 import { describeUnsupportedRequest, splitChatMessage } from './utils'
 import { incomingMessageSchema } from './message-schema'
-import { TeamsApi } from './teams-api'
+import { TeamsApi, TeamsRequestError } from './teams-api'
 import { createTeamsSocket } from './teams-socket'
+import { teamsInlineImage } from './teams-inline-image'
+import { NoImageError } from './chat-visuals'
 import {
   matchesTeamsInstallation, sameTeamsApp, teamsActivitySchema, teamsChatScope, teamsExternalId, teamsIncomingMessage,
   teamsParentChatId, teamsScopeId, type TeamsActivity,
@@ -28,7 +30,7 @@ import {
   teamsFileEvent, teamsQuestionAnswers, teamsQuestionCard, type TeamsCard,
 } from './teams-card-schema'
 import { TeamsConversationStore } from './teams-conversation-store'
-import { isTeamsFileUrl, uploadTeamsFile } from './teams-files'
+import { fetchTeamsFile, isTeamsFileUrl, isTeamsInlineImageUrl, uploadTeamsFile } from './teams-files'
 
 const textActivity = (text: string) => ({ type: 'message', textFormat: 'markdown', text })
 const cardActivity = (content: unknown, summary: string) => ({ type: 'message', summary, attachments: [{ contentType: adaptiveContentType, content }] })
@@ -55,6 +57,9 @@ export class TeamsConnector extends ChatAgentIntegration {
     return this.references
   }
   static discoveryCapabilities = ['list_users', 'list_channels', 'dm_by_user_id'] as const
+  protected fetchAttachment(url: string): Promise<Response> {
+    return isTeamsInlineImageUrl(url) ? this.api.fetchInlineImage(url) : fetchTeamsFile(url)
+  }
   async listChatUsers() {
     const rows = await this.store.destinations(true)
     return { items: rows.slice(0, 200).map(row => ({ id: row.userId, name: row.name || row.userId })), truncated: rows.length > 200 }
@@ -230,15 +235,20 @@ export class TeamsConnector extends ChatAgentIntegration {
       token => cardActivity(teamsQuestionCard(token, card), review ? 'Permission request' : 'Question from your agent'), respondentId)
   }
   async sendFile(chatId: string, data: Buffer, filename: string, caption?: string, options?: SendFileOptions) {
-    if (options?.asImage && !options.workspacePath) {
-      const mime = guessMimeType(filename)
-      const size = imageDimensions(data.subarray(0, 64 * 1024))
-      if (!['image/png', 'image/jpeg', 'image/gif'].includes(mime) || data.length > 1024 * 1024 || !size || size.width > 1024 || size.height > 1024) {
-        throw new Error('Image exceeds Teams inline image limits')
-      }
-      return this.post(chatId, { type: 'message', text: caption, attachments: [{ name: options.altText || filename, contentType: mime, contentUrl: `data:${mime};base64,${data.toString('base64')}` }] })
-    }
     const path = options?.workspacePath
+    if (options?.asImage) {
+      const preview = await teamsInlineImage(data, this.record?.agentSlug, options.deadline).catch((err: unknown) => {
+        // If this installation cannot render a preview, a DM can still offer the original workspace file.
+        if (err instanceof NoImageError && path && teamsChatScope(chatId) === 'personal' && Date.now() < (options.deadline ?? Infinity)) return undefined
+        throw err
+      })
+      if (preview) {
+        const name = guessMimeType(filename) === preview.mime ? filename : `${filename.replace(/\.[^.]*$/, '')}.${preview.mime.split('/')[1]}`
+        return this.post(chatId, { type: 'message', text: caption, attachments: [{
+          name: options.altText || name, contentType: preview.mime, contentUrl: `data:${preview.mime};base64,${preview.data.toString('base64')}`,
+        }] })
+      }
+    }
     if (!path || !this.record) throw new Error('Teams file delivery requires a workspace file')
     if (teamsChatScope(chatId) !== 'personal') {
       const base = resolveInternetAppBaseUrl()
@@ -340,10 +350,15 @@ export class TeamsConnector extends ChatAgentIntegration {
     return true
   }
   private async closeCards(chatId: string, message: string, requestId?: string) {
-    for (const row of await this.store.requestCards(chatId, requestId)) {
-      if (!row.requestId || !row.activityId) continue
-      await this.edit(chatId, row.activityId, cardActivity(adaptiveCard([{ type: 'TextBlock', text: message, wrap: true }]), message))
-      await this.store.forget(row.token)
+    // Retire the buttons locally first. Updating their appearance in Teams is best effort.
+    for (const { activityId } of await this.store.retireRequestCards(chatId, requestId)) {
+      if (!activityId) continue
+      try {
+        await this.edit(chatId, activityId, cardActivity(adaptiveCard([{ type: 'TextBlock', text: message, wrap: true }]), message))
+      } catch (error) {
+        if (error instanceof TeamsRequestError && (error.status === 404 || error.status === 410)) continue
+        captureException(error, { level: 'warning', tags: { component: 'teams', operation: 'close-card' } })
+      }
     }
   }
   async dismissOpenCards(chatId: string) { await this.closeCards(chatId, 'Request closed.') }

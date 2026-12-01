@@ -4,31 +4,42 @@ import type { AppDatabase } from '../db/drivers/types'
 import { createTestDatabase, type TestDatabase } from '../db/testing/create-test-database'
 import { chatIntegrations, teamsCards } from '../db/schema'
 import { eq } from 'drizzle-orm'
+import { PNG } from 'pngjs'
+import { deliverMarkdown } from './chat-delivery'
 import type { AgentIntegrationRecord, IntegrationSessionContext } from '../agent-integrations/types'
 import type { TeamsConfig } from './config-schema'
 import { TeamsConnector } from './teams-connector'
+import { TeamsRequestError } from './teams-api'
+import { agentRegistry } from '../agent-actor'
+import * as errorReporting from '../error-reporting'
 import { teamsExternalId, teamsParentChatId } from './teams-activity'
 import { fetchTeamsFile, uploadTeamsFile } from './teams-files'
-import { ChatInputBuilder } from './chat-input'
+import { consumeOrCancelAwaitingInput } from './resolve-awaiting-input'
 import { backgroundSettled } from '../background'
 
 let db: AppDatabase
 let database: TestDatabase
 vi.mock('../db', () => ({ get db() { return db } }))
 const microsoft = vi.hoisted(() => ({
-  send: vi.fn(), thread: vi.fn(), edit: vi.fn(), remove: vi.fn(), react: vi.fn(), getDoc: vi.fn(), putDoc: vi.fn(), inline: vi.fn(),
+  readSized: vi.fn(), containerFetch: vi.fn(), containerStatus: vi.fn(),
+  send: vi.fn(), thread: vi.fn(), edit: vi.fn(), remove: vi.fn(), react: vi.fn(), getDoc: vi.fn(), putDoc: vi.fn(),
 }))
-vi.mock('./teams-api', () => ({ TeamsApi: class {
-  fetchInlineImage = microsoft.inline
-  sendActivity = microsoft.send
-  sendThreadActivity = microsoft.thread
-  updateActivity = microsoft.edit
-  deleteActivity = microsoft.remove
-  setReaction = microsoft.react
-} }))
+vi.mock('./teams-api', async importOriginal => {
+  const actual = await importOriginal<typeof import('./teams-api')>()
+  return { ...actual, TeamsApi: class extends actual.TeamsApi {
+    sendActivity = microsoft.send
+    sendThreadActivity = microsoft.thread
+    updateActivity = microsoft.edit
+    deleteActivity = microsoft.remove
+    setReaction = microsoft.react
+  } }
+})
 vi.mock('../agent-actor', async importOriginal => ({
   ...await importOriginal<typeof import('../agent-actor')>(),
-  agentRegistry: { get: () => ({ files: { getDoc: microsoft.getDoc, putDoc: microsoft.putDoc } }) },
+  agentRegistry: { get: () => ({
+    files: { getDoc: microsoft.getDoc, putDoc: microsoft.putDoc, readSized: microsoft.readSized },
+    container: { fetch: microsoft.containerFetch, status: microsoft.containerStatus },
+  }) },
 }))
 const tenant = '90fa4b61-4cb4-4bd0-a85f-17301a0d36ab'
 const app = 'd7702938-cbc0-4813-b228-95cfc53fbe7f'
@@ -79,6 +90,62 @@ function invocation(token: string, data: Record<string, unknown> = {}) {
   return { ...activity, type: 'invoke', name: 'adaptiveCard/action', id: '3000', replyToId: '2000',
     value: { action: { type: 'Action.Execute', verb: 'gamut.respond', data: { token, ...data } } } }
 }
+
+describe('Teams visuals in agent replies', () => {
+  const png = (width: number, height: number) => PNG.sync.write(new PNG({ width, height }))
+
+  it('posts a fitted preview of a full-width fenced diagram to its channel thread', async () => {
+    await connector.acceptActivity(channelActivity)
+    const drawn = png(1440, 180)
+    const fitted = png(1024, 128)
+    microsoft.containerStatus.mockResolvedValue({ status: 'running' })
+    microsoft.containerFetch.mockResolvedValueOnce(new Response(new Uint8Array(drawn)))
+      .mockResolvedValueOnce(new Response(new Uint8Array(fitted)))
+    const result = await deliverMarkdown(connector, record.agentSlug, thread, '```mermaid\nflowchart LR\n  A --> B\n```', {})
+    expect(result.undelivered).toEqual([])
+    expect(microsoft.containerFetch.mock.calls.map(([path]) => path)).toEqual(['/render', '/render/chat-image'])
+    expect(Buffer.from(microsoft.containerFetch.mock.calls[1][1].body)).toEqual(drawn)
+    expect(microsoft.thread.mock.lastCall?.[5].attachments).toEqual([{
+      name: 'mermaid.png', contentType: 'image/png', contentUrl: `data:image/png;base64,${fitted.toString('base64')}`,
+    }])
+  })
+
+  it('sends a compatible static GIF directly, even with the agent asleep', async () => {
+    await connector.acceptActivity(activity)
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
+    await connector.sendFile(chatId, gif, 'pixel.gif', undefined, { asImage: true })
+    expect(microsoft.send.mock.lastCall?.[2].attachments[0].contentType).toBe('image/gif')
+    expect(microsoft.containerStatus).not.toHaveBeenCalled()
+  })
+
+  it('offers a large workspace image as an original file in a DM on an older container', async () => {
+    await connector.acceptActivity(activity)
+    const original = png(1800, 1000)
+    microsoft.readSized.mockResolvedValue({ size: original.length, stream: new Response(new Uint8Array(original)).body })
+    microsoft.containerStatus.mockResolvedValue({ status: 'running' })
+    microsoft.containerFetch.mockResolvedValue(new Response(null, { status: 404 }))
+    await deliverMarkdown(connector, record.agentSlug, chatId, '![Screenshot](/workspace/screenshot.png)', {})
+    const [attachment] = microsoft.send.mock.lastCall?.[2].attachments
+    expect(attachment).toMatchObject({ contentType: 'application/vnd.microsoft.teams.card.file.consent', name: 'screenshot.png', content: { sizeInBytes: original.length } })
+  })
+
+  it('keeps an unsupported channel image as its source without reporting an incident', async () => {
+    await connector.acceptActivity(channelActivity)
+    const reporting = vi.spyOn(errorReporting, 'captureException').mockImplementation(() => {})
+    try {
+      const original = png(1440, 300)
+      microsoft.readSized.mockResolvedValue({ size: original.length, stream: new Response(new Uint8Array(original)).body })
+      microsoft.containerStatus.mockResolvedValue({ status: 'running' })
+      microsoft.containerFetch.mockResolvedValue(new Response(null, { status: 422 }))
+      const markdown = '![Diagram](/workspace/diagram.png)'
+      await deliverMarkdown(connector, record.agentSlug, thread, markdown, {})
+      expect(microsoft.thread.mock.lastCall?.[5].text).toBe(markdown)
+      expect(reporting).not.toHaveBeenCalled()
+    } finally {
+      reporting.mockRestore()
+    }
+  })
+})
 
 describe('Teams conversations and native activities', () => {
   it('restores an authenticated DM destination across connector recreation and prepares display metadata', async () => {
@@ -159,6 +226,27 @@ describe('Teams conversations and native activities', () => {
   })
 })
 describe('Teams cards and files', () => {
+  it.each([404, 503])('retires both questions and forwards the next turn when one card edit returns %s', async status => {
+    const report = vi.spyOn(errorReporting, 'captureException')
+    await connector.acceptActivity(activity)
+    for (const id of ['q1', 'q2']) {
+      microsoft.send.mockResolvedValueOnce('activity-' + id)
+      await connector.sendUserRequestCard(chatId, { type: 'question_request', toolUseId: id, questions: [{ question: id }] })
+    }
+    await connector.sendFile(chatId, Buffer.from('attachment'), 'file.txt', undefined, { workspacePath: 'file.txt' })
+    microsoft.edit.mockRejectedValueOnce(new TeamsRequestError(status))
+
+    const session = { live: async () => ({ isAwaitingInput: false, openRequests: [] }), cancelAwaiting: vi.fn() }
+    const input = { connector, chatId, session, messageText: 'A fresh turn', hasFiles: false }
+    expect(await consumeOrCancelAwaitingInput(input)).toBe(false)
+    expect(microsoft.edit.mock.calls.map(call => call[2]).sort()).toEqual(['activity-q1', 'activity-q2'])
+    expect(await db.select({ request: teamsCards.requestId }).from(teamsCards).all()).toEqual([{ request: null }])
+    expect(await consumeOrCancelAwaitingInput(input)).toBe(false)
+    expect(microsoft.edit).toHaveBeenCalledTimes(2)
+    expect(report).toHaveBeenCalledTimes(status === 404 ? 0 : 1)
+    report.mockRestore()
+  })
+
   it('validates request, sender, scope and card id before handing a structured native answer to Gamut', async () => {
     await connector.acceptActivity(activity)
     await connector.sendUserRequestCard(chatId, { type: 'question_request', toolUseId: 'question-1',
@@ -246,18 +334,22 @@ describe('Teams cards and files', () => {
 })
 
 describe('Teams delivery boundaries', () => {
-  it('downloads a pasted channel image through its authenticated Bot Connector URL and writes the bytes into the workspace', async () => {
-    const image = serviceUrl + 'v3/attachments/1234/views/original'
+  it('downloads pasted channel images with the connected bot’s cached token and writes each image into the workspace', async () => {
+    const images = ['1234', '4567'].map(id => serviceUrl + `v3/attachments/${id}/views/original`)
     await connector.acceptActivity({ ...channelActivity, attachments: [
-      { contentType: 'image/png', contentUrl: image },
+      ...images.map(contentUrl => ({ contentType: 'image/png', contentUrl })),
       { contentType: 'text/html', content: '<img src="http://internal/metadata">' },
     ] })
-    microsoft.inline.mockResolvedValue(new Response('image bytes'))
-    const inbound = events.mock.calls[0][0].payload
-    const result = await new ChatInputBuilder(async () => TeamsConnector).buildMessageContent(record, inbound)
-    expect(microsoft.inline).toHaveBeenCalledWith(image)
+    const tokenUrl = `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`
+    const fetch = vi.fn<typeof globalThis.fetch>(async url => url === tokenUrl
+      ? Response.json({ access_token: 'cached', expires_in: 3600, token_type: 'Bearer' }) : new Response('image bytes'))
+    vi.stubGlobal('fetch', fetch)
+    await connector.api.checkCredentials()
+    const result = await connector.prepareInput(events.mock.calls[0][0], { integration: record, externalId: thread, actor: agentRegistry.get(record.agentSlug) })
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([tokenUrl, ...images])
+    for (const url of images) expect(fetch).toHaveBeenCalledWith(url, expect.objectContaining({ headers: { Authorization: 'Bearer cached' }, redirect: 'error' }))
+    expect(microsoft.putDoc).toHaveBeenCalledTimes(2)
     expect(microsoft.putDoc).toHaveBeenCalledWith(expect.stringMatching(/^uploads\/image-1-\d+\.png$/), Buffer.from('image bytes'))
-    expect(result.failedFiles).toEqual([])
     expect(result.text).toContain('/workspace/uploads/')
   })
   it('delivers a shared-scope artifact through an authenticated Gamut download route', async () => {

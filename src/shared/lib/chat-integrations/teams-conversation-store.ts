@@ -73,9 +73,12 @@ export class TeamsConversationStore {
       eq(teamsCards.integrationId, this.integrationId), isNotNull(teamsCards.requestId), gt(teamsCards.createdAt, new Date(Date.now() - ttl)),
     )).all()
   }
-  async requestCards(chatId: string, requestId?: string) {
-    return await db.select().from(teamsCards).where(and(eq(teamsCards.integrationId, this.integrationId), eq(teamsCards.externalId, chatId),
-      requestId ? eq(teamsCards.requestId, requestId) : undefined)).all()
+  async retireRequestCards(chatId: string, requestId?: string) {
+    return db.delete(teamsCards).where(and(
+      eq(teamsCards.integrationId, this.integrationId), eq(teamsCards.externalId, chatId),
+      requestId === undefined ? isNotNull(teamsCards.requestId) : eq(teamsCards.requestId, requestId),
+      isNotNull(teamsCards.activityId),
+    )).returning({ activityId: teamsCards.activityId }).all()
   }
   async updateCardPayload(token: string, oldPayload: string, payload: TeamsCard) {
     const updated = await db.update(teamsCards).set({ payload: serializeTeamsCard(payload) })

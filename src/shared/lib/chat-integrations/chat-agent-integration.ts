@@ -376,9 +376,11 @@ export abstract class ChatAgentIntegration extends AgentIntegration {
     return isDisplayNameFallback(current)
   }
 
+  protected fetchAttachment(url: string): Promise<Response> { return fetch(url) }
+
   async prepareInput(event: IntegrationInputEvent, context: IntegrationInputContext): Promise<PreparedIntegrationInput> {
     const message = incomingMessageSchema.parse(event.payload)
-    const { text, failedFiles, request } = await this.inputBuilder.buildMessageContent(context.integration, message)
+    const { text, failedFiles, request } = await this.inputBuilder.buildMessageContent(context.integration, message, url => this.fetchAttachment(url))
     const skip = failedFiles.length > 0 && !text.trim()
     if (skip) this.releaseAcknowledgements(context.externalId, [message.externalMessageId])
     else if (context.deliveryId) this.quoteStates.get(context.externalId)?.deliveries.set(context.deliveryId, message.externalMessageId)

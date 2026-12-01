@@ -649,8 +649,8 @@ async function sendVisual(
   { alsoSendToChannel, deadline, turn }: { alsoSendToChannel?: boolean; deadline?: number; turn?: Turn },
 ): Promise<string> {
   try {
-    const { data, filename, alt } = await segment.draw(agentSlug, deadline)
-    const messageId = await connector.sendFile(chatId, data, filename, undefined, { asImage: true, alsoSendToChannel, altText: alt, deadline })
+    const { data, filename, alt, workspacePath } = await segment.draw(agentSlug, deadline)
+    const messageId = await connector.sendFile(chatId, data, filename, undefined, { asImage: true, alsoSendToChannel, altText: alt, deadline, workspacePath })
     connector.messagePosted(chatId)
     if (draftId) await connector.retireStreamingMessage(chatId, draftId).catch((err) => console.error('[ChatAgentIntegration] Failed to retire draft:', err))
     return messageId

@@ -66,7 +66,7 @@ export async function verifyTeamsActivity(
   await validator.check(`Bearer ${token}`, body)
 }
 
-class TeamsRequestError extends Error {
+export class TeamsRequestError extends Error {
   constructor(readonly status?: number) {
     super(status ? `Microsoft Teams request failed (HTTP ${status})` : 'Microsoft Teams could not be reached')
   }

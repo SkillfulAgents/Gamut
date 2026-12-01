@@ -14,7 +14,7 @@ interface PlacedToken {
 }
 
 /** A visual's image, given up on at `deadline` (epoch ms). Throws when there is none. */
-type Draw = (agentSlug: string, deadline?: number) => Promise<{ data: Buffer; filename: string; alt?: string }>
+type Draw = (agentSlug: string, deadline?: number) => Promise<{ data: Buffer; filename: string; alt?: string; workspacePath?: string }>
 
 /** A kind of visual the app draws and a chat shows as an image. */
 interface ChatVisual {
@@ -108,12 +108,12 @@ async function readWorkspaceFile(agentSlug: string, path: string, maxBytes: numb
   return Buffer.from(await new Response(stream).arrayBuffer())
 }
 
-async function workspaceImage(agentSlug: string, path: string, alt: string): Promise<{ data: Buffer; filename: string; alt?: string }> {
+async function workspaceImage(agentSlug: string, path: string, alt: string) {
   const data = await readWorkspaceFile(agentSlug, path, MAX_INLINE_IMAGE_BYTES).catch((err: unknown) => {
     // Missing, outside the workspace, not a file, or too large: the link stays, as it did before.
     throw err instanceof WorkspaceFileError ? new NoImageError(err.message) : err
   })
-  return { data, filename: workspaceBasename(path), alt: alt || undefined }
+  return { data, filename: workspaceBasename(path), alt: alt || undefined, workspacePath: path }
 }
 
 const image: ChatVisual = {
