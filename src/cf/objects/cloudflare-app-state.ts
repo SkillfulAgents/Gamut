@@ -90,6 +90,15 @@ export class AppStateDurableObject extends DurableObject<Env> {
     return this.atomically(() => keys.map((key) => this.read(key)))
   }
 
+  hasAny(namespace: string): boolean {
+    // Keys start with "namespace/". The next character after "/" is "0", so this
+    // range seeks directly into the primary key, including for an empty namespace.
+    return this.ctx.storage.sql.exec(
+      'SELECT 1 FROM app_state WHERE key >= ? AND key < ? AND (expires_at IS NULL OR expires_at > ?) LIMIT 1',
+      namespace + '/', namespace + '0', this.now(),
+    ).toArray().length > 0
+  }
+
   write(key: string, json: string, policy: KeyPolicy, expiry?: Expiry): StoredEntry {
     return this.atomically(() => this.put(key, json, policy, expiry, this.read(key)))
   }
@@ -289,6 +298,12 @@ export class CloudflareAppState implements AppState {
     return entry ?? null
   }
 
+  async hasAny<T>(namespace: Namespace<T, 'strong'>): Promise<boolean> {
+    this.assertOpen()
+    assertStrong(namespace, 'hasAny')
+    return this.call((object) => object.hasAny(this.prefix + namespace.name))
+  }
+
   async getMany<T>(keys: readonly StateKey<T>[]): Promise<(Entry<T> | null)[]> {
     this.assertOpen()
     if (keys.length === 0) return []
@@ -309,7 +324,7 @@ export class CloudflareAppState implements AppState {
 
   async insertIfAbsent<T>(key: StateKey<T, 'strong'>, value: T, options?: WriteOptions): Promise<InsertResult<T>> {
     this.assertOpen()
-    assertStrong(key, 'insertIfAbsent')
+    assertStrong(key.namespace, 'insertIfAbsent')
     const json = encodeValue(key.namespace.schema, value, key.path)
     const answer = await this.call((object) => object.insertIfAbsent(this.full(key), json, keyPolicy(key.namespace), options?.expiry))
     if (answer.inserted) return { inserted: true, entry: this.decoded(key, answer.entry) }
@@ -323,7 +338,7 @@ export class CloudflareAppState implements AppState {
     options?: WriteOptions,
   ): Promise<CompareAndSetResult<T>> {
     this.assertOpen()
-    assertStrong(key, 'compareAndSet')
+    assertStrong(key.namespace, 'compareAndSet')
     const json = encodeValue(key.namespace.schema, value, key.path)
     const answer = await this.call((object) => object.compareAndSet(this.full(key), expected, json, keyPolicy(key.namespace), options?.expiry))
     if (answer.ok) return { ok: true, entry: this.decoded(key, answer.entry) }
@@ -332,7 +347,7 @@ export class CloudflareAppState implements AppState {
 
   async increment(key: StateKey<number, 'strong'>, delta = 1, options: IncrementOptions = {}): Promise<IncrementResult> {
     this.assertOpen()
-    assertStrong(key, 'increment')
+    assertStrong(key.namespace, 'increment')
     if (!Number.isSafeInteger(delta)) throw new RangeError(`AppState increment of ${key.path}: the delta is a safe integer`)
     const bounds = { min: options.min, max: options.max }
     const limits = counterLimits(key.namespace.schema)
@@ -347,7 +362,7 @@ export class CloudflareAppState implements AppState {
 
   async consume<T>(key: StateKey<T, 'strong'>, options: ConsumeOptions = {}): Promise<ConsumeResult<T>> {
     this.assertOpen()
-    assertStrong(key, 'consume')
+    assertStrong(key.namespace, 'consume')
     const answer = await this.call((object) => object.consume(this.full(key), options.revision))
     if (answer.consumed) return { consumed: true, entry: (await this.entryOf(key, answer.entry))! }
     return { consumed: false, current: await this.entryOf(key, answer.current) }

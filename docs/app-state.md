@@ -35,6 +35,8 @@ const key = pendingFlows.key(digestKeyPart(state))
   - `strong` reads are authoritative, and these operations are atomic in the backend: `insertIfAbsent`, `compareAndSet`, `increment`/`decrement` (optional `min`/`max`) and `consume`.
   - `eventual` is for disposable caches only: `get`, `getMany`, `set` and `delete`, and every entry must expire. The types refuse the atomic operations on an eventual key, and a backend refuses them at runtime.
 
+`hasAny(namespace)` asks whether the tenant has a live entry in a strong namespace. For example, each container runtime maintains its agent's entry in `runtime:running` when it starts, stops, or rediscovers the container. The settings and runtime-status polls read this flag in one call. A change to runner or resource settings checks the agents themselves.
+
 ### Expiry
 
 Expiry is the instant from which reads stop returning an entry, even if the backend has not removed it yet. It runs nothing: a cleanup that must happen needs its own owner.

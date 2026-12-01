@@ -162,7 +162,7 @@ export abstract class BaseAgentActor implements AgentActor {
           cancelWake: () => this.cancelIdleWake(),
         },
         watch: createContainerWatchHooks(slug, () => this.state),
-        runtime: (agent) => containers.createRuntime(slug, agent),
+        runtime: (agent) => containers.createRuntime(slug, { ...agent, sessionOwner: this }),
       })
     survivingStates?.set(slug, this.state)
     this.firstRead = survived ? Promise.resolve() : this.state.containerWatch.readNow()
@@ -341,7 +341,7 @@ function createContainerOps(slug: AgentSlug, runtime: () => ContainerRuntime): C
       if (info.status !== 'running' || !info.port) return null
       const c = await client()
       return {
-        url: `${c.getWebSocketBaseUrl(info.port)}${path}${init?.search ?? ''}`,
+        url: `${c.getWebSocketBaseUrl(info.port, path)}${path}${init?.search ?? ''}`,
         ...(init?.protocols !== undefined ? { protocols: init.protocols } : {}),
         headers: { ...init?.headers, ...(await c.getHostAuthHeaders()) },
       }

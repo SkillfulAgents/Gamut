@@ -117,6 +117,8 @@ vi.mock('@shared/lib/services/mount-service', () => ({
   remounted: async () => {},
 }))
 
+import { hasReportedRunningAgent } from './running-agent-presence'
+import { backgroundSettled } from '@shared/lib/background'
 import { containerHost } from './container-host'
 import { attachTestRuntimes } from './testing/test-runtimes'
 
@@ -292,6 +294,23 @@ describe('ContainerRuntime.ensureRunning — pre-warm cache race', () => {
 
     // Cleanup: resolve start
     startResolvers[0]()
+  })
+
+  it('reports starts, external exits, rediscovery and stops to polling clients', async () => {
+    mockStart.mockResolvedValue(undefined)
+    const runtime = agents.runtime('test-agent')
+    await runtime.ensureRunning()
+    expect(await hasReportedRunningAgent()).toBe(true)
+
+    mockGetInfoFromRuntime.mockResolvedValueOnce({ status: 'stopped', port: null })
+    await runtime.syncAgentStatus()
+    await backgroundSettled()
+    expect(await hasReportedRunningAgent()).toBe(false)
+    await runtime.syncAgentStatus()
+    await backgroundSettled()
+    expect(await hasReportedRunningAgent()).toBe(true)
+    await runtime.stopContainer()
+    expect(await hasReportedRunningAgent()).toBe(false)
   })
 
   it('after start completes, syncAgentStatus updates cache normally', async () => {

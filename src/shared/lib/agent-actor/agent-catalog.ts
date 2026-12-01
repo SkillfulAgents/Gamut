@@ -12,6 +12,7 @@
  */
 import { agentReference } from './agent-reference'
 import { releaseAgentHandle } from './registry'
+import { reportAgentRunning } from '@shared/lib/container/running-agent-presence'
 import { randomUUID } from 'node:crypto'
 import { batch } from '@shared/lib/db/batch'
 import { agentCreationReceiptSchema } from '@shared/lib/app-records/record-schemas'
@@ -240,6 +241,8 @@ export function createAgentCatalog(): AgentCatalog {
       return row === undefined ? null : toReference(row)
     },
     remove: async (slug) => {
+      // A failed cleanup leaves the row available for a retry.
+      await reportAgentRunning(slug, false)
       await db.delete(agentRows).where(eq(agentRows.slug, slug)).run()
       await releaseAgentHandle(slug)
     },

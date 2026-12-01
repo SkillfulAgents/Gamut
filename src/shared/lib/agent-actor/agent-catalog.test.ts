@@ -4,6 +4,7 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { eq, type SQL } from 'drizzle-orm'
+import { hasReportedRunningAgent, reportAgentRunning } from '@shared/lib/container/running-agent-presence'
 import * as schema from '@shared/lib/db/schema'
 import type { AppDatabase } from '@shared/lib/db/drivers/types'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
@@ -215,8 +216,10 @@ describe('removing an agent', () => {
     await catalog.insert({ slug: 'gone', name: 'Gone', createdAt: new Date() })
     await testDb.insert(schema.agentSessions).values({ agentSlug: 'gone', sessionId: 's1', metadata: '{"name":"Its session"}' }).run()
 
+    await reportAgentRunning('gone', true)
     await catalog.remove('gone')
 
+    expect(await hasReportedRunningAgent()).toBe(false)
     expect(await rowFor('gone')).toBeUndefined()
     expect(fs.existsSync(getAgentDir('gone'))).toBe(true)
     expect(await testDb.select().from(schema.agentSessions).where(eq(schema.agentSessions.agentSlug, 'gone')).all()).toHaveLength(1)

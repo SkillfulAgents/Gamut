@@ -272,7 +272,7 @@ export interface ListedAgent {
 
 /** An agent the list is about to show: `listed()` asks its actor for its `listing()`. */
 export interface AgentToList {
-  slug: string
+  reference: AgentReference
   listed(): Promise<ListedAgent>
 }
 
@@ -284,7 +284,7 @@ export interface AgentToList {
 export async function listAgentsToList(options: { slugs?: string[] } = {}): Promise<AgentToList[]> {
   const [records, teamBrain] = await listedRecords(options)
   return records.map((record) => ({
-    slug: record.slug,
+    reference: record,
     listed: async () => {
       const listing = await record.listing()
       return { agent: toApiAgent(record, listing.live.container, teamBrain), listing }

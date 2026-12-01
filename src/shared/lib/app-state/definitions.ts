@@ -11,7 +11,6 @@ import type {
   Expiry,
   ExpiryPolicy,
   Namespace,
-  StateKey,
   Topic,
 } from './contract'
 
@@ -126,10 +125,10 @@ export function decodeValue<T>(schema: z.ZodType<T>, json: string): T {
   return schema.parse(parsed)
 }
 
-/** Throws unless the key's namespace is strong; the conditional operations need one. */
-export function assertStrong(key: StateKey<unknown>, operation: string): void {
-  if (key.namespace.consistency !== 'strong') {
-    throw new TypeError(`AppState ${operation} needs a strong namespace; ${key.namespace.name} is eventual`)
+/** Checks the namespace for operations that need strong consistency. */
+export function assertStrong(namespace: Namespace<unknown>, operation: string): void {
+  if (namespace.consistency !== 'strong') {
+    throw new TypeError(`AppState ${operation} needs a strong namespace; ${namespace.name} is eventual`)
   }
 }
 

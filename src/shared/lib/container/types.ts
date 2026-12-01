@@ -4,6 +4,7 @@ import type { SessionMetadata } from '@shared/lib/types/agent'
 import type { ObserveUnexpectedDeathInput, RuntimeFatalKind, UnexpectedDeathPlan } from './runtime-death'
 import type { RuntimeContext } from './context-breakdown-schema'
 import type { AppSettings } from '@shared/lib/config/settings'
+import type { ContainerSessionOwner } from './agent-sessions-access'
 
 /** The container has the route but the session is gone (HTTP 404 + JSON). */
 export class ContainerNotFoundError extends Error {
@@ -82,6 +83,7 @@ export interface ContainerInfo {
 
 export interface ContainerConfig {
   agentId: string
+  sessionOwner?: ContainerSessionOwner
   envVars?: Record<string, string>
   /** Called when a connection error is detected (ECONNREFUSED, etc.) */
   onConnectionError?: () => void
@@ -309,7 +311,7 @@ export interface ContainerClient {
   // reads it on its first request and keeps it.
   getHostAuthHeaders(): Promise<Record<string, string>>
 
-  getWebSocketBaseUrl(port: number): string
+  getWebSocketBaseUrl(port: number, path?: string): string
   getHostApiBaseUrl(): string | Promise<string>
 
   // Health checks

@@ -491,7 +491,7 @@ describe('createAgentRegistry', () => {
         headers: { 'x-forwarded': 'yes', 'x-host': '1' },
       })
       expect(fake.runtimes.get('a')?.getCachedInfo).toHaveBeenCalledTimes(1)
-      expect(fake.client.getWebSocketBaseUrl).toHaveBeenCalledWith(4321)
+      expect(fake.client.getWebSocketBaseUrl).toHaveBeenCalledWith(4321, '/browser/stream')
     })
 
     it('container.webSocketTarget has none while the container is not running', async () => {

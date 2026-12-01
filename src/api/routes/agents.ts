@@ -634,7 +634,7 @@ function attentionSessionCountsOutsideLatest(
 }
 
 async function getAttentionOutsideLatest(
-  agentSlug: string,
+  actor: AgentOperations,
   visibleSessions: SessionInfo[],
   unreadSessionIds: Set<string>,
   sessionMetadata: SessionMetadataMap,
@@ -650,7 +650,7 @@ async function getAttentionOutsideLatest(
 
   const hasUnreadNotification = [...unreadSessionIds].some(countsOutside)
 
-  const live = await (await catalog.require(agentSlug)).live()
+  const live = await actor.live()
   // The registry is authoritative for open requests and exposes explicit
   // session attribution when it exists. Agent-scoped requests have no unique
   // session, so they must conservatively count as outside latest. The live
@@ -665,13 +665,12 @@ async function getAttentionOutsideLatest(
 }
 
 async function getLatestVisibleSessionTail(
-  agentSlug: string,
+  actor: AgentOperations,
   session: SessionInfo,
   unreadSessionIds: Set<string>,
   sessionMetadata: SessionMetadataMap,
   signal?: AbortSignal,
 ): Promise<NonNullable<ApiAgent['latestVisibleSession']>> {
-  const actor = await catalog.require(agentSlug)
   // KNOWN RESIDUAL (accepted, out of scope): `session` comes from the listing,
   // which drops symlinked transcripts by dirent type but still readdir's THROUGH
   // a symlinked ancestor directory (e.g. an agent that replaced its own
@@ -706,13 +705,13 @@ async function getLatestVisibleSessionTail(
     !(await actor.sessions.exists(session.id))
   ) {
     throw new Error(
-      'Latest visible session transcript not found for ' + agentSlug + '/' + session.id,
+      'Latest visible session transcript not found for ' + actor.slug + '/' + session.id,
     )
   }
   // Same treatment as the transcript page endpoint, so the tail matches what
   // opening the session shows. Must run before the session flags below so
   // recovered awaiting-input state is reflected in them.
-  await annotateAndRecoverMessages(messageTail.messages, agentSlug, session.id)
+  await annotateAndRecoverMessages(messageTail.messages, actor, session.id)
   signal?.throwIfAborted()
   const live = await actor.sessions.live(session.id)
 
@@ -733,11 +732,12 @@ interface AgentVisibleSessionExpansion {
 }
 
 async function getVisibleSessionExpansion(
-  agentSlug: string,
+  actor: AgentOperations,
   unreadSessionIds: Set<string>,
   sessionMetadata: SessionMetadataMap,
   signal?: AbortSignal,
 ): Promise<AgentVisibleSessionExpansion> {
+  const agentSlug = actor.slug
   let visibleSessions: SessionInfo[]
   try {
     // Keep the complete visibility-filtered snapshot: its first item selects
@@ -745,7 +745,7 @@ async function getVisibleSessionExpansion(
     // booleans without loading older transcripts. Listed from the agent's
     // session index, so a warm poll costs one directory stat per agent
     // instead of one stat per transcript.
-    visibleSessions = await (await catalog.require(agentSlug)).sessions.list({
+    visibleSessions = await actor.sessions.list({
       excludeAutomated: true,
       sortBy: 'last_activity_at',
     })
@@ -764,7 +764,7 @@ async function getVisibleSessionExpansion(
   let attentionOutsideLatest: ApiAgent['attentionOutsideLatest']
   try {
     attentionOutsideLatest = await getAttentionOutsideLatest(
-      agentSlug,
+      actor,
       visibleSessions,
       unreadSessionIds,
       sessionMetadata,
@@ -780,7 +780,7 @@ async function getVisibleSessionExpansion(
   }
 
   const latestVisibleSession = latestSession
-    ? await getLatestVisibleSessionTail(agentSlug, latestSession, unreadSessionIds, sessionMetadata, signal)
+    ? await getLatestVisibleSessionTail(actor, latestSession, unreadSessionIds, sessionMetadata, signal)
         .catch((error): null => {
           if (signal?.aborted) throw error
           // Attention still excludes this session as latest, so on this path
@@ -830,13 +830,13 @@ async function enrichAgentsWithSummary(
   options: AgentSummaryOptions,
 ): Promise<ApiAgent[]> {
   // Independent of the listings, so neither waits for the other.
-  const unreadProjection = options.unreadProjection ?? readUnreadProjection(agents.map(({ slug }) => slug), options.userId)
+  const unreadProjection = options.unreadProjection ?? readUnreadProjection(agents.map(({ reference }) => reference.slug), options.userId)
 
   // Bounds the Home tail's reads only. The listings are not under it: the
   // actors of one process bound their own disk reads.
   const tailLimit = pLimit(5)
   const [enriched] = await Promise.all([
-    Promise.all(agents.map(async ({ listed }) => {
+    Promise.all(agents.map(async ({ reference, listed }) => {
       const [{ agent, listing }, [unreadByAgent, markedUnreadByAgent, mentionsByAgent, previewsByAgent]] =
         await Promise.all([listed(), unreadProjection])
       // Union of the two sources, so every projection below sees one set.
@@ -850,11 +850,11 @@ async function enrichAgentsWithSummary(
       const sessionMetadata = sessionSummary.metadata
       const tail = options.includeLatestVisibleSessionTail
         ? await tailLimit(async () => {
-            const expansion = await getVisibleSessionExpansion(agent.slug, unreadSessionIds, sessionMetadata, options.signal)
+            const expansion = await getVisibleSessionExpansion(reference, unreadSessionIds, sessionMetadata, options.signal)
             // Read again after the tail: reading it can recover an ask whose
             // event was missed, and the row's flags below must agree with
             // what the tail says of its session.
-            return { expansion, live: await (await catalog.require(agent.slug)).live() }
+            return { expansion, live: await reference.live() }
           })
         : undefined
       const visibleSessionExpansion = tail?.expansion
@@ -937,7 +937,7 @@ async function enrichAgentsWithSummary(
  * fallback source of truth. A stale transcript can briefly re-assert awaiting
  * input, but the next stream result/idle event clears it.
  */
-async function reconcileOpenToolCalls(items: TransformedItem[], agentSlug: string, sessionId: string): Promise<void> {
+async function reconcileOpenToolCalls(items: TransformedItem[], actor: AgentOperations, sessionId: string): Promise<void> {
   const open: Array<{ toolCall: { id: string; name: string; result?: unknown }; awaitsInput: boolean }> = []
   let trailingTurn = true
   for (let i = items.length - 1; i >= 0; i--) {
@@ -950,7 +950,7 @@ async function reconcileOpenToolCalls(items: TransformedItem[], agentSlug: strin
     }
   }
   if (open.length === 0) return
-  const { settled } = await (await catalog.require(agentSlug)).sessions.reconcileTranscript(
+  const { settled } = await actor.sessions.reconcileTranscript(
     sessionId,
     open.map(({ toolCall, awaitsInput }) => ({ toolUseId: toolCall.id, toolName: toolCall.name, awaitsInput })),
   )
@@ -966,7 +966,7 @@ async function reconcileOpenToolCalls(items: TransformedItem[], agentSlug: strin
  */
 export async function resolveInterruptedSubagents(
   items: TransformedItem[],
-  agentSlug: string,
+  actor: AgentOperations,
   sessionId: string
 ): Promise<void> {
   // Collect Task tool calls, separating resolved from unresolved
@@ -991,7 +991,7 @@ export async function resolveInterruptedSubagents(
   // The subagent sidecars carry the toolUseId that launched each one. The
   // subagents already resolved are not read: an already-completed one must
   // not be re-marked cancelled, and its sidecar is one read saved.
-  const subagents = await (await catalog.require(agentSlug)).sessions.subagents(sessionId, { except: resolvedAgentIds })
+  const subagents = await actor.sessions.subagents(sessionId, { except: resolvedAgentIds })
 
   // Build toolUseId → agentId map (deterministic, no FIFO)
   const toolUseToAgentId = new Map<string, string>()
@@ -1556,7 +1556,7 @@ agents.get('/:id', ResolveAgent(), AgentRead(), async (c) => {
     const resolved = getResolvedAgent(c)
     const userId = getCurrentUserId(c)
     const [enriched] = await enrichAgentsWithSummary(
-      [{ slug: resolved.slug, listed: () => getAgentWithListing(resolved) }],
+      [{ reference: resolved, listed: () => getAgentWithListing(resolved) }],
       // Needs only the slug, so it runs beside the agent's listing.
       { userId, unreadProjection: readUnreadProjection([resolved.slug], userId) },
     )
@@ -2463,11 +2463,11 @@ const messagesListQuerySchema = z
 
 // Presentation is derived fresh per response (not persisted), so provider copy
 // changes apply to history retroactively.
-async function attachProviderErrorPresentations(transformed: TransformedItem[], agentSlug: string, sessionId: string): Promise<void> {
+async function attachProviderErrorPresentations(transformed: TransformedItem[], actor: AgentOperations, sessionId: string): Promise<void> {
   if (!transformed.some(item => item?.type === 'assistant' && item.apiError)) return
   // One read for the page, however many errors it holds; the next page reads again.
   const settings = await getSettings()
-  const { sessions } = await catalog.require(agentSlug)
+  const { sessions } = actor
   const runtimeProvider = (await sessions.live(sessionId)).runtime?.provider
   let provider = runtimeProvider ? getLlmProvider(runtimeProvider) : undefined
   const metadata = await sessions.metadata(sessionId)
@@ -2522,7 +2522,7 @@ async function annotateMessageAuthorsFor(
 // would erase the bounded-memory benefit. `session` is for the whole transcript.
 async function annotateAndRecoverMessages(
   transformed: TransformedItem[],
-  agentSlug: string,
+  actor: AgentOperations,
   sessionId: string,
   scope: 'items' | 'session' = 'items',
 ): Promise<void> {
@@ -2532,11 +2532,11 @@ async function annotateAndRecoverMessages(
   // overlaps the actor's.
   await Promise.all([
     (async () => {
-      await attachProviderErrorPresentations(transformed, agentSlug, sessionId)
-      await resolveInterruptedSubagents(transformed, agentSlug, sessionId)
-      await reconcileOpenToolCalls(transformed, agentSlug, sessionId)
+      await attachProviderErrorPresentations(transformed, actor, sessionId)
+      await resolveInterruptedSubagents(transformed, actor, sessionId)
+      await reconcileOpenToolCalls(transformed, actor, sessionId)
     })(),
-    annotateMessageAuthorsFor(transformed, agentSlug, sessionId, scope),
+    annotateMessageAuthorsFor(transformed, actor.slug, sessionId, scope),
   ])
 }
 
@@ -2556,7 +2556,6 @@ function* messagesPageJsonChunks(page: {
 // GET /api/agents/:id/sessions/:sessionId/messages - Get messages for a session
 agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const actor = getResolvedAgent(c)
 
@@ -2621,7 +2620,7 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
           media: parsed.data.media,
         })
         c.req.raw.signal.throwIfAborted()
-        await annotateAndRecoverMessages(delta.messages, agentSlug, sessionId)
+        await annotateAndRecoverMessages(delta.messages, actor, sessionId)
         c.req.raw.signal.throwIfAborted()
         return c.json({
           messages: delta.messages,
@@ -2640,7 +2639,7 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
         ...(byteBudget !== undefined ? { byteBudget } : {}),
       })
       c.req.raw.signal.throwIfAborted()
-      await annotateAndRecoverMessages(page.messages, agentSlug, sessionId)
+      await annotateAndRecoverMessages(page.messages, actor, sessionId)
       c.req.raw.signal.throwIfAborted()
       // Serialize item-by-item instead of one JSON.stringify of the whole
       // envelope: pages hold multi-MB tool results, and a monolithic response
@@ -2662,7 +2661,7 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
     // Provider errors, interrupted subagents, open tool calls, then cards and
     // senders: the whole transcript is here, so the author rows are read by
     // session rather than by id.
-    await annotateAndRecoverMessages(transformed, agentSlug, sessionId, 'session')
+    await annotateAndRecoverMessages(transformed, actor, sessionId, 'session')
 
     const source = Readable.from(transformed)
     const stringify = createJsonArrayStringifyTransform()
@@ -2818,7 +2817,7 @@ agents.get('/:id/sessions/:sessionId/subagents', AgentRead(), async (c) => {
 // GET /api/agents/:id/sessions/:sessionId/subagent/:agentId/messages - Get subagent messages
 agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
+    const actor = getResolvedAgent(c)
     const sessionId = c.req.param('sessionId')
     const subagentId = c.req.param('agentId')
 
@@ -2827,7 +2826,7 @@ agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), a
     // that cannot name a transcript. Either refusal is "no such transcript".
     let entries: JsonlEntry[]
     try {
-      entries = await getResolvedAgent(c).sessions.subagentTranscript(sessionId, subagentId)
+      entries = await actor.sessions.subagentTranscript(sessionId, subagentId)
     } catch (error) {
       if (error instanceof WorkspaceFileError) {
         return c.json({ error: 'Subagent transcript not found' }, 404)
@@ -2839,7 +2838,7 @@ agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), a
       (e): e is JsonlMessageEntry => e.type === 'user' || e.type === 'assistant'
     )
     const transformed = transformMessages(messageEntries)
-    await attachProviderErrorPresentations(transformed, agentSlug, sessionId)
+    await attachProviderErrorPresentations(transformed, actor, sessionId)
     // Fanned out in parallel across all subagent ids by the activity log, so
     // stream the serialization instead of building one JSON string per request.
     return streamJsonArrayResponse(c, transformed, {

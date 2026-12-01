@@ -130,6 +130,8 @@ export type IncrementResult =
  */
 export interface AppStateStore {
   get<T>(key: StateKey<T>): Promise<Entry<T> | null>
+  /** Whether this tenant has a live entry in the namespace. Returns only the boolean. */
+  hasAny<T>(namespace: Namespace<T, 'strong'>): Promise<boolean>
   /** One round trip; the result is in the order of `keys`. */
   getMany<T>(keys: readonly StateKey<T>[]): Promise<(Entry<T> | null)[]>
   /** Writes unconditionally, with a new revision. Expiry follows the namespace's `onUpdate` unless `options.expiry` says otherwise. */

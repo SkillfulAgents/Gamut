@@ -58,6 +58,7 @@ import {
   resolveEffectiveWebVendorFrom,
 } from '@shared/lib/web-provider'
 import { containerHost, hasRunningAgents as anyAgentRunning, runningAgentSlugs, stopAllAgents } from '@shared/lib/agent-actor'
+import { hasReportedRunningAgent } from '@shared/lib/container/running-agent-presence'
 import { checkAllRunnersAvailability, refreshRunnerAvailability, startRunner, restartRunner, getContainerClientClass, getRunnerDisplayName, SUPPORTED_RUNNERS, type ContainerRunner } from '@shared/lib/container/client-factory'
 import { offersRuntime } from '@shared/lib/facts/capabilities'
 import { getServerFacts } from '@shared/lib/facts/server-facts'
@@ -387,7 +388,7 @@ async function buildSettingsResponse(
 settings.get('/', async (c) => {
   try {
     const currentSettings = await getSettings()
-    const hasRunningAgents = await anyAgentRunning()
+    const hasRunningAgents = await hasReportedRunningAgent()
     const runnerAvailability = await checkAllRunnersAvailability()
     return c.json(await buildSettingsResponse(currentSettings, hasRunningAgents, runnerAvailability))
   } catch (error) {
@@ -412,7 +413,12 @@ settings.put(
         return c.json({ error: 'Select this provider in Settings → Model Providers, where a separate API-capable summarizer can be chosen.' }, 400)
       }
 
-      const hasRunningAgents = await anyAgentRunning()
+      // Only a runner or resource change needs an authoritative fleet check.
+      // Reuse that result if the change is refused and the response names the agents.
+      const running = body.container?.containerRunner !== undefined || body.container?.resourceLimits !== undefined
+        ? await runningAgentSlugs()
+        : undefined
+      const hasRunningAgents = running ? running.length > 0 : await hasReportedRunningAgent()
       const now = new Date()
 
       // One compare-and-set: the patch is applied to, and validated against,
@@ -483,7 +489,7 @@ settings.put(
           {
             error: refusal.message,
             ...(refusal.includeRunningAgentIds
-              ? { runningAgents: await runningAgentSlugs() }
+              ? { runningAgents: running }
               : {}),
           },
           refusal.status,

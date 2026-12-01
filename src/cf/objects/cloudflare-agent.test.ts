@@ -302,7 +302,7 @@ function runningAgent(running = true) {
   /** R2 writes wait for this, so a test can look before they land. */
   const puts = { gate: Promise.resolve() }
   const object = Object.create(AgentDurableObject.prototype) as AgentDurableObject & Record<string, unknown>
-  const ctx = { id: { name: 'sales agent', toString: () => OBJECT }, storage: storage() }
+  const ctx = { id: { name: 'sales agent', toString: () => OBJECT }, storage: storage(), waitUntil: vi.fn() }
   const bucket = {
     head: async (key: string) => (r2.has(key) ? {} : null),
     delete: async (keys: string[]) => keys.forEach((key) => r2.delete(key)),
@@ -769,6 +769,16 @@ describe('AgentDurableObject listing its agent', () => {
     expect(boot).toHaveBeenCalled()
   })
 
+  it('reports a container inherited by a new object before anyone asks for the agent', async () => {
+    const { object, ctx } = sleepingAgent()
+    Object.assign(ctx, { container: { running: true, setInactivityTimeout: vi.fn() } })
+    Object.assign(object, { routeContainerCalls: vi.fn(), inactivityTimeout: async () => 60_000, watchContainer: vi.fn() })
+    syncContainerStatus.mockClear()
+
+    await (object as unknown as { adoptContainer(): Promise<void> }).adoptContainer()
+    expect(syncContainerStatus).toHaveBeenCalledOnce()
+  })
+
   it("reads the container's status again when the container exits by itself, once this object has run the actor", async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     const exit = (object: unknown) => (object as { onContainerExit(outcome: string): void }).onContainerExit('code 137')
@@ -783,6 +793,7 @@ describe('AgentDurableObject listing its agent', () => {
     await booted.object.actorCall('live', [])
     expect(syncContainerStatus).toHaveBeenCalledTimes(1)
     exit(booted.object)
+    expect(booted.ctx.waitUntil).toHaveBeenCalledOnce()
     await vi.waitFor(() => expect(syncContainerStatus).toHaveBeenCalledTimes(2))
     log.mockRestore()
   })

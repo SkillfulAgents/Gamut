@@ -30,7 +30,7 @@ import { getOrCreateProxyToken } from '@shared/lib/proxy/token-store'
 import { getOrCreateHostToken } from '@shared/lib/container/host-token-store'
 import { getSettings } from '@shared/lib/config/settings'
 import { displayNameFromInstructions } from '@shared/lib/utils/agent-display-name'
-import type { RuntimeSessions } from './agent-sessions-access'
+import type { ContainerSessionOwner, RuntimeSessions } from './agent-sessions-access'
 import type { RuntimeFatalKind } from './runtime-death'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { endComputerUseSessions } from '@shared/lib/computer-use/executor'
@@ -49,6 +49,7 @@ import { getServerCapabilities, getServerFacts } from '@shared/lib/facts/server-
 import { buildConnectedAccountsProjection, listAgentMcpConnections } from './connection-runtime-projections'
 import { recoverFromUnexpectedDeath } from './runtime-recovery'
 import { prepareVolumeStop } from './volume-stop'
+import { reportAgentRunning } from './running-agent-presence'
 
 /**
  * Max age (in ms) of a cached 'running' status before ensureRunning re-verifies
@@ -85,6 +86,7 @@ export interface RuntimeHost {
 
 /** What a runtime needs from its agent, which the agent's actor holds. */
 export interface RuntimeAgent {
+  readonly sessionOwner?: ContainerSessionOwner
   /** The agent's live sessions, as the runtime marks and recovers them. */
   readonly sessions: RuntimeSessions
   /**
@@ -129,6 +131,7 @@ export class ContainerRuntime {
   private clientDecidedBy = 0
   /** Cached container status - avoids repeated docker inspect calls */
   private cached: CachedContainerStatus | null = null
+  private presence?: { status: ContainerInfo['status']; written: Promise<void> }
   /**
    * When this container was last busy: its start, the last keep-alive, the
    * last session activity. Every mark re-arms the agent's idle alarm, which
@@ -222,6 +225,7 @@ export class ContainerRuntime {
   private clientConfig(): ContainerConfig {
     return {
       agentId: this.slug,
+      sessionOwner: this.agent.sessionOwner,
       onConnectionError: () => {
         if (this.disposed) return
         if (this.stopping) return
@@ -409,6 +413,14 @@ export class ContainerRuntime {
    */
   updateCachedStatus(status: 'running' | 'stopped', port: number | null): void {
     this.cached = { status, port, lastSyncedAt: Date.now() }
+    if (this.presence?.status !== status) {
+      const written = reportAgentRunning(this.slug, status === 'running').catch((error: unknown) => {
+        if (this.presence?.written === written) this.presence = undefined
+        captureException(error, { tags: { component: 'container', operation: 'report-running' } })
+      })
+      this.presence = { status, written }
+      background(written, { name: 'container-runtime.report-running' })
+    }
     if (status === 'running') {
       this.watch()?.startHealth()
     } else {
@@ -520,6 +532,7 @@ export class ContainerRuntime {
       if (forceStopUsed) {
         this.host.afterForceStop(slug)
       }
+      await this.presence?.written
     }
   }
 
@@ -858,6 +871,8 @@ export class ContainerRuntime {
       agentSlug: slug,
       status: info.status,
     })
+    await this.presence?.written
+    this.assertCurrent(lifecycle)
 
     // A container already running got its volumes from an earlier start: this read does not describe them.
     // A runtime replaced meanwhile (a runner change) no longer owns the banner.

@@ -52,6 +52,7 @@ import { runsInAppSandbox } from '../facts/capabilities'
 import { getServerFacts } from '../facts/server-facts'
 import { contextBreakdownResponseSchema, type RuntimeContext } from './context-breakdown-schema'
 import { dockerStoppedInspectSchema } from './container-stop-schema'
+import { containerSessionOwner, type ContainerSessionOwner } from './agent-sessions-access'
 
 /**
  * The integration families whose providers this host can run, by the same
@@ -96,23 +97,6 @@ const COMMON_BINARY_PATHS: Record<string, string[]> = {
     'C:\\Program Files\\Docker\\Docker\\resources\\bin',
     'C:\\ProgramData\\DockerDesktop\\version-bin',
   ],
-}
-
-/**
- * Get the PATH environment variable with common binary locations added.
- */
-/**
- * The session's turns run on this runtime now: its agent keeps the non-secret
- * facts its errors and analytics are read with. Best-effort, after the container
- * took the session or the message: a failure here must not unsay that.
- */
-async function recordSessionRuntime(agentId: string, sessionId: string, runtime: ConnectionRuntime): Promise<void> {
-  try {
-    const { agents } = await import('@shared/lib/agent-actor')
-    await (await agents.require(agentId)).sessions.recordRuntime(sessionId, { provider: runtime.provider })
-  } catch (error) {
-    console.error(`[ContainerClient] Could not record the runtime of session ${sessionId}:`, error)
-  }
 }
 
 export function getEnhancedPath(): string {
@@ -1390,6 +1374,16 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     }
   }
 
+  /** Record the selected provider for error presentation and session analytics. */
+  private async recordSessionRuntime(sessionId: string, runtime: ConnectionRuntime, owner?: ContainerSessionOwner): Promise<void> {
+    try {
+      const agent = owner ?? await containerSessionOwner(this.config)
+      await agent.sessions.recordRuntime(sessionId, { provider: runtime.provider })
+    } catch (error) {
+      console.error(`[ContainerClient] Could not record the runtime of session ${sessionId}:`, error)
+    }
+  }
+
   async createSession(options: CreateSessionOptions): Promise<ContainerSession> {
     const port = await this.getPortOrThrow().catch(error => {
       throw new MessageNotAcceptedError('unavailable', error instanceof Error ? error.message : 'Container unavailable', { cause: error })
@@ -1554,7 +1548,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       }
 
       const session = await response.json()
-      await recordSessionRuntime(this.config.agentId, session.id, llmRuntime)
+      await this.recordSessionRuntime(session.id, llmRuntime)
       return session
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error))
@@ -1654,8 +1648,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     const result: SendMessageResult = { llmDefault: Boolean(settings.llmDefault) }
     if (!preserveRuntime) {
       try {
-        const { agents } = await import('@shared/lib/agent-actor')
-        const actor = await agents.require(this.config.agentId)
+        const actor = await containerSessionOwner(this.config)
         const metadata = options?.sessionMetadata !== undefined ? options.sessionMetadata : await actor.sessions.metadata(sessionId)
         const selected = await resolveSelectionHierarchyFrom(
           settings,
@@ -1669,7 +1662,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
           },
         )
         llmRuntime = await sessionConnectionRuntime(selected, this.config.agentId, settings)
-        await recordSessionRuntime(this.config.agentId, sessionId, llmRuntime)
+        await this.recordSessionRuntime(sessionId, llmRuntime, actor)
         result.selection = { llmProviderId: selected.llmProviderId, model: selected.model }
         // The container checks its credentials back through llm-runtime/resolve,
         // which serves the STORED binding and refuses another, so a changed

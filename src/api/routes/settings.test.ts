@@ -7,6 +7,7 @@ vi.mock('@shared/lib/llm-provider/connections', () => ({
 vi.mock('@shared/lib/llm-provider/connection-settings', () => ({ syncProviderSettings: vi.fn(async () => undefined) }))
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
+import { reportAgentRunning } from '@shared/lib/container/running-agent-presence'
 
 // ---------------------------------------------------------------------------
 // Mock dependencies
@@ -932,7 +933,6 @@ describe('settings route', () => {
   // =========================================================================
   describe('cannot change runner while agents running', () => {
     it('returns 409 when changing containerRunner while agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
       mockRunningAgentSlugs.mockResolvedValue(['agent-1', 'agent-2'])
 
       const res = await putSettings({
@@ -943,12 +943,13 @@ describe('settings route', () => {
       const body = await res.json()
       expect(body.error).toContain('Cannot change container runner')
       expect(body.runningAgents).toEqual(['agent-1', 'agent-2'])
+      expect(mockRunningAgentSlugs).toHaveBeenCalledOnce()
+      expect(mockHasRunningAgents).not.toHaveBeenCalled()
       // updateSettings should NOT have been called
       expect(mockUpdateSettings).not.toHaveBeenCalled()
     })
 
     it('returns 409 when changing resourceLimits while agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
       mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       const res = await putSettings({
@@ -960,8 +961,6 @@ describe('settings route', () => {
     })
 
     it('allows changing containerRunner when no agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(false)
-
       const res = await putSettings({
         container: { containerRunner: 'podman' },
       })
@@ -971,7 +970,7 @@ describe('settings route', () => {
     })
 
     it('allows changing same containerRunner value while agents running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       // Setting the same value as current should be allowed
       const res = await putSettings({
@@ -983,7 +982,7 @@ describe('settings route', () => {
     })
 
     it('allows a partial resource-limit patch whose merged result is unchanged', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       const res = await putSettings({
         container: { resourceLimits: { cpu: 2 } },
@@ -994,14 +993,24 @@ describe('settings route', () => {
     })
 
     it('allows changing non-restricted settings while agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
+      await reportAgentRunning('agent-1', true)
 
       const res = await putSettings({
         container: { agentImage: 'new-image:v2' },
       })
 
       expect(res.status).toBe(200)
-      expect(mockUpdateSettings).toHaveBeenCalledOnce()
+      expect((await res.json()).hasRunningAgents).toBe(true)
+      expect(mockRunningAgentSlugs).not.toHaveBeenCalled()
+      expect(mockHasRunningAgents).not.toHaveBeenCalled()
+    })
+
+    it('answers the settings poll from reported status without querying the fleet', async () => {
+      await reportAgentRunning('agent-1', true)
+      const res = await app.request('/api/settings')
+      expect((await res.json()).hasRunningAgents).toBe(true)
+      expect(mockRunningAgentSlugs).not.toHaveBeenCalled()
+      expect(mockHasRunningAgents).not.toHaveBeenCalled()
     })
   })
 
