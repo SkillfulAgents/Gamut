@@ -545,6 +545,93 @@ describe('MessageList', () => {
     expect(screen.getByText('Second response')).toBeInTheDocument()
   })
 
+  it('folds a turn whose start is in unloaded older history, then shows its full row once the start loads', () => {
+    const cutTurn = [
+      createAssistantMessage({
+        content: { text: 'Checking the branch.' },
+        createdAt: new Date('2025-01-01T00:00:10Z'),
+        toolCalls: [createToolCall({ name: 'Bash' })],
+        usage: { inputTokens: 100, outputTokens: 20, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 },
+      }),
+      createAssistantMessage({
+        content: { text: 'Both PRs are ready.' },
+        createdAt: new Date('2025-01-01T00:00:30Z'),
+        toolCalls: [createToolCall({ name: 'Read' })],
+      }),
+      createUserMessage({
+        content: { text: 'Next question' },
+        createdAt: new Date('2025-01-01T00:01:00Z'),
+      }),
+      createAssistantMessage({
+        content: { text: 'Answer.' },
+        createdAt: new Date('2025-01-01T00:01:10Z'),
+      }),
+    ]
+    mockMessagesData.hasOlder = true
+    mockMessagesData.data = cutTurn
+    const { rerender } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+
+    expect(screen.getByText('Both PRs are ready.')).toBeInTheDocument()
+    expect(screen.queryByText('Checking the branch.')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('tool-call-Bash')).not.toBeInTheDocument()
+    expect(screen.getByText('Worked for 20s+')).toBeInTheDocument()
+    expect(screen.getByText('2+ tool calls')).toBeInTheDocument()
+    expect(screen.getByText('120+ tokens')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('turn-summary'))
+    expect(
+      screen.getByTestId('turn-summary').compareDocumentPosition(screen.getByTestId('tool-call-Bash')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+
+    mockMessagesData.data = [
+      createUserMessage({
+        content: { text: 'Build it' },
+        createdAt: new Date('2025-01-01T00:00:00Z'),
+      }),
+      ...cutTurn,
+    ]
+    rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+
+    expect(screen.getByText('Worked for 30s')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['a single message', [], '1+ tool calls'],
+    ['the sign-in form\'s request', [createUserMessage({
+      content: { text: buildSignInMethodRequestMessage({ username: 'octocat', site: 'github.com', from: 'card' }) },
+    })], '1+ tool calls'],
+    ['a queued message', [createUserMessage({ content: { text: 'Also check CI' }, queued: true })], '1 tool call'],
+  ])('folds a page-cut turn that starts with %s', (_, head, count) => {
+    mockMessagesData.hasOlder = true
+    mockMessagesData.data = [
+      ...head,
+      createAssistantMessage({
+        content: { text: 'Both PRs are ready.' },
+        toolCalls: [createToolCall({ name: 'Bash' })],
+      }),
+    ]
+    renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+
+    expect(screen.getByText('Both PRs are ready.')).toBeInTheDocument()
+    expect(screen.queryByTestId('tool-call-Bash')).not.toBeInTheDocument()
+    expect(screen.getByText(count)).toBeInTheDocument()
+  })
+
+  it('leaves leading work open when there is no older history to hold its start', () => {
+    mockMessagesData.data = [
+      createAssistantMessage({
+        content: { text: 'Checking the branch.' },
+        toolCalls: [createToolCall({ name: 'Bash' })],
+      }),
+      createAssistantMessage({ content: { text: 'Both PRs are ready.' } }),
+    ]
+    renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+
+    expect(screen.getByTestId('tool-call-Bash')).toBeInTheDocument()
+    expect(screen.queryByTestId('turn-summary')).not.toBeInTheDocument()
+  })
+
   it('collapses completed turn work and keeps the final text visible', () => {
     mockMessagesData.data = [
       createUserMessage({
