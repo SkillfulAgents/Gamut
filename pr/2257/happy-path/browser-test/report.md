@@ -1,7 +1,7 @@
 [TEST_PASS]
-[REASON] Sent the browser-title prompt to agent QA-20261127-222412-50ue and verified the reply reports "Example Domain".
-[STEP] Navigated to http://localhost:47891 — Gamut home loaded with the sidebar listing QA-20261127-222412-50ue and QA-20261127-222411-8vif. No errors.
-[STEP] Clicked the QA-20261127-222412-50ue agent in the sidebar — agent page opened at /agents/qa-20261127-222412-50ue-puxi48bz8h, status idle, message input visible.
-[STEP] Typed "Open a browser and go to https://example.com. Tell me the page title." and clicked Send — a new session "Browser Page Title Check" started, the status changed to "working", and the message appeared in the transcript.
-[STEP] Waited for the response (wait for "Example Domain", 180s limit) — the reply appeared before the limit. The turn showed "Worked for 5s · 3 tool calls · 164,091 tokens", and the agent returned to idle.
-[STEP] Verified the response and took a viewport screenshot — the reply reads: The page title of https://example.com is "Example Domain". I've closed the browser. The text matches the expected "Example Domain".
+[REASON] Sent "Open a browser and go to https://example.com. Tell me the page title." to agent QA-20261201-001251-mvcz and verified the reply contains "Example Domain".
+[STEP] Step 1: Navigated to http://localhost:47891 — Gamut app loaded with the sidebar listing QA-20261201-001251-mvcz and QA-20261201-001250-p8vb.
+[STEP] Step 2: Clicked QA-20261201-001251-mvcz in the sidebar — agent page opened with an empty chat input, status "idle". Screenshot step2-agent-opened.png.
+[STEP] Step 3: Typed the required message into the chat input — text appeared correctly. On the first send attempt I clicked the "Add files" button by mistake, which opened a Files dialog. This was my own targeting error, not an app defect. I pressed Escape (dialog closed, typed text preserved), then clicked the "Send message" button — the message was sent and the session "Check Example.com Page Title" started with status "Working". Screenshots step3-message-typed.png and step3-message-sent.png.
+[STEP] Step 4: Waited up to 3 minutes for "Example Domain" — the text appeared and the wait completed. The turn finished in about 5s ("Worked for 5s · 3 tool calls"), and the agent status returned to "idle".
+[STEP] Step 5: The reply reads 'The page title is "Example Domain". The page loaded normally, and I closed the browser afterward.' — the expected text is present. Screenshot step5-response-verified.png.
