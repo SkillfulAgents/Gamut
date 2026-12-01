@@ -9,7 +9,7 @@ interface SheetRange {
 }
 
 interface SheetSurface {
-  viewer: XlsxViewer
+  viewer: Pick<XlsxViewer, 'sheetNames' | 'sheetIndex' | 'selectionState' | 'canvasElement' | 'getCellAt' | 'getCellViewportRect'>
   host: HTMLElement
 }
 
@@ -32,7 +32,7 @@ function areaName(area: XlsxSelectionArea) {
   return start === end ? start : `${start}:${end}`
 }
 
-export function selectedRange(viewer: XlsxViewer): SheetRange | null {
+export function selectedRange(viewer: SheetSurface['viewer']): SheetRange | null {
   const sheet = viewer.sheetNames[viewer.sheetIndex]
   const selected = viewer.selectionState
   return sheet && selected ? { kind: 'sheetRange', sheet, range: selected.areas.map(areaName).join(', '), pin: selected.activeCell } : null
@@ -64,13 +64,23 @@ export const sheetRangeKind: AnchorKindSpec<SheetRange, SheetSurface> = {
     const rect = viewer.getCellViewportRect(pin)
     if (!rect || rect.width <= 0 || rect.height <= 0) return []
     const canvas = viewer.canvasElement.getBoundingClientRect()
-    const x = canvas.left + rect.x + rect.width - Math.min(3, rect.width / 2)
-    const y = canvas.top + rect.y + Math.min(3, rect.height / 2)
-    if (x < canvas.left || x >= canvas.right || y < canvas.top || y >= canvas.bottom) return []
-    // A scrolled-away cell can geometrically overlap a frozen pane or header.
-    const hit = viewer.getCellAt(x, y)
-    if (hit?.row !== pin.row || hit.col !== pin.col) return []
+    const left = Math.max(canvas.left, canvas.left + rect.x)
+    const top = Math.max(canvas.top, canvas.top + rect.y)
+    const right = Math.min(canvas.right, canvas.left + rect.x + rect.width)
+    const bottom = Math.min(canvas.bottom, canvas.top + rect.y + rect.height)
+    if (right <= left || bottom <= top) return []
+    const insetX = Math.min(10, (right - left) / 2)
+    const insetY = Math.min(10, (bottom - top) / 2)
     const bounds = host.getBoundingClientRect()
-    return [{ host, x: 100 * (x - bounds.left) / bounds.width, y: 100 * (y - bounds.top) / bounds.height }]
+    // A frozen pane may cover one corner of a partially visible cell.
+    for (const y of [top + insetY, bottom - insetY]) {
+      for (const x of [right - insetX, left + insetX]) {
+        const hit = viewer.getCellAt(x, y)
+        if (hit?.row === pin.row && hit.col === pin.col) {
+          return [{ host, x: 100 * (x - bounds.left) / bounds.width, y: 100 * (y - bounds.top) / bounds.height }]
+        }
+      }
+    }
+    return []
   },
 }

@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import path from 'path'
 import { readFileSync } from 'fs'
 import { monacoAliases, monacoOptimizerPlugin } from './scripts/lib/monaco-vite'
+import { officePreviewAssets } from './scripts/lib/office-preview-vite'
 
 const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'))
 const analyticsConfig = JSON.parse(readFileSync(path.resolve(__dirname, 'src/shared/lib/analytics/config.json'), 'utf-8'))
@@ -52,7 +53,7 @@ export default defineConfig({
     },
   },
   renderer: {
-    plugins: [react()],
+    plugins: [react(), officePreviewAssets()],
     optimizeDeps: { exclude: ['@silurus/ooxml'], esbuildOptions: { plugins: [monacoOptimizerPlugin] } },
     // Relative base so packaged file:// + hash history resolve ./assets/* and the
     // pinned index.html. Explicit so a future electron-vite default change fails

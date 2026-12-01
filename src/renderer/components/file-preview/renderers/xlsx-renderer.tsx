@@ -12,6 +12,7 @@ export function XlsxRenderer({ url, filePath, agentSlug }: { url: string; filePa
   const pins = useRef<HTMLDivElement>(null)
   const [viewer, setViewer] = useState<XlsxViewer | null>(null)
   const [error, setError] = useState('')
+  const [partialWorkbook, setPartialWorkbook] = useState(false)
   const [content, setContent] = useState('')
   const [, redraw] = useReducer(n => n + 1, 0)
 
@@ -32,8 +33,12 @@ export function XlsxRenderer({ url, filePath, agentSlug }: { url: string; filePa
       // A large sheet paints before its cell values finish loading. Silurus
       // emits the context again when the selected cell's value is available.
       onSelectionContextChange: context => {
-        const cell = context?.kind === 'range' && context.coordinateCountUpperBound === 1 ? context.cells[0] : undefined
+        const cell = context?.kind === 'range' ? context.cells.find(({ address }) =>
+          address.row === context.selection.activeCell.row && address.col === context.selection.activeCell.col) : undefined
         setContent(cell?.formula ? `=${cell.formula}` : cell?.displayText ?? '')
+      },
+      onPartFailure: failure => {
+        if (failure.kind === 'workbook' && !abort.signal.aborted) setPartialWorkbook(true)
       },
       onError: () => { if (!abort.signal.aborted) setError('Unable to preview this workbook.') },
     })
@@ -50,7 +55,8 @@ export function XlsxRenderer({ url, filePath, agentSlug }: { url: string; filePa
     }
     load().catch(() => { if (!abort.signal.aborted) setError('Unable to preview this workbook.') })
     const resize = new ResizeObserver(redraw)
-    resize.observe(host)
+    // Silurus resizes its presented canvas after the containing tray has reflowed.
+    resize.observe(workbook.canvasElement)
     return () => {
       abort.abort()
       resize.disconnect()
@@ -64,6 +70,9 @@ export function XlsxRenderer({ url, filePath, agentSlug }: { url: string; filePa
 
   return (
     <div ref={container} className="relative flex h-full min-h-0 flex-col overflow-hidden" aria-label="Workbook preview">
+      {viewer && partialWorkbook && !error && <p role="status" className="border-b px-3 py-2 text-xs text-muted-foreground">
+        Some cell values or formatting could not be read from this workbook.
+      </p>}
       {viewer && !error && <div className="flex h-9 shrink-0 items-center gap-3 border-b px-3 text-xs">
         <input key={range?.range} aria-label="Cell or range" title="Go to cell or range" defaultValue={range?.range}
           className="w-20 shrink-0 truncate rounded-icon bg-transparent px-1 font-mono focus:ring-1"
