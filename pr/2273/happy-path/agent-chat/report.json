@@ -1,0 +1,24 @@
+{
+  "storyId": "agent-chat",
+  "passed": true,
+  "reason": "Opened agent QA-20261130-235617-05h6, confirmed it was idle, sent \"Hello! What is 2+2?\", and verified the reply contains \"4\".",
+  "steps": [
+    "Navigated to http://localhost:47891 — the Gamut home page loaded with QA-20261130-235617-05h6 listed under \"Your Agents\" in the sidebar. Screenshot taken.",
+    "Clicked QA-20261130-235617-05h6 in the sidebar — the agent page opened at /agents/qa-20261130-235617-05h6-htr0icjx4h. Screenshot taken.",
+    "Verified agent status — the header and the sidebar both show \"idle\", which meets the running-or-idle requirement.",
+    "Typed \"Hello! What is 2+2?\" into the composer and clicked Send — the page navigated to a new session, and the user message appeared in the chat. Screenshot taken.",
+    "Waited for a response — none was needed. \"2 + 2 = 4.\" was already in the message list when the page was checked right after sending.",
+    "Verified the response mentions \"4\" — the assistant replied \"2 + 2 = 4.\", which passes. The screenshot taken after sending shows this reply on screen."
+  ],
+  "bugs": [],
+  "durationMs": 35118,
+  "sessionId": "9e91a46b-8acf-4543-9e48-134589cb83c6",
+  "cost": {
+    "inputTokens": 11850,
+    "outputTokens": 7240,
+    "cacheCreationTokens": 182476,
+    "cacheReadTokens": 454010,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.321546
+  }
+}

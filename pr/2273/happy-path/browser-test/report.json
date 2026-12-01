@@ -1,0 +1,23 @@
+{
+  "storyId": "browser-test",
+  "passed": true,
+  "reason": "Sent the browser task to agent QA-20261130-235618-ol8c and verified the reply names the page title \"Example Domain\".",
+  "steps": [
+    "Navigated to http://localhost:47891 — Gamut home loaded with the \"QA-20261130-235618-ol8c\" agent listed in the sidebar under \"Your Agents\".",
+    "Clicked the QA-20261130-235618-ol8c agent in the sidebar — agent page opened at /agents/qa-20261130-235618-ol8c-yzb8r6v7q7 with the message input visible and status \"idle\".",
+    "Typed \"Open a browser and go to https://example.com. Tell me the page title.\" into the message input. Pressing Enter only added a new line; the Send button then submitted it, and a session \"Check Example.com Page Title\" started with the status \"Working...\". The input placeholder says \"Press cmd+enter to send\", so Enter inserting a newline appears to be intended.",
+    "Waited for the response — after about 60 seconds the reply appeared: \"The page title is \"Example Domain\". I opened https://example.com in the browser, then closed it.\" The turn shows \"Worked for 7s · 3 tool calls · 164,047 tokens\", and the agent returned to \"idle\".",
+    "Verified the response mentions \"Example Domain\" and took a screenshot — the response text \"Example Domain\" is visible in the Messages panel."
+  ],
+  "bugs": [],
+  "durationMs": 66517,
+  "sessionId": "38b3349c-5365-4de8-afb7-0c02d2e037c2",
+  "cost": {
+    "inputTokens": 8025,
+    "outputTokens": 5233,
+    "cacheCreationTokens": 101442,
+    "cacheReadTokens": 744817,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.235474
+  }
+}
