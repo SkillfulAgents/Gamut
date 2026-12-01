@@ -35,6 +35,7 @@ import path from 'path'
 import { Readable } from 'stream'
 import pLimit from 'p-limit'
 import { LocalFileOps } from './local-file-ops'
+import { filesForHostCopy } from './agent-reference'
 import type { FileOps } from './types'
 import { joinWorkspacePath } from './workspace-path'
 
@@ -51,7 +52,7 @@ export interface CopyIntoWorkspaceOptions {
 }
 
 export async function copyHostDirIntoWorkspace(
-  files: FileOps,
+  destination: FileOps,
   hostDir: string,
   workspaceDir: string,
   options: CopyIntoWorkspaceOptions = {},
@@ -62,6 +63,7 @@ export async function copyHostDirIntoWorkspace(
     console.warn(`copyHostDirIntoWorkspace: skipped non-directory source ${hostDir}`)
     return
   }
+  const files = filesForHostCopy(destination)
   const walk: Walk = {
     files,
     copyFile: files instanceof LocalFileOps ? (src, dest) => files.copyHostFile(src, dest) : streamFile(files),
@@ -147,7 +149,8 @@ async function copyTree(walk: Walk, srcDir: string, destDir: string): Promise<vo
 }
 
 /** Copy one file from this machine into the workspace. */
-export async function copyHostFileIntoWorkspace(files: FileOps, hostPath: string, workspacePath: string): Promise<void> {
+export async function copyHostFileIntoWorkspace(destination: FileOps, hostPath: string, workspacePath: string): Promise<void> {
+  const files = filesForHostCopy(destination)
   if (files instanceof LocalFileOps) {
     await files.copyHostFile(hostPath, workspacePath)
     return

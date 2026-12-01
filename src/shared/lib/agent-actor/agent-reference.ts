@@ -1,5 +1,13 @@
 import { agentRegistry } from './registry'
-import type { AgentActor, AgentOperations, AgentRecord, AgentReference } from './types'
+import type { AgentActor, AgentOperations, AgentRecord, AgentReference, FileOps } from './types'
+
+const resolveFiles = Symbol('resolve agent files for a host copy')
+type ReferenceFiles = FileOps & { [resolveFiles]?: () => FileOps }
+
+/** A host copy needs the actual destination to choose a local copy or a stream over the transport. */
+export function filesForHostCopy(files: ReferenceFiles): FileOps {
+  return files[resolveFiles]?.() ?? files
+}
 
 /** A group of methods. Looking up or passing a method is cheap. Calling it reaches the actor. */
 function lazyGroup<T extends object>(owner: () => T, groups: Partial<T> = {}): T {
@@ -30,7 +38,10 @@ class AgentMethods implements AgentOperations {
   get sessions() { return lazyGroup(() => this.actor().sessions) }
   get messages() { return lazyGroup(() => this.actor().messages) }
   get usage() { return lazyGroup(() => this.actor().usage) }
-  get files() { return lazyGroup(() => this.actor().files) }
+  get files(): FileOps {
+    const resolve = () => this.actor().files
+    return lazyGroup<ReferenceFiles>(resolve, { [resolveFiles]: resolve })
+  }
   get memories() { return lazyGroup(() => this.actor().memories) }
   get config() { return lazyGroup(() => this.actor().config) }
   get locks() { return lazyGroup(() => this.actor().locks) }
