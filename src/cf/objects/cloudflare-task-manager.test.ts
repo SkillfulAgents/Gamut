@@ -584,6 +584,8 @@ describe('requests that need the live chat connections', () => {
       '/api/agent-integrations-export',
       '/api/x-agent/chatter',
       '/api/x-agent/integrations',
+      '/api/x-agent/rules/create',
+      '/api/x-agent/rules/wait',
       '/api/x-agent/sessions',
       '/api/voice/live/map',
       '/api/voice/tts',

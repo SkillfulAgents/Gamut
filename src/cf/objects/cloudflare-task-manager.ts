@@ -121,9 +121,6 @@ const LIVE_CONNECTION_ROUTES = [
   // A platform sign-in or sign-out: it tells the relay, the notifications and the triggers that
   // the account changed, and only the copies in this object are running.
   /^\/api\/platform-auth\/(complete|revoke)$/,
-  // An agent's proxy rule request waits in memory for its review card, so the calls that make it,
-  // wait for it and cancel it must reach one copy.
-  /^\/api\/x-agent\/rules(\/|$)/,
   // A Live voice session's start and release: the session is kept where its hangup wakeup runs
   // (live-session-registry.ts), so a retry or the deadline hangup finds it.
   /^\/api\/(voice|stt)\/live\/(session|agents\/[^/]+\/session)(\/|$)/,

@@ -214,6 +214,17 @@ Who may use what (the agent's grants, the page's origin, whether a saved account
 - A request names its session itself (the `/s/<sessionId>` in a session's `PROXY_BASE_URL`, the `x-superagent-session-id` header on an MCP call). That is a claim from the agent's own container, not an authorization check, so another session of the same agent could name a session that holds a grant. The agent's actor adds the other half (`AgentReviews.sessionAllows`): a grant counts only while its session is at work, so a session URL left in a script or a dashboard stops skipping the card when the session stops.
 - A grant check that fails leaves the request to its review card.
 
+## Proxy rule proposals
+
+An agent's request to create or delete a proxy rule waits on a person's review card (`src/shared/lib/proxy/rules/proposals.ts`). The strong namespace `proxy-rules:proposals` has key part agent slug: one record per agent, mapping each proposal's id to its state, so the limit of five running proposals per agent is one decision. Each transition goes through `reduceRecord`.
+
+- `running` holds a 60-second lease, which each `/wait` poll from the agent starts again. A proposal whose lease ran out is abandoned: its work stops and withdraws the card, and the next write drops the entry.
+- `done` holds the HTTP answer for the agent, and `failed` holds nothing. Both are kept ten minutes, then dropped by the next write. An answer is recorded only while the record still lists the proposal as `running`.
+- The record expires ten minutes after its latest write (`reset`).
+- The topic `events:proxy-rules:proposal-settled`, with channel part proposal id, is a hint that a proposal settled: a `/wait` in any process reads the record again.
+
+The work is a `proxy-rules.proposal` task ([background-work.md](background-work.md#rule-proposals)).
+
 ## MCP OAuth pending flows
 
 A remote MCP sign-in is stored from its start until its callback is answered (`src/shared/lib/mcp/oauth-pending-flows.ts`), so the callback can reach any process. The ticket's `oauth:mcp:H(state)` is the strong namespace `oauth:mcp`, with the key part `digestKeyPart(state)`. The record is created with `insertIfAbsent`. It expires 15 minutes after creation (`keep`), and it moves through three states:
