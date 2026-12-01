@@ -459,6 +459,37 @@ describe("AgentDurableObject saving the container's changes", () => {
     expect((await agent.send([file('notes/leads.md', H1)])).status).toBe(409)
     expect(agent.saved()).toEqual([])
   })
+
+  it('keeps a cold file\'s only copy when it is renamed across saves, and does not re-ask for it', async () => {
+    const agent = runningAgent()
+    const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace
+    await agent.save([file('media/launch.mp4', H1)])
+    // The container left this file in R2; it has no local copy to re-upload.
+    workspace.setColdHashes([H1])
+
+    // One batch removes the old path with no entry carrying its hash (the rename's new path lands later).
+    expect((await agent.send([], ['media/launch.mp4'])).status).toBe(204)
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+
+    // The next batch records the new path; the host already has the bytes, so it must not ask for them.
+    expect((await agent.send([file('media/launch-2024.mp4', H1)])).status).toBe(204)
+    expect(agent.saved()).toEqual([{ path: 'media/launch-2024.mp4', hash: H1, kind: 'file' }])
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+  })
+
+  it('drops a cold file\'s bytes at a full save once nothing uses them', async () => {
+    const agent = runningAgent()
+    const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace
+    await agent.save([file('media/launch.mp4', H1)])
+    workspace.setColdHashes([H1])
+    await agent.send([], ['media/launch.mp4'])
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+
+    // The full save's scan is authoritative: the file is gone, so its bytes go too.
+    await workspace.settleCold()
+
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(false)
+  })
 })
 
 describe('bridgeWebSocket', () => {

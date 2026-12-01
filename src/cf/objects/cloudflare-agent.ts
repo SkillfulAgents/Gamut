@@ -100,6 +100,22 @@ const FIRST_IDLE_CHECK_MS = 60_000
 const IDLE_CHECK_RETRY_MAX_MS = 15 * 60_000
 
 /**
+ * The hashes the container keeps only in R2: the same smallest-first split by DISK_BUDGET_BYTES it
+ * runs (container/cf-workspace-service.mjs splitByDiskBudget). The host tracks them so a cold file
+ * renamed across saves is not dropped, and a save does not re-request bytes the container cannot
+ * re-upload. Kept in step with that function.
+ */
+function coldHashes(files: WorkspaceFile[]): string[] {
+  const cold: string[] = []
+  let used = 0
+  for (const file of files.filter((file) => (file.kind ?? 'file') === 'file').sort((a, b) => a.size - b.size)) {
+    if (used + file.size > DISK_BUDGET_BYTES) cold.push(file.hash)
+    else used += file.size
+  }
+  return cold
+}
+
+/**
  * The container's requests to http://workspace.internal. They run in the Worker (AgentContainerOutbound
  * is a Worker entrypoint), so file bytes go between the container and R2 there,
  * never through this object: it keeps only the file list, so a large save neither fills its
@@ -763,6 +779,8 @@ export class AgentDurableObject extends DurableObject<Env> {
         files = workspace.applyUpload(files, uploaded)
       }
       const version = workspace.replaceAll(files)
+      // This scan is the authoritative list, so cold files kept only for an unsaved rename are settled.
+      await workspace.settleCold()
       const dropped = await workspace.dropUnreferenced([...stored])
       await workspace.settlePending()
       console.log(`[AgentDurableObject ${this.agentName()}] saved workspace version ${version}: ${files.length} entries, ${missing.length} uploaded, ${dropped} removed`)
@@ -778,6 +796,8 @@ export class AgentDurableObject extends DurableObject<Env> {
     // The container reads from R2 every file it copies, and later the ones it leaves there.
     await this.workspace.uploadHeld()
     const files = this.workspace.files()
+    // The bytes the container will keep only in R2, so a save of a rename does not drop their one copy.
+    this.workspace.setColdHashes(coldHashes(files))
     if (files.length === 0) return
     const response = await this.containerFetch(new Request('http://container/restore', { method: 'POST', body: JSON.stringify({ files, diskBudget: DISK_BUDGET_BYTES }) }), WORKSPACE_SERVER_PORT)
     if (!response.ok) throw new Error(`Workspace restore failed: ${await response.text()}`)
