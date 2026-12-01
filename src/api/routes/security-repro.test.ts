@@ -1,3 +1,4 @@
+import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
 import * as fs from 'fs'
@@ -36,6 +37,9 @@ import * as path from 'path'
 // the `.where()` result is both chainable and a thenable. `updateWhereCalls`
 // records every `db.update(...).set(...).where(...)` so we can assert no write
 // happened; `mockDbInsertValues` records every `db.insert(...).values(...)`.
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent', 'attacker-agent', 'agent-victim', 'my-agent'))
+
 let selectQueue: unknown[][] = []
 const updateWhereCalls: unknown[][] = []
 
@@ -165,6 +169,7 @@ vi.mock('../middleware/auth', () => ({
   Or: (..._mw: unknown[]) => async (_c: unknown, next: () => Promise<void>) => next(),
   ResolveAgent: () => async (c: any, next: () => Promise<void>) => { c.set('agentId', c.req.param('id')); return next() },
   getAgentId: (c: any) => c.get('agentId') ?? c.req.param('id'),
+  getResolvedAgent: (c: any) => agentFixture(c.get('agentId') ?? c.req.param('id')),
   getAuthorizedAgentRole: () => agentRole.value,
 }))
 

@@ -10,8 +10,11 @@ vi.mock('../middleware/auth', () => ({
 const mockReadMetadata = vi.fn()
 vi.mock('@shared/lib/agent-actor', () => ({
   containerHost: { getReadiness: () => ({ status: 'READY' }) },
-  agentCatalog: { resolve: async (input: string) => (input === 'known-agent' || input === 'Known Agent' ? 'known-agent' : null) },
-  agentRegistry: { get: (slug: string) => ({ sessions: { readMetadata: () => mockReadMetadata(slug) } }) },
+  agents: {
+    resolveRecord: async (input: string) => ['known-agent', 'Known Agent'].includes(input)
+      ? { slug: 'known-agent', sessions: { readMetadata: () => mockReadMetadata('known-agent') } }
+      : null,
+  },
 }))
 const runnerClis = vi.hoisted((): Record<string, string | null> => ({ lima: 'LIMA-NERDCTL', 'lambda-microvm': null }))
 vi.mock('@shared/lib/container/client-factory', () => ({

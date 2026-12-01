@@ -5,6 +5,8 @@
  * Uses in-memory SQLite + mocks for file-based services. Mounts agents.ts as a sub-app.
  */
 
+import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
 import * as fs from 'fs'
@@ -58,6 +60,7 @@ vi.mock('../middleware/auth', async (importOriginal) => {
     AgentAdmin: actual.AgentAdmin,
     ResolveAgent: () => async (c: any, next: () => Promise<void>) => { c.set('agentId', c.req.param('id')); return next() },
     getAgentId: (c: any) => c.get('agentId') ?? c.req.param('id'),
+    getResolvedAgent: (c: any) => agentFixture(c.get('agentId') ?? c.req.param('id')),
     EntityAgentRole: () => () => passthrough(),
     OwnsAccount: passthrough,
     OwnsAccountByParam: () => passthrough(),
@@ -167,6 +170,7 @@ beforeEach(async () => {
   const migrationsFolder = path.join(process.cwd(), 'src/shared/lib/db/migrations')
   migrate(testDb, { migrationsFolder })
 
+  await seedAgents(testDb, CALLER, TARGET_A, TARGET_B)
   authModeEnabled = false
   currentUserId = 'user-default'
   currentGlobalRole = undefined

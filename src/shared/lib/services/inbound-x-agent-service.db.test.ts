@@ -15,7 +15,7 @@ let metadata: SessionMetadataMap = {}
 vi.mock('../config/settings', () => ({ getTeamBrain: vi.fn(async () => null) }))
 vi.mock('../db', () => ({ get db() { return testDb } }))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: { get: () => ({ sessions: { readMetadata: async () => metadata } }) },
+  agents: { require: () => ({ sessions: { readMetadata: async () => metadata } }) },
 }))
 vi.mock('./agent-service', () => ({ listAgentsWithStatus: async () => agents }))
 

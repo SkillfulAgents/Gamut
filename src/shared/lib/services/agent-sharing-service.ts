@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq, inArray, isNull, notExists, or } from 'drizzle-orm'
-import { agentCatalog } from '@shared/lib/agent-actor'
+import { agents as catalog } from '@shared/lib/agent-actor'
 import { db } from '@shared/lib/db'
 import { batch, insertWhere } from '@shared/lib/db/batch'
 import { agentAcl, xAgentPolicies as policies } from '@shared/lib/db/schema'
@@ -23,7 +23,7 @@ export async function listAgentShares(targets: string[], viewerId: string | null
   if (!grants.length) return rosters
   const callers = [...new Set(grants.map(row => row.caller))]
   const [agents, acl] = await Promise.all([
-    agentCatalog.getMany(callers),
+    catalog.getMany(callers),
     viewerId === null ? [] : db.select({ slug: agentAcl.agentSlug, userId: agentAcl.userId, role: agentAcl.role })
       .from(agentAcl).where(inArray(agentAcl.agentSlug, [...new Set([...targets, ...callers])])),
   ])

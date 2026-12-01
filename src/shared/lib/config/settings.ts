@@ -422,7 +422,8 @@ export interface GlobalSettingsResponse {
   hostTotalMemoryBytes?: number
   container: ContainerSettings
   app: AppPreferencesResponse
-  hasRunningAgents: boolean
+  /** Omitted when the caller skips the fleet check. */
+  hasRunningAgents?: boolean
   runnerAvailability: RunnerAvailability[]
   llmProvider: LlmProviderId
   modelCatalog?: ModelCatalogSettings

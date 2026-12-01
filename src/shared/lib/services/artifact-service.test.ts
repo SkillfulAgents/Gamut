@@ -8,6 +8,9 @@ import {
   renameArtifactOnFilesystem,
 } from './artifact-service'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('test-agent'))
+
 describe('artifact-service', () => {
   let testDir: string
   let originalEnv: string | undefined

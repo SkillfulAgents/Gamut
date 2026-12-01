@@ -9,7 +9,7 @@ import type { Duplex } from 'stream'
 import type { ServerType } from '@hono/node-server'
 import { WebSocketServer, WebSocket } from 'ws'
 
-import { agentCatalog, agentRegistry, type WebSocketTarget } from '@shared/lib/agent-actor'
+import { agents, type WebSocketTarget } from '@shared/lib/agent-actor'
 import { captureException } from '@shared/lib/error-reporting'
 import { authenticateAgentWebSocket, type UpgradeRequest } from './agent-websocket-auth'
 
@@ -170,11 +170,12 @@ export async function admitArtifactStream(
   request: UpgradeRequest,
 ): Promise<AdmittedArtifactStream | { status: 403 | 404 | 502 | 503 }> {
   try {
-    const agentSlug = await agentCatalog.resolve(route.routeAgentId)
-    if (!agentSlug) return { status: 404 }
+    const agent = await agents.resolveRecord(route.routeAgentId)
+    if (!agent) return { status: 404 }
+    const agentSlug = agent.slug
     if (!(await authenticateAgentWebSocket(request, agentSlug, 'viewer'))) return { status: 403 }
     // Forwarded headers first; the actor adds the container's auth headers after them.
-    const target = await agentRegistry.get(agentSlug).container.webSocketTarget(route.containerPath, {
+    const target = await agent.container.webSocketTarget(route.containerPath, {
       search,
       protocols: requestedProtocols(request),
       headers: artifactWebSocketForwardHeaders(request, route.publicBasePath),

@@ -2,6 +2,7 @@
  * agent-preferences.json hardening: serialized + atomic writes, and
  * never persist a `{}` synthesized from a parse error (which would drop all prefs).
  */
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -27,6 +28,7 @@ beforeEach(async () => {
   process.env.SUPERAGENT_DATA_DIR = tmpDir
   handle = await createTestDatabase()
   testDb = handle.db
+  await seedAgents(testDb, 'agent')
 })
 
 afterEach(async () => {

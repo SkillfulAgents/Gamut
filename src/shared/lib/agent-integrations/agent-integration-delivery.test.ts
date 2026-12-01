@@ -33,7 +33,8 @@ const runtime = vi.hoisted(() => ({ create: vi.fn(), send: vi.fn(), start: vi.fn
 // Through the serializing transport in the transport suite, as callers reach a real actor.
 vi.mock('../agent-actor', async () => {
   const { viaTestTransport } = await import('../agent-actor/testing/via-test-transport')
-  return { agentRegistry: { get: () => viaTestTransport({
+  return { agents: {
+    require: () => viaTestTransport({
   live: async () => ({ activeSessionIds: runtime.running, awaitingSessionIds: [] }),
   container: { start: runtime.start }, inputs: { cancelAwaiting: async () => {} },
   sessions: { create: runtime.create, register: runtime.register, updateMetadata: async () => {}, markActive: () => {},
@@ -47,7 +48,8 @@ vi.mock('../agent-actor', async () => {
       await runtime.send(request.sessionId, request.content, request.uuid)
       return { status: 'sent', queued: true }
     } },
-  }) } }
+  }),
+  } }
 })
 vi.mock('../services/agent-service', () => ({ agentExists: async () => true }))
 vi.mock('../config/settings', () => ({ getSettings: () => ({}), getEffectiveModels: () => ({ agentModel: 'test' }), effectiveModelsFrom: () => ({ agentModel: 'test' }) }))

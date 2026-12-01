@@ -16,9 +16,14 @@
  * it. So the first `ensureEvery` an instance gets for a job replaces a stored one whose task,
  * payload or interval differs; after that the job is left as it is, as on LocalTaskManager.
  *
- * A deploy replaces the object, but the replaced instance keeps the sockets and timers its services
- * hold (SUP-1284). From then on its storage refuses writes, so a small write on a timer tells an
- * instance it was replaced, and it stops its services.
+ * A deploy shuts the app down here, as an update does on desktop: the instance on the previous code
+ * stops its services and every agent, then restarts on the new code (runsDeployOf), so no agent
+ * runs on with the code of a host that is gone. An instance that is only evicted runs nothing, and
+ * stops nothing.
+ *
+ * When Cloudflare replaces the object itself, the replaced instance keeps the sockets and timers
+ * its services hold (SUP-1284). From then on its storage refuses writes, so a small write on a timer
+ * tells an instance it was replaced, and it shuts down the same way.
  *
  * The deploy steps live here too, because this is the one object of the org that every deploy
  * starts: it migrates the database and runs the org's setup once per deploy (prepareDeploy, migrate,
@@ -29,7 +34,7 @@ import { DurableObject } from 'cloudflare:workers'
 import type { DurableObjectNamespace, DurableObjectState } from 'cloudflare:workers'
 import type { Env } from '../index'
 import { nearStorage } from '../lib/object-location'
-import { reachCurrentCode, restartIfOlder, type VersionMetadata } from '../lib/object-version'
+import { isOlder, reachCurrentCode, restartIfOlder, type VersionMetadata } from '../lib/object-version'
 import { Task, TaskManager, type PeriodicOptions, type RetryPolicy, type TaskContext, type TaskSpec } from '@shared/lib/background-work'
 import { captureException } from '@shared/lib/error-reporting'
 import type { HostToolRequest, HostToolResult } from '@shared/lib/agent-actor/host-port'
@@ -225,6 +230,8 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
   private started: Promise<void> | undefined
   private stopped = false
   private liveCheck: ReturnType<typeof setInterval> | undefined
+  /** Set once a newer deploy is here: the shutdown this instance restarts after. */
+  private leaving: Promise<void> | undefined
   /** The origin a caller reached this deploy at, for a deployment that names none (APP_ORIGIN). */
   private origin: string | undefined
 
@@ -237,7 +244,7 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
   }
 
   // The org's services and the scheduling calls run here: a caller's restart would end them, so the
-  // object moves to new code by Cloudflare's deferred update. The deploy step still restarts it (runsDeployOf).
+  // object moves to new code by Cloudflare's deferred update. The deploy step shuts it down and restarts it (runsDeployOf).
   checkVersion(callerVersion: string): boolean {
     return restartIfOlder(this.ctx, this.env.VERSION, callerVersion, () => false)
   }
@@ -272,14 +279,34 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
   /**
    * Whether this object's code is the caller's deploy. A step is recorded under the deploy of the
    * code that ran it, so an object on the previous code must not run it for a newer caller: it
-   * would find its own deploy's step recorded and do nothing. It restarts instead, as for
-   * checkVersion, so a later call reaches the new code.
+   * would find its own deploy's step recorded and do nothing. For a newer deploy it shuts down
+   * and restarts instead, so a later call reaches the new code.
    */
   private runsDeployOf(caller: VersionMetadata | undefined): boolean {
     const own = this.env.VERSION
     if (!caller || !own || caller.id === own.id) return true
-    restartIfOlder(this.ctx, own, caller.timestamp)
+    if (isOlder(own, caller.timestamp)) this.leaving ??= this.shutDownThenRestart(own)
     return false
+  }
+
+  /**
+   * What an update does on desktop: the app shuts down, which stops its services and every
+   * agent, and the new code starts. The restart waits for the shutdown, and follows a failed one too.
+   */
+  private async shutDownThenRestart(own: VersionMetadata): Promise<void> {
+    console.warn(`[${this.ctx.id.name ?? this.ctx.id.toString()}] running code from ${own.timestamp}, a newer deploy is here: shutting down, then restarting`)
+    try {
+      const app = await import('../boot')
+      // The shutdown reads the org's agents, and an instance that only ran deploy steps has not booted.
+      await app.boot(this.env)
+      this.stopDispatch()
+      await serving.run(this, app.stopBackgroundServices)
+    } catch (error) {
+      console.error('[task-manager] shutting down for a newer deploy failed:', error)
+      captureException(error, { tags: { component: 'task-manager', operation: 'shut-down-for-deploy' } })
+    } finally {
+      this.ctx.abort('newer code deployed')
+    }
   }
 
   private oncePerDeploy(step: string, run: () => Promise<void>): Promise<void> {

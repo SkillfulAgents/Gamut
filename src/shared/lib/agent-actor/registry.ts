@@ -5,17 +5,33 @@
  * which implementation the process uses, once, before anything touches an
  * agent, as it opens the database and installs AppState:
  *
- *   initializeAgentRegistry((slug) => new LocalAgentActor(slug, { containers, host }))
+ *   initializeAgentActors((slug) => new LocalAgentActor(slug, { containers, host }))
  *
- * Everything else reaches an agent through `agentRegistry.get(slug)` and the
- * `AgentActor` interface, and asks about the agents of the process through
- * `agentRegistry.held()`.
+ * The catalog materializes handles here for operations on saved agents.
+ * The local handle set belongs to this runtime and its lifecycle.
  *
  * This module imports no actor implementation: an implementation imports it.
  */
+import type { NotMountedReason } from '@shared/lib/types/mount'
 import { serializingActor } from './serializing-actor'
 import { defaultActorForTests } from './testing/default-actor'
-import type { AgentActor, AgentRegistry, AgentSlug } from './types'
+import type { AgentActor, AgentSlug } from './types'
+
+export interface AgentRegistry {
+  /** Never fails and never does I/O; makes the agent's actor on first use. */
+  get(slug: AgentSlug): AgentActor
+  /** An already-open handle for this slug, if any. */
+  peek(slug: AgentSlug): AgentActor | undefined
+  /** The handles opened by this process and still awaiting release. */
+  held(): AgentActor[]
+  /**
+   * Drop the actor, which releases everything it holds here
+   * (`AgentActor.dispose`). Does not stop the container.
+   */
+  evict(slug: AgentSlug): Promise<void>
+  /** `evict` for every actor, at shutdown: parked callers are let go. Does not stop containers. */
+  evictAll(): Promise<void>
+}
 
 /** Makes the actor of one agent. Never does I/O. */
 export type CreateAgentActor = (slug: AgentSlug) => AgentActor
@@ -32,6 +48,7 @@ export function createAgentRegistry(createActor: CreateAgentActor): AgentRegistr
       }
       return actor
     },
+    peek: (slug) => actors.get(slug),
     held: () => [...actors.values()],
     evict: async (slug) => {
       const actor = actors.get(slug)
@@ -69,7 +86,7 @@ function install(createActor: CreateAgentActor): void {
  * Says how this process makes an agent's actor. Called once by the entry
  * point, before anything uses an agent; a repeat call does nothing.
  */
-export function initializeAgentRegistry(createActor: CreateAgentActor): void {
+export function initializeAgentActors(createActor: CreateAgentActor): void {
   if (!installed) install(createActor)
 }
 
@@ -89,8 +106,9 @@ export function isAgentRegistryInitialized(createActor?: CreateAgentActor): bool
  * forgotten, not disposed: what they held outlives them, and the actors made
  * next take it up (see local-agent-registry.ts).
  */
-export function reinstallAgentRegistry(createActor: CreateAgentActor): void {
+export function reinstallAgentRegistry(createActor: CreateAgentActor, survivingSlugs: Iterable<AgentSlug> = []): void {
   install(createActor)
+  for (const slug of survivingSlugs) current().get(slug)
 }
 
 /**
@@ -110,10 +128,10 @@ function current(): AgentRegistry {
     // names a default outside tests.
     const forTests = defaultActorForTests()
     if (!forTests) {
-      throw new Error('The agent registry is not initialized. The entry point must call initializeAgentRegistry() before anything uses an agent.')
+      throw new Error('The agent registry is not initialized. The entry point must call initializeAgentActors() before anything uses an agent.')
     }
     // Made on first use, not when a module loads.
-    initializeAgentRegistry(forTests)
+    initializeAgentActors(forTests)
   }
   return installed!
 }
@@ -121,7 +139,24 @@ function current(): AgentRegistry {
 /** The process's agents, through whatever the entry point installed. */
 export const agentRegistry: AgentRegistry = {
   get: (slug) => current().get(slug),
-  held: () => current().held(),
+  peek: (slug) => installed?.peek(slug),
+  held: () => installed?.held() ?? [],
   evict: (slug) => current().evict(slug),
   evictAll: () => current().evictAll(),
+}
+
+/** A removed row releases its handle if this process opened one. */
+export async function releaseAgentHandle(slug: AgentSlug): Promise<void> {
+  await installed?.evict(slug)
+}
+
+/** Process shutdown releases exactly the handles opened here, even if the database is unavailable. */
+export async function releaseAgentHandles(): Promise<void> {
+  await installed?.evictAll()
+}
+
+/** A late drive-health observation is for an actor still held here. A deleted agent stays released. */
+export async function noteAgentDriveHealth(slug: AgentSlug, driveId: string, reason: NotMountedReason | null): Promise<boolean> {
+  const actor = installed?.peek(slug)
+  return await actor?.container.noteDriveHealth(driveId, reason) ?? false
 }

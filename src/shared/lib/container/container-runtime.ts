@@ -30,7 +30,7 @@ import { getOrCreateProxyToken } from '@shared/lib/proxy/token-store'
 import { getOrCreateHostToken } from '@shared/lib/container/host-token-store'
 import { getSettings } from '@shared/lib/config/settings'
 import { displayNameFromInstructions } from '@shared/lib/utils/agent-display-name'
-import type { RuntimeSessions } from './agent-sessions-access'
+import type { ContainerSessionOwner, RuntimeSessions } from './agent-sessions-access'
 import type { RuntimeFatalKind } from './runtime-death'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { endComputerUseSessions } from '@shared/lib/computer-use/executor'
@@ -85,6 +85,7 @@ export interface RuntimeHost {
 
 /** What a runtime needs from its agent, which the agent's actor holds. */
 export interface RuntimeAgent {
+  readonly sessionOwner?: ContainerSessionOwner
   /** The agent's live sessions, as the runtime marks and recovers them. */
   readonly sessions: RuntimeSessions
   /**
@@ -222,6 +223,7 @@ export class ContainerRuntime {
   private clientConfig(): ContainerConfig {
     return {
       agentId: this.slug,
+      sessionOwner: this.agent.sessionOwner,
       onConnectionError: () => {
         if (this.disposed) return
         if (this.stopping) return

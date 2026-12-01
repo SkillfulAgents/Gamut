@@ -30,13 +30,9 @@ export async function volumeProblem(row: StoredVolume & { volumeId?: string }, a
 }
 
 async function tellAgent(agentSlug: string, driveId: string, reason: NotMountedReason | null): Promise<void> {
-  // Imported here: the registry loads the container runtime, which loads this module.
-  const { agentRegistry, isAgentRegistryInitialized } = await import('@shared/lib/agent-actor/registry')
-  // A process that reads drives without running agents (a script, a unit test) has nobody to tell.
-  if (!isAgentRegistryInitialized()) return
-  // Only an agent the app holds: one deleted meanwhile is not made again.
-  const agent = agentRegistry.held().find((held) => held.slug === agentSlug)
-  if (await agent?.container.noteDriveHealth(driveId, reason)) globalFeed.publish({ type: 'agent_updated', agentSlug })
+  // A late read must only notify an actor this process still has.
+  const { noteAgentDriveHealth } = await import('@shared/lib/agent-actor/registry')
+  if (await noteAgentDriveHealth(agentSlug, driveId, reason)) globalFeed.publish({ type: 'agent_updated', agentSlug })
 }
 
 async function currentProblem(row: StoredVolume, agentSlug?: string): Promise<NotMountedReason | null> {

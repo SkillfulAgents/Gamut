@@ -3,6 +3,7 @@
  * on a migrated in-memory database. Only the upstream call, the LLM
  * restatement and the session plumbing are stubbed.
  */
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 import Database from 'better-sqlite3'
@@ -53,7 +54,7 @@ import mcpProxy from './mcp-proxy'
 import xAgentRules, { _setProposalTimingForTest } from './x-agent-rules'
 import proxyRules from './proxy-rules'
 import { restateRule } from '@shared/lib/proxy/rules/author'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
 import { addRuleVersion, createRule, invalidateRuleCache, listRules } from '@shared/lib/proxy/rules/store'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
@@ -118,10 +119,11 @@ async function userRule(agentSlug: string | null = null, code = INTERNAL_ONLY, e
   return saved
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   sqlite = new Database(':memory:')
   testDb = drizzle(sqlite, { schema })
   migrate(testDb, { migrationsFolder: 'src/shared/lib/db/migrations' })
+  await seedAgents(testDb, 'agent-a', 'agent-b', 'agent-c')
   defaultPolicy = 'review'
   invalidateRuleCache()
   vi.mocked(logAuditEvent).mockClear()

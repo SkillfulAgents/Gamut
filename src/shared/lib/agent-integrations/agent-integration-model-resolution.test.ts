@@ -9,6 +9,7 @@
  * before recording it in its static call log.
  */
 
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -155,6 +156,7 @@ describe('chat integration model and effort resolution', () => {
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
 
+    await seedAgents(testDb, 'test-agent')
     mockConnector = new MockChatAgentIntegration()
 
     mockContainerClient = new MockContainerClient({ agentId: 'test-agent' })

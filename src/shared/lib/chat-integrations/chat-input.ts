@@ -4,7 +4,7 @@ import { parseChatIntegrationConfig, type ChatProvider } from './config-schema'
 import { sanitizeUploadFilename, withUploadTimestamp } from '../utils/path-safety'
 import { isHostOrSubdomain, tryParseUrl } from '../utils/url-safety'
 import { formatSenderPrefix } from '../utils/sender-prefix'
-import { agentRegistry } from '../agent-actor'
+import { agents } from '../agent-actor'
 import { captureException } from '../error-reporting'
 import { chunksOf } from '../agent-actor/jsonl-files'
 import { heicUploadAsJpeg } from '@/api/routes/heic-jpeg'
@@ -231,7 +231,7 @@ export class ChatInputBuilder {
     const jpeg = await heicUploadAsJpeg(filename, data)
     const safeName = sanitizeUploadFilename(jpeg?.name ?? filename)
     const uploadName = withUploadTimestamp(safeName)
-    await agentRegistry.get(agentSlug).files.putDoc(`uploads/${uploadName}`, jpeg?.data ?? data)
+    await (await agents.require(agentSlug)).files.putDoc(`uploads/${uploadName}`, jpeg?.data ?? data)
 
     return `/workspace/uploads/${uploadName}`
   }

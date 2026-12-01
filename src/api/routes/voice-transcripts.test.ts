@@ -10,7 +10,7 @@ const state = vi.hoisted(() => ({
   session: null as { externalId: string; integrationId: string } | null,
   meeting: null as { id: string; agentSlug: string; integrationId: string; botName: string } | null,
 }))
-vi.mock('@shared/lib/agent-actor', () => ({ agentRegistry: { get: () => state.actor } }))
+vi.mock('@shared/lib/agent-actor', () => ({ agents: { require: () => state.actor } }))
 vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: () => state.authMode }))
 vi.mock('../middleware/auth', () => ({
   Authenticated: () => async (c: Context, next: () => Promise<void>) => {
@@ -19,6 +19,7 @@ vi.mock('../middleware/auth', () => ({
   },
   ResolveAgent: () => async (_c: Context, next: () => Promise<void>) => next(),
   AgentUser: () => async (c: Context, next: () => Promise<void>) => state.allowed ? next() : c.json({ error: 'Forbidden' }, 403),
+  getResolvedAgent: () => state.actor,
   getAgentId: () => 'ada',
 }))
 vi.mock('@shared/lib/agent-integrations/store', () => ({ getIntegrationSessionBySessionId: async () => state.session }))

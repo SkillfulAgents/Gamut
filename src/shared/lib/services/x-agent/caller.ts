@@ -18,7 +18,7 @@ import { db } from '@shared/lib/db'
 import { agentAcl } from '@shared/lib/db/schema'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { hasMinRole, type AgentRole } from '@shared/lib/types/agent'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import {
   evaluate as evaluatePolicy,
   type XAgentDecision,
@@ -215,7 +215,7 @@ export async function checkAgentPolicy(
   }
 
   try {
-    const reviews = agentRegistry.get(callerSlug).inputs.reviews
+    const reviews = (await agents.require(callerSlug)).inputs.reviews
     const review = await awaitReview(reviews, (raise) => reviews.requestXAgent(
       { targetAgentSlug: targetSlug ?? '', targetAgentName: targetName, operation, preview, fileTransfer, runtime, callerSessionId },
       raise,

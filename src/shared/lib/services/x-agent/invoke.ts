@@ -14,7 +14,7 @@ import { userExists } from '@shared/lib/services/user-profile-service'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { runWithOptionalUser } from '@shared/lib/platform-attribution'
 import { getAgentRecord } from '@shared/lib/services/agent-service'
-import { agentCatalog, agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { deliveryFailure, startFailure } from '@shared/lib/agent-actor/delivery-errors'
 import type { FileOps } from '@shared/lib/agent-actor/types'
 import type { ContainerSession, EffortLevel, SpeedLevel } from '@shared/lib/container/types'
@@ -230,14 +230,18 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
   // Resolve display slug → the agent, so ACL / policy / runtime all use its id.
   // No slug means the caller's own agent.
   const rawTarget = rawTargetSlug ?? callerSlug
-  const target = rawTarget === undefined ? null : await agentCatalog.resolveRecord(rawTarget)
+  if (rawTarget === undefined) return fail(404, 'Target agent not found')
+  const participants = await agents.resolveMany(callerSlug ? [rawTarget, callerSlug] : [rawTarget])
+  const target = participants.get(rawTarget)
+  const callerAgent = callerSlug ? participants.get(callerSlug) : null
+  if (callerSlug && callerAgent?.slug !== callerSlug) return fail(404, 'Caller agent not found')
   if (!target) return fail(404, 'Target agent not found')
   const targetSlug = target.slug
 
   // What the checks below read depends only on the caller and the resolved
   // target, so the reads start together; each is awaited at its own check.
-  const callerMetaRead = startRead(callerSlug && callerSessionId
-    ? agentRegistry.get(callerSlug).sessions.metadata(callerSessionId)
+  const callerMetaRead = startRead(callerAgent && callerSessionId
+    ? callerAgent.sessions.metadata(callerSessionId)
     : Promise.resolve(null))
   const triggeringUserRead = startRead(isAuthMode() && callerSlug && callerSessionId
     ? getLatestMessageAuthorUserId(callerSlug, callerSessionId)
@@ -338,15 +342,14 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
 
   // Record only accepted deliveries, including continuations, before a synchronous caller starts waiting.
   const recordInvocation = async (sessionId: string) => {
-    if (!callerSlug || !callerSessionId) return
+    if (!callerAgent || !callerSessionId) return
     try {
-      const actor = agentRegistry.get(callerSlug)
-      await actor.sessions.recordInvocation(callerSessionId, {
+      await callerAgent.sessions.recordInvocation(callerSessionId, {
         agentSlug: targetSlug, sessionId, prompt: prompt.slice(0, 300), calledAt: new Date().toISOString(),
         ...(input.callerToolUseId ? { toolUseId: input.callerToolUseId } : {}),
       })
       if (targetSlug !== callerSlug) {
-        await actor.messages.broadcastEvent(callerSessionId, { type: 'agent_invoked' })
+        await callerAgent.messages.broadcastEvent(callerSessionId, { type: 'agent_invoked' })
       }
     } catch (error) {
       // Retrying an accepted invoke could duplicate the work. Its transcript still supplies the reference.
@@ -360,24 +363,23 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
     let stagedTargetFiles: FileOps | undefined
     let promptDeliveryStarted = false
     try {
-      const targetActor = agentRegistry.get(targetSlug)
       if (existingSessionId) {
         // Invoke rights on the target say nothing about the session id sent
         // with them. The target's live sessions take any id they are handed, so
         // a third agent's id would get attached to the target's container here —
         // and the target's transcript written under it.
-        if (!(await targetActor.sessions.isKnown(existingSessionId))) {
+        if (!(await target.sessions.isKnown(existingSessionId))) {
           return fail(404, 'Session not found')
         }
         stage = 'ensure_running'
-        await targetActor.container.start()
-        const files = targetActor.files
+        await target.container.start()
+        const files = target.files
         stagedTargetFiles = files
         let deliveredPrompt = prompt
-        if (attachments.length > 0 && callerSlug) {
+        if (attachments.length > 0 && callerAgent) {
           stage = 'transfer_attachments'
           const transferred = await transferXAgentAttachments({
-            sourceFiles: agentRegistry.get(callerSlug).files,
+            sourceFiles: callerAgent.files,
             targetFiles: files,
             sourcePaths: attachments,
             signal,
@@ -389,12 +391,12 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
         // fast turn's answer isn't confused with the previous turn's while the
         // new entry is still being written to the JSONL file.
         const replyBoundary = sync
-          ? await targetActor.messages.findLastEntry(existingSessionId, { kind: 'assistant' })
+          ? await target.messages.findLastEntry(existingSessionId, { kind: 'assistant' })
           : null
         stage = 'subscribe'
         // Attached here rather than by the delivery, so the attach is bounded
         // and the cutoff below is checked after it.
-        await subscribeWithTimeout(targetActor.sessions.attach(existingSessionId))
+        await subscribeWithTimeout(target.sessions.attach(existingSessionId))
         // Checked AFTER every unbounded pre-send await (container startup and
         // the stream attach above) so only fast local writes remain between
         // here and sendMessage — a check followed by a slow await could still
@@ -437,7 +439,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
         try {
           // A session in the middle of a turn takes the prompt into that turn,
           // as a user's message does.
-          await targetActor.messages.deliver({
+          await target.messages.deliver({
             sessionId: existingSessionId,
             content: deliveredPrompt,
             uuid: messageUuid,
@@ -455,7 +457,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
           stage = 'wait_for_idle'
           let outcome: 'completed' | 'timeout'
           try {
-            outcome = await waitForTurnWithinBudget(targetSlug, existingSessionId, syncDeadline)
+            outcome = await waitForTurnWithinBudget(target, existingSessionId, syncDeadline)
           } catch (error) {
             return { ok: true, value: {
               sessionId: existingSessionId,
@@ -475,7 +477,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
             } }
           }
           const lastMessage = await readLastAssistantMessage(
-            targetSlug,
+            target,
             existingSessionId,
             replyBoundary?.uuid,
           )
@@ -489,14 +491,14 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
       }
 
       stage = 'ensure_running'
-      await targetActor.container.start()
-      const files = targetActor.files
+      await target.container.start()
+      const files = target.files
       stagedTargetFiles = files
       let deliveredPrompt = prompt
-      if (attachments.length > 0 && callerSlug) {
+      if (attachments.length > 0 && callerAgent) {
         stage = 'transfer_attachments'
         const transferred = await transferXAgentAttachments({
-          sourceFiles: agentRegistry.get(callerSlug).files,
+          sourceFiles: callerAgent.files,
           targetFiles: files,
           sourcePaths: attachments,
           signal,
@@ -548,7 +550,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
       promptDeliveryStarted = true
       let containerSession: ContainerSession
       try {
-        containerSession = await targetActor.sessions.start({
+        containerSession = await target.sessions.start({
           create: {
           availableEnvVars: availableEnvVars.length > 0 ? availableEnvVars : undefined,
           initialMessage: deliveredPrompt,
@@ -613,7 +615,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
         stage = 'wait_for_idle'
         let outcome: 'completed' | 'timeout'
         try {
-          outcome = await waitForTurnWithinBudget(targetSlug, newSessionId, syncDeadline)
+          outcome = await waitForTurnWithinBudget(target, newSessionId, syncDeadline)
         } catch (error) {
           return { ok: true, value: {
             sessionId: newSessionId,
@@ -632,7 +634,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
             error: syncWaitPromotedNote(syncWait),
           } }
         }
-        const lastMessage = await readLastAssistantMessage(targetSlug, newSessionId)
+        const lastMessage = await readLastAssistantMessage(target, newSessionId)
         return { ok: true, value: {
           sessionId: newSessionId,
           status: 'completed',

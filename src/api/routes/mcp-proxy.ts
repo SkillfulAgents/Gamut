@@ -9,7 +9,7 @@ import { background } from '@shared/lib/background'
 import { parseMcpResponse } from '@shared/lib/mcp/discover-tools'
 import { resolveMcpConnection } from '@shared/lib/mcp/connections'
 import type { McpAuthorization, McpRecoveryResult } from '@shared/lib/mcp/connection-types'
-import { agentRegistry, type AgentActor } from '@shared/lib/agent-actor'
+import { agents, type AgentOperations } from '@shared/lib/agent-actor'
 
 // MCP 2026-07-28 clients (Claude Code CLI 2.1.274+ by default) open every
 // connection with a `server/discover` era probe before `initialize`. It carries
@@ -49,7 +49,7 @@ class McpSessionInitializationError extends Error {
  * arrival, so the caller's credentials predate the wait.
  */
 async function upstreamSessionFor(options: {
-  actor: AgentActor
+  actor: AgentOperations
   mcpId: string
   sessionId: string
   protocolVersion: string
@@ -246,7 +246,7 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
   const clientMcpSessionId = c.req.header('Mcp-Session-Id')
   const callerSessionId = c.req.header(CALLER_SESSION_HEADER) || undefined
   // The proxy's own sessions with this MCP are the agent's.
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await agents.require(agentSlug)
 
   // 2.5 Parse JSON-RPC body early for policy enforcement and audit logging
   let bodyBuffer: ArrayBuffer | undefined

@@ -1,4 +1,5 @@
 // @libsql-must-pass
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
@@ -59,6 +60,7 @@ async function stored(id: string) {
 const slackApi = vi.hoisted(() => ({ authTest: { ok: true } as Record<string, unknown> }))
 beforeEach(async () => {
   vi.clearAllMocks(); handle = await createTestDatabase(); testDb = handle.db
+  await seedAgents(testDb, 'agent')
   vi.stubEnv('HOST_PUBLIC_URL', 'https://public.example/')
   slackApi.authTest = { ok: true }
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(slackApi.authTest)))

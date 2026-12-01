@@ -20,9 +20,6 @@ vi.mock('../db', () => ({
 }))
 
 const readMetadata = vi.fn(async () => ({}))
-vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: { get: () => ({ sessions: { readMetadata } }) },
-}))
 
 import { buildHomeGraph } from './home-graph-service'
 import { getAgentActivityStats, getConnectionActivityStats } from './activity-stats-service'
@@ -276,7 +273,7 @@ describe('agent activity reads', () => {
     await proxyCall('p1', 'agent-a', 'account-a')
     await mcpCall('m1', 'agent-a', 'mcp-a', 500)
 
-    const { result, beforeFirstAnswer, total } = await wavesOf(() => getAgentActivityStats('agent-a', { days: 2, now: NOW, ownerId }))
+    const { result, beforeFirstAnswer, total } = await wavesOf(() => getAgentActivityStats({ slug: 'agent-a', sessions: { readMetadata } }, { days: 2, now: NOW, ownerId }))
 
     expect(total).toBe(6)
     expect(beforeFirstAnswer).toBe(6)

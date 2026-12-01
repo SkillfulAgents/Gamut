@@ -1,140 +1,115 @@
 /**
- * Ad-hoc end-to-end validation of per-message model selection.
- *
- * NOT a committed test (filename ends in .local.ts and is gitignored).
- * Spins up a real container against a real Anthropic API key, sends three
- * messages flipping model between Haiku and Opus, and probes the SDK-written
- * JSONL transcript to confirm `message.model` reflects the requested family.
- *
- * Run from the repo root:
- *   npx tsx scripts/validate-model-selection.local.ts
- *
- * Reads the Anthropic API key from the dev install's settings
- * (~/Library/Application Support/Superagent-dev: its database, or settings.json
- * before that install imported it) so this works out of the box on the
- * developer machine.
+ * Run `npx tsx scripts/validate-model-selection.local.ts` to send three real
+ * turns through an isolated local app. Uses ANTHROPIC_API_KEY or the dev
+ * install's saved Anthropic key. Requires the configured container runner.
  */
-import * as fs from 'fs'
-import * as path from 'path'
-import * as os from 'os'
-
-import { agentRegistry } from '../src/shared/lib/agent-actor/registry'
-import { LocalAgentActor } from '../src/shared/lib/agent-actor/local-agent-actor'
-import { createAgent, agentExists } from '../src/shared/lib/services/agent-service'
-import { getSessionJsonlPath } from '../src/shared/lib/utils/file-storage'
-import { openDatabase } from '../src/shared/lib/db'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { z } from 'zod'
 import { readInstallSettings } from '../e2e/live/lib/install-settings.mjs'
 
-const DEV_DATA_DIR = path.join(os.homedir(), 'Library/Application Support/Superagent-dev')
+const assistantEntry = z.object({ type: z.literal('assistant'), message: z.object({ model: z.string() }) })
 
-function loadDevAnthropicKey(): string {
-  const key = readInstallSettings(DEV_DATA_DIR)?.apiKeys?.anthropicApiKey
-  if (typeof key !== 'string' || !key) throw new Error(`No anthropicApiKey in the settings of ${DEV_DATA_DIR}`)
-  return key
+async function post(url: string, body: object): Promise<unknown> {
+  const response = await fetch(url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })
+  if (!response.ok) throw new Error(`POST ${url} returned ${response.status}: ${await response.text()}`)
+  return response.json()
 }
 
-interface JsonlEntry {
-  type?: string
-  message?: { model?: string; content?: unknown }
-  timestamp?: string
+async function completedModels(sessionUrl: string): Promise<string[]> {
+  const session = await fetch(sessionUrl)
+  if (session.status === 404) return []
+  assert(session.ok, `Session returned ${session.status}`)
+  if (z.object({ isActive: z.boolean() }).parse(await session.json()).isActive) return []
+  const log = await fetch(`${sessionUrl}/raw-log`)
+  if (log.status === 404) return []
+  assert(log.ok, `Transcript returned ${log.status}`)
+  return (await log.text()).trim().split('\n').filter(Boolean).flatMap(line => {
+    const entry = assistantEntry.safeParse(JSON.parse(line))
+    return entry.success ? [entry.data.message.model] : []
+  })
 }
 
-function readJsonl(filePath: string): JsonlEntry[] {
-  if (!fs.existsSync(filePath)) return []
-  return fs
-    .readFileSync(filePath, 'utf-8')
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as JsonlEntry)
-}
-
-function lastAssistantModel(entries: JsonlEntry[]): string | undefined {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const e = entries[i]
-    if (e.type === 'assistant' && e.message?.model) return e.message.model
-  }
-  return undefined
-}
-
-async function waitForAssistantTurn(jsonlPath: string, sinceCount: number, timeoutMs = 90_000): Promise<JsonlEntry[]> {
-  const start = Date.now()
-  while (Date.now() - start < timeoutMs) {
-    const entries = readJsonl(jsonlPath)
-    if (entries.filter((e) => e.type === 'assistant').length > sinceCount) {
-      return entries
+/** Wait for the completed turn so the next send can choose its own model. */
+async function checkTurn(sessionUrl: string, previousCount: number, family: string): Promise<number> {
+  const deadline = Date.now() + 120_000
+  while (Date.now() < deadline) {
+    const models = await completedModels(sessionUrl)
+    if (models.length > previousCount) {
+      const model = models[models.length - 1]
+      assert(model.toLowerCase().includes(family), `Expected ${family}, got ${model}`)
+      console.log(`[validate] ${family} turn used ${model}`)
+      return models.length
     }
-    await new Promise((r) => setTimeout(r, 500))
+    await delay(500)
   }
-  throw new Error(`Timed out waiting for new assistant turn in ${jsonlPath}`)
+  throw new Error(`Timed out waiting for a new, completed ${family} turn`)
+}
+
+async function validateTurns(sessions: string, llmProviderId: string): Promise<void> {
+  const haiku = 'claude-haiku-4-5'
+  const { id } = z.object({ id: z.string() }).parse(await post(sessions, {
+    name: 'Model selection', message: 'Reply with just the word ok.', llmProviderId, model: haiku, effort: 'low',
+  }))
+  const session = `${sessions}/${encodeURIComponent(id)}`
+  let count = await checkTurn(session, 0, 'haiku')
+  await post(`${session}/messages`, { content: 'Reply with just the word fine.', llmProviderId, model: 'claude-opus-4-7' })
+  count = await checkTurn(session, count, 'opus')
+  await post(`${session}/messages`, { content: 'Reply with just the word great.', llmProviderId, model: haiku })
+  await checkTurn(session, count, 'haiku')
 }
 
 async function main(): Promise<void> {
-  // Inject the real key into env so the container env-var injection picks it up.
-  process.env.ANTHROPIC_API_KEY = loadDevAnthropicKey()
-  // Settings and the agent catalog live in this process's own database.
-  await openDatabase()
+  const source = join(homedir(), 'Library/Application Support/Superagent-dev')
+  const key = process.env.ANTHROPIC_API_KEY || readInstallSettings(source)?.apiKeys?.anthropicApiKey
+  assert(typeof key === 'string' && key.length, 'Provide ANTHROPIC_API_KEY or configure Anthropic in the dev install')
 
-  const agentSlug = `validate-model-${Date.now()}`
-  if (!(await agentExists(agentSlug))) {
-    await createAgent({
-      name: agentSlug,
-      slug: agentSlug,
-      description: 'Ad-hoc validation agent for per-message model selection',
-      systemPrompt: 'You are a validation harness. Reply tersely.',
-      tools: [],
-    } as any)
-    console.log(`[validate] Created agent ${agentSlug}`)
+  const dataDir = await mkdtemp(join(tmpdir(), 'gamut-model-selection-'))
+  process.env.SUPERAGENT_DATA_DIR = dataDir
+  process.env.AUTH_MODE = 'false'
+  const { openDatabase, closeDatabase } = await import('../src/shared/lib/db')
+  try {
+    await openDatabase()
+    const { initializeLocalApi } = await import('../src/web/initialize-local-api')
+    await initializeLocalApi()
+    const { mutateSettings } = await import('../src/shared/lib/config/settings')
+    await mutateSettings(settings => {
+      settings.shareAnalytics = false
+      settings.shareErrorReports = false
+    })
+    const { saveConnection } = await import('../src/shared/lib/llm-provider/connections')
+    const llmProviderId = await saveConnection({
+      name: 'Model selection validation', provider: 'anthropic', config: { apiKeys: { anthropicApiKey: key } },
+    }, { userId: null, admin: true })
+    const { prepareProcess } = await import('../src/shared/lib/startup')
+    await prepareProcess()
+    const { createAgent, deleteAgent } = await import('../src/shared/lib/services/agent-service')
+    const { agents } = await import('../src/shared/lib/agent-actor')
+    const { slug } = await createAgent({ name: 'Model selection validation' })
+    const agent = await agents.require(slug)
+    const hostname = await agent.container.hostBridgeIp() ?? '127.0.0.1'
+    const { bindServerWithRetry } = await import('../src/shared/lib/server-bind')
+    const { default: api } = await import('../src/api')
+    const { server, port } = await bindServerWithRetry(api.fetch, { startPort: 0, hostname })
+    process.env.PORT = String(port)
+    try {
+      await validateTurns(`http://${hostname}:${port}/api/agents/${encodeURIComponent(slug)}/sessions`, llmProviderId)
+    } finally {
+      try {
+        await deleteAgent(slug)
+      } finally {
+        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+      }
+    }
+  } finally {
+    await closeDatabase()
+    await rm(dataDir, { force: true, recursive: true })
   }
-
-  const actor = agentRegistry.get(agentSlug)
-  if (!(actor instanceof LocalAgentActor)) throw new Error('Expected a local agent actor')
-  const client = await actor.state.runtime().ensureRunning()
-  console.log(`[validate] Container running for ${agentSlug}`)
-
-  // ---- Scenario 1: create session with Haiku ----
-  const session = await client.createSession({
-    initialMessage: 'Reply with just the word ok.',
-    model: 'claude-haiku-4-5',
-    effort: 'low',
-  })
-  const jsonlPath = getSessionJsonlPath(agentSlug, session.id)
-  console.log(`[validate] Session ${session.id} -- JSONL ${jsonlPath}`)
-
-  let entries = await waitForAssistantTurn(jsonlPath, 0)
-  let model = lastAssistantModel(entries)
-  console.log(`[validate] Scenario 1 (Haiku) -> assistant model = ${model}`)
-  if (!model || !/haiku/i.test(model)) {
-    throw new Error(`Scenario 1 expected haiku, got ${model}`)
-  }
-
-  // ---- Scenario 2: switch to Opus mid-session ----
-  await client.sendMessage(session.id, 'Reply with just the word fine.', undefined, {
-    model: 'claude-opus-4-7',
-  })
-  entries = await waitForAssistantTurn(jsonlPath, 1)
-  model = lastAssistantModel(entries)
-  console.log(`[validate] Scenario 2 (Opus) -> assistant model = ${model}`)
-  if (!model || !/opus/i.test(model)) {
-    throw new Error(`Scenario 2 expected opus, got ${model}`)
-  }
-
-  // ---- Scenario 3: switch back to Haiku ----
-  await client.sendMessage(session.id, 'Reply with just the word great.', undefined, {
-    model: 'claude-haiku-4-5',
-  })
-  entries = await waitForAssistantTurn(jsonlPath, 2)
-  model = lastAssistantModel(entries)
-  console.log(`[validate] Scenario 3 (Haiku again) -> assistant model = ${model}`)
-  if (!model || !/haiku/i.test(model)) {
-    throw new Error(`Scenario 3 expected haiku, got ${model}`)
-  }
-
-  console.log('[validate] All three scenarios passed -- mixed-model JSONL confirmed.')
-  await client.stop()
-  process.exit(0)
 }
 
-main().catch((err) => {
-  console.error('[validate] FAILED:', err)
-  process.exit(1)
-})
+main().catch(error => { console.error('[validate]', error); process.exitCode = 1 })

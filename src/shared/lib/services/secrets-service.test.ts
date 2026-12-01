@@ -24,6 +24,9 @@ import {
 // Pure Function Tests (no mocking needed)
 // ============================================================================
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('test-agent'))
+
 describe('parseEnvFile', () => {
   it('parses basic KEY=value pairs', () => {
     const content = `FOO=bar

@@ -13,7 +13,7 @@
  * with a reason in the commit message. Re-baseline with
  * `PERF_RECORD=1 npm run test:perf`.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { bootPerfApp, expectWithinBudget, measure, type Budget, type PerfApp } from './harness'
 import type { PROFILES } from './fixtures'
 
@@ -59,9 +59,13 @@ export function defineHomeScenarios(profileName: ProfileName, budgets: HomeScena
       expectWithinBudget(`${profileName}: GET /api/agents (warm)`, measurement, budgets.agentsWarm)
     })
 
-    it('home expansion — after a restart', async () => {
+    it('home expansion — after a restart', async ({ onTestFinished }) => {
       await perf.restartActors()
+      const { agents } = await import('@shared/lib/agent-actor/agent-catalog')
+      const lookup = vi.spyOn(agents, 'require')
+      onTestFinished(() => lookup.mockRestore())
       const { result, measurement } = await measure(() => perf.request(HOME_URL))
+      expect(lookup).not.toHaveBeenCalled()
       expect(result.status).toBe(200)
       const body = await result.json()
       expect(body).toHaveLength(perf.profile.agents)

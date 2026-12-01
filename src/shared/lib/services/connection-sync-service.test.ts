@@ -25,14 +25,14 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: {
-    get: (slug: string) => ({
+  agents: {
+    getMany: async (slugs: string[]) => [...new Set(slugs)].map((slug) => ({
       container: { syncConnectionEnvironment: (kind: string) => mockSync(slug, kind) },
       inputs: {
         mcpReauth: { completeConnection: (mcpId: string) => mockCompleteConnection(slug, mcpId) },
         accountReauth: { completeAccount: (accountId: string) => mockCompleteAccount(slug, accountId) },
       },
-    }),
+    })),
   },
 }))
 

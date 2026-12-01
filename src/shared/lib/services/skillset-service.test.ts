@@ -126,13 +126,10 @@ vi.mock('@shared/lib/agent-actor', async () => {
   const { getAgentWorkspaceDir } = await import('@shared/lib/utils/file-storage')
   return {
     ...workspacePath,
-    // The agents this suite writes to disk are the agents that exist.
-    agentCatalog: {
-      list: () => listDirectories(getAgentsDir()),
+    agents: {
+      list: async () => (await listDirectories(getAgentsDir())).map((slug) => ({ slug })),
       exists: (slug: string) => directoryExists(getAgentDir(slug)),
-    },
-    agentRegistry: {
-      get: (slug: string) => ({ slug, files: createLocalFileOps(slug, { getAgentWorkspaceDir }) }),
+      require: (slug: string) => ({ slug, files: createLocalFileOps(slug, { getAgentWorkspaceDir }) }),
     },
   }
 })

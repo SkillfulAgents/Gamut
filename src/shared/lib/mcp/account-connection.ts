@@ -2,7 +2,7 @@ import { and, eq } from 'drizzle-orm'
 import { db } from '../db'
 import { defineLease, type LeaseHolding } from '../app-state'
 import { agentRemoteMcps, remoteMcpServers, type RemoteMcpServer } from '../db/schema'
-import { agentRegistry } from '../agent-actor'
+import { agents } from '../agent-actor'
 import { resumeMcpReauthWaits } from '../services/connection-sync-service'
 import { resolveMcpPolicy } from '../proxy/policy-resolver'
 import { awaitReauth } from '../proxy/reauth-request'
@@ -59,7 +59,7 @@ class AccountMcpConnection implements McpConnection {
     const allowedForSession = async (current: { decision: string; matchedScopes: string[] }): Promise<boolean> => {
       if (current.decision !== 'review' || !call.callerSessionId) return false
       try {
-        return await agentRegistry.get(this.agentSlug).inputs.reviews.sessionAllows({
+        return await (await agents.require(this.agentSlug)).inputs.reviews.sessionAllows({
           callerSessionId: call.callerSessionId, kind: 'mcp', targetId: this.row.id, scopes: current.matchedScopes,
         })
       } catch (error) {
@@ -89,7 +89,7 @@ class AccountMcpConnection implements McpConnection {
     const reviewOutcomes = gate ? reviewRuleOutcomes(gate.evaluations) : []
     const rules = gate ? reportedRules(gate) : []
     try {
-      const reviews = agentRegistry.get(this.agentSlug).inputs.reviews
+      const reviews = (await agents.require(this.agentSlug)).inputs.reviews
       const review = await awaitReview(reviews, (raise) => reviews.request({
         accountId: this.row.id, reviewType: 'mcp', toolkit: this.row.name, method: call.method,
         targetPath: call.requestPath, matchedScopes: policy.matchedScopes,
@@ -164,7 +164,7 @@ class AccountMcpConnection implements McpConnection {
   }
 
   async recoverAuthorization(signal: AbortSignal, callerSessionId?: string): Promise<McpRecoveryResult> {
-    const wait = await awaitReauth(agentRegistry.get(this.agentSlug).inputs.mcpReauth, {
+    const wait = await awaitReauth((await agents.require(this.agentSlug)).inputs.mcpReauth, {
       mcpId: this.row.id, mcpName: this.row.name, authType: this.row.authType, callerSessionId,
     }, signal)
     if (wait.outcome === 'replaced') return { ok: false, reason: 'replaced', replacementMcpId: wait.replacementId }

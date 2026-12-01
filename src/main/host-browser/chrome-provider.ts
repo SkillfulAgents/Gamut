@@ -6,7 +6,7 @@ import os from 'os'
 import { getDataDir } from '@shared/lib/config/data-dir'
 import { runsInAppSandbox } from '@shared/lib/facts/capabilities'
 import { getServerCapabilities, getServerFacts } from '@shared/lib/facts/server-facts'
-import { agentRegistry, containerHost } from '@shared/lib/agent-actor'
+import { agents, containerHost } from '@shared/lib/agent-actor'
 import type { HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
 import { HostBrowserProvider } from './host-browser-provider'
 import { captureException, addErrorBreadcrumb } from '@shared/lib/error-reporting'
@@ -916,7 +916,7 @@ export class ChromeProvider extends HostBrowserProvider {
     port: number,
   ): Promise<'reachable' | 'unreachable' | 'unknown'> {
     try {
-      return await agentRegistry.get(instanceId).container.probeHostPort(host, port)
+      return await (await agents.require(instanceId)).container.probeHostPort(host, port)
     } catch (error) {
       console.warn('[ChromeProvider] CDP proxy reachability probe failed to run:', error)
       return 'unknown'
@@ -926,7 +926,7 @@ export class ChromeProvider extends HostBrowserProvider {
   private async getHostBridgeIp(instanceId: string): Promise<string | null> {
     let ip: string | null = null
     try {
-      ip = await agentRegistry.get(instanceId).container.hostBridgeIp()
+      ip = await (await agents.require(instanceId)).container.hostBridgeIp()
     } catch (error) {
       console.warn('[ChromeProvider] Could not resolve host bridge IP for CDP proxy:', error)
       return null

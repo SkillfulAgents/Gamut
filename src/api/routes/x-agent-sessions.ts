@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { requireAgentCaller } from '../middleware/agent-caller'
 import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
 
@@ -25,7 +25,7 @@ const renameSchema = z.object({ name: z.string().trim().min(1).max(200) }).stric
 
 // GET /api/x-agent/sessions - the names of the caller's sessions, by session id
 xAgentSessions.get('/', async (c) => {
-  const metadata = await agentRegistry.get(c.get('callerSlug')).sessions.readMetadata()
+  const metadata = await (await agents.require(c.get('callerSlug'))).sessions.readMetadata()
   const names: Record<string, string> = {}
   for (const [sessionId, { name }] of Object.entries(metadata)) {
     if (typeof name === 'string' && name !== '') names[sessionId] = name
@@ -38,7 +38,7 @@ xAgentSessions.patch('/:sessionId', async (c) => {
   const sessionId = c.req.param('sessionId')
   const body = renameSchema.safeParse(await c.req.json().catch(() => null))
   if (!body.success) return c.json({ error: 'Expected { "name": "<1 to 200 characters>" }' }, 400)
-  const { sessions } = agentRegistry.get(c.get('callerSlug'))
+  const { sessions } = await agents.require(c.get('callerSlug'))
   // Before renaming: a rename of an unknown id would otherwise register one.
   if (!(await sessions.isKnown(sessionId))) return c.json({ error: 'Session not found' }, 404)
   await sessions.rename(sessionId, body.data.name)
@@ -49,7 +49,7 @@ xAgentSessions.patch('/:sessionId', async (c) => {
 xAgentSessions.delete('/:sessionId', async (c) => {
   const agentSlug = c.get('callerSlug')
   const sessionId = c.req.param('sessionId')
-  const { sessions } = agentRegistry.get(agentSlug)
+  const { sessions } = await agents.require(agentSlug)
   if (!(await sessions.exists(sessionId)) && !(await sessions.isRegistered(sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }

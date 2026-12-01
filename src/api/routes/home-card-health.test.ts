@@ -1,8 +1,10 @@
+import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
+import '@shared/lib/agent-actor/local-agent-registry'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 
 const mockBuildHomeCardHealth = vi.fn()
-const mockGetHomeAgentScope = vi.fn()
+const mockGetHomeAgents = vi.fn()
 const mockActiveIds = vi.fn((_slug: string): string[] => [])
 
 vi.mock('@shared/lib/services/home-card-health-service', () => ({
@@ -10,7 +12,7 @@ vi.mock('@shared/lib/services/home-card-health-service', () => ({
 }))
 
 vi.mock('./home-agent-scope', () => ({
-  getHomeAgentScope: (...args: unknown[]) => mockGetHomeAgentScope(...args),
+  getHomeAgents: (...args: unknown[]) => mockGetHomeAgents(...args),
 }))
 
 vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
@@ -34,10 +36,7 @@ function createApp() {
 describe('home card health API', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockGetHomeAgentScope.mockResolvedValue({
-      agentSlugs: ['agent-a', 'agent-b'],
-      userId: 'user-123',
-    })
+    mockGetHomeAgents.mockResolvedValue(['agent-a', 'agent-b'].map(agentFixture))
     mockBuildHomeCardHealth.mockResolvedValue({
       days: 14,
       generatedAt: '2026-07-30T12:00:00.000Z',
@@ -56,7 +55,7 @@ describe('home card health API', () => {
 
     expect(response.status).toBe(200)
     expect(mockBuildHomeCardHealth).toHaveBeenCalledWith({
-      agentSlugs: ['agent-a', 'agent-b'],
+      agents: [expect.objectContaining({ slug: 'agent-a' }), expect.objectContaining({ slug: 'agent-b' })],
       days: 30,
       tzOffsetMinutes: -540,
       isSessionLive: expect.any(Function),

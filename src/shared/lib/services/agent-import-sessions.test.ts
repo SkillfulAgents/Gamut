@@ -24,6 +24,9 @@ import * as os from 'os'
 import crypto from 'crypto'
 import { createZipBuffer } from '@shared/lib/utils/zip'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('imported-agent', 'known-agent', 'pre-existing-agent', 'first-import', 'second-import', 'clone-one', 'clone-two', 'bystander-import'))
+
 vi.mock('@shared/lib/services/agent-service', () => ({
   adoptAgentIdentityFromWorkspace: vi.fn(),
   createAgentFromExistingWorkspace: vi.fn(),

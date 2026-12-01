@@ -115,7 +115,7 @@ type OpAt<T, P extends string> = P extends `${infer K}.${infer Rest}` ? (K exten
 
 /**
  * The agent's actor in every isolate: the entry point registers it as the actor its agents run as
- * (`initializeAgentRegistry((slug) => new CloudflareAgentActor(slug, env))`). It is a thin shim
+ * (`initializeAgentActors((slug) => new CloudflareAgentActor(slug, env))`). It is a thin shim
  * and holds nothing of the agent. Every op below is one call to the agent's own object, reached
  * through `env.AGENT` on the code `env.VERSION` names, which runs it on the actor the object
  * holds. Inside that object a call goes straight to that actor, with no call to itself. Chosen at
@@ -142,9 +142,8 @@ export class CloudflareAgentActor implements AgentActor {
   /**
    * The registry is dropping this actor. It holds nothing of the agent, so there is nothing to
    * let go of: the agent's own actor is its object's, and outlives whoever asked for the agent
-   * from here. An isolate that shuts its services down (a replaced task manager) drops its
-   * shims, and must not take the agents whose objects share the isolate down with them. Never
-   * an RPC.
+   * from here. An isolate that shuts its services down (a replaced task manager) has stopped
+   * the agents by then (startup.ts), and drops its shims here. Never an RPC.
    */
   dispose(_reason?: 'shutdown'): Promise<void> {
     return Promise.resolve()

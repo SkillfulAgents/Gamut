@@ -1,10 +1,10 @@
 import { agentsHoldingDrives } from '@shared/lib/agent-actor'
-import { agentRegistry } from '@shared/lib/agent-actor/registry'
+import { agents } from '@shared/lib/agent-actor/agent-catalog'
 import { agentsWithVolume, getMounts, listVolumes } from '@shared/lib/services/mount-service'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 
 async function invalidate(agentSlug: string, restart?: boolean): Promise<void> {
-  if (await agentRegistry.get(agentSlug).container.invalidate({ restart }) === 'marked-stale') {
+  if (await (await agents.require(agentSlug)).container.invalidate({ restart }) === 'marked-stale') {
     globalFeed.publish({ type: 'agent_updated', agentSlug })
   }
 }

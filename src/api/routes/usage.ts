@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { listAgents } from '@shared/lib/services/agent-service'
-import { agentCatalog, agentRegistry } from '@shared/lib/agent-actor'
+import { agents as catalog } from '@shared/lib/agent-actor'
 import { subDays, format, addDays } from 'date-fns'
 import type { DailyUsageEntry, UsageResponse } from '@shared/lib/types/usage'
 import { Authenticated } from '../middleware/auth'
@@ -63,7 +63,7 @@ usage.get('/', async (c) => {
       .select({ agentSlug: agentAcl.agentSlug })
       .from(agentAcl)
       .where(eq(agentAcl.userId, userId))
-    agents = await agentCatalog.getMany(rows.map((r) => r.agentSlug))
+    agents = await catalog.getMany(rows.map((r) => r.agentSlug))
   } else {
     agents = await listAgents()
   }
@@ -84,7 +84,7 @@ usage.get('/', async (c) => {
     const results = await Promise.all(
       batch.map(async (agent) => {
         try {
-          const dailyData = await agentRegistry.get(agent.slug).usage.daily({ since })
+          const dailyData = await agent.usage.daily({ since })
           return { agent, dailyData }
         } catch {
           return null

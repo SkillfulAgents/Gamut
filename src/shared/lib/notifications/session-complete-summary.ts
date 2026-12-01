@@ -1,4 +1,4 @@
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { captureException } from '@shared/lib/error-reporting'
 import {
   createSummarizerText,
@@ -66,7 +66,7 @@ async function findLastUserRequest(
   if (responseTranscriptEndOffset == null) return null
 
   try {
-    const entry = await agentRegistry.get(agentSlug).messages.findLastEntry(
+    const entry = await (await agents.require(agentSlug)).messages.findLastEntry(
       sessionId,
       { kind: 'user-request' },
       { endOffset: responseTranscriptEndOffset },

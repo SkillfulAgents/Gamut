@@ -22,7 +22,9 @@ import type { AddressInfo } from 'node:net'
 import { runInNewContext } from 'node:vm'
 import { Readable, Writable } from 'node:stream'
 import { createHash } from 'node:crypto'
-import { agentRegistry, WorkspaceFileError } from '@shared/lib/agent-actor'
+import { WorkspaceFileError } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
+import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
 import { parseMountPath } from '@shared/lib/utils/workspace-path'
 import { underActorTransport } from '@shared/lib/agent-actor/testing/via-test-transport'
 import type { LiveSessionsAnswers } from '@shared/lib/agent-actor/testing/live-sessions-double'
@@ -215,7 +217,7 @@ vi.mock('../middleware/auth', () => ({
     return next()
   },
   getAgentId: (c: any) => c.get('agentId') ?? c.req.param('id'),
-  getResolvedAgent: (c: any) => ({ slug: c.get('agentId') ?? c.req.param('id') }),
+  getResolvedAgent: (c: any) => agentRegistry.get(c.get('agentId') ?? c.req.param('id')),
   getAuthorizedAgentRole: (c: any) => c.get('authorizedAgentRole') ?? null,
   getMeetingParticipant: () => mockMeetingParticipant.value,
   // As the real one outside a signed-in workspace.
@@ -502,7 +504,8 @@ vi.mock('@shared/lib/services/agent-service', () => ({
 // the existing agentExists mock so the legacy 404-on-missing behavior is
 // preserved: returns the slug verbatim when it "exists", else null.
 vi.mock('@shared/lib/agent-actor/agent-catalog', () => ({
-  agentCatalog: {
+  agents: {
+    require: async (slug: string) => agentRegistry.get(slug),
     resolve: async (slug: string) => ((await mockAgentExists(slug)) ? slug : null),
   },
   identityFromInstructions: () => ({}),
@@ -956,7 +959,7 @@ import { scanArtifactsIn } from '@shared/lib/services/artifact-scan'
 /** The list route's agents: these, each with its actor's real `listing()` over the test's mocks. */
 function mockListedAgents(agents: ApiAgent[]): void {
   vi.mocked(listAgentsToList).mockImplementation(async () => agents.map((agent) => ({
-    slug: agent.slug,
+    reference: agentFixture(agent.slug),
     listed: async () => ({ agent, listing: await agentRegistry.get(agent.slug).listing() }),
   })))
 }
@@ -8255,7 +8258,7 @@ describe('GET /api/agents (enriched summary)', () => {
     const slow = new Promise<void>((resolve) => { releaseSlow = resolve })
     const agentsToList = [baseAgent, { ...baseAgent, slug: 'agent-2', displaySlug: 'agent-two-agent-2', name: 'Agent Two' }]
     vi.mocked(listAgentsToList).mockImplementation(async () => agentsToList.map((agent) => ({
-      slug: agent.slug,
+      reference: agentFixture(agent.slug),
       listed: async () => {
         if (agent.slug === 'agent-1') await slow
         return { agent, listing: await agentRegistry.get(agent.slug).listing() }

@@ -1,5 +1,7 @@
+import { releaseAgentHandles } from './agent-actor/registry'
+import type { AgentReference } from './agent-actor/types'
 import type { ServerType } from '@hono/node-server'
-import { agentRegistry, containerHost, stopAllAgents, wakeAgents } from './agent-actor'
+import { containerHost, stopAllAgents, wakeAgents } from './agent-actor'
 import { shutdownActiveRunner } from './container/client-factory'
 import { taskScheduler } from './scheduler/task-scheduler'
 import { triggerManager } from './scheduler/trigger-manager'
@@ -48,7 +50,7 @@ let servicesInitPromise: Promise<void> | null = null
 let servicesInitError: string | null = null
 let stopWatchingWebhookRelay: (() => void) | null = null
 // The agents boot found, for the container host to initialize.
-let discoveredAgentSlugs: string[] = []
+let discoveredAgents: AgentReference[] = []
 
 /** Nothing to start: all it has is something to let go of at shutdown. */
 class ReleasedAtShutdown implements Service {
@@ -66,7 +68,7 @@ class ContainerHostService implements Service {
   readonly critical = true
 
   async start(): Promise<void> {
-    await wakeAgents(discoveredAgentSlugs)
+    await wakeAgents(discoveredAgents)
     // Watched once the agents are known, so containers still running from
     // before this launch get their baseline too; from then on it marks
     // agents stale whenever the relay's availability moves.
@@ -108,7 +110,7 @@ function backgroundServices(): Service[] {
     new ReleasedAtShutdown('active-runner', () => shutdownActiveRunner()),
     // After the containers, whose runtimes the host still needed: every agent
     // lets go of what it holds, its parked reviews and re-auth waits included.
-    new ReleasedAtShutdown('agent-registry', () => agentRegistry.evictAll()),
+    new ReleasedAtShutdown('agent-registry', () => releaseAgentHandles()),
     new ReleasedAtShutdown('containers', async () => {
       await stopAllAgents()
       containerHost.clearRuntimes()
@@ -191,22 +193,21 @@ export function registerBackgroundWork(options: BackgroundWorkOptions = {}): voi
 export interface BackgroundWorkOptions {
   /**
    * False when this process is not on the machine where the containers run, so it has no
-   * containers to find at startup, no image to check and none to stop when it shuts down:
-   * the container-host, container-image and containers services are not registered, and
-   * runtime readiness comes from the runners' setup (`ContainerHost.deriveReadiness`). Each
-   * agent's actor still watches its own container, where that agent runs, and that container
-   * outlives this process.
+   * containers to find at startup and no image to check: the container-host and
+   * container-image services are not registered, and runtime readiness comes from the
+   * runners' setup (`ContainerHost.deriveReadiness`). Each agent's actor still watches its
+   * own container, where that agent runs. Shutdown is the same everywhere: it stops every
+   * agent, so none runs on with the code of a host that is gone.
    */
   localContainers?: boolean
 }
 
 /**
- * The services about this machine's containers: the startup read of which ones still run, the
- * image check, and the stop of every one at shutdown. A process whose agents run elsewhere
- * must not do the last: its shutdown is not theirs, and asking would reach each agent where
- * it runs and stop it.
+ * The services about this machine's containers: the startup read of which ones still run, and
+ * the image check. The stop of every agent at shutdown is not one of them: a process whose
+ * agents run elsewhere stops them too, each through its actor.
  */
-const LOCAL_CONTAINER_SERVICES = new Set(['container-host', 'container-image', 'containers'])
+const LOCAL_CONTAINER_SERVICES = new Set(['container-host', 'container-image'])
 
 /** Idempotent. Called via afterBindInitialize, or by a process that only runs the services. */
 export function initializeServices(): Promise<void> {
@@ -317,7 +318,7 @@ async function initializeServicesInner() {
   }
   markBoot('dbReady')
 
-  discoveredAgentSlugs = agents.map((a) => a.slug)
+  discoveredAgents = agents
   await serviceHost().start('eager')
 
   // Reclaim host-browser profile storage (orphaned/legacy dirs, regenerable

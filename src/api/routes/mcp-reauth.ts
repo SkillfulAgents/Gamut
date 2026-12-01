@@ -6,19 +6,19 @@ import { batch, changesOf, insertWhere } from '@shared/lib/db/batch'
 import { agentRemoteMcps, remoteMcpServers } from '@shared/lib/db/schema'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import { isOwnedByCaller, ownerScope } from '@shared/lib/auth/ownership'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { finishConnectionReplacement } from '@shared/lib/container/connection-replacement'
 import { sameMcpEndpoint } from '@shared/lib/mcp/endpoint'
 import { COMMON_MCP_SERVERS } from '@shared/lib/mcp/common-servers'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
-import { AgentUser, getAgentId } from '../middleware/auth'
+import { AgentUser, getAgentId, getResolvedAgent } from '../middleware/auth'
 
 const mcpReauth = new Hono()
 const replacementSchema = z.object({ remoteMcpIds: z.array(z.string().min(1)).length(1) })
 
 async function loadRequestedMcp(requestId: string, agentSlug: string) {
   // The actor only hands back this agent's requests; another agent's reads as absent.
-  const request = await agentRegistry.get(agentSlug).inputs.get(requestId)
+  const request = await (await agents.require(agentSlug)).inputs.get(requestId)
   if (request?.kind !== 'mcp_reauth_required' || !request.payload.mcpId) return null
   return (await db.select({ mapping: agentRemoteMcps, mcp: remoteMcpServers })
     .from(agentRemoteMcps).innerJoin(remoteMcpServers, eq(agentRemoteMcps.remoteMcpId, remoteMcpServers.id))
@@ -78,7 +78,7 @@ mcpReauth.post('/:id/reauth-request/:requestId/replace-mcp', AgentUser(), async 
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'mcp', objectId: result.previousId, action: 'unassigned', details: { agentSlug } })
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'mcp', objectId: result.replacementId, action: 'assigned', details: { agentSlug } })
     const recovery = await finishConnectionReplacement({ agentSlug, kind: 'remote-mcps', ...result }, () =>
-      agentRegistry.get(agentSlug).inputs.mcpReauth.settleReplaced(requestId, result.replacementId))
+      getResolvedAgent(c).inputs.mcpReauth.settleReplaced(requestId, result.replacementId))
     return c.json({ success: true, ...recovery })
   } catch (error) {
     console.error('Failed to replace MCP connection:', error)

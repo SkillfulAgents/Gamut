@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { ScheduledTask } from '@shared/lib/services/scheduled-task-service'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-one'))
+
 const mockGetScheduledTask = vi.fn()
 const mockMarkTaskExecuted = vi.fn()
 

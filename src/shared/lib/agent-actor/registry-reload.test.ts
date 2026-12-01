@@ -51,9 +51,7 @@ async function load() {
   const { agentRegistry, isAgentRegistryInitialized, reinstallAgentRegistry } = await import('./registry')
   const { agentStatesSurvivingReloads, createLocalAgentActor } = await import('./local-agent-registry')
   if (!isAgentRegistryInitialized(createLocalAgentActor)) {
-    reinstallAgentRegistry(createLocalAgentActor)
-    // Every agent that had state gets its actor again at once.
-    for (const slug of agentStatesSurvivingReloads.keys()) agentRegistry.get(slug)
+    reinstallAgentRegistry(createLocalAgentActor, agentStatesSurvivingReloads.keys())
   }
   const { userInputRequestManager } = await import('@shared/lib/agent-actor/testing/routers/request-manager')
   const { reviewManager } = await import('@shared/lib/agent-actor/testing/routers/review-manager')

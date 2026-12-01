@@ -1,4 +1,4 @@
-import { agentRegistry, WorkspaceFileError, type FileEntry } from '@shared/lib/agent-actor'
+import { agents, WorkspaceFileError, type FileEntry } from '@shared/lib/agent-actor'
 
 export interface Skill {
   name: string
@@ -44,7 +44,7 @@ function getDisplayName(dirName: string): string {
  * Read all skills for an agent from their workspace.
  */
 export async function getAgentSkills(agentId: string): Promise<Skill[]> {
-  const { files } = agentRegistry.get(agentId)
+  const { files } = await agents.require(agentId)
 
   let entries: FileEntry[]
   try {

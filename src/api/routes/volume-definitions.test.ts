@@ -43,10 +43,10 @@ vi.mock('@shared/lib/services/mount-service', async (original) => {
 })
 // Agents as the container sees them: a running one is marked stale, a stopped one is left alone.
 const containers = vi.hoisted(() => ({ running: new Set<string>(), starting: new Set<string>(), stale: new Set<string>(), calls: [] as string[] }))
-vi.mock('@shared/lib/agent-actor/registry', () => ({
+vi.mock('@shared/lib/agent-actor/agent-catalog', () => ({
   isAgentRegistryInitialized: () => false,
-  agentRegistry: {
-    get: (slug: string) => ({
+  agents: {
+    require: (slug: string) => ({
       container: {
         invalidate: async (options?: { restart?: boolean }) => {
           containers.calls.push(slug)

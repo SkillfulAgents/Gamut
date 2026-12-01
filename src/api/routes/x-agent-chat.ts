@@ -5,7 +5,7 @@ import { emailToolSchema, sendToolEmail } from '@shared/lib/email-integrations/o
 import { emailThreadRoute } from '@shared/lib/email-integrations/routing'
 import { agentIntegrationRegistry } from '@shared/lib/agent-integrations/registry'
 import { Hono } from 'hono'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { requireAgentCaller } from '../middleware/agent-caller'
 import {
   getAgentIntegration,
@@ -537,7 +537,7 @@ async function notifySessionOfOutboundMessage(
   // direct transcript append if the container isn't running or the session
   // doesn't exist on the container yet (e.g. ensureSession just created a
   // lightweight session).
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await agents.require(agentSlug)
   try {
     await actor.messages.deliver({ sessionId, content: notificationText, options: { shouldQuery: false } })
   } catch {
