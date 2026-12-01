@@ -2463,7 +2463,7 @@ describe('POST /api/agents/import-template (chunked)', () => {
       target: 'template-import',
       chunkIndex: 0,
       totalChunks: 2,
-      chunk: expect.any(Buffer),
+      chunk: { size: 11, stream: expect.any(ReadableStream) },
       maxTotalBytes: 500 * 1024 * 1024,
     }, expect.any(Function))
   })
@@ -4838,7 +4838,7 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
       target: 'agent:test-agent',
       chunkIndex: 0,
       totalChunks: 1,
-      chunk: expect.any(Buffer),
+      chunk: { size: 5, stream: expect.any(ReadableStream) },
       maxTotalBytes: 2 * 1024 * 1024 * 1024,
     }, expect.any(Function))
   })
@@ -4852,6 +4852,56 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
     form.append('filename', 'report.pdf')
     return form
   }
+
+  it('hands a chunk on while the request is still arriving, when the form says its size first', async () => {
+    const boundary = 'upload-test-boundary'
+    const field = (name: string, value: string) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`
+    const head = [
+      field('uploadId', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
+      field('chunkIndex', '0'),
+      field('totalChunks', '2'),
+      field('chunkSize', '23'),
+      field('filename', 'report.pdf'),
+      `--${boundary}\r\nContent-Disposition: form-data; name="chunk"; filename="blob"\r\nContent-Type: application/octet-stream\r\n\r\nfirst half, `,
+    ].join('')
+    const tail = `second half\r\n--${boundary}--\r\n`
+    let sendTail!: () => void
+    const tailAsked = new Promise<void>((resolve) => { sendTail = resolve })
+    let sent = 0
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent++ === 0) return controller.enqueue(new TextEncoder().encode(head))
+        await tailAsked
+        controller.enqueue(new TextEncoder().encode(tail))
+        controller.close()
+      },
+    })
+    let stored = ''
+    mockStoreUploadChunk.mockImplementation(async (input: { chunk: { stream: ReadableStream<Uint8Array> } }) => {
+      const reader = input.chunk.stream.getReader()
+      const decoder = new TextDecoder()
+      stored += decoder.decode((await reader.read()).value)
+      // The request ends only now: the chunk was handed on before the end of it.
+      sendTail()
+      for (let next = await reader.read(); !next.done; next = await reader.read()) stored += decoder.decode(next.value)
+      return { status: 'received' }
+    })
+
+    const res = await app.request('http://localhost/api/agents/test-agent/upload-file', {
+      method: 'POST',
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}`, 'content-length': String(head.length + tail.length) },
+      body,
+      duplex: 'half',
+    } as RequestInit)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ status: 'chunk_received', chunkIndex: 0 })
+    expect(stored).toBe('first half, second half')
+    expect(mockStoreUploadChunk).toHaveBeenCalledWith(
+      expect.objectContaining({ chunkIndex: 0, totalChunks: 2, chunk: { size: 23, stream: expect.any(ReadableStream) } }),
+      expect.any(Function),
+    )
+  })
 
   it('returns 409 with what to do when the chunk is refused', async () => {
     mockStoreUploadChunk.mockRejectedValue(new UploadConflictError('This upload has already ended. Start a new upload to send the file again.'))

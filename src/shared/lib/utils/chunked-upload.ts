@@ -104,6 +104,12 @@ export class UploadOutcomeUnknownError extends Error {
   }
 }
 
+/** One chunk's bytes, read once, and the size they must come to. */
+export interface UploadChunkBytes {
+  size: number
+  stream: ReadableStream<Uint8Array>
+}
+
 export interface StoreChunkInput {
   /** The authenticated user. Their upload ids and bytes are their own. */
   ownerId: string
@@ -112,7 +118,8 @@ export interface StoreChunkInput {
   target: string
   chunkIndex: number
   totalChunks: number
-  chunk: Buffer
+  /** Read only when the chunk is taken. A refused chunk's stream is left as it was. */
+  chunk: UploadChunkBytes
   maxTotalBytes: number
 }
 
@@ -211,7 +218,7 @@ function describeAttempt(input: StoreChunkInput): ChunkAttempt {
     totalChunks,
     maxBytes: maxTotalBytes,
     index: chunkIndex,
-    size: input.chunk.byteLength,
+    size: input.chunk.size,
     attemptId: `${Date.now()}-${randomUUID()}`,
   }
 }
@@ -377,7 +384,7 @@ export async function storeUploadChunk<T>(input: StoreChunkInput, finish: Finish
   }
 
   try {
-    await store.put(bytesKey(attempt.ownerPart, attempt.uploadId, attempt.attemptId), input.chunk)
+    await store.put(bytesKey(attempt.ownerPart, attempt.uploadId, attempt.attemptId), input.chunk.stream, attempt.size)
   } catch (error) {
     await endAttempt(store, attempt, [attempt.attemptId])
     throw error
