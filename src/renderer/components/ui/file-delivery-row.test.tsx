@@ -75,6 +75,7 @@ describe('FileDeliveryRow', () => {
     ['bundle.ZIP', MAX_ZIP_BYTES],
     ['plan.XLSX', MAX_OFFICE_BYTES],
     ['slides.PpTx', MAX_OFFICE_BYTES],
+    ['brief.DoCx', MAX_OFFICE_BYTES],
   ] as const)('offers a direct download for %s above its preview limit', (name, limit) => {
     const row = (sizeBytes?: number) => <FileDeliveryRow filePath={`/workspace/${name}`} agentSlug="test-agent" sizeBytes={sizeBytes} />
     const { rerender } = render(row(limit + 1))

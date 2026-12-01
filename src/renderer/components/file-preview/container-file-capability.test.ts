@@ -12,6 +12,7 @@ const CONTAINER_CAPABILITY: Record<string, string[]> = {
   archive: ['unzip'],
   audio: ['ffmpeg'],
   csv: [],
+  docx: ['unzip'],
   html: [],
   image: [],
   xlsx: ['unzip'],

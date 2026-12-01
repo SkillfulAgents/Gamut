@@ -1,4 +1,5 @@
 import { cellKind } from './cell'
+import { docxKind } from './docx'
 import { pointKind } from './point'
 import { sheetRangeKind } from './sheet-range'
 import { textKind } from './text'
@@ -21,6 +22,7 @@ export const ANCHOR_KINDS = {
   cell: cellKind,
   sheetRange: sheetRangeKind,
   text: textKind,
+  docx: docxKind,
   time: timeKind,
   slide: slideKind,
   point: pointKind,

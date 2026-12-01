@@ -13,6 +13,7 @@ const previewSizeLimits: Partial<Record<PreviewKind, number>> = {
   archive: MAX_ZIP_BYTES,
   xlsx: MAX_OFFICE_BYTES,
   pptx: MAX_OFFICE_BYTES,
+  docx: MAX_OFFICE_BYTES,
 }
 
 interface FileDeliveryRowProps {
