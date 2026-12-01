@@ -5,12 +5,12 @@ import {
   effectiveBrowserbaseProjectIdFrom,
   type AppSettings,
 } from '@shared/lib/config/settings'
-import { getOrCreateMapping, readContextMapping } from './context-map-store'
+import { getOrCreateMapping } from './context-map-store'
 import { GooglePasskeyRecovery } from './google-passkey-recovery'
 import { pageWsUrlFromDebuggerUrl } from './browserbase-live-view'
-import { assertBrowserbaseSessionOn, listBrowserbaseDownloads, readBrowserbaseDownload, type BrowserbaseDownloadsApi } from './browserbase-downloads'
+import { BrowserbaseHostProvider } from './browserbase-host-provider'
 import { DownloadsUnsupportedError } from './downloads'
-import type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo, BrowserDebugInfo, BrowserDownloadRef, StoredDownload } from './types'
+import type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo, BrowserDebugInfo } from './types'
 
 const BROWSERBASE_API_BASE = 'https://api.browserbase.com/v1'
 
@@ -45,7 +45,7 @@ function credentialsFrom(settings: Pick<AppSettings, 'apiKeys'>): BrowserbaseCre
   return { apiKey: effectiveBrowserbaseApiKeyFrom(settings), projectId: effectiveBrowserbaseProjectIdFrom(settings) }
 }
 
-export class BrowserbaseProvider implements HostBrowserProvider {
+export class BrowserbaseProvider extends BrowserbaseHostProvider implements HostBrowserProvider {
   readonly id = 'browserbase' as const
   readonly name = 'Browserbase'
 
@@ -193,21 +193,10 @@ export class BrowserbaseProvider implements HostBrowserProvider {
     return { pages }
   }
 
-  async listDownloads(agentId: string, sessionId: string): Promise<StoredDownload[]> {
-    return listBrowserbaseDownloads(await this.downloadsApiFor(agentId, sessionId), sessionId)
-  }
-
-  async readDownload(agentId: string, sessionId: string, download: BrowserDownloadRef): Promise<ReadableStream<Uint8Array> | null> {
-    return readBrowserbaseDownload(await this.downloadsApiFor(agentId, sessionId), sessionId, download)
-  }
-
-  /** The account's API, once the session is checked to be on the agent's context. */
-  private async downloadsApiFor(agentId: string, sessionId: string): Promise<BrowserbaseDownloadsApi> {
+  protected async downloadsApi() {
     const apiKey = await getEffectiveBrowserbaseApiKey()
     if (!apiKey) throw new DownloadsUnsupportedError('No Browserbase API key is configured')
-    const api = { base: BROWSERBASE_API_BASE, headers: { 'X-BB-API-Key': apiKey } }
-    await assertBrowserbaseSessionOn(api, sessionId, await readContextMapping('browserbase', agentId))
-    return api
+    return { base: BROWSERBASE_API_BASE, headers: { 'X-BB-API-Key': apiKey } }
   }
 
   async stop(instanceId: string): Promise<void> {
@@ -261,7 +250,7 @@ export class BrowserbaseProvider implements HostBrowserProvider {
     // getOrCreateMapping dedups concurrent first-opens for the same instance so
     // we never create (and then orphan/leak) two paid contexts; it re-reads the
     // mapping and commits it with insert-if-absent.
-    return getOrCreateMapping('browserbase', instanceId, async () => {
+    return getOrCreateMapping(this.id, instanceId, async () => {
       const response = await fetch(`${BROWSERBASE_API_BASE}/contexts`, {
         method: 'POST',
         headers: {

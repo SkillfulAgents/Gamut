@@ -1,12 +1,12 @@
 import { getSettings } from '@shared/lib/config/settings'
 import { getPlatformAccessToken, platformAccessTokenFrom } from '@shared/lib/services/platform-auth-service'
 import { getPlatformProxyBaseUrl } from '@shared/lib/platform-auth/config'
-import { getOrCreateMapping, readContextMapping } from './context-map-store'
+import { getOrCreateMapping } from './context-map-store'
 import { GooglePasskeyRecovery } from './google-passkey-recovery'
 import { pageWsUrlFromDebuggerUrl } from './browserbase-live-view'
-import { assertBrowserbaseSessionOn, listBrowserbaseDownloads, readBrowserbaseDownload, type BrowserbaseDownloadsApi } from './browserbase-downloads'
+import { BrowserbaseHostProvider } from './browserbase-host-provider'
 import { DownloadsUnsupportedError } from './downloads'
-import type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo, BrowserDebugInfo, BrowserDownloadRef, StoredDownload } from './types'
+import type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo, BrowserDebugInfo } from './types'
 
 
 interface BrowserbaseSession {
@@ -26,7 +26,7 @@ interface BrowserbaseDebugResponse {
   }>
 }
 
-export class PlatformBrowserProvider implements HostBrowserProvider {
+export class PlatformBrowserProvider extends BrowserbaseHostProvider implements HostBrowserProvider {
   readonly id = 'platform' as const
   readonly name = 'Platform'
 
@@ -164,30 +164,14 @@ export class PlatformBrowserProvider implements HostBrowserProvider {
     return { pages }
   }
 
-  async listDownloads(agentId: string, sessionId: string): Promise<StoredDownload[]> {
-    return listBrowserbaseDownloads(await this.downloadsApiFor(agentId, sessionId), sessionId)
-  }
-
-  async readDownload(agentId: string, sessionId: string, download: BrowserDownloadRef): Promise<ReadableStream<Uint8Array> | null> {
-    return readBrowserbaseDownload(await this.downloadsApiFor(agentId, sessionId), sessionId, download)
-  }
-
-  /**
-   * Browserbase's Downloads API through the proxy, once the session is
-   * checked to be on the agent's context. A proxy that does not pass those
-   * paths through answers 404: the container is then told at once that the
-   * browser's downloads are out of reach.
-   */
-  private async downloadsApiFor(agentId: string, sessionId: string): Promise<BrowserbaseDownloadsApi> {
+  protected async downloadsApi() {
     const token = await getPlatformAccessToken()
     if (!token) throw new DownloadsUnsupportedError('Not signed in to Platform')
-    const api = {
+    return {
       base: this.proxyBase(),
       headers: this.authHeaders(token),
       unsupportedOn404: "The platform's browser proxy does not serve the browser's downloads",
     }
-    await assertBrowserbaseSessionOn(api, sessionId, await readContextMapping('platform', agentId))
-    return api
   }
 
   async stop(instanceId: string): Promise<void> {
@@ -251,7 +235,7 @@ export class PlatformBrowserProvider implements HostBrowserProvider {
     // getOrCreateMapping dedups concurrent first-opens for the same key so we
     // never create (and then orphan/leak) two paid contexts; it re-reads the mapping
     // and commits it with insert-if-absent.
-    return getOrCreateMapping('platform', contextKey, async () => {
+    return getOrCreateMapping(this.id, contextKey, async () => {
       const response = await fetch(`${this.proxyBase()}/contexts`, {
         method: 'POST',
         headers: this.authHeaders(token, true),

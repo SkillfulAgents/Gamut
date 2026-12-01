@@ -1,5 +1,20 @@
 import { describe, expect, it, vi } from 'vitest'
-import { DownloadTooLargeError, MAX_BROWSER_DOWNLOAD_BYTES, streamBrowserDownload } from './downloads'
+import { DownloadTooLargeError, MAX_BROWSER_DOWNLOAD_BYTES, findStoredDownload, storedNameMatches, streamBrowserDownload } from './downloads'
+
+describe('storedNameMatches', () => {
+  const download = { guid: '5409f94c-60b3-4e82-95c7-3aee3331b123' }
+  it("takes the guid and the archive's guid-timestamp; never a file still being written", () => {
+    expect(storedNameMatches(download.guid, download)).toBe(true)
+    expect(storedNameMatches(`${download.guid}-1795810032253`, download)).toBe(true)
+    expect(storedNameMatches(`/files/${download.guid}`, download)).toBe(true)
+    expect(storedNameMatches(`${download.guid}.crdownload`, download)).toBe(false)
+    expect(storedNameMatches(`${download.guid}-x`, download)).toBe(false)
+    expect(storedNameMatches('other.csv', download)).toBe(false)
+  })
+  it('takes a name a listing gave as it is', () => {
+    expect(findStoredDownload(['/files/a.csv', '/files/notes.txt'], (f) => f, { guid: 'notes.txt' })).toBe('/files/notes.txt')
+  })
+})
 
 describe('streamBrowserDownload', () => {
   it('forwards the first chunk before the provider finishes and propagates cancellation', async () => {
