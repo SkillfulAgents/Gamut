@@ -22,6 +22,21 @@ function fileTab(page: import('@playwright/test').Page, fileName: string) {
   return page.getByTestId('file-tab').filter({ hasText: fileName })
 }
 
+function wordReviewDocument() {
+  const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+  const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
+  const secondTitle = '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="006D77"/><w:sz w:val="36"/></w:rPr><w:t>Second review</w:t></w:r></w:p>'
+  const table = '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/><w:shd w:fill="006D77"/></w:tcPr>' + paragraph('Approved') + '</w:tc></w:tr></w:tbl>'
+  const section = (landscape: boolean) => `<w:sectPr><w:pgSz ${landscape ? 'w:w="15840" w:h="12240" w:orient="landscape"' : 'w:w="12240" w:h="15840"'}/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>`
+  const appendix = Array.from({ length: 10 }, (_, i) => `<w:p>${i ? '<w:pPr><w:pageBreakBefore/></w:pPr>' : ''}<w:r><w:t>Appendix ${i + 1}</w:t></w:r></w:p>`).join('')
+  return zipSync({
+    '[Content_Types].xml': strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
+    '_rels/.rels': strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${office}/officeDocument" Target="word/document.xml"/></Relationships>`),
+    'word/document.xml': strToU8(`<w:document xmlns:w="${w}"><w:body>${paragraph('First review')}${paragraph('Shared language')}${secondTitle}${paragraph('Shared language')}${table}<w:p><w:pPr>${section(false)}</w:pPr></w:p>${appendix}${section(true)}</w:body></w:document>`),
+  })
+}
+
 async function selectFileTab(page: import('@playwright/test').Page, name: string) {
   const direct = fileTab(page, name).getByTestId('file-tab-select')
   if (await direct.isVisible()) {
@@ -150,19 +165,7 @@ test.describe('File Preview', () => {
   test('Word pages preserve layout, selected text and page-specific pins after navigation and resize', async ({ page }) => {
     await agentPage.createAgent(`Word review ${Date.now()}`)
     const slug = await getLatestAgentSlug(page)
-    const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
-    const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
-    const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
-    const secondTitle = '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="006D77"/><w:sz w:val="36"/></w:rPr><w:t>Second review</w:t></w:r></w:p>'
-    const table = '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/><w:shd w:fill="006D77"/></w:tcPr>' + paragraph('Approved') + '</w:tc></w:tr></w:tbl>'
-    const section = (landscape: boolean) => `<w:sectPr><w:pgSz ${landscape ? 'w:w="15840" w:h="12240" w:orient="landscape"' : 'w:w="12240" w:h="15840"'}/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>`
-    const appendix = Array.from({ length: 10 }, (_, i) => `<w:p>${i ? '<w:pPr><w:pageBreakBefore/></w:pPr>' : ''}<w:r><w:t>Appendix ${i + 1}</w:t></w:r></w:p>`).join('')
-    const packageBytes = zipSync({
-      '[Content_Types].xml': strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
-      '_rels/.rels': strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${office}/officeDocument" Target="word/document.xml"/></Relationships>`),
-      'word/document.xml': strToU8(`<w:document xmlns:w="${w}"><w:body>${paragraph('First review')}${paragraph('Shared language')}${secondTitle}${paragraph('Shared language')}${table}<w:p><w:pPr>${section(false)}</w:pPr></w:p>${appendix}${section(true)}</w:body></w:document>`),
-    })
-    seedWorkspaceFile(slug, 'review.docx', Buffer.from(packageBytes))
+    seedWorkspaceFile(slug, 'review.docx', Buffer.from(wordReviewDocument()))
     seedWorkspaceFile(slug, 'broken.docx', 'Damaged file')
     seedWorkspaceFile(slug, 'large.docx', '')
     fs.truncateSync(path.join(e2eDataDir, 'agents', slug, 'workspace/large.docx'), 32 * 1024 * 1024 + 1)
@@ -254,6 +257,37 @@ test.describe('File Preview', () => {
     await page.getByTestId('file-tab-close').click()
     await page.getByRole('button', { name: 'Large Word file' }).click()
     await expect(doc.getByRole('alert')).toContainText('32 MB preview limit')
+  })
+
+  test('changing a Word page inside a ZIP preserves the archive scroll position', async ({ page }) => {
+    await agentPage.createAgent(`Archived Word review ${Date.now()}`)
+    const slug = await getLatestAgentSlug(page)
+    seedWorkspaceFile(slug, 'review.zip', Buffer.from(zipSync({ 'review.docx': wordReviewDocument() })))
+    const response = await page.request.put(`/api/agents/${slug}/bookmarks`, {
+      data: [{ name: 'Archived review', file: '/workspace/review.zip' }],
+    })
+    expect(response.ok()).toBeTruthy()
+    await page.reload()
+    await page.getByRole('button', { name: 'Archived review' }).click()
+    const archive = page.getByTestId('archive-renderer')
+    await archive.locator('[data-entry-path="review.docx"]').click()
+    const number = archive.getByRole('spinbutton', { name: 'Go to page' })
+    await expect(number).toHaveValue('1')
+    await page.setViewportSize({ width: 760, height: 520 })
+
+    // Give the archive and the Word page independent overflow, then navigate using the focused control.
+    await archive.evaluate(el => { el.style.height = 'calc(100% + 120px)' })
+    const outer = page.getByTestId('file-preview-content').filter({ has: archive })
+    const inner = archive.getByTestId('file-preview-content')
+    await number.fill('2')
+    await outer.evaluate(el => { el.scrollTop = 32 })
+    await inner.evaluate(el => { el.scrollTop = 48 })
+    expect(await outer.evaluate(el => el.scrollTop)).toBe(32)
+    expect(await inner.evaluate(el => el.scrollTop)).toBe(48)
+    await page.keyboard.press('Enter')
+    await expect(archive.getByTestId('docx-page')).toContainText('Second review')
+    await expect.poll(() => inner.evaluate(el => el.scrollTop)).toBe(0)
+    expect(await outer.evaluate(el => el.scrollTop)).toBe(32)
   })
 
   test('folder bookmark traverses lazily and opens files while preserving tree state', async ({ page }) => {

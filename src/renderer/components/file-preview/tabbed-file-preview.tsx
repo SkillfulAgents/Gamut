@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type ReactNode } from 'react'
 import { ArrowDownToLine } from 'lucide-react'
 import type { FileBrowserTab } from '@renderer/hooks/use-file-preview-tabs'
 import { CopyFileButton } from './copy-file-button'
@@ -36,6 +36,7 @@ export function TabbedFilePreview<T extends FileBrowserTab>({
   showTabs = true,
 }: TabbedFilePreviewProps<T>) {
   const [leadingTabFlush, setLeadingTabFlush] = useState(false)
+  const scrollPane = useRef<HTMLDivElement>(null)
   const onLeadingTabFlush = useCallback((flush: boolean) => setLeadingTabFlush(flush), [])
   const activeTab = tabs[activeTabIndex]
   if (!activeTab) return null
@@ -102,6 +103,7 @@ export function TabbedFilePreview<T extends FileBrowserTab>({
             </TooltipProvider>
           </div>
           <div
+            ref={scrollPane}
             data-testid="file-preview-content"
             className={cn(
               'flex-1 min-h-0',
@@ -115,6 +117,7 @@ export function TabbedFilePreview<T extends FileBrowserTab>({
                 key={getTabKey(activeTab)}
                 filePath={file.path}
                 fileUrl={file.inlineUrl}
+                scrollPane={scrollPane}
                 agentSlug={file.agentSlug}
                 downloadUrl={file.downloadUrl ?? undefined}
                 pdfPage={activeTab.pdfPage}

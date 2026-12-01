@@ -6,6 +6,7 @@ import { downloadZip } from './zip-archive'
 import { useCommentBox } from '../comments/use-comment-box'
 
 type FileIdentity = { filePath: string; agentSlug: string }
+type DocxRendererProps = FileIdentity & { url: string; scrollPane?: RefObject<HTMLElement | null> }
 
 // Changing pages dismisses the previous page's draft while keeping its saved comments.
 function PageComments({ paper, number, filePath, agentSlug }: FileIdentity & { paper: RefObject<HTMLDivElement | null>; number: number }) {
@@ -13,8 +14,7 @@ function PageComments({ paper, number, filePath, agentSlug }: FileIdentity & { p
   return useCommentBox(paper, surface, filePath, agentSlug).box
 }
 
-export function DocxRenderer({ url, filePath, agentSlug }: FileIdentity & { url: string }) {
-  const top = useRef<HTMLDivElement>(null)
+export function DocxRenderer({ url, filePath, agentSlug, scrollPane }: DocxRendererProps) {
   const viewport = useRef<HTMLDivElement>(null)
   const paper = useRef<HTMLDivElement>(null)
   const mount = useRef<HTMLDivElement>(null)
@@ -41,7 +41,7 @@ export function DocxRenderer({ url, filePath, agentSlug }: FileIdentity & { url:
       onPageChange: (index, count) => {
         if (!active) return
         if (index !== previousPage) {
-          if (previousPage !== null) top.current?.scrollIntoView({ block: 'start', inline: 'nearest' })
+          if (previousPage !== null) scrollPane?.current?.scrollTo({ top: 0 })
           previousPage = index
           // A width fit latches the previous section's scale. Refit a wider or narrower page.
           if (container.clientWidth && Math.abs(canvas.clientWidth - container.clientWidth) > 1) {
@@ -81,7 +81,7 @@ export function DocxRenderer({ url, filePath, agentSlug }: FileIdentity & { url:
       doc.destroy()
       host.replaceChildren()
     }
-  }, [url])
+  }, [url, scrollPane])
 
   function navigate(number: number) {
     const doc = viewer.current
@@ -92,7 +92,7 @@ export function DocxRenderer({ url, filePath, agentSlug }: FileIdentity & { url:
   }
 
   return (
-    <div ref={top} className="min-h-full bg-muted/40 p-3" data-testid="docx-renderer">
+    <div className="min-h-full bg-muted/40 p-3" data-testid="docx-renderer">
       {error ? <p role="alert" className="p-4 text-center text-sm text-muted-foreground">{error}</p> : (
         <div className="sticky top-0 z-10 mb-3 flex items-center justify-center gap-2 rounded-md border bg-background/95 py-1 text-sm">
           <button aria-label="Previous page" disabled={!ready || page.number <= 1} onClick={() => navigate(page.number - 1)} className="rounded p-1 hover:bg-muted disabled:opacity-35"><ChevronLeft size={16} /></button>

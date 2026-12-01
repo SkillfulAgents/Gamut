@@ -1,4 +1,4 @@
-import { Suspense } from 'react'
+import { Suspense, type RefObject } from 'react'
 import { Loader2 } from 'lucide-react'
 import { MarkdownRenderer } from './markdown-renderer'
 import { TextRenderer } from './text-renderer'
@@ -26,6 +26,7 @@ interface FileRendererProps {
   fileUrl: string
   agentSlug?: string
   downloadUrl?: string
+  scrollPane?: RefObject<HTMLElement | null>
   pdfPage: number
   onPdfPageChange: (page: number) => void
 }
@@ -35,6 +36,7 @@ export function FileRenderer({
   fileUrl,
   agentSlug = '',
   downloadUrl,
+  scrollPane,
   pdfPage,
   onPdfPageChange,
 }: FileRendererProps) {
@@ -63,7 +65,11 @@ export function FileRenderer({
     case 'docx':
       return (
         <Suspense fallback={LAZY_FALLBACK}>
-          <DocxRenderer key={`${filePath}:${fileUrl}`} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
+          <DocxRenderer
+            key={`${filePath}:${fileUrl}`}
+            url={fileUrl} filePath={filePath} agentSlug={agentSlug}
+            scrollPane={scrollPane}
+          />
         </Suspense>
       )
 
