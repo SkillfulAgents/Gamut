@@ -55,7 +55,9 @@ vi.mock('@shared/lib/decision/decide', () => ({ decide }))
 
 import proxy from './proxy'
 import mcpProxy from './mcp-proxy'
-import xAgentRules, { _setProposalTimingForTest } from './x-agent-rules'
+import xAgentRules from './x-agent-rules'
+import { _setProposalTimingForTest, ruleProposalTask } from '@shared/lib/proxy/rules/proposals'
+import { taskManager } from '@shared/lib/background-work'
 import proxyRules from './proxy-rules'
 import { restateRule } from '@shared/lib/proxy/rules/author'
 import { agentRegistry } from '@shared/lib/agent-actor/registry'
@@ -147,6 +149,7 @@ beforeEach(async () => {
       id: `${agentSlug}-gmail`, agentSlug, connectedAccountId: 'acct-gmail', createdAt: now,
     }).run()
   }
+  taskManager().register(ruleProposalTask)
   app = new Hono()
   app.route('/api/proxy', proxy)
   app.route('/api/x-agent/rules', xAgentRules)
