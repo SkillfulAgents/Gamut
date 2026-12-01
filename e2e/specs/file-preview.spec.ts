@@ -22,6 +22,21 @@ function fileTab(page: import('@playwright/test').Page, fileName: string) {
   return page.getByTestId('file-tab').filter({ hasText: fileName })
 }
 
+function wordReviewDocument() {
+  const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+  const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
+  const secondTitle = '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="006D77"/><w:sz w:val="36"/></w:rPr><w:t>Second review</w:t></w:r></w:p>'
+  const table = '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/><w:shd w:fill="006D77"/></w:tcPr>' + paragraph('Approved') + '</w:tc></w:tr></w:tbl>'
+  const section = (landscape: boolean) => `<w:sectPr><w:pgSz ${landscape ? 'w:w="15840" w:h="12240" w:orient="landscape"' : 'w:w="12240" w:h="15840"'}/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>`
+  const appendix = Array.from({ length: 10 }, (_, i) => `<w:p>${i ? '<w:pPr><w:pageBreakBefore/></w:pPr>' : ''}<w:r><w:t>Appendix ${i + 1}</w:t></w:r></w:p>`).join('')
+  return zipSync({
+    '[Content_Types].xml': strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
+    '_rels/.rels': strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${office}/officeDocument" Target="word/document.xml"/></Relationships>`),
+    'word/document.xml': strToU8(`<w:document xmlns:w="${w}"><w:body>${paragraph('First review')}${paragraph('Shared language')}${secondTitle}${paragraph('Shared language')}${table}<w:p><w:pPr>${section(false)}</w:pPr></w:p>${appendix}${section(true)}</w:body></w:document>`),
+  })
+}
+
 async function selectFileTab(page: import('@playwright/test').Page, name: string) {
   const direct = fileTab(page, name).getByTestId('file-tab-select')
   if (await direct.isVisible()) {
@@ -145,6 +160,134 @@ test.describe('File Preview', () => {
     await expect(composer).toContainText('File feedback on daily.md:')
     await expect(composer).toContainText('Say which export')
     await expect(composer).toBeFocused()
+  })
+
+  test('Word pages preserve layout, selected text and page-specific pins after navigation and resize', async ({ page }) => {
+    await agentPage.createAgent(`Word review ${Date.now()}`)
+    const slug = await getLatestAgentSlug(page)
+    seedWorkspaceFile(slug, 'review.docx', Buffer.from(wordReviewDocument()))
+    seedWorkspaceFile(slug, 'broken.docx', 'Damaged file')
+    seedWorkspaceFile(slug, 'large.docx', '')
+    fs.truncateSync(path.join(e2eDataDir, 'agents', slug, 'workspace/large.docx'), 32 * 1024 * 1024 + 1)
+    const response = await page.request.put(`/api/agents/${slug}/bookmarks`, { data: [
+      { name: 'Word review', file: '/workspace/review.docx' },
+      { name: 'Damaged Word file', file: '/workspace/broken.docx' },
+      { name: 'Large Word file', file: '/workspace/large.docx' },
+    ] })
+    expect(response.ok()).toBeTruthy()
+    await page.reload()
+    await page.getByRole('button', { name: 'Word review', exact: true }).click()
+    const doc = page.getByTestId('docx-renderer')
+    const pageNumber = doc.getByRole('spinbutton', { name: 'Go to page' })
+    await expect(pageNumber).toHaveValue('1')
+    await expect(pageNumber).toHaveAttribute('max', '12')
+    const paper = doc.getByTestId('docx-page')
+    await doc.getByRole('button', { name: 'Next page' }).click()
+    await expect(pageNumber).toHaveValue('2')
+
+    // Select the repeated phrase on the second page through its browser text layer.
+    const phrase = 'Shared language'
+    const phraseBounds = () => paper.evaluate((el, words) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      const nodes: { node: Node; start: number }[] = []
+      let text = ''
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        nodes.push({ node, start: text.length })
+        text += node.textContent
+      }
+      const start = text.indexOf(words)
+      if (start < 0) throw new Error('Missing text layer: ' + text)
+      const a = nodes.filter(n => n.start <= start).pop()!
+      const b = nodes.filter(n => n.start < start + words.length).pop()!
+      const range = document.createRange()
+      range.setStart(a.node, start - a.start)
+      range.setEnd(b.node, start + words.length - b.start)
+      const rects = Array.from(range.getClientRects()).filter(r => r.width > 0)
+      return { x1: rects[0].left + 0.2, x2: rects.at(-1)!.right - 0.2, y: (rects[0].top + rects[0].bottom) / 2, bottom: rects[0].bottom }
+    }, phrase)
+    const selected = await phraseBounds()
+    await page.mouse.move(selected.x1, selected.y)
+    await page.mouse.down()
+    await page.mouse.move(selected.x2, selected.y, { steps: 10 })
+    await page.mouse.up()
+    await page.locator('[data-comment-overlay]').getByRole('button', { name: 'Comment' }).click()
+    await page.getByPlaceholder('Add your comment...').fill('Clarify this phrase')
+    await page.locator('[data-comment-overlay]').getByRole('button', { name: 'Add' }).click()
+    const pin = paper.getByText('1', { exact: true })
+    await expect(pin).toBeVisible()
+    const saved = await pin.getAttribute('style')
+    await doc.getByRole('button', { name: 'Previous page' }).click()
+    await expect(pageNumber).toHaveValue('1')
+    await expect(pin).toHaveCount(0)
+    await page.setViewportSize({ width: 760, height: 520 })
+    const canvas = paper.locator('canvas')
+    const dimensions = () => canvas.evaluate(el => ({
+      landscape: el.clientWidth > el.clientHeight,
+      fits: Math.abs(el.clientWidth - el.closest('[data-testid="docx-page"]')!.parentElement!.clientWidth) <= 1,
+    }))
+    await expect.poll(dimensions).toEqual({ landscape: false, fits: true })
+    const scroller = page.getByTestId('file-preview-content')
+    await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    await pageNumber.fill('12')
+    await pageNumber.press('Enter')
+    await expect(pageNumber).toHaveValue('12')
+    await expect(paper).toContainText('Appendix 10')
+    await expect(doc.getByRole('button', { name: 'Next page' })).toBeDisabled()
+    await expect.poll(dimensions).toEqual({ landscape: true, fits: true })
+    await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBe(0)
+    await expect(pin).toHaveCount(0)
+    await pageNumber.fill('2')
+    await pageNumber.press('Enter')
+    await expect.poll(dimensions).toEqual({ landscape: false, fits: true })
+    await expect(pin).toHaveAttribute('style', saved!)
+    await expect.poll(async () => {
+      const bounds = await phraseBounds()
+      const mark = await pin.boundingBox()
+      return mark ? Math.hypot(mark.x + mark.width / 2 - bounds.x1, mark.y + mark.height / 2 - bounds.bottom) : Infinity
+    }).toBeLessThan(3)
+    await page.getByTestId('file-preview-tray').getByRole('button', { name: 'Submit' }).click()
+    const composer = page.getByTestId('home-message-input')
+    await expect(composer).toContainText('Page 2')
+    await expect(composer).toContainText(phrase)
+    await expect(composer).toContainText('Clarify this phrase')
+    await page.getByTestId('file-tab-close').click()
+    await page.getByRole('button', { name: 'Damaged Word file' }).click()
+    await expect(doc.getByRole('alert')).toContainText('Unable to preview')
+    await page.getByTestId('file-tab-close').click()
+    await page.getByRole('button', { name: 'Large Word file' }).click()
+    await expect(doc.getByRole('alert')).toContainText('32 MB preview limit')
+  })
+
+  test('changing a Word page inside a ZIP preserves the archive scroll position', async ({ page }) => {
+    await agentPage.createAgent(`Archived Word review ${Date.now()}`)
+    const slug = await getLatestAgentSlug(page)
+    seedWorkspaceFile(slug, 'review.zip', Buffer.from(zipSync({ 'review.docx': wordReviewDocument() })))
+    const response = await page.request.put(`/api/agents/${slug}/bookmarks`, {
+      data: [{ name: 'Archived review', file: '/workspace/review.zip' }],
+    })
+    expect(response.ok()).toBeTruthy()
+    await page.reload()
+    await page.getByRole('button', { name: 'Archived review' }).click()
+    const archive = page.getByTestId('archive-renderer')
+    await archive.locator('[data-entry-path="review.docx"]').click()
+    const number = archive.getByRole('spinbutton', { name: 'Go to page' })
+    await expect(number).toHaveValue('1')
+    await page.setViewportSize({ width: 760, height: 520 })
+
+    // Give the archive and the Word page independent overflow, then navigate using the focused control.
+    await archive.evaluate(el => { el.style.height = 'calc(100% + 120px)' })
+    const outer = page.getByTestId('file-preview-content').filter({ has: archive })
+    const inner = archive.getByTestId('file-preview-content')
+    await number.fill('2')
+    await outer.evaluate(el => { el.scrollTop = 32 })
+    await inner.evaluate(el => { el.scrollTop = 48 })
+    expect(await outer.evaluate(el => el.scrollTop)).toBe(32)
+    expect(await inner.evaluate(el => el.scrollTop)).toBe(48)
+    await page.keyboard.press('Enter')
+    await expect(archive.getByTestId('docx-page')).toContainText('Second review')
+    await expect.poll(() => inner.evaluate(el => el.scrollTop)).toBe(0)
+    expect(await outer.evaluate(el => el.scrollTop)).toBe(32)
   })
 
   test('folder bookmark traverses lazily and opens files while preserving tree state', async ({ page }) => {
