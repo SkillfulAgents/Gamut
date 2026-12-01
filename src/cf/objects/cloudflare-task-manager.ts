@@ -98,20 +98,12 @@ export function servingTaskManager(): TaskManagerDurableObject | null {
 }
 
 /**
- * The API routes that read or change the live chat connections. The connections live where the
- * background services run, in the task manager object, so it serves these requests itself: an add,
- * a pause, a send or a status read in any other isolate would act on a manager that never started.
+ * The API routes the task manager object still serves itself, each for the reason at its entry:
+ * what they keep in memory, or start and leave running, is here. The chat connections and the
+ * webhook relay are here too, and are reached by a call instead (callServiceInTaskManager): their
+ * routes run in the isolate that got the request.
  */
 const LIVE_CONNECTION_ROUTES = [
-  /^\/api\/(agent|chat)-integrations(\/|$)/,
-  /^\/api\/agents\/[^/]+\/chat-integrations$/,
-  /^\/api\/home-graph(\/|$)/,
-  // The relay's connection is one of them: its status is read where the relay runs.
-  /^\/api\/webhook-relay(\/|$)/,
-  // An agent's search of the ways to connect a service: GitHub and the other integrations that
-  // receive webhooks are offered only while the relay is available.
-  /^\/api\/x-agent\/connections(\/|$)/,
-  /^\/api\/x-agent\/(chat|meetings)(\/|$)/,
   // A login card's box that asks for a passkey, and the way the user picks on the card: both start
   // the agent's tab recording the passkey a page creates, which goes on for up to 30 minutes.
   /^\/api\/agents\/[^/]+\/sessions\/[^/]+\/(login-request\/method|login-way)$/,
@@ -156,6 +148,19 @@ export async function announceSessionStart(env: Pick<Env, 'TASK_MANAGER' | 'VERS
     console.error(`[task-manager] announcing the start of session ${sessionId} of agent ${agentSlug} failed:`, error)
     captureException(error, { tags: { component: 'task-manager', operation: 'announce-session-start' }, extra: { agentSlug, sessionId } })
   }
+}
+
+/**
+ * One call to a background service that runs in the task manager object, for a caller in any
+ * isolate of the org: the chat connections and the webhook relay are there, so the caller sends
+ * the call it needs and keeps its request (lib/task-manager-services.ts has the services and
+ * their callers). The arguments and the answer cross as JSON.
+ */
+export async function callServiceInTaskManager(env: Pick<Env, 'TASK_MANAGER' | 'VERSION'>, service: string, method: string, argsJson: string): Promise<string> {
+  const own = servingTaskManager()
+  if (own) return own.callService(service, method, argsJson)
+  await reachCurrentCode(env.TASK_MANAGER, OBJECT_NAME, env.VERSION?.timestamp)
+  return env.TASK_MANAGER.getByName(OBJECT_NAME).callService(service, method, argsJson)
 }
 
 /**
@@ -347,6 +352,12 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
   async runHostTool(request: HostToolRequest): Promise<HostToolResult> {
     await this.start()
     return serving.run(this, async () => (await import('@shared/lib/host/tools')).runHostTool(request))
+  }
+
+  /** One call to a service running here (callServiceInTaskManager). */
+  async callService(service: string, method: string, argsJson: string): Promise<string> {
+    await this.start()
+    return serving.run(this, async () => (await import('../lib/task-manager-services')).serveServiceCall(service, method, argsJson))
   }
 
   /** An API request that needs the services running here (serveInTaskManager). */
