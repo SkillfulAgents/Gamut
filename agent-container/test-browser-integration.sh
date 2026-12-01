@@ -106,6 +106,8 @@ assert_json "close" ".success" "true"
 get /browser/status
 assert_json "status inactive" ".active" "false"
 
+docker exec -i "$CONTAINER_NAME" node < "$(dirname "$0")/test-browser-load-timeout.cjs"
+
 echo ""
 
 # ─── Test 2: Host Browser Path (--cdp) ────────────────────────────

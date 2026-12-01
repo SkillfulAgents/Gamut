@@ -21,6 +21,28 @@ import type { PageObservation } from './page-observer'
 export const LOAD_WAIT_MS = 2000
 export const LOAD_POLL_MS = 150
 
+/** Chrome's placeholder pages at launch and when a session attaches. */
+export function isBlankPage(url: string): boolean {
+  return url === 'about:blank' || url.startsWith('chrome://newtab') || url.startsWith('chrome://new-tab-page')
+}
+
+/** Explain what a timeout left in the tab when the landing cannot be confirmed. A fresh tab has no previous document. */
+export function unconfirmedNavigation(
+  requested: string,
+  page: PageObservation,
+  previous: Pick<PageObservation, 'url' | 'docStart'> | null,
+): string | null {
+  if (!page.url) return 'The follow-up check could not read the tab.'
+  if (isBlankPage(page.url) && page.url !== requested) return `The tab still shows ${page.url}. No destination page was observed.`
+  if (!previous) return null
+  // A fragment change can reach the requested address within the same document.
+  if (previous.url && previous.url !== page.url && page.url === requested) return null
+  if (previous.docStart > 0 && page.docStart > 0) {
+    return previous.docStart === page.docStart ? `The tab still shows the previous document at ${page.url}.` : null
+  }
+  return `The tab shows ${page.url}. The requested navigation could not be confirmed.`
+}
+
 /**
  * Poll `read` until the document is complete or `capMs` elapses. A read that
  * fails (null) ends the wait — the status line will show the truth. Returns

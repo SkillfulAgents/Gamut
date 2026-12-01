@@ -169,12 +169,19 @@ Omit location to keep using the current browser where it is; when no browser is 
     const page = (data?.page ? parseObservation(JSON.stringify(data.page)) : null) ?? EMPTY_OBSERVATION
     if (page.url) {
       const title = page.title ? JSON.stringify(page.title.slice(0, 120)) : 'an untitled page'
-      const redirect = landedElsewhere(args.url, page.url) ? ` (redirected from ${args.url})` : ''
+      const loadTimeoutMs = data?.loadTimeoutMs
+      const timedOut = typeof loadTimeoutMs === 'number'
+      const redirect = landedElsewhere(args.url, page.url) ? ` (${timedOut ? 'requested' : 'redirected from'} ${args.url})` : ''
       const http = page.httpStatus > 0 ? ` · HTTP ${page.httpStatus}` : ''
       const warns = pageWarnings(page, null)
       const unreachable = Boolean(page.netError)
+      const landing = timedOut ? `The wait for the load event timed out after ${loadTimeoutMs / 1000}s. The tab now shows` : 'Loaded'
+      const evidence = timedOut && !unreachable
+        ? ` The page check found ${page.interactive} visible control${page.interactive === 1 ? '' : 's'} and ${page.textChars} characters of visible text.` +
+          (page.readyState === 'complete' ? ' The document is now complete.' : '')
+        : ''
       const text =
-        `Loaded ${title} at ${page.url}${redirect}${http} in ${locationText}.${switchText}` +
+        `${landing} ${title} at ${page.url}${redirect}${http} in ${locationText}.${switchText}${evidence}` +
         warns.map(w => `\n⚠ ${w}`).join('') +
         (warns.length > 0 && page.preview ? `\nPage text: ${JSON.stringify(page.preview.slice(0, 400))}` : '') +
         ` The user can see the browser live. Use browser_snapshot to see the page content.${localhostWarning}${guide}`
