@@ -67,7 +67,8 @@ const outcomeSchema = z.object({ status: z.number().int(), body: z.record(z.stri
 export type ProposalOutcome = z.infer<typeof outcomeSchema>
 
 const proposalSchema = z.discriminatedUnion('state', [
-  z.object({ state: z.literal('running'), leaseUntil: z.number() }),
+  // `run` is the run of the work that may record the answer: the latest one to start.
+  z.object({ state: z.literal('running'), leaseUntil: z.number(), run: z.string().optional() }),
   z.object({ state: z.literal('done'), outcome: outcomeSchema, keepUntil: z.number() }),
   z.object({ state: z.literal('failed'), keepUntil: z.number() }),
 ])
@@ -156,18 +157,33 @@ async function renewLease(agentSlug: string, proposalId: string): Promise<Propos
     const proposals = live(current, now)
     const proposal = proposals[proposalId]
     if (proposal?.state !== 'running') return { result: proposal }
-    const renewed = { state: 'running' as const, leaseUntil: now + PROPOSAL_TIMING.leaseMs }
+    const renewed = { ...proposal, leaseUntil: now + PROPOSAL_TIMING.leaseMs }
     return { result: renewed, value: { ...proposals, [proposalId]: renewed } }
   })
 }
 
 /**
- * Records the answer while the proposal is still running. Its lease may have
- * lapsed meanwhile: a rule already saved still gets its answer.
+ * Makes `run` the run that may record the proposal's answer. A job that a
+ * replaced manager runs again takes the proposal over from the run before it.
+ * False when the proposal is no longer running.
  */
-async function settle(agentSlug: string, proposalId: string, proposal: Proposal): Promise<void> {
+async function claim(agentSlug: string, proposalId: string, run: string): Promise<boolean> {
+  return reduceRecord(recordKey(agentSlug), (current) => {
+    const proposal = current?.[proposalId]
+    if (proposal?.state !== 'running') return { result: false }
+    return { result: true, value: { ...live(current, Date.now()), [proposalId]: { ...proposal, run } } }
+  })
+}
+
+/**
+ * Records the answer while the proposal is still running and `run` still
+ * holds it. Its lease may have lapsed meanwhile: a rule already saved still
+ * gets its answer.
+ */
+async function settle(agentSlug: string, proposalId: string, run: string, proposal: Proposal): Promise<void> {
   const written = await reduceRecord(recordKey(agentSlug), (current) => {
-    if (current?.[proposalId]?.state !== 'running') return { result: false }
+    const running = current?.[proposalId]
+    if (running?.state !== 'running' || running.run !== run) return { result: false }
     return { result: true, value: { ...live(current, Date.now()), [proposalId]: proposal } }
   })
   if (written) await appState().publish(proposalSettled.channel(proposalId), { proposalId })
@@ -439,8 +455,10 @@ class RuleProposalTask extends Task<ProposalPayload> {
   readonly payloadSchema = payloadSchema
 
   async execute({ agentSlug, proposalId, work }: ProposalPayload, ctx: TaskContext): Promise<TaskResult<ProposalPayload>> {
-    // A run after a replaced manager finds the proposal already answered: it raises no second card.
-    if ((await appState().get(recordKey(agentSlug)))?.value[proposalId]?.state !== 'running') return { kind: 'done' }
+    // A run after a replaced manager finds the proposal already answered and raises no second card,
+    // or takes it over: the run before it can no longer record an answer.
+    const run = crypto.randomUUID()
+    if (!await claim(agentSlug, proposalId, run)) return { kind: 'done' }
     const finished = new AbortController()
     const abandoned = new AbortController()
     background(leaseLapsed(agentSlug, proposalId, AbortSignal.any([ctx.signal, finished.signal])).then((lapsed) => {
@@ -448,10 +466,10 @@ class RuleProposalTask extends Task<ProposalPayload> {
     }), { name: 'proxy-rules.proposal-lease' })
     try {
       const outcome = await runProposal(agentSlug, work, AbortSignal.any([ctx.signal, abandoned.signal]))
-      await settle(agentSlug, proposalId, { state: 'done', outcome, keepUntil: Date.now() + KEEP_MS })
+      await settle(agentSlug, proposalId, run, { state: 'done', outcome, keepUntil: Date.now() + KEEP_MS })
     } catch (error) {
       console.error('[proxy-rules] Proposal failed:', error)
-      await settle(agentSlug, proposalId, { state: 'failed', keepUntil: Date.now() + KEEP_MS })
+      await settle(agentSlug, proposalId, run, { state: 'failed', keepUntil: Date.now() + KEEP_MS })
     } finally {
       finished.abort()
     }

@@ -52,7 +52,7 @@ vi.mock('@shared/lib/proxy/rules/author', () => ({
 import proxy from './proxy'
 import mcpProxy from './mcp-proxy'
 import xAgentRules from './x-agent-rules'
-import { _setProposalTimingForTest, ruleProposalTask } from '@shared/lib/proxy/rules/proposals'
+import { _setProposalTimingForTest, createRuleSchema, ruleProposalTask } from '@shared/lib/proxy/rules/proposals'
 import { taskManager } from '@shared/lib/background-work'
 import proxyRules from './proxy-rules'
 import { restateRule } from '@shared/lib/proxy/rules/author'
@@ -532,6 +532,30 @@ describe('agent rule tools', () => {
     expect(settled.status).toBe(408)
     expect(pendingReviews('agent-a')).toHaveLength(0)
     expect(await listRules({ kind: 'api', targetId: 'acct-gmail' })).toEqual([])
+  })
+
+  it('keeps the answer of the run that took a proposal over, not of the run it replaced', async () => {
+    _setProposalTimingForTest({ waitMs: 20 })
+    const { proposalId } = await (await call('agent-a', 'create', draft)).json() as { proposalId: string }
+    const first = await waitForReview('agent-a')
+
+    // A replaced task manager: the new one runs the stored job again, then the old one stops its run.
+    const jobId = `proxy-rules.proposal:${proposalId}`
+    const again = ruleProposalTask.execute(
+      { agentSlug: 'agent-a', proposalId, work: { op: 'create', request: createRuleSchema.parse(draft) } },
+      { jobId, executionId: 'again', attempt: 2, signal: new AbortController().signal, now: Date.now },
+    )
+    await vi.waitFor(() => expect(pendingReviews('agent-a')).toHaveLength(2))
+    await taskManager().cancel(jobId)
+    await vi.waitFor(() => expect(vi.mocked(logAuditEvent).mock.calls.map(([event]) => event.action)).toContain('rejected'))
+    expect((await call('agent-a', 'wait', { proposalId })).status).toBe(202)
+
+    const [second] = pendingReviews('agent-a')
+    expect(second.id).not.toBe(first.id)
+    await agentRegistry.get('agent-a').inputs.reviews.submit(second.id, 'allow')
+    await again
+    expect((await call('agent-a', 'wait', { proposalId })).status).toBe(200)
+    expect(await listRules({ kind: 'api', targetId: 'acct-gmail' })).toHaveLength(1)
   })
 
   it('withdraws the card of a proposal its agent stopped waiting for', async () => {
