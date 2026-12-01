@@ -1,0 +1,23 @@
+{
+  "storyId": "browser-test",
+  "passed": true,
+  "reason": "Sent a browser task to agent QA-20261201-220514-wfo8 and confirmed the reply reports the example.com page title as \"Example Domain\".",
+  "steps": [
+    "Step 1 (navigate to http://localhost:47891) — Gamut app loaded with the sidebar listing \"QA-20261201-220514-wfo8\" under Your Agents. Screenshot was taken as part of step 2.",
+    "Step 2 (click QA-20261201-220514-wfo8 in sidebar) — Navigated to /agents/qa-20261201-220514-wfo8-w1ak8cjirk, which shows the agent header, an idle status, and an empty message input. Screenshot saved as step1-navigate-and-select-agent.png.",
+    "Step 3 (send \"Open a browser and go to https://example.com. Tell me the page title.\") — Text was entered, the Send button enabled, and the message was sent. A new session \"Check Example.com Page Title\" opened, showing \"Working...\" and a ToolSearch tool-call card. Screenshot saved as step3-message-sent.png.",
+    "Step 4 (wait up to 3 minutes for a response) — The text \"Example Domain\" appeared well within the window. The turn finished with \"Worked for 4s · 3 tool calls · 164,857 tokens\" and the agent status returned to idle.",
+    "Step 5 (verify response mentions \"Example Domain\"; screenshot) — The agent replied: \"The page title of https://example.com is \"Example Domain\". I closed the browser afterward.\" The text is confirmed on screen. Screenshot saved as step5-response-verified.png."
+  ],
+  "bugs": [],
+  "durationMs": 67352,
+  "sessionId": "c5681fe1-0489-41c3-be5a-d9add4273d10",
+  "cost": {
+    "inputTokens": 8152,
+    "outputTokens": 4203,
+    "cacheCreationTokens": 70070,
+    "cacheReadTokens": 510703,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.167825
+  }
+}
