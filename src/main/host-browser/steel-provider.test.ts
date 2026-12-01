@@ -51,6 +51,7 @@ vi.mock('./context-map-store', () => ({
   },
 }))
 
+import { appState, closeAppState, initializeLocalAppState } from '@shared/lib/app-state'
 import {
   SteelProvider,
   planTimeoutCapFrom,
@@ -194,6 +195,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/** The app restarts: its in-memory AppState has forgotten which session each agent has. */
+async function restartApp(): Promise<SteelProvider> {
+  await closeAppState()
+  await initializeLocalAppState()
+  return new SteelProvider()
+}
+
 describe('detect', () => {
   it('is available with an API key and not without', async () => {
     expect(await new SteelProvider().detect()).toMatchObject({ id: 'steel', available: true })
@@ -212,7 +220,7 @@ describe('launch', () => {
     expect(steel.creates.at(-1)).toMatchObject({ persistProfile: true, timeout: 900_000 })
     expect(steel.creates.at(-1)).not.toHaveProperty('profileId')
     expect(h.watch).toHaveBeenLastCalledWith('agent-a', info.cdpUrl)
-    expect(provider.isRunning('agent-a')).toBe(true)
+    expect(await provider.isRunning('agent-a')).toBe(true)
   })
 
   it('asks for the long timeout first and settles for the plan cap Steel names, once per launch', async () => {
@@ -286,7 +294,7 @@ describe('launch', () => {
     await before.launch('agent-a', {}, 'agent-a')
     await before.stop('agent-a')
     await before.launch('agent-a', {}, 'agent-a') // session-2 loads the saved profile and stays live
-    const restarted = new SteelProvider()
+    const restarted = await restartApp()
     const info = await restarted.launch('agent-a', {}, 'agent-a')
     expect(info.cdpUrl).toContain('sessionId=session-2')
     expect(steel.sessions.size).toBe(2)
@@ -296,7 +304,7 @@ describe('launch', () => {
 
   it("uses the profile's first session again after a restart while it still holds the profile", async () => {
     await new SteelProvider().launch('agent-a', {}, 'agent-a')
-    const info = await new SteelProvider().launch('agent-a', {}, 'agent-a')
+    const info = await (await restartApp()).launch('agent-a', {}, 'agent-a')
     expect(info.cdpUrl).toContain('sessionId=session-1')
     expect(steel.sessions.size).toBe(1)
   })
@@ -323,9 +331,10 @@ describe('launch', () => {
     let open!: () => void
     steel.releaseGate = new Promise((resolve) => { open = resolve })
     const stopping = provider.stop('agent-a')
-    await vi.waitFor(() => expect(provider.isRunning('agent-a')).toBe(false))
-    // The release is in flight and session-1 still answers live.
-    const launching = provider.launch('agent-a', {}, 'agent-a')
+    await vi.waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalledWith(expect.stringContaining('/session-1/release'), expect.anything()))
+    // The release is in flight and session-1 still answers live: it stays recorded until Steel answers.
+    expect(await provider.isRunning('agent-a')).toBe(true)
+    const launching = new SteelProvider().launch('agent-a', {}, 'agent-a')
     await new Promise((resolve) => setTimeout(resolve, 50))
     open()
     steel.releaseGate = null
@@ -419,7 +428,7 @@ describe('stop', () => {
     await provider.stopAll()
     expect(h.reads).toBe(1)
     expect(steel.releases.sort()).toEqual(['session-1', 'session-2', 'session-3'])
-    expect(provider.isRunning()).toBe(false)
+    expect(await provider.isRunning()).toBe(false)
   })
 
   it('releases the session a launch under way creates', async () => {
@@ -428,7 +437,7 @@ describe('stop', () => {
     await provider.stop('agent-a')
     await launch
     expect(steel.releases).toEqual(['session-1'])
-    expect(provider.isRunning('agent-a')).toBe(false)
+    expect(await provider.isRunning('agent-a')).toBe(false)
   })
 
   it('is a no-op for an instance with no browser and no profile', async () => {
@@ -439,13 +448,42 @@ describe('stop', () => {
   it('stops the browser a container kept using across an app restart (live on the profile, unknown here)', async () => {
     await new SteelProvider().launch('agent-a', {}, 'agent-a')
     await new SteelProvider().launch('agent-b', {}, 'agent-b')
-    const restarted = new SteelProvider()
-    expect(restarted.isRunning('agent-a')).toBe(false)
+    const restarted = await restartApp()
+    expect(await restarted.isRunning('agent-a')).toBe(false)
     await restarted.stop('agent-a')
     expect(steel.releases).toEqual(['session-1'])
     expect(steel.sessions.get('session-2')!.status).toBe('live')
     // Its next browser waits for that save, like any other.
     expect((await restarted.launch('agent-a', {}, 'agent-a')).cdpUrl).toContain('session-3')
+  })
+
+  it('keeps the session when its profile save cannot be recorded, so the next browser never loads an old profile', async () => {
+    const provider = new SteelProvider()
+    await provider.launch('agent-a', {}, 'agent-a')
+    await provider.stop('agent-a')
+    await provider.launch('agent-a', {}, 'agent-a') // session-2 loads the saved profile
+    const set = appState().set.bind(appState())
+    vi.spyOn(appState(), 'set').mockImplementationOnce(async () => {
+      throw new Error('AppState is unreachable')
+    }).mockImplementation(set)
+
+    await provider.stop('agent-a')
+    expect(steel.releases).toEqual(['session-1'])
+    expect(await provider.isRunning('agent-a')).toBe(true)
+
+    // The next launch uses the live browser; the next stop releases it.
+    expect((await new SteelProvider().launch('agent-a', {}, 'agent-a')).cdpUrl).toContain('session-2')
+    await new SteelProvider().stop('agent-a')
+    expect(steel.releases).toEqual(['session-1', 'session-2'])
+  })
+
+  it('keeps one handed-over URL per agent, however often another process stops its browser', async () => {
+    const opener = new SteelProvider()
+    for (let i = 0; i < 5; i++) {
+      await opener.launch('agent-a', {}, 'agent-a')
+      await new SteelProvider().stop('agent-a')
+    }
+    expect((opener as unknown as { handedOver: Map<string, unknown> }).handedOver.size).toBe(1)
   })
 
   it("releases nothing when the agent's profile has no live session", async () => {

@@ -5,10 +5,11 @@ import {
   effectiveTabtenderUrlFrom,
   type AppSettings,
 } from '@shared/lib/config/settings'
-import { GooglePasskeyRecovery } from './google-passkey-recovery'
 import { TabtenderApi, TabtenderApiError } from './tabtender-api'
 import type { TabtenderSession } from './tabtender-schemas'
-import type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
+import { CloudBrowserProvider, type CloudAccount, type CloudConnection } from './cloud-browser-provider'
+import { releaseOutcomeOf, type RecordedSessionState, type ReleaseOutcome } from './live-session'
+import type { HostBrowserProviderStatus } from './types'
 
 /**
  * How long a session may run. Tab Tender ends a session at its TTL and caps
@@ -65,17 +66,10 @@ function apiFrom(settings: Pick<AppSettings, 'apiKeys'>): TabtenderApi | null {
  * An instance's profile key is its agent's id: the routes pass the agent's id
  * as the instance id too.
  */
-export class TabtenderProvider implements HostBrowserProvider {
+export class TabtenderProvider extends CloudBrowserProvider {
   readonly id = 'tabtender' as const
   readonly name = 'Tab Tender'
-
-  /** Maps instanceId → its Tab Tender session and the CDP URL the container was given. */
-  private sessions: Map<string, { id: string; cdpUrl: string }> = new Map()
-  /** Launches under way, so a second open for the instance joins the first instead of creating another session. */
-  private launches: Map<string, Promise<BrowserConnectionInfo>> = new Map()
-  private passkeyRecovery = new GooglePasskeyRecovery()
-
-  onExternalClose: ((instanceId: string) => void) | null = null
+  protected readonly accountMissing = 'Tab Tender server URL and API key must be configured'
 
   async detect(): Promise<HostBrowserProviderStatus> {
     const settings = await getSettings()
@@ -88,35 +82,34 @@ export class TabtenderProvider implements HostBrowserProvider {
     return { id: this.id, name: this.name, available: true }
   }
 
-  launch(instanceId: string, _options?: Record<string, string>, agentId?: string): Promise<BrowserConnectionInfo> {
-    const pending = this.launches.get(instanceId)
-    if (pending) return pending
-    const launch = this.launchOnce(instanceId, agentId || instanceId).finally(() => {
-      this.launches.delete(instanceId)
-    })
-    this.launches.set(instanceId, launch)
-    return launch
+  protected async account(): Promise<CloudAccount | null> {
+    const api = apiFrom(await getSettings())
+    if (!api) return null
+    return {
+      connect: (sessionId) => this.connectTo(api, sessionId),
+      create: (_instanceId, profileKey) => this.createOn(api, tabtenderProfileName(profileKey)),
+      release: (sessionId) => this.end(api, sessionId),
+      // A browser opened before the app restarted, which the container kept using and now asks to stop.
+      findUnrecorded: async (instanceId) => (await this.liveSessionOn(api, tabtenderProfileName(instanceId)))?.id ?? null,
+    }
   }
 
-  private async launchOnce(instanceId: string, profileKey: string): Promise<BrowserConnectionInfo> {
-    const api = apiFrom(await getSettings())
-    if (!api) throw new Error('Tab Tender server URL and API key must be configured')
-
-    // The container asks again on every open: a session still running is the same browser.
-    const existing = this.sessions.get(instanceId)
-    if (existing) {
-      const status = await this.statusOf(api, existing.id)
-      if (status === 'live' || status === 'unknown') {
-        // Unknown: the server did not answer. The browser the container has is the best guess.
-        this.passkeyRecovery.watch(instanceId, existing.cdpUrl)
-        return { cdpUrl: existing.cdpUrl }
-      }
-      // It reached its TTL, crashed, or the server restarted.
-      this.forget(instanceId)
-    }
-
-    const profile = tabtenderProfileName(profileKey)
+  /** A recorded session while it runs. */
+  private async connectTo(api: TabtenderApi, sessionId: string): Promise<RecordedSessionState<CloudConnection>> {
     let session: TabtenderSession
+    try {
+      session = await api.getSession(sessionId)
+    } catch (error) {
+      // Gone: ended over ten minutes ago, or the server restarted (sessions do not survive it).
+      return { state: error instanceof TabtenderApiError && error.status === 404 ? 'ended' : 'unknown' }
+    }
+    if (session.status !== 'running' && session.status !== 'starting') return { state: 'ended' }
+    return session.cdpUrl ? { state: 'running', connection: { cdpUrl: session.cdpUrl, watchable: true } } : { state: 'unknown' }
+  }
+
+  private async createOn(api: TabtenderApi, profile: string): Promise<{ sessionId: string; connection: CloudConnection; found: boolean }> {
+    let session: TabtenderSession
+    let found = false
     try {
       session = await this.createSession(api, profile)
     } catch (error) {
@@ -126,8 +119,11 @@ export class TabtenderProvider implements HostBrowserProvider {
       if (!holder) throw error
       console.log(`[TabtenderProvider] Using live session ${holder.id} on profile ${profile}`)
       session = holder
+      found = true
     }
-    return this.connected(instanceId, session)
+    if (!session.cdpUrl) throw new Error(`Tab Tender session ${session.id} has no CDP URL (status ${session.status})`)
+    console.log(`[TabtenderProvider] Session ${session.id} on profile ${session.profile}`)
+    return { sessionId: session.id, connection: { cdpUrl: session.cdpUrl, watchable: true }, found }
   }
 
   /** Create a session for the TTL asked for, or at the server's cap when it names one below it. */
@@ -142,85 +138,20 @@ export class TabtenderProvider implements HostBrowserProvider {
     }
   }
 
-  /** Whether a session is live, has ended, or the server could not say (a network error, a 5xx). */
-  private async statusOf(api: TabtenderApi, sessionId: string): Promise<'live' | 'ended' | 'unknown'> {
-    try {
-      const { status } = await api.getSession(sessionId)
-      return status === 'running' || status === 'starting' ? 'live' : 'ended'
-    } catch (error) {
-      // Gone: ended over ten minutes ago, or the server restarted (sessions do not survive it).
-      return error instanceof TabtenderApiError && error.status === 404 ? 'ended' : 'unknown'
-    }
-  }
-
   private async liveSessionOn(api: TabtenderApi, profile: string): Promise<TabtenderSession | null> {
     const sessions = await api.listSessions()
     return sessions.find((s) => s.profile === profile && (s.status === 'running' || s.status === 'starting')) ?? null
   }
 
-  private connected(instanceId: string, session: TabtenderSession): BrowserConnectionInfo {
-    if (!session.cdpUrl) throw new Error(`Tab Tender session ${session.id} has no CDP URL (status ${session.status})`)
-    console.log(`[TabtenderProvider] Session ${session.id} on profile ${session.profile} for instance ${instanceId}`)
-    this.sessions.set(instanceId, { id: session.id, cdpUrl: session.cdpUrl })
-    this.passkeyRecovery.watch(instanceId, session.cdpUrl)
-    return { cdpUrl: session.cdpUrl }
-  }
-
-  /** Drop what this process keeps about the instance's session. */
-  private forget(instanceId: string): void {
-    this.sessions.delete(instanceId)
-    this.passkeyRecovery.stop(instanceId)
-  }
-
-  /**
-   * Stop the instance's browser. One this process does not know is the live
-   * session on the agent's profile: a browser opened before the app restarted,
-   * which the container kept using and now asks to stop.
-   */
-  async stop(instanceId: string): Promise<void> {
-    // A launch under way would create a session after this stop: wait for it, and end that.
-    await this.launches.get(instanceId)?.catch(() => {})
-    const api = apiFrom(await getSettings())
-    if (this.sessions.has(instanceId)) return this.stopWith(instanceId, api)
-    if (!api) return
-    try {
-      const holder = await this.liveSessionOn(api, tabtenderProfileName(instanceId))
-      if (holder) await this.end(api, holder.id)
-    } catch (error) {
-      console.error(`[TabtenderProvider] Error stopping the browser of ${instanceId}:`, error)
-    }
-  }
-
-  private async stopWith(instanceId: string, api: TabtenderApi | null): Promise<void> {
-    await this.launches.get(instanceId)?.catch(() => {})
-    const session = this.sessions.get(instanceId)
-    if (!session) return
-    this.forget(instanceId)
-    if (api) await this.end(api, session.id)
-  }
-
   /** End a session: Tab Tender shuts the browser down cleanly, and its profile stays for the next one. */
-  private async end(api: TabtenderApi, sessionId: string): Promise<void> {
+  private async end(api: TabtenderApi, sessionId: string): Promise<ReleaseOutcome> {
     try {
       await api.deleteSession(sessionId)
       console.log(`[TabtenderProvider] Ended session ${sessionId}`)
+      return 'released'
     } catch (error) {
       console.error(`[TabtenderProvider] Error ending session ${sessionId}:`, error)
+      return error instanceof TabtenderApiError ? releaseOutcomeOf(error.status) : 'failed'
     }
-  }
-
-  async stopAll(): Promise<void> {
-    const instanceIds = Array.from(this.sessions.keys())
-    if (instanceIds.length === 0) return
-    // One read for the whole batch.
-    const api = apiFrom(await getSettings())
-    await Promise.all(instanceIds.map((id) => this.stopWith(id, api)))
-  }
-
-  isRunning(instanceId?: string): boolean {
-    if (instanceId) {
-      return this.sessions.has(instanceId)
-    }
-    return this.sessions.size > 0
   }
 }
