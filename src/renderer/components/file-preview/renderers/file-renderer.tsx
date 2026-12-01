@@ -1,4 +1,4 @@
-import { Suspense } from 'react'
+import { Suspense, type RefObject } from 'react'
 import { Loader2 } from 'lucide-react'
 import { MarkdownRenderer } from './markdown-renderer'
 import { TextRenderer } from './text-renderer'
@@ -13,7 +13,9 @@ import { lazyWithReload } from '@renderer/lib/lazy-with-reload'
 
 const XlsxRenderer = lazyWithReload(() => import('./xlsx-renderer').then(m => ({ default: m.XlsxRenderer })))
 const PdfRenderer = lazyWithReload(() => import('./pdf-renderer').then(m => ({ default: m.PdfRenderer })))
+const DocxRenderer = lazyWithReload(() => import('./docx-renderer').then(m => ({ default: m.DocxRenderer })))
 const ArchiveRenderer = lazyWithReload(() => import('./archive-renderer').then(m => ({ default: m.ArchiveRenderer })))
+const PptxRenderer = lazyWithReload(() => import('./pptx-renderer').then(m => ({ default: m.PptxRenderer })))
 
 export const LAZY_FALLBACK = (
   <div className="flex items-center justify-center py-12">
@@ -26,6 +28,7 @@ interface FileRendererProps {
   fileUrl: string
   agentSlug?: string
   downloadUrl?: string
+  scrollPane?: RefObject<HTMLElement | null>
   pdfPage: number
   onPdfPageChange: (page: number) => void
 }
@@ -35,6 +38,7 @@ export function FileRenderer({
   fileUrl,
   agentSlug = '',
   downloadUrl,
+  scrollPane,
   pdfPage,
   onPdfPageChange,
 }: FileRendererProps) {
@@ -61,11 +65,29 @@ export function FileRenderer({
     case 'image':
       return <ImageRenderer key={filePath} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
 
+    case 'pptx':
+      return (
+        <Suspense fallback={LAZY_FALLBACK}>
+          <PptxRenderer key={`${filePath}:${fileUrl}`} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
+        </Suspense>
+      )
+
     case 'video':
       return <VideoRenderer key={`${filePath}:${fileUrl}`} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
 
     case 'audio':
       return <AudioRenderer key={`${filePath}:${fileUrl}`} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
+
+    case 'docx':
+      return (
+        <Suspense fallback={LAZY_FALLBACK}>
+          <DocxRenderer
+            key={`${filePath}:${fileUrl}`}
+            url={fileUrl} filePath={filePath} agentSlug={agentSlug}
+            scrollPane={scrollPane}
+          />
+        </Suspense>
+      )
 
     case 'pdf':
       return (
