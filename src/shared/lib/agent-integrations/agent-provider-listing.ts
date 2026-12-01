@@ -1,6 +1,6 @@
 import { agentIntegrationRegistry } from './registry'
 import { requiresRelay, supportedTransports } from './transport'
-import { getWebhookRelay } from '../webhook-relay'
+import { webhookRelayAccess } from '../webhook-relay/relay-access'
 import { findProvisioner } from '../team-directory/provisioning'
 
 export interface AgentProviderListing {
@@ -15,7 +15,7 @@ export interface AgentProviderListing {
 
 /** Every integration provider, with how an agent sets it up on this host or why it can't. */
 export async function listAgentIntegrationProviders(): Promise<{ providers: AgentProviderListing[]; webhookRelay: boolean }> {
-  const webhookRelay = getWebhookRelay().snapshot().available
+  const webhookRelay = (await webhookRelayAccess().snapshot()).available
   const providers = await Promise.all(agentIntegrationRegistry.listDefinitions().map(async (definition): Promise<AgentProviderListing> => {
     const { provider, name } = definition
     const setup = agentIntegrationRegistry.getProvider(provider).setup
