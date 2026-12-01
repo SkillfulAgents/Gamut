@@ -59,7 +59,9 @@ interface CrossedError {
   message: string
   /** What the class adds to an Error: a reason, a status, the text left unsent. */
   fields: Record<string, unknown>
-  cause?: string
+  /** Where it was thrown, in the task manager object: an error report keeps pointing there. */
+  stack?: string
+  cause?: { name: string; message: string; stack?: string }
   issues?: z.core.$ZodIssue[]
 }
 
@@ -73,16 +75,22 @@ function crossError(error: unknown): CrossedError {
     name: error.name,
     message: error.message,
     fields: { ...error },
-    ...(error.cause === undefined ? {} : { cause: error.cause instanceof Error ? error.cause.message : String(error.cause) }),
+    stack: error.stack,
+    ...(error.cause === undefined ? {} : { cause: crossCause(error.cause) }),
     ...(error instanceof z.ZodError ? { issues: error.issues } : {}),
   }
 }
 
+function crossCause(cause: unknown): NonNullable<CrossedError['cause']> {
+  return cause instanceof Error ? { name: cause.name, message: cause.message, stack: cause.stack } : { name: 'Error', message: String(cause) }
+}
+
 function crossedError(crossed: CrossedError): Error {
   if (crossed.issues) return new z.ZodError(crossed.issues)
-  const error = new Error(crossed.message, crossed.cause === undefined ? undefined : { cause: new Error(crossed.cause) })
+  const cause = crossed.cause && Object.assign(new Error(crossed.cause.message), { name: crossed.cause.name }, crossed.cause.stack ? { stack: crossed.cause.stack } : {})
+  const error = new Error(crossed.message, cause ? { cause } : undefined)
   if (crossed.type && Object.hasOwn(CARRIED_ERRORS, crossed.type)) Object.setPrototypeOf(error, CARRIED_ERRORS[crossed.type].prototype)
-  return Object.assign(error, crossed.fields, { name: crossed.name })
+  return Object.assign(error, crossed.fields, { name: crossed.name }, crossed.stack ? { stack: crossed.stack } : {})
 }
 
 /** One call, served in the task manager object (TaskManagerDurableObject.callService). */
