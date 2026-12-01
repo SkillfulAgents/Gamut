@@ -122,7 +122,7 @@ const draftShape = {
   replacesRuleId: z.string().optional().describe('Set to update an existing rule (creates its next version) instead of adding a new one'),
 }
 
-export const createApiRuleTool = tool(
+export const makeCreateApiRuleTool = (getCallerSessionId: () => string) => tool(
   'create_api_rule',
   `Propose a rule for a connected account (API) that lets matching requests skip the user's review, or requires review for them. The user must approve it before it is saved.
 
@@ -130,10 +130,10 @@ ${SEMANTICS}
 
 ${API_INPUT}`,
   { accountId: z.string().describe('Connected account id (from your connected accounts)'), ...draftShape },
-  async ({ accountId, ...draft }, extra) => jsonResult(await proposeAndWait('create', { kind: 'api', targetId: accountId, ...draft }, signalOf(extra))),
+  async ({ accountId, ...draft }, extra) => jsonResult(await proposeAndWait('create', { kind: 'api', targetId: accountId, ...draft, _callerSessionId: getCallerSessionId() }, signalOf(extra))),
 )
 
-export const createMcpRuleTool = tool(
+export const makeCreateMcpRuleTool = (getCallerSessionId: () => string) => tool(
   'create_mcp_rule',
   `Propose a rule for a remote MCP server that lets matching tool calls skip the user's review, or requires review for them. The user must approve it before it is saved.
 
@@ -141,7 +141,7 @@ ${SEMANTICS}
 
 ${MCP_INPUT}`,
   { mcpId: z.string().describe('Remote MCP server id (from REMOTE_MCPS)'), ...draftShape },
-  async ({ mcpId, ...draft }, extra) => jsonResult(await proposeAndWait('create', { kind: 'mcp', targetId: mcpId, ...draft }, signalOf(extra))),
+  async ({ mcpId, ...draft }, extra) => jsonResult(await proposeAndWait('create', { kind: 'mcp', targetId: mcpId, ...draft, _callerSessionId: getCallerSessionId() }, signalOf(extra))),
 )
 
 export const listProxyRulesTool = tool(
@@ -151,9 +151,9 @@ export const listProxyRulesTool = tool(
   async (args) => jsonResult(await callRulesHost('list', args)),
 )
 
-export const deleteProxyRuleTool = tool(
+export const makeDeleteProxyRuleTool = (getCallerSessionId: () => string) => tool(
   'delete_proxy_rule',
   'Ask the user to delete a rule that applies to your requests. The user must approve; this call blocks until they decide (up to 5 minutes). Never ask to delete a require rule to get a request through.',
   { ruleId: z.string() },
-  async (args, extra) => jsonResult(await proposeAndWait('delete', args, signalOf(extra))),
+  async (args, extra) => jsonResult(await proposeAndWait('delete', { ...args, _callerSessionId: getCallerSessionId() }, signalOf(extra))),
 )

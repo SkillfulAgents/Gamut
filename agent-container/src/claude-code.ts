@@ -1081,7 +1081,7 @@ export class ClaudeCodeProcess extends EventEmitter {
       'agents': createAgentsMcpServer(() => this.sessionId),
       'chat': createChatMcpServer(() => this.sessionId),
       ...(meetingsAvailable(this.availableIntegrationFamilies) ? { 'meetings': createMeetingsMcpServer() } : {}),
-      'rules': createRulesMcpServer(),
+      'rules': createRulesMcpServer(() => this.sessionId),
       ...((this.webSearchProvider || this.webFetchProvider)
         ? { 'web': createWebMcpServer({ search: !!this.webSearchProvider, fetch: !!this.webFetchProvider }) }
         : {}),

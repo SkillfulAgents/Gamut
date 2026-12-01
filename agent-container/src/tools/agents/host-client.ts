@@ -12,7 +12,8 @@ import { xAgentErrorResponseSchema } from './host-response-schemas'
 
 export interface XAgentCallOptions {
   // Calling Claude session ID. The host uses this to enforce policies that depend
-  // on per-session state (e.g. blocking already-invoked sessions from re-invoking).
+  // on per-session state (e.g. blocking already-invoked sessions from re-invoking),
+  // and to show a review card in that session and its chat.
   // Passed under reserved key `_callerSessionId` in the request body.
   callerSessionId?: string
 }
