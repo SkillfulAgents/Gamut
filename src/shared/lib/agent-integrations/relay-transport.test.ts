@@ -1,12 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../services/platform-auth-service', () => ({ getStoredPlatformMemberId: () => null }))
 vi.mock('../services/webhook-trigger-service', () => ({ resolvePlatformMemberForCandidates: async () => null }))
+vi.mock('../error-reporting', () => ({ captureException: vi.fn() }))
+vi.mock('./agent-integration-manager', () => ({ agentIntegrationManager: {} }))
 
 import { createFakeWebhookRelay, type FakeWebhookRelay } from '../webhook-relay/testing/fake-webhook-relay'
 import type { RelayEvent } from '../webhook-relay'
-import { IntegrationRelays, relayAcceptResult } from './relay-transport'
+import { captureException } from '../error-reporting'
+import { setIntegrationConnections, type IntegrationConnections } from './integration-connections'
+import { IntegrationRelays, relayAcceptResult, releaseIntegrationTransport } from './relay-transport'
 import { readIntegrationRelay, requiresRelay } from './transport'
+import type { AgentIntegrationRecord } from './types'
 
 const binding = { endpointId: 'whep_one', url: 'https://relay.test/v1/hooks/whep_one', scope: 'sub_owner' }
 const event = (id: string): RelayEvent => ({ id, endpointId: 'whep_one', type: 'CUSTOM_WEBHOOK', payload: {}, createdAt: '' })
@@ -74,6 +79,29 @@ describe('IntegrationRelays', () => {
 
     expect(relay.consumers.has('integration:int-1')).toBe(false)
     expect(await registration.accept([event('whe_1')])).toBe('discard')
+  })
+})
+
+describe('releaseIntegrationTransport', () => {
+  const record = { id: 'int-1', provider: 'slack', config: '{"botToken":"x"}' } as AgentIntegrationRecord
+  afterEach(() => setIntegrationConnections(null))
+
+  it("ends the integration's registration through the connections a deployment set", async () => {
+    const removeRelayRegistration = vi.fn(async (_id: string) => {})
+    setIntegrationConnections({ removeRelayRegistration } as unknown as IntegrationConnections)
+
+    await releaseIntegrationTransport(record)
+
+    expect(removeRelayRegistration).toHaveBeenCalledExactlyOnceWith('int-1')
+  })
+
+  it('reports connections that cannot be reached, and does not block the deletion', async () => {
+    const unreachable = new Error('Network connection lost.')
+    setIntegrationConnections({ removeRelayRegistration: async () => { throw unreachable } } as unknown as IntegrationConnections)
+
+    await expect(releaseIntegrationTransport(record)).resolves.toBeUndefined()
+
+    expect(captureException).toHaveBeenCalledExactlyOnceWith(unreachable, expect.objectContaining({ extra: { integrationId: 'int-1', provider: 'slack' } }))
   })
 })
 
