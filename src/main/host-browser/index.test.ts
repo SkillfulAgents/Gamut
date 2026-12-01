@@ -23,7 +23,7 @@ const h = vi.hoisted(() => {
       }
     }
   }
-  return { created, makeProviderClass }
+  return { created, makeProviderClass, stopRecorded: vi.fn(async () => {}) }
 })
 
 vi.mock('./chrome-provider', () => ({
@@ -36,7 +36,9 @@ vi.mock('./platform-provider', () => ({
   PlatformBrowserProvider: h.makeProviderClass('platform', () => false),
 }))
 vi.mock('./steel-provider', () => ({
-  SteelProvider: h.makeProviderClass('steel', () => false),
+  SteelProvider: class extends h.makeProviderClass('steel', () => false) {
+    stopRecorded = h.stopRecorded
+  },
 }))
 vi.mock('./tabtender-provider', () => ({
   TabtenderProvider: h.makeProviderClass('tabtender', () => false),
@@ -50,7 +52,7 @@ vi.mock('@shared/lib/config/settings', () => ({
 import { stopInstanceOnAllProviders } from './index'
 
 describe('stopInstanceOnAllProviders', () => {
-  it('stops a running instance on a non-active provider and skips idle providers', async () => {
+  it('stops every shared provider under its lease and each running local browser', async () => {
     await stopInstanceOnAllProviders('agent1')
 
     const chrome = h.created.find((p) => p.id === 'chrome')!
@@ -62,11 +64,13 @@ describe('stopInstanceOnAllProviders', () => {
     expect(chrome.stop).toHaveBeenCalledWith('agent1')
     expect(browserbase.stop).not.toHaveBeenCalled()
     expect(platform.stop).not.toHaveBeenCalled()
+    expect(h.stopRecorded).toHaveBeenCalledWith('agent1')
+    expect(steel.isRunning).not.toHaveBeenCalled()
     expect(steel.stop).not.toHaveBeenCalled()
     expect(tabtender.stop).not.toHaveBeenCalled()
   })
 
-  it('is a no-op for an instance no provider is running', async () => {
+  it('leaves idle local browsers alone', async () => {
     await stopInstanceOnAllProviders('agent-unknown')
     for (const provider of h.created) {
       expect(provider.stop).not.toHaveBeenCalledWith('agent-unknown')

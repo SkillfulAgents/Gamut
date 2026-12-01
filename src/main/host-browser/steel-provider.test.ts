@@ -51,6 +51,7 @@ vi.mock('./context-map-store', () => ({
   },
 }))
 
+import { appState, closeAppState, initializeLocalAppState } from '@shared/lib/app-state'
 import {
   SteelProvider,
   planTimeoutCapFrom,
@@ -58,6 +59,7 @@ import {
   STEEL_PROFILE_SAVE_WAIT_MS,
   STEEL_SESSION_TIMEOUT_MS,
 } from './steel-provider'
+import { DownloadsUnsupportedError, SessionNotOwnedError } from './downloads'
 
 interface FakeSession { id: string; status: string; profileId?: string; body: Record<string, unknown> }
 interface FakeProfile { status: 'READY' | 'UPLOADING'; sourceSessionId: string | null }
@@ -78,6 +80,9 @@ class FakeSteel {
   /** While set, release requests wait for it: a release in flight. */
   releaseGate: Promise<void> | null = null
   releases: string[] = []
+  /** Each session's `/files`: uploads and the browser's downloads, kept after the session ends. */
+  files = new Map<string, Array<{ path: string; bytes: Buffer }>>()
+  fileReads: string[] = []
   staleLoads = 0
   private tokens = 0
 
@@ -168,7 +173,26 @@ class FakeSteel {
       const session = this.sessions.get(get[1])
       return session ? Response.json(this.wire(session)) : Response.json({ code: 'not_found' }, { status: 404 })
     }
+    const listFiles = pathname.match(/^\/v1\/sessions\/([^/]+)\/files$/)
+    if (method === 'GET' && listFiles) {
+      // Newest first while the session runs.
+      const files = [...(this.files.get(listFiles[1]) ?? [])].reverse()
+      return Response.json({ data: files.map((f) => ({ path: f.path, size: f.bytes.length, lastModified: '2026-11-27T20:00:00Z' })) })
+    }
+    const readFile = pathname.match(/^\/v1\/sessions\/([^/]+)\/files\/(.+)$/)
+    if (method === 'GET' && readFile) {
+      // Steel takes the path without its `/files/` prefix.
+      const wanted = `/files/${decodeURIComponent(readFile[2])}`
+      this.fileReads.push(readFile[2])
+      const file = this.files.get(readFile[1])?.find((f) => f.path === wanted)
+      return file ? new Response(new Uint8Array(file.bytes)) : Response.json({ code: 'file_not_found' }, { status: 404 })
+    }
     return Response.json({ code: 'unexpected', message: `${method} ${pathname}` }, { status: 500 })
+  }
+
+  /** The browser of a session saved a file into its `/files`. */
+  save(sessionId: string, name: string, content: string) {
+    this.files.set(sessionId, [...(this.files.get(sessionId) ?? []), { path: `/files/${name}`, bytes: Buffer.from(content) }])
   }
 }
 
@@ -194,6 +218,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/** The app restarts: its in-memory AppState has forgotten which session each agent has. */
+async function restartApp(): Promise<SteelProvider> {
+  await closeAppState()
+  await initializeLocalAppState()
+  return new SteelProvider()
+}
+
 describe('detect', () => {
   it('is available with an API key and not without', async () => {
     expect(await new SteelProvider().detect()).toMatchObject({ id: 'steel', available: true })
@@ -212,7 +243,7 @@ describe('launch', () => {
     expect(steel.creates.at(-1)).toMatchObject({ persistProfile: true, timeout: 900_000 })
     expect(steel.creates.at(-1)).not.toHaveProperty('profileId')
     expect(h.watch).toHaveBeenLastCalledWith('agent-a', info.cdpUrl)
-    expect(provider.isRunning('agent-a')).toBe(true)
+    expect(await provider.isRunning('agent-a')).toBe(true)
   })
 
   it('asks for the long timeout first and settles for the plan cap Steel names, once per launch', async () => {
@@ -286,7 +317,7 @@ describe('launch', () => {
     await before.launch('agent-a', {}, 'agent-a')
     await before.stop('agent-a')
     await before.launch('agent-a', {}, 'agent-a') // session-2 loads the saved profile and stays live
-    const restarted = new SteelProvider()
+    const restarted = await restartApp()
     const info = await restarted.launch('agent-a', {}, 'agent-a')
     expect(info.cdpUrl).toContain('sessionId=session-2')
     expect(steel.sessions.size).toBe(2)
@@ -296,7 +327,7 @@ describe('launch', () => {
 
   it("uses the profile's first session again after a restart while it still holds the profile", async () => {
     await new SteelProvider().launch('agent-a', {}, 'agent-a')
-    const info = await new SteelProvider().launch('agent-a', {}, 'agent-a')
+    const info = await (await restartApp()).launch('agent-a', {}, 'agent-a')
     expect(info.cdpUrl).toContain('sessionId=session-1')
     expect(steel.sessions.size).toBe(1)
   })
@@ -323,9 +354,10 @@ describe('launch', () => {
     let open!: () => void
     steel.releaseGate = new Promise((resolve) => { open = resolve })
     const stopping = provider.stop('agent-a')
-    await vi.waitFor(() => expect(provider.isRunning('agent-a')).toBe(false))
-    // The release is in flight and session-1 still answers live.
-    const launching = provider.launch('agent-a', {}, 'agent-a')
+    await vi.waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalledWith(expect.stringContaining('/session-1/release'), expect.anything()))
+    // The release is in flight and session-1 still answers live: it stays recorded until Steel answers.
+    expect(await provider.isRunning('agent-a')).toBe(true)
+    const launching = new SteelProvider().launch('agent-a', {}, 'agent-a')
     await new Promise((resolve) => setTimeout(resolve, 50))
     open()
     steel.releaseGate = null
@@ -419,7 +451,7 @@ describe('stop', () => {
     await provider.stopAll()
     expect(h.reads).toBe(1)
     expect(steel.releases.sort()).toEqual(['session-1', 'session-2', 'session-3'])
-    expect(provider.isRunning()).toBe(false)
+    expect(await provider.isRunning()).toBe(false)
   })
 
   it('releases the session a launch under way creates', async () => {
@@ -428,7 +460,7 @@ describe('stop', () => {
     await provider.stop('agent-a')
     await launch
     expect(steel.releases).toEqual(['session-1'])
-    expect(provider.isRunning('agent-a')).toBe(false)
+    expect(await provider.isRunning('agent-a')).toBe(false)
   })
 
   it('is a no-op for an instance with no browser and no profile', async () => {
@@ -439,13 +471,42 @@ describe('stop', () => {
   it('stops the browser a container kept using across an app restart (live on the profile, unknown here)', async () => {
     await new SteelProvider().launch('agent-a', {}, 'agent-a')
     await new SteelProvider().launch('agent-b', {}, 'agent-b')
-    const restarted = new SteelProvider()
-    expect(restarted.isRunning('agent-a')).toBe(false)
+    const restarted = await restartApp()
+    expect(await restarted.isRunning('agent-a')).toBe(false)
     await restarted.stop('agent-a')
     expect(steel.releases).toEqual(['session-1'])
     expect(steel.sessions.get('session-2')!.status).toBe('live')
     // Its next browser waits for that save, like any other.
     expect((await restarted.launch('agent-a', {}, 'agent-a')).cdpUrl).toContain('session-3')
+  })
+
+  it('keeps the session when its profile save cannot be recorded, so the next browser never loads an old profile', async () => {
+    const provider = new SteelProvider()
+    await provider.launch('agent-a', {}, 'agent-a')
+    await provider.stop('agent-a')
+    await provider.launch('agent-a', {}, 'agent-a') // session-2 loads the saved profile
+    const set = appState().set.bind(appState())
+    vi.spyOn(appState(), 'set').mockImplementationOnce(async () => {
+      throw new Error('AppState is unreachable')
+    }).mockImplementation(set)
+
+    await provider.stop('agent-a')
+    expect(steel.releases).toEqual(['session-1'])
+    expect(await provider.isRunning('agent-a')).toBe(true)
+
+    // The next launch uses the live browser; the next stop releases it.
+    expect((await new SteelProvider().launch('agent-a', {}, 'agent-a')).cdpUrl).toContain('session-2')
+    await new SteelProvider().stop('agent-a')
+    expect(steel.releases).toEqual(['session-1', 'session-2'])
+  })
+
+  it('keeps one handed-over URL per agent, however often another process stops its browser', async () => {
+    const opener = new SteelProvider()
+    for (let i = 0; i < 5; i++) {
+      await opener.launch('agent-a', {}, 'agent-a')
+      await new SteelProvider().stop('agent-a')
+    }
+    expect((opener as unknown as { handedOver: Map<string, unknown> }).handedOver.size).toBe(1)
   })
 
   it("releases nothing when the agent's profile has no live session", async () => {
@@ -454,6 +515,76 @@ describe('stop', () => {
     await provider.stop('agent-a')
     await new SteelProvider().stop('agent-a')
     expect(steel.releases).toEqual(['session-1'])
+  })
+})
+
+describe('downloads', () => {
+  it("reads a download from the session's /files by its guid", async () => {
+    const provider = new SteelProvider()
+    await provider.launch('agent-a', {}, 'agent-a')
+    steel.save('session-1', 'report.csv', 'an earlier report.csv')
+    steel.save('session-1', 'guid-1', 'keyword,volume')
+    const stream = await provider.readDownload('agent-a', 'session-1', { guid: 'guid-1' })
+    expect(await new Response(stream).text()).toBe('keyword,volume')
+    expect(steel.fileReads).toEqual(['guid-1'])
+  })
+
+  it('reads a file by the name a listing gave, never one with the same name as the page gave', async () => {
+    const provider = new SteelProvider()
+    await provider.launch('agent-a', {}, 'agent-a')
+    steel.save('session-1', 'my report.pdf', '%PDF')
+    const stream = await provider.readDownload('agent-a', 'session-1', { guid: 'my report.pdf' })
+    expect(await new Response(stream).text()).toBe('%PDF')
+    expect(steel.fileReads).toEqual(['my%20report.pdf'])
+    // A download not stored yet is not answered with an older file of its name.
+    expect(await provider.readDownload('agent-a', 'session-1', { guid: 'guid-new' })).toBeNull()
+  })
+
+  it("lists the session's files by their names under /files", async () => {
+    const provider = new SteelProvider()
+    await provider.launch('agent-a', {}, 'agent-a')
+    steel.save('session-1', 'guid-1', 'abc')
+    steel.save('session-1', 'notes.txt', 'hello')
+    expect(await provider.listDownloads('agent-a', 'session-1')).toEqual([{ name: 'notes.txt', size: 5 }, { name: 'guid-1', size: 3 }])
+  })
+
+  it('answers null while the file is not there', async () => {
+    const provider = new SteelProvider()
+    await provider.launch('agent-a', {}, 'agent-a')
+    expect(await provider.readDownload('agent-a', 'session-1', { guid: 'guid-1' })).toBeNull()
+  })
+
+  it('needs nothing the launching process kept: a fresh provider reads a released session', async () => {
+    const provider = new SteelProvider()
+    await provider.launch('agent-a', {}, 'agent-a')
+    steel.save('session-1', 'guid-1', 'kept')
+    await provider.stop('agent-a')
+    expect(steel.sessions.get('session-1')!.status).toBe('released')
+    const stream = await new SteelProvider().readDownload('agent-a', 'session-1', { guid: 'guid-1' })
+    expect(await new Response(stream).text()).toBe('kept')
+  })
+
+  it("refuses another agent's session, and one Steel does not know", async () => {
+    const provider = new SteelProvider()
+    await provider.launch('agent-a', {}, 'agent-a')
+    await provider.launch('agent-b', {}, 'agent-b')
+    steel.save('session-1', 'guid-1', 'secret')
+    await expect(provider.readDownload('agent-b', 'session-1', { guid: 'guid-1' })).rejects.toBeInstanceOf(SessionNotOwnedError)
+    await expect(provider.listDownloads('agent-b', 'session-1')).rejects.toBeInstanceOf(SessionNotOwnedError)
+    await expect(provider.readDownload('agent-a', 'session-404', { guid: 'guid-1' })).rejects.toBeInstanceOf(SessionNotOwnedError)
+    await expect(provider.readDownload('agent-c', 'session-1', { guid: 'guid-1' })).rejects.toBeInstanceOf(SessionNotOwnedError)
+    expect(steel.fileReads).toEqual([])
+  })
+
+  it('says so when there is no API key', async () => {
+    h.settings.apiKeys = {}
+    await expect(new SteelProvider().readDownload('agent-a', 'session-1', { guid: 'g' })).rejects.toBeInstanceOf(DownloadsUnsupportedError)
+  })
+
+  it('hands its session id to the container with the CDP URL', async () => {
+    const provider = new SteelProvider()
+    expect(await provider.launch('agent-a', {}, 'agent-a')).toMatchObject({ sessionId: 'session-1' })
+    expect(await provider.launch('agent-a', {}, 'agent-a')).toMatchObject({ sessionId: 'session-1' })
   })
 })
 

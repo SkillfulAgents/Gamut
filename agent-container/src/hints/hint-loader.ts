@@ -12,6 +12,8 @@ export function parseHint(fileName: string, text: string): Hint {
   if (`${meta.name}.md` !== fileName) throw new Error(`Hint ${fileName} must be named "${meta.name}.md"`)
   const content = parts[2].trim()
   if (!content) throw new Error(`Hint ${fileName} has an empty body`)
+  // hint-hook.ts wraps the body in <hint name="…">…</hint>; a closing tag inside would end the block early for transcript parsers.
+  if (content.includes('</hint>')) throw new Error(`Hint ${fileName} body must not contain "</hint>"`)
   return { ...meta, content }
 }
 

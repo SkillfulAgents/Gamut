@@ -1,8 +1,10 @@
 import * as fs from 'fs'
 import * as path from 'path'
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { getActivePage } from './browser-upload'
 import { loadChromium } from './load-chromium'
+import { publishNewFile } from './workspace-file-transfer'
 
 const BrowserDownloadRequestSchema = z.object({
   sessionId: z.string().min(1),
@@ -29,6 +31,8 @@ interface RunBrowserDownloadOptions {
   getConnectionUrl: () => string
   getActiveTargetUrl: () => Promise<string | null>
   urlsMatch: (left: string, right: string) => boolean
+  /** Register the temporary tab before its navigation can start an attachment download. */
+  onDownloadFrame?: (frameId: string) => void | Promise<void>
   /** Override for tests — defaults to /workspace/downloads */
   downloadsDir?: string
 }
@@ -169,24 +173,28 @@ export function parseDataUrl(url: string): { buffer: Buffer; contentType: string
   }
 }
 
-/**
- * Write the buffer into the downloads dir without clobbering existing files:
- * `wx` creation with a `-1`, `-2`, ... suffix on collision.
- */
-export async function writeDownloadFile(dir: string, filename: string, buffer: Buffer): Promise<string> {
+/** Stage the bytes once, then claim a free filename. A broken stream never publishes a partial download. */
+export async function writeDownloadFile(dir: string, filename: string, source: Buffer | AsyncIterable<Uint8Array>): Promise<string> {
   await fs.promises.mkdir(dir, { recursive: true })
   const ext = path.extname(filename)
   const stem = filename.slice(0, filename.length - ext.length)
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const candidate = path.join(dir, attempt === 0 ? filename : `${stem}-${attempt}${ext}`)
+  const staged = path.join(dir, `.download-${randomUUID()}.tmp`)
+  const handle = await fs.promises.open(staged, 'wx')
+  try {
     try {
-      await fs.promises.writeFile(candidate, buffer, { flag: 'wx' })
-      return candidate
-    } catch (error: unknown) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error
+      await fs.promises.writeFile(handle, source)
+    } finally {
+      await handle.close()
     }
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const candidate = path.join(dir, attempt === 0 ? filename : `${stem}-${attempt}${ext}`)
+      if (await publishNewFile(staged, candidate)) return candidate
+    }
+    throw new Error(`Could not find a free filename for ${filename} in ${dir}`)
+  } catch (error) {
+    await fs.promises.rm(staged, { force: true })
+    throw error
   }
-  throw new Error(`Could not find a free filename for ${filename} in ${dir}`)
 }
 
 interface FetchedResource {
@@ -216,7 +224,7 @@ function primaryContentType(headerValue: string | null | undefined): string | nu
  */
 export async function fetchResourceViaBrowser(
   url: string,
-  options: Pick<RunBrowserDownloadOptions, 'getConnectionUrl' | 'getActiveTargetUrl' | 'urlsMatch'>
+  options: Pick<RunBrowserDownloadOptions, 'getConnectionUrl' | 'getActiveTargetUrl' | 'urlsMatch' | 'onDownloadFrame'>
 ): Promise<FetchedResource> {
   const scheme = url.split(':')[0]?.toLowerCase()
 
@@ -259,6 +267,15 @@ export async function fetchResourceViaBrowser(
 
     const page = await context.newPage()
     try {
+      if (options.onDownloadFrame) {
+        const cdp = await context.newCDPSession(page)
+        try {
+          const { frameTree } = await cdp.send('Page.getFrameTree')
+          await options.onDownloadFrame(frameTree.frame.id)
+        } finally {
+          await cdp.detach()
+        }
+      }
       const response = await page.goto(url, { waitUntil: 'commit', timeout: 30000 })
       if (!response) throw new Error('Navigation returned no response')
       if (response.status() >= 400) {

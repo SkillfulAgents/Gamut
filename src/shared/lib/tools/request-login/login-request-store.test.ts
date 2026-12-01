@@ -35,7 +35,7 @@ describe('login request store', () => {
   it('returns to idle with the error, so the user can retry', async () => {
     const key = loginRequestKey('agent', 's1', 'tu-2')
     await runLoginAction(key, 'fill', async () => { throw new Error('The browser is unavailable') })
-    expect(getLoginRequestState(key)).toEqual({ status: 'idle', error: 'The browser is unavailable' })
+    expect(getLoginRequestState(key)).toEqual({ status: 'idle', failedAction: 'fill', error: 'The browser is unavailable' })
     await expect(runLoginAction(key, 'fill', async () => ({ status: 'declined' as const }))).resolves.toEqual({ status: 'declined' })
   })
 
