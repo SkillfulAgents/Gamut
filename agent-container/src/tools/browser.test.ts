@@ -573,6 +573,10 @@ describe('SUP-1265 tools', () => {
     expect((await toolNamed('browser_frame').handler({ target: '@e12' })).content[0].text)
       .toBe('Selected frame @e12 — https://js.stripe.com/v3/card.html. browser_snapshot, browser_read, browser_eval and browser_wait now act inside it; browser_frame("main") returns to the page.')
     expect(bodies[1]).toMatchObject({ target: '@e12' })
+    // A frame inside the one selected: the whole path.
+    answer = { success: true, target: 'iframe.x', path: '#outer › iframe.x', url: 'https://shop.test/nested.html', title: 'Nested' }
+    expect((await toolNamed('browser_frame').handler({ target: 'iframe.x' })).content[0].text)
+      .toBe('Selected frame #outer › iframe.x — https://shop.test/nested.html · "Nested". browser_snapshot, browser_read, browser_eval and browser_wait now act inside it; browser_frame("main") returns to the page.')
     answer = { success: true, main: true, url: 'https://shop.test/checkout', title: 'Checkout' }
     expect((await toolNamed('browser_frame').handler({ target: 'main' })).content[0].text)
       .toBe('Back on the page: https://shop.test/checkout. browser_snapshot, browser_read, browser_eval and browser_wait act on the page again.')

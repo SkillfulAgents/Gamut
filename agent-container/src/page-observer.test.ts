@@ -19,7 +19,7 @@ type FakeEl = {
   labelledby?: string | null; heading?: string | null; matchesPopover?: boolean
   placeholder?: string | null; name?: string | null; labels?: Array<{ innerText: string }>
   checkVisibility?: boolean; type?: string; value?: string; isContentEditable?: boolean; checked?: boolean
-  src?: string; title?: string; sameOrigin?: boolean
+  src?: string; title?: string; sameOrigin?: boolean; fixed?: boolean; visibility?: string
   attrs?: Record<string, string>
 }
 function el(o: FakeEl) {
@@ -38,7 +38,8 @@ function el(o: FakeEl) {
     title: o.title ?? '',
     src: o.src ?? '',
     labels: o.labels,
-    offsetParent: o.visible === false ? null : {},
+    offsetParent: o.visible === false || o.fixed ? null : {},
+    computedVisibility: o.visibility ?? 'visible',
     ...(o.checkVisibility !== undefined ? { checkVisibility: () => o.checkVisibility } : {}),
     getClientRects: () => (o.visible === false ? [] : [{}]),
     getAttribute: (k: string) => attrs[k] ?? null,
@@ -82,8 +83,9 @@ function makePage(page: Page) {
   }
   const location = { href: page.href ?? 'https://app.com/x', host: 'app.com' }
   const run = (opts: Parameters<typeof observerScript>[0] = {}) => {
-    const fn = new Function('document', 'performance', 'location', 'URL', `return ${observerScript(opts)}`)
-    return JSON.parse(fn(document, performance, location, URL)) as Record<string, unknown>
+    const getComputedStyle = (e: { computedVisibility?: string }) => ({ visibility: e.computedVisibility ?? 'visible' })
+    const fn = new Function('document', 'performance', 'location', 'URL', 'getComputedStyle', `return ${observerScript(opts)}`)
+    return JSON.parse(fn(document, performance, location, URL, getComputedStyle)) as Record<string, unknown>
   }
   return { run, page }
 }
@@ -211,6 +213,23 @@ describe('observerScript', () => {
   it('lists visible iframes with host and origin', () => {
     const { run } = makePage({ sel: { iframe: [el({ src: 'https://js.stripe.com/v3/elements', title: 'Secure payment' }), el({ src: 'https://app.com/inner', sameOrigin: true }), el({ src: 'https://x.com', visible: false })] } })
     expect(run().iframes).toEqual([{ title: 'Secure payment', host: 'js.stripe.com', sameOrigin: false }, { title: '', host: 'app.com', sameOrigin: true }])
+  })
+
+  it('lists a position:fixed frame (a chat widget), which has no offsetParent', () => {
+    // Review of #2262: the chat widget's frame was left out of the list.
+    const { run } = makePage({ sel: { iframe: [el({ src: 'https://chat.test/widget', title: 'Chat', fixed: true }), el({ src: 'https://x.com', visible: false })] } })
+    expect(run().iframes).toEqual([{ title: 'Chat', host: 'chat.test', sameOrigin: false }])
+  })
+
+  it('leaves out a laid-out frame that is visibility:hidden (Stripe\'s controller frames)', () => {
+    const { run } = makePage({ sel: { iframe: [el({ src: 'https://js.stripe.com/v3/controller', fixed: true, visibility: 'hidden' }), el({ src: 'https://js.stripe.com/v3/elements', title: 'Card' })] } })
+    expect(run().iframes.map(f => f.title)).toEqual(['Card'])
+  })
+
+  it('lists a frame that is transparent while it loads', () => {
+    // Stripe's card frame, read on load in the container's Chromium.
+    const { run } = makePage({ sel: { iframe: [el({ src: 'https://js.stripe.com/v3/elements', title: 'Secure card payment input frame', checkVisibility: false })] } })
+    expect(run().iframes.map(f => f.title)).toEqual(['Secure card payment input frame'])
   })
 
   it('reports the accessible name — aria-label, then aria-labelledby, then title — since that is what the tree prints', () => {

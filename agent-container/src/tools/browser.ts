@@ -704,7 +704,7 @@ Refs from browser_snapshot work in any frame without selecting it: browser_click
     target: z
       .string()
       .optional()
-      .describe('The frame: the ref of its Iframe line in browser_snapshot (e.g. "@e12") or a CSS selector for the <iframe> (e.g. \'iframe[title="Secure card payment input frame"]\'); "main" returns to the page; omit to list the frames'),
+      .describe('The frame: the ref of its Iframe line in browser_snapshot (e.g. "@e12") or a CSS selector for the <iframe> (e.g. \'iframe[title="Secure card payment input frame"]\'); "main" returns to the page; omit to list the frames. A selector is looked up inside the frame selected now, a ref anywhere on the page'),
   },
   async (args) => {
     const result = await browserFetch('frame', args.target === undefined ? {} : { target: args.target })
@@ -717,7 +717,8 @@ Refs from browser_snapshot work in any frame without selecting it: browser_click
       text = `Back on the page${typeof data.url === 'string' && data.url ? `: ${data.url}` : ''}. browser_snapshot, browser_read, browser_eval and browser_wait act on the page again.`
     } else {
       const where = typeof data.url === 'string' ? ` — ${data.url}${typeof data.title === 'string' && data.title ? ` · ${JSON.stringify(data.title)}` : ''}` : ''
-      text = `Selected frame ${args.target}${where}. browser_snapshot, browser_read, browser_eval and browser_wait now act inside it; browser_frame("main") returns to the page.`
+      const selected = typeof data.path === 'string' ? data.path : args.target
+      text = `Selected frame ${selected}${where}. browser_snapshot, browser_read, browser_eval and browser_wait now act inside it; browser_frame("main") returns to the page.`
     }
     return { content: [{ type: 'text' as const, text }] }
   }

@@ -23,30 +23,93 @@ export interface FrameEntry {
   sameOrigin: boolean
 }
 
-/** The `Iframe` lines of a tree: their refs and names. */
-export function treeFrameRefs(tree: string): Array<{ ref: string; title: string }> {
-  const out: Array<{ ref: string; title: string }> = []
+/**
+ * The `Iframe` lines of a tree: their refs and names, and whether each is
+ * inside another frame (the snapshot reads into frames, so a frame's own
+ * frames are lines under its line).
+ */
+export function treeFrameRefs(tree: string): Array<{ ref: string; title: string; nested: boolean }> {
+  const out: Array<{ ref: string; title: string; nested: boolean }> = []
+  // The indents of the Iframe lines whose subtree the walk is in.
+  const open: number[] = []
   for (const line of tree.split('\n')) {
+    if (!line.trim()) continue
+    const indent = line.length - line.trimStart().length
+    while (open.length > 0 && indent <= open[open.length - 1]) open.pop()
     const m = /^\s*- iframe(?: "((?:[^"\\]|\\.)*)")?[^\n]*?\bref=(e\d+)/i.exec(line)
-    if (m) out.push({ ref: m[2], title: (m[1] ?? '').replace(/\\(.)/g, '$1').trim() })
+    if (!m) continue
+    out.push({ ref: m[2], title: (m[1] ?? '').replace(/\\(.)/g, '$1').trim(), nested: open.length > 0 })
+    open.push(indent)
   }
   return out
 }
 
 /**
- * The page's visible frames (the observer's, top frame) with the ref of the
- * tree line that has the same name. Two frames of one name share no ref:
- * which line is which is not known. Tree frames the observer did not list
- * (hidden by its visibility test) are left out.
+ * Pairs of indexes into `a` and `b` that are the same item, both lists being
+ * in one order: the longest run of equal names, and between two such pairs
+ * the items of gaps of one length, in order.
+ */
+function alignInOrder(a: string[], b: string[]): Array<[number, number]> {
+  const n = a.length
+  const m = b.length
+  const lcs = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0))
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1])
+    }
+  }
+  const matches: Array<[number, number]> = []
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (a[i] === b[j]) { matches.push([i, j]); i++; j++ } else if (lcs[i + 1][j] >= lcs[i][j + 1]) i++
+    else j++
+  }
+  const pairs: Array<[number, number]> = []
+  let pi = 0
+  let pj = 0
+  for (const [mi, mj] of [...matches, [n, m] as [number, number]]) {
+    if (mi - pi === mj - pj) for (let k = 0; k < mi - pi; k++) pairs.push([pi + k, pj + k])
+    if (mi < n) pairs.push([mi, mj])
+    pi = mi + 1
+    pj = mj + 1
+  }
+  return pairs
+}
+
+/**
+ * The page's frames: the visible ones the observer lists (top frame), each
+ * with the ref of its tree line, and the tree's other top-level frames, which
+ * have a ref and no more (review of #2262: an unnamed srcdoc editor was left
+ * out). A name one frame and one line have pairs them wherever each list has
+ * it; the rest (unnamed frames, names several share) pair in document order,
+ * which both lists follow.
  */
 export function frameInventory(iframes: IframeInfo[], tree: string): FrameEntry[] {
-  const lines = treeFrameRefs(tree)
-  return iframes.filter(f => f.host || f.title).map(f => {
-    const title = f.title.trim()
-    const named = title ? lines.filter(l => l.title === title) : []
-    const sameName = iframes.filter(o => o.title.trim() === title).length
-    return { ref: named.length === 1 && sameName === 1 ? named[0].ref : null, title, host: f.host, sameOrigin: f.sameOrigin }
+  const lines = treeFrameRefs(tree).filter(l => !l.nested)
+  const names = iframes.map(f => f.title.trim())
+  const lineNames = lines.map(l => l.title)
+  const count = (list: string[], name: string) => list.filter(x => x === name).length
+  const lineOf = new Map<number, number>()
+  names.forEach((name, i) => {
+    if (name && count(names, name) === 1 && count(lineNames, name) === 1) lineOf.set(i, lineNames.indexOf(name))
   })
+  const restFrames = names.map((_, i) => i).filter(i => !lineOf.has(i))
+  const pairedLines = new Set(lineOf.values())
+  const restLines = lines.map((_, j) => j).filter(j => !pairedLines.has(j))
+  for (const [x, y] of alignInOrder(restFrames.map(i => names[i]), restLines.map(j => lineNames[j]))) {
+    lineOf.set(restFrames[x], restLines[y])
+    pairedLines.add(restLines[y])
+  }
+  const entries: FrameEntry[] = []
+  iframes.forEach((f, i) => {
+    const j = lineOf.get(i)
+    // An unnamed frame with no address and no tree line: nothing tells it apart or selects it.
+    if (j === undefined && !f.host && !names[i]) return
+    entries.push({ ref: j === undefined ? null : lines[j].ref, title: names[i] || (j === undefined ? '' : lines[j].title), host: f.host, sameOrigin: f.sameOrigin })
+  })
+  lines.forEach((l, j) => {
+    if (!pairedLines.has(j)) entries.push({ ref: l.ref, title: l.title, host: '', sameOrigin: false })
+  })
+  return entries
 }
 
 /** The inventory as the agent reads it: one line per frame, with what selects it. */
@@ -67,15 +130,21 @@ export function formatFrameInventory(entries: FrameEntry[], selected: string | n
   return `${head}\n${lines.join('\n')}${more}`
 }
 
-/** The selected frame's address and title, read inside it; null on the top frame. */
+/**
+ * The selected frame's address and title, read inside it; null on the top
+ * frame. Cut to what the agent is shown, so the answer fits the CLI's output
+ * however long the address: a data: URL of an embedded preview ran past it
+ * (review of #2262).
+ */
 export const FRAME_INFO_SCRIPT =
-  '(window.top === window ? null : JSON.stringify({u:String(location.href),t:String(document.title||"")}))'
+  '(window.top === window ? null : JSON.stringify({u:String(location.href).slice(0,2048),t:String(document.title||"").slice(0,300)}))'
 
 export interface SelectedFrame {
-  /** What the agent selected it with: a ref or a selector. */
+  /** What the agent selected it with: refs and selectors, outermost first. */
   target: string
-  url: string
-  title: string
+  /** Null when the frame did not answer the read: it is still the one selected. */
+  url: string | null
+  title: string | null
 }
 
 /** FRAME_INFO_SCRIPT's answer as the CLI prints it, or null (the top frame, or no answer). */
@@ -111,7 +180,9 @@ export function frameUrlShown(url: string): string {
 
 /** The status line's frame part: where the selected frame is. */
 export function formatFrameLine(frame: SelectedFrame, refCount: number | null): string {
-  const facts = [frameUrlShown(frame.url), frame.title ? JSON.stringify(frame.title.slice(0, 120)) : 'untitled']
+  const facts = frame.url === null
+    ? ['address and title not read']
+    : [frameUrlShown(frame.url), frame.title ? JSON.stringify(frame.title.slice(0, 120)) : 'untitled']
   if (refCount !== null) facts.push(`${refCount} ref${refCount === 1 ? '' : 's'}`)
   return `[frame] ${facts.join(' · ')} — selected with browser_frame (${frame.target}); browser_frame("main") returns to the page`
 }

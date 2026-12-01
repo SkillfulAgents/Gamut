@@ -825,7 +825,7 @@ import { classifyWaitTarget, WAIT_PAGE_PROBE_SCRIPT, parseWaitPageProbe } from '
 /** Budget for the page probe around a wait — independent of the exec ceiling. */
 const WAIT_PAGE_PROBE_TIMEOUT_MS = 3000;
 import { resolveCommittedValue } from './field-value-readback';
-import { topFrameScript, ranInFrame, stepOutOfFrame, atTopFrame } from './top-frame-probe';
+import { topFrameScript, ranInFrame, stepOutOfFrame, atTopFrame, selectFramePath } from './top-frame-probe';
 import { frameTargetOf, nextFramePath, runFrameBatch, sameFramePath, describeFramePath, isFrameRef } from './frame-selection';
 import { frameInventory, formatFrameInventory, formatFrameLine, frameUrlShown, parseFrameInfo, FRAME_INFO_SCRIPT, type SelectedFrame } from './frame-inventory';
 import { capBrowserOutput, redactCdpUrls, describeExecFailure, commandWarnings, cliJsonError, extractScreenshotPath, navigationNetError, navigationLoadTimeoutMs, BROWSER_EXEC_TIMEOUT_MS, MAX_BROWSER_OUTPUT_CHARS, MAX_SNAPSHOT_RAW_CHARS, MAX_BROWSER_ERROR_CHARS } from './browser-output';
@@ -983,15 +983,20 @@ async function observeUrlDigest(s: BrowserSession): Promise<UrlDigest | null> {
 /**
  * The frame the agent selected, read inside it: its address and title. Null
  * when none is selected; a remembered selection the CLI has since dropped (a
- * navigation, a tab change, the frame removed) is forgotten here.
+ * navigation, a tab change, the frame removed) is forgotten here. A frame
+ * that does not answer the read is still the selected one, so what the
+ * routes read and show stays the frame's (review of #2262: browser_read
+ * returned the page around a frame whose answer did not parse).
  */
 async function selectedFrame(s: BrowserSession): Promise<SelectedFrame | null> {
   if (s.framePath.length === 0) return null;
+  const target = describeFramePath(s.framePath);
   const r = await execBrowser(['eval', FRAME_INFO_SCRIPT], s);
-  if (r.exitCode !== 0) return null;
-  const frame = parseFrameInfo(r.stdout, describeFramePath(s.framePath));
-  if (!frame && r.stdout.trim() === 'null') s.framePath = [];
-  return frame;
+  if (r.exitCode === 0 && r.stdout.trim() === 'null') {
+    s.framePath = [];
+    return null;
+  }
+  return (r.exitCode === 0 ? parseFrameInfo(r.stdout, target) : null) ?? { target, url: null, title: null };
 }
 
 /** Run a page-observer script in the session's page (its top frame); null when the page cannot be read. */
@@ -2996,7 +3001,7 @@ async function pageFrames(s: BrowserSession): Promise<string> {
   // tree right after load and both 3 s later. Read again while a named frame
   // has no line yet, a few times.
   let entries = frameInventory(obs.iframes, await readTree());
-  const unlisted = (): boolean => entries.some(e => e.title && !e.ref && obs.iframes.filter(f => f.title.trim() === e.title).length === 1);
+  const unlisted = (): boolean => entries.some(e => e.title && !e.ref);
   for (let attempt = 0; attempt < FRAME_TREE_RETRIES && unlisted(); attempt++) {
     await sleep(FRAME_TREE_RETRY_MS);
     entries = frameInventory(obs.iframes, await readTree());
@@ -3036,6 +3041,7 @@ app.post('/browser/frame', async (c) => {
     }
     // A selector resolves inside the frame selected now, a ref anywhere on
     // the page (frame-selection.ts).
+    const before = s.framePath;
     let r = await execBrowser(['frame', target], s);
     if (r.exitCode !== 0 && isFrameRef(target) && /Unknown ref/.test(r.stdout)) {
       // A snapshot inside a frame replaced the CLI's refs with that frame's:
@@ -3045,17 +3051,25 @@ app.post('/browser/frame', async (c) => {
       s.framePath = [];
       await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
       r = await execBrowser(['frame', target], s);
+      // Not selected: the agent's frames as they were (review of #2262: a
+      // failed switch left the session on the top page).
+      if (r.exitCode !== 0 && before.length > 0 && await selectFramePath(before, (args) => execBrowser(args, s))) s.framePath = before;
     }
     if (r.exitCode !== 0) {
       // What the page has to select instead: facts, not a guess at which.
       return c.json({ error: `${r.stdout}\n${await pageFrames(s)}`, success: false }, 500);
     }
-    const next = nextFramePath(s.framePath, target);
-    if (!sameFramePath(s.framePath, next)) s.trees.reset();
+    const next = nextFramePath(before, target);
+    if (!sameFramePath(before, next)) s.trees.reset();
     s.framePath = next;
     const frame = await selectedFrame(s);
     notifyBrowserAction();
-    return c.json({ success: true, target, ...(frame && { url: frameUrlShown(frame.url), title: frame.title }) });
+    return c.json({
+      success: true,
+      target,
+      ...(next.length > 1 && { path: describeFramePath(next) }),
+      ...(frame && frame.url !== null && { url: frameUrlShown(frame.url), title: frame.title }),
+    });
   } catch (error: any) {
     console.error('[Browser] Error selecting frame:', error);
     return c.json({ error: error.message || 'Failed to select frame' }, 500);

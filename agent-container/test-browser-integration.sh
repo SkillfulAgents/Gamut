@@ -225,6 +225,18 @@ HTML
 docker exec -i "$CONTAINER_NAME" sh -c 'cat > /tmp/fx/nested.html' <<'HTML'
 <!doctype html><html><head><title>Nested doc</title></head><body><p>NESTED</p><input id="n"></body></html>
 HTML
+docker exec -i "$CONTAINER_NAME" sh -c 'cat > /tmp/fx/inv.html' <<'HTML'
+<!doctype html><html><head><title>Inventory</title></head><body><h1>Inventory</h1>
+<iframe srcdoc="<p>Editor body</p><textarea></textarea>" width="300" height="100"></iframe>
+<iframe title="Chat" src="nested.html" style="position:fixed;right:10px;bottom:10px;width:250px;height:150px"></iframe>
+</body></html>
+HTML
+docker exec -i "$CONTAINER_NAME" python3 - <<'PY'
+import urllib.parse
+html = '<h1>Preview heading</h1><p>PREVIEW-BODY</p><!--' + 'x' * 60000 + '-->'
+src = 'data:text/html,' + urllib.parse.quote(html)
+open('/tmp/fx/big.html', 'w').write('<!doctype html><html><head><title>Wrapper</title></head><body><h1>Wrapper heading</h1><iframe id="pv" title="Preview" src="' + src + '" width="400" height="200"></iframe></body></html>')
+PY
 docker exec -d "$CONTAINER_NAME" python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/fx
 docker exec -d "$CONTAINER_NAME" python3 -m http.server 8766 --bind 127.0.0.1 --directory /tmp/fx
 for i in $(seq 1 10); do
@@ -384,6 +396,35 @@ post /browser/snapshot "{$S,\"interactive\":true,\"compact\":true}"
 assert_not_contains "no frame line once back on the page" ".snapshot" '[frame]'
 post_any /browser/frame "{$S,\"target\":\"#no-such-frame\"}"
 assert_contains "an unknown frame is answered with the page's frames" ".error" 'Frames on the page'
+# A selector is looked up inside the selected frame, and a failed switch by
+# ref keeps the frame selected (review of #2262).
+post /browser/open "{$S,\"url\":\"$FX/nest.html\",\"location\":\"container\"}"
+post_any /browser/frame "{$S,\"target\":\"#outer\"}"
+post_any /browser/frame "{$S,\"target\":\"iframe.x\"}"
+assert_contains "browser_frame names the whole path" ".path" '#outer › iframe.x'
+assert_contains "browser_frame selects the frame inside the selected one" ".url" '/nested.html'
+post /browser/snapshot "{$S,\"interactive\":true,\"compact\":true}"
+assert_contains "the frame line is the nested frame's" ".snapshot" '[frame] http://127.0.0.1:8765/nested.html'
+post_any /browser/frame "{$S,\"target\":\"@e999\"}"
+assert_json "an unknown ref is not selected" ".success" "false"
+post_any /browser/eval "{$S,\"script\":\"location.pathname\"}"
+assert_contains "the frame selected before a failed switch stays selected" ".output" '/nested.html'
+post_any /browser/frame "{$S,\"target\":\"main\"}"
+# The frame list keeps frames the page script has no name or address for,
+# and fixed-position ones (review of #2262).
+post /browser/open "{$S,\"url\":\"$FX/inv.html\",\"location\":\"container\"}"
+post_any /browser/frame "{$S}"
+assert_contains "an unnamed srcdoc frame is listed with its ref" ".frames" '- unnamed — browser_frame("@e'
+assert_contains "a position:fixed chat frame is listed with its ref" ".frames" '"Chat" (127.0.0.1:8765) — browser_frame("@e'
+# A frame whose address is longer than the CLI's output (review of #2262).
+post /browser/open "{$S,\"url\":\"$FX/big.html\",\"location\":\"container\"}"
+post_any /browser/frame "{$S,\"target\":\"#pv\"}"
+post_any /browser/read "{$S}"
+assert_contains "browser_read reads a frame with a long data: address" ".text" 'Preview heading'
+assert_not_contains "browser_read leaves the page around it out" ".text" 'Wrapper heading'
+post /browser/snapshot "{$S,\"interactive\":true,\"compact\":true}"
+assert_contains "the snapshot names the frame with a long address" ".snapshot" '[frame] data:text/html'
+post_any /browser/frame "{$S,\"target\":\"main\"}"
 
 post /browser/close "{$S}"
 assert_json "close" ".success" "true"
