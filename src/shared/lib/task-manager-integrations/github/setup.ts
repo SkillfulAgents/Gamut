@@ -97,8 +97,8 @@ Do it yourself instead when the user asks you to, or your browser is already log
       const bot = await githubRequest(`/users/${encodeURIComponent(`${config.app.slug}[bot]`)}`, githubAccountSchema)
       if (bot.type !== 'Bot') throw new IntegrationSetupError('GitHub did not return the app bot identity')
       // Provider registration must not initialize the relay and its runtime dependencies.
-      const { getWebhookRelay } = await import('../../webhook-relay')
-      await getWebhookRelay().updateEndpoint(config.relay.scope, config.relay.endpointId, { verification: {
+      const { webhookRelayAccess } = await import('../../webhook-relay/relay-access')
+      await webhookRelayAccess().updateEndpoint(config.relay.scope, config.relay.endpointId, { verification: {
         algorithm: 'hmac-sha256', encoding: 'hex', header: 'x-hub-signature-256', prefix: 'sha256=', template: '{body}', secret: config.app.webhookSecret,
       } })
       await updateGitHubConfig(row.id, latest => {
