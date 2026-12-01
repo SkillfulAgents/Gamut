@@ -13,6 +13,8 @@ vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({ age
   getConnector: () => ({ getTools: () => [{ name: 'join', exposure: 'both', description: '', inputSchema: {}, execute: manager.join }] }),
 } }))
 vi.mock('@shared/lib/services/agent-integration-service', () => ({ getAgentIntegration: async (id: string) => ({ id }) }))
+const relays = vi.hoisted(() => ({ remove: vi.fn((_id: string) => {}) }))
+vi.mock('@shared/lib/agent-integrations/relay-transport', () => ({ integrationRelays: relays }))
 const relay = vi.hoisted(() => ({ createEndpoint: vi.fn() }))
 vi.mock('@shared/lib/webhook-relay', async (importOriginal) => ({
   ...await importOriginal<typeof import('@shared/lib/webhook-relay')>(),
@@ -51,6 +53,13 @@ describe('the integration connections, from an isolate that does not hold them',
       ['integrations', 'isIntegrationConnected', '["int_1"]'],
       ['integrations', 'integrationTransport', '["int_1"]'],
     ])
+  })
+
+  it("end a deleted integration's relay registration where it is kept", async () => {
+    await cloudflareIntegrationConnections(env).removeRelayRegistration('int_1')
+
+    expect(wire.calls).toEqual([['integrations', 'removeRelayRegistration', '["int_1"]']])
+    expect(relays.remove).toHaveBeenCalledExactlyOnceWith('int_1')
   })
 
   it('run a tool where its connection is', async () => {
