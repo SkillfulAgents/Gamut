@@ -1,24 +1,24 @@
 {
   "storyId": "agent-chat",
   "passed": true,
-  "reason": "Opened agent QA-20261201-040039-kujt, sent \"Hello! What is 2+2?\", and confirmed the reply contains \"4\".",
+  "reason": "Opened the agent QA-20261201-172749-m8cl, confirmed it was idle, sent \"Hello! What is 2+2?\", and verified the reply contains 4.",
   "steps": [
-    "Step 1: Navigated to http://localhost:47891 — the Gamut app loaded with the sidebar listing agents, including QA-20261201-040039-kujt.",
-    "Step 2: Clicked QA-20261201-040039-kujt in the sidebar — its agent page opened at /agents/qa-20261201-040039-kujt-3rrho49cqi.",
-    "Step 3: Checked agent status — the header and sidebar both show \"idle\", so the status check passes.",
-    "Step 4: Typed \"Hello! What is 2+2?\" into the message composer and clicked Send — the app created a session titled \"Basic Arithmetic Question\" and the message appeared in the chat.",
-    "Step 5: Waited for a response — \"2 + 2 = 4.\" was already in the message list when I checked right after sending, and the Send button had returned to disabled, so no extra wait was needed.",
-    "Step 6: Verified the response mentions \"4\" (\"2 + 2 = 4.\") and took a screenshot (step6-response.png) — passes."
+    "Step 1: Navigated to http://localhost:47891 — the Gamut app loaded with the sidebar listing QA-20261201-172750-igom and QA-20261201-172749-m8cl.",
+    "Step 2: Clicked QA-20261201-172749-m8cl in the sidebar — its agent page opened at /agents/qa-20261201-172749-m8cl-m55nr5ar8q.",
+    "Step 3: Checked the agent status — the header and sidebar both show \"idle\", which is one of the accepted statuses.",
+    "Step 4: Typed \"Hello! What is 2+2?\" into the message input. Pressing Enter only added a newline, because the home input's placeholder says cmd+enter sends. I then clicked the Send button, which opened the new session \"Basic Arithmetic Question Check\" with my message in the list.",
+    "Step 5: No wait was needed — the reply \"2 + 2 = 4.\" was already in the message list when I checked, and the status had returned to \"idle\".",
+    "Step 6: Verified the response mentions 4 (\"2 + 2 = 4.\") and took a screenshot of the chat showing the question and answer."
   ],
   "bugs": [],
-  "durationMs": 43412,
-  "sessionId": "2fe89e70-f0d9-42db-992e-f0e2343dec05",
+  "durationMs": 45220,
+  "sessionId": "1395af99-ab51-40bc-ad04-e2708479491c",
   "cost": {
-    "inputTokens": 11428,
-    "outputTokens": 4452,
-    "cacheCreationTokens": 126968,
-    "cacheReadTokens": 459297,
+    "inputTokens": 12025,
+    "outputTokens": 8621,
+    "cacheCreationTokens": 206865,
+    "cacheReadTokens": 476406,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.238328
+    "totalCostUsd": 0.361352
   }
 }

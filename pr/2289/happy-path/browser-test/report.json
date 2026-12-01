@@ -1,24 +1,23 @@
 {
   "storyId": "browser-test",
   "passed": true,
-  "reason": "Agent QA-20261201-040040-lmxr: opened it from the sidebar, sent \"Open a browser and go to https://example.com. Tell me the page title.\", and confirmed the reply names \"Example Domain\".",
+  "reason": "Sent the browser-use prompt to agent QA-20261201-172750-igom and verified the reply reports the page title \"Example Domain\".",
   "steps": [
-    "Navigated to http://localhost:47891 — the Gamut home page loaded with the \"QA-20261201-040040-lmxr\" agent listed under \"Your Agents\".",
-    "Clicked the QA-20261201-040040-lmxr entry in the sidebar — its agent page opened with an empty \"How can I help?\" composer. Screenshot taken.",
-    "Typed the message and pressed Enter — the message stayed in the home composer and was not sent. Clicked the Send button — a new session \"Browser Page Title Check\" opened, showing the sent message and \"Working...\" with a ToolSearch tool card. Screenshots taken before and after sending.",
-    "Waited up to 180 seconds for \"Example Domain\" — it appeared well within the limit. The agent went idle after \"Worked for 6s · 3 tool calls\".",
-    "Verified the reply: \"The page title of https://example.com is \"Example Domain\". The page loaded normally, and I closed the browser afterward.\" The text matches the expected title. Screenshot taken.",
-    "Minor observation, not counted as a bug: the home composer placeholder says \"Press cmd+enter to send\", so plain Enter not sending matches that hint. The session composer footer says \"↵ Send\", so the two composers give different keyboard hints."
+    "Step 1: Navigated to http://localhost:47891. The Gamut app loaded with the sidebar listing QA-20261201-172750-igom and QA-20261201-172749-m8cl. Screenshot taken.",
+    "Step 2: Clicked QA-20261201-172750-igom in the sidebar. The agent page at /agents/qa-20261201-172750-igom-henjmm4fnu opened with status \"idle\" and an empty message input. Screenshot taken (step1-navigate-sidebar.png).",
+    "Step 3: Typed \"Open a browser and go to https://example.com. Tell me the page title.\" into the message box. The text appeared correctly and the send button enabled. Screenshot taken (step3-message-typed.png). I then pressed Meta+Enter to send, since I did not have a ref for the send button. The message was submitted: the input cleared, the send button showed a spinner, and the message appeared in the session as \"Browser Page Title Check\".",
+    "Step 4: Waited up to 180 seconds for the text \"Example Domain\". It appeared well within the limit. The turn showed \"Worked for 5s · 3 tool calls\", and the agent status returned to idle.",
+    "Step 5: The agent's reply reads: 'The page title is \"Example Domain\". The page at https://example.com loaded normally, and I closed the browser afterward.' This satisfies the check. Screenshot taken (step5-response-example-domain.png)."
   ],
   "bugs": [],
-  "durationMs": 83024,
-  "sessionId": "f54ce590-6175-46ce-b1d3-b1df65dc3590",
+  "durationMs": 70942,
+  "sessionId": "bed0335b-a8a0-4628-a65e-7f9684170fb7",
   "cost": {
-    "inputTokens": 8486,
-    "outputTokens": 8089,
-    "cacheCreationTokens": 145301,
-    "cacheReadTokens": 772835,
+    "inputTokens": 7852,
+    "outputTokens": 5947,
+    "cacheCreationTokens": 143780,
+    "cacheReadTokens": 614905,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.307841
+    "totalCostUsd": 0.278803
   }
 }

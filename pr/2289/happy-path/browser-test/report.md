@@ -1,8 +1,9 @@
 [TEST_PASS]
-[REASON] Agent QA-20261201-040040-lmxr: opened it from the sidebar, sent "Open a browser and go to https://example.com. Tell me the page title.", and confirmed the reply names "Example Domain".
-[STEP] Navigated to http://localhost:47891 — the Gamut home page loaded with the "QA-20261201-040040-lmxr" agent listed under "Your Agents".
-[STEP] Clicked the QA-20261201-040040-lmxr entry in the sidebar — its agent page opened with an empty "How can I help?" composer. Screenshot taken.
-[STEP] Typed the message and pressed Enter — the message stayed in the home composer and was not sent. Clicked the Send button — a new session "Browser Page Title Check" opened, showing the sent message and "Working..." with a ToolSearch tool card. Screenshots taken before and after sending.
-[STEP] Waited up to 180 seconds for "Example Domain" — it appeared well within the limit. The agent went idle after "Worked for 6s · 3 tool calls".
-[STEP] Verified the reply: "The page title of https://example.com is "Example Domain". The page loaded normally, and I closed the browser afterward." The text matches the expected title. Screenshot taken.
-[STEP] Minor observation, not counted as a bug: the home composer placeholder says "Press cmd+enter to send", so plain Enter not sending matches that hint. The session composer footer says "↵ Send", so the two composers give different keyboard hints.
+[REASON] Sent the browser-use prompt to agent QA-20261201-172750-igom and verified the reply reports the page title "Example Domain".
+[STEP] Step 1: Navigated to http://localhost:47891. The Gamut app loaded with the sidebar listing QA-20261201-172750-igom and QA-20261201-172749-m8cl. Screenshot taken.
+[STEP] Step 2: Clicked QA-20261201-172750-igom in the sidebar. The agent page at /agents/qa-20261201-172750-igom-henjmm4fnu opened with status "idle" and an empty message input. Screenshot taken (step1-navigate-sidebar.png).
+[STEP] Step 3: Typed "Open a browser and go to https://example.com. Tell me the page title." into the message box. The text appeared correctly and the send button enabled. Screenshot taken (step3-message-typed.png). I then pressed Meta+Enter to send, since I did not have a ref for the send button. The message was submitted: the input cleared, the send button showed a spinner, and the message appeared in the session as "Browser Page Title Check".
+[STEP] Step 4: Waited up to 180 seconds for the text "Example Domain". It appeared well within the limit. The turn showed "Worked for 5s · 3 tool calls", and the agent status returned to idle.
+[STEP] Step 5: The agent's reply reads: 'The page title is "Example Domain". The page at https://example.com loaded normally, and I closed the browser afterward.' This satisfies the check. Screenshot taken (step5-response-example-domain.png).
+
+No bugs found. The only console output was four WebGL GL Driver warnings, with 0 errors. I did not check the browser preview panel or the browser tool-call cards, since those were outside the five listed steps.
