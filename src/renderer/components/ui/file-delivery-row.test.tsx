@@ -59,7 +59,7 @@ describe('FileDeliveryRow', () => {
   )
 
   // Nothing to show for these, so downloading is the only useful action.
-  it.each(['sheet.xlsx', 'deck.pptx', 'Inter.ttf', 'part.stl'])(
+  it.each(['sheet.xls', 'deck.ppt', 'Inter.ttf', 'part.stl'])(
     'offers a download for %s',
     (name) => {
       render(<FileDeliveryRow filePath={`/workspace/output/${name}`} agentSlug="test-agent" />)
@@ -78,9 +78,9 @@ describe('FileDeliveryRow', () => {
   })
 
   it('opens the file preview on click, but not from the download link', () => {
-    render(<FileDeliveryRow filePath="/workspace/output/sheet.xlsx" agentSlug="test-agent" description="Numbers" />)
+    render(<FileDeliveryRow filePath="/workspace/output/sheet.xls" agentSlug="test-agent" description="Numbers" />)
     fireEvent.click(screen.getByTestId('file-delivery-row'))
-    expect(openFile).toHaveBeenCalledWith('/workspace/output/sheet.xlsx', 'test-agent', 'Numbers')
+    expect(openFile).toHaveBeenCalledWith('/workspace/output/sheet.xls', 'test-agent', 'Numbers')
 
     openFile.mockClear()
     fireEvent.click(screen.getByRole('link'))
@@ -94,7 +94,7 @@ describe('FileDeliveryRow', () => {
   })
 
   it('leaves Enter on the download link to the link', () => {
-    render(<FileDeliveryRow filePath="/workspace/output/sheet.xlsx" agentSlug="test-agent" />)
+    render(<FileDeliveryRow filePath="/workspace/output/sheet.xls" agentSlug="test-agent" />)
     const link = screen.getByRole('link')
     // The row's handler sees this event bubble up; it must not claim it, or the
     // anchor's own activation is cancelled and the preview opens instead.

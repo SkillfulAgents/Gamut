@@ -36,7 +36,14 @@ export function CommentOverlay({ anchor, rect, filePath, agentSlug, onClose, onE
     overlay.style.marginLeft = ''
     const right = pane.getBoundingClientRect().left + pane.clientWidth - 8
     overlay.style.marginLeft = `${Math.min(0, right - overlay.getBoundingClientRect().right)}px`
-  }, [autoEdit, rect.x])
+    // Fixed-height canvases clip a box opened on their last visible row.
+    if (getComputedStyle(pane).overflowY === 'hidden') {
+      overlay.style.marginTop = ''
+      const bounds = overlay.getBoundingClientRect()
+      const clip = pane.getBoundingClientRect()
+      overlay.style.marginTop = `${Math.max(clip.top - bounds.top, Math.min(0, clip.bottom - bounds.bottom - 8))}px`
+    }
+  }, [autoEdit, rect.x, rect.y])
 
   if (!autoEdit) {
     return (

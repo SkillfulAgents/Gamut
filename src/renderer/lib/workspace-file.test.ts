@@ -63,10 +63,10 @@ describe('describeWorkspaceFile', () => {
   })
 
   it('reports a file the drawer cannot render but can still hand over', () => {
-    expect(describeWorkspaceFile('/workspace/books.xlsx', 'acme')).toMatchObject({
+    expect(describeWorkspaceFile('/workspace/books.xls', 'acme')).toMatchObject({
       category: 'spreadsheet',
       previewable: false,
-      downloadUrl: 'http://api.test/api/agents/acme/files/books.xlsx',
+      downloadUrl: 'http://api.test/api/agents/acme/files/books.xls',
     })
   })
 

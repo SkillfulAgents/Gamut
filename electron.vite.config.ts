@@ -53,7 +53,7 @@ export default defineConfig({
   },
   renderer: {
     plugins: [react()],
-    optimizeDeps: { esbuildOptions: { plugins: [monacoOptimizerPlugin] } },
+    optimizeDeps: { exclude: ['@silurus/ooxml'], esbuildOptions: { plugins: [monacoOptimizerPlugin] } },
     // Relative base so packaged file:// + hash history resolve ./assets/* and the
     // pinned index.html. Explicit so a future electron-vite default change fails
     // loudly instead of silently shipping absolute asset URLs.
