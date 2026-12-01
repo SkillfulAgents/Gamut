@@ -17,6 +17,8 @@ vi.mock('./agent-integration-manager', () => ({ agentIntegrationManager: {
   ] } : undefined),
 } }))
 vi.mock('../services/agent-integration-service', () => ({ getAgentIntegration: async (id: string) => ({ id }) }))
+const relays = vi.hoisted(() => ({ remove: vi.fn((_id: string) => {}) }))
+vi.mock('./relay-transport', () => ({ integrationRelays: relays }))
 
 import { integrationConnections, setIntegrationConnections, type IntegrationConnections } from './integration-connections'
 
@@ -38,6 +40,11 @@ it('goes to the connections a deployment set, and back to the local ones after n
   expect(await integrationConnections().isIntegrationConnected('int_1')).toBe(false)
   setIntegrationConnections(null)
   expect(await integrationConnections().isIntegrationConnected('int_1')).toBe(true)
+})
+
+it("ends a deleted integration's relay registration in this process by default", async () => {
+  await integrationConnections().removeRelayRegistration('int_1')
+  expect(relays.remove).toHaveBeenCalledExactlyOnceWith('int_1')
 })
 
 it('tries once to connect an integration that has no live connection', async () => {
