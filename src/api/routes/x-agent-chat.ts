@@ -19,9 +19,9 @@ import {
   getAgentIntegrationSessionBySessionId,
 } from '@shared/lib/services/agent-integration-session-service'
 import { agentIntegrationManager } from '@shared/lib/agent-integrations/agent-integration-manager'
+import { integrationConnections, type ConnectionTool } from '@shared/lib/agent-integrations/integration-connections'
 import { UndeliveredMessageError } from '@shared/lib/chat-integrations/chat-delivery'
-import type { AgentIntegration } from '@shared/lib/agent-integrations/agent-integration'
-import type { AgentIntegrationRecord, IntegrationTool } from '@shared/lib/agent-integrations/types'
+import type { AgentIntegrationRecord } from '@shared/lib/agent-integrations/types'
 import { z } from 'zod'
 import { assertIntegrationAvailable, getIntegrationSetup, integrationSetupContext, prepareIntegrationSetup, setupError } from '@shared/lib/agent-integrations/setup'
 import { listAgentIntegrationProviders } from '@shared/lib/agent-integrations/agent-provider-listing'
@@ -121,7 +121,7 @@ xAgentChat.post('/add', async (c) => {
     }
 
     try {
-      if (!prepared.status || prepared.status === 'active') await agentIntegrationManager.addIntegration(id)
+      if (!prepared.status || prepared.status === 'active') await integrationConnections().addIntegration(id)
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err)
       await updateAgentIntegrationStatus(id, 'error', errMsg)
@@ -129,7 +129,7 @@ xAgentChat.post('/add', async (c) => {
 
     // Outside the connect try/catch: a contact-card failure is cosmetic and must
     // never surface as a connect error.
-    background(agentIntegrationManager.integrationCreated(id), { name: 'x-agent-chat-route.integration-created' })
+    background(integrationConnections().integrationCreated(id), { name: 'x-agent-chat-route.integration-created' })
 
     const created = await getAgentIntegration(id)
     if (!created) {
@@ -177,7 +177,7 @@ xAgentChat.post('/authorize', async (c) => {
     const context = await integrationSetupContext(found.integration.provider, c.req.raw, found.integration.agentSlug, await getAgentOwnerUserId(found.integration.agentSlug) ?? undefined)
     const result = await authorization.run(found.integration, authorization.inputSchema.parse(config ?? {}), context)
     // As in the owner's route: the account keeps running until there is a usable link.
-    await agentIntegrationManager.pauseIntegration(found.integration.id)
+    await integrationConnections().pauseIntegration(found.integration.id)
     return c.json(result)
   } catch (error) {
     const failure = setupError(error)
@@ -205,7 +205,7 @@ xAgentChat.post('/complete-authorization', async (c) => {
     if (result.redirectUrl) return c.json({ status: 'continue', url: result.redirectUrl })
     if (result.cancelled || !result.integrationId) return c.json({ error: 'Authorization was cancelled' }, 400)
     if (result.integrationId !== found.integration.id) return c.json({ error: 'This authorization belongs to another integration' }, 400)
-    await agentIntegrationManager.resumeIntegration(result.integrationId)
+    await integrationConnections().resumeIntegration(result.integrationId)
     const integration = await getAgentIntegration(result.integrationId)
     return c.json({ status: integration?.status ?? 'unknown' })
   } catch (error) {
@@ -256,8 +256,9 @@ xAgentChat.post('/send', async (c) => {
         const parent = await client.message(config.mailboxId, email.reply_to_message_id)
         if (await emailThreadRoute(integration, parent) === currentSession.externalChatId) return c.json({ error: 'Your final response is already delivered to this email thread automatically' }, 400)
       }
-      const connector = await resolveLiveConnector(integration.id, integration.status)
-      const tool = connector?.getTools({ integration, externalId: '' }).find(tool => tool.name === 'send_email')
+      const tool = await hasLiveConnection(integration.id, integration.status)
+        ? await integrationConnections().findTool(integration.id, 'send_email', { source: 'agent' })
+        : null
       if (!tool) return c.json({ error: 'Email integration is not connected' }, 409)
       const sent = await sendToolEmail(integration, email, message, tool)
       await notifySessionOfOutboundMessage(integration.id, callerSlug, sent.threadId, message, context).catch(() => {})
@@ -282,8 +283,7 @@ xAgentChat.post('/send', async (c) => {
       }
     }
 
-    const connector = await resolveLiveConnector(integration_id, integration.status)
-    if (!connector) {
+    if (!await hasLiveConnection(integration_id, integration.status)) {
       return c.json({ error: 'Integration is not connected and reconnection failed.' }, 400)
     }
 
@@ -293,7 +293,7 @@ xAgentChat.post('/send', async (c) => {
     let resolvedChatId: string | undefined = chat_id
     let sendsToOwnChat = false
     if (user_id) {
-      const directChat = connector.getTools({ integration, externalId: '' }).find(tool => tool.name === 'dm_by_user_id')
+      const directChat = await integrationConnections().findTool(integration_id, 'dm_by_user_id', { source: 'agent' })
       if (!directChat) {
         return c.json({
           error: `The ${integration.provider} provider does not support messaging by user_id. Pass a chat_id instead (see list_agent_integrations).`,
@@ -367,7 +367,7 @@ xAgentChat.post('/send', async (c) => {
       return c.json({ error: 'This conversation is not approved for this integration.' }, 403)
     }
 
-    const send = connector.getTools({ integration, externalId: resolvedChatId }).find(tool => tool.name === 'send_message')
+    const send = await integrationConnections().findTool(integration_id, 'send_message', { source: 'agent', externalId: resolvedChatId })
     if (!send) return c.json({ error: 'Integration does not support sending messages.' }, 400)
     await send.execute({ text: message, alsoSendToChannel })
 
@@ -433,25 +433,12 @@ xAgentChat.post('/channels', async (c) => {
 // --- Helpers ---
 
 /**
- * Get the live connector for an integration, attempting one reconnect when it
- * isn't registered (connector dropped, or the manager restarted under HMR).
+ * Whether the integration has a live connection, attempting one reconnect when
+ * it has none (connector dropped, or the manager restarted under HMR). A paused
+ * one is left as it is.
  */
-async function resolveLiveConnector(
-  integrationId: string,
-  integrationStatus: string,
-): Promise<AgentIntegration | undefined> {
-  if (integrationStatus === 'paused') return undefined
-  let connector = agentIntegrationManager.getConnector(integrationId)
-  if (!connector) {
-    console.warn(`[x-agent-chat] getConnector returned undefined for ${integrationId} (status: ${integrationStatus}), active IDs: [${agentIntegrationManager.getActiveIntegrationIds().join(', ')}]. Attempting reconnect.`)
-    try {
-      await agentIntegrationManager.addIntegration(integrationId)
-      connector = agentIntegrationManager.getConnector(integrationId)
-    } catch {
-      // reconnection failed
-    }
-  }
-  return connector
+async function hasLiveConnection(integrationId: string, integrationStatus: string): Promise<boolean> {
+  return integrationStatus !== 'paused' && await integrationConnections().ensureConnected(integrationId)
 }
 
 const directoryPage = z.object({ items: z.array(z.unknown()), truncated: z.boolean() })
@@ -469,7 +456,7 @@ const DIRECTORY_CAPABILITIES = {
 async function resolveDirectoryConnector(
   c: { get: (k: 'callerSlug') => string; req: { json: () => Promise<unknown> }; json: (body: unknown, status?: 400 | 403 | 404) => Response },
   capability: keyof typeof DIRECTORY_CAPABILITIES,
-): Promise<{ response: Response } | { tool: IntegrationTool; provider: string }> {
+): Promise<{ response: Response } | { tool: ConnectionTool; provider: string }> {
   const callerSlug = getCallerSlug(c)
   const body = await c.req.json() as { integration_id?: string }
   const integrationId = body?.integration_id
@@ -503,13 +490,12 @@ async function resolveDirectoryConnector(
     return { response: c.json({ error: 'Integration is paused. Resume it before using directory listings.' }, 400) }
   }
 
-  const connector = await resolveLiveConnector(integrationId, integration.status)
-  if (!connector) {
+  if (!await hasLiveConnection(integrationId, integration.status)) {
     return { response: c.json({ error: 'Integration is not connected and reconnection failed.' }, 400) }
   }
   // Defensive: the static declaration and the instance implementation come
   // from the same class, so this only fires on a connector/class mismatch.
-  const tool = connector.getTools({ integration, externalId: '' }).find(tool => tool.name === capabilityName)
+  const tool = await integrationConnections().findTool(integrationId, capabilityName, { source: 'agent' })
   if (!tool) {
     return {
       response: c.json({
@@ -527,7 +513,7 @@ async function notifySessionOfOutboundMessage(
   message: string,
   context?: string,
 ): Promise<void> {
-  const sessionId = await agentIntegrationManager.ensureSession(integrationId, chatId)
+  const sessionId = await integrationConnections().ensureSession(integrationId, chatId)
 
   const notificationText = context
     ? `${SYSTEM_MESSAGE_PREFIX}A message was sent to the user on your behalf via chat integration:\n[Internal context: ${context}]\n\n${message}`
