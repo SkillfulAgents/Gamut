@@ -5,6 +5,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 import path from 'path'
 import { readFileSync } from 'fs'
 import { monacoAliases, monacoOptimizerPlugin } from './scripts/lib/monaco-vite'
+import { officePreviewAssets } from './scripts/lib/office-preview-vite'
 import { SERVER_FACTS_REVISION_PLACEHOLDER } from './src/shared/lib/facts/facts-schema'
 
 const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'))
@@ -29,17 +30,7 @@ export default defineConfig({
   },
   plugins: [
     react(),
-    {
-      name: 'office-preview-assets',
-      apply: 'build',
-      generateBundle(_options, bundle) {
-        officeAssets.clear()
-        for (const [name, entry] of Object.entries(bundle)) {
-          const sources = entry.type === 'chunk' ? entry.moduleIds : entry.originalFileNames
-          if (sources.length && sources.every(id => id.includes('/@silurus/ooxml/'))) officeAssets.add(name)
-        }
-      },
-    },
+    officePreviewAssets(officeAssets),
     // Web-only precaching service worker (this config never builds the Electron
     // renderer — that's electron.vite.config.ts). After first paint the SW pulls
     // the app shell and its hashed UI assets in the background, so:

@@ -102,6 +102,7 @@ export function TabbedFilePreview<T extends FileBrowserTab>({
             </TooltipProvider>
           </div>
           <div
+            data-testid="file-preview-content"
             className={cn(
               'flex-1 min-h-0',
               activeTab.kind === 'folder' ? 'overflow-hidden' : 'overflow-auto',
