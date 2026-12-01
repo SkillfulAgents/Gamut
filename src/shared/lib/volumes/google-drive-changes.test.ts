@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }))
 vi.mock('./google-drive-client', () => ({ driveRequest: request }))
+import { runWithBackground } from '../background'
 import { GoogleDriveChangeFeed, staleAfter, type DriveChange } from './google-drive-changes'
 import { RemoteListingCache } from './remote-listing-cache'
 import type { DriveFile } from './google-drive-schema'
@@ -91,6 +92,16 @@ describe('Google Drive change feed', () => {
     feed.keepFresh('a')
     await settle()
     expect(changeCalls()).toBe(3)
+  })
+
+  it('keeps the request that starts a poll alive until the poll ends', async () => {
+    await started()
+    await tick(12_000)
+    const waitUntil = vi.fn()
+    runWithBackground({ waitUntil }, () => feed.keepFresh('a'))
+    expect(waitUntil).toHaveBeenCalledTimes(1)
+    await settle()
+    expect(changeCalls()).toBe(1)
   })
 
   it('makes a read of an expired listing it can vouch for wait for the poll in flight, where a plain cache drops it', async () => {

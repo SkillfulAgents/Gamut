@@ -128,7 +128,7 @@ vi.mock('@shared/lib/agent-actor/registry', () => ({
       const of = () => [...fake.state.sessions.values()].filter((session) => session.agent === slug)
       const find = (id: string) => of().find((session) => session.id === id)
       return {
-        live: async () => ({ container: { status: 'running', port: null, healthWarnings: [], stale: false, idleSince: null }, activeSessionIds: of().filter((s) => s.active).map((s) => s.id) }),
+        live: async () => ({ container: { status: 'running', port: null, healthWarnings: [], missingDrives: [], stale: false, idleSince: null }, activeSessionIds: of().filter((s) => s.active).map((s) => s.id) }),
         container: { start: async () => {} },
         sessions: {
           list: async () => of().map((session) => ({ id: session.id, agentSlug: slug, name: session.name, createdAt: new Date(1), lastActivityAt: new Date(2) })),
@@ -540,6 +540,12 @@ describe('get_file_download', () => {
       expect((await call(getFileDownload, { agent: 'alpha', path }, person('alice'))).error, path).toMatch(/Invalid path|No file/)
     }
     expect((await call(getFileDownload, { agent: 'alpha', path: 'x', session_id: 's', delivery_id: 'd' }, person('alice'))).error).toMatch(/not both/)
+  })
+
+  it('the secrets file only for an owner', async () => {
+    fake.state.files.set('alpha:.env', new TextEncoder().encode('API_KEY=secret'))
+    expect((await call(getFileDownload, { agent: 'alpha', path: '.env' }, person('alice'))).error).toMatch(/Only an owner/)
+    expect((await call(getFileDownload, { agent: 'alpha', path: '.env' }, person('bob'))).value).toMatchObject({ text: 'API_KEY=secret' })
   })
 
   it('a binary file is a URL only', async () => {

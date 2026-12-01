@@ -138,6 +138,7 @@ describe('InstalledSkillMetadataSchema', () => {
   it('accepts a path inside the skillset repository', () => {
     expect(InstalledSkillMetadataSchema.safeParse(record('skills/invoice-parser/SKILL.md')).success).toBe(true)
     expect(InstalledSkillMetadataSchema.safeParse(record('SKILL.md')).success).toBe(true)
+    expect(InstalledSkillMetadataSchema.safeParse(record('.github/skills/x/SKILL.md')).success).toBe(true)
   })
 
   it.each([
@@ -146,6 +147,8 @@ describe('InstalledSkillMetadataSchema', () => {
     '/etc/SKILL.md',
     'C:/Users/someone/SKILL.md',
     'skills\\..\\..\\outside\\SKILL.md',
+    '.git/SKILL.md',
+    '.GIT/SKILL.md',
   ])('refuses %s, which leaves the repository', (skillPath) => {
     expect(InstalledSkillMetadataSchema.safeParse(record(skillPath)).success).toBe(false)
   })

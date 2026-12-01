@@ -7,7 +7,8 @@ import { getDataDir } from '@shared/lib/config/data-dir'
 import { runsInAppSandbox } from '@shared/lib/facts/capabilities'
 import { getServerCapabilities, getServerFacts } from '@shared/lib/facts/server-facts'
 import { agentRegistry, containerHost } from '@shared/lib/agent-actor'
-import type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
+import type { HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
+import { HostBrowserProvider } from './host-browser-provider'
 import { captureException, addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { readJsonFileStrictSync, writeFileAtomicSync, CorruptFileError } from '@shared/lib/utils/file-storage'
 import { waitForBrowserProfileCleanup, markProfileInUse, unmarkProfileInUse } from './profile-maintenance'
@@ -220,15 +221,13 @@ function collectChromeDiagnostics(chromePath: string | null, port: number, userD
   return diag
 }
 
-export class ChromeProvider implements HostBrowserProvider {
+export class ChromeProvider extends HostBrowserProvider {
   readonly id = 'chrome' as const
   readonly name = 'Google Chrome'
 
   private instances: Map<string, BrowserInstance> = new Map()
   private detectedPath: string | null = null
   private passkeyRecovery = new GooglePasskeyRecovery()
-
-  onExternalClose: ((instanceId: string) => void) | null = null
 
   async detect(): Promise<HostBrowserProviderStatus> {
     // Unavailable rather than absent, so Settings says why.
@@ -796,7 +795,7 @@ export class ChromeProvider implements HostBrowserProvider {
     }
   }
 
-  isRunning(instanceId?: string): boolean {
+  async isRunning(instanceId?: string): Promise<boolean> {
     if (instanceId) {
       const instance = this.instances.get(instanceId)
       if (!instance) return false

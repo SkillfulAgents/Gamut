@@ -559,17 +559,25 @@ describe('requests that need the live chat connections', () => {
       '/api/agents/support-desk/chat-integrations',
       '/api/home-graph',
       '/api/webhook-relay',
+      '/api/x-agent/connections/search',
       '/api/x-agent/chat/send',
       '/api/x-agent/meetings/join',
       '/api/agents/support-desk/sessions/session-1/fill-login',
       '/api/agents/support-desk/sessions/session-1/login-via',
+      '/api/agents/support-desk/sessions/session-1/login-request/method',
+      '/api/agents/support-desk/sessions/session-1/login-way',
       '/api/platform-auth/complete',
       '/api/platform-auth/revoke',
+      '/api/voice/live/session',
+      '/api/voice/live/session/live_1',
+      '/api/voice/live/agents/support-desk/session',
+      '/api/stt/live/session/live_1',
     ]) expect(needsLiveConnections(path), path).toBe(true)
     for (const path of [
       '/api/agents',
       '/api/agents/support-desk/sessions',
       '/api/agents/support-desk/sessions/session-1/login-request',
+      '/api/agents/support-desk/sessions/session-1/login-request/vault',
       '/api/agents/support-desk/sessions/session-1/fill-login/extra',
       '/api/platform-auth',
       '/api/platform-auth/download-nonce/redeem',
@@ -577,6 +585,8 @@ describe('requests that need the live chat connections', () => {
       '/api/x-agent/chatter',
       '/api/x-agent/integrations',
       '/api/x-agent/sessions',
+      '/api/voice/live/map',
+      '/api/voice/tts',
     ]) expect(needsLiveConnections(path), path).toBe(false)
   })
 

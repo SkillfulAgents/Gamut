@@ -18,6 +18,18 @@ requires: platform             # optional; load the hint only when platform serv
 Short text the agent sees when a trigger matches.
 ```
 
+`name` is kebab-case (lowercase letters, digits, single hyphens). The body must not contain `</hint>`.
+
+What the agent sees, as additional context or as the reason a call is refused, is each hint that fires wrapped in a tag with its name, joined by a blank line:
+
+```
+<hint name="uv-run-env-file">
+Short text the agent sees when a trigger matches.
+</hint>
+```
+
+The SDK records this text in the session transcript (a `hook_additional_context` attachment, or the refused call's tool result), so transcript analysis finds fires by the tag. There is no version attribute: to tell versions of a hint apart, hash the recorded body and compare it with the hint file's git history.
+
 Globs: `*` matches anything, spaces match any whitespace, and a trailing ` *` means "this word, then anything" (`ls *` matches `ls -la`, not `lsof`). A Bash `command` is checked part by part after splitting on `&&`, `||`, `;`, `|` and newlines, and the glob only has to match one part. The split does not understand quotes. Other fields are checked as one value (booleans and numbers as text, e.g. `"true"`); a missing field never matches.
 
 Set `BUILTIN_HINTS=0` in the container env to turn all built-in hints off. `requires` and `BUILTIN_HINTS` are read once at start.

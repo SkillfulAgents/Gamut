@@ -108,13 +108,13 @@ describe('settings reads', () => {
     }
   })
 
-  it('Platform stops every session with one token read', async () => {
+  it('Platform stops every session with one read of its token', async () => {
     for (const instances of [1, 5]) {
       const provider = new PlatformBrowserProvider()
       await launched(provider, instances)
       vi.mocked(fetch).mockClear()
       await provider.stopAll()
-      expect(h.reads.token).toBe(1)
+      expect(h.reads.settings).toBe(1)
       expect(released()).toBe(instances)
     }
   })

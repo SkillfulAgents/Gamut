@@ -185,6 +185,7 @@ import {
 import { MAX_UPLOAD_CHUNKS, uploadIdSchema } from '@shared/lib/utils/chunked-upload-schema'
 import { getMountsWithHealth, addMount, attachMount, removeMount, setMountReadOnly, volumeSummary, resolveMountPath } from '@shared/lib/services/mount-service'
 import { isMountPath } from '@shared/lib/utils/workspace-path'
+import { isSecretsDocumentPath, SECRETS_FILE_OWNER_ONLY } from '@shared/lib/agent-actor/config-schema'
 import { serveVolumeFile, volumeFailure } from '../lib/volume-file'
 import { addMountSchema, updateMountSchema } from '@shared/lib/services/mount-schema'
 import { releaseVolume, VolumeError } from '@shared/lib/services/volume-service'
@@ -302,6 +303,7 @@ import {
 import type { ZipSource } from '@shared/lib/utils/zip'
 import { getSkillsetProvider } from '@shared/lib/skillset-provider'
 import type { SkillsetConfig } from '@shared/lib/types/skillset'
+import { RepoRelativePathSchema } from '@shared/lib/types/skillset-schema'
 import { transformMessages, type TransformedMessage, type TransformedItem } from '@shared/lib/utils/message-transform'
 import { subagentOwnEntries } from '@shared/lib/utils/fork-subagent-transcript'
 import { workflowRoutes } from './workflows'
@@ -1191,6 +1193,9 @@ agents.post('/install-from-skillset', async (c) => {
 
     if (!skillsetId || !agentPath) {
       return c.json({ error: 'skillsetId and agentPath are required' }, 400)
+    }
+    if (!RepoRelativePathSchema.safeParse(agentPath).success) {
+      return c.json({ error: 'agentPath must be a relative path inside the skillset' }, 400)
     }
 
     const config = (await getConfiguredSkillsets()).find(s => s.id === skillsetId)
@@ -6183,6 +6188,9 @@ agents.post('/:id/skills/install', AgentAdmin(), async (c) => {
     if (!skillsetId || !skillPath) {
       return c.json({ error: 'skillsetId and skillPath are required' }, 400)
     }
+    if (!RepoRelativePathSchema.safeParse(skillPath).success) {
+      return c.json({ error: 'skillPath must be a relative path inside the skillset' }, 400)
+    }
 
     const config = (await getConfiguredSkillsets()).find(s => s.id === skillsetId)
     if (!config) {
@@ -7436,8 +7444,11 @@ agents.get('/:id/files/*', AgentRead(), async (c) => {
     // catch below. The file is then served by its real location, as it
     // always was: a link is followed only while it stays inside the
     // workspace, and one that leaves it is the same 400.
+    const workspacePath = normalizeWorkspacePath(filePath)
+    // Members see secret names on the Secrets page; only an owner reads the values.
+    if (isSecretsDocumentPath(workspacePath) && getAuthorizedAgentRole(c) !== 'owner') return c.json({ error: SECRETS_FILE_OWNER_ONLY }, 403)
     const actor = agentRegistry.get(agentSlug)
-    const resolved = await actor.files.resolve(filePath)
+    const resolved = await actor.files.resolve(workspacePath)
     const stat = resolved === null ? null : await actor.files.stat(resolved)
     if (resolved === null || !stat || stat.kind !== 'file') {
       return c.json({ error: 'File not found' }, 404)

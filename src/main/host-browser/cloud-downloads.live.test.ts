@@ -1,7 +1,7 @@
 /**
  * LIVE: click-started downloads in a real Browserbase or Steel browser reach
- * the agent's downloads folder, through every real piece: the provider opens
- * the session, the container's download watcher holds the browser
+ * the agent's downloads folder, through every real piece: one host opens the
+ * session, another resumes it, the container's download watcher holds the browser
  * connection, the page saves files, the watcher asks the real
  * `/api/browser/downloads` and `/api/browser/download-file` routes over HTTP,
  * and the provider reads its copy.
@@ -27,6 +27,7 @@ import * as path from 'path'
 import { createHash } from 'node:crypto'
 import type { AddressInfo } from 'net'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { closeAppState, createLocalAppState, initializeAppState, LocalAppStateBackend } from '@shared/lib/app-state'
 
 const BROWSERBASE_KEY = process.env.BROWSERBASE_LIVE_API_KEY
 const STEEL_KEY = process.env.STEEL_LIVE_API_KEY
@@ -80,7 +81,7 @@ import { serve, type ServerType } from '@hono/node-server'
 import browserRoutes from '../../api/routes/browser'
 import { BrowserbaseProvider } from './browserbase-provider'
 import { SteelProvider } from './steel-provider'
-import type { HostBrowserProvider } from './types'
+import type { HostBrowserProvider } from './host-browser-provider'
 import { CdpConnection } from '../../../agent-container/src/login-cdp'
 import { DownloadWatcher, hostDownloads, type DownloadReport } from '../../../agent-container/src/download-watcher'
 import { runBrowserDownload } from '../../../agent-container/src/browser-download'
@@ -110,6 +111,13 @@ for (const { name, key, create } of providers) {
     let driver: CdpConnection
     let targetId: string
     let page: string
+
+    // Launch and release share the session record across the individual tests' AppState resets.
+    const sessionBackend = new LocalAppStateBackend()
+    async function useSessionState() {
+      await closeAppState()
+      await initializeAppState(createLocalAppState({ backend: sessionBackend }))
+    }
 
     async function attachDriver() {
       driver = await CdpConnection.openBrowser(cdpUrl, { callTimeoutMs: 30_000 })
@@ -151,11 +159,14 @@ for (const { name, key, create } of providers) {
       await new Promise((resolve) => server.once('listening', resolve))
       hostUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 
+      await useSessionState()
       launcher = create()
       const launched = await launcher.launch('agent-a', {}, 'agent-a')
-      cdpUrl = launched.cdpUrl!
       sessionId = launched.sessionId!
       expect(sessionId).toBeTruthy()
+      const resumed = await create().launch('agent-a', {}, 'agent-a')
+      expect(resumed.sessionId).toBe(sessionId)
+      cdpUrl = resumed.cdpUrl!
       // The routes are answered by another instance, which kept nothing from the launch.
       providerRef.current = create()
 
@@ -177,8 +188,11 @@ for (const { name, key, create } of providers) {
     afterAll(async () => {
       driver?.close()
       await watcher?.close()
-      await launcher?.stop('agent-a')
-      await new Promise((resolve) => server?.close(resolve))
+      if (launcher) {
+        await useSessionState()
+        await launcher.stop('agent-a')
+      }
+      if (server) await new Promise((resolve) => server.close(resolve))
       if (dir) fs.rmSync(dir, { recursive: true, force: true })
       // What the run created on the account: the agent's context or profile.
       const owner = h.mappings.get(`${name === 'Steel' ? 'steel' : 'browserbase'}:agent-a`)

@@ -28,7 +28,8 @@ export const hintTriggerSchema = z.discriminatedUnion('event', [toolTriggerSchem
 
 export const hintFrontmatterSchema = z
   .object({
-    name: z.string().min(1, 'Hint name is required'),
+    // Kebab-case so the name is always a safe attribute value in <hint name="…"> (hint-hook.ts).
+    name: z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'Hint name must be kebab-case (e.g. uv-run-env-file)'),
     description: z.string().min(1, 'Hint description is required'),
     triggers: z.array(hintTriggerSchema).min(1, 'Hint needs at least one trigger'),
     /** `turn`: first match per user message. `once`: first match per session. `always`: every match. */

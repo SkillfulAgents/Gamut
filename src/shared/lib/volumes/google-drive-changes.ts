@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { background } from '../background'
 import { driveRequest } from './google-drive-client'
 import { DRIVE_FILE_FIELDS, driveFileSchema, driveIdSchema, type DriveFile } from './google-drive-schema'
 import type { RemoteListingCache } from './remote-listing-cache'
@@ -65,6 +66,8 @@ export class GoogleDriveChangeFeed {
       .catch((error: unknown) => console.warn(`[volumes] Google Drive change feed: ${error instanceof Error ? error.message : String(error)}`))
       .finally(() => this.polls.delete(accountId))
     this.polls.set(accountId, poll)
+    // Later listings wait on it (revalidate), so a Worker must not cancel it when this request answers.
+    background(poll, { name: 'google-drive.change-feed-poll' })
   }
 
   /** Wait for the poll in flight when the listing under `key` expired but the feed can still vouch for it, so

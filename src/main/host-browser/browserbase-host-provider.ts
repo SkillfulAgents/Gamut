@@ -1,4 +1,5 @@
 import { browserbaseDownloadListSchema, browserbaseSessionSchema, type BrowserbaseDownload } from './browserbase-schemas'
+import { CloudBrowserProvider } from './cloud-browser-provider'
 import { readContextMapping } from './context-map-store'
 import {
   DownloadTooLargeError,
@@ -27,16 +28,16 @@ async function failed(response: Response, what: string): Promise<Error> {
 }
 
 /** Browserbase sessions can be accessed directly or through the platform proxy. */
-export abstract class BrowserbaseHostProvider {
-  abstract readonly id: 'browserbase' | 'platform'
+export abstract class BrowserbaseHostProvider extends CloudBrowserProvider {
+  abstract override readonly id: 'browserbase' | 'platform'
   protected abstract downloadsApi(): Promise<DownloadsApi>
 
-  async listDownloads(agentId: string, sessionId: string): Promise<StoredDownload[]> {
+  override async listDownloads(agentId: string, sessionId: string): Promise<StoredDownload[]> {
     const { files } = await this.sessionDownloads(agentId, sessionId)
     return files.map((file) => ({ name: file.filename, size: file.size ?? null }))
   }
 
-  async readDownload(agentId: string, sessionId: string, download: BrowserDownloadRef): Promise<ReadableStream<Uint8Array> | null> {
+  override async readDownload(agentId: string, sessionId: string, download: BrowserDownloadRef): Promise<ReadableStream<Uint8Array> | null> {
     const { api, files } = await this.sessionDownloads(agentId, sessionId)
     const stored = findStoredDownload(files, (file) => file.filename, download)
     if (!stored) return null

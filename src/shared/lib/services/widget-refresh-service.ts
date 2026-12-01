@@ -1,9 +1,7 @@
 import { agentRegistry } from '@shared/lib/agent-actor'
-import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { background } from '@shared/lib/background'
-import { containerWidgetRefreshResponseSchema, type ApiAgentWidget } from '@shared/lib/widgets/widget-schema'
-import type { WidgetRefreshOutcome } from '@shared/lib/widgets/agent-widget-refreshes'
-import { openWidgetRepairSession } from './widget-repair-service'
+import type { ApiAgentWidget } from '@shared/lib/widgets/widget-schema'
+import type { WidgetRefreshOutcome, WidgetRefreshReason, WidgetRefreshRequest } from '@shared/lib/widgets/agent-widget-refreshes'
 import { listWidgetsFromFilesystem } from './widget-service'
 
 /**
@@ -11,7 +9,8 @@ import { listWidgetsFromFilesystem } from './widget-service'
  *
  * A refresh always runs INSIDE the agent container (the script needs the
  * agent's tooling and credentials, and must not run on the host). This
- * service decides when to ask for one and keeps the renderer informed:
+ * service decides when to ask for one; the agent's actor runs it and keeps
+ * the renderer informed (`actor.widgets`, widget-refresh-run.ts):
  *
  *   - on demand: Agent Home mounts → refreshStale(agent, { wake: true })
  *     (never on app launch — that would wake every container at once)
@@ -25,14 +24,8 @@ import { listWidgetsFromFilesystem } from './widget-service'
  * What it remembers between calls (which widgets are refreshing, when each
  * last refreshed, the stale-sweep throttle, the post-run debounce) is the
  * agent's, kept by its actor (`actor.widgets`).
- *
- * When a refresh comes back with a script failure, `widget-repair-service`
- * opens an automated session asking the agent to fix its own script. Only a
- * script failure counts: a container that never answered is the platform's
- * problem, not the agent's.
  */
 
-const CONTAINER_REFRESH_TIMEOUT_MS = 180_000
 // Agent Home can mount many times a minute (tab switches, back/forward);
 // a stale sweep that just ran is not repeated inside this window.
 const STALE_SWEEP_THROTTLE_MS = 30_000
@@ -43,7 +36,7 @@ const POST_RUN_DEBOUNCE_MS = 3_000
 // re-render it each time.
 const POST_RUN_MIN_INTERVAL_MS = 60_000
 
-export type RefreshReason = 'stale' | 'after-run' | 'manual'
+export type RefreshReason = WidgetRefreshReason
 
 export type RefreshOutcome = WidgetRefreshOutcome
 
@@ -96,13 +89,8 @@ class WidgetRefreshService {
    * the widget is in flight gets that refresh's outcome. With `wake: false`
    * a sleeping container is left asleep and the call reports `skipped`.
    */
-  async refreshWidget(
-    agentSlug: string,
-    widgetSlug: string,
-    opts: { wake: boolean; reason: RefreshReason },
-  ): Promise<RefreshOutcome> {
-    const started = await agentRegistry.get(agentSlug).widgets.beginOrJoinRefresh(widgetSlug)
-    return 'outcome' in started ? started.outcome : this.runRefresh(agentSlug, widgetSlug, started.token, opts)
+  refreshWidget(agentSlug: string, widgetSlug: string, request: WidgetRefreshRequest): Promise<RefreshOutcome> {
+    return agentRegistry.get(agentSlug).widgets.refresh(widgetSlug, request)
   }
 
   /**
@@ -110,86 +98,8 @@ class WidgetRefreshService {
    * does not wait on it. Resolves once it is in flight (so a listing read next
    * sees it), not when it ends.
    */
-  private async startRefresh(
-    agentSlug: string,
-    widgetSlug: string,
-    opts: { wake: boolean; reason: RefreshReason },
-  ): Promise<void> {
-    const token = await agentRegistry.get(agentSlug).widgets.beginRefresh(widgetSlug)
-    if (token) background(this.runRefresh(agentSlug, widgetSlug, token, opts), { name: 'widget-refresh.refresh-widget' })
-  }
-
-  /** Run the refresh `token` began and hand its outcome to whoever joined it. Never rejects. */
-  private async runRefresh(
-    agentSlug: string,
-    widgetSlug: string,
-    token: string,
-    opts: { wake: boolean; reason: RefreshReason },
-  ): Promise<RefreshOutcome> {
-    const outcome = await this.doRefresh(agentSlug, widgetSlug, opts)
-      .catch((error: unknown): RefreshOutcome => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
-    await agentRegistry.get(agentSlug).widgets.finishRefresh(widgetSlug, token, outcome)
-    return outcome
-  }
-
-  private async doRefresh(
-    agentSlug: string,
-    widgetSlug: string,
-    opts: { wake: boolean; reason: RefreshReason },
-  ): Promise<RefreshOutcome> {
-    if (!opts.wake && (await agentRegistry.get(agentSlug).container.status()).status !== 'running') {
-      return { ok: false, error: 'Agent is not running', skipped: true }
-    }
-    globalFeed.publish({
-      type: 'widget_refresh_started',
-      agentSlug,
-      widgetSlug,
-      reason: opts.reason,
-    })
-    try {
-      const actor = agentRegistry.get(agentSlug)
-      if (opts.wake) await actor.container.start()
-      const response = await actor.container.fetch(`/artifacts/${encodeURIComponent(widgetSlug)}/widget/refresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: opts.reason }),
-        signal: AbortSignal.timeout(CONTAINER_REFRESH_TIMEOUT_MS),
-      })
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({})) as { error?: string }
-        throw new Error(body.error || `Container refused widget refresh (HTTP ${response.status})`)
-      }
-      const snapshot = containerWidgetRefreshResponseSchema.parse(await response.json())
-      // The container also posts widget-snapshot-ready; this covers the mock
-      // runtime and any container old enough not to. The handler is idempotent.
-      globalFeed.publish({
-        type: 'widget_snapshot_ready',
-        agentSlug,
-        widgetSlug,
-        generatedAt: snapshot.generatedAt,
-        validUntil: snapshot.validUntil,
-        htmlHash: snapshot.htmlHash,
-        error: snapshot.lastError,
-      })
-      // The container ran and the SCRIPT failed — that is the agent's code,
-      // and no turn is going to notice on its own. Ask the agent to fix it.
-      if (snapshot.lastError) {
-        background(openWidgetRepairSession(agentSlug, widgetSlug, snapshot.lastError).catch((err) => {
-          console.warn(`[WidgetRefresh] repair session for ${agentSlug}/${widgetSlug} failed:`, err)
-        }), { name: 'widget-refresh.open-repair-session' })
-      }
-      return { ok: true, snapshot }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      console.warn(`[WidgetRefresh] ${agentSlug}/${widgetSlug} (${opts.reason}) failed: ${message}`)
-      globalFeed.publish({
-        type: 'widget_refresh_failed',
-        agentSlug,
-        widgetSlug,
-        error: message,
-      })
-      return { ok: false, error: message }
-    }
+  private startRefresh(agentSlug: string, widgetSlug: string, request: WidgetRefreshRequest): Promise<void> {
+    return agentRegistry.get(agentSlug).widgets.startRefresh(widgetSlug, request)
   }
 
   /**

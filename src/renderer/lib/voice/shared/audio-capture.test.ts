@@ -182,6 +182,36 @@ describe('startAudioCapture', () => {
     expect(processors).toHaveLength(1)
   })
 
+  it('signals once the microphone delivers sound, not while it gives digital silence', async () => {
+    const { ctx } = fakeContext({ worklet: 'ok' })
+    vi.stubGlobal('AudioContext', function FakeAudioContext() { return ctx } as unknown as typeof AudioContext)
+    const a = sink()
+    const handle = await startAudioCapture(a, stream)
+    let heard = false
+    void handle.signal.then(() => { heard = true })
+    const node = FakeWorkletNode.instances[0]
+
+    // Safari's voice processing starting up: an open track of exact zeros, still passed on.
+    node.port.onmessage?.({ data: new Float32Array(2048) })
+    node.port.onmessage?.({ data: Float32Array.from([0, 1e-7, -1e-7, 0]) })
+    await Promise.resolve()
+    expect(heard).toBe(false)
+    expect(a.sendAudio).toHaveBeenCalledTimes(2)
+
+    // A quiet room's noise floor is enough.
+    node.port.onmessage?.({ data: Float32Array.from([0, -0.0004, 0.0002]) })
+    await handle.signal
+    expect(heard).toBe(true)
+  })
+
+  it('signals through the ScriptProcessor fallback too', async () => {
+    const { ctx, processors } = fakeContext({ worklet: 'absent' })
+    vi.stubGlobal('AudioContext', function FakeAudioContext() { return ctx } as unknown as typeof AudioContext)
+    const handle = await startAudioCapture(sink(), stream)
+    processors[0].onaudioprocess?.({ inputBuffer: { getChannelData: () => Float32Array.from([0.01]) } })
+    await expect(handle.signal).resolves.toBeUndefined()
+  })
+
   it('builds the audio graph while the microphone is still opening', async () => {
     const { ctx } = fakeContext({ worklet: 'ok' })
     vi.stubGlobal('AudioContext', function FakeAudioContext() { return ctx } as unknown as typeof AudioContext)

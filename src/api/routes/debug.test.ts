@@ -70,6 +70,13 @@ describe('debug routes on the Lima runner', () => {
       'LIMA-NERDCTL logs --tail 5 superagent-abc',
     ])
   })
+
+  it.each(['x;touch marker', 'x$(id)', '%PATH%'])('refuses the container name %s, and runs no command', async (name) => {
+    const res = await createApp().request(`http://localhost/api/debug/containers/${encodeURIComponent(name)}/logs`)
+
+    expect(res.status).toBe(400)
+    expect(commands()).toEqual([])
+  })
 })
 
 describe('debug containers on a runner whose containers are not on this machine', () => {

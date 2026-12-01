@@ -15,6 +15,14 @@ export interface AudioCaptureHandle {
   analyser: AnalyserNode
   /** Which node is delivering the samples (the worklet, or its fallback). */
   captureKind: CaptureKind
+  /**
+   * Settles when the microphone first delivers sound, as opposed to digital
+   * silence. An open track is not a listening one: Safari's echo cancellation
+   * reconfigures the microphone and the speakers on every open, and the track
+   * gives exact zeros for about two seconds first. Never settles for a
+   * microphone that only ever gives zeros (a muted input).
+   */
+  signal: Promise<void>
   /** Redirect the captured audio (a reconnected adapter), or drop it (null). */
   setSink: (sink: AudioSink | null) => void
   cleanup: () => void
@@ -22,6 +30,20 @@ export interface AudioCaptureHandle {
 
 /** Samples per chunk handed to the sink: 128 ms at 16 kHz, as the ScriptProcessor always sent. */
 const CAPTURE_CHUNK_SAMPLES = 2048
+
+/**
+ * One step of 16-bit PCM (about -90 dBFS). A working microphone's noise floor
+ * goes past this in every chunk, even in a quiet room. A track that is not yet
+ * delivering gives exact zeros.
+ */
+const SIGNAL_FLOOR = 1 / 32768
+
+function carriesSignal(samples: Float32Array): boolean {
+  for (let i = 0; i < samples.length; i++) {
+    if (samples[i] >= SIGNAL_FLOOR || samples[i] <= -SIGNAL_FLOOR) return true
+  }
+  return false
+}
 
 /**
  * The capture worklet: gathers the 128-frame render quanta into chunks and
@@ -133,28 +155,6 @@ export async function acquireMicStream(): Promise<MediaStream> {
 }
 
 /**
- * Whether the microphone can be opened without asking: the browser says so, or
- * it already opened once on this page. A caller that shows "listening" the
- * moment it is asked to checks this first, so a permission prompt is not
- * sitting under a recording indicator.
- */
-let micGranted = false
-let micPermissionWatched = false
-
-export function watchMicPermission(): void {
-  if (micPermissionWatched || typeof navigator === 'undefined') return
-  micPermissionWatched = true
-  navigator.permissions?.query?.({ name: 'microphone' as PermissionName }).then((status) => {
-    micGranted = status.state === 'granted'
-    status.onchange = () => { micGranted = status.state === 'granted' }
-  }).catch(() => {}) // No Permissions API for the microphone (Safari, Firefox): learned from the first open instead.
-}
-
-export function isMicPermissionGranted(): boolean {
-  return micGranted
-}
-
-/**
  * Set up microphone capture and pipe 16-bit PCM chunks to `sink` (an STT
  * adapter), at the sink's sample rate (16 kHz unless it says otherwise). Returns handles for the resources and a cleanup function. The
  * caller owns the passed-in stream (acquire via acquireMicStream) and is
@@ -174,6 +174,8 @@ export async function startAudioCapture(
 
   const audioContext = new AudioContext({ sampleRate })
   let currentSink: AudioSink | null = sink
+  let markSignal: (() => void) | null = null
+  const signal = new Promise<void>((resolve) => { markSignal = resolve })
   const prepareNode = async () => {
     // The context may start suspended if created outside a synchronous user-gesture
     // handler (e.g. after awaiting network requests). Explicitly resume it.
@@ -181,6 +183,10 @@ export async function startAudioCapture(
       await audioContext.resume()
     }
     return createCaptureNode(audioContext, (samples) => {
+      if (markSignal && carriesSignal(samples)) {
+        markSignal()
+        markSignal = null
+      }
       currentSink?.sendAudio(float32ToInt16(samples).buffer as ArrayBuffer)
     })
   }
@@ -193,7 +199,6 @@ export async function startAudioCapture(
     void audioContext.close().catch(() => {})
     throw error
   }
-  micGranted = true
   const source = audioContext.createMediaStreamSource(micStream)
 
   const analyser = audioContext.createAnalyser()
@@ -218,6 +223,7 @@ export async function startAudioCapture(
     audioContext,
     analyser,
     captureKind: capture.kind,
+    signal,
     setSink: (next) => {
       currentSink = next
     },

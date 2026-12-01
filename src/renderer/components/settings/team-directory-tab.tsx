@@ -22,8 +22,7 @@ import type {
 } from '@shared/lib/team-directory/view-schema'
 import { SetupPanel, SetupSteps } from './setup-steps'
 import { useUser } from '@renderer/context/user-context'
-
-const SECTION_HEADING = 'text-xs font-medium text-muted-foreground px-1'
+import { SettingsSection } from './setting-row'
 
 function StatusBadge({ directory }: { directory: TeamDirectoryView }) {
   if (directory.status === 'active') {
@@ -311,7 +310,7 @@ function ConnectForm({ provider, onBack }: { provider: DirectoryProviderInfo; on
           </div>
         )}
         <div className="flex gap-2">
-          <Button type="button" variant="outline" size="sm" disabled={!complete || busy} onClick={() => void runTest()}>
+          <Button type="button" variant="soft" size="sm" disabled={!complete || busy} onClick={() => void runTest()}>
             {test.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             Test
           </Button>
@@ -417,7 +416,7 @@ function ProvisioningPanel({ directory, provider }: { directory: TeamDirectoryVi
       )}
       {status === 'active' && !editing ? (
         <div className="flex gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={() => setEditing(true)}>Replace token</Button>
+          <Button type="button" variant="soft" size="sm" onClick={() => setEditing(true)}>Replace token</Button>
           <Button type="button" variant="ghost" size="sm" disabled={disconnect.isPending} onClick={() => void stop()}>Stop creating apps</Button>
         </div>
       ) : (
@@ -474,8 +473,7 @@ export function TeamDirectoryTab() {
       {error && <p role="alert" className="text-sm text-destructive">{error instanceof Error ? error.message : 'Could not load team directories'}</p>}
       {isLoading ? <p role="status" className="text-sm text-muted-foreground">Loading…</p> : (
         <>
-          <section className="space-y-2">
-            <h3 className={SECTION_HEADING}>Connected</h3>
+          <SettingsSection title="Connected">
             {directories.length === 0 ? (
               <div className="rounded-card border border-dashed p-6 text-center">
                 <Users className="mx-auto mb-2 h-6 w-6 text-muted-foreground" />
@@ -488,19 +486,17 @@ export function TeamDirectoryTab() {
                 ))}
               </IntegrationList>
             )}
-          </section>
+          </SettingsSection>
           {directories.some((d) => d.provisioning) && (
-            <section className="space-y-2">
-              <h3 className={SECTION_HEADING}>Agent apps</h3>
+            <SettingsSection title="Agent apps">
               {directories.filter((d) => d.provisioning).map((directory) => {
                 const directoryProvider = providers.find((p) => p.id === directory.provider)
                 return directoryProvider ? <ProvisioningPanel key={directory.id} directory={directory} provider={directoryProvider} /> : null
               })}
-            </section>
+            </SettingsSection>
           )}
           {provider && (
-            <section className="space-y-2">
-              <h3 className={SECTION_HEADING}>Connect a directory</h3>
+            <SettingsSection title="Connect a directory">
               {providers.length > 1 && (
                 <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Directory provider">
                   {providers.map((p) => (
@@ -511,7 +507,7 @@ export function TeamDirectoryTab() {
                 </div>
               )}
               <ConnectSection key={provider.id} provider={provider} />
-            </section>
+            </SettingsSection>
           )}
         </>
       )}

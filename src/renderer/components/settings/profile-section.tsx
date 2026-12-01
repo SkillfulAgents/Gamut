@@ -14,34 +14,12 @@ import { authClient } from '@renderer/lib/auth-client'
 import { useChangePasswordSchema } from '@renderer/lib/password-utils'
 import { cn } from '@shared/lib/utils'
 import { ProfilePhoto } from './profile-photo'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 // Shared with the Account tab's other sections so this card looks native there.
-const CARD_CLASS = 'rounded-card border bg-background divide-y divide-border/50 overflow-hidden'
-const SECTION_HEADING = 'text-xs font-medium text-muted-foreground px-1'
 const VALUE_CLASS = 'text-xs text-muted-foreground truncate max-w-[260px]'
 const FIELD_CLASS = 'h-8 text-xs w-full md:w-[260px]'
 
-interface SettingRowProps {
-  name: string
-  subtitle?: ReactNode
-  right: ReactNode
-}
-
-function SettingRow({ name, subtitle, right }: SettingRowProps) {
-  return (
-    <div className="py-3 px-4">
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-medium truncate">{name}</div>
-          {subtitle && (
-            <div className="text-[11px] text-muted-foreground mt-0.5">{subtitle}</div>
-          )}
-        </div>
-        <div className="flex items-center gap-2 shrink-0">{right}</div>
-      </div>
-    </div>
-  )
-}
 
 interface FieldRowProps {
   id: string
@@ -61,7 +39,7 @@ function FieldRow({ id, label, error, requestError, children }: FieldRowProps) {
   return (
     <div className="py-3 px-4">
       <div className="flex flex-col items-stretch gap-3 md:flex-row md:items-center">
-        <label htmlFor={id} className="min-w-0 flex-1 text-xs font-medium truncate block cursor-default">
+        <label htmlFor={id} className="min-w-0 flex-1 text-xs font-normal truncate block cursor-default">
           {label}
         </label>
         <div className="flex items-center gap-2 w-full md:w-auto">{children}</div>
@@ -254,7 +232,7 @@ function PasswordRow() {
     <SettingRow
       name="Password"
       right={
-        <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        <Button size="sm" variant="soft" onClick={() => setOpen(true)}>
           Change password
         </Button>
       }
@@ -279,9 +257,8 @@ export function ProfileSection() {
     authConfig.allowLocalAuth
 
   return (
-    <div className="space-y-2">
-      <h3 className={SECTION_HEADING}>Profile & Login</h3>
-      <div className={CARD_CLASS}>
+    <SettingsSection title="Profile & login">
+      <SettingsCard>
         <ProfilePhoto />
         <SettingRow
           name="Email"
@@ -291,7 +268,7 @@ export function ProfileSection() {
             itself, keeping a draft, where a remount would discard it. */}
         <NameRow key={user?.id ?? ''} currentName={user?.name ?? ''} />
         {showChangePassword ? <PasswordRow /> : null}
-      </div>
-    </div>
+      </SettingsCard>
+    </SettingsSection>
   )
 }
