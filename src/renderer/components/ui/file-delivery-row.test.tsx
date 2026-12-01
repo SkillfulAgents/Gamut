@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
-import { MAX_ZIP_BYTES } from '@renderer/lib/file-types'
+import { MAX_OFFICE_BYTES, MAX_ZIP_BYTES } from '@renderer/lib/file-types'
 import { FileDeliveryRow } from './file-delivery-row'
 
 const openFile = vi.fn()
@@ -71,10 +71,27 @@ describe('FileDeliveryRow', () => {
     }
   )
 
-  it('offers a download for a zip past the preview limit', () => {
-    render(<FileDeliveryRow filePath="/workspace/output/bundle.zip" agentSlug="test-agent" sizeBytes={MAX_ZIP_BYTES + 1} />)
+  it.each([
+    ['bundle.ZIP', MAX_ZIP_BYTES],
+    ['plan.XLSX', MAX_OFFICE_BYTES],
+  ] as const)('offers a direct download for %s above its preview limit', (name, limit) => {
+    const row = (sizeBytes?: number) => <FileDeliveryRow filePath={`/workspace/${name}`} agentSlug="test-agent" sizeBytes={sizeBytes} />
+    const { rerender } = render(row(limit + 1))
     expect(screen.getByTestId('file-delivery-row')).toHaveAttribute('data-file-action', 'download')
-    expect(screen.getByRole('link', { name: 'Download bundle.zip' })).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: `Download ${name}` })
+    expect(link).toHaveAttribute('href', `http://api.test/api/agents/test-agent/files/${name}`)
+    fireEvent.click(link)
+    expect(openFile).not.toHaveBeenCalled()
+
+    for (const size of [limit - 1, limit, undefined]) {
+      rerender(row(size))
+      expect(screen.getByTestId('file-delivery-row')).toHaveAttribute('data-file-action', 'preview')
+    }
+  })
+
+  it('keeps other spreadsheet formats on their own renderer limits', () => {
+    render(<FileDeliveryRow filePath="/workspace/report.csv" agentSlug="test-agent" sizeBytes={MAX_OFFICE_BYTES + 1} />)
+    expect(screen.getByTestId('file-delivery-row')).toHaveAttribute('data-file-action', 'preview')
   })
 
   it('opens the file preview on click, but not from the download link', () => {
