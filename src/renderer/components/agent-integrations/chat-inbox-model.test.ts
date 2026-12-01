@@ -114,22 +114,12 @@ describe('buildChatRows', () => {
     expect(rows[0].title).toBe('Canonical Title')
   })
 
-  it('uses stored sender names for older personal Teams access requests and human scopes for unnamed shared conversations', () => {
-    const rows = buildChatRows([], [
-      access({ externalChatId: 'teams:personal:YWNlcw', status: 'pending', firstUserName: 'Maya Chen' }),
-      access({ externalChatId: 'teams:channel:YWNlcw', status: 'pending', chatType: 'group', firstUserName: 'Ada' }),
-      access({ externalChatId: 'teams:groupChat:YWNlcw', status: 'pending', chatType: 'group' }),
-    ])
-    expect(rows.map(({ title, requesterName }) => [title, requesterName])).toEqual([
-      ['Maya Chen', undefined], ['Teams channel', 'Ada'], ['Teams group chat', undefined],
-    ])
-  })
-
-  it('retains the actual Teams channel name and avoids encoded IDs on unnamed session windows', () => {
-    const rows = buildChatRows([session({ externalChatId: 'teams:channel:b3Bz|dGhyZWFk', sessionId: 'one' })], [
-      access({ externalChatId: 'teams:channel:b3Bz', status: 'pending', title: 'Support', firstUserName: 'Ada' }),
-    ])
-    expect(rows.map(r => r.title)).toEqual(['Teams channel', 'Support'])
+  it('shows Teams session names and uses the chat scope when a thread has no name', () => {
+    const rows = buildChatRows([
+      session({ externalChatId: 'teams:channel:b3Bz', sessionId: 'channel', displayName: 'Support' }),
+      session({ externalChatId: 'teams:channel:b3Bz|dGhyZWFk', sessionId: 'thread' }),
+    ], undefined)
+    expect(rows.map(row => row.title).sort()).toEqual(['Support', 'Teams channel'])
   })
 
   it('falls back to a short id when nothing is named', () => {

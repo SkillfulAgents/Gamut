@@ -10,6 +10,7 @@ import { saveBlob } from '@renderer/lib/download'
 import type { PublicAgentIntegration } from '@shared/lib/agent-integrations/public'
 import { teamsIdentitySchema, type TeamsConfig } from '@shared/lib/chat-integrations/config-schema'
 import { publicTeamsDelivery } from '@shared/lib/chat-integrations/public'
+import { teamsPackageVersionSchema } from '@shared/lib/chat-integrations/teams-manifest'
 import { IntegrationSetupChoices, IntegrationSetupFeedback, IntegrationSetupField, IntegrationSetupList, IntegrationSetupNote } from './integration-setup-layout'
 import { IntegrationSetupWizard, IntegrationSetupWizardLink } from './integration-setup-wizard'
 import { useIntegrationSetupName } from './use-integration-setup-name'
@@ -37,10 +38,11 @@ function PackageDownload({ agent, appId, name, canUpdate }: {
 }) {
   const versionId = useId()
   const [version, setVersion] = useState('1.0.0')
+  const versionCheck = teamsPackageVersionSchema.safeParse(version)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const download = async () => {
-    if (!agent || busy) return
+    if (!agent || busy || !versionCheck.success) return
     setError('')
     setBusy(true)
     try {
@@ -56,10 +58,11 @@ function PackageDownload({ agent, appId, name, canUpdate }: {
       <div className="min-w-0"><p className="truncate text-sm font-medium">{name}</p><p className="text-xs text-muted-foreground">Microsoft Teams app package</p></div>
     </div>}
     {canUpdate && <div className="max-w-72 space-y-1">
-      <IntegrationSetupField id={versionId} label="Package version" value={version} onChange={event => setVersion(event.target.value)} />
-      <p className="text-xs text-muted-foreground">Increase the version to update an installed app’s name or icon.</p>
+      <IntegrationSetupField id={versionId} label="Package version" value={version} onChange={event => setVersion(event.target.value)}
+        aria-invalid={!versionCheck.success}
+        hint={versionCheck.success ? 'Increase the version to update an installed app’s name or icon.' : <span className="text-destructive">{versionCheck.error.issues[0].message}</span>} />
     </div>}
-    <Button type="button" variant="outline" size="sm" disabled={!agent || !appIdSchema.safeParse(appId).success || !name.trim() || busy} onClick={download}>
+    <Button type="button" variant="outline" size="sm" disabled={!agent || !appIdSchema.safeParse(appId).success || !name.trim() || !versionCheck.success || busy} onClick={download}>
       {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Download app package
     </Button>
     {error && <IntegrationSetupFeedback state="error">{error}</IntegrationSetupFeedback>}
@@ -111,7 +114,7 @@ export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }
     const identity = teamsIdentitySchema.safeParse({ tenantId, appId })
     if (!identity.success) {
       setStep(parsedAppId ? 1 : 0)
-      setError('Enter the directory and application IDs from the app registration as UUIDs.')
+      setError('Enter the Bot ID and directory (tenant) ID as UUIDs.')
       return
     }
     if (!clientSecret.trim()) {
@@ -144,9 +147,9 @@ export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }
       {
         label: 'Create the bot',
         lead: <IntegrationSetupField id="teams-name" label="App name in Teams" {...name.input} disabled={locked} />,
-        subtitle: <>In the <IntegrationSetupWizardLink href={DEV_PORTAL_URL}>Teams Developer Portal</IntegrationSetupWizardLink>, open <strong>Tools → Bot management → New bot</strong>. Enter the app name and copy its <strong>Bot ID</strong>.</>,
+        subtitle: <>In the <IntegrationSetupWizardLink href={DEV_PORTAL_URL}>Teams Developer Portal</IntegrationSetupWizardLink>, open <strong>Tools → Bot management → New bot</strong>. Enter the app name and copy its <strong>Bot ID</strong>. This is the bot’s application (client) ID in Microsoft Entra.</>,
         content: <>
-          <IntegrationSetupField id="teams-app-id" label="Application (client) ID" value={appId} onChange={event => setAppId(event.target.value)} autoComplete="off" spellCheck={false} disabled={locked} />
+          <IntegrationSetupField id="teams-app-id" label="Bot ID" value={appId} onChange={event => setAppId(event.target.value)} autoComplete="off" spellCheck={false} disabled={locked} />
           {parsedAppId && !saved && <PackageDownload agent={agent} appId={parsedAppId} name={name.effective} />}
         </>,
       },
@@ -203,7 +206,7 @@ export function TeamsConnectionSettings({ integration }: { integration: PublicAg
     <div className="space-y-4 text-sm">
       <dl className="space-y-2 text-xs">
         <div><dt className="text-muted-foreground">Directory (tenant) ID</dt><dd className="break-all font-mono">{teams.tenantId}</dd></div>
-        <div><dt className="text-muted-foreground">Application (client) ID</dt><dd className="break-all font-mono">{teams.appId}</dd></div>
+        <div><dt className="text-muted-foreground">Bot ID</dt><dd className="break-all font-mono">{teams.appId}</dd></div>
       </dl>
       {teams.deliveryMode === 'socket' ? <p className="text-xs text-muted-foreground">Delivery method · Socket mode (preview)</p> :
         teams.messagingEndpoint ? <Endpoint url={teams.messagingEndpoint} /> : <p className="text-xs text-muted-foreground">A messaging endpoint is required to receive messages from Teams.</p>}

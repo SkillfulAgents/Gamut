@@ -22,7 +22,7 @@ test('the manual Teams wizard downloads branded, independently installable apps 
       await expect(wizard.getByRole('heading', { name: /Give this agent its own Teams app/ })).toBeVisible()
       await wizard.getByRole('button', { name: 'Get started' }).click()
       await expect(wizard.getByLabel('App name in Teams')).toHaveValue(name)
-      await wizard.getByLabel('Application (client) ID').fill(appId)
+      await wizard.getByLabel('Bot ID').fill(appId)
       const downloadEvent = page.waitForEvent('download')
       await wizard.getByRole('button', { name: 'Download app package' }).click()
       const download = await downloadEvent

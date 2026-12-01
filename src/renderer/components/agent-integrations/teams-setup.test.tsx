@@ -45,7 +45,7 @@ it('downloads a per-agent package before saving and guides a directory-free inst
   wizard(done)
   expect(screen.queryByRole('button', { name: 'Download app package' })).toBeNull()
   expect(screen.getByLabelText('App name in Teams')).toHaveValue(agent.name)
-  fill('Application (client) ID', APP_ID)
+  fill('Bot ID', APP_ID)
   click('Download app package')
   await waitFor(() => expect(state.save).toHaveBeenCalledWith(expect.any(Blob), 'design-teams.zip'))
   expect(state.pack).toHaveBeenCalledWith(agent, APP_ID, agent.name, '1.0.0')
@@ -70,7 +70,7 @@ it('downloads a per-agent package before saving and guides a directory-free inst
 it('shows a public HTTPS URL before saving, and switches to native socket setup without one', async () => {
   state.base = 'https://gamut.example/api/teams/messages'
   wizard()
-  fill('Application (client) ID', APP_ID)
+  fill('Bot ID', APP_ID)
   enterCredentials()
   click('Next')
   expect(screen.getByTestId('teams-messaging-endpoint')).toHaveTextContent(state.base + '/' + APP_ID)
@@ -90,7 +90,7 @@ it('shows a public HTTPS URL before saving, and switches to native socket setup 
 
 it('keeps invalid or rejected credentials editable', async () => {
   wizard()
-  fill('Application (client) ID', APP_ID)
+  fill('Bot ID', APP_ID)
   enterCredentials('not-an-id')
   click('Choose delivery')
   click('Save and continue')
@@ -108,8 +108,13 @@ it('keeps invalid or rejected credentials editable', async () => {
 it('can resume installation, update a ZIP version and rotate a secret from connection settings', async () => {
   render(<TeamsConnectionSettings integration={row()} />)
   expect(screen.getByTestId('teams-messaging-endpoint')).toHaveTextContent(ENDPOINT)
+  fill('Package version', '1.2')
+  const download = screen.getByRole('button', { name: 'Download app package' })
+  expect(download).toBeDisabled()
+  expect(screen.getByLabelText('Package version')).toHaveAccessibleDescription('Use a version such as 1.0.0')
   fill('Package version', '1.2.0')
-  fireEvent.click(screen.getByRole('button', { name: 'Download app package' }))
+  expect(download).toBeEnabled()
+  fireEvent.click(download)
   await waitFor(() => expect(state.pack).toHaveBeenCalledWith(agent, APP_ID, agent.name, '1.2.0'))
   fireEvent.click(screen.getByText('Replace client secret'))
   fill('New client secret value', 'new-value')

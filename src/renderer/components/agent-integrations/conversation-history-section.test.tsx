@@ -72,11 +72,11 @@ describe('ConversationHistorySection (inbox)', () => {
     expect(onSelectWindow).toHaveBeenCalledWith(null)
   })
 
-  it('shows a pending chat awaiting approval with Approve/Deny actions for a Telegram owner', () => {
+  it('shows a pending chat tagged Blocked with Approve/Deny actions for a Telegram owner', () => {
     h.access = [makeAccess({ externalChatId: 'chat-p', status: 'pending', title: 'Dana', firstMessagePreview: 'hello?' })]
     render(<ConversationHistorySection {...base} sessions={[]} routeSessionId={null} />)
     expect(screen.getByText('Dana')).toBeInTheDocument()
-    expect(screen.getByText('Pending approval')).toBeInTheDocument()
+    expect(screen.getByText('Blocked')).toBeInTheDocument()
     // The first message (chat request) is surfaced in the row subtitle for triage.
     expect(screen.getByText('hello?')).toBeInTheDocument()
     // A pending request offers both decisions directly - not a single "Unblock".
@@ -92,7 +92,7 @@ describe('ConversationHistorySection (inbox)', () => {
     render(<ConversationHistorySection {...base} integration={makeChatIntegration({ provider: 'teams' })} providerName="Teams" sessions={[session]} routeSessionId={null} />)
     fireEvent.click(screen.getByText('Release validation'))
     expect(base.onSelectWindow).toHaveBeenCalledWith('teams-session')
-    expect(screen.queryByText('Pending approval')).toBeNull()
+    expect(screen.queryByText('Blocked')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
   })
 

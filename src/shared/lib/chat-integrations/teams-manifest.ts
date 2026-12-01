@@ -1,11 +1,13 @@
 import { z } from 'zod'
 import { teamsIdentitySchema } from './config-schema'
 
+export const teamsPackageVersionSchema = z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, 'Use a version such as 1.0.0')
+
 const teamsPackageInput = z.object({
   appId: teamsIdentitySchema.shape.appId,
   name: z.string().trim().min(1),
   description: z.string().nullable().optional(),
-  version: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, 'Use a version such as 1.0.0'),
+  version: teamsPackageVersionSchema,
 })
 
 /** Both IDs come from the same manual bot registration so downloading the ZIP again updates the same app. */
