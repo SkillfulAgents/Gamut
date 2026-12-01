@@ -57,8 +57,8 @@ It accepts mail from the agent's users and replies to its own emails. Only the o
     const patch = await setupCall(() => updateEmailMailbox(record, input.config, input.name))
     const { updateAgentIntegration } = await import('../services/agent-integration-service')
     await updateAgentIntegration(record.id, { config: patch })
-    const { agentIntegrationManager } = await import('../agent-integrations/agent-integration-manager')
-    await agentIntegrationManager.reconcileAccess(record.id)
+    const { integrationConnections } = await import('../agent-integrations/integration-connections')
+    await integrationConnections().reconcileAccess(record.id)
   },
   cleanup: disableEmailMailbox,
   async create(record) { const { PlatformEmailAgentIntegration } = await import('./platform-email-agent-integration'); return new PlatformEmailAgentIntegration(record) },
