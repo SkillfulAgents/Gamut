@@ -78,11 +78,15 @@ describe('the integration connections, from an isolate that does not hold them',
     expect(refusal).toBeInstanceOf(IntegrationPolicyError)
     expect((refusal as Error).message).toBe('The agent is not in a meeting right now.')
 
-    manager.join.mockRejectedValueOnce(new UndeliveredMessageError([{ source: 'the second half' } as never], new Error('not_in_channel')))
+    const thrown = new UndeliveredMessageError([{ source: 'the second half' } as never], new Error('not_in_channel'))
+    manager.join.mockRejectedValueOnce(thrown)
     const undelivered = await tool.execute({}).catch((error: unknown) => error) as UndeliveredMessageError
     expect(undelivered).toBeInstanceOf(UndeliveredMessageError)
     expect(undelivered.undeliveredText).toBe('the second half')
     expect((undelivered.cause as Error).message).toBe('not_in_channel')
+    // An error report still points at where each was thrown.
+    expect(undelivered.stack).toBe(thrown.stack)
+    expect((undelivered.cause as Error).stack).toBe((thrown.cause as Error).stack)
 
     manager.join.mockImplementationOnce(async () => z.object({ url: z.string() }).parse({}))
     const invalid = await tool.execute({}).catch((error: unknown) => error) as z.ZodError
