@@ -10,7 +10,7 @@
 
 import { agents, WorkspaceFileError, updateConfigDoc } from '@shared/lib/agent-actor'
 import { AgentSecret } from '@shared/lib/types/agent'
-import { isReservedEnvVar } from '@shared/lib/container/reserved-env-vars'
+import { isReservedEnvVar, secretNameError } from '@shared/lib/container/reserved-env-vars'
 import { keyToEnvVar } from '@shared/lib/utils/secrets'
 
 // ============================================================================
@@ -112,7 +112,7 @@ export function serializeEnvFile(secrets: AgentSecret[]): string {
 
     // Add inline comment with display name if different from env var
     if (secret.key !== secret.envVar) {
-      lines.push(`${secret.envVar}=${value}  # ${secret.key}`)
+      lines.push(`${secret.envVar}=${value}  # ${secret.key.replace(/[\r\n]+/g, ' ')}`)
     } else {
       lines.push(`${secret.envVar}=${value}`)
     }
@@ -183,10 +183,11 @@ export async function getSecret(
   return secrets.find((s) => s.envVar === envVar) || null
 }
 
-/**
- * Add or update a secret
- */
-export async function setSecret(agentSlug: string, secret: AgentSecret): Promise<void> {
+/** Add or update a secret. Returns why the name was refused, or undefined once saved. */
+export async function setSecret(agentSlug: string, secret: AgentSecret): Promise<string | undefined> {
+  const refused = secretNameError(secret.envVar)
+  if (refused) return refused
+
   // The agent .env is written by BOTH this app AND the container's POST /env
   // handler (reserved runtime vars). The update is a compare-and-set whose
   // compare runs under the on-disk lock the container honors too, writing

@@ -3548,7 +3548,7 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
     const gated = await gateRequestDecision(c, toolUseId, 'secret')
     if (gated) return gated
 
-    if (!secretName) {
+    if (!secretName || typeof secretName !== 'string') {
       return c.json({ error: 'secretName is required' }, 400)
     }
 
@@ -3583,11 +3583,12 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
     }
 
     // Save the secret to .env file
-    await setSecret(agentSlug, {
+    const refused = await setSecret(agentSlug, {
       key: secretName,
       envVar: secretName,
       value,
     })
+    if (refused) return c.json({ error: refused }, 400)
 
     // Set environment variable in container FIRST
     console.log(`[provide-secret] Setting env var ${secretName} in container`)
@@ -5533,23 +5534,14 @@ agents.post('/:id/secrets', AgentUser(), async (c) => {
       return c.json({ error: 'Key must contain at least one letter or number' }, 400)
     }
 
-    // A secret is just an env var injected into the container, so it must obey
-    // the same reserved-runtime-var rule as global custom env vars (SUP-210 /
-    // SUP-239 bug 2): reject names that would clobber required runtime wiring.
-    if (isReservedEnvVar(envVar)) {
-      return c.json(
-        { error: `"${envVar}" is a reserved runtime variable and cannot be used as a secret` },
-        400
-      )
-    }
-
     const existing = await getSecret(slug, envVar)
 
-    await setSecret(slug, {
+    const refused = await setSecret(slug, {
       key: key.trim(),
       envVar,
       value,
     })
+    if (refused) return c.json({ error: refused }, 400)
 
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'secret', objectId: `${slug}/${envVar}`, action: existing ? 'updated' : 'created', details: { key: key.trim() } })
     return c.json({ id: envVar, key: key.trim(), envVar, hasValue: true }, 201)
