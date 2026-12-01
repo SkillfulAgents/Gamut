@@ -1,23 +1,23 @@
 {
   "storyId": "browser-test",
   "passed": true,
-  "reason": "Ran the 5 specified steps: open Gamut, open agent QA-20261201-040425-gzgp, send the example.com page-title request, wait for the reply, and verify it mentions \"Example Domain\".",
+  "reason": "Ran the 5-step agent chat check: opened QA-20261201-223348-716n, sent the example.com page-title prompt, waited for the reply, and confirmed \"Example Domain\" appears.",
   "steps": [
-    "Step 1: Navigated to http://localhost:47891. Page title \"Gamut\" loaded, with the agent list in the sidebar. Screenshot saved as step1-home.png.",
-    "Step 2: Clicked the \"QA-20261201-040425-gzgp\" agent in the sidebar. The agent session page loaded at /agents/qa-20261201-040425-gzgp-ugzjstxjdr, showing status \"idle\".",
-    "Step 3: Typed \"Open a browser and go to https://example.com. Tell me the page title.\" into the message box and clicked Send. The message appeared in the chat, the session switched to \"Check Example.com Page Title\", and the status changed to \"Working...\".",
-    "Step 4: Waited for the response, up to 3 minutes. \"Example Domain\" appeared in the reply, so the wait ended before the timeout. The turn showed \"Worked for 4s · 3 tool calls\".",
-    "Step 5: The reply reads: 'The page title is \"Example Domain\". The page at https://example.com loaded normally, and I've closed the browser.' The response mentions \"Example Domain\" as required. Screenshot saved as step5-response.png."
+    "1. Navigated to http://localhost:47891 — Gamut home loaded with the agent list; the QA-20261201-223348-716n agent was listed in the sidebar. Screenshot not taken for this step (snapshot only).",
+    "2. Clicked the QA-20261201-223348-716n sidebar entry — agent page opened at /agents/qa-20261201-223348-716n-dlnlf9w2ve with an empty message box.",
+    "3. Typed \"Open a browser and go to https://example.com. Tell me the page title.\" and sent it — the first send attempt hit the wrong control (a stale element ref pointed at the voice-input button), which opened Voice settings. I went back, confirmed the draft was still in the box, and sent it with the Send button. The new session \"Browser Page Title Check\" opened, showing the user message, a \"ToolSearch\" card, and an \"Open Browser → https://example.com\" card with status \"Working…\". Screenshots: step3-message-typed.png, step3-message-sent.png. The misfire was my tester error, not an app defect.",
+    "4. Waited for the reply (wait-for on \"Example Domain\", about 60 seconds) — the turn finished with \"Worked for 5s · 3 tool calls\" and the agent status went to idle.",
+    "5. Verified the response: \"The page title is \"Example Domain\". I closed the browser afterward.\" This matches the expected result. Screenshot: step5-response-example-domain.png."
   ],
   "bugs": [],
-  "durationMs": 65506,
-  "sessionId": "70aa3c83-c706-48d5-898f-54db8ce17570",
+  "durationMs": 78770,
+  "sessionId": "39dfe092-2575-4e02-99bc-b54847c87b05",
   "cost": {
-    "inputTokens": 8225,
-    "outputTokens": 4982,
-    "cacheCreationTokens": 64497,
-    "cacheReadTokens": 655594,
+    "inputTokens": 8328,
+    "outputTokens": 7990,
+    "cacheCreationTokens": 91865,
+    "cacheReadTokens": 1059581,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.179316
+    "totalCostUsd": 0.269067
   }
 }
