@@ -147,6 +147,86 @@ test.describe('File Preview', () => {
     await expect(composer).toBeFocused()
   })
 
+  test('Word pages preserve layout, selected text and page-specific pins after navigation and resize', async ({ page }) => {
+    await agentPage.createAgent(`Word review ${Date.now()}`)
+    const slug = await getLatestAgentSlug(page)
+    const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+    const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
+    const secondTitle = '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="006D77"/><w:sz w:val="36"/></w:rPr><w:t>Second review</w:t></w:r></w:p>'
+    const table = '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/><w:shd w:fill="006D77"/></w:tcPr>' + paragraph('Approved') + '</w:tc></w:tr></w:tbl>'
+    const packageBytes = zipSync({
+      '[Content_Types].xml': strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
+      '_rels/.rels': strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${office}/officeDocument" Target="word/document.xml"/></Relationships>`),
+      'word/document.xml': strToU8(`<w:document xmlns:w="${w}"><w:body>${paragraph('First review')}${paragraph('Shared language')}${secondTitle}${paragraph('Shared language')}${table}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`),
+    })
+    seedWorkspaceFile(slug, 'review.docx', Buffer.from(packageBytes))
+    seedWorkspaceFile(slug, 'broken.docx', 'Damaged file')
+    seedWorkspaceFile(slug, 'large.docx', '')
+    fs.truncateSync(path.join(e2eDataDir, 'agents', slug, 'workspace/large.docx'), 32 * 1024 * 1024 + 1)
+    const response = await page.request.put(`/api/agents/${slug}/bookmarks`, { data: [
+      { name: 'Word review', file: '/workspace/review.docx' },
+      { name: 'Damaged Word file', file: '/workspace/broken.docx' },
+      { name: 'Large Word file', file: '/workspace/large.docx' },
+    ] })
+    expect(response.ok()).toBeTruthy()
+    await page.reload()
+    await page.getByRole('button', { name: 'Word review', exact: true }).click()
+    const doc = page.getByTestId('docx-renderer')
+    await expect(doc.getByText('Page 1 of 2')).toBeVisible()
+    const paper = doc.getByTestId('docx-page')
+    await doc.getByRole('button', { name: 'Next page' }).click()
+    await expect(doc.getByText('Page 2 of 2')).toBeVisible()
+
+    // Select the repeated phrase on the second page through its browser text layer.
+    const phrase = 'Shared language'
+    const selected = await paper.evaluate((el, words) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      const nodes: { node: Node; start: number }[] = []
+      let text = ''
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        nodes.push({ node, start: text.length })
+        text += node.textContent
+      }
+      const start = text.indexOf(words)
+      if (start < 0) throw new Error('Missing text layer: ' + text)
+      const a = nodes.filter(n => n.start <= start).pop()!
+      const b = nodes.filter(n => n.start < start + words.length).pop()!
+      const range = document.createRange()
+      range.setStart(a.node, start - a.start)
+      range.setEnd(b.node, start + words.length - b.start)
+      const rects = Array.from(range.getClientRects()).filter(r => r.width > 0)
+      return { x1: rects[0].left + 0.2, x2: rects.at(-1)!.right - 0.2, y: (rects[0].top + rects[0].bottom) / 2 }
+    }, phrase)
+    await page.mouse.move(selected.x1, selected.y)
+    await page.mouse.down()
+    await page.mouse.move(selected.x2, selected.y, { steps: 10 })
+    await page.mouse.up()
+    await page.locator('[data-comment-overlay]').getByRole('button', { name: 'Comment' }).click()
+    await page.getByPlaceholder('Add your comment...').fill('Clarify this phrase')
+    await page.locator('[data-comment-overlay]').getByRole('button', { name: 'Add' }).click()
+    const pin = paper.getByText('1', { exact: true })
+    await expect(pin).toBeVisible()
+    const saved = await pin.getAttribute('style')
+    await doc.getByRole('button', { name: 'Previous page' }).click()
+    await expect(doc.getByText('Page 1 of 2')).toBeVisible()
+    await expect(pin).toHaveCount(0)
+    await page.setViewportSize({ width: 1050, height: 780 })
+    await doc.getByRole('button', { name: 'Next page' }).click()
+    await expect(pin).toHaveAttribute('style', saved!)
+    await page.getByTestId('file-preview-tray').getByRole('button', { name: 'Submit' }).click()
+    const composer = page.getByTestId('home-message-input')
+    await expect(composer).toContainText('Page 2')
+    await expect(composer).toContainText(phrase)
+    await expect(composer).toContainText('Clarify this phrase')
+    await page.getByTestId('file-tab-close').click()
+    await page.getByRole('button', { name: 'Damaged Word file' }).click()
+    await expect(doc.getByRole('alert')).toContainText('Unable to preview')
+    await page.getByTestId('file-tab-close').click()
+    await page.getByRole('button', { name: 'Large Word file' }).click()
+    await expect(doc.getByRole('alert')).toContainText('32 MB preview limit')
+  })
+
   test('folder bookmark traverses lazily and opens files while preserving tree state', async ({ page }) => {
     await agentPage.createAgent(`FolderPreview ${Date.now()}`)
     const agentSlug = await getLatestAgentSlug(page)

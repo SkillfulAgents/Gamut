@@ -12,6 +12,7 @@ import { previewKind } from '@renderer/lib/file-types'
 import { lazyWithReload } from '@renderer/lib/lazy-with-reload'
 
 const PdfRenderer = lazyWithReload(() => import('./pdf-renderer').then(m => ({ default: m.PdfRenderer })))
+const DocxRenderer = lazyWithReload(() => import('./docx-renderer').then(m => ({ default: m.DocxRenderer })))
 const ArchiveRenderer = lazyWithReload(() => import('./archive-renderer').then(m => ({ default: m.ArchiveRenderer })))
 
 export const LAZY_FALLBACK = (
@@ -58,6 +59,13 @@ export function FileRenderer({
 
     case 'audio':
       return <AudioRenderer key={`${filePath}:${fileUrl}`} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
+
+    case 'docx':
+      return (
+        <Suspense fallback={LAZY_FALLBACK}>
+          <DocxRenderer key={`${filePath}:${fileUrl}`} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
+        </Suspense>
+      )
 
     case 'pdf':
       return (

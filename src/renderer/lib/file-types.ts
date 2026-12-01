@@ -22,8 +22,12 @@ export type FileCategory =
 /** The zip download limit and the per-file unpack limit: 5 MB as the drawer header counts sizes. */
 export const MAX_ZIP_BYTES = 5 * 1024 * 1024
 
+/** Compressed Office files are bounded before the renderer allocates its parser and expanded workbook or document. */
+export const MAX_OFFICE_BYTES = 32 * 1024 * 1024
+
 /** The renderer that can show a file in the preview drawer. */
 export type PreviewKind =
+  | 'docx'
   | 'markdown'
   | 'html'
   | 'csv'
@@ -52,7 +56,8 @@ interface FileTypeGroup {
  */
 const FILE_TYPES: readonly FileTypeGroup[] = [
   { category: 'document', preview: 'pdf', exts: ['pdf'] },
-  { category: 'document', exts: ['doc', 'docx', 'odt', 'fodt', 'rtf', 'pages', 'epub', 'wpd', 'wps', 'tex'] },
+  { category: 'document', preview: 'docx', exts: ['docx'] },
+  { category: 'document', exts: ['doc', 'odt', 'fodt', 'rtf', 'pages', 'epub', 'wpd', 'wps', 'tex'] },
 
   { category: 'text', preview: 'markdown', exts: ['md', 'markdown'] },
   {
