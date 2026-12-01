@@ -95,16 +95,21 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   }
 
   // Leaves these files in the store: they show in the workspace, and their bytes are read when used.
-  // Each gets its saved mode and time, which copies no bytes, and counts as scanned, so a save does
-  // not read it again to hash it.
+  // Each counts as scanned, so a save does not read it again to hash it. A file's saved mode and time
+  // are set only where the mount shows another: it shows one mode for every file, and times in whole
+  // seconds. Setting them copies no bytes, but it makes the file's entry on the local disk, and a
+  // change that then fails for lack of space leaves the bytes it had copied there.
   async function keepCold(entries) {
     if (!coldMounted) await mountCold(entries)
     coldMounted = true
     await inPool(entries, async (entry) => {
       const abs = path.join(WORKSPACE, entry.path)
-      await fs.promises.chmod(abs, entry.mode)
-      if (entry.mtimeMs) await fs.promises.utimes(abs, new Date(), new Date(entry.mtimeMs))
-      scanned.set(entry.path, seen(await fs.promises.stat(abs), entry.hash))
+      const shown = await fs.promises.stat(abs)
+      const otherMode = (shown.mode & 0o777) !== entry.mode
+      const otherTime = !!entry.mtimeMs && Math.floor(shown.mtimeMs / 1000) !== Math.floor(entry.mtimeMs / 1000)
+      if (otherMode) await fs.promises.chmod(abs, entry.mode)
+      if (otherTime) await fs.promises.utimes(abs, new Date(), new Date(entry.mtimeMs))
+      scanned.set(entry.path, seen(otherMode || otherTime ? await fs.promises.stat(abs) : shown, entry.hash))
     })
   }
 

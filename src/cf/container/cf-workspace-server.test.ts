@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createWorkspaceService } from './cf-workspace-service.mjs'
@@ -150,6 +150,26 @@ describe('the cf-workspace-server', () => {
     await post('/launch')
     const { files } = (await (await post('/scan')).json()) as { files: Saved[] }
     expect(files.find((file) => file.path === 'media/launch.mp4')).toMatchObject({ hash: sha256(video), mode: 0o600, mtimeMs: changedAt })
+  })
+
+  it('leaves a cold file as the mount shows it when that is its saved mode, and its saved time to the second', async () => {
+    const video = 'the bytes of a launch video'
+    const shownAt = Date.UTC(2026, 9, 22, 12)
+    const { post } = await running(fakeStore(), async (files) => {
+      for (const file of files) {
+        await mkdir(dirname(join(root, file.path)), { recursive: true })
+        await writeFile(join(root, file.path), video, { mode: 0o644 })
+        await utimes(join(root, file.path), new Date(), new Date(shownAt))
+      }
+    })
+
+    await post('/restore', { diskBudget: 0, files: [{ path: 'media/launch.mp4', hash: sha256(video), size: video.length, mode: 0o644, mtimeMs: shownAt + 123, kind: 'file' }] })
+
+    // Not set: a time that was set would read back with its milliseconds.
+    expect((await stat(join(root, 'media/launch.mp4'))).mtimeMs).toBe(shownAt)
+    await post('/launch')
+    const { files } = (await (await post('/scan')).json()) as { files: Saved[] }
+    expect(files.find((file) => file.path === 'media/launch.mp4')).toMatchObject({ hash: sha256(video), mode: 0o644, mtimeMs: shownAt })
   })
 
   it('scans and saves only once the agent is launched, and launches it once', async () => {
