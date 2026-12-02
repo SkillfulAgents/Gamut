@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { agentRegistry } from '../agent-actor'
+import { agents } from '../agent-actor'
 import { captureException } from '../error-reporting'
 import { isAuthMode } from '../auth/mode'
 import { resolveInternetAppBaseUrl, withSessionUrl, type AppLinkContext } from '../agent-integrations/app-link'
@@ -355,7 +355,8 @@ export class TeamsConnector extends ChatAgentIntegration {
       if (!info || !isTeamsFileUrl(info.uploadUrl) || !isTeamsFileUrl(info.contentUrl)) throw new Error('Invalid Microsoft file destination')
       let uploaded = card.uploaded
       if (!uploaded) {
-        const file = await agentRegistry.get(context.integration.agentSlug).files.getDoc(card.path)
+        const agent = await agents.require(context.integration.agentSlug)
+        const file = await agent.files.getDoc(card.path)
         assertCurrent()
         if (!file || file.length !== card.size || fileDigest(Buffer.from(file)) !== card.sha256) {
           await this.edit(row.externalId, row.activityId, textActivity(`The file ${card.filename} changed. Ask the agent to share a new copy.`))

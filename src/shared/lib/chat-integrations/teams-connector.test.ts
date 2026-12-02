@@ -11,7 +11,7 @@ import type { TeamsConfig } from './config-schema'
 import { TeamsConnector } from './teams-connector'
 import { TeamsConversationStore } from './teams-conversation-store'
 import { TeamsRequestError } from './teams-api'
-import { agentRegistry } from '../agent-actor'
+import { agents } from '../agent-actor'
 import * as errorReporting from '../error-reporting'
 import { teamsExternalId, teamsParentChatId } from './teams-activity'
 import { fetchTeamsFile, uploadTeamsFile } from './teams-files'
@@ -37,7 +37,7 @@ vi.mock('./teams-api', async importOriginal => {
 })
 vi.mock('../agent-actor', async importOriginal => ({
   ...await importOriginal<typeof import('../agent-actor')>(),
-  agentRegistry: { get: () => ({
+  agents: { require: async () => ({
     files: { getDoc: microsoft.getDoc, putDoc: microsoft.putDoc, readSized: microsoft.readSized },
     container: { fetch: microsoft.containerFetch, status: microsoft.containerStatus },
   }) },
@@ -97,7 +97,7 @@ describe('Teams visuals in agent replies', () => {
 
   it('shows the chart from the Teams prompt in a personal chat and offers the original only on file delivery', async () => {
     await connector.acceptActivity(activity)
-    const input = await connector.prepareInput(events.mock.calls[0][0], { integration: record, externalId: chatId, actor: agentRegistry.get(record.agentSlug) })
+    const input = await connector.prepareInput(events.mock.calls[0][0], { integration: record, externalId: chatId, actor: await agents.require(record.agentSlug) })
     const path = '/workspace/output/chart.png'
     const markdown = `![Chart description](${path})`
     expect(input.systemPrompt).toContain(markdown)
@@ -421,7 +421,7 @@ describe('Teams delivery boundaries', () => {
       ? Response.json({ access_token: 'cached', expires_in: 3600, token_type: 'Bearer' }) : new Response('image bytes'))
     vi.stubGlobal('fetch', fetch)
     await connector.api.checkCredentials()
-    const result = await connector.prepareInput(events.mock.calls[0][0], { integration: record, externalId: thread, actor: agentRegistry.get(record.agentSlug) })
+    const result = await connector.prepareInput(events.mock.calls[0][0], { integration: record, externalId: thread, actor: await agents.require(record.agentSlug) })
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([tokenUrl, ...images])
     for (const url of images) expect(fetch).toHaveBeenCalledWith(url, expect.objectContaining({ headers: { Authorization: 'Bearer cached' }, redirect: 'error' }))
     expect(microsoft.putDoc).toHaveBeenCalledTimes(2)

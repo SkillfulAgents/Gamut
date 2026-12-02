@@ -1,4 +1,4 @@
-import { agentRegistry } from '../agent-actor'
+import { agents } from '../agent-actor'
 import { chunksOf } from '../agent-actor/jsonl-files'
 import { imageDimensions } from '../utils/image-dimensions'
 import { NoImageError } from './chat-visuals'
@@ -47,7 +47,7 @@ export async function teamsInlineImage(data: Buffer, agentSlug?: string, deadlin
   // Already supported images work even while the agent is asleep. The owning agent
   // converts larger visuals and formats Teams cannot display into a static preview.
   if (!agentSlug) throw new NoImageError('No agent available to prepare an image preview')
-  const { container } = agentRegistry.get(agentSlug)
+  const { container } = await agents.require(agentSlug)
   if ((await container.status()).status !== 'running') throw new NoImageError('Agent is not running')
   const timeout = Math.min(deadline - Date.now(), 15_000)
   if (timeout <= 0) throw new NoImageError('No time left to prepare an image preview')
