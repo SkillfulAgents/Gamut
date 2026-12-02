@@ -477,18 +477,36 @@ describe("AgentDurableObject saving the container's changes", () => {
     expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
   })
 
-  it('drops a cold file\'s bytes at a full save once nothing uses them', async () => {
+  it('keeps a cold file\'s only copy through a stop\'s full save, for a move the container saves after it', async () => {
     const agent = runningAgent()
     const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace
-    await agent.save([file('media/launch.mp4', H1)])
+    await agent.save([file('media/raw.mp4', H1)])
     workspace.setColdHashes([H1])
-    await agent.send([], ['media/launch.mp4'])
+    // The agent moved the file during the stop's scan: listed before the move and looked at after it, it is in neither place.
+    Object.assign(agent.object, { containerFetch: async () => Response.json({ files: [] }) })
+
+    expect(await agent.object.saveWorkspace()).toBe(true)
     expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
 
-    // The full save's scan is authoritative: the file is gone, so its bytes go too.
-    await workspace.settleCold()
+    // The agent runs until its container exits, so the move is saved after the full save.
+    expect((await agent.send([file('media/final.mp4', H1)], ['media/raw.mp4'])).status).toBe(204)
+    expect(agent.saved()).toEqual([{ path: 'media/final.mp4', hash: H1, kind: 'file' }])
+  })
+
+  it('drops at the next start the bytes of a cold file deleted in a session that ended without a full save', async () => {
+    const agent = runningAgent()
+    const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace
+    await agent.save([file('media/old-cut.mp4', H1), file('media/final-cut.mp4', H2)])
+    workspace.setColdHashes([H1, H2])
+    await agent.send([], ['media/old-cut.mp4'])
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+
+    // The container ended by itself, with no full save; the next start restores the workspace.
+    Object.assign(agent.object, { containerFetch: async () => new Response('restored') })
+    await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
 
     expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(false)
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H2))).toBe(true)
   })
 })
 

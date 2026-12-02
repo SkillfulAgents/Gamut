@@ -299,7 +299,7 @@ export class SavedWorkspace {
   /**
    * The hashes a start keeps only in R2 (its cold files). While the container runs these are never
    * dropped and count as present, since it cannot re-upload a file it did not copy to local disk: so
-   * a cold file renamed across saves keeps its one copy. Reset each restore; a full save settles them.
+   * a cold file renamed across saves keeps its one copy. Set at each start, after settleCold.
    */
   setColdHashes(hashes: string[]): void {
     const sql = this.sql
@@ -378,8 +378,11 @@ export class SavedWorkspace {
     for (const hash of pending) sql.exec('DELETE FROM workspace_pending WHERE hash = ?', hash)
   }
 
-  /** A full save's authoritative list is set, so cold files that were deleted (not just renamed) are
-   *  reclaimed: clears the cold set, then drops the cold bytes no file uses any more. */
+  /**
+   * Clears the cold set, then drops the cold bytes no file uses any more (files deleted, not moved).
+   * For the next start only: the agent runs until its container exits, past a stop's full save, and
+   * a move it saves then still needs the bytes.
+   */
   async settleCold(): Promise<void> {
     const sql = this.sql
     const cold = sql.exec<{ hash: string }>('SELECT hash FROM workspace_cold').toArray().map((row) => row.hash)

@@ -779,8 +779,6 @@ export class AgentDurableObject extends DurableObject<Env> {
         files = workspace.applyUpload(files, uploaded)
       }
       const version = workspace.replaceAll(files)
-      // This scan is the authoritative list, so cold files kept only for an unsaved rename are settled.
-      await workspace.settleCold()
       const dropped = await workspace.dropUnreferenced([...stored])
       await workspace.settlePending()
       console.log(`[AgentDurableObject ${this.agentName()}] saved workspace version ${version}: ${files.length} entries, ${missing.length} uploaded, ${dropped} removed`)
@@ -795,6 +793,8 @@ export class AgentDurableObject extends DurableObject<Env> {
   private async restoreWorkspace(): Promise<void> {
     // The container reads from R2 every file it copies, and later the ones it leaves there.
     await this.workspace.uploadHeld()
+    // No container can send changes now, so the last start's cold bytes that no file uses go.
+    await this.workspace.settleCold()
     const files = this.workspace.files()
     // The bytes the container will keep only in R2, so a save of a rename does not drop their one copy.
     this.workspace.setColdHashes(coldHashes(files))
