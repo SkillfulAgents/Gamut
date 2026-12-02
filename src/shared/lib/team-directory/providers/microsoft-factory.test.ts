@@ -168,6 +168,18 @@ describe('Agentic User instance routing and readiness', () => {
     expect(factoryAddress({ recipient, conversation: { tenantId: sponsor } })).toBeUndefined()
     expect(factoryAddress(event('AgenticUserDeleted', {}))).toMatchObject({ tenantId, blueprintId, agentUserId })
   })
+  it('accepts the unversioned Teams onboarding and preserves the versioned manager received from Microsoft', () => {
+    const received = [
+      event('AgenticUserManagerUpdated', { eventType: 'agenticUserManagerUpdated', manager: { managerId: sponsor }, version: 2 }),
+      event('AgenticUserEnabled', { eventType: 'agenticUserEnabled', version: 3 }),
+      event('AgenticUserIdentityCreated', { eventType: 'agenticUserIdentityCreated', manager: { userId: principal } }),
+      event('AgenticUserWorkloadOnboardingUpdated', { eventType: 'agenticUserWorkloadOnboardingUpdated',
+        workloadName: 'Teams', workloadOnboardingState: 'succeeded' }),
+    ]
+    const final = received.reduce(updateFactoryState, factoryStateSchema.parse({}))
+    expect(final.managerId).toBe(sponsor)
+    expect(canMessageAsFactory(final)).toBe(true)
+  })
   it('waits for Teams onboarding and rejects a stale enable on a disabled instance', () => {
     const blank = factoryStateSchema.parse({})
     const onboarding = event('AgenticUserWorkloadOnboardingUpdated', { workloadName: 'Teams', workloadOnboardingState: 'succeeded', version: 1 })
