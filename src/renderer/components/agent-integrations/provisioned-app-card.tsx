@@ -9,7 +9,7 @@ import { agentIntegrationKeys, useAuthorizeAgentIntegration, useRefreshAppPublic
 import { useLoginWindow } from '@renderer/hooks/use-login-window'
 import type { PublicAgentIntegration } from '@shared/lib/agent-integrations/public'
 import { IntegrationSetupFeedback, IntegrationSetupField } from './integration-setup-layout'
-import { teamsAppIconFields } from './teams-app-package'
+import type { IntegrationSetupProvider } from './setup-types'
 import { agentAppIconBase64 } from './agent-app-icon'
 
 /** Starts the install of an installation's provisioned app in a login window; resolves once it is open. */
@@ -28,7 +28,10 @@ export function useInstallProvisionedApp(integration: Pick<PublicAgentIntegratio
  * provider: finish its install, rename it (name and handle), give it the
  * agent's avatar as its icon.
  */
-export function ProvisionedAppCard({ integration }: { integration: PublicAgentIntegration }) {
+export function ProvisionedAppCard({ integration, provider }: {
+  integration: PublicAgentIntegration
+  provider: Pick<IntegrationSetupProvider, 'label' | 'appIconFields'>
+}) {
   const app = integration.provisionedApp
   const { data: agent } = useAgent(integration.agentSlug)
   const update = useUpdateProvisionedApp()
@@ -56,24 +59,32 @@ export function ProvisionedAppCard({ integration }: { integration: PublicAgentIn
   const rename = () => run(() => update.mutateAsync({ id: integration.id, agentSlug: integration.agentSlug, name: name.trim() }), 'Renamed')
   const setIcon = () => run(async () => {
     if (!agent?.avatar) throw new Error('This agent has no avatar')
-    await update.mutateAsync({ id: integration.id, agentSlug: integration.agentSlug, ...(integration.provider === 'teams' ? await teamsAppIconFields(agent) : { icon: await agentAppIconBase64(agent) }) })
+    const icons = provider.appIconFields ? await provider.appIconFields(agent) : { icon: await agentAppIconBase64(agent) }
+    await update.mutateAsync({ id: integration.id, agentSlug: integration.agentSlug, ...icons })
   }, 'Icon updated')
+  const pendingPublication = app.installMode === 'external' && app.publicationStatus !== 'published'
+  const catalogStatus = {
+    submitted: `Pending admin approval in the ${provider.label} app catalog.`,
+    rejected: `The ${provider.label} app catalog rejected this app.`,
+    published: `Published to the ${provider.label} app catalog.`,
+  }
 
   return <DetailCard label="App">
     <div className="space-y-3 text-sm" data-testid="provisioned-app-card">
       {app.installMode === 'external' && <div className="space-y-2">
-        <p>{app.publicationStatus === 'submitted' ? 'Pending admin approval in the Teams app catalog.' : app.publicationStatus === 'rejected' ? 'The Teams app catalog rejected this app.' : 'Published to the Teams app catalog.'}</p>
-        {app.publicationStatus !== 'published' && <Button size="sm" variant="outline" disabled={refresh.isPending}
+        <p>{app.publicationStatus ? catalogStatus[app.publicationStatus] : 'Publication status is unavailable.'}</p>
+        {pendingPublication && <Button size="sm" variant="outline" disabled={refresh.isPending}
           onClick={() => void run(() => refresh.mutateAsync(integration.id), 'Publication status checked')}>Check publication status</Button>}
-        {app.installed && <p>{app.roundTripVerified ? 'Installed · Reply verified in Teams' : 'Installed · Send a message in Teams to verify the first reply.'}</p>}
+        {app.installed && <p>{app.roundTripVerified ? `Installed · Reply verified in ${provider.label}` : `Installed · Send a message in ${provider.label} to verify the first reply.`}</p>}
       </div>}
-      {!app.installed && app.installMode === 'external' && app.publicationStatus !== 'published' ? null : !app.installed ? <>
+      {!app.installed && !pendingPublication && <>
         <p>This agent’s app is created. Install it to your workspace to connect.</p>
         <Button size="sm" disabled={busy} onClick={() => void install().catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'Could not start the install'))} data-testid="provisioned-app-finish-install">
           {busy && <Loader2 className="h-4 w-4 animate-spin" />}Finish install
         </Button>
         {waiting && <IntegrationSetupFeedback state="pending">Approve the install in the window that opened. This page updates when it’s done.</IntegrationSetupFeedback>}
-      </> : <>
+      </>}
+      {app.installed && <>
         <IntegrationSetupField id={`app-name-${integration.id}`} label="App name and handle" value={name} maxLength={35}
           onChange={(event) => { setName(event.target.value); setDone(null) }} />
         <div className="flex flex-wrap gap-2">

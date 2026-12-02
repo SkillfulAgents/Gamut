@@ -1,6 +1,7 @@
 import type { PublicAgentIntegration } from '@shared/lib/agent-integrations/public'
 import type { AgentIntegrationProvider } from '@shared/lib/agent-integrations/provider-types'
 import type { ComponentType } from 'react'
+import type { ApiAgent } from '@shared/lib/types/api'
 import type { IntegrationMessageProps } from './messages/types'
 
 export interface IntegrationSetupProps {
@@ -27,6 +28,8 @@ export interface IntegrationSetupProvider {
   Setup: ComponentType<IntegrationSetupProps>
   Settings?: ComponentType<{ integration: PublicAgentIntegration; canManageAccess?: boolean }>
   ConnectionSettings?: ComponentType<{ integration: PublicAgentIntegration }>
+  /** A catalog may require additional artwork when updating an app's icon. */
+  appIconFields?: (agent: ApiAgent) => Promise<{ icon: string; outlineIcon?: string }>
   /** Preview of a message this provider delivered into a session; the generic card otherwise. */
   Message?: ComponentType<IntegrationMessageProps>
   iconClassName?: string
