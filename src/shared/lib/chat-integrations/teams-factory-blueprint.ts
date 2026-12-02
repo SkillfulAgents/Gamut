@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { IntegrationPolicyError } from '../agent-integrations/errors'
 import { App } from '@microsoft/teams.apps/dist/index.js'
 import { PUBLIC } from '@microsoft/teams.api/dist/index.js'
 import { compareAndSetRecord, insertRecordIfAbsent, readRecord, serializeRecordValue } from '../app-records/records'
@@ -15,11 +16,11 @@ export const blueprintCredentialSchema = z.union([
 type BlueprintCredential = z.infer<typeof blueprintCredentialSchema>
 const keySchema = z.object({ tenantId: z.uuid().toLowerCase(), blueprintId: z.uuid().toLowerCase() })
 type BlueprintKey = z.infer<typeof keySchema>
-const recordSchema = z.object({ credential: z.string(), relay: integrationRelayBindingSchema })
+const recordSchema = z.object({ credential: z.string(), relay: integrationRelayBindingSchema, readSharedFiles: z.boolean().default(false) })
 const keyFor = ({ tenantId, blueprintId }: BlueprintKey) => 'teams-factory:' + tenantId + ':' + blueprintId
 
 /** The blueprint owns its credential and its one public callback. Individual agents retain only their immutable addresses. */
-export async function configureBlueprint(input: BlueprintKey, runtime: BlueprintCredential) {
+export async function configureBlueprint(input: BlueprintKey, runtime: BlueprintCredential, readSharedFiles: boolean) {
   const key = keySchema.parse(input)
   const { tenantId, blueprintId } = key
   const recordKey = keyFor(key)
@@ -27,13 +28,13 @@ export async function configureBlueprint(input: BlueprintKey, runtime: Blueprint
   for (let i = 0; i < 8; i++) {
     const existing = await readRecord(recordKey, recordSchema)
     if (existing) {
-      const value = serializeRecordValue(recordKey, { ...existing.value, credential }, recordSchema)
+      const value = serializeRecordValue(recordKey, { ...existing.value, credential, readSharedFiles }, recordSchema)
       if (await compareAndSetRecord(recordKey, existing.revision, value)) return existing.value.relay
       continue
     }
     const relay = { ...await provisionIntegrationRelay('Microsoft Teams Agent Factory', undefined,
       { algorithm: 'microsoft-teams', app_id: blueprintId, tenant_id: tenantId, identity: 'agent-factory' }), managedBy: 'directory' as const }
-    const value = serializeRecordValue(recordKey, { credential, relay }, recordSchema)
+    const value = serializeRecordValue(recordKey, { credential, relay, readSharedFiles }, recordSchema)
     let committed = false
     try {
       committed = await insertRecordIfAbsent(recordKey, value)
@@ -73,16 +74,27 @@ export class TeamsFactorySender {
   private active?: { revision: number; app: App }
   constructor(private readonly identity: FactoryIdentity) {}
 
-  async token(scope?: string) {
+  async token(purpose: 'messages' | 'files' = 'messages') {
     const id = this.identity
     const recordKey = keyFor(id)
     const row = await readRecord(recordKey, recordSchema)
     if (!row) throw new Error('The Agent Factory credentials for this blueprint are unavailable.')
+    if (purpose === 'files' && !row.value.readSharedFiles) {
+      throw new IntegrationPolicyError('Reading shared documents is off for this Agent Factory. A workspace admin can enable Read files shared in Teams under Settings → Team Directory → Agent apps.')
+    }
     if (!this.active || this.active.revision !== row.revision) {
       this.active = { revision: row.revision, app: await blueprintApp(id, row.value.credential) }
     }
-    const token = await this.active.app.tokenProvider.getAgenticUserToken(scope, id.agentClientId, id.agentUserId, id.tenantId)
-    if (!token) throw new Error('Microsoft did not return an Agentic User token.')
-    return token.toString()
+    const scope = purpose === 'files' ? 'https://graph.microsoft.com/Files.Read.All' : undefined
+    try {
+      const token = await this.active.app.tokenProvider.getAgenticUserToken(scope, id.agentClientId, id.agentUserId, id.tenantId)
+      if (!token) throw new Error('Microsoft did not return an Agentic User token.')
+      return token.toString()
+    } catch (error) {
+      if (purpose === 'files') {
+        throw new IntegrationPolicyError('Microsoft could not issue a file-access token for this agent. A directory admin can check the blueprint’s delegated Files.Read.All grant and matching enumerated inheritance.')
+      }
+      throw error
+    }
   }
 }

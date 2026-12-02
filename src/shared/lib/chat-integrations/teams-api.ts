@@ -1,5 +1,6 @@
-import { Client, PUBLIC } from '@microsoft/teams.api/dist/index.js'
+import { Client } from '@microsoft/teams.api/dist/index.js'
 import { z } from 'zod'
+import { IntegrationPolicyError } from '../agent-integrations/errors'
 import { fetchTeamsFile, isTeamsFileUrl, isTeamsInlineImageUrl, isTeamsServiceHost } from './teams-files'
 import type { TeamsConfig } from './config-schema'
 import { TeamsFactorySender } from './teams-factory-blueprint'
@@ -54,13 +55,15 @@ export class TeamsApi {
   async fetchSharedFile(url: string): Promise<Response> {
     if (!this.sender || !this.instance || !isTeamsFileUrl(url)) throw new Error('Invalid Agent Factory file attachment.')
     await this.instance.assertCanSend()
-    const token = await this.sender.token(PUBLIC.graphScope).catch(() => {
-      throw new Error('Microsoft did not issue a Graph file token for this Agentic User.')
-    })
+    const token = await this.sender.token('files')
     const share = 'u!' + Buffer.from(url).toString('base64url')
     const response = await fetch(`https://graph.microsoft.com/v1.0/shares/${share}/driveItem/content`, {
       headers: { Authorization: `Bearer ${token}` }, redirect: 'manual', signal: AbortSignal.timeout(30_000),
     })
+    if (response.status === 403) {
+      await response.body?.cancel()
+      throw new IntegrationPolicyError('Microsoft Graph denied this agent access to the file link supplied by Teams. This can happen even when OneDrive shows the agent has access.')
+    }
     if (response.status !== 302) return response
     const location = response.headers.get('location')
     await response.body?.cancel()

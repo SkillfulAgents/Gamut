@@ -71,7 +71,7 @@ async function findAgent(token: string, record: Checkpoint): Promise<FactoryIden
 /** The host holds an exclusive operation claim. Preserve the remote operation before polling or resolving its user. */
 export async function createFactoryAgent(setup: FactorySetup, name: string, token: string, journal: Journal): Promise<Checkpoint & { identity: FactoryIdentity }> {
   const existing = Object.keys(journal.record).length ? factoryCheckpointSchema.parse(journal.record) : undefined
-  const upn = 'gamut-' + z.uuid().parse(journal.id).replaceAll('-', '') + '@' + setup.domain
+  const upn = 'gamut-' + z.uuid().parse(journal.id).replaceAll('-', '') + '-agent@' + setup.domain
   let record = existing ?? factoryCheckpointSchema.parse({ ...setup, kind: 'factory', upn, displayName: name, stage: 'submitting' })
   if (record.tenantId !== setup.tenantId || record.blueprintId !== setup.blueprintId) {
     throw new DirectoryConnectError('Resume this provisioning operation with its original tenant and blueprint.')
@@ -138,7 +138,10 @@ export async function createFactoryAgent(setup: FactorySetup, name: string, toke
   if (record.stage === 'failed') throw new DirectoryConnectError('Microsoft could not provision this agent (' + record.errorCode + '). Check the lifecycle operation in the Microsoft 365 admin center.')
   const identity = await findAgent(token, record)
   if (!identity) {
-    throw new DirectoryConnectError('The original agent is not visible in Microsoft Graph yet. Retry to look up that same agent.')
+    if (record.stage === 'submitting') {
+      throw new DirectoryConnectError(`Microsoft has not confirmed whether it received the request for ${record.upn}. Ask a Microsoft 365 admin to check this user principal name under Agents. If the instance is provisioning, retry here when it is ready. If the admin cannot find it, contact Microsoft support with this UPN and Gamut operation ${journal.id} to confirm the request outcome before creating another instance.`)
+    }
+    throw new DirectoryConnectError(`Microsoft completed the operation, but ${record.upn} is not visible in the directory yet. Retry to look up that same agent.`)
   }
   await save({ stage: 'created', identity })
   return { ...record, identity }

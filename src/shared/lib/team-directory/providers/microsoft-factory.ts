@@ -20,12 +20,13 @@ const skuList = z.object({ value: z.array(z.object({
 const factoryPermissions = [
   'AgentIdUser.ReadWrite.IdentityParentedBy', 'LicenseAssignment.Read.All', 'AgentIdentityBlueprint.Read.All', 'AgentIdentity.Read.All',
 ] as const
+const readSharedFilesInput = z.enum(['on', 'off']).optional()
 export const factoryCredentialsSchema = microsoftCredentialsSchema.extend({
-  ...factorySetupSchema.shape, ...microsoftDelegatedGrantSchema.shape, mode: z.literal('factory'),
+  ...factorySetupSchema.shape, ...microsoftDelegatedGrantSchema.shape, mode: z.literal('factory'), readSharedFiles: readSharedFilesInput,
 })
 export type FactoryCredentials = z.infer<typeof factoryCredentialsSchema>
 const factoryInput = factorySetupSchema.omit({ tenantId: true }).extend({
-  mode: z.literal('factory'), managedIdentityClientId: z.uuid().optional(), blueprintSecret: z.string().min(1).optional(),
+  mode: z.literal('factory'), readSharedFiles: readSharedFilesInput, managedIdentityClientId: z.uuid().optional(), blueprintSecret: z.string().min(1).optional(),
 }).refine(input => !!input.managedIdentityClientId !== !!input.blueprintSecret, 'Enter a managed identity client ID or a development blueprint secret.')
 
 export const factoryMode: DirectoryProviderInfo = {
@@ -36,13 +37,14 @@ export const factoryMode: DirectoryProviderInfo = {
     { key: 'domain', label: 'Verified tenant domain', placeholder: 'contoso.onmicrosoft.com' },
     { key: 'sponsorId', label: 'Directory sponsor object ID' },
     { key: 'usageLocation', label: 'License usage location', placeholder: 'US' },
+    { key: 'readSharedFiles', label: 'Read files shared in Teams', checkbox: true, optional: true },
     { key: 'managedIdentityClientId', label: 'Federated managed identity client ID', optional: true },
     { key: 'blueprintSecret', label: 'Blueprint client secret (local development)', secret: true, optional: true },
   ],
   steps: [
     'In Microsoft 365 admin center, open Agents → Overview and enroll in the Agent 365 Frontier program. Check Billing → Licenses for your Microsoft 365 E7 license and available Frontier seats.',
     'In the Microsoft Entra admin center, open Entra ID → Agents → Agent blueprints → New agent blueprint. The signed-in creator is the default owner and sponsor. Keep or edit those selections, then review and create. Copy the Blueprint Application ID. For local development, open Developer settings → Credentials and add a client secret. For a hosted deployment, configure a federated managed identity.',
-    'Grant the blueprint principal the delegated AgentData.ReadWrite permission on Microsoft’s Messaging Bot API. Configure that same scope as an enumerated inheritable permission so child agents can reply in Teams. To receive shared documents, also grant delegated Files.Read on Microsoft Graph and add it as an enumerated inheritable permission. For renaming and removal, assign Microsoft Graph AgentIdUser.ReadWrite.IdentityParentedBy as an application role on the blueprint principal itself.',
+    'Grant the blueprint principal the delegated AgentData.ReadWrite permission on Microsoft’s Messaging Bot API. Configure that same scope as an enumerated inheritable permission so child agents can reply in Teams. To enable Read files shared in Teams, grant the blueprint principal delegated Microsoft Graph Files.Read.All and add the same scope to its enumerated inheritable permissions. This lets each agent read files already shared with it. For renaming and removal, assign Microsoft Graph AgentIdUser.ReadWrite.IdentityParentedBy as an application role on the blueprint principal itself.',
     'Register the callback URL as a Web redirect on your directory application. Sign in as an authorized factory creator. After sign-in, open the blueprint in Teams Developer Portal, select URL, and paste the messaging endpoint into Notification endpoint URL. Upload and activate the factory package in Microsoft 365.',
   ], setupLink: { label: 'Microsoft Agent Factory setup', href: docs },
 }
@@ -116,7 +118,7 @@ async function verifyFactory(credentials: FactoryCredentials, settings: z.infer<
     throw new DirectoryConnectError('Check the blueprint, verified domain and active member sponsor in this tenant.')
   }
   await configureBlueprint(credentials, settings.managedIdentityClientId
-    ? { managedIdentityClientId: settings.managedIdentityClientId } : { clientSecret: settings.blueprintSecret! })
+    ? { managedIdentityClientId: settings.managedIdentityClientId } : { clientSecret: settings.blueprintSecret! }, settings.readSharedFiles === 'on')
 }
 
 async function setAvatar(token: string, userId: string, icon?: Uint8Array) {
@@ -139,7 +141,8 @@ async function setAvatar(token: string, userId: string, icon?: Uint8Array) {
 export function factoryProvisioner(credentials: FactoryCredentials): AgentIdentityProvisioner {
   return {
     async details() {
-      return { mode: 'factory', packageName: 'gamut-agent-factory.zip', values: [
+      return { mode: 'factory', fieldValues: { readSharedFiles: credentials.readSharedFiles ?? 'off' }, packageName: 'gamut-agent-factory.zip', values: [
+        { label: 'Read files shared in Teams', value: credentials.readSharedFiles === 'on' ? 'On' : 'Off' },
         { label: 'Blueprint messaging endpoint', value: (await factoryRelay(credentials)).url },
       ], links: [
         { label: 'Set the blueprint messaging endpoint', href: 'https://dev.teams.microsoft.com/tools/agent-blueprint/' + credentials.blueprintId + '/configuration' },

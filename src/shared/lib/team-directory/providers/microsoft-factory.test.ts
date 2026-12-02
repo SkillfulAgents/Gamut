@@ -127,7 +127,9 @@ describe('Microsoft Agent Factory provisioning', () => {
     vi.stubGlobal('fetch', fetcher)
     await expect(createFactoryAgent(setup, 'Helper', 'access', saved)).rejects.toThrow('connection closed')
     fetcher.mockResolvedValueOnce(Response.json({ error: { code: 'Request_ResourceNotFound' } }, { status: 404 }))
-    await expect(createFactoryAgent(setup, 'Helper', 'access', saved)).rejects.toThrow('not visible')
+    await expect(createFactoryAgent(setup, 'Helper', 'access', saved)).rejects.toThrow(String(saved.record.upn))
+    expect(saved.record.stage).toBe('submitting')
+    expect(saved.record.upn).toMatch(/-agent@/)
     expect(fetcher.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1)
   })
   it('identifies a missing provisioning configuration and keeps the original account name on retry', async () => {
