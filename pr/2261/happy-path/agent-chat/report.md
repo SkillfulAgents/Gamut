@@ -1,8 +1,8 @@
 [TEST_PASS]
-[REASON] Agent QA-20261201-223347-q6ia opens, reports idle status, accepts the message "Hello! What is 2+2?", and replies "2 + 2 = 4."
-[STEP] Step 1, navigate to http://localhost:47891 — the Gamut app loaded with the sidebar listing both QA agents (screenshot: step1-navigate.png).
-[STEP] Step 2, click the QA-20261201-223347-q6ia agent in the sidebar — the agent page opened at /agents/qa-20261201-223347-q6ia-3q3osx5rtb.
-[STEP] Step 3, verify status is running or idle — the status indicator in the header reads "idle", so this passes.
-[STEP] Step 4, send "Hello! What is 2+2?" — typed into the message box and clicked Send. The session opened as "Basic Arithmetic Question Check" and the message appeared in the chat (screenshot: step4-message-typed.png shows the text before sending).
-[STEP] Step 5, wait up to 3 minutes for a response — the response was already present on the first check, so no waiting was needed.
-[STEP] Step 6, verify the response mentions "4" and take a screenshot — the assistant replied "2 + 2 = 4.", which contains "4" (screenshot: step6-response.png).
+[REASON] Sent "Hello! What is 2+2?" to agent QA-20261202-004328-elvn and verified the reply contains 4.
+[STEP] Navigated to http://localhost:47891 — the Gamut home page loaded with the sidebar listing QA-20261202-004328-elvn under Your Agents (status idle). Screenshot not taken for this step.
+[STEP] Clicked QA-20261202-004328-elvn in the sidebar — navigated to /agents/qa-20261202-004328-elvn-rejwnnj47x and the agent header and landing composer appeared. Screenshot taken; the agent is shown.
+[STEP] Verified agent status — the status indicator reads "idle", which satisfies the running-or-idle requirement. Confirmed on the same screenshot.
+[STEP] Typed "Hello! What is 2+2?" into the message input and clicked Send — the page navigated to a new session (Simple Arithmetic Check Question) and the message appears in the message list.
+[STEP] Waited for a response — no wait was needed. The assistant reply "2 + 2 = 4." was already present in the message list when the page was checked, and the sidebar shows the session with "Last active less than a minute ago".
+[STEP] Verified the response mentions "4" — "2 + 2 = 4." is shown in the chat. Screenshot taken showing the user message and the reply.

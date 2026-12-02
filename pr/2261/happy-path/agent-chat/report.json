@@ -1,24 +1,24 @@
 {
   "storyId": "agent-chat",
   "passed": true,
-  "reason": "Agent QA-20261201-223347-q6ia opens, reports idle status, accepts the message \"Hello! What is 2+2?\", and replies \"2 + 2 = 4.\"",
+  "reason": "Sent \"Hello! What is 2+2?\" to agent QA-20261202-004328-elvn and verified the reply contains 4.",
   "steps": [
-    "Step 1, navigate to http://localhost:47891 — the Gamut app loaded with the sidebar listing both QA agents (screenshot: step1-navigate.png).",
-    "Step 2, click the QA-20261201-223347-q6ia agent in the sidebar — the agent page opened at /agents/qa-20261201-223347-q6ia-3q3osx5rtb.",
-    "Step 3, verify status is running or idle — the status indicator in the header reads \"idle\", so this passes.",
-    "Step 4, send \"Hello! What is 2+2?\" — typed into the message box and clicked Send. The session opened as \"Basic Arithmetic Question Check\" and the message appeared in the chat (screenshot: step4-message-typed.png shows the text before sending).",
-    "Step 5, wait up to 3 minutes for a response — the response was already present on the first check, so no waiting was needed.",
-    "Step 6, verify the response mentions \"4\" and take a screenshot — the assistant replied \"2 + 2 = 4.\", which contains \"4\" (screenshot: step6-response.png)."
+    "Navigated to http://localhost:47891 — the Gamut home page loaded with the sidebar listing QA-20261202-004328-elvn under Your Agents (status idle). Screenshot not taken for this step.",
+    "Clicked QA-20261202-004328-elvn in the sidebar — navigated to /agents/qa-20261202-004328-elvn-rejwnnj47x and the agent header and landing composer appeared. Screenshot taken; the agent is shown.",
+    "Verified agent status — the status indicator reads \"idle\", which satisfies the running-or-idle requirement. Confirmed on the same screenshot.",
+    "Typed \"Hello! What is 2+2?\" into the message input and clicked Send — the page navigated to a new session (Simple Arithmetic Check Question) and the message appears in the message list.",
+    "Waited for a response — no wait was needed. The assistant reply \"2 + 2 = 4.\" was already present in the message list when the page was checked, and the sidebar shows the session with \"Last active less than a minute ago\".",
+    "Verified the response mentions \"4\" — \"2 + 2 = 4.\" is shown in the chat. Screenshot taken showing the user message and the reply."
   ],
   "bugs": [],
-  "durationMs": 49031,
-  "sessionId": "f6e1b017-80a2-4cd8-8cf5-d54b6ec91fd2",
+  "durationMs": 39755,
+  "sessionId": "ed832312-0dc5-4b23-b99f-9f97c15f40ad",
   "cost": {
-    "inputTokens": 7918,
-    "outputTokens": 5663,
-    "cacheCreationTokens": 64069,
-    "cacheReadTokens": 737748,
+    "inputTokens": 7520,
+    "outputTokens": 4555,
+    "cacheCreationTokens": 57528,
+    "cacheReadTokens": 531643,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.190094
+    "totalCostUsd": 0.155369
   }
 }
