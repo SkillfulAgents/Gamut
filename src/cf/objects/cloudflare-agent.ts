@@ -19,7 +19,7 @@
  * check runs on this object's alarm, which outlives the isolate.
  */
 import { DurableObject, type Container, type DurableObjectState, type SqlStorage, type WorkerWebSocket } from 'cloudflare:workers'
-import { ASLEEP_HEADER, sleepingStoreOn, type AgentCalls, type ByteRange, type StoredEntry, type StoredRefusal } from '../cloudflare-container-control'
+import { ASLEEP_HEADER, sleepingStoreOn, withAgentObject, type AgentCalls, type ByteRange, type StoredEntry, type StoredRefusal } from '../cloudflare-container-control'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import type { AgentListing, AgentLiveSummary } from '@shared/lib/agent-actor/types'
 import { runActorOp, runAsAgentObject, type ActorOutcome } from './cloudflare-agent-actor'
@@ -120,6 +120,29 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
   // By name, so the object knows its agent: one reached by id has no name. A container routed before names were passed has only the id.
   const agent = agentName ? env.AGENT.getByName(agentName) : env.AGENT.get(env.AGENT.idFromString(objectId))
   return agent.workspaceRequest(request)
+}
+
+/**
+ * What an import of files into an agent's saved workspace answers. `missing`: the hashes whose
+ * bytes the caller has to store in R2, each at `blobPrefix` followed by the hash, before it sends
+ * the same files again and names them as uploaded. `running`: nothing was recorded.
+ */
+export type WorkspaceImport =
+  | { status: 'imported'; blobPrefix: string }
+  | { status: 'missing'; missing: string[]; blobPrefix: string }
+  | { status: 'running' }
+
+/**
+ * An import of files into one agent's saved workspace, for an agent brought over from another
+ * deployment. It comes from outside the org, so index.ts lets in only a request with the deploy
+ * secret. The body is `{ entries, uploaded? }`, as a container's save sends them; the file bytes
+ * never come through here: the caller stores them in R2 itself.
+ */
+export async function serveWorkspaceImport(request: Request, env: Env, agentId: string): Promise<Response> {
+  const { entries, uploaded = [] } = ((await request.json().catch(() => null)) ?? {}) as { entries?: unknown; uploaded?: unknown }
+  if (!isList(entries, isWorkspaceFile) || !isList(uploaded, isHash)) return new Response('malformed import', { status: 400 })
+  const outcome = await withAgentObject(env.AGENT, agentId, env.VERSION?.timestamp, (agent) => agent.importWorkspace(entries, uploaded))
+  return Response.json(outcome, { status: outcome.status === 'running' ? 409 : 200 })
 }
 
 /** The container's calls to the host (proxy, host tools, bootstrap): the API, in the Worker. */
@@ -462,6 +485,24 @@ export class AgentDurableObject extends DurableObject<Env> {
       await this.workspace.dropUnreferenced(released)
       return new Response(null, { status: 204 })
     })
+  }
+
+  /**
+   * Adds files to the saved workspace of an agent brought over from another deployment
+   * (serveWorkspaceImport). It works as a save of the container's changes does: it answers the
+   * hashes it has no bytes for, and records the files once the caller has uploaded them all. Files
+   * sent again record nothing new, so an import that stopped part-way is sent again from its start.
+   * Nothing is recorded while the agent runs: its container holds the files then.
+   */
+  async importWorkspace(entries: WorkspaceFile[], uploaded: string[]): Promise<WorkspaceImport> {
+    const blobPrefix = workspaceBlobKey(this.ctx.id.toString(), '')
+    let missing: string[] = []
+    const asleep = await this.storeChange(async () => {
+      missing = this.workspace.missingBlobs(entries, uploaded)
+      if (missing.length === 0) await this.workspace.dropUnreferenced(this.workspace.record(entries))
+    })
+    if (!asleep) return { status: 'running' }
+    return missing.length > 0 ? { status: 'missing', missing, blobPrefix } : { status: 'imported', blobPrefix }
   }
 
   /** False when the save failed: the saved workspace is older than the container's. */

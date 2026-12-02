@@ -64,7 +64,7 @@ export async function withAgentObject<R>(agents: AgentObjects, agentId: string, 
 }
 
 /** The agent object's calls the rest of the org makes, as its stub answers them. */
-export type AgentCalls = Pick<AgentDurableObject, 'fetch' | 'actorCall' | 'agentRunning' | 'containerStopped' | 'startAgent' | 'stopAgent' | 'storedEntry' | 'storedRead' | 'storedWrite' | 'storedWriteStream' | 'storedRemove' | 'storedMkdir' | 'appendToFile' | 'purgeWorkspace'>
+export type AgentCalls = Pick<AgentDurableObject, 'fetch' | 'actorCall' | 'agentRunning' | 'containerStopped' | 'startAgent' | 'stopAgent' | 'storedEntry' | 'storedRead' | 'storedWrite' | 'storedWriteStream' | 'storedRemove' | 'storedMkdir' | 'appendToFile' | 'purgeWorkspace' | 'importWorkspace'>
 
 /** An agent's saved workspace, each call made on the agent's object through `call`. */
 export function sleepingStoreOn(call: <R>(run: (agent: AgentCalls) => R | Promise<R>) => Promise<R>): SleepingStore {

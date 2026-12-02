@@ -1,9 +1,9 @@
 import Database from 'better-sqlite3'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, serveWorkspaceRequest } from './cloudflare-agent'
+import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, serveWorkspaceImport, serveWorkspaceRequest } from './cloudflare-agent'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { heldObjectActor, objectActor } from './object-actors'
-import { SavedWorkspace, linkTarget, workspaceBlobKey } from '../lib/saved-workspace'
+import { SavedWorkspace, linkTarget, workspaceBlobKey, type WorkspaceFile } from '../lib/saved-workspace'
 import { createObjectSessionIndexStorage } from '../lib/object-session-index-storage'
 import type { Env } from '../index'
 import { captureException } from '@shared/lib/error-reporting'
@@ -444,6 +444,106 @@ describe("AgentDurableObject saving the container's changes", () => {
 
     expect((await agent.send([file('notes/leads.md', H1)])).status).toBe(409)
     expect(agent.saved()).toEqual([])
+  })
+})
+
+describe('AgentDurableObject importing files while its agent sleeps', () => {
+  const blobPrefix = `agents/${OBJECT}/blobs/`
+  const entries: WorkspaceFile[] = [
+    { path: 'bin/report.sh', hash: H1, size: 4, mode: 0o755, mtimeMs: 1_750_000_000_000, kind: 'file' },
+    { path: 'latest', hash: '', size: 0, mode: 0o777, mtimeMs: 1_750_000_000_001, kind: 'symlink', target: 'bin/report.sh' },
+    { path: 'drafts', hash: '', size: 0, mode: 0o700, mtimeMs: 1_750_000_000_002, kind: 'dir' },
+  ]
+  const files = (agent: ReturnType<typeof runningAgent>) =>
+    (agent.object as unknown as { workspace: SavedWorkspace }).workspace.files().sort((a, b) => a.path.localeCompare(b.path))
+
+  it('asks for the bytes it lacks and says where they go, then records the files with their modes, times and links', async () => {
+    const agent = runningAgent(false)
+
+    expect(await agent.object.importWorkspace(entries, [])).toEqual({ status: 'missing', missing: [H1], blobPrefix })
+    expect(agent.saved()).toEqual([])
+    expect(agent.pending()).toEqual([H1])
+
+    agent.r2.set(blobPrefix + H1, 'echo')
+    expect(await agent.object.importWorkspace(entries, [H1])).toEqual({ status: 'imported', blobPrefix })
+
+    expect(files(agent)).toEqual([
+      { path: 'bin/report.sh', hash: H1, size: 4, mode: 0o755, mtimeMs: 1_750_000_000_000, kind: 'file', target: null },
+      { path: 'drafts', hash: '', size: 0, mode: 0o700, mtimeMs: 1_750_000_000_002, kind: 'dir', target: null },
+      { path: 'latest', hash: '', size: 0, mode: 0o777, mtimeMs: 1_750_000_000_001, kind: 'symlink', target: 'bin/report.sh' },
+    ])
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+  })
+
+  it('asks for nothing when files it already recorded are sent again', async () => {
+    const agent = runningAgent(false)
+    await agent.object.importWorkspace(entries, [])
+    agent.r2.set(blobPrefix + H1, 'echo')
+    await agent.object.importWorkspace(entries, [H1])
+
+    expect(await agent.object.importWorkspace(entries, [])).toEqual({ status: 'imported', blobPrefix })
+    expect(files(agent)).toHaveLength(3)
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+  })
+
+  it('does not take an upload on trust that it never asked for', async () => {
+    const agent = runningAgent(false)
+
+    expect(await agent.object.importWorkspace(entries, [H1])).toEqual({ status: 'missing', missing: [H1], blobPrefix })
+    expect(agent.saved()).toEqual([])
+  })
+
+  it('records nothing while the agent runs: its container holds the files', async () => {
+    const agent = runningAgent(true)
+
+    expect(await agent.object.importWorkspace(entries, [H1])).toEqual({ status: 'running' })
+    expect(agent.saved()).toEqual([])
+    expect(agent.pending()).toEqual([])
+  })
+})
+
+describe('serveWorkspaceImport', () => {
+  const entry = { path: 'notes/leads.md', hash: H1, size: 4, mode: 0o644, mtimeMs: 1, kind: 'file' }
+  const post = (body: string) => new Request('https://org.example.com/_deploy/import-workspace/sales', { method: 'POST', body })
+  function agents(outcome: unknown) {
+    const importWorkspace = vi.fn(async () => outcome)
+    const getByName = vi.fn(() => ({ importWorkspace }))
+    return { value: { AGENT: { getByName } } as unknown as Env, importWorkspace, getByName }
+  }
+
+  it("hands the files to the agent's object, reached by the agent's name, and passes its answer on", async () => {
+    const { value, importWorkspace, getByName } = agents({ status: 'missing', missing: [H1], blobPrefix: 'agents/a/blobs/' })
+
+    const response = await serveWorkspaceImport(post(JSON.stringify({ entries: [entry] })), value, 'sales')
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ status: 'missing', missing: [H1], blobPrefix: 'agents/a/blobs/' })
+    expect(getByName).toHaveBeenCalledWith('sales')
+    expect(importWorkspace).toHaveBeenCalledWith([entry], [])
+  })
+
+  it('answers 409 when the agent runs', async () => {
+    const { value } = agents({ status: 'running' })
+
+    const response = await serveWorkspaceImport(post(JSON.stringify({ entries: [entry], uploaded: [H1] })), value, 'sales')
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({ status: 'running' })
+  })
+
+  it("refuses a file outside the workspace, a malformed hash and a body that is not JSON before the agent's object is reached", async () => {
+    const { value, getByName } = agents({ status: 'imported', blobPrefix: 'agents/a/blobs/' })
+
+    for (const body of [
+      JSON.stringify({ entries: [{ ...entry, path: '../etc/passwd' }] }),
+      JSON.stringify({ entries: [{ ...entry, hash: 'not-a-hash' }] }),
+      JSON.stringify({ entries: [entry], uploaded: ['not-a-hash'] }),
+      JSON.stringify({ uploaded: [H1] }),
+      'not json',
+    ]) {
+      expect((await serveWorkspaceImport(post(body), value, 'sales')).status).toBe(400)
+    }
+    expect(getByName).not.toHaveBeenCalled()
   })
 })
 

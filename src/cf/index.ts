@@ -10,7 +10,7 @@ import { declareServerCapabilities, getServerFacts, withServerFacts, withServerF
 import { runWithBackground } from '@shared/lib/background'
 import { CONSENT_PAGE_HEADERS, isConsentPagePath, MCP_RESOURCE_PATH } from '@shared/lib/mcp-server/oauth/oauth-config'
 import type { AppStateDurableObject } from './objects/cloudflare-app-state'
-import { serveContainerCall, type AgentDurableObject } from './objects/cloudflare-agent'
+import { serveContainerCall, serveWorkspaceImport, type AgentDurableObject } from './objects/cloudflare-agent'
 import { DeployStepNotReady, needsLiveConnections, prepareDeploy, serveInTaskManager, type TaskManagerDurableObject } from './objects/cloudflare-task-manager'
 import { logErrorsAsText } from './lib/cloudflare-error-reporting'
 import { nearStorage } from './lib/object-location'
@@ -89,6 +89,8 @@ const ARTIFACT_STREAM_PATH = /^\/api\/agents\/[^/]+\/artifacts\/[^/]+(\/|$)/
 const MEETING_FRAMES_PATH = /^\/api\/meeting-participant\/([^/]+)\/frames\/?$/
 /** What the deploy step calls right after an upload (wrangler.jsonc). */
 const DEPLOY_PATH = '/_deploy/prepare'
+/** An import of files into one agent's saved workspace, by the holder of the deploy secret (serveWorkspaceImport). */
+const IMPORT_WORKSPACE_PATH = /^\/_deploy\/import-workspace\/([^/]+)$/
 let deployPrepared = false
 
 export default {
@@ -105,6 +107,11 @@ export default {
         throw error
       }
       return Response.json({ version: env.VERSION?.id ?? null })
+    }
+    const importedAgent = request.method === 'POST' ? IMPORT_WORKSPACE_PATH.exec(pathname)?.[1] : undefined
+    if (importedAgent) {
+      if (!(await deployAuthorized(request, env.DEPLOY_TOKEN))) return new Response('unauthorized', { status: 401 })
+      return serveWorkspaceImport(request, env, decodeURIComponent(importedAgent))
     }
     if (!servedByApi(pathname)) return serveAppShell(request, env.ASSETS)
     try {

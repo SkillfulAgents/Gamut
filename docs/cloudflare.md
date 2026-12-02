@@ -58,6 +58,22 @@ Pull, then `npm run deploy:cf` again. The new code migrates the database when it
 each Durable Object restarts on the new code when a request reaches it. A running agent keeps its
 container through the deploy.
 
+## Bring an agent's files from another deployment
+
+To move an agent here from a server deployment, a script that holds `DEPLOY_TOKEN` can import the agent's files while the agent is not running. Send the file list to `POST /_deploy/import-workspace/<agent slug>` with `Authorization: Bearer <token>`:
+
+```json
+{ "entries": [{ "path": "notes/leads.md", "hash": "<sha256 of the bytes, hex>", "size": 1204, "mode": 420, "mtimeMs": 1750000000000, "kind": "file" }], "uploaded": [] }
+```
+
+A folder with nothing in it is an entry of kind `dir`, and a link is an entry of kind `symlink` with its `target`; both have an empty `hash`. The answer names what is left to do:
+
+- `{ "status": "missing", "missing": [...], "blobPrefix": "..." }`: store the bytes of each hash in the workspaces R2 bucket at `blobPrefix` followed by the hash, then send the same request again with those hashes in `uploaded`.
+- `{ "status": "imported" }`: the files are in the agent's workspace.
+- 409 with `{ "status": "running" }`: the agent runs, and nothing was imported. Stop it first.
+
+Sending the same files again changes nothing, so an import that stopped part-way can be run again. Send a large workspace in several requests.
+
 ## Options
 
 | Name | Kind | What it does |
