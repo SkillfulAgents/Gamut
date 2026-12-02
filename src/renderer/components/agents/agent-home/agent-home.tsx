@@ -66,7 +66,7 @@ export function AgentHome({ agent, onSessionCreated }: AgentHomeProps) {
   const [allSessions, setAllSessions] = useState(false)
   const [sessionSearch, setSessionSearch] = useState('')
   const [sessionSort, setSessionSort] = useState<SortOrder>('newest')
-  const { data: sessionsData } = useSessions(agent.slug)
+  const { data: sessionsData, isSuccess: sessionsLoaded } = useSessions(agent.slug)
   const sessionSearchRef = useRef<HTMLInputElement>(null)
   const deleteAgent = useDeleteAgent()
   const identityRef = useRef<AgentIdentityEditorHandle>(null)
@@ -364,12 +364,12 @@ export function AgentHome({ agent, onSessionCreated }: AgentHomeProps) {
                         )}
                       />
                     </HomeGlassPanel>
-                  ) : (
+                  ) : sessionsLoaded ? (
                     <AgentCreationAids
                       onStartVoiceMode={() => void composerRef.current?.startVoiceSession('home_card')}
                       onImportComplete={handleImportComplete}
                     />
-                  )}
+                  ) : null}
                   {/* Pinned files, folders and links get a panel of their own, when there are any. */}
                   <HomeBookmarks agentSlug={agent.slug} isOwner={isOwner} />
                   {/* Narrower than xl there is no room beside the page, so the side panel's cards follow its content. */}
