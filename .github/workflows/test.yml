@@ -222,7 +222,8 @@ jobs:
         if: steps.changes.outputs.container != 'false'
         run: ./agent-container/test-browser-integration.sh superagent-container
 
-      # The runner has no Chromium, so the unit job skips these suites.
+      # The unit job runs these on the runner's own Chrome. Agents use the
+      # image's headless shell, which differs (it lists a hidden tab as a page).
       - name: Run real-Chromium unit suites
         if: steps.changes.outputs.container != 'false'
         run: ./agent-container/test-chromium-suites.sh superagent-container

@@ -485,17 +485,19 @@ describe.skipIf(!CHROMIUM)('saved sessions in real Chromium', { timeout: 60_000 
       .targetInfos.filter((target) => target.type === 'page').map((target) => target.targetId).sort()
     const before = await pageTargets()
     const pagesBefore = context.pages().length
-    let reading: string[] = []
-    let skipped = false
+    let readingTab = ''
+    let listedWhileReading: string[] = []
     const watched = new Proxy(cdp, {
       get(target, property, receiver) {
         if (property !== 'send') return Reflect.get(target, property, receiver)
         return async (method: string, params: Record<string, unknown> = {}, sessionId?: string) => {
           if (method === 'Runtime.callFunctionOn' && params.functionDeclaration === READ_ORIGIN_STORAGE_FUNCTION) {
-            reading = (await pageTargets()).filter((id) => !before.includes(id))
-            skipped = reading.every(isSessionStubTarget)
+            // As a tab listing has it. The headless shell lists the hidden tab as a page, Chrome as "other".
+            listedWhileReading = (await pageTargets()).filter((id) => !isSessionStubTarget(id))
           }
-          return target.send(method, params, sessionId)
+          const result = await target.send<{ targetId?: string }>(method, params, sessionId)
+          if (method === 'Target.createTarget') readingTab = result.targetId ?? ''
+          return result
         }
       },
     })
@@ -505,14 +507,13 @@ describe.skipIf(!CHROMIUM)('saved sessions in real Chromium', { timeout: 60_000 
     let closedFirst = false
     try {
       await captureSession(watched, scope())
-      closedFirst = destroyed.includes(reading[0])
+      closedFirst = destroyed.includes(readingTab)
     } finally {
       stop()
     }
 
-    // While it read, the browser listed one more tab, and tab listings skipped it.
-    expect(reading).toHaveLength(1)
-    expect(skipped).toBe(true)
+    expect(readingTab).not.toBe('')
+    expect(listedWhileReading).toEqual(before)
     // Gone before the capture returned, not only asked to close: Chrome answers that first and closes the tab a moment later.
     expect(closedFirst).toBe(true)
     expect(await pageTargets()).toEqual(before)

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # The real-Chromium unit suites (src/*.chromium.test.ts), run inside the agent
-# container image against the Chromium it ships. Where no Chromium is
-# installed (CI's runner) they skip themselves, so they run here instead.
+# container image against the Chromium it ships. `npm test` runs them on
+# whatever Chrome the machine has (on CI, the runner's own) and skips them
+# where there is none; agents use the image's headless shell, which differs.
 # Requires: Docker
 # Usage: ./test-chromium-suites.sh [image]
 #
