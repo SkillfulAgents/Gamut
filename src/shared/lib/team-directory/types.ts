@@ -215,7 +215,7 @@ export interface AgentIdentityProvisioner {
   getPublicationStatus?(app: ProvisionedAppRecord, lastKnown?: AppPublicationStatus): Promise<AppPublicationStatus>
   /** Finishes the install the person approved; returns the config fields that connect the integration (Slack's bot token). */
   completeInstall(app: ProvisionedAppRecord, code: string, redirectUrl: string): Promise<Record<string, unknown>>
-  deleteApp(app: ProvisionedAppRecord): Promise<void>
+  deleteApp(app: ProvisionedAppRecord, lastKnown?: AppPublicationStatus): Promise<void>
   /** Renames the app (name and handle) and sets a new icon; what is absent stays. */
   updateApp(app: ProvisionedAppRecord, input: Partial<AgentAppIdentity>): Promise<{ iconSet?: boolean; app?: ProvisionedAppRecord; publicationStatus?: AppPublicationStatus }>
 }
@@ -230,8 +230,8 @@ export class ProvisioningCredentialsError extends Error {
 
 /** Credentials a provider refused, with a message an admin can act on. */
 export class DirectoryConnectError extends Error {
-  constructor(message: string) {
-    super(message)
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
     this.name = 'DirectoryConnectError'
   }
 }

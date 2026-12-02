@@ -134,6 +134,7 @@ describe('Traditional Microsoft app provisioning', () => {
       installUrl: 'https://teams.microsoft.com/l/app/' + catalogId + '?tenantId=' + tenantId,
     })
     expect(created.app).not.toHaveProperty('clientSecret')
+    expect(created.app.submittedDefinitionId).toBe(publicationMode === 'review' ? 'definition' : undefined)
     expect(integrationConfigSchema.safeParse({ provisionedApp: { app: created.app } }).success).toBe(true)
     const callsAfterUpload = calls.length
     await expect(create()).resolves.toEqual(created)
@@ -156,5 +157,55 @@ describe('Traditional Microsoft app provisioning', () => {
       operation: { id: 'one-app', record: { tenantId: subscriptionId }, save: vi.fn() },
     })).rejects.toThrow('original Microsoft tenant')
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  const catalogPath = '/v1.0/appCatalogs/teamsApps/' + catalogId
+  const savedApp = { appId, objectId, catalogId, tenantId, subscriptionId, resourceGroup: credentials.resourceGroup, resourceName: 'gamut-' + 'a'.repeat(32) }
+
+  function recordCleanup(catalogResponse: (route: string) => Response) {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
+      const url = new URL(input)
+      if (url.hostname === 'login.microsoftonline.com') return json({ access_token: 'resource-access' })
+      const route = (init.method ?? 'GET') + ' ' + url.pathname
+      calls.push(route)
+      if (url.pathname.includes('/appCatalogs/')) return catalogResponse(route)
+      expect(init.method).toBe('DELETE')
+      return empty()
+    }))
+    return calls
+  }
+
+  it.each([
+    ['published', undefined, catalogPath],
+    ['submitted', 'initial/definition', catalogPath + '/appDefinitions/initial%2Fdefinition'],
+  ] as const)('deletes a %s app by the saved receipt without waiting for catalog search', async (status, submittedDefinitionId, path) => {
+    const calls = recordCleanup(route => {
+      expect(route).toBe('DELETE ' + path)
+      return empty()
+    })
+    await microsoftAppProvisioning.open(credentials).deleteApp({ ...savedApp, submittedDefinitionId }, status)
+    expect(calls).toContain('DELETE ' + path)
+  })
+
+  it('removes a now-published app when the pending definition in its receipt no longer exists', async () => {
+    const calls = recordCleanup(route => {
+      if (route === 'DELETE ' + catalogPath + '/appDefinitions/initial') return json({ error: { code: 'NotFound' } }, 404)
+      if (route === 'GET ' + catalogPath) return json({ id: catalogId, appDefinitions: [{ id: 'approved', version: '1.0.0', publishingState: 'published' }] })
+      expect(route).toBe('DELETE ' + catalogPath)
+      return empty()
+    })
+    await microsoftAppProvisioning.open(credentials).deleteApp({ ...savedApp, submittedDefinitionId: 'initial' }, 'submitted')
+    expect(calls).toContain('DELETE ' + catalogPath)
+  })
+
+  it('reports the catalog receipt when Microsoft hides a pending revision, and still retires the bot and credentials', async () => {
+    const calls = recordCleanup(route => {
+      expect(route).toBe('GET ' + catalogPath)
+      return json({ error: { code: 'NotFound' } }, 404)
+    })
+    await expect(microsoftAppProvisioning.open(credentials).deleteApp(savedApp, 'submitted')).rejects.toThrow(catalogId)
+    expect(calls).toContain('DELETE /v1.0/applications/' + objectId)
+    expect(calls.some(route => route.startsWith('DELETE ') && route.endsWith('/botServices/' + savedApp.resourceName))).toBe(true)
   })
 })

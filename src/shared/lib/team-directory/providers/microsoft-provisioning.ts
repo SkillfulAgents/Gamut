@@ -96,9 +96,9 @@ function provisioner(credentials: MicrosoftProvisioningCredentials): AgentIdenti
       }
       await provisionStep('Azure Bot and Teams channel registration', () =>
         registerBot(armToken, location, { appId, tenantId, name, webhookUrl }))
-      const { catalogId, status } = await provisionStep('Teams catalog publication', () =>
+      const { status, ...receipt } = await provisionStep('Teams catalog publication', () =>
         ensureCatalogApp(accessToken, { ...identity, appId }, publicationMode === 'review'))
-      const app = microsoftAppRecordSchema.parse({ ...identity, appId, objectId, catalogId })
+      const app = microsoftAppRecordSchema.parse({ ...identity, appId, objectId, ...receipt })
       await operation.save({ ...app, clientSecret, publicationMode, publicationStatus: status })
       return createdApp(app, clientSecret, status)
     },
@@ -120,7 +120,7 @@ function provisioner(credentials: MicrosoftProvisioningCredentials): AgentIdenti
       const app = microsoftAppRecordSchema.parse(record)
       const [major, minor, patch] = app.version.split('.')
       const next = {
-        ...app, version: [major, minor, Number(patch) + 1].join('.'),
+        ...app, version: [major, minor, Number(patch) + 1].join('.'), submittedDefinitionId: undefined,
         name: input.name?.trim() || app.name,
         colorIcon: input.icon ? iconBase64(input.icon, 192) : app.colorIcon,
         outlineIcon: input.outlineIcon ? iconBase64(input.outlineIcon, 32) : app.outlineIcon,
@@ -133,7 +133,7 @@ function provisioner(credentials: MicrosoftProvisioningCredentials): AgentIdenti
       return { app: next, iconSet: true, publicationStatus: review ? 'submitted' : 'published' }
     },
 
-    async deleteApp(record) {
+    async deleteApp(record, lastKnown) {
       const app = microsoftCheckpointSchema.parse(record)
       if (!app.resourceGroup || !app.resourceName || !app.subscriptionId) return
       const [graphToken, armToken] = await Promise.all([microsoftClientToken(credentials), microsoftClientToken(credentials, 'arm')])
@@ -141,7 +141,7 @@ function provisioner(credentials: MicrosoftProvisioningCredentials): AgentIdenti
       if (!application) return
       // A blocked catalog deletion must still retire the app's Azure bot and credentials.
       const results = await Promise.allSettled([
-        deleteCatalogApp(accessToken, application.appId),
+        deleteCatalogApp(accessToken, application.appId, app, lastKnown ?? app.publicationStatus),
         deleteRegistration(armToken, graphToken, {
           resourceName: app.resourceName, resourceGroup: app.resourceGroup, subscriptionId: app.subscriptionId, objectId: application.id,
         }),
