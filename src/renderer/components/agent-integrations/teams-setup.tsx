@@ -147,9 +147,10 @@ export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }
       {
         label: 'Create the bot',
         lead: <IntegrationSetupField id="teams-name" label="App name in Teams" {...name.input} disabled={locked} />,
-        subtitle: <>In the Teams Developer Portal, open <IntegrationSetupWizardLink href={BOT_MANAGEMENT_URL}>Tools → Bot management</IntegrationSetupWizardLink> and select <strong>+ New bot</strong>. Enter the app name and copy its <strong>Bot ID</strong>. This is the bot’s application (client) ID in Microsoft Entra.</>,
+        subtitle: <>In the Teams Developer Portal, open <IntegrationSetupWizardLink href={BOT_MANAGEMENT_URL}>Tools → Bot management</IntegrationSetupWizardLink>. Under <strong>Teams-managed bots</strong>, select <strong>+ New bot</strong> and create it with the app name above.</>,
         content: <>
-          <IntegrationSetupField id="teams-app-id" label="Bot ID" value={appId} onChange={event => setAppId(event.target.value)} autoComplete="off" spellCheck={false} disabled={locked} />
+          <IntegrationSetupField id="teams-app-id" label="Bot ID" value={appId} onChange={event => setAppId(event.target.value)} autoComplete="off" spellCheck={false} disabled={locked}
+            hint="From Configure, click Bots at the top. Copy the Bot Id next to your bot’s name. This is its application (client) ID in Microsoft Entra." />
           {parsedAppId && !saved && <PackageDownload agent={agent} appId={parsedAppId} name={name.effective} />}
         </>,
       },
