@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { ImageRenderer } from './image-renderer'
 
@@ -11,6 +11,27 @@ vi.mock('@renderer/components/ui/voice-input-button', () => ({ VoiceInputButton:
 vi.mock('@renderer/context/file-preview-context', () => ({
   useFilePreview: () => ({ commentsFor: () => [], addComment: vi.fn(), commentsEnabled: true }),
 }))
+
+beforeAll(() => {
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    disconnect() {}
+  })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+/** A loaded 400 x 200 image in a pane with 600px of room. */
+function renderLoadedImage() {
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(632)
+  render(<ImageRenderer url="/chart.png" filePath="/workspace/chart.png" agentSlug="test-agent" />)
+  const image = screen.getByRole('img')
+  Object.defineProperties(image, { naturalWidth: { value: 400 }, naturalHeight: { value: 200 } })
+  fireEvent.load(image)
+  return image
+}
 
 describe('ImageRenderer', () => {
   it('opens the comment box on the first click, at the clicked point', () => {
@@ -69,5 +90,40 @@ describe('ImageRenderer', () => {
 
     fireEvent.keyDown(document.body, { key: 'Escape' })
     expect(screen.queryByPlaceholderText('Add your comment...')).not.toBeInTheDocument()
+  })
+
+  it('zooms from the zoom buttons and fits back to its own size', () => {
+    const image = renderLoadedImage()
+    expect(image).toHaveStyle({ width: '400px' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(image).toHaveStyle({ width: '500px' })
+    expect(screen.getByRole('button', { name: 'Fit to view' })).toHaveTextContent('125%')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
+    expect(image).toHaveStyle({ width: '300px' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fit to view' }))
+    expect(image).toHaveStyle({ width: '400px' })
+  })
+
+  it('zooms on Ctrl + wheel and leaves a plain wheel to scrolling', () => {
+    const image = renderLoadedImage()
+
+    expect(fireEvent.wheel(image, { deltaY: -100 })).toBe(true)
+    expect(screen.getByRole('button', { name: 'Fit to view' })).toHaveTextContent('100%')
+
+    expect(fireEvent.wheel(image, { deltaY: -100, ctrlKey: true })).toBe(false)
+    expect(screen.getByRole('button', { name: 'Fit to view' })).toHaveTextContent('128%')
+  })
+
+  it('shows no zoom while the image is loading or after it failed', () => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(632)
+    render(<ImageRenderer url="/broken.png" filePath="/workspace/broken.png" agentSlug="test-agent" />)
+    expect(screen.queryByTestId('zoom-controls')).not.toBeInTheDocument()
+
+    fireEvent.error(screen.getByRole('img'))
+    expect(screen.queryByTestId('zoom-controls')).not.toBeInTheDocument()
   })
 })

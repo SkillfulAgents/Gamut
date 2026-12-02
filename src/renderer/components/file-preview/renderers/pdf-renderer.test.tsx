@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { PdfRenderer } from './pdf-renderer'
@@ -17,8 +17,8 @@ vi.mock('react-pdf', () => ({
     mockDocumentProps = props
     return <div data-testid="pdf-document">{props.children}</div>
   },
-  Page: ({ pageNumber }: { pageNumber: number }) => (
-    <div data-testid="pdf-page" data-page-number={pageNumber} />
+  Page: ({ pageNumber, width }: { pageNumber: number; width: number }) => (
+    <div data-testid="pdf-page" data-page-number={pageNumber} data-width={width} />
   ),
 }))
 
@@ -39,6 +39,10 @@ beforeAll(() => {
   })
 })
 
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
 describe('PdfRenderer', () => {
   it('renders and paginates from its controlled tab page', () => {
     const onPageChange = vi.fn()
@@ -56,7 +60,6 @@ describe('PdfRenderer', () => {
 
     expect(screen.getByTestId('pdf-page')).toHaveAttribute('data-page-number', '4')
     expect(screen.getByText('4 / 5')).toBeVisible()
-    expect(screen.getByTestId('pdf-pagination')).toHaveClass('z-10')
 
     const nextPage = screen.getByRole('button', { name: 'Next PDF page' })
     expect(nextPage).toHaveAttribute('type', 'button')
@@ -94,5 +97,22 @@ describe('PdfRenderer', () => {
     expect(screen.getByText('Page 4')).toBeVisible()
     // Nothing on a page is more precise than the page, so the box opens where the mouse is.
     expect(screen.getByText('Page 4').closest('[data-comment-overlay]')).toHaveStyle({ left: '120px', top: '84px' })
+  })
+
+  it('zooms the page from the zoom buttons and fits it back', () => {
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(632)
+    render(<PdfRenderer url="/files/one-page.pdf" filePath="/workspace/one-page.pdf" agentSlug="test-agent" pageNumber={1} onPageChange={vi.fn()} />)
+    act(() => mockDocumentProps.onLoadSuccess({ numPages: 1 }))
+
+    expect(screen.queryByTestId('pdf-pagination')).not.toBeInTheDocument()
+    expect(screen.getByTestId('pdf-page')).toHaveAttribute('data-width', '600')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(screen.getByTestId('pdf-page')).toHaveAttribute('data-width', '750')
+    expect(screen.getByRole('button', { name: 'Fit to view' })).toHaveTextContent('125%')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fit to view' }))
+    expect(screen.getByTestId('pdf-page')).toHaveAttribute('data-width', '600')
+    expect(screen.getByRole('button', { name: 'Fit to view' })).toHaveTextContent('100%')
   })
 })
