@@ -92,20 +92,22 @@ export async function listVisibleAgents(caller: XAgentCaller): Promise<XAgentRes
     .filter((a) => caller.kind !== 'agent' || a.slug !== caller.agentSlug)
     .filter((a) => (visible ? visible.has(a.slug) : true))
   const slugs = records.map((a) => a.slug)
-  const [people, shares, services, listings] = await Promise.all([
+  const [people, shares, services, refs] = await Promise.all([
     // People are members only with sign-in on, as list_agent_members.
     listAgentMembersByAgent(isAuthMode() ? slugs : []),
     listAgentShares(slugs, null),
     accountServicesByAgent(slugs),
     // The Home list's per-agent read: cached state, no container is woken.
-    Promise.all(slugs.map((slug) => agentRegistry.get(slug).listing())),
+    agents.getMany(slugs).then((found) => Promise.all(found.map(async (ref) => [ref.slug, await ref.listing()] as const))),
   ])
-  const agents = records.map((a, i) =>
-    toListedAgent(a, listings[i], people[a.slug] ?? [],
+  const listings = new Map(refs)
+  // An agent deleted since the list was read has no listing: leave it out.
+  const listed = records.flatMap((a) => { const listing = listings.get(a.slug); return !listing ? [] : [
+    toListedAgent(a, listing, people[a.slug] ?? [],
       // As the app's member stack: only member agents the caller could list itself.
       (shares[a.slug]?.direct ?? []).filter((m) => !visible || visible.has(m.slug)),
-      services.get(a.slug) ?? []))
-  return ok({ agents })
+      services.get(a.slug) ?? [])] })
+  return ok({ agents: listed })
 }
 
 export function toListedAgent(

@@ -491,6 +491,7 @@ describe('/list', () => {
   it('allows when policy is allow (no review prompt)', async () => {
     const { setPolicy } = await import('@shared/lib/services/x-agent-policy-service')
     await setPolicy(CALLER_SLUG, 'list', null, 'allow')
+    await seedAgentRows(['a'])
     mockListAgents.mockResolvedValue([
       { slug: 'a', frontmatter: { name: 'Agent A', description: 'd1' } },
       { slug: CALLER_SLUG, frontmatter: { name: 'Caller' } },
@@ -536,6 +537,7 @@ describe('/list', () => {
         createdAt: new Date(),
       },
     ])
+    await seedAgentRows(['visible-agent', 'hidden-agent'])
     mockListAgents.mockResolvedValue([
       { slug: 'visible-agent', frontmatter: { name: 'Visible' } },
       { slug: 'hidden-agent', frontmatter: { name: 'Hidden' } },

@@ -119,6 +119,7 @@ vi.mock('@shared/lib/agent-actor', () => ({
     resolveRecord: async (slug: string) => ([TARGET, OTHER, CALLER_AGENT].includes(slug) ? { ...fakeActor, slug, name: slug } : null),
     resolveMany: async (ids: string[]) => new Map(ids.map((slug) => [slug, [TARGET, OTHER, CALLER_AGENT].includes(slug) ? { ...fakeActor, slug, name: slug } : null])),
     require: () => fakeActor,
+    getMany: async (slugs: string[]) => slugs.filter((slug) => [TARGET, OTHER, CALLER_AGENT].includes(slug)).map((slug) => ({ ...fakeActor, slug, name: slug })),
   },
 }))
 
@@ -516,7 +517,7 @@ describe('toListedAgent', () => {
     const agent = toListedAgent(
       { slug: TARGET, name: 'Target', avatar: { color: 'tonal-red', shape: 'squircle' }, createdAt: new Date(0), placement: { runtime: 'local', workspaceHandle: null } },
       {
-        live: { container: { status: 'stopped', port: null, healthWarnings: [], stale: false, idleSince: null }, activeSessionIds: [], awaitingSessionIds: [], openRequests: [], pendingReviews: [{ id: 'r1', displayText: 'GET /x' }] },
+        live: { container: { status: 'stopped', port: null, healthWarnings: [], missingDrives: [], stale: false, idleSince: null }, activeSessionIds: [], awaitingSessionIds: [], openRequests: [], pendingReviews: [{ id: 'r1', displayText: 'GET /x' }] },
         sessions: { sessionIds: ['s1', 's2'], sessionCount: 2, lastActivityAt: new Date(5), metadata: { s2: { isScheduledExecution: true } } },
         artifacts: { dashboards: [{ slug: 'pipeline', name: '', description: '', status: 'stopped', port: 0 }], widgets: [] },
         refreshingWidgets: [],
