@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { toast } from 'sonner'
 import { Trash2, Loader2 } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -52,7 +53,8 @@ export function IntegrationDeleteButton({ integration, onDeleted }: {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={async () => {
-                await deleteIntegration.mutateAsync({ id: integration.id, agentSlug: integration.agentSlug })
+                const { warning } = await deleteIntegration.mutateAsync({ id: integration.id, agentSlug: integration.agentSlug })
+                if (warning) toast.warning('Integration disconnected', { description: warning })
                 onDeleted()
               }}
               disabled={deleteIntegration.isPending}

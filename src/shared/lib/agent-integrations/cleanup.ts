@@ -7,7 +7,7 @@ import { deleteAgentApp, provisionedAppOf } from '../team-directory/provisioning
 import type { AgentIntegrationRecord } from './types'
 
 /** Stop the local runtime before deletion; unavailable remote services cannot block it. */
-export async function cleanupIntegrationResource(integration: AgentIntegrationRecord): Promise<void> {
+export async function cleanupIntegrationResource(integration: AgentIntegrationRecord): Promise<string | undefined> {
   await agentIntegrationManager.pauseIntegration(integration.id)
   try {
     await agentIntegrationRegistry.cleanup(integration)
@@ -19,8 +19,9 @@ export async function cleanupIntegrationResource(integration: AgentIntegrationRe
   }
   // An app a team directory created for it goes with it.
   const provisionedApp = provisionedAppOf(integration.config)
-  if (provisionedApp) await deleteAgentApp(provisionedApp)
+  const warning = provisionedApp && await deleteAgentApp(provisionedApp)
   await releaseIntegrationTransport(integration)
+  return warning || undefined
 }
 
 export async function cleanupIntegrationResources(agentSlug?: string): Promise<void> {

@@ -174,8 +174,18 @@ describe('one-click agent apps', () => {
 
   it('deletes the app with the installation', async () => {
     const { id } = await (await create({ webhooks: true, provision: provisionInput() })).json()
-    expect((await app.request(`/api/agent-integrations/${id}`, { method: 'DELETE' })).status).toBeLessThan(300)
+    expect((await app.request(`/api/agent-integrations/${id}`, { method: 'DELETE' })).status).toBe(204)
     expect(fake.provisioner.calls.at(-1)).toEqual({ op: 'delete', detail: { appId: 'APP1' } })
+  })
+
+  it('reports incomplete provider cleanup on disconnect while removing the local integration', async () => {
+    const { id } = await (await create({ webhooks: true, provision: provisionInput() })).json()
+    fake.provisioner.failRotation('broken')
+    await rotateProvisioning(directoryId, { force: true })
+    const response = await app.request(`/api/agent-integrations/${id}`, { method: 'DELETE' })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ warning: expect.stringContaining('admin settings') })
+    expect(await listAgentIntegrations()).toEqual([])
   })
 
   it('undoes the endpoint when the app can’t be created, and creates no installation', async () => {

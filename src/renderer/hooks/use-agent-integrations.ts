@@ -288,7 +288,8 @@ export function useDeleteAgentIntegration() {
     mutationFn: async ({ id, agentSlug }: { id: string; agentSlug: string }) => {
       const res = await apiFetch(`/api/agent-integrations/${id}`, { method: 'DELETE' })
       if (!res.ok) throw new Error('Failed to delete agent integration')
-      return { id, agentSlug }
+      const result: { warning?: string } = res.status === 204 ? {} : await res.json()
+      return { id, agentSlug, ...(result.warning && { warning: result.warning }) }
     },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: agentIntegrationKeys.lists(variables.agentSlug) })

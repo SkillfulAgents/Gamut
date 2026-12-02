@@ -33,6 +33,8 @@ export const microsoftAppRecordSchema = z.object({
   resourceGroup: microsoftResourceGroupSchema.shape.resourceGroup,
   resourceName: z.string().regex(/^gamut-[a-f0-9]{32}$/),
   catalogId: id,
+  /** Graph sometimes includes the pending definition in its initial upload receipt. */
+  submittedDefinitionId: z.string().min(1).optional(),
   name: z.string(),
   description: z.string().optional(),
   colorIcon: z.string(),

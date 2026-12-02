@@ -542,7 +542,7 @@ agentIntegrationsRouter.delete('/:integrationId', IntegrationAgentRole('user'), 
     const id = c.req.param('integrationId')
 
     const integration = c.get('agentIntegration' as never) as NonNullable<Awaited<ReturnType<typeof getAgentIntegration>>>
-    await cleanupIntegrationResource(integration)
+    const warning = await cleanupIntegrationResource(integration)
 
     // Clean up session mappings
     await deleteAgentIntegrationSessionsByIntegration(id)
@@ -554,7 +554,7 @@ agentIntegrationsRouter.delete('/:integrationId', IntegrationAgentRole('user'), 
 
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'chat_integration', objectId: id, action: 'deleted' })
 
-    return c.body(null, 204)
+    return warning ? c.json({ warning }) : c.body(null, 204)
   } catch (error) {
     console.error('Failed to delete agent integration:', error)
     captureException(error, { tags: { ...SENTRY_TAGS, operation: 'delete-integration' }, extra: { integrationId: c.req.param('integrationId') } })

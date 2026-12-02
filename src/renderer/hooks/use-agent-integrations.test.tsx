@@ -46,7 +46,7 @@ describe('integration list invalidation', () => {
     const keys = [undefined, 'active', 'paused'].map(status => agentIntegrationKeys.list(integration.agentSlug, status))
     const other = agentIntegrationKeys.list('other-agent', 'active')
     for (const key of [...keys, other]) client.setQueryData(key, [])
-    const { result, unmount } = renderHook(useMutation, {
+    const { result, unmount } = renderHook<() => Promise<unknown>, unknown>(useMutation, {
       wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
     })
     await act(async () => { await result.current() })

@@ -285,17 +285,18 @@ export async function createAgentApp(input: {
     config: { ...created.config, provisionedApp },
     ...(created.verification ? { verification: created.verification } : {}),
     // The installation was not created after all: the app goes too.
-    release: () => deleteAgentApp(provisionedApp),
+    release: async () => { await deleteAgentApp(provisionedApp) },
   }
 }
 
 /** Deletes an app the directory created. Best effort: a provider that can't be reached must not keep the installation. */
-export async function deleteAgentApp(provisionedApp: ProvisionedAppConfig): Promise<void> {
+export async function deleteAgentApp(provisionedApp: ProvisionedAppConfig): Promise<string | undefined> {
   try {
     const { provisioner } = await provisionerFor(provisionedApp.directoryId)
-    await provisioner.deleteApp(provisionedApp.app)
+    await provisioner.deleteApp(provisionedApp.app, provisionedApp.publicationStatus)
   } catch (error) {
     captureException(error, { tags: { component: 'team-directory', operation: 'delete-agent-app' }, extra: { directoryId: provisionedApp.directoryId } })
+    return error instanceof DirectoryConnectError ? error.message : 'Check the app in your provider’s admin settings to finish removing it.'
   }
 }
 
