@@ -175,12 +175,13 @@ jobs:
         env:
           SDK_TEST_ANTHROPIC_API_KEY: ${{ secrets.SDK_TEST_ANTHROPIC_API_KEY }}
 
-  # Builds the agent container image and drives its browser endpoints. The
-  # image is built from agent-container/ alone, so a PR that changes nothing
-  # there (about nine in ten) skips the build and the tests; pushes to main
-  # always run them. The build starts from the layer cache main's image builds
-  # leave in the registry (agent-container-image.yml), which needs no login to
-  # read, and only reads it.
+  # Builds the agent container image, drives its browser endpoints, and runs
+  # the real-Chromium unit suites (agent-container/src/*.chromium.test.ts) on
+  # its Chromium. The image is built from agent-container/ alone, so a PR that
+  # changes nothing there (about nine in ten) skips the build and the tests;
+  # pushes to main always run them. The build starts from the layer cache
+  # main's image builds leave in the registry (agent-container-image.yml),
+  # which needs no login to read, and only reads it.
   container-integration:
     runs-on: ubuntu-latest
     steps:
@@ -220,6 +221,12 @@ jobs:
       - name: Run browser integration tests
         if: steps.changes.outputs.container != 'false'
         run: ./agent-container/test-browser-integration.sh superagent-container
+
+      # The unit job runs these on the runner's own Chrome. Agents use the
+      # image's headless shell, which differs (it lists a hidden tab as a page).
+      - name: Run real-Chromium unit suites
+        if: steps.changes.outputs.container != 'false'
+        run: ./agent-container/test-chromium-suites.sh superagent-container
 
   # The shared-server Chromium suite, split across runners. Each shard starts
   # its own Vite server and database, so a shard's pages only see its own
