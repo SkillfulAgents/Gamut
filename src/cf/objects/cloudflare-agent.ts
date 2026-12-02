@@ -142,7 +142,7 @@ export type WorkspaceImport =
  */
 export async function serveWorkspaceImport(request: Request, env: Env, agentId: string): Promise<Response> {
   const { entries, uploaded = [] } = ((await request.json().catch(() => null)) ?? {}) as { entries?: unknown; uploaded?: unknown }
-  if (!isList(entries, isWorkspaceFile) || !isList(uploaded, isHash)) return new Response('malformed import', { status: 400 })
+  if (!isList(entries, isWorkspaceFile) || entries.length === 0 || !isList(uploaded, isHash)) return new Response('malformed import', { status: 400 })
   const outcome = await withAgentObject(env.AGENT, agentId, env.VERSION?.timestamp, (agent) => agent.importWorkspace(entries, uploaded))
   return Response.json(outcome, { status: outcome.status === 'running' || outcome.status === 'conflict' ? 409 : 200 })
 }

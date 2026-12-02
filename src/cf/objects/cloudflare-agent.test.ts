@@ -578,7 +578,7 @@ describe('serveWorkspaceImport', () => {
     }
   })
 
-  it("refuses a file outside the workspace, a malformed hash and a body that is not JSON before the agent's object is reached", async () => {
+  it("refuses a file outside the workspace, a malformed hash, an empty list and a body that is not JSON before the agent's object is reached", async () => {
     const { value, getByName } = agents({ status: 'imported', blobPrefix: 'agents/a/blobs/' })
 
     for (const body of [
@@ -586,6 +586,7 @@ describe('serveWorkspaceImport', () => {
       JSON.stringify({ entries: [{ ...entry, hash: 'not-a-hash' }] }),
       JSON.stringify({ entries: [entry], uploaded: ['not-a-hash'] }),
       JSON.stringify({ uploaded: [H1] }),
+      JSON.stringify({ entries: [] }),
       'not json',
     ]) {
       expect((await serveWorkspaceImport(post(body), value, 'sales')).status).toBe(400)

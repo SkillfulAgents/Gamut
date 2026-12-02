@@ -73,7 +73,7 @@ A folder with nothing in it is an entry of kind `dir`, and a link is an entry of
 - 409 with `{ "status": "running" }`: the agent runs, and nothing was imported. Stop it first.
 - 409 with `{ "status": "conflict", "paths": [...] }`: these entries would change or remove files the agent already has, and nothing was imported.
 
-An import only adds files: it never overwrites or deletes one. Sending the same files again changes nothing, so an import that stopped part-way can be run again. Send a large workspace in several requests.
+An import only adds files: it never overwrites or deletes one. Until the agent first starts, sending the same files again changes nothing, so an import that stopped part-way can be run again. A start gives each empty folder a new time, so after it the same folder answers 409. Send a large workspace in several requests.
 
 ## Options
 
