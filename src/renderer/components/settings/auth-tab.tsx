@@ -12,6 +12,7 @@ import {
 import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { Plus, X, Globe } from 'lucide-react'
 import type { AuthSettings } from '@shared/lib/config/settings'
+import { MAX_SESSION_LIFETIME_HRS } from '@shared/lib/config/session-lifetime'
 import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 const NUMBER_FIELD = 'h-8 w-24 text-xs'
@@ -300,10 +301,11 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
                 id="session-max-lifetime"
                 type="number"
                 min={1}
+                max={MAX_SESSION_LIFETIME_HRS}
                 value={auth.sessionMaxLifetimeHrs ?? 24}
                 onChange={(e) => {
                   const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val) && val >= 1) updateAuth({ sessionMaxLifetimeHrs: val })
+                  if (!isNaN(val) && val >= 1) updateAuth({ sessionMaxLifetimeHrs: Math.min(val, MAX_SESSION_LIFETIME_HRS) })
                 }}
                 className={NUMBER_FIELD}
                 disabled={isLoading}

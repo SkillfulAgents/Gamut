@@ -24,6 +24,7 @@ import { customEnvVarsSchema } from '../container/reserved-env-vars'
 import { modelCatalogSettingsSchema } from '../llm-provider/model-catalog-schema'
 import { LLM_PROVIDER_IDS, type LlmProviderId } from '../llm-provider/provider-types'
 import { WEB_PROVIDER_IDS } from '../web-provider/types'
+import { MAX_SESSION_LIFETIME_HRS } from './session-lifetime'
 
 const notificationSettingsSchema = z.object({
   enabled: z.boolean(),
@@ -189,7 +190,7 @@ const authSettingsPatchSchema = z.object({
   passwordMinLength: z.number(),
   passwordMaxLength: z.number(),
   passwordRequireComplexity: z.boolean(),
-  sessionMaxLifetimeHrs: z.number(),
+  sessionMaxLifetimeHrs: z.number().min(1).max(MAX_SESSION_LIFETIME_HRS),
   sessionIdleTimeoutMin: z.number(),
   maxConcurrentSessions: z.number(),
   accountLockoutThreshold: z.number(),
