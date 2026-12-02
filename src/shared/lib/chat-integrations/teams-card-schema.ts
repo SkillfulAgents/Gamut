@@ -30,18 +30,19 @@ export const teamsFileEvent = z.object({
   kind: z.literal('teams.file-consent'), senderId: z.string().uuid(), consent: fileConsentAction,
 })
 const paragraph = (text: string) => ({ type: 'TextBlock', text, wrap: true })
-const button = (token: string, title: string, answer?: string) => ({
+const button = (title: string, data: Record<string, string>) => ({
   type: 'Action.Execute', verb: 'gamut.respond', title,
-  data: { token, ...(answer ? { answer } : {}) },
-  fallback: { type: 'Action.Submit', title, data: { token, ...(answer ? { answer } : {}) } },
+  data, fallback: { type: 'Action.Submit', title, data },
 })
 export const adaptiveCard = (body: unknown[], actions?: unknown[]) => ({
   type: 'AdaptiveCard', version: '1.4', body, ...(actions ? { actions } : {}),
 })
-export function teamsQuestionCard(token: string, card: Exclude<TeamsCard, { kind: 'file' }>) {
-  if (card.kind === 'review') return adaptiveCard([paragraph(card.question)], [
-    button(token, 'Allow', 'allow'), button(token, 'Deny', 'deny'),
+export function teamsReviewCard(question: string, review: string) {
+  return adaptiveCard([paragraph(question)], [
+    button('Allow', { review, answer: 'allow' }), button('Deny', { review, answer: 'deny' }),
   ])
+}
+export function teamsQuestionCard(token: string, card: Extract<TeamsCard, { kind: 'question' }>) {
   return adaptiveCard(card.questions.flatMap((q, i) => {
     const input = { id: 'q' + i, label: q.question, isRequired: false }
     if (!q.options?.length) return [{ type: 'Input.Text', ...input, isMultiline: true }]
@@ -50,7 +51,7 @@ export function teamsQuestionCard(token: string, card: Exclude<TeamsCard, { kind
         choices: q.options.map((o, index) => ({ title: o.description ? o.label + ' — ' + o.description : o.label, value: String(index) })) },
       { type: 'Input.Text', id: 'other' + i, label: 'Other answer', isMultiline: true },
     ]
-  }), [button(token, 'Send answers')])
+  }), [button('Send answers', { token })])
 }
 export function teamsQuestionAnswers(questions: Question[], data: Record<string, unknown>): Record<string, string> | undefined {
   const answers: [string, string][] = []

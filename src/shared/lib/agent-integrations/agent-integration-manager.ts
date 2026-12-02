@@ -1720,8 +1720,9 @@ export class AgentIntegrationManager implements Service {
           proposal = undefined
         }
         const settled = await reviews.submit(reviewId, decision as 'allow' | 'deny')
-        if (!settled) await this.replyAlreadyHandled(integrationId, chatId, toolUseId)
-        else if (proposal) {
+        event.onReviewResult?.(settled)
+        if (!settled && !event.onReviewResult) await this.replyAlreadyHandled(integrationId, chatId, toolUseId)
+        if (settled && proposal) {
           await auditRuleDecision({
             proposal, approved: decision === 'allow', agentSlug: integration.agentSlug, via: 'chat', extra: { integrationId },
           })

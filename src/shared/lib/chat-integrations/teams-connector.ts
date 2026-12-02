@@ -27,8 +27,9 @@ import {
 } from './teams-activity'
 import {
   adaptiveCard, adaptiveContentType, adaptiveReply, executeAction, fileConsentAction,
-  teamsFileEvent, teamsQuestionAnswers, teamsQuestionCard, type TeamsCard,
+  teamsFileEvent, teamsQuestionAnswers, teamsQuestionCard, teamsReviewCard, type TeamsCard,
 } from './teams-card-schema'
+import { readTeamsReview, signTeamsReview } from './teams-review-action'
 import { TeamsConversationStore } from './teams-conversation-store'
 import { fetchTeamsFile, isTeamsFileUrl, isTeamsInlineImageUrl, uploadTeamsFile } from './teams-files'
 
@@ -41,6 +42,14 @@ const fileDigest = (data: Buffer) => createHash('sha256').update(data).digest('h
 type InvokeResponse = { status: number; body?: unknown }
 type SavedCard = NonNullable<Awaited<ReturnType<TeamsConversationStore['card']>>>
 type TypingPulse = { controller: AbortController; finishedAt?: number }
+
+function matchesCardConversation(a: TeamsActivity, chatId: string, activityId?: string | null) {
+  const scopeType = a.conversation.conversationType
+  const scopeId = teamsScopeId(a)
+  if ((teamsParentChatId(chatId) ?? chatId) !== teamsExternalId(scopeType, scopeId)) return false
+  const chain = a.channelData?.replyChain?.id || a.conversation.id.split(';messageid=')[1]
+  return !chain || chain === activityId || teamsExternalId(scopeType, scopeId, chain) === chatId
+}
 
 export class TeamsConnector extends ChatAgentIntegration {
   readonly provider = 'teams' as const
@@ -175,8 +184,9 @@ export class TeamsConnector extends ChatAgentIntegration {
     // Older Teams clients use the Action.Submit fallback, delivered as a message.
     if (activity.type === 'message' && activity.value != null) {
       const action = z.record(z.string(), z.unknown()).safeParse(activity.value)
-      if (!action.success || typeof action.data.token !== 'string') return 'rejected'
+      if (!action.success) return 'rejected'
       const response = await this.answer(activity, action.data)
+      if (response.status >= 500) return 'retry'
       return response.body.statusCode === 200 ? 'accepted' : 'rejected'
     }
     const message = teamsIncomingMessage(activity)
@@ -245,7 +255,7 @@ export class TeamsConnector extends ChatAgentIntegration {
   protected addAcknowledgement(chatId: string, messageId: string) { return this.react(chatId, messageId, true) }
   protected removeAcknowledgement(chatId: string, messageId: string) { return this.react(chatId, messageId, false) }
 
-  private async postCard(chatId: string, requestId: string | undefined, card: TeamsCard, render: (token: string) => Record<string, unknown>, respondentId?: string) {
+  private async postCard(chatId: string, requestId: string | undefined, card: Exclude<TeamsCard, { kind: 'review' }>, render: (token: string) => Record<string, unknown>, respondentId?: string) {
     const token = randomUUID()
     const ref = await this.store.reference(chatId)
     await this.store.saveCard(chatId, token, requestId, card, respondentId ?? ref.originatorId)
@@ -257,10 +267,15 @@ export class TeamsConnector extends ChatAgentIntegration {
   }
   async sendUserRequestCard(chatId: string, event: UserRequestEvent, sessionId?: string, respondentId?: string) {
     if (event.type !== 'question_request') return this.sendMessage(chatId, { text: describeUnsupportedRequest(event, withSessionUrl(this.appLink, sessionId)) })
-    const review = event.toolUseId.startsWith('review:')
-    const card: TeamsCard = review ? { kind: 'review', question: event.questions[0].question } : { kind: 'question', questions: event.questions }
-    return this.postCard(chatId, review ? event.toolUseId.split(':')[1] : event.toolUseId, card,
-      token => cardActivity(teamsQuestionCard(token, card), review ? 'Permission request' : 'Question from your agent'), respondentId)
+    if (event.toolUseId.startsWith('review:')) {
+      const review = await signTeamsReview(this.store.integrationId, {
+        requestId: event.toolUseId.split(':')[1], chatId,
+        respondentId: respondentId ?? (await this.store.reference(chatId)).originatorId,
+      })
+      return this.post(chatId, cardActivity(teamsReviewCard(event.questions[0].question, review), 'Permission request'))
+    }
+    const card = { kind: 'question' as const, questions: event.questions }
+    return this.postCard(chatId, event.toolUseId, card, token => cardActivity(teamsQuestionCard(token, card), 'Question from your agent'), respondentId)
   }
   async sendFile(chatId: string, data: Buffer, filename: string, caption?: string, options?: SendFileOptions) {
     const path = options?.workspacePath
@@ -296,14 +311,13 @@ export class TeamsConnector extends ChatAgentIntegration {
     if (typeof token !== 'string' || !z.string().uuid().safeParse(token).success) return
     const row = await this.store.card(token)
     if (!row?.activityId || row.respondentId !== a.from.aadObjectId?.toLowerCase() || (a.replyToId && a.replyToId !== row.activityId)) return
-    const scope = teamsExternalId(a.conversation.conversationType, teamsScopeId(a))
-    if ((teamsParentChatId(row.externalId) || row.externalId) !== scope) return
-    const chain = a.channelData?.replyChain?.id || a.conversation.id.split(';messageid=')[1]
-    if (chain && chain !== row.activityId && teamsExternalId(a.conversation.conversationType, teamsScopeId(a), chain) !== row.externalId) return
+    if (!matchesCardConversation(a, row.externalId, row.activityId)) return
     if (!(await isChatAllowed(this.store.integrationId, row.externalId))) return
     return row
   }
   private async answer(a: TeamsActivity, data: Record<string, unknown>) {
+    if (typeof data.review === 'string') return this.answerReview(a, data.review, data.answer)
+    // Question forms and previously posted token-based reviews still use a saved card.
     const row = await this.currentCard(a, data.token)
     if (!row?.requestId || row.card.kind === 'file') return adaptiveReply(400, 'This request is unavailable to this account.')
     const review = row.card.kind === 'review'
@@ -312,6 +326,22 @@ export class TeamsConnector extends ChatAgentIntegration {
     if (!value) return adaptiveReply(400, 'Select an answer for each question.')
     await this.emitEvent({ type: 'response', externalId: row.externalId, requestKind: review ? 'review' : 'input', requestId: row.requestId, value })
     return adaptiveReply(200, 'Response submitted.')
+  }
+  private async answerReview(a: TeamsActivity, token: string, decision: unknown) {
+    const context = await readTeamsReview(this.store.integrationId, token)
+    if (!context || (decision !== 'allow' && decision !== 'deny') || context.respondentId !== a.from.aadObjectId?.toLowerCase()
+      || !matchesCardConversation(a, context.chatId, a.replyToId) || !(await isChatAllowed(this.store.integrationId, context.chatId))) {
+      return adaptiveReply(400, 'This request is unavailable to this account.')
+    }
+    let applied: boolean | undefined
+    await this.emitEvent({
+      type: 'response', requestKind: 'review', requestId: context.requestId, externalId: context.chatId,
+      value: decision, onReviewResult: result => { applied = result },
+    })
+    if (applied === undefined) return { ...adaptiveReply(503, 'Could not submit the decision.'), status: 503 }
+    const message = applied ? (decision === 'allow' ? 'Approved.' : 'Denied.') : 'This request was already handled.'
+    if (a.replyToId) await this.closeCard(context.chatId, a.replyToId, message)
+    return adaptiveReply(200, message)
   }
   private async invoke(a: TeamsActivity): Promise<InvokeResponse> {
     if (a.name === 'adaptiveCard/action') {
@@ -382,12 +412,15 @@ export class TeamsConnector extends ChatAgentIntegration {
     // Retire the buttons locally first. Updating their appearance in Teams is best effort.
     for (const { activityId } of await this.store.retireRequestCards(chatId, requestId)) {
       if (!activityId) continue
-      try {
-        await this.edit(chatId, activityId, cardActivity(adaptiveCard([{ type: 'TextBlock', text: message, wrap: true }]), message))
-      } catch (error) {
-        if (error instanceof TeamsRequestError && (error.status === 404 || error.status === 410)) continue
-        captureException(error, { level: 'warning', tags: { component: 'teams', operation: 'close-card' } })
-      }
+      await this.closeCard(chatId, activityId, message)
+    }
+  }
+  private async closeCard(chatId: string, activityId: string, message: string) {
+    try {
+      await this.edit(chatId, activityId, cardActivity(adaptiveCard([{ type: 'TextBlock', text: message, wrap: true }]), message))
+    } catch (error) {
+      if (error instanceof TeamsRequestError && (error.status === 404 || error.status === 410)) return
+      captureException(error, { level: 'warning', tags: { component: 'teams', operation: 'close-card' } })
     }
   }
   async dismissOpenCards(chatId: string) { await this.closeCards(chatId, 'Request closed.') }

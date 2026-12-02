@@ -51,6 +51,8 @@ export interface IntegrationResponseEvent {
   externalId: string
   requestId: string
   onAnswered?: () => void
+  /** A provider can use the click's message ID to update its card with the authoritative review result. */
+  onReviewResult?: (applied: boolean) => void
   requestKind: 'input' | 'review'
   value: unknown
 }

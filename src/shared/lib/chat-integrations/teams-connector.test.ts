@@ -65,8 +65,8 @@ const channelActivity = {
 }
 let connector: TeamsConnector
 let events = vi.fn()
-async function open() {
-  const connector = new TeamsConnector(config, undefined, record)
+async function open(savedConfig = config, installation = record) {
+  const connector = new TeamsConnector(savedConfig, undefined, installation)
   connector.bindHost({ session: async () => undefined, relay: { attach: () => ({ detach() {}, isAttached: () => true }) } })
   connector.onEvent(events)
   await connector.connect()
@@ -344,13 +344,70 @@ describe('Teams cards and files', () => {
     expect(microsoft.edit.mock.calls[0][3].attachments[0].content.actions).toBeUndefined()
     expect(await connector.acceptActivity(press)).toMatchObject({ body: { statusCode: 400 } })
   })
-  it('routes Allow/Deny through the pending review and supports the older submit action', async () => {
+  it.each(['allow', 'deny'] as const)('handles %s from the posted button after a restart and credential rotation, without a Teams card row', async decision => {
     await connector.acceptActivity(activity)
     await connector.sendUserRequestCard(chatId, { type: 'question_request', toolUseId: 'review:review-1:agent', questions: [{ question: 'Read this file?' }] })
-    const [row] = await db.select().from(teamsCards).all()
-    expect(await connector.acceptActivity(invocation(row.token, { answer: 'perhaps' }))).toMatchObject({ body: { statusCode: 400 } })
-    await connector.acceptActivity({ ...activity, replyToId: '2000', value: { token: row.token, answer: 'deny', requestId: 'another-review' } })
-    expect(events).toHaveBeenCalledWith({ type: 'response', externalId: chatId, requestKind: 'review', requestId: 'review-1', value: 'deny' })
+    const actions = microsoft.send.mock.lastCall![2].attachments[0].content.actions
+    expect(actions.map((action: { title: string }) => action.title)).toEqual(['Allow', 'Deny'])
+    expect(await db.select().from(teamsCards).all()).toEqual([])
+    const button = actions[decision === 'allow' ? 0 : 1]
+    expect(button.fallback).toMatchObject({ type: 'Action.Submit', data: button.data })
+
+    await connector.disconnect()
+    const rotated = { ...config, clientSecret: 'rotated-secret' }
+    connector = await open(rotated, { ...record, config: JSON.stringify(rotated) })
+    events.mockImplementation(event => { event.onReviewResult?.(true) })
+    if (decision === 'allow') {
+      expect(await connector.acceptActivity({ ...activity, type: 'invoke', name: 'adaptiveCard/action', replyToId: '2000', value: { action: button } }))
+        .toMatchObject({ body: { statusCode: 200 } })
+    } else {
+      expect(await connector.acceptActivity({ ...activity, replyToId: '2000', value: button.fallback.data })).toBe('accepted')
+    }
+    expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: 'response', externalId: chatId, requestKind: 'review', requestId: 'review-1', value: decision }))
+    expect(microsoft.edit).toHaveBeenCalledWith(serviceUrl, 'a:personal', '2000', expect.anything())
+    expect(await db.select().from(teamsCards).all()).toEqual([])
+  })
+
+  it('edits the clicked card with an already-handled notice if the shared review has settled', async () => {
+    await connector.acceptActivity(activity)
+    await connector.sendUserRequestCard(chatId, { type: 'question_request', toolUseId: 'review:review-1:agent', questions: [{ question: 'Continue?' }] })
+    const button = microsoft.send.mock.lastCall![2].attachments[0].content.actions[0]
+    events.mockImplementation(event => { event.onReviewResult?.(false) })
+    const result = await connector.acceptActivity({ ...activity, type: 'invoke', name: 'adaptiveCard/action', replyToId: '2000', value: { action: button } })
+    expect(JSON.stringify(result)).toMatch(/already handled/i)
+    expect(microsoft.edit).toHaveBeenCalledWith(serviceUrl, 'a:personal', '2000', expect.anything())
+    expect(JSON.stringify(microsoft.edit.mock.lastCall![3])).toMatch(/already handled/i)
+    expect(await db.select().from(teamsCards).all()).toEqual([])
+  })
+
+  it('checks the intended Teams user and conversation before submitting a review decision', async () => {
+    await connector.acceptActivity(channelActivity)
+    await connector.sendUserRequestCard(thread, { type: 'question_request', toolUseId: 'review:review-1:agent', questions: [{ question: 'Continue?' }] }, 'session', colleague)
+    const button = microsoft.thread.mock.lastCall![5].attachments[0].content.actions[0]
+    const press = { ...channelActivity, type: 'invoke', name: 'adaptiveCard/action', replyToId: '2000',
+      from: { ...channelActivity.from, aadObjectId: colleague }, value: { action: button } }
+    events.mockClear()
+    for (const invalid of [
+      { ...press, from: channelActivity.from },
+      { ...press, conversation: activity.conversation, channelData: activity.channelData },
+      { ...press, conversation: { ...channelActivity.conversation, id: channel + ';messageid=1007' }, channelData: { ...channelActivity.channelData, replyChain: { id: '1007' } } },
+      { ...press, value: { action: { ...button, data: { ...button.data, answer: 'perhaps' } } } },
+      { ...press, value: { action: { ...button, data: { ...button.data, review: button.data.review + 'changed' } } } },
+    ]) expect(await connector.acceptActivity(invalid)).toMatchObject({ body: { statusCode: 400 } })
+    expect(events).not.toHaveBeenCalled()
+    events.mockImplementation(event => { event.onReviewResult?.(true) })
+    expect(await connector.acceptActivity(press)).toMatchObject({ body: { statusCode: 200 } })
+    expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: 'response', externalId: thread, requestKind: 'review', requestId: 'review-1', value: 'allow' }))
+  })
+
+  it('still accepts an outstanding review card posted by an earlier version', async () => {
+    await connector.acceptActivity(activity)
+    const token = '0fcf9847-beca-4f32-841f-d9731a2ac45b'
+    const store = new TeamsConversationStore(record.id, tenant, app)
+    await store.saveCard(chatId, token, 'old-review', { kind: 'review', question: 'Continue?' }, user)
+    await store.bindCard(token, '2000')
+    expect(await connector.acceptActivity(invocation(token, { answer: 'deny' }))).toMatchObject({ body: { statusCode: 200 } })
+    expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: 'response', externalId: chatId, requestKind: 'review', requestId: 'old-review', value: 'deny' }))
   })
   it('uploads only the exact bytes offered, after authenticated personal consent, then replaces the card with the actual file', async () => {
     await connector.acceptActivity(activity)

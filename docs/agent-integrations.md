@@ -269,6 +269,12 @@ applying the action, and replies to Teams using the bot’s own credentials.
 For development, select Socket mode in both Gamut and Teams to receive activities
 over the bot's authenticated outbound connection.
 
+Teams Allow and Deny buttons carry the pending review ID, chat and intended
+respondent in signed action data. The agent's existing review decides whether
+the click applies. Gamut uses the message ID from the click to update the card.
+If someone already settled the review elsewhere, clicking it shows that it was
+handled. Question forms and OneDrive file offers keep their own card records.
+
 Existing HTTPS installations from the preview keep their conversations and
 credentials. On the next connection, Gamut upgrades their relay verification or
 mints a relay endpoint if they previously posted directly to Gamut. Copy the new
