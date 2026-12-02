@@ -212,7 +212,7 @@ export interface CreatedAgentApp {
 
 export interface AgentIdentityProvisioner {
   createApp(input: AgentAppIdentity & { webhookUrl: string; redirectUrl: string; operation?: ProvisioningOperation }): Promise<CreatedAgentApp>
-  getPublicationStatus?(app: ProvisionedAppRecord): Promise<AppPublicationStatus>
+  getPublicationStatus?(app: ProvisionedAppRecord, lastKnown?: AppPublicationStatus): Promise<AppPublicationStatus>
   /** Finishes the install the person approved; returns the config fields that connect the integration (Slack's bot token). */
   completeInstall(app: ProvisionedAppRecord, code: string, redirectUrl: string): Promise<Record<string, unknown>>
   deleteApp(app: ProvisionedAppRecord): Promise<void>

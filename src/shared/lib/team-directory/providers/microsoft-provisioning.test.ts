@@ -142,6 +142,9 @@ describe('Traditional Microsoft app provisioning', () => {
     expect(calls.filter(call => call === 'POST /v1.0/appCatalogs/teamsApps')).toHaveLength(1)
     expect(new Set(calls.filter(call => call.includes('/botServices/') && !call.includes('/channels'))).size).toBe(1)
     expect(await provider.getPublicationStatus!(created.app)).toBe(publication)
+    uploaded = false
+    await expect(provider.getPublicationStatus!(created.app, 'submitted')).resolves.toBe('submitted')
+    await expect(provider.getPublicationStatus!(created.app, 'published')).rejects.toThrow('has not returned this app')
   })
 
   it('will only resume in the original tenant', async () => {
