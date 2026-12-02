@@ -27,15 +27,16 @@ export class TeamsCardStore {
       sql`json_extract(${sessions.providerData}, '$.reference.appId') = ${this.appId.toLowerCase()}`)
   }
 
-  private async change<T>(chatId: string, update: (cards: Cards) => T): Promise<T | undefined> {
+  private async change<T>(chatId: string, update: (cards: Cards) => T, token?: string): Promise<T | undefined> {
     const fields = { id: sessions.id, raw: cardsJson }
-    let row = await db.select(fields).from(sessions).where(this.active(chatId))
+    const owner = async () => db.select(fields).from(sessions).where(and(this.active(chatId), token ?
+      sql`json_type(${sessions.providerData}, ${'$.cards."' + token + '"'}) is not null` : undefined))
       .orderBy(desc(sessions.updatedAt), desc(sessions.createdAt)).limit(1).get()
-    if (!row) return
-    const activeRow = and(this.active(chatId), eq(sessions.id, row.id))
+    let row = await owner()
     // Compare just the cards. A concurrent update to the conversation reference
     // survives the json_set; two card changes are reapplied to the winning write.
     while (row) {
+      const activeRow = and(this.active(chatId), eq(sessions.id, row.id))
       const cards = teamsSessionCards.parse(readCardJson(row.raw ?? '{}'))
       const cutoff = Date.now() - lifetimeMs
       for (const [token, card] of Object.entries(cards)) if (card.createdAt <= cutoff) delete cards[token]
@@ -47,7 +48,9 @@ export class TeamsCardStore {
       const wrote = await db.update(sessions).set({ providerData })
         .where(and(activeRow, sql`${cardsJson} IS ${row.raw}`)).run()
       if (changesOf(wrote)) return result
-      row = await db.select(fields).from(sessions).where(activeRow).get()
+      // An automatic handoff moves the same token to the new mapping. A
+      // reset removes its active owner, so a late write cannot recreate it.
+      row = token ? await owner() : await db.select(fields).from(sessions).where(activeRow).get()
     }
   }
 
@@ -64,7 +67,7 @@ export class TeamsCardStore {
       if (!cards[token]) return false
       cards[token].activityId = activityId
       return true
-    })
+    }, token)
   }
 
   async get(token: string, chatId?: string) {
@@ -104,10 +107,10 @@ export class TeamsCardStore {
       if (card?.kind !== 'file' || card.uploaded) return false
       card.uploaded = uploaded
       return true
-    })
+    }, token)
   }
 
   async forget(chatId: string, token: string) {
-    await this.change(chatId, cards => { delete cards[token] })
+    await this.change(chatId, cards => { delete cards[token] }, token)
   }
 }

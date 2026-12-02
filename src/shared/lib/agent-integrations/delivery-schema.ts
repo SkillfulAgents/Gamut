@@ -2,6 +2,16 @@ import { z } from 'zod'
 
 export const sessionReferenceSchema = z.record(z.string(), z.string())
 
+// A provider may attach durable work to a host-created, outbound-only session.
+// Its first runtime takes that data when it replaces the lightweight mapping.
+export const outboundSessionFlagPath = '$.outboundOnly'
+const outboundSessionFlag = z.object({ outboundOnly: z.literal(true) })
+export function hasOutboundSessionState(data: string | null) {
+  if (!data) return false
+  try { return outboundSessionFlag.safeParse(JSON.parse(data)).success }
+  catch { return false }
+}
+
 /** Durable payloads are JSON; families validate/decode their own payload on use. */
 export const deliveryEnvelopeSchema = z.object({
   event: z.object({ type: z.literal('input'), id: z.string().min(1), externalId: z.string().min(1), timestamp: z.coerce.date(), payload: z.json() }),

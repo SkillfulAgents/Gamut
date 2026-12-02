@@ -18,8 +18,11 @@ import { teamsExternalId, teamsParentChatId } from './teams-activity'
 import { fetchTeamsFile, uploadTeamsFile } from './teams-files'
 import { consumeOrCancelAwaitingInput } from './resolve-awaiting-input'
 import { backgroundSettled } from '../background'
-import { getAgentIntegrationSession, createAgentIntegrationSession } from '../services/agent-integration-session-service'
+import { archiveAgentIntegrationSession, getAgentIntegrationSession, createAgentIntegrationSession } from '../services/agent-integration-session-service'
 import { deliveryStore } from '../agent-integrations/delivery-store'
+import { agentIntegrationManager } from '../agent-integrations/agent-integration-manager'
+import { getOrCreateProxyToken } from '../proxy/token-store'
+import xAgentChat from '@/api/routes/x-agent-chat'
 
 let db: AppDatabase
 let database: TestDatabase
@@ -44,6 +47,8 @@ vi.mock('../agent-actor', async importOriginal => ({
   agents: { require: async () => ({
     files: { getDoc: microsoft.getDoc, putDoc: microsoft.putDoc, readSized: microsoft.readSized },
     container: { fetch: microsoft.containerFetch, status: microsoft.containerStatus },
+    sessions: { register: vi.fn(), updateMetadata: vi.fn() },
+    messages: { deliver: vi.fn() },
   }) },
 }))
 const tenant = '90fa4b61-4cb4-4bd0-a85f-17301a0d36ab'
@@ -72,7 +77,11 @@ let connector: TeamsConnector
 let events = vi.fn()
 async function open(savedConfig = config, installation = record, createMapping = true) {
   const connector = new TeamsConnector(savedConfig, undefined, installation)
-  connector.bindHost({ session: async () => undefined, relay: { attach: () => ({ detach() {}, isAttached: () => true }) } })
+  connector.bindHost({
+    session: async () => undefined,
+    ensureSession: externalId => agentIntegrationManager.ensureSession(installation.id, externalId),
+    relay: { attach: () => ({ detach() {}, isAttached: () => true }) },
+  })
   connector.onEvent(async event => {
     const result = await events(event)
     if (result === 'accepted' && event.type === 'input') {
@@ -182,6 +191,70 @@ describe('Teams visuals in agent replies', () => {
     }])
   })
 
+  it.each(['cleared DM', 'thread-only DM', 'timed-out DM'] as const)('delivers a proactive file to the root of a %s', async history => {
+    if (history === 'thread-only DM') {
+      await connector.acceptActivity({ ...activity, id: '1001', channelData: { ...activity.channelData, replyChain: { id: '1000' } } })
+    } else {
+      await connector.acceptActivity(activity)
+      const previous = await getAgentIntegrationSession(record.id, chatId)
+      await deliveryStore.cancel(record.id, chatId)
+      if (history === 'cleared DM') await archiveAgentIntegrationSession(previous!.id)
+      else {
+        await db.update(chatIntegrations).set({ sessionTimeout: 1 }).where(eq(chatIntegrations.id, record.id)).run()
+        await db.update(chatIntegrationSessions).set({ updatedAt: new Date(Date.now() - 2 * 3_600_000) })
+          .where(eq(chatIntegrationSessions.id, previous!.id)).run()
+      }
+    }
+
+    const original = png(1800, 1000)
+    microsoft.readSized.mockResolvedValue({ size: original.length, stream: new Response(new Uint8Array(original)).body })
+    microsoft.containerStatus.mockResolvedValue({ status: 'stopped' })
+    // The real send route records a successful outbound message, which also enforces the session timeout.
+    const live = vi.spyOn(agentIntegrationManager, 'getConnector').mockReturnValue(connector)
+    try {
+      const token = await getOrCreateProxyToken(record.agentSlug)
+      const recipient = history === 'timed-out DM' ? { chat_id: chatId } : { user_id: user }
+      const response = await xAgentChat.request('/send', { method: 'POST',
+        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        body: JSON.stringify({ integration_id: record.id, ...recipient, message: '![Report](/workspace/report.png)' }) })
+      expect({ status: response.status, body: await response.json() }).toMatchObject({ status: 200, body: { chatId } })
+    } finally { live.mockRestore() }
+    const post = microsoft.send.mock.calls.find(call => call[2].type === 'message')
+    expect(post?.slice(0, 2)).toEqual([serviceUrl, activity.conversation.id])
+    expect(post?.[2].attachments).toMatchObject([{
+      contentType: 'application/vnd.microsoft.teams.card.file.consent', name: 'report.png', content: { sizeInBytes: original.length },
+    }])
+    expect(microsoft.thread).not.toHaveBeenCalled()
+
+    const offer = post![2].attachments[0].content.acceptContext
+    const url = 'https://tenant.sharepoint.com/upload'
+    const invoke = { ...activity, type: 'invoke', name: 'fileConsent/invoke', replyToId: '2000',
+      value: { action: 'accept', context: offer, uploadInfo: { uploadUrl: url, contentUrl: url, uniqueId: 'item', fileType: 'png' } } }
+    expect(await connector.acceptActivity({ ...invoke, from: { ...activity.from, aadObjectId: colleague } })).toEqual({ status: 403 })
+    const accept = async () => {
+      expect(await connector.acceptActivity(invoke)).toEqual({ status: 200 })
+      return events.mock.calls.at(-1)![0]
+    }
+    // The recipient may press Allow before or after an ordinary message causes
+    // the host to hand the lightweight outbound mapping to a runtime session.
+    const earlyReceipt = history === 'thread-only DM' ? undefined : await accept()
+    const outbound = await getAgentIntegrationSession(record.id, chatId)
+    await connector.acceptActivity({ ...activity, id: '1002', text: 'Thanks for sending it' })
+    const route = connector.resolveRoute(events.mock.calls.at(-1)![0])
+    if (!('sessionReference' in route) || !route.sessionReference) throw new Error('Expected a Teams message with a reply address')
+    await createAgentIntegrationSession({ integrationId: record.id, externalChatId: chatId, sessionId: crypto.randomUUID(),
+      sessionReference: route.sessionReference, replacesOutboundSession: outbound!.id })
+    const receipt = earlyReceipt ?? await accept()
+    microsoft.getDoc.mockResolvedValue(original)
+    const upload = vi.fn().mockResolvedValue(new Response(null, { status: 201 }))
+    vi.stubGlobal('fetch', upload)
+    await connector.handleProviderInput(receipt, { integration: record, externalId: chatId })
+    expect(upload).toHaveBeenCalledWith(url, expect.objectContaining({ method: 'PUT', body: new Uint8Array(original) }))
+    expect(microsoft.edit.mock.lastCall?.[3].attachments[0]).toMatchObject({
+      name: 'report.png', contentType: 'application/vnd.microsoft.teams.card.file.info',
+    })
+  })
+
   it('keeps an unsupported channel image as its source without reporting an incident', async () => {
     await connector.acceptActivity(channelActivity)
     const reporting = vi.spyOn(errorReporting, 'captureException').mockImplementation(() => {})
@@ -261,13 +334,22 @@ describe('Teams conversations and native activities', () => {
     connector = await open()
     microsoft.channels.mockImplementation(async (_url: string, id: string) =>
       id === teamId ? [{ id: teamId, name: null }, { id: channel, name: 'Support' }] : [{ id: otherTeam, name: null }])
-    const listed = await connector.listChatChannels()
-    expect(listed.items).toEqual(expect.arrayContaining([
-      { id: teamsExternalId('channel', teamId), name: 'Gamut / General', isMember: true },
-      { id: teamsExternalId('channel', channel), name: 'Gamut / Support', isMember: true },
-      { id: teamsExternalId('channel', otherTeam), name: 'Other / General', isMember: true },
-    ]))
-    expect(listed.truncated).toBe(false)
+    const live = vi.spyOn(agentIntegrationManager, 'getConnector').mockReturnValue(connector)
+    try {
+      const token = await getOrCreateProxyToken(record.agentSlug)
+      const response = await xAgentChat.request('/channels', { method: 'POST',
+        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        body: JSON.stringify({ integration_id: record.id }),
+      })
+      expect(response.status).toBe(200)
+      const directory = await response.json()
+      expect(directory).toMatchObject({ provider: 'teams', truncated: false })
+      expect(directory.channels).toEqual(expect.arrayContaining([
+        { id: teamsExternalId('channel', teamId), name: 'Gamut / General', isMember: true },
+        { id: teamsExternalId('channel', channel), name: 'Gamut / Support', isMember: true },
+        { id: teamsExternalId('channel', otherTeam), name: 'Other / General', isMember: true },
+      ]))
+    } finally { live.mockRestore() }
     expect(events).not.toHaveBeenCalled()
     expect(await getAgentIntegrationSession(record.id, teamsExternalId('channel', channel))).toBeNull()
     microsoft.channels.mockClear()

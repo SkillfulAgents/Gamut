@@ -1,6 +1,8 @@
 import { and, desc, eq, inArray, isNull, max, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/sqlite-core'
 import { z } from 'zod'
 import { appState, defineNamespace, digestKeyPart } from '../app-state'
+import { outboundSessionFlagPath } from '../agent-integrations/delivery-schema'
 import { db } from '../db'
 import { batch, changesOf } from '../db/batch'
 import { chatIntegrations as installations, chatIntegrationSessions as sessions, integrationDeliveries as deliveries } from '../db/schema'
@@ -87,7 +89,9 @@ export class TeamsConversationStore {
     // the active mapping, preserving the original sender for cards without an explicit respondent.
     const updated = sql`json_set(json(${JSON.stringify(ref)}), '$.originatorId', coalesce(
       case when ${this.sameIdentity(sessionReference)} then json_extract(${sessionReference}, '$.originatorId') end, ${sender}))`
-    await db.update(sessions).set({ providerData: sql`json_set(coalesce(${sessions.providerData}, '{}'), '$.reference', ${updated})` })
+    await db.update(sessions).set({ providerData: sql`json_set(
+      case when ${sessionReference} is null or ${this.sameIdentity(sessionReference)}
+        then coalesce(${sessions.providerData}, '{}') else '{}' end, '$.reference', ${updated})` })
       .where(and(eq(sessions.integrationId, this.integrationId), eq(sessions.externalChatId, chatId), isNull(sessions.archivedAt))).run()
     return ref
   }
@@ -124,6 +128,27 @@ export class TeamsConversationStore {
     throw new Error('Teams conversation is no longer available')
   }
 
+  /** Adopt an authenticated old DM address for an outbound file's new mapping.
+   * Check its source again in the write so an uninstall racing session creation wins. */
+  async attachOutboundPersonalReference(chatId: string, ensureSession: (chatId: string) => Promise<string>) {
+    const ref = teamsReferenceSchema.parse(await this.reference(chatId))
+    if (ref.scopeType !== 'personal') throw new Error('Teams file consent requires a personal conversation')
+    const sessionId = await ensureSession(chatId)
+    const source = alias(sessions, 'source_session')
+    const sourceRef = sql<string>`json_extract(${source.providerData}, '$.reference')`
+    const trusted = db.select({ id: source.id }).from(source).where(and(
+      eq(source.integrationId, this.integrationId), this.sameIdentity(sourceRef),
+      sql`json_extract(${sourceRef}, '$.scopeId') = ${ref.scopeId} and json_extract(${sourceRef}, '$.scopeType') = 'personal'
+        and json_extract(${sourceRef}, '$.originatorId') = ${ref.originatorId} and json_extract(${sourceRef}, '$.serviceUrl') = ${ref.serviceUrl}`,
+      ref.threadRoot ? eq(source.externalChatId, chatId) : undefined,
+    ))
+    await db.update(sessions).set({ providerData: sql`json_set(coalesce(${sessions.providerData}, '{}'),
+      '$.reference', json(${JSON.stringify(ref)}), ${outboundSessionFlagPath}, json('true'))` })
+      .where(and(eq(sessions.integrationId, this.integrationId), eq(sessions.externalChatId, chatId),
+        eq(sessions.sessionId, sessionId), isNull(sessions.archivedAt), sql`${sessionReference} is null`,
+        sql`exists (${trusted.getSQL()})`)).run()
+  }
+
   async destinations(personal: boolean, userId?: string) {
     const scopeId = sql<string>`json_extract(${sessionReference}, '$.scopeId')`
     const originatorId = sql<string>`json_extract(${sessionReference}, '$.originatorId')`
@@ -145,7 +170,8 @@ export class TeamsConversationStore {
     const matches = (ref: typeof sessionReference) => and(this.sameIdentity(ref), or(
       sql`json_extract(${ref}, '$.scopeId') = ${scopeId}`, teamId && !channelOnly ? sql`json_extract(${ref}, '$.teamId') = ${teamId}` : undefined))
     await batch([
-      db.update(sessions).set({ providerData: sql`json_remove(${sessions.providerData}, '$.reference', '$.cards')` }).where(and(eq(sessions.integrationId, this.integrationId), matches(sessionReference))),
+      db.update(sessions).set({ providerData: sql`json_remove(${sessions.providerData}, '$.reference', '$.cards', ${outboundSessionFlagPath})` })
+        .where(and(eq(sessions.integrationId, this.integrationId), matches(sessionReference))),
       db.update(deliveries).set({ state: 'cancelled', owner: null, noticeState: 'none', envelope: null, updatedAt: new Date() })
         .where(and(eq(deliveries.integrationId, this.integrationId), matches(pendingReference),
           or(inArray(deliveries.state, unfinished), inArray(deliveries.noticeState, ['pending', 'sending'])))),

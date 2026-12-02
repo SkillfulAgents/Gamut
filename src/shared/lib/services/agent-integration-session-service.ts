@@ -5,10 +5,10 @@
  * externalChatId field names are retained for storage and API compatibility.
  */
 
-import { eq, and, isNull, isNotNull, ne, desc } from 'drizzle-orm'
+import { eq, and, isNull, isNotNull, ne, desc, sql } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
-import { sessionReferenceSchema } from '../agent-integrations/delivery-schema'
-import { changesOf } from '@shared/lib/db/batch'
+import { outboundSessionFlagPath, sessionReferenceSchema } from '../agent-integrations/delivery-schema'
+import { batch, changesOf, insertWhere } from '@shared/lib/db/batch'
 import { chatIntegrationSessions, chatIntegrations } from '@shared/lib/db/schema'
 import type { AgentIntegrationSession, NewAgentIntegrationSession } from '@shared/lib/db/schema'
 
@@ -95,6 +95,7 @@ export async function createAgentIntegrationSession(params: {
   sessionId: string
   displayName?: string
   sessionReference?: Record<string, string>
+  replacesOutboundSession?: string
 }): Promise<string> {
   const id = crypto.randomUUID()
   const now = new Date()
@@ -110,7 +111,27 @@ export async function createAgentIntegrationSession(params: {
     updatedAt: now,
   }
 
-  await db.insert(chatIntegrationSessions).values(record).run()
+  if (params.replacesOutboundSession) {
+    // Keep an outbound-only mapping's live provider work accessible throughout
+    // runtime startup. Its first runtime takes ownership in one atomic batch.
+    const previous = and(eq(chatIntegrationSessions.id, params.replacesOutboundSession),
+      eq(chatIntegrationSessions.integrationId, params.integrationId), eq(chatIntegrationSessions.externalChatId, params.externalChatId),
+      isNull(chatIntegrationSessions.archivedAt), sql`json_extract(${chatIntegrationSessions.providerData}, ${outboundSessionFlagPath}) = 1`)
+    const source = db.select({ data: chatIntegrationSessions.providerData }).from(chatIntegrationSessions).where(previous).getSQL()
+    const inherited = sql`json_remove((${source}), ${outboundSessionFlagPath})`
+    const providerData = params.sessionReference
+      ? sql`json_set(${inherited}, '$.reference', json(${JSON.stringify(sessionReferenceSchema.parse(params.sessionReference))}))`
+      : inherited
+    const [created] = await batch([
+      insertWhere(chatIntegrationSessions, { ...record, providerData }, sql`exists (${source})`),
+      db.update(chatIntegrationSessions).set({ archivedAt: now, updatedAt: now,
+        providerData: sql`json_object('reference', json_extract(${chatIntegrationSessions.providerData}, '$.reference'))`,
+      }).where(previous),
+    ])
+    if (!changesOf(created)) throw new Error('The outbound integration session was cleared before it could be continued')
+  } else {
+    await db.insert(chatIntegrationSessions).values(record).run()
+  }
   return id
 }
 

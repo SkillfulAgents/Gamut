@@ -1,6 +1,6 @@
 import { auditRuleDecision } from '@shared/lib/proxy/rules/audit-events'
 import { IntegrationDeliveryQueue, DeliveryCancelled, PermanentDeliveryError, type DeliveryAttempt } from './delivery-queue'
-import { parseDeliveryEnvelope } from './delivery-schema'
+import { hasOutboundSessionState, parseDeliveryEnvelope } from './delivery-schema'
 import type { DeliveryRecord } from './delivery-store'
 import { syncRemoteMcpAgents } from '../services/connection-sync-service'
 /**
@@ -715,8 +715,15 @@ export class AgentIntegrationManager implements Service {
     if (this.generationOf(id) !== generation) return false
 
     // The relay is offered once per connection; a provider that can use it does.
-    connector.bindHost({ session: async externalId => this.connections.get(id)?.connector === connector
-      ? this.recoverSessionContext(id, externalId, generation) : undefined, relay: this.relayHost(id) })
+    connector.bindHost({
+      session: async externalId => this.connections.get(id)?.connector === connector
+        ? this.recoverSessionContext(id, externalId, generation) : undefined,
+      ensureSession: async externalId => {
+        if (this.connections.get(id)?.connector !== connector || this.generationOf(id) !== generation) throw new DeliveryCancelled()
+        return this.ensureSession(id, externalId)
+      },
+      relay: this.relayHost(id),
+    })
 
     const conn: IntegrationConnection = {
       connector,
@@ -1333,6 +1340,7 @@ export class AgentIntegrationManager implements Service {
     // self-heal. Explicit user resets cancel its row, not other chats' attempts.
     sessionRowId = chatSession?.id
     let sessionId = chatSession?.sessionId
+    let replacesOutboundSession: string | undefined
     await attempt.bind(sessionId ?? null)
     if (sessionId) {
       // A failed attachment is still before handoff and is safe to retry. Only
@@ -1342,10 +1350,11 @@ export class AgentIntegrationManager implements Service {
         await actor.sessions.attach(sessionId)
       } catch (error) {
         if (!this.isSessionGoneError(error)) throw error
-        await this.teardownManagedSession(integrationId, chatId, { archive: chatSession!.id })
+        if (hasOutboundSessionState(chatSession!.providerData)) replacesOutboundSession = chatSession!.id
+        await this.teardownManagedSession(integrationId, chatId, replacesOutboundSession ? undefined : { archive: chatSession!.id })
         this.replacedSessions.set(chatKey, sessionId)
         sessionId = undefined
-        sessionRowId = undefined
+        sessionRowId = replacesOutboundSession
         await attempt.bind(null)
       }
     }
@@ -1357,7 +1366,7 @@ export class AgentIntegrationManager implements Service {
     if (this.connections.get(integrationId) !== conn || this.generationOf(integrationId) !== generation) throw new DeliveryCancelled()
     check()
     if (!sessionId) {
-      await this.startNewChatSession(integration, actor, route, input, attempt, check)
+      await this.startNewChatSession(integration, actor, route, input, attempt, check, replacesOutboundSession)
       return // createSession sends the first input; never send it a second time.
     } else {
       check()
@@ -1391,13 +1400,14 @@ export class AgentIntegrationManager implements Service {
       if (deliveryFailure(error)?.code !== 'session-gone') throw error
       const missing = await getIntegrationSession(integrationId, chatId)
       if (missing?.sessionId !== sessionId) throw new DeliveryCancelled()
-      await this.teardownManagedSession(integrationId, chatId, { archive: missing.id })
+      if (hasOutboundSessionState(missing.providerData)) replacesOutboundSession = missing.id
+      await this.teardownManagedSession(integrationId, chatId, replacesOutboundSession ? undefined : { archive: missing.id })
       this.replacedSessions.set(chatKey, sessionId)
-      sessionRowId = undefined
+      sessionRowId = replacesOutboundSession
       await attempt.bind(null)
       if (!(await this.isAllowed(integrationId, chatId))) return
       check()
-      await this.startNewChatSession(integration, actor, route, input, attempt, check)
+      await this.startNewChatSession(integration, actor, route, input, attempt, check, replacesOutboundSession)
       return
     }
     if (chatSession) {
@@ -1441,6 +1451,7 @@ export class AgentIntegrationManager implements Service {
     input: PreparedIntegrationInput,
     attempt: DeliveryAttempt,
     check: () => void,
+    replacesOutboundSession?: string,
   ): Promise<void> {
     const { getSettings } = await import('@shared/lib/config/settings')
     const { getSecretEnvVars } = await import('@shared/lib/services/secrets-service')
@@ -1508,6 +1519,7 @@ export class AgentIntegrationManager implements Service {
       sessionId,
       displayName,
       sessionReference: route.sessionReference,
+      ...(replacesOutboundSession && { replacesOutboundSession }),
     })
     if (this.replacedSessions.get(chatKey) === continuesFrom) this.replacedSessions.delete(chatKey)
 

@@ -80,6 +80,8 @@ export interface IntegrationRoute {
 export interface IntegrationHost {
   /** Attach/recover the mapped runtime stream before returning live session activity. */
   session(externalId: string): Promise<IntegrationSessionContext | undefined>
+  /** Create or reuse a lightweight mapping for an outbound provider operation, without starting a turn. */
+  ensureSession?(externalId: string): Promise<string>
   /**
    * The webhook relay, if the host had one when this connection started;
    * absent otherwise. A provider that can use it (its webhooks are set up)

@@ -1,3 +1,4 @@
+import { CHAT_DIRECTORY_CAPABILITIES } from './definitions'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { agents } from '../agent-actor'
@@ -80,7 +81,7 @@ export class TeamsConnector extends ChatAgentIntegration {
     if (!this.references) throw new Error('Teams installation is unavailable')
     return this.references
   }
-  static discoveryCapabilities = ['list_users', 'list_channels', 'dm_by_user_id'] as const
+  static discoveryCapabilities = CHAT_DIRECTORY_CAPABILITIES
   protected fetchAttachment(url: string): Promise<Response> {
     return isTeamsInlineImageUrl(url) ? this.api.fetchInlineImage(url) : fetchTeamsFile(url)
   }
@@ -329,6 +330,9 @@ export class TeamsConnector extends ChatAgentIntegration {
         [{ type: 'Action.OpenUrl', title: 'Download in Gamut', url }]), filename))
     }
     if (!data.length) throw new Error('Teams cannot accept empty files')
+    if (options?.proactive && this.host.ensureSession) {
+      await this.store.attachOutboundPersonalReference(chatId, this.host.ensureSession)
+    }
     return this.postCard(chatId, undefined, { kind: 'file', path, filename, size: data.length, sha256: fileDigest(data) }, token => ({
       type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.teams.card.file.consent', name: filename,
         content: { description: caption || filename, sizeInBytes: data.length, acceptContext: { token, chatId }, declineContext: { token, chatId } } }],

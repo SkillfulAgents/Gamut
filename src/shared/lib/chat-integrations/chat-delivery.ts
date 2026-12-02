@@ -583,7 +583,7 @@ export async function deliverMarkdown(
   agentSlug: string,
   chatId: string,
   text: string,
-  options: { draftId?: string | null; alsoSendToChannel?: boolean; deadline?: number; turn?: Turn },
+  options: { draftId?: string | null; alsoSendToChannel?: boolean; deadline?: number; turn?: Turn; proactive?: boolean },
 ): Promise<{ messageId: string; undelivered: ChatSegment[]; error?: unknown; draftId?: string | null }> {
   const all = segments(text, { settledOnly: false }).segments
   const { deadline = Infinity } = options
@@ -599,7 +599,7 @@ export async function deliverMarkdown(
         return { messageId, undelivered: [] }
       }
       if (segment.kind === 'visual') {
-        messageId = await sendVisual(connector, agentSlug, chatId, segment, draftId, { alsoSendToChannel, deadline: options.deadline, turn })
+        messageId = await sendVisual(connector, agentSlug, chatId, segment, draftId, { alsoSendToChannel, deadline: options.deadline, turn, proactive: options.proactive })
         draftId = null
       } else if (segment.source.trim() || all.length === 1) {
         // A reply of only whitespace still goes out, as before: the connector words it.
@@ -646,11 +646,11 @@ async function sendVisual(
   chatId: string,
   segment: VisualSegment,
   draftId: string | null | undefined,
-  { alsoSendToChannel, deadline, turn }: { alsoSendToChannel?: boolean; deadline?: number; turn?: Turn },
+  { alsoSendToChannel, deadline, turn, proactive }: { alsoSendToChannel?: boolean; deadline?: number; turn?: Turn; proactive?: boolean },
 ): Promise<string> {
   try {
     const { data, filename, alt, workspacePath } = await segment.draw(agentSlug, deadline)
-    const messageId = await connector.sendFile(chatId, data, filename, undefined, { asImage: true, alsoSendToChannel, altText: alt, deadline, workspacePath })
+    const messageId = await connector.sendFile(chatId, data, filename, undefined, { asImage: true, alsoSendToChannel, altText: alt, deadline, workspacePath, ...(proactive && { proactive }) })
     connector.messagePosted(chatId)
     if (draftId) await connector.retireStreamingMessage(chatId, draftId).catch((err) => console.error('[ChatAgentIntegration] Failed to retire draft:', err))
     return messageId

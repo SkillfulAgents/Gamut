@@ -149,7 +149,7 @@ const CHAT_EVENT_LABELS: Record<IntegrationMessageSource['kind'], string> = {
 
 // ── Abstract class ──────────────────────────────────────────────────────
 
-export interface SendFileOptions { workspacePath?: string; asImage?: boolean; alsoSendToChannel?: boolean; altText?: string; deadline?: number }
+export interface SendFileOptions { workspacePath?: string; asImage?: boolean; alsoSendToChannel?: boolean; altText?: string; deadline?: number; proactive?: boolean }
 
 // The agent waits on send_message, and on the cloud runtime agent-to-host requests are cut at 30 s
 // while the host carries on, so the agent would retry and post twice. It gets its answer by this budget.
@@ -573,7 +573,7 @@ export abstract class ChatAgentIntegration extends AgentIntegration {
       try {
         await new Promise(resolve => setTimeout(resolve, 100 + Math.random() * 1100))
         if (!(await this.isAllowed(context))) throw new Error('Conversation is not allowed')
-        const delivery = deliverMarkdown(this, context.integration.agentSlug, context.externalId, text, { alsoSendToChannel, deadline })
+        const delivery = deliverMarkdown(this, context.integration.agentSlug, context.externalId, text, { alsoSendToChannel, deadline, proactive: true })
         let timer: ReturnType<typeof setTimeout> | undefined
         const outOfTime = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), deadline - Date.now()) })
         const delivered = await Promise.race([delivery, outOfTime]).finally(() => clearTimeout(timer))
