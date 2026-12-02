@@ -88,10 +88,22 @@ it('supplies the SDK token for messages, thread replies, updates, typing and rea
   const original = axios.defaults.adapter
   axios.defaults.adapter = http
   try {
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ token_type: 'Bearer', access_token: 'bot-token', expires_in: 3600 })))
+    const token = Promise.withResolvers<Response>()
+    const fetch = vi.fn(() => token.promise)
+    vi.stubGlobal('fetch', fetch)
     const api = new TeamsApi(config)
     const msg = { type: 'message', text: 'hello' }
-    await expect(api.sendActivity(serviceUrl, 'c', msg)).resolves.toBe('message-1')
+    // The reply can share an outstanding token refresh with typing. Stopping typing
+    // before authentication finishes must keep that pulse off the wire.
+    const controller = new AbortController()
+    const typing = api.sendActivity(serviceUrl, 'c', { type: 'typing' }, undefined, controller.signal)
+    const reply = api.sendActivity(serviceUrl, 'c', msg)
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+    controller.abort()
+    token.resolve(Response.json({ token_type: 'Bearer', access_token: 'bot-token', expires_in: 3600 }))
+    await expect(typing).rejects.toThrow()
+    await expect(reply).resolves.toBe('message-1')
+    expect(http).toHaveBeenCalledTimes(1)
     await expect(api.sendActivity(serviceUrl, 'c', { type: 'typing' })).resolves.toBe('')
     await api.sendActivity(serviceUrl, 'c', msg, 'original')
     await api.sendThreadActivity(serviceUrl, 'c', 'original', 'wire-id', 'channel', msg)

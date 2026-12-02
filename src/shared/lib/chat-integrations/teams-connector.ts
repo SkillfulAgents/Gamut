@@ -35,9 +35,12 @@ import { fetchTeamsFile, isTeamsFileUrl, isTeamsInlineImageUrl, uploadTeamsFile 
 const textActivity = (text: string) => ({ type: 'message', textFormat: 'markdown', text })
 const cardActivity = (content: unknown, summary: string) => ({ type: 'message', summary, attachments: [{ contentType: adaptiveContentType, content }] })
 const maxText = 8000
+// Teams displays a typing activity for about five seconds.
+const TYPING_REFRESH_MS = 4_000
 const fileDigest = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 type InvokeResponse = { status: number; body?: unknown }
 type SavedCard = NonNullable<Awaited<ReturnType<TeamsConversationStore['card']>>>
+type TypingPulse = { controller: AbortController; finishedAt?: number }
 
 export class TeamsConnector extends ChatAgentIntegration {
   readonly provider = 'teams' as const
@@ -46,6 +49,7 @@ export class TeamsConnector extends ChatAgentIntegration {
   private connected = false
   private socket?: ReturnType<typeof createTeamsSocket>
   private relay?: IntegrationRelayAttachment
+  private readonly typing = new Map<string, TypingPulse>()
 
   constructor(private readonly config: TeamsConfig, private appLink?: AppLinkContext, private record?: AgentIntegrationRecord) {
     super()
@@ -138,6 +142,7 @@ export class TeamsConnector extends ChatAgentIntegration {
   }
   async disconnect() {
     this.connected = false
+    for (const chatId of this.typing.keys()) this.cancelTyping(chatId)
     const socket = this.socket
     this.socket = undefined
     await socket?.stop()
@@ -181,11 +186,13 @@ export class TeamsConnector extends ChatAgentIntegration {
   }
 
   private async post(chatId: string, activity: Record<string, unknown>, replyTo?: string) {
+    this.cancelTyping(chatId)
     const ref = await this.store.reference(chatId)
     if (ref.threadRoot) return this.api.sendThreadActivity(ref.serviceUrl, ref.scopeId, ref.threadRoot, ref.conversationId, ref.scopeType, activity)
     return this.api.sendActivity(ref.serviceUrl, ref.conversationId, activity, replyTo)
   }
   private async edit(chatId: string, activityId: string, activity: Record<string, unknown>) {
+    this.cancelTyping(chatId)
     const ref = await this.store.reference(chatId)
     await this.api.updateActivity(ref.serviceUrl, ref.conversationId, activityId, activity)
   }
@@ -210,9 +217,26 @@ export class TeamsConnector extends ChatAgentIntegration {
     await this.api.deleteActivity(ref.serviceUrl, ref.conversationId, id)
   }
   async startWorking(chatId: string) {
-    const ref = await this.store.reference(chatId)
-    await this.api.sendActivity(ref.serviceUrl, ref.conversationId, { type: 'typing' })
+    if (!this.connected) return
+    const previous = this.typing.get(chatId)
+    if (previous && (previous.finishedAt === undefined || Date.now() - previous.finishedAt < TYPING_REFRESH_MS)) return
+    const pulse: TypingPulse = { controller: new AbortController() }
+    this.typing.set(chatId, pulse)
+    const signal = AbortSignal.any([pulse.controller.signal, AbortSignal.timeout(TYPING_REFRESH_MS)])
+    try {
+      const ref = await this.store.reference(chatId)
+      if (!signal.aborted) await this.api.sendActivity(ref.serviceUrl, ref.conversationId, { type: 'typing' }, undefined, signal)
+    } catch (error) {
+      if (!signal.aborted) throw error
+    } finally {
+      pulse.finishedAt = Date.now()
+    }
   }
+  private cancelTyping(chatId: string) {
+    this.typing.get(chatId)?.controller.abort()
+    this.typing.delete(chatId)
+  }
+  async stopWorking(chatId: string) { this.cancelTyping(chatId) }
   private async react(chatId: string, messageId: string, add: boolean) {
     if (add && !(await isChatAllowed(this.store.integrationId, chatId))) return
     const ref = await this.store.reference(chatId)

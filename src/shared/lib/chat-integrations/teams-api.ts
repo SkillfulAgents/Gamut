@@ -124,13 +124,14 @@ export class TeamsApi {
     return this.token.value
   }
 
-  private conversations(serviceUrl: string) {
+  private conversations(serviceUrl: string, signal?: AbortSignal) {
     return new Client(teamsServiceUrl(serviceUrl), {
       token: () => this.getToken(),
       timeout: 15_000,
       middlewares: [{
         async invoke({ config }, next) {
           config.maxRedirects = 0
+          if (signal) config.signal = signal
           try {
             return await next()
           } catch (error) {
@@ -151,8 +152,8 @@ export class TeamsApi {
     })
   }
 
-  async sendActivity(serviceUrl: string, conversationId: string, activity: Record<string, unknown>, replyToId?: string): Promise<string> {
-    const client = this.conversations(serviceUrl)
+  async sendActivity(serviceUrl: string, conversationId: string, activity: Record<string, unknown>, replyToId?: string, signal?: AbortSignal): Promise<string> {
+    const client = this.conversations(serviceUrl, signal)
     const body = this.activity(conversationId, activity)
     const posted = replyToId
       ? await client.replyToActivity(pathId(conversationId), replyToId, body)

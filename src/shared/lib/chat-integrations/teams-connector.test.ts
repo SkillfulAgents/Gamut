@@ -9,6 +9,7 @@ import { deliverMarkdown } from './chat-delivery'
 import type { AgentIntegrationRecord, IntegrationSessionContext } from '../agent-integrations/types'
 import type { TeamsConfig } from './config-schema'
 import { TeamsConnector } from './teams-connector'
+import { TeamsConversationStore } from './teams-conversation-store'
 import { TeamsRequestError } from './teams-api'
 import { agentRegistry } from '../agent-actor'
 import * as errorReporting from '../error-reporting'
@@ -173,6 +174,56 @@ describe('Teams visuals in agent replies', () => {
 })
 
 describe('Teams conversations and native activities', () => {
+  it('drops a delayed typing update when the streamed answer has already finished', async () => {
+    await connector.acceptActivity(activity)
+    const lookup = TeamsConversationStore.prototype.reference
+    const wait = Promise.withResolvers<void>()
+    const reference = vi.spyOn(TeamsConversationStore.prototype, 'reference').mockImplementationOnce(async function (this: TeamsConversationStore, id) {
+      await wait.promise
+      return lookup.call(this, id)
+    })
+    try {
+      const typing = connector.startWorking(chatId)
+      await connector.stopWorking(chatId)
+      await connector.finalizeStreamingMessage(chatId, '2000', 'Finished.')
+      wait.resolve()
+      await typing
+      expect(microsoft.edit).toHaveBeenCalledWith(serviceUrl, 'a:personal', '2000', expect.objectContaining({ text: 'Finished.' }))
+      expect(microsoft.send).not.toHaveBeenCalled()
+    } finally {
+      wait.resolve()
+      reference.mockRestore()
+    }
+  })
+
+  it('keeps one typing request in flight and refreshes four seconds after the last request finishes', async () => {
+    await connector.acceptActivity(activity)
+    const now = vi.spyOn(Date, 'now')
+    const sending = Promise.withResolvers<string>()
+    microsoft.send.mockReturnValueOnce(sending.promise)
+    try {
+      const first = connector.startWorking(chatId)
+      await vi.waitFor(() => expect(microsoft.send).toHaveBeenCalledTimes(1))
+      now.mockReturnValue(15_000)
+      await connector.startWorking(chatId)
+      expect(microsoft.send).toHaveBeenCalledTimes(1)
+      sending.resolve('')
+      await first
+      now.mockReturnValue(18_999)
+      await connector.startWorking(chatId)
+      expect(microsoft.send).toHaveBeenCalledTimes(1)
+      now.mockReturnValue(19_000)
+      await connector.startWorking(chatId)
+      expect(microsoft.send).toHaveBeenCalledTimes(2)
+      const signal = microsoft.send.mock.lastCall![4] as AbortSignal
+      await connector.sendMessage(chatId, { text: 'Ready.' })
+      expect(signal.aborted).toBe(true)
+    } finally {
+      sending.resolve('')
+      now.mockRestore()
+    }
+  })
+
   it('restores an authenticated DM destination across connector recreation and prepares display metadata', async () => {
     expect(await connector.acceptActivity(activity)).toBe('accepted')
     expect(events).toHaveBeenCalledWith(expect.objectContaining({ externalId: chatId, payload: expect.objectContaining({
@@ -183,7 +234,7 @@ describe('Teams conversations and native activities', () => {
     await connector.sendMessage(chatId, { text: 'Hi' })
     await connector.startWorking(chatId)
     expect(microsoft.send).toHaveBeenCalledWith(serviceUrl, 'a:personal', { type: 'message', text: 'Hi', textFormat: 'markdown' }, undefined)
-    expect(microsoft.send).toHaveBeenCalledWith(serviceUrl, 'a:personal', { type: 'typing' })
+    expect(microsoft.send).toHaveBeenCalledWith(serviceUrl, 'a:personal', { type: 'typing' }, undefined, expect.any(AbortSignal))
   })
   it('rejects identity mismatch and ignores missing mentions, including subsequent channel replies', async () => {
     expect(await connector.acceptActivity({ ...activity, channelData: { tenant: { id: colleague } } })).toBe('rejected')
