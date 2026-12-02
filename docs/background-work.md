@@ -167,3 +167,10 @@ A task finishes once its run has started: nothing waits for the session to end. 
 A Live session has one `voice.hangup` wakeup, `hangup:{handle}`, a task on its own with no service around it (`src/shared/lib/voice/live-session-registry.ts`). It is set for whatever is next due: the deadline, the next hangup retry (1 s, 5 s, 30 s), or the next try at removing the entry once the session is hung up. A release makes its first attempt inside the request, since the response says whether it closed, and moves the wakeup forward if that fails.
 
 The call and its retry state stay in the registry, in the process's memory. So does the user the hangup goes out as: the scope of the request that brought the session here, which a platform-billed provider needs for attribution. This moves the timers behind the abstraction and nothing more. Cleanup does not survive the process, and ends when dispatch stops at the start of shutdown; AppState expiry is still not provider termination; [SUP-1535](https://linear.app/datawizz/issue/SUP-1535)'s durable owner needs a backend that outlives it.
+
+## Sign-in method requests
+
+Two tasks with no service around them carry the Browser Vault work that outlasts the request that started it, so that request can be served by any process:
+
+- `browser-vault.record-passkey` (`src/shared/lib/browser-vault/passkey-capture.ts`), one job per agent session. A run waits up to 60 s for the passkey the page creates, then schedules the next run, until the recording in AppState ends ([app-state.md](app-state.md#passkey-recordings)).
+- `browser-vault.ask-after-turn` (`src/shared/lib/browser-vault/method-request.ts`), one job per session, account and kind of ask. A run waits for the session's turn to end, for 30 minutes at most from when it was scheduled, then asks the agent for the sign-in method if the account's request is still open. The payload carries the user whose request started the wait, and the run enters that user's scope.

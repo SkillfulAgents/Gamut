@@ -112,9 +112,6 @@ const LIVE_CONNECTION_ROUTES = [
   // receive webhooks are offered only while the relay is available.
   /^\/api\/x-agent\/connections(\/|$)/,
   /^\/api\/x-agent\/(chat|meetings)(\/|$)/,
-  // A login card's box that asks for a passkey, and the way the user picks on the card: both start
-  // the agent's tab recording the passkey a page creates, which goes on for up to 30 minutes.
-  /^\/api\/agents\/[^/]+\/sessions\/[^/]+\/(login-request\/method|login-way)$/,
   // A sign-in the user makes from a login card: its session is then watched for minutes, on
   // timers that a request's isolate does not keep after the answer.
   /^\/api\/agents\/[^/]+\/sessions\/[^/]+\/(fill-login|login-via)$/,
