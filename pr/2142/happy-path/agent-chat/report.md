@@ -1,8 +1,10 @@
 [TEST_PASS]
-[REASON] Opened agent QA-20261202-011823-xzcb, confirmed it was idle, sent "Hello! What is 2+2?", and verified the reply contains 4.
-[STEP] 1. Navigated to http://localhost:47891 — the Gamut app loaded and the sidebar listed QA-20261202-011823-xzcb under "Your Agents" (screenshot: step1-home.png).
-[STEP] 2. Clicked QA-20261202-011823-xzcb in the sidebar — its agent page opened at /agents/qa-20261202-011823-xzcb-xxekm2kajz.
-[STEP] 3. Checked agent status — the header badge and sidebar both show "idle", which is an allowed status.
-[STEP] 4. Sent "Hello! What is 2+2?" — pressing Enter only left the text in the composer. Clicking the send button then created a new session titled "Simple Arithmetic Question Check" and posted the message (screenshots: step4-message-typed.png, step4-message-sent.png). The composer's own hint reads "Press cmd+enter to send", so Enter not submitting is consistent with the app, not a bug.
-[STEP] 5. Waited for a response — none was needed; "2 + 2 = 4." was already in the message list when checked, and the agent status returned to idle.
-[STEP] 6. Verified the response mentions "4" — the assistant reply reads "2 + 2 = 4." (screenshot: step6-response.png).
+[REASON] Sent "Hello! What is 2+2?" to agent QA-20261202-023906-cwzb and verified the reply contains "4".
+[STEP] Step 1: Navigated to http://localhost:47891. The Gamut sidebar loaded and listed QA-20261202-023906-cwzb under Your Agents. No errors.
+[STEP] Step 2: Clicked QA-20261202-023906-cwzb in the sidebar. The agent page at /agents/qa-20261202-023906-cwzb-wgkcz3aoej opened.
+[STEP] Step 3: Checked agent status. The header shows "idle", which satisfies the running-or-idle requirement.
+[STEP] Step 4: Typed "Hello! What is 2+2?" into the message composer and clicked Send. A new session "Basic Arithmetic Question" opened and the message appeared in the message list.
+[STEP] Step 5: Waited for a response. The reply "2 + 2 = 4." was already in the message list when checked, so no wait was needed. The agent returned to "idle" in the header and the sidebar.
+[STEP] Step 6: Verified the response mentions "4" ("2 + 2 = 4."). Took a screenshot (step6-response-verified.png) showing the user message and the reply.
+
+No bugs found. Screenshots taken: step2-3-agent-idle.png and step6-response-verified.png.
