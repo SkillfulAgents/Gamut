@@ -84,10 +84,16 @@ const HOST = 'host.internal'
 const WORKSPACE = 'workspace.internal'
 const BLOB = /^\/blobs\/([0-9a-f]{64})$/
 const BYTE_RANGE = /^bytes=(\d+)-(\d+)$/
-// On a start the container copies files to its disk up to this many bytes, the smallest first, and
-// leaves the rest in R2 until the agent uses them (container/cold-files.mjs). Of the instance's
-// 16 GB disk about 13 GiB is free: the rest is room for what a session writes.
+// On a start the container copies files to its disk up to this many bytes, and leaves the rest in
+// R2 until the agent uses them (container/cold-files.mjs). Of the instance's 16 GB disk about
+// 13 GiB is free: the rest is room for what a session writes.
 const DISK_BUDGET_BYTES = 6 * 1024 ** 3
+// What the agent reads when it starts: its settings, skills, memory and session records (.claude),
+// its dashboards (artifacts), and the files named here. A start copies these before any other
+// file, so that it reads none of them over the network.
+const READ_AT_START_FOLDERS = ['.claude/', 'artifacts/']
+const READ_AT_START_FILES = ['AGENTS.md', 'CLAUDE.md', '.env', '.superagent-sessions.json', '.superagent-warm-profile.json', '.slash-commands.json', 'bookmarks.json']
+const readAtStart = (path: string) => READ_AT_START_FILES.includes(path) || READ_AT_START_FOLDERS.some((folder) => path.startsWith(folder))
 // The cf-workspace-server serves a cold file's bytes by fetching the store, so hashing cold files
 // on a save and that serving fetch both draw on the libuv thread pool. Sized well above the save
 // scan's read concurrency (container/workspace-scan.mjs inPool, 32, with an incremental save able
@@ -100,16 +106,19 @@ const FIRST_IDLE_CHECK_MS = 60_000
 const IDLE_CHECK_RETRY_MAX_MS = 15 * 60_000
 
 /**
- * The hashes the container keeps only in R2: the same smallest-first split by DISK_BUDGET_BYTES it
- * runs (container/cf-workspace-service.mjs splitByDiskBudget). The host tracks them so a cold file
- * renamed across saves is not dropped, and a save does not re-request bytes the container cannot
- * re-upload. Kept in step with that function.
+ * The files a start leaves in R2 (its cold files). The container copies the others to its disk:
+ * first the files the agent reads at its start, then the smallest first, while they fit `budget`
+ * bytes. The disk holds the same number of bytes whichever files are picked, so the smallest leave
+ * the fewest files that are read over the network later.
  */
-function coldHashes(files: WorkspaceFile[]): string[] {
-  const cold: string[] = []
+export function coldFiles(files: WorkspaceFile[], budget = DISK_BUDGET_BYTES): WorkspaceFile[] {
+  const cold: WorkspaceFile[] = []
   let used = 0
-  for (const file of files.filter((file) => (file.kind ?? 'file') === 'file').sort((a, b) => a.size - b.size)) {
-    if (used + file.size > DISK_BUDGET_BYTES) cold.push(file.hash)
+  const copyOrder = files
+    .filter((file) => (file.kind ?? 'file') === 'file')
+    .sort((a, b) => Number(readAtStart(b.path)) - Number(readAtStart(a.path)) || a.size - b.size)
+  for (const file of copyOrder) {
+    if (used + file.size > budget) cold.push(file)
     else used += file.size
   }
   return cold
@@ -796,10 +805,11 @@ export class AgentDurableObject extends DurableObject<Env> {
     // No container can send changes now, so the last start's cold bytes that no file uses go.
     await this.workspace.settleCold()
     const files = this.workspace.files()
-    // The bytes the container will keep only in R2, so a save of a rename does not drop their one copy.
-    this.workspace.setColdHashes(coldHashes(files))
+    // The files the container will keep only in R2. Their hashes are recorded, so a save of a rename does not drop their one copy.
+    const cold = coldFiles(files)
+    this.workspace.setColdHashes(cold.map((file) => file.hash))
     if (files.length === 0) return
-    const response = await this.containerFetch(new Request('http://container/restore', { method: 'POST', body: JSON.stringify({ files, diskBudget: DISK_BUDGET_BYTES }) }), WORKSPACE_SERVER_PORT)
+    const response = await this.containerFetch(new Request('http://container/restore', { method: 'POST', body: JSON.stringify({ files, cold: cold.map((file) => file.path) }) }), WORKSPACE_SERVER_PORT)
     if (!response.ok) throw new Error(`Workspace restore failed: ${await response.text()}`)
   }
 

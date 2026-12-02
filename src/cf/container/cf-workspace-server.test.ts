@@ -119,7 +119,7 @@ describe('the cf-workspace-server', () => {
     await expect(lstat(join(root, 'notes.md'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('copies the smallest files while they fit the disk budget, and leaves the others in the store', async () => {
+  it('leaves in the store the files the restore names as cold, and copies the others', async () => {
     const store = fakeStore()
     for (const text of ['# Notes', '# Q3 report']) store.blobs.set(sha256(text), text)
     const video = 'the bytes of a launch video'
@@ -134,7 +134,7 @@ describe('the cf-workspace-server', () => {
       }
     })
 
-    const response = await post('/restore', { diskBudget: 20, files: [
+    const response = await post('/restore', { cold: ['media/launch.mp4'], files: [
       { path: 'media/launch.mp4', hash: sha256(video), size: video.length, mode: 0o600, mtimeMs: changedAt, kind: 'file' },
       { path: 'reports/q3.md', hash: sha256('# Q3 report'), size: 11, mode: 0o644, kind: 'file' },
       { path: 'notes.md', hash: sha256('# Notes'), size: 7, mode: 0o644, kind: 'file' },
@@ -163,7 +163,7 @@ describe('the cf-workspace-server', () => {
       }
     })
 
-    await post('/restore', { diskBudget: 0, files: [{ path: 'media/launch.mp4', hash: sha256(video), size: video.length, mode: 0o644, mtimeMs: shownAt + 123, kind: 'file' }] })
+    await post('/restore', { cold: ['media/launch.mp4'], files: [{ path: 'media/launch.mp4', hash: sha256(video), size: video.length, mode: 0o644, mtimeMs: shownAt + 123, kind: 'file' }] })
 
     // Not set: a time that was set would read back with its milliseconds.
     expect((await stat(join(root, 'media/launch.mp4'))).mtimeMs).toBe(shownAt)

@@ -22,22 +22,6 @@ const POLL_MS = 30_000
 const AGENT_EXIT_MS = 10_000
 const LAST_SAVE_MS = 5 * 60_000
 
-/**
- * The files a start copies to the local disk, and the ones it leaves in the store: the smallest
- * first, while they fit `budget` bytes. The disk holds the same number of bytes whichever files
- * are picked, so the smallest leave the fewest files that are read over the network later.
- */
-export function splitByDiskBudget(entries, budget) {
-  if (budget === undefined) return { hot: entries, cold: [] }
-  const cold = new Set()
-  let used = 0
-  for (const entry of entries.filter((entry) => (entry.kind ?? 'file') === 'file').sort((a, b) => a.size - b.size)) {
-    if (used + entry.size > budget) cold.add(entry)
-    else used += entry.size
-  }
-  return { hot: entries.filter((entry) => !cold.has(entry)), cold: [...cold] }
-}
-
 const end = (res, status, text) => res.writeHead(status, { 'content-type': 'text/plain' }).end(text)
 const json = (res, value) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value))
 const readJson = async (req) => JSON.parse(Buffer.concat(await Array.fromAsync(req)).toString('utf8'))
@@ -298,8 +282,11 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
 
       if (route === 'POST /restore') {
         if (agent) return end(res, 409, 'the agent is already running')
-        const { files, diskBudget } = await readJson(req)
-        const { hot, cold } = splitByDiskBudget(files, diskBudget)
+        // `cold` names the files to leave in the store: the caller picks them (it knows the disk's size).
+        const { files, cold: coldPaths = [] } = await readJson(req)
+        const leave = new Set(coldPaths)
+        const cold = files.filter((file) => leave.has(file.path))
+        const hot = files.filter((file) => !leave.has(file.path))
         if (cold.length) await keepCold(cold)
         const missing = await restore(hot)
         if (missing.length) console.error(`[workspace] restored without ${missing.length} files whose bytes are missing: ${missing.join(', ')}`)

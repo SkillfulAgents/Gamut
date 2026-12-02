@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, serveWorkspaceRequest } from './cloudflare-agent'
+import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, coldFiles, serveWorkspaceRequest } from './cloudflare-agent'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { heldObjectActor, objectActor } from './object-actors'
 import { SavedWorkspace, linkTarget, workspaceBlobKey } from '../lib/saved-workspace'
@@ -537,6 +537,30 @@ describe("AgentDurableObject saving the container's changes", () => {
   })
 })
 
+describe('coldFiles', () => {
+  const sized = (path: string, size: number) => ({ path, hash: H1, size, mode: 0o644, kind: 'file' as const })
+  const paths = (files: Array<{ path: string }>) => files.map((entry) => entry.path)
+
+  it('leaves in R2 the largest files, which do not fit the budget', () => {
+    const files = [sized('media/launch.mp4', 70), sized('notes.md', 10), sized('reports/q3.pdf', 30), { path: 'drafts', hash: '', size: 0, mode: 0o755, kind: 'dir' as const }]
+
+    expect(paths(coldFiles(files, 50))).toEqual(['media/launch.mp4'])
+  })
+
+  it('copies the files the agent reads at its start before smaller files', () => {
+    const files = [sized('.claude/skills/lead-research/SKILL.md', 40), sized('artifacts/pipeline/index.js', 30), sized('AGENTS.md', 20), sized('data/leads.csv', 10), sized('docs/AGENTS.md', 10)]
+
+    // The 90 bytes the agent reads at its start fit, and no other file does after them.
+    expect(paths(coldFiles(files, 95))).toEqual(['data/leads.csv', 'docs/AGENTS.md'])
+  })
+
+  it('leaves in R2 a file the agent reads at its start when it does not fit the budget', () => {
+    const files = [sized('.claude/skills/lead-research/assets/model.bin', 80), sized('AGENTS.md', 20), sized('notes.md', 5)]
+
+    expect(paths(coldFiles(files, 30))).toEqual(['.claude/skills/lead-research/assets/model.bin'])
+  })
+})
+
 describe('bridgeWebSocket', () => {
   type Listener = (event: { data?: unknown; code?: number; reason?: string }) => void
   function socket() {
@@ -800,10 +824,9 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     await agent.object.storedWrite('AGENTS.md', new TextEncoder().encode('first'))
     agent.ctx.storage.sql.exec('UPDATE workspace_file SET mtime = ?', Date.UTC(2026, 9, 22, 12))
     let restored: Array<{ path: string; mtimeMs: number }> = []
-    let diskBudget = 0
     Object.assign(agent.object, {
       containerFetch: async (request: Request) => {
-        ;({ files: restored, diskBudget } = (await request.json()) as { files: typeof restored; diskBudget: number })
+        restored = ((await request.json()) as { files: typeof restored }).files
         return new Response('restored')
       },
     })
@@ -811,8 +834,26 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
 
     expect(restored).toEqual([expect.objectContaining({ path: 'AGENTS.md', mtimeMs: Date.UTC(2026, 9, 22, 12) })])
-    // The container copies files up to this many bytes and leaves the others in R2.
-    expect(diskBudget).toBe(6 * 1024 ** 3)
+  })
+
+  it('names in the restore the files that the container is to leave in R2', async () => {
+    const agent = runningAgent(false)
+    await agent.object.storedWrite('AGENTS.md', new TextEncoder().encode('Answer in one sentence.'))
+    await agent.object.storedWrite('media/launch.mp4', new TextEncoder().encode('the bytes of a launch video'))
+    // Larger than the container's disk budget.
+    agent.ctx.storage.sql.exec("UPDATE workspace_file SET size = ? WHERE path = 'media/launch.mp4'", 7 * 1024 ** 3)
+    let restore: { files: Array<{ path: string }>; cold: string[] } = { files: [], cold: [] }
+    Object.assign(agent.object, {
+      containerFetch: async (request: Request) => {
+        restore = (await request.json()) as typeof restore
+        return new Response('restored')
+      },
+    })
+
+    await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
+
+    expect(restore.files.map((entry) => entry.path).sort()).toEqual(['AGENTS.md', 'media/launch.mp4'])
+    expect(restore.cold).toEqual(['media/launch.mp4'])
   })
 })
 
