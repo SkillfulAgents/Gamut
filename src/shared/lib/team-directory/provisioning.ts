@@ -26,7 +26,7 @@ import { provisionedAppConfigSchema, publicProvisionedApp, type PublicProvisione
 import { pendingAppRequest } from './app-creation'
 import { openDirectoryCredentials, sealDirectoryCredentials } from './credentials'
 import { getDirectoryProvider } from './registry'
-import { getDirectoryConnection, listDirectoryConnections, readDirectoryCredentials, type DirectoryConnection } from './store'
+import { getDirectoryConnection, listDirectoryConnections, type DirectoryConnection } from './store'
 import {
   DirectoryConnectError,
   ProvisioningCredentialsError,
@@ -93,10 +93,8 @@ export async function connectProvisioning(directoryId: string, input: unknown): 
   if (!connection) throw new DirectoryConnectError('Directory not found')
   const provisioning = provisioningOf(connection)
   if (!provisioning) throw new DirectoryConnectError('This directory can’t create agents’ apps.')
-  if (provisioning.authorization && !provisioning.fromDirectory) throw new DirectoryConnectError('Sign in to authorize agent apps for this directory.')
-  const credentials = provisioning.fromDirectory
-    ? await provisioning.fromDirectory(input, await readDirectoryCredentials(connection))
-    : provisioning.credentialsSchema.parse(input)
+  if (provisioning.authorization) throw new DirectoryConnectError('Sign in to authorize agent apps for this directory.')
+  const credentials = provisioning.credentialsSchema.parse(input)
   if (!await saveProvisioningCredentials(connection, await provisioning.verify(credentials, connection), undefined, connection)) {
     throw new DirectoryConnectError('Directory settings changed during setup. Reopen the directory and try again.')
   }

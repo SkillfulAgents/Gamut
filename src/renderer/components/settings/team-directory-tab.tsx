@@ -392,14 +392,13 @@ function ProvisioningPanel({ directory, provider }: { directory: TeamDirectoryVi
   const details = directory.provisioning?.details
   const mode = info.modes?.find(option => option.id === (values.mode || details?.mode)) ?? info.modes?.[0]
   const form = mode ?? info
-  const authorizeInBrowser = info.authorizationCallbackUrl && (!mode || mode.usesBrowser)
   const complete = form.fields.every((field) => field.optional || values[field.key]?.trim())
 
   const save = async () => {
     setError(null)
     try {
       const credentials = mode ? { ...values, mode: mode.id } : values
-      if (authorizeInBrowser) {
+      if (info.authorizationCallbackUrl) {
         await login.open(async () => {
           const attempt = await authorize.mutateAsync({ id: directory.id, credentials })
           setAuthorizationId(attempt.installId)
@@ -464,7 +463,7 @@ function ProvisioningPanel({ directory, provider }: { directory: TeamDirectoryVi
               {info.modes?.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
             </select></label>}
           <Steps steps={form.steps} link={form.setupLink} />
-          {authorizeInBrowser && <div className="grid gap-1">
+          {info.authorizationCallbackUrl && <div className="grid gap-1">
             <Label htmlFor={`redirect-${directory.id}`}>Web redirect URI</Label>
             <Input id={`redirect-${directory.id}`} value={info.authorizationCallbackUrl} readOnly onFocus={event => event.target.select()} />
           </div>}
@@ -475,7 +474,7 @@ function ProvisioningPanel({ directory, provider }: { directory: TeamDirectoryVi
             <div className="flex gap-2">
               <Button type="submit" size="sm" disabled={!complete || busy}>
                 {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {authorizeInBrowser ? `Authorize with ${provider.label}` : 'Save'}
+                {info.authorizationCallbackUrl ? `Authorize with ${provider.label}` : 'Save'}
               </Button>
               {status === 'active' && <Button type="button" variant="ghost" size="sm" onClick={() => { setEditing(false); setValues({}) }}>Cancel</Button>}
             </div>
