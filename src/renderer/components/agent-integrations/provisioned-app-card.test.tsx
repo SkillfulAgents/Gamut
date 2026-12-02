@@ -61,6 +61,24 @@ describe('the app a team directory created', () => {
     await waitFor(() => expect(state.requests[0]?.body).toEqual({ icon: 'color', outlineIcon: 'outline' }))
   })
 
+  it('waits for Microsoft onboarding and a verified Teams reply before showing a factory agent as ready', () => {
+    const app = { directoryId: 'd', name: 'Infra Agent', iconSet: false, installed: false, installMode: 'external' as const }
+    const card = (status: 'onboarding' | 'enabled' | 'disabled', verified = false) => <ProvisionedAppCard provider={{ label: 'Microsoft Teams' }} integration={makeChatIntegration({
+      id: 'factory', provider: 'teams', provisionedApp: { ...app, workloadStatus: status, roundTripVerified: verified },
+    })} />
+    const view = render(card('onboarding'), { wrapper })
+    expect(screen.getByText('Microsoft Teams is setting up this agent.')).toBeInTheDocument()
+    expect(screen.queryByTestId('provisioned-app-finish-install')).toBeNull()
+    view.rerender(card('enabled'))
+    expect(screen.getByRole('button', { name: 'Open agent chat' })).toBeInTheDocument()
+    expect(screen.queryByText(/Ready · Reply verified/)).toBeNull()
+    view.rerender(card('enabled', true))
+    expect(screen.getByText(/Ready · Reply verified/)).toBeInTheDocument()
+    view.rerender(card('disabled', true))
+    expect(screen.queryByRole('button', { name: 'Open agent chat' })).toBeNull()
+    expect(screen.getByText('Microsoft Teams disabled this agent.')).toBeInTheDocument()
+  })
+
   it('renames it and gives it the agent’s avatar as its icon', async () => {
     const integration = makeChatIntegration({ id: 'int-1', provider: 'slack', slack,
       provisionedApp: { directoryId: 'd', installed: true, name: 'Infra Agent', iconSet: false, settingsUrl: 'https://api.slack.com/apps/A1' } })

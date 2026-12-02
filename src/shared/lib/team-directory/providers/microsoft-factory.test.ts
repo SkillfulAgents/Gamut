@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { strFromU8, unzipSync } from 'fflate'
-import { availableFactorySeats } from './microsoft-factory'
+import { availableFactorySeats, factoryAuthorization, renewFactory } from './microsoft-factory'
+import { microsoftAgentApps } from './microsoft-agent-apps'
 import { createFactoryAgent, factoryOperationPath } from './microsoft-factory-create'
 import { teamsFactoryPackage } from '../../chat-integrations/teams-factory-package'
 import { factoryPackageIcons } from '../../chat-integrations/teams-factory-icons'
@@ -23,6 +24,28 @@ function journal() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('Microsoft Agent Factory provisioning', () => {
+  it('authorizes a delegated creator in the directory tenant and refreshes that grant separately from catalog publication', async () => {
+    const directory = { id: 'd', tenantId, credentials: { tenantId, clientId: blueprintId, clientSecret: 'directory' } }
+    const redirect = 'https://gamut.example/callback'
+    const start = await factoryAuthorization.authorize({ ...setup, mode: 'factory', blueprintSecret: 'blueprint' }, directory, redirect)
+    const url = new URL(start.url)
+    expect(url.pathname).toBe('/' + tenantId + '/oauth2/v2.0/authorize')
+    const scopes = url.searchParams.get('scope')!.split(' ')
+    expect(scopes).toContain('https://graph.microsoft.com/AgentIdUser.ReadWrite.IdentityParentedBy')
+    expect(scopes).not.toContain('https://graph.microsoft.com/AppCatalog.ReadWrite.All')
+    const expired = { ...directory.credentials, ...setup, mode: 'factory' as const, accessToken: 'expired', refreshToken: 'creator-refresh', expiresAt: 0 }
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ access_token: 'new-access', expires_in: 3600, scope: scopes.join(' ') }))
+    vi.stubGlobal('fetch', fetcher)
+    expect(await renewFactory(expired)).toMatchObject({ refreshToken: expired.refreshToken, accessToken: 'new-access' })
+    const body = (fetcher.mock.calls[0][1] as RequestInit).body as URLSearchParams
+    expect(body.get('grant_type')).toBe('refresh_token')
+    expect(body.get('refresh_token')).toBe('creator-refresh')
+    const traditional = { ...directory.credentials, subscriptionId: tenantId, resourceGroup: 'test', publicationMode: 'direct' as const,
+      accessToken: 'catalog', refreshToken: 'catalog-refresh', expiresAt: Date.now() + 3600_000 }
+    const result = microsoftAgentApps.retainPrevious!({ mode: 'traditional', traditional }, { mode: 'factory', factory: expired })
+    expect(result.factory?.refreshToken).toBe('creator-refresh')
+    expect(result.traditional?.refreshToken).toBe('catalog-refresh')
+  })
   it('resumes the accepted operation after a retry and resolves the user, principal and client as distinct identities', async () => {
     const saved = journal()
     const fetcher = vi.fn()

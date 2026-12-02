@@ -2,13 +2,14 @@ import { z } from 'zod'
 import { DirectoryConnectError, ProvisioningCredentialsError, type AgentIdentityProvisioner, type AgentIdentityProvisioning } from '../types'
 import { microsoftAppProvisioning as conventional } from './microsoft-provisioning'
 import { microsoftProvisioningCredentialsSchema } from './microsoft-provisioning-schema'
-import { configureFactory, factoryCredentialsSchema, factoryMode, factoryProvisioner } from './microsoft-factory'
+import { factoryAuthorization, factoryCredentialsSchema, factoryMode, factoryProvisioner, renewFactory } from './microsoft-factory'
 
 const settings = z.object({
   mode: z.enum(['traditional', 'factory']),
   traditional: microsoftProvisioningCredentialsSchema.optional(),
   factory: factoryCredentialsSchema.optional(),
   catalogNeedsReconnect: z.literal(true).optional(),
+  factoryNeedsReconnect: z.literal(true).optional(),
 }).refine(value => !!value[value.mode], 'The selected Microsoft provisioning mode is not configured.')
 type Settings = z.infer<typeof settings>
 // Accept directories connected before Agent Factory was introduced.
@@ -18,7 +19,7 @@ const management = (record: Record<string, unknown>, fallback: Settings['mode'])
 
 function open(input: Settings): AgentIdentityProvisioner {
   const select = (mode: Settings['mode']) => {
-    if (mode === 'factory' && input.factory) return factoryProvisioner(input.factory)
+    if (mode === 'factory' && input.factory && !input.factoryNeedsReconnect) return factoryProvisioner(input.factory)
     if (mode === 'traditional' && input.traditional && !input.catalogNeedsReconnect) return conventional.open(input.traditional)
     throw new DirectoryConnectError('Reconnect the original Microsoft provisioning mode to manage this agent.')
   }
@@ -40,19 +41,22 @@ export const microsoftAgentApps: AgentIdentityProvisioning<Settings> = {
     { ...conventional.info, id: 'traditional', label: 'Teams app catalog', usesBrowser: true }, factoryMode,
   ] },
   credentialsSchema: credentials,
-  async fromDirectory(input, directory) {
-    if (!z.object({ mode: z.literal('factory') }).safeParse(input).success) throw new DirectoryConnectError('Sign in to authorize catalog publication.')
-    return { mode: 'factory', factory: await configureFactory(input, directory) }
-  },
   authorization: {
-    authorize: (input, directory, redirect) => conventional.authorization!.authorize(input, directory, redirect),
+    authorize(input, directory, redirect) {
+      const factory = z.object({ mode: z.literal('factory') }).safeParse(input).success
+      return (factory ? factoryAuthorization : conventional.authorization!).authorize(input, directory, redirect)
+    },
     async complete(context, code, redirect) {
+      if (z.object({ mode: z.literal('factory') }).safeParse(context).success) {
+        return { mode: 'factory', factory: await factoryAuthorization.complete(context, code, redirect) }
+      }
       return { mode: 'traditional', traditional: await conventional.authorization!.complete(context, code, redirect) }
     },
   },
   retainPrevious(incoming, previous) {
     return { ...previous, ...incoming, traditional: incoming.traditional ?? previous.traditional, factory: incoming.factory ?? previous.factory,
-      catalogNeedsReconnect: incoming.traditional ? undefined : previous.catalogNeedsReconnect }
+      catalogNeedsReconnect: incoming.traditional ? undefined : previous.catalogNeedsReconnect,
+      factoryNeedsReconnect: incoming.factory ? undefined : previous.factoryNeedsReconnect }
   },
   async verify(input, tenant) {
     if (input.mode === 'traditional' && input.traditional) {
@@ -62,15 +66,26 @@ export const microsoftAgentApps: AgentIdentityProvisioning<Settings> = {
     return input
   },
   needsRotation(input, now) {
-    return !!input.traditional && !input.catalogNeedsReconnect && !!conventional.needsRotation?.(input.traditional, now)
+    return (!!input.traditional && !input.catalogNeedsReconnect && !!conventional.needsRotation?.(input.traditional, now)) ||
+      (!!input.factory && !input.factoryNeedsReconnect && input.factory.expiresAt <= now + 5 * 60_000)
   },
   async rotate(input) {
-    if (!input.traditional) return input
-    try { return { ...input, traditional: await conventional.rotate!(input.traditional) } }
-    catch (error) {
-      if (input.mode !== 'factory' || !(error instanceof ProvisioningCredentialsError)) throw error
-      return { ...input, catalogNeedsReconnect: true }
+    const renewed = { ...input }
+    if (input.factory && !input.factoryNeedsReconnect) {
+      try { renewed.factory = await renewFactory(input.factory) }
+      catch (error) {
+        if (input.mode === 'factory' || !(error instanceof ProvisioningCredentialsError)) throw error
+        renewed.factoryNeedsReconnect = true
+      }
     }
+    if (input.traditional && !input.catalogNeedsReconnect) {
+      try { renewed.traditional = await conventional.rotate!(input.traditional) }
+      catch (error) {
+        if (input.mode === 'traditional' || !(error instanceof ProvisioningCredentialsError)) throw error
+        renewed.catalogNeedsReconnect = true
+      }
+    }
+    return renewed
   },
   open,
 }
