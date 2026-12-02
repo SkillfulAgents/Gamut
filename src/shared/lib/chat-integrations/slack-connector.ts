@@ -559,6 +559,7 @@ function inThread<T extends object>(args: T, threadTs: string | undefined, alsoS
 
 export class SlackConnector extends ChatAgentIntegration {
   readonly provider = 'slack' as const
+  protected get attachmentFailureHint() { return 'Ensure the `files:read` scope is added and the Slack app is reinstalled.' }
 
   static generateSystemPrompt = buildSlackSystemPrompt
   static discoveryCapabilities = CHAT_DIRECTORY_CAPABILITIES

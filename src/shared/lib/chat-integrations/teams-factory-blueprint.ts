@@ -56,7 +56,7 @@ export class TeamsFactorySender {
   private active?: { revision: number; app: App }
   constructor(private readonly identity: FactoryIdentity) {}
 
-  async token() {
+  async token(scope?: string) {
     const id = this.identity
     const recordKey = keyFor(id)
     const row = await readRecord(recordKey, recordSchema)
@@ -67,7 +67,7 @@ export class TeamsFactorySender {
         clientId: id.blueprintId, tenantId: id.tenantId, cloud: PUBLIC, logger: teamsSdkLogger, client: { logger: teamsSdkLogger },
       }) }
     }
-    const token = await this.active.app.tokenProvider.getAgenticUserToken(undefined, id.agentClientId, id.agentUserId, id.tenantId)
+    const token = await this.active.app.tokenProvider.getAgenticUserToken(scope, id.agentClientId, id.agentUserId, id.tenantId)
     if (!token) throw new Error('Microsoft did not return an Agentic User token.')
     return token.toString()
   }

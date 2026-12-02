@@ -208,6 +208,8 @@ Saving generates one shared messaging endpoint and one app package. Open the blu
 
 Gamut persists the original UPN and asynchronous creation operation across retries. It verifies the user's parent service principal and blueprint before routing messages. The directory sponsor, Microsoft manager and Gamut owner are tracked separately. Teams workload onboarding enables messaging for that identity. Gamut verifies the first reply independently. A disabled or deleted identity stops sending even if other agents under the same blueprint are active. [Microsoft Teams message routing](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/agentic-identity/agent-factory/route-messages)
 
+To let an Agentic User read documents shared with it in Teams, grant the blueprint principal the optional delegated Microsoft Graph `Files.Read` permission and add the matching enumerated inheritable scope. Teams supplies a SharePoint sharing URL. Gamut downloads its contents through Graph as the individual Agentic User. [Microsoft Graph file download permissions](https://learn.microsoft.com/en-us/graph/api/driveitem-get-content)
+
 Removing a Factory integration soft-deletes its Agentic User with the creator’s blueprint-scoped permission. To retire the underlying Entra service principal as well, an administrator can use its object ID from the connection details. [Microsoft Graph Agentic User removal](https://learn.microsoft.com/en-us/graph/api/agentuser-delete) · [Microsoft Graph agent identity removal](https://learn.microsoft.com/en-us/graph/api/agentidentity-delete)
 
 Switching the directory's provisioning mode applies to future creations. Existing identities continue to use their original provisioning mode and callback for lifecycle, updates and messaging.
