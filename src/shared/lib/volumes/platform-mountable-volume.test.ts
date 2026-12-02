@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { s3Fixture } from './testing/s3-fixture'
 import type { S3Location } from './s3-schema'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-a', 'agent-b', 'agent-c'))
+
 const mocks = vi.hoisted(() => ({ forAgent: vi.fn(), current: vi.fn(), capture: vi.fn() }))
 vi.mock('@shared/lib/proxy/audit', () => ({ writeProxyAuditEntry: async () => {} }))
 vi.mock('@shared/lib/platform-auth/config', () => ({ getPlatformProxyBaseUrl: () => 'https://proxy.test' }))

@@ -1,8 +1,12 @@
+import { vi } from 'vitest'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { readAgentHooks, removeAgentHook } from './agent-hooks-service'
+
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('test-agent'))
 
 const AGENT = 'test-agent'
 

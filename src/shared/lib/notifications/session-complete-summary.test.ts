@@ -4,6 +4,9 @@ import type {
   JsonlSystemEntry,
 } from '@shared/lib/types/agent'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-1'))
+
 const mocks = vi.hoisted(() => ({
   findLastSessionEntry: vi.fn(),
   getConfiguredLlmClient: vi.fn(() => ({ messages: {} })),

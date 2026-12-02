@@ -263,6 +263,13 @@ export class LiveSession {
   private quietTurn = false
   /** The stop behind `isInterrupted` replaced the process rather than keeping it. */
   private stopReplacedProcess = false
+  /**
+   * A main-thread result ended the foreground turn, and no send, `running`
+   * state or foreground output has come since. The runtime starts a queued
+   * task notification's turn with no `running` state, so its first foreground
+   * output is what starts it (the container's `foregroundTurnEnded` rule).
+   */
+  private foregroundTurnEnded = false
 
   // ---- Automation stream policy ------------------------------------------------
   /** An unpromoted automation: its stream is released once the session settles. */
@@ -458,6 +465,7 @@ export class LiveSession {
     this.activityGeneration += 1
     this.isActive = true
     this.quietTurn = false
+    this.foregroundTurnEnded = false
     // Message-scoped: a queued message clears these as much as a new turn does.
     this.isInterrupted = false
     this.waitingBackground = false
@@ -1023,11 +1031,20 @@ export class LiveSession {
   private handleFrame(message: StreamMessage): void {
     const content = message.content
 
+    if (!content?.replayed) {
+      if (content?.type === 'result' && !content.parent_tool_use_id && content.subtype !== 'resume') {
+        this.foregroundTurnEnded = true
+      } else if ((content?.type === 'assistant' || content?.type === 'stream_event') && !content.parent_tool_use_id) {
+        if (this.foregroundTurnEnded) this.runtimeTurnStarted()
+        this.foregroundTurnEnded = false
+      }
+    }
+
     // After a stop, the stopped turn's own content still in the pipe is
     // stale and dropped. What describes the runtime still lands: the result,
     // process_restarted (which runtime we talk to now), every system and
     // lifecycle frame (a kept process's background tasks finish, and their
-    // wake turn's `running` clears the flag), and the frames of background
+    // wake turn's start clears the flag), and the frames of background
     // subagents the stop spared (their requests still wait on the user).
     if (
       this.isInterrupted && !RUNTIME_FRAME_TYPES.has(content?.type) &&
@@ -1368,6 +1385,12 @@ export class LiveSession {
       return
     }
     if (state !== 'running') return
+    this.runtimeTurnStarted()
+  }
+
+  /** The runtime started a turn: its `running` state, or a wake turn's first output. */
+  private runtimeTurnStarted(): void {
+    this.foregroundTurnEnded = false
     const afterFullStop = this.isInterrupted && this.stopReplacedProcess
     this.turnGeneration += 1
     // A turn runs again: the stopped turn's frames can't still be in the pipe.

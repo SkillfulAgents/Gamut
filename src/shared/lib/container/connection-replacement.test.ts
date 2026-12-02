@@ -5,8 +5,8 @@ const mocks = vi.hoisted(() => ({
   status: 'running', order: [] as string[],
 }))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: {
-    get: (slug: string) => {
+  agents: {
+    require: (slug: string) => {
       mocks.order.push(`actor:${slug}`)
       return {
         live: async () => ({ activeSessionIds: mocks.active() }),

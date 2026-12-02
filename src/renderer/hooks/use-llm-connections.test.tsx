@@ -18,7 +18,7 @@ describe('provider credential status refresh', () => {
     async (kind) => {
       let configured = false
       apiFetchMock.mockImplementation(async (url: string) => {
-        if (url === '/api/runtime-status') {
+        if (url === '/api/runtime-status?runningAgents=omit') {
           return { ok: true, json: async () => ({ apiKeyConfigured: configured }) }
         }
         configured = true

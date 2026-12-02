@@ -10,7 +10,7 @@
  */
 import { Hono, type Context } from 'hono'
 import type { FileOps } from '@shared/lib/agent-actor/types'
-import { agentRegistry } from '@shared/lib/agent-actor/registry'
+import { agents } from '@shared/lib/agent-actor/agent-catalog'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { runWithRequestUser } from '@shared/lib/platform-attribution'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
@@ -108,10 +108,10 @@ async function serveDownload(c: Context, grant: SignedFileGrant<Extract<SignedFi
   const { target } = grant.payload
   switch (target.kind) {
     case 'workspace-file': {
-      return serveWorkspaceFile(c, agentRegistry.get(target.agentSlug).files, target.path, basename(target.path))
+      return serveWorkspaceFile(c, (await agents.require(target.agentSlug)).files, target.path, basename(target.path))
     }
     case 'delivered-file': {
-      const actor = agentRegistry.get(target.agentSlug)
+      const actor = await agents.require(target.agentSlug)
       if (!(await actor.sessions.isKnown(target.sessionId))) return c.json({ error: 'File not found' }, 404)
       const delivery = await actor.messages.findDeliveredFile(target.sessionId, target.deliveryId)
       if (!delivery) return c.json({ error: 'File not found' }, 404)

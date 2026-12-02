@@ -1,5 +1,5 @@
 import { Marked, type Token, type Tokens } from 'marked'
-import { agentRegistry, WorkspaceFileError, workspaceBasename } from '../agent-actor'
+import { agents, WorkspaceFileError, workspaceBasename } from '../agent-actor'
 import { splitStreamingMarkdown } from '../split-streaming-markdown'
 import { getFileExtension } from '../utils/mime'
 import { localFilePath } from '../utils/workspace-file-url'
@@ -100,7 +100,7 @@ function workspaceImagePath(url: string): string | null {
  * A file over `maxBytes` is refused before it is read.
  */
 async function readWorkspaceFile(agentSlug: string, path: string, maxBytes: number): Promise<Buffer> {
-  const { size, stream } = await agentRegistry.get(agentSlug).files.readSized(path, { confined: true })
+  const { size, stream } = await (await agents.require(agentSlug)).files.readSized(path, { confined: true })
   if (size > maxBytes) {
     await stream.cancel()
     throw new WorkspaceFileError('not-accessible', `${path} is over ${maxBytes} bytes`)
@@ -132,7 +132,7 @@ const RENDER_TIMEOUT_MS = 20_000
 
 /** The PNG the owning agent's container draws for a fence. Never wakes the agent. */
 async function renderInContainer(agentSlug: string, kind: FenceKind, source: string, deadline = Infinity): Promise<Buffer> {
-  const { container } = agentRegistry.get(agentSlug)
+  const { container } = await agents.require(agentSlug)
   if ((await container.status()).status !== 'running') throw new NoImageError('Agent is not running')
   const wait = Math.min(RENDER_TIMEOUT_MS, deadline - Date.now())
   if (wait <= 0) throw new NoImageError('No time left to render')

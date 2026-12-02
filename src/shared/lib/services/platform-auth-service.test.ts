@@ -16,10 +16,12 @@ import {
 // Skillset reconciliation walks the agents this suite writes to the temp data
 // dir; those directories are the agents that exist.
 vi.mock('@shared/lib/agent-actor/agent-catalog', async () => {
+  const { agentFixture } = await import('@shared/lib/agent-actor/testing/agent-fixture')
   const { directoryExists, getAgentDir, getAgentsDir, listDirectories } = await import('@shared/lib/utils/file-storage')
   return {
-    agentCatalog: {
-      list: () => listDirectories(getAgentsDir()),
+    agents: {
+      list: async () => (await listDirectories(getAgentsDir())).map(agentFixture),
+      require: async (slug: string) => agentFixture(slug),
       exists: (slug: string) => directoryExists(getAgentDir(slug)),
     },
     identityFromInstructions: () => ({}),

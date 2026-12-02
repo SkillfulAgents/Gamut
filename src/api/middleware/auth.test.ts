@@ -63,7 +63,7 @@ vi.mock('@shared/lib/services/agent-owner', () => ({ getAgentOwnerUserId: () => 
 const mockResolveRecord = vi.fn(async (input: string) =>
   input.endsWith('-a1b2c3d4e5') ? { slug: 'a1b2c3d4e5', name: 'Sales' } : null)
 vi.mock('@shared/lib/agent-actor/agent-catalog', () => ({
-  agentCatalog: { resolveRecord: (input: string) => mockResolveRecord(input) },
+  agents: { resolveRecord: (input: string) => mockResolveRecord(input) },
 }))
 
 // Import after mocks

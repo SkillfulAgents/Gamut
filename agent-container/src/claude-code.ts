@@ -228,41 +228,41 @@ function parseConnectedAccounts(): Map<string, ConnectedAccountView[]> {
 
 /** One toolkit's connected accounts, as the template's `connectedAccounts` list. */
 interface ConnectedAccountGroup {
-  displayName: string;
-  entries: ConnectedAccountView[];
+  displayNameJson: string;
+  entries: { nameJson: string; id: string; status: ConnectedAccountStatus }[];
 }
 
 /** One remote MCP server, as the template's `remoteMcps` list. */
 interface RemoteMcpView {
-  name: string;
+  nameJson: string;
   tools: string;
   sanitizedName: string;
   hasTools: boolean;
   needsReauth: boolean;
   agentOwned: boolean;
-  identityName: string;
+  identityNameJson: string;
   identityProvider: string;
-  identityWorkspace: string;
+  identityWorkspaceJson: string;
 }
 
 function connectedAccountGroups(): ConnectedAccountGroup[] {
   return [...parseConnectedAccounts()].map(([toolkit, entries]) => ({
-    displayName: toolkit.charAt(0).toUpperCase() + toolkit.slice(1),
-    entries,
+    displayNameJson: JSON.stringify(toolkit.charAt(0).toUpperCase() + toolkit.slice(1)),
+    entries: entries.map(({ name, id, status }) => ({ nameJson: JSON.stringify(name), id, status })),
   }));
 }
 
 function remoteMcpViews(): RemoteMcpView[] {
   return parseRemoteMcps().map(mcp => ({
-    name: mcp.name,
-    tools: mcp.tools.map(t => t.name).join(', '),
+    nameJson: JSON.stringify(mcp.name),
+    tools: mcp.tools.map(t => JSON.stringify(t.name)).join(', '),
     sanitizedName: sanitizeMcpName(mcp.name, !!mcp.integration),
     hasTools: mcp.tools.length > 0,
     needsReauth: mcp.status === 'auth_required',
     agentOwned: !!mcp.integration,
-    identityName: mcp.integration?.name ?? '',
+    identityNameJson: JSON.stringify(mcp.integration?.name ?? ''),
     identityProvider: mcp.integration?.provider ?? '',
-    identityWorkspace: mcp.integration?.workspace ?? '',
+    identityWorkspaceJson: JSON.stringify(mcp.integration?.workspace ?? ''),
   }));
 }
 
@@ -903,7 +903,7 @@ export class ClaudeCodeProcess extends EventEmitter {
         await this.interrupt();
         console.log(`[ClaudeCodeProcess] Interrupt complete, sending MCP continuation for: ${sanitizedName}`);
         await this.sendMessage(
-          `${SYSTEM_MESSAGE_PREFIX}The remote MCP server "${name}" has been fully registered and its tools are now available. Please proceed to use them to fulfill the original request. Do not request the MCP server again.`
+          `${SYSTEM_MESSAGE_PREFIX}The remote MCP server ${JSON.stringify(name)} has been fully registered and its tools are now available. Please proceed to use them to fulfill the original request. Do not request the MCP server again.`
         );
       } catch (err) {
         console.error(`[ClaudeCodeProcess] MCP injection via interrupt failed:`, err);
@@ -1081,7 +1081,7 @@ export class ClaudeCodeProcess extends EventEmitter {
       'agents': createAgentsMcpServer(() => this.sessionId),
       'chat': createChatMcpServer(() => this.sessionId),
       ...(meetingsAvailable(this.availableIntegrationFamilies) ? { 'meetings': createMeetingsMcpServer() } : {}),
-      'rules': createRulesMcpServer(),
+      'rules': createRulesMcpServer(() => this.sessionId),
       ...((this.webSearchProvider || this.webFetchProvider)
         ? { 'web': createWebMcpServer({ search: !!this.webSearchProvider, fetch: !!this.webFetchProvider }) }
         : {}),

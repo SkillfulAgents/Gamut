@@ -25,18 +25,30 @@ interface CommentOverlayProps {
 export function CommentOverlay({ anchor, rect, filePath, agentSlug, onClose, onEdit, onAdd, autoEdit = false, autoListen = false }: CommentOverlayProps) {
   const { addComment } = useFilePreview()
 
-  // Slide the overlay left, before it paints, so it ends 8px inside the pane that clips it.
-  // Re-runs when the editor opens or its anchor moves.
   const overlayRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const overlay = overlayRef.current
-    let pane = overlay?.parentElement
-    while (pane && getComputedStyle(pane).overflowX === 'visible') pane = pane.parentElement
+    let ancestor = overlay?.parentElement
+    while (ancestor && getComputedStyle(ancestor).overflowX === 'visible') ancestor = ancestor.parentElement
+    const pane = ancestor
     if (!overlay || !pane) return
-    overlay.style.marginLeft = ''
-    const right = pane.getBoundingClientRect().left + pane.clientWidth - 8
-    overlay.style.marginLeft = `${Math.min(0, right - overlay.getBoundingClientRect().right)}px`
-  }, [autoEdit, rect.x])
+    // Keep a draft reachable when it opens near an edge or the user narrows the tray.
+    const place = () => {
+      overlay.style.marginLeft = ''
+      overlay.style.marginTop = ''
+      const rect = overlay.getBoundingClientRect()
+      const clip = pane.getBoundingClientRect()
+      overlay.style.marginLeft = `${Math.max(clip.left - rect.left, Math.min(0, clip.left + pane.clientWidth - 8 - rect.right))}px`
+      if (getComputedStyle(pane).overflowY === 'hidden') {
+        overlay.style.marginTop = `${Math.max(clip.top - rect.top, Math.min(0, clip.top + pane.clientHeight - 8 - rect.bottom))}px`
+      }
+    }
+    place()
+    const observer = new ResizeObserver(place)
+    observer.observe(pane)
+    observer.observe(overlay)
+    return () => observer.disconnect()
+  }, [autoEdit, rect.x, rect.y])
 
   if (!autoEdit) {
     return (
@@ -61,7 +73,7 @@ export function CommentOverlay({ anchor, rect, filePath, agentSlug, onClose, onE
     <div
       ref={overlayRef}
       data-comment-overlay
-      className="absolute z-30 w-64"
+      className="absolute z-30 w-64 max-w-full"
       style={{ left: rect.x, top: rect.y + 4 }}
     >
       <CommentBox

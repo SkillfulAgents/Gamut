@@ -18,7 +18,7 @@ import {
 } from '@shared/lib/services/webhook-trigger-service'
 import { promptUpdateSchema } from './trigger-prompt-schema'
 import { RuntimeOptionsPatchSchema } from '@shared/lib/container/runtime-options'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { withSessionStatus } from '@shared/lib/session-status'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
@@ -51,7 +51,7 @@ webhookTriggersRouter.get('/:triggerId', TriggerAgentRole('viewer'), async (c) =
 webhookTriggersRouter.get('/:triggerId/sessions', TriggerAgentRole('viewer'), async (c) => {
   try {
     const trigger = c.get('webhookTrigger' as never) as Awaited<ReturnType<typeof getWebhookTrigger>>
-    const actor = agentRegistry.get(trigger!.agentSlug)
+    const actor = await agents.require(trigger!.agentSlug)
     const sessions = await actor.sessions.byWebhookTrigger(trigger!.id)
     return c.json(withSessionStatus(sessions, await actor.live()))
   } catch (error) {

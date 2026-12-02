@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
 
 // Mock dependencies
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('my-agent', 'other-agent'))
+
 const mockValidateProxyToken = vi.fn()
 const mockIsHostAllowed = vi.fn()
 const mockGetConnectionToken = vi.fn()

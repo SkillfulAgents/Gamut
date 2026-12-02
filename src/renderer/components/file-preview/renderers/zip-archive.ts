@@ -42,13 +42,13 @@ function concat(chunks: Uint8Array[], size: number): Uint8Array<ArrayBuffer> {
 }
 
 /** The zip's bytes, or null past the limit. */
-export async function downloadZip(url: string, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer> | null> {
+export async function downloadZip(url: string, signal?: AbortSignal, maxBytes = MAX_ZIP_BYTES): Promise<Uint8Array<ArrayBuffer> | null> {
   const load = (method: 'HEAD' | 'GET') => fetch(url, { method, signal })
   // A HEAD keeps its length through the cloud proxy, which drops a GET's. A zip unpacked from another is already in memory and within the limit.
-  if (!url.startsWith('blob:') && Number((await load('HEAD')).headers.get('content-length')) > MAX_ZIP_BYTES) return null
+  if (!url.startsWith('blob:') && Number((await load('HEAD')).headers.get('content-length')) > maxBytes) return null
   const res = await load('GET')
   if (!res.ok) throw new Error(`Failed to load file: ${res.status}`)
-  return readWithin(res, MAX_ZIP_BYTES)
+  return readWithin(res, maxBytes)
 }
 
 interface ZipRecord {

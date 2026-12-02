@@ -2,7 +2,7 @@ import * as path from 'path'
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { writeWorkspaceFile } from '../../workspace-file-transfer'
-import { authenticatedHostResponse, textResult, XAgentError } from './host-client'
+import { authenticatedHostResponse, textResult, XAgentError, type XAgentCallOptions } from './host-client'
 
 interface DownloadAgentFileArgs {
   slug: string
@@ -42,12 +42,13 @@ function safeAgentDirectory(slug: string): string {
 export async function downloadAgentFile(
   args: DownloadAgentFileArgs,
   workspaceRoot = '/workspace',
+  opts: XAgentCallOptions = {},
 ): Promise<{ path: string; bytes: number }> {
   const response = await authenticatedHostResponse('download-file', {
     slug: args.slug,
     sessionId: args.session_id,
     deliveryId: args.delivery_id,
-  })
+  }, opts)
   const filename = safeAgentDownloadFilename(
     filenameFromContentDisposition(response.headers.get('Content-Disposition')),
     `agent-file-${args.delivery_id}`,
@@ -61,7 +62,7 @@ export async function downloadAgentFile(
   return { path: written.path, bytes: written.size }
 }
 
-export const downloadAgentFileTool = tool(
+export const makeDownloadAgentFileTool = (getCallerSessionId: () => string) => tool(
   'download_agent_file',
   `Download a file delivered by another agent into this agent's workspace.
 
@@ -73,7 +74,7 @@ Use the slug, session_id, and delivery_id printed by get_agent_session_transcrip
   },
   async (args) => {
     try {
-      const downloaded = await downloadAgentFile(args)
+      const downloaded = await downloadAgentFile(args, undefined, { callerSessionId: getCallerSessionId() })
       return textResult(`Downloaded ${downloaded.bytes} bytes to ${downloaded.path}`)
     } catch (error) {
       const message = error instanceof XAgentError ? error.message : String(error)

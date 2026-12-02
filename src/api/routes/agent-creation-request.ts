@@ -1,4 +1,4 @@
-import { agentCatalog } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { agentCreationReceiptKey, agentCreationReceiptSchema } from '@shared/lib/app-records/record-schemas'
 import { compareAndSetRecord, readRecord, serializeRecordValue } from '@shared/lib/app-records/records'
 import type { CreateAgentInput } from '@shared/lib/types/agent'
@@ -9,9 +9,9 @@ export async function reserveAgentCreation(userId: string, requestId: string, in
   const existing = await readRecord(key, agentCreationReceiptSchema)
   if (existing) return { key, ...existing }
 
-  const slug = await agentCatalog.mint()
+  const slug = await agents.mint()
   try {
-    await agentCatalog.insert({ ...input, slug, createdAt: new Date() }, { receiptKey: key, ownerId: withOwner ? userId : undefined })
+    await agents.insert({ ...input, slug, createdAt: new Date() }, { receiptKey: key, ownerId: withOwner ? userId : undefined })
     return { key, revision: 1, value: { slug, ready: false } }
   } catch (error) {
     const winner = await readRecord(key, agentCreationReceiptSchema)

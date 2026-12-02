@@ -9,14 +9,18 @@ const mockListAgents = vi.fn()
 const mockGetManyAgents = vi.fn()
 
 vi.mock('@shared/lib/services/agent-service', () => ({
-  listAgents: (...args: unknown[]) => mockListAgents(...args),
+  listAgents: async (...args: unknown[]) => (await mockListAgents(...args)).map(usageAgent),
 }))
 
 // The ACL-scoped branch reads the admitted agents from the catalog in one query.
 vi.mock('@shared/lib/agent-actor/agent-catalog', () => ({
-  agentCatalog: { getMany: (...args: unknown[]) => mockGetManyAgents(...args) },
+  agents: { getMany: async (...args: unknown[]) => (await mockGetManyAgents(...args)).map(usageAgent) },
   identityFromInstructions: () => ({}),
 }))
+
+function usageAgent(record: { slug: string }) {
+  return { ...record, usage: { daily: (options: unknown) => mockLoadDailyUsageData(mockGetAgentClaudeConfigDir(record.slug), options) } }
+}
 
 const mockGetAgentClaudeConfigDir = vi.fn()
 

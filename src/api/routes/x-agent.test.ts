@@ -620,6 +620,19 @@ describe('/create', () => {
     expect(res.status).toBe(403) // because reviewDecisions is empty → throws "No queued review decision"
   })
 
+  it('raises the card in the calling session, so a chat on it gets the card', async () => {
+    reviewDecisions.push('allow')
+    mockCreateAgent.mockResolvedValue({ slug: 'new-helper', displaySlug: 'new-helper', name: 'New' })
+    expect((await authedFetch('/x-agent/create', { name: 'New', _callerSessionId: 'session-a' })).status).toBe(200)
+    reviewDecisions.push('allow')
+    mockListSessions.mockResolvedValue([])
+    expect((await authedFetch('/x-agent/get-sessions', { slug: TARGET_SLUG, _callerSessionId: 'session-a' })).status).toBe(200)
+    expect(xAgentReviewRequests).toMatchObject([
+      { operation: 'create', callerSessionId: 'session-a' },
+      { operation: 'read', callerSessionId: 'session-a' },
+    ])
+  })
+
   it('inherits owner ACL from caller in auth mode', async () => {
     authModeEnabled = true
     reviewDecisions.push('allow')

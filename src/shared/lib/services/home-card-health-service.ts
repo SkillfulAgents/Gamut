@@ -10,7 +10,7 @@
 
 import pLimit from 'p-limit'
 import { and, eq, inArray, isNull } from 'drizzle-orm'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import type { AgentOperations } from '@shared/lib/agent-actor'
 import { db } from '@shared/lib/db'
 import { scheduledTasks, webhookTriggers } from '@shared/lib/db/schema'
 import type { HomeCardHealthData } from '@shared/lib/types/home-card-health-schema'
@@ -19,7 +19,7 @@ import { buildAutomationActivityStats } from './activity-stats-service'
 
 export interface HomeCardHealthScope extends ActivityStatsOptions {
   /** Agents the caller may see (ACL-resolved in auth mode, all otherwise). */
-  agentSlugs: string[]
+  agents: AgentOperations[]
 }
 
 type CardCronRow = Awaited<ReturnType<typeof listCardCrons>>[number]
@@ -78,7 +78,8 @@ export async function buildHomeCardHealth(
   scope: HomeCardHealthScope,
 ): Promise<HomeCardHealthData> {
   const now = scope.now ?? new Date()
-  if (scope.agentSlugs.length === 0) {
+  const agentSlugs = scope.agents.map((agent) => agent.slug)
+  if (agentSlugs.length === 0) {
     return {
       days: scope.days,
       generatedAt: now.toISOString(),
@@ -90,8 +91,8 @@ export async function buildHomeCardHealth(
   }
 
   const [cronRows, webhookRows] = await Promise.all([
-    listCardCrons(scope.agentSlugs),
-    listCardWebhooks(scope.agentSlugs),
+    listCardCrons(agentSlugs),
+    listCardWebhooks(agentSlugs),
   ])
   const cronsByAgent = groupByAgent<CardCronRow>(cronRows)
   const webhooksByAgent = groupByAgent<CardWebhookRow>(webhookRows)
@@ -104,13 +105,14 @@ export async function buildHomeCardHealth(
   const webhookByTriggerId: HomeCardHealthData['webhookByTriggerId'] = {}
   const limit = pLimit(10)
   await Promise.all(
-    [...agentsWithCharts].map((agentSlug) =>
+    scope.agents.filter((agent) => agentsWithCharts.has(agent.slug)).map((agent) =>
       limit(async () => {
+        const agentSlug = agent.slug
         const activity = buildAutomationActivityStats(
           agentSlug,
           cronsByAgent.get(agentSlug) ?? [],
           webhooksByAgent.get(agentSlug) ?? [],
-          await agentRegistry.get(agentSlug).sessions.readMetadata(),
+          await agent.sessions.readMetadata(),
           { ...scope, now },
         )
         Object.assign(cronByTaskId, activity.cronByTaskId)

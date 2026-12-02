@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { background } from '@shared/lib/background'
 import { getSettings } from '@shared/lib/config/settings'
 import { rememberSignInIdentity } from './held-values'
@@ -57,7 +57,7 @@ interface SessionBrowser {
 
 /** The browser the session holds open; null when it holds none. */
 async function browserOf(agentSlug: string, sessionId: string): Promise<SessionBrowser | null> {
-  const response = await agentRegistry.get(agentSlug).container.fetch('/browser/status')
+  const response = await (await agents.require(agentSlug)).container.fetch('/browser/status')
   if (!response.ok) return null
   const status = browserStatusSchema.safeParse(await response.json().catch(() => null))
   if (!status.success || !status.data.active || !status.data.sessionIds.includes(sessionId)) return null
@@ -125,7 +125,7 @@ export async function restoreSavedSession(input: {
     if (!saved) return null
     // Whatever comes of it, what the browser holds is no longer a sign-in being watched.
     beginSignInStep(agentSlug, { site: account.site, username: account.username, accountId: account.id })
-    const response = await agentRegistry.get(agentSlug).container.fetch('/browser/session/restore', {
+    const response = await (await agents.require(agentSlug)).container.fetch('/browser/session/restore', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sessionId, site: account.site, origin: account.origin, bundle: saved.bundle }),
@@ -213,8 +213,8 @@ const watchKey = (agentSlug: string, sessionId: string, site: string) => `${agen
 const sessionKey = (agentSlug: string, sessionId: string) => `${agentSlug}\u0000${sessionId}`
 const ofAgent = (key: string, agentSlug: string) => key.startsWith(`${agentSlug}\u0000`)
 
-function capture(agentSlug: string, body: Record<string, unknown>): Promise<Response> {
-  return agentRegistry.get(agentSlug).container.fetch('/browser/session/capture', {
+async function capture(agentSlug: string, body: Record<string, unknown>): Promise<Response> {
+  return (await agents.require(agentSlug)).container.fetch('/browser/session/capture', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -328,7 +328,7 @@ function endSessionSignIns(agentSlug: string, sessionId: string): void {
 
 /** The user has the session's browser: a hand-over or a sign-in card waits on them. */
 async function userHasBrowser(agentSlug: string, sessionId: string): Promise<boolean> {
-  const open = await agentRegistry.get(agentSlug).inputs.snapshot(sessionId)
+  const open = await (await agents.require(agentSlug)).inputs.snapshot(sessionId)
   return open.some((request) => (request.kind === 'browser_input' || request.kind === 'login') && request.scope.sessionId === sessionId)
 }
 

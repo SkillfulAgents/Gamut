@@ -1,3 +1,4 @@
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -27,6 +28,7 @@ describe('agent-preferences-service', () => {
     process.env.SUPERAGENT_DATA_DIR = testDir
     handle = await createTestDatabase()
     testDb = handle.db
+    await seedAgents(testDb, 'test-agent')
   })
 
   afterEach(async () => {

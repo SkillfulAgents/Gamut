@@ -32,7 +32,7 @@ function resolveAs<K extends AnchorKind>(kind: K, surface: CommentSurface, at: S
 }
 
 /** Kinds resolve without the part: the anchor takes the part the viewer shows. */
-function onPart(surface: CommentSurface, anchor: CommentAnchor | null): CommentAnchor | null {
+export function onPart(surface: CommentSurface, anchor: CommentAnchor | null): CommentAnchor | null {
   return anchor && surface.part ? { ...anchor, part: surface.part } : anchor
 }
 

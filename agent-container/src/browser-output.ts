@@ -105,6 +105,13 @@ export function navigationNetError(stdout: string): string | null {
   return m ? m[1] : null
 }
 
+/** The CLI's navigation load deadline. A daemon, connection or exec timeout is a different failure. */
+export function navigationLoadTimeoutMs(output: string): number | null {
+  const line = stripAnsi(output).trim().split('\n', 1)[0].trimEnd()
+  const match = /^(?:✗ )?Timed out after (\d+)ms waiting for load state 'load'$/.exec(line)
+  return match ? Number(match[1]) : null
+}
+
 // --- WebMCP notices ------------------------------------------------------------
 
 /**

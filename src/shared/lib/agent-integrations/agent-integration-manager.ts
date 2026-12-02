@@ -17,7 +17,7 @@ import type { AgentIntegrationRecord, IntegrationStatus, IntegrationInputEvent, 
 import { agentIntegrationRegistry, type AgentIntegrationRegistry } from './registry'
 import { integrationRelays } from './relay-transport'
 import type { IntegrationRelayHost, IntegrationTransport } from './transport'
-import { agentRegistry, type AgentActor, type SessionEvent } from '@shared/lib/agent-actor'
+import { type AgentReference, agents, type AgentOperations, type SessionEvent } from '@shared/lib/agent-actor'
 import { answeredWayLabel, pickLoginWay } from '@shared/lib/browser-vault/login-host'
 import { deliveryFailure } from '@shared/lib/agent-actor/delivery-errors'
 import {
@@ -82,6 +82,7 @@ interface IntegrationConnection {
 }
 
 interface ManagedSession {
+  agent?: AgentReference
   connector: AgentIntegration
   integration: AgentIntegrationRecord
   chatId: string
@@ -140,7 +141,7 @@ export class AgentIntegrationManager implements Service {
     reconcile: async row => {
       const integration = await getIntegration(row.integrationId)
       if (!integration || !row.sessionId) return false
-      const actor = agentRegistry.get(integration.agentSlug)
+      const actor = await agents.require(integration.agentSlug)
       // A persisted user entry with our UUID is positive runtime acceptance.
       // Never infer rejection from an absent entry or an unavailable container.
       const entry = await actor.messages.findLastEntry(row.sessionId, { kind: 'user', uuid: row.id })
@@ -584,7 +585,7 @@ export class AgentIntegrationManager implements Service {
     )
     if (existing) return existing.sessionId
 
-    const actor = agentRegistry.get(integration.agentSlug)
+    const actor = await agents.require(integration.agentSlug)
 
     const sessionId = crypto.randomUUID()
     await actor.sessions.register(sessionId, policy.name)
@@ -741,7 +742,7 @@ export class AgentIntegrationManager implements Service {
           if (!(await this.isAllowed(integration.id, event.externalId))) return
           await this.deliveries.cancel(integration.id, event.externalId)
           const session = await getIntegrationSession(integration.id, event.externalId)
-          if (session && (await agentRegistry.get(integration.agentSlug).messages.stop(session.sessionId, { scope: 'turn' })).interrupted) event.onInterrupted?.()
+          if (session && (await (await agents.require(integration.agentSlug)).messages.stop(session.sessionId, { scope: 'turn' })).interrupted) event.onInterrupted?.()
         }
         else if (event.type === 'response') await this.handleInteractiveResponse(integration.id, event)
         else if ((await this.isAllowed(integration.id, event.externalId))) this.preWarmContainer(integration.agentSlug)
@@ -804,7 +805,7 @@ export class AgentIntegrationManager implements Service {
     // loaded; its next turn announces itself (see sessionStarted). Recovery
     // follows only a row that is still the chat's active one, so archived,
     // cleared and timed-out sessions stay unheard (SUP-233).
-    const running = await agentRegistry.get(integration.agentSlug).live()
+    const running = await (await agents.require(integration.agentSlug)).live()
     for (const sessionId of new Set([...running.activeSessionIds, ...running.awaitingSessionIds])) {
       const row = await getIntegrationSessionBySessionId(integration.agentSlug, sessionId)
       if (row?.integrationId !== id || row.archivedAt) continue
@@ -849,6 +850,10 @@ export class AgentIntegrationManager implements Service {
     return `${integrationId}:${chatId}`
   }
 
+  private async sessionAgent(session: ManagedSession): Promise<AgentReference> {
+    return session.agent ??= await agents.require(session.integration.agentSlug)
+  }
+
   private getOrCreateChatSession(integrationId: string, chatId: string): ManagedSession | null {
     const key = this.getChatSessionKey(integrationId, chatId)
     const existing = this.chatSessions.get(key)
@@ -869,8 +874,6 @@ export class AgentIntegrationManager implements Service {
   private async subscribeChatSession(integrationId: string, chatId: string, sessionId: string): Promise<void> {
     const session = this.getOrCreateChatSession(integrationId, chatId)
     if (!session) return
-    const agentSlug = session.integration.agentSlug
-
     session.sseUnsubscribe?.()
     if (session.sessionId && session.sessionId !== sessionId) {
       session.connector.releaseSession(session.context)
@@ -889,7 +892,7 @@ export class AgentIntegrationManager implements Service {
       if (reader) background(reader.cancel(), { name: 'integration-manager.cancel-session-events' })
     }
     session.sseUnsubscribe = unsubscribe
-    const events = await agentRegistry.get(agentSlug).messages.subscribe(sessionId)
+    const events = await (await this.sessionAgent(session)).messages.subscribe(sessionId)
     if (ended) {
       await events.cancel()
       return
@@ -937,7 +940,7 @@ export class AgentIntegrationManager implements Service {
   private async observation(session: ManagedSession): Promise<IntegrationSessionContext> {
     const { context } = session
     if (!context.sessionId || session.sessionId !== context.sessionId) return { ...context, activity: 'unknown' }
-    const { activity } = await agentRegistry.get(context.integration.agentSlug).sessions.live(context.sessionId)
+    const { activity } = await (await this.sessionAgent(session)).sessions.live(context.sessionId)
     // Busy is already proven by the host; default idle is not proof after restart.
     return { ...context, activity: session.recovered || activity !== 'idle' ? activity : 'unknown' }
   }
@@ -948,7 +951,7 @@ export class AgentIntegrationManager implements Service {
     if (!conn || !this.isRunning || this.generationOf(integrationId) !== generation) return
     const clears = this.sessionClears
     const cached = this.chatSessions.get(this.getChatSessionKey(integrationId, externalId))
-    const actor = agentRegistry.get(conn.integration.agentSlug)
+    const actor = await agents.require(conn.integration.agentSlug)
     // This is an observation, not an authorization grant. Input/output paths
     // still check current access. Clears and lifecycle changes invalidate this
     // cache, and a busy session with a lost stream must re-enter recovery.
@@ -1072,7 +1075,7 @@ export class AgentIntegrationManager implements Service {
       if (!this.isCurrentSession(session.integration.id, session.chatId, session, session.sessionId)) continue
       await this.observe(session)
       if (session.sessionId) {
-        const live = await agentRegistry.get(session.integration.agentSlug).sessions.live(session.sessionId)
+        const live = await (await this.sessionAgent(session)).sessions.live(session.sessionId)
         if (live.activity !== 'idle' && !live.streamAttached) {
           background(this.recoverSessionContext(session.integration.id, session.chatId, this.generationOf(session.integration.id), session.sessionId)
             .catch(error => reportError(error, 'restore-stream', { integrationId: session.integration.id })), { name: 'integration-manager.restore-stream' })
@@ -1107,7 +1110,7 @@ export class AgentIntegrationManager implements Service {
     const handling = () => this.messageQueues.has(key) || this.messageQueues.has(`sse:${key}`) || !!session.recovery || !!session.recoveryWake
     if (handling()) return false
     if (!session.sessionId) return true
-    const live = await agentRegistry.get(session.integration.agentSlug).sessions.live(session.sessionId)
+    const live = await (await this.sessionAgent(session)).sessions.live(session.sessionId)
     return live.activity === 'idle' && !live.isAwaitingInput && live.openRequests.length === 0 && !handling()
   }
 
@@ -1314,7 +1317,7 @@ export class AgentIntegrationManager implements Service {
     if (!(await agentExists(integration.agentSlug))) throw new PermanentDeliveryError('Agent no longer exists')
     if (!(await this.isAllowed(integrationId, chatId))) return
     check()
-    const actor = agentRegistry.get(integration.agentSlug)
+    const actor = await agents.require(integration.agentSlug)
     await actor.container.start()
     check()
     // The session a new one replaces, so the new one can point to it. An
@@ -1433,7 +1436,7 @@ export class AgentIntegrationManager implements Service {
   /** Creation sends the initial input and is itself a durable runtime handoff. */
   private async startNewChatSession(
     integration: AgentIntegrationRecord,
-    actor: AgentActor,
+    actor: AgentOperations,
     route: IntegrationRoute,
     input: PreparedIntegrationInput,
     attempt: DeliveryAttempt,
@@ -1644,7 +1647,7 @@ export class AgentIntegrationManager implements Service {
 
   /** Pre-warm the agent container so it's ready when the user's message arrives. */
   private preWarmContainer(agentSlug: string): void {
-    background(agentRegistry.get(agentSlug).container.start().catch(() => {
+    background(agents.require(agentSlug).then((agent) => agent.container.start()).catch(() => {
       // Best-effort — if it fails, the normal message flow will handle the error
     }), { name: 'integration-manager.pre-warm-container' })
   }
@@ -1707,7 +1710,7 @@ export class AgentIntegrationManager implements Service {
         // Bound to this integration's agent: the id rides in from a chat
         // client, and submit returns false for a review that is
         // settled, of another kind, or another agent's.
-        const reviews = agentRegistry.get(integration.agentSlug).inputs.reviews
+        const reviews = (await agents.require(integration.agentSlug)).inputs.reviews
         // Read before submitting (the review is gone after), only to audit a
         // rule decision — never in the way of the decision itself.
         let proposal: NonNullable<Awaited<ReturnType<typeof reviews.get>>>['ruleProposal']
@@ -1746,7 +1749,7 @@ export class AgentIntegrationManager implements Service {
       await this.replyAlreadyHandled(integrationId, chatId, toolUseId)
       return
     }
-    const actor = agentRegistry.get(integration.agentSlug)
+    const actor = await agents.require(integration.agentSlug)
     // A way to verify it's you (loginWaysCard): the host clicks it on the page.
     const open = await actor.inputs.get(toolUseId)
     if (open?.kind === 'login') {
@@ -1778,7 +1781,7 @@ export class AgentIntegrationManager implements Service {
    * The session is reattached first, so the rest of the turn reaches the chat.
    */
   private async recoverOpenQuestion(integration: AgentIntegrationRecord, chatId: string | undefined, toolUseId: string): Promise<boolean> {
-    const actor = agentRegistry.get(integration.agentSlug)
+    const actor = await agents.require(integration.agentSlug)
     // A stopped container waits on nothing: its questions ended with it.
     if (!chatId || await actor.inputs.recentResolution(toolUseId) || (await actor.container.status()).status !== 'running') return false
     const row = await getIntegrationSession(integration.id, chatId)

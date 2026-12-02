@@ -13,13 +13,12 @@
  */
 import { Hono, type Context } from 'hono'
 import type { z } from 'zod'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents, type AgentReference } from '@shared/lib/agent-actor'
 import { findAgentRuntimeError } from '@shared/lib/agent-runtime-errors/agent-runtime-error'
 import { normalizeWorkspacePath } from '@shared/lib/agent-actor/workspace-path'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import type { TodoRow } from '@shared/lib/db/schema'
 import { assertConnectionSelectionAccess } from '@shared/lib/llm-provider/connection-runtime'
-import { agentExists } from '@shared/lib/services/agent-service'
 import { listPendingWakesByAgent } from '@shared/lib/services/scheduled-task-service'
 import {
   addSessionTodo,
@@ -80,28 +79,29 @@ async function pendingWakesFor(rows: TodoRow[], readableAgents: ReadonlySet<stri
 }
 
 /** The session metadata of each readable agent that runs some of the started work among `rows`, read once per agent. */
-async function sessionMetadataFor(rows: TodoRow[], readableAgents: ReadonlySet<string>): Promise<ReadonlyMap<string, SessionMetadataMap>> {
+type TodoAgents = ReadonlyMap<string, { agent: AgentReference; metadata: SessionMetadataMap }>
+
+async function todoAgentsFor(rows: TodoRow[], readableAgents: ReadonlySet<string>): Promise<TodoAgents> {
   const slugs = [...new Set(rows.flatMap((row) =>
     row.sessionId && row.agentSlug && readableAgents.has(row.agentSlug) ? [row.agentSlug] : []))]
-  return new Map(await Promise.all(slugs.map(async (slug) => [slug, await agentRegistry.get(slug).sessions.readMetadata()] as const)))
+  const saved = await agents.getMany(slugs)
+  return new Map(await Promise.all(saved.map(async (agent) => [agent.slug, { agent, metadata: await agent.sessions.readMetadata() }] as const)))
 }
 
 async function toView(
   row: TodoRow,
-  readableAgents: ReadonlySet<string>,
   wakes: PendingWakes,
-  metadata: ReadonlyMap<string, SessionMetadataMap>,
+  saved: TodoAgents,
 ): Promise<TodoView> {
   // Session state is live, not stored. An agent the person can no longer
   // read tells them nothing about its session.
-  const actor = row.agentSlug && row.sessionId && readableAgents.has(row.agentSlug)
-    ? agentRegistry.get(row.agentSlug)
-    : null
+  const entry = row.agentSlug ? saved.get(row.agentSlug) : undefined
+  const actor = entry?.agent
   const live = actor && row.sessionId ? await actor.sessions.live(row.sessionId) : null
   // A deleted session can leave its name in metadata: use the name only while
   // the session is known, the same check the rename fallback makes.
   const sessionName = actor && row.sessionId && (await actor.sessions.isKnown(row.sessionId))
-    ? metadata.get(actor.slug)?.[row.sessionId]?.name
+    ? entry?.metadata[row.sessionId]?.name
     : undefined
   const session = live ? { isActive: live.isActive, isAwaitingInput: live.isAwaitingInput } : null
   const column = todoColumn(row.status, session)
@@ -139,7 +139,7 @@ async function toView(
 
 async function viewOf(c: Context, row: TodoRow): Promise<TodoView> {
   const readable = await getReadableAgentIds(c, row.agentSlug ? [row.agentSlug] : [])
-  return await toView(row, readable, await pendingWakesFor([row], readable), await sessionMetadataFor([row], readable))
+  return await toView(row, await pendingWakesFor([row], readable), await todoAgentsFor([row], readable))
 }
 
 async function respond(c: Context, result: TodoWriteResult) {
@@ -156,8 +156,14 @@ async function parseBody<T extends z.ZodType>(c: Context, schema: T): Promise<z.
 }
 
 /** An agent a draft may be given to: one that exists and that this person can see. */
-async function canAssign(c: Context, agentSlug: string): Promise<boolean> {
-  return (await agentExists(agentSlug)) && (await getReadableAgentIds(c, [agentSlug])).has(agentSlug)
+async function getAssignableAgent(c: Context, agentSlug: string): Promise<AgentReference | null> {
+  const readable = await getReadableAgentIds(c, [agentSlug])
+  return readable.has(agentSlug) ? agents.get(agentSlug) : null
+}
+
+async function agentWithSession(agentSlug: string, sessionId: string): Promise<AgentReference | null> {
+  const agent = await agents.get(agentSlug)
+  return agent && await agent.sessions.isKnown(sessionId) ? agent : null
 }
 
 /**
@@ -182,15 +188,15 @@ todosRouter.get('/', async (c) => {
   const rows = await listTodos(getCurrentUserId(c))
   const agentSlugs = [...new Set(rows.flatMap((row) => (row.agentSlug ? [row.agentSlug] : [])))]
   const readable = await getReadableAgentIds(c, agentSlugs)
-  const [wakes, metadata] = await Promise.all([pendingWakesFor(rows, readable), sessionMetadataFor(rows, readable)])
-  return c.json({ todos: await Promise.all(rows.map((row) => toView(row, readable, wakes, metadata))) })
+  const [wakes, saved] = await Promise.all([pendingWakesFor(rows, readable), todoAgentsFor(rows, readable)])
+  return c.json({ todos: await Promise.all(rows.map((row) => toView(row, wakes, saved))) })
 })
 
 // POST /api/todos — a new draft.
 todosRouter.post('/', async (c) => {
   const input = await parseBody(c, createTodoSchema)
   if (!input) return c.json({ error: 'Invalid todo' }, 400)
-  if (input.agentSlug && !(await canAssign(c, input.agentSlug))) {
+  if (input.agentSlug && !(await getAssignableAgent(c, input.agentSlug))) {
     return c.json({ error: 'Agent not found' }, 404)
   }
   const refusal = await connectionRefusal(input.llmProviderId)
@@ -206,19 +212,19 @@ todosRouter.post('/sessions', async (c) => {
   const input = await parseBody(c, addSessionTodoSchema)
   if (!input) return c.json({ error: 'Invalid todo' }, 400)
   const readable = await getReadableAgentIds(c, [input.agentSlug])
-  if (!readable.has(input.agentSlug) || !(await agentRegistry.get(input.agentSlug).sessions.isKnown(input.sessionId))) {
+  if (!readable.has(input.agentSlug) || !(await agentWithSession(input.agentSlug, input.sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
   const result = await addSessionTodo(getCurrentUserId(c), input)
   if (!result) return c.json({ error: 'The todo has changed; reload and try again' }, 409)
-  return c.json(await toView(result.todo, readable, await pendingWakesFor([result.todo], readable), await sessionMetadataFor([result.todo], readable)), result.created ? 201 : 200)
+  return c.json(await toView(result.todo, await pendingWakesFor([result.todo], readable), await todoAgentsFor([result.todo], readable)), result.created ? 201 : 200)
 })
 
 // PATCH /api/todos/:id — edit a draft.
 todosRouter.patch('/:id', async (c) => {
   const patch = await parseBody(c, updateTodoSchema)
   if (!patch) return c.json({ error: 'Invalid todo' }, 400)
-  if (patch.agentSlug && !(await canAssign(c, patch.agentSlug))) {
+  if (patch.agentSlug && !(await getAssignableAgent(c, patch.agentSlug))) {
     return c.json({ error: 'Agent not found' }, 404)
   }
   const userId = getCurrentUserId(c)
@@ -228,9 +234,9 @@ todosRouter.patch('/:id', async (c) => {
   const refusal = await connectionRefusal(patch.llmProviderId, before.llmProviderId)
   if (refusal) return refusal
   // Attachments live in the agent's workspace, so the agent is fixed while there are any.
-  const agent = patch.newAgent ? null : patch.agentSlug !== undefined ? patch.agentSlug : before.agentSlug
+  const agentSlug = patch.newAgent ? null : patch.agentSlug !== undefined ? patch.agentSlug : before.agentSlug
   const stored = parseTodoAttachments(before.attachments)
-  if (agent !== before.agentSlug && stored.length > 0) {
+  if (agentSlug !== before.agentSlug && stored.length > 0) {
     return c.json({ error: 'Remove attached files to change the agent' }, 409)
   }
   // Only what is new is checked: a stored file that has since gone must not block removing it or typing.
@@ -238,10 +244,11 @@ todosRouter.patch('/:id', async (c) => {
   // The list applies only over the stored list it was checked against.
   const checked = patch.attachments ? before.attachments : undefined
   if (added.length > 0) {
-    if (!agent || !(await canAssign(c, agent))) return c.json({ error: 'Pick an agent to attach files' }, 400)
+    const agent = agentSlug ? await getAssignableAgent(c, agentSlug) : null
+    if (!agent) return c.json({ error: 'Pick an agent to attach files' }, 400)
     if (!(await allUploaded(agent, added))) return c.json({ error: 'Invalid attachment' }, 400)
     // Sent with the list, the agent is part of the write's condition: the list cannot land on another agent.
-    return respond(c, await updateDraft(userId, id, { ...patch, agentSlug: agent }, checked))
+    return respond(c, await updateDraft(userId, id, { ...patch, agentSlug: agent.slug }, checked))
   }
   return respond(c, await updateDraft(userId, id, patch, checked))
 })
@@ -258,7 +265,7 @@ todosRouter.post('/:id/claim', async (c) => {
   if (todo.status !== 'draft' || !todo.agentSlug) {
     return c.json({ error: 'Only a draft with an agent can be started' }, 409)
   }
-  if (!(await canAssign(c, todo.agentSlug))) return c.json({ error: 'Agent not found' }, 404)
+  if (!(await getAssignableAgent(c, todo.agentSlug))) return c.json({ error: 'Agent not found' }, 404)
   const result = await claimStart(userId, todo.id, todo.agentSlug)
   if (!result.ok) {
     return result.reason === 'not_found'
@@ -287,7 +294,7 @@ todosRouter.post('/:id/start', async (c) => {
     return c.json({ error: 'Only a draft with an agent can be started' }, 409)
   }
   const readable = await getReadableAgentIds(c, [todo.agentSlug])
-  if (!readable.has(todo.agentSlug) || !(await agentRegistry.get(todo.agentSlug).sessions.isKnown(input.sessionId))) {
+  if (!readable.has(todo.agentSlug) || !(await agentWithSession(todo.agentSlug, input.sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
   return respond(c, await startTodo(userId, todo.id, todo.agentSlug, input.sessionId, input.claim))
@@ -310,9 +317,9 @@ todosRouter.post('/:id/title', async (c) => {
   const todo = await getTodo(userId, c.req.param('id'))
   if (todo && todo.status !== 'draft' && todo.agentSlug && todo.sessionId) {
     if (!(await canUseAgent(c, todo.agentSlug))) return c.json({ error: 'Forbidden' }, 403)
-    const sessions = agentRegistry.get(todo.agentSlug).sessions
-    if (await sessions.isKnown(todo.sessionId)) {
-      await sessions.rename(todo.sessionId, input.title)
+    const agent = await agentWithSession(todo.agentSlug, todo.sessionId)
+    if (agent) {
+      await agent.sessions.rename(todo.sessionId, input.title)
       return c.json(await viewOf(c, todo))
     }
   }
@@ -336,8 +343,7 @@ function uploadRelative(raw: string): string | null {
 }
 
 /** Every file and folder is an upload in the agent's workspace. A mount is bound at Start. */
-async function allUploaded(agentSlug: string, list: TodoAttachment[]): Promise<boolean> {
-  const files = agentRegistry.get(agentSlug).files
+async function allUploaded({ files }: AgentReference, list: TodoAttachment[]): Promise<boolean> {
   for (const att of list) {
     if (att.kind === 'mount') continue
     const rel = uploadRelative(att.path)

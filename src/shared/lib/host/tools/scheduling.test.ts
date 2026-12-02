@@ -42,8 +42,8 @@ vi.mock('@shared/lib/services/timezone-resolver', () => ({
 // The session owner the tools attribute to: the agent's session metadata.
 const mockSessionMetadata = vi.fn<MockFn>(() => Promise.resolve(null))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: {
-    get: (agentSlug: string) => ({
+  agents: {
+    require: (agentSlug: string) => ({
       sessions: { metadata: (sessionId: string) => mockSessionMetadata(agentSlug, sessionId) },
     }),
   },

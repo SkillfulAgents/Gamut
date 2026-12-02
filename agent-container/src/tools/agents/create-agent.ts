@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { callHost, textResult, XAgentError } from './host-client'
 import { createAgentResultSchema } from './host-response-schemas'
 
-export const createAgentTool = tool(
+export const makeCreateAgentTool = (getCallerSessionId: () => string) => tool(
   'create_agent',
   `Create a new agent in this workspace. The user is asked to approve every create_agent call — there is no "always allow" for this tool.
 
@@ -17,7 +17,7 @@ Provide a short, descriptive name. Optionally provide a description (one line, w
   },
   async (args) => {
     try {
-      const data = await callHost('create', args, createAgentResultSchema)
+      const data = await callHost('create', args, createAgentResultSchema, { callerSessionId: getCallerSessionId() })
       return textResult(`Created agent "${data.name}" with slug "${data.slug}". You can now invoke it with invoke_agent.`)
     } catch (error) {
       const msg = error instanceof XAgentError ? error.message : String(error)

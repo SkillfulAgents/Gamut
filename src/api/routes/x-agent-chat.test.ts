@@ -4,6 +4,7 @@ vi.mock('@shared/lib/services/session-activity', () => ({
   revertSessionActivity: vi.fn(),
 }))
 vi.mock('@shared/lib/agent-integrations/mcp', () => ({ integrationMcpProjection: vi.fn(async () => []) }))
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { mockChatIntegration } from '@shared/lib/chat-integrations/test-helpers'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
@@ -142,7 +143,7 @@ vi.mock('fs', () => ({
 import xAgentChat from './x-agent-chat'
 import { chatDefinitions } from '@shared/lib/chat-integrations/definitions'
 import { agentIntegrationRegistry } from '@shared/lib/agent-integrations/registry'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { answerSetupRequests } from '@shared/lib/agent-integrations/setup-request'
 import type { AgentIntegrationRecord } from '@shared/lib/agent-integrations/types'
 import { z } from 'zod'
@@ -182,13 +183,14 @@ describe('x-agent chat route', () => {
   }
   let containerSendMessage: ReturnType<typeof vi.fn>
 
-  beforeEach(() => {
+  beforeEach(async () => {
     // Set up real in-memory DB so isChatAllowed exercises genuine SQL.
     // Seed 'integration-1' as slack (requireApproval=false) → isChatAllowed returns
     // true for all default-path tests without any access row needed.
     testSqlite = new Database(':memory:')
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
+    await seedAgents(testDb, 'agent-one', 'agent-two')
     const now = Date.now()
     testSqlite
       .prepare(

@@ -39,8 +39,8 @@ vi.mock('../middleware/auth', () => ({
   },
 }))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: {
-    get: () => ({
+  agents: {
+    require: () => ({
       sessions: {
         isKnown: async (id: string) => id === 'own-session',
         metadata: async () => ({ model: 'model', llmProviderId: state.currentId }),

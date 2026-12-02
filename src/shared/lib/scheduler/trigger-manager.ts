@@ -11,7 +11,7 @@
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { PassTask, taskManager, type Service } from '@shared/lib/background-work'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { getSettings } from '@shared/lib/config/settings'
 import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
@@ -312,7 +312,7 @@ class TriggerManager implements Service {
     const prompt = composeTriggerPrompt(trigger, events)
 
     // Start agent session
-    const actor = agentRegistry.get(trigger.agentSlug)
+    const actor = await agents.require(trigger.agentSlug)
     await actor.container.start()
     const availableEnvVars = await getSecretEnvVars(trigger.agentSlug)
 

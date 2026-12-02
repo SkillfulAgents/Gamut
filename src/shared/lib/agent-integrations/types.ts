@@ -1,6 +1,6 @@
 import type { IntegrationRelayHost, IntegrationTransport } from './transport'
 import type { IntegrationCapability } from './public'
-import type { AgentActor } from '../agent-actor'
+import type { AgentOperations } from '../agent-actor'
 import type { SessionActivity, SessionMetadata } from '../types/agent'
 import type { PendingUserInputRequest, UserInputRequestKind, UserInputRequestOutcome, UserInputRequestScope } from '@shared/lib/tools/requests/request-schema'
 import type { IntegrationMessagePresentation } from './message-display-schema'
@@ -115,7 +115,7 @@ export interface IntegrationAccessCheck {
 }
 
 export interface IntegrationInputContext extends IntegrationSessionContext {
-  actor: AgentActor
+  actor: AgentOperations
   /** The delivery handing this input to the agent; a turn names the deliveries it answered. */
   deliveryId?: string
 }

@@ -3,7 +3,7 @@ import { resolveConnectionCredential } from '@shared/lib/llm-provider/connection
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { IsAgent } from '../middleware/auth'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { resolveSelectionHierarchyFrom, storedSelection } from '@shared/lib/llm-provider/connections'
 import {
   connectionRuntime,
@@ -32,7 +32,7 @@ routes.post('/resolve', async (c) => {
   if (!parsed.success) return c.json({ error: 'Invalid credential request' }, 400)
   const input = parsed.data
   const slug = c.get('agentSlug' as never) as string
-  const actor = agentRegistry.get(slug)
+  const actor = await agents.require(slug)
   // The four reads do not depend on each other, so they are in flight together:
   // where each is a round trip, the callback waits for one, not four. Their
   // outcomes are then taken in the order the reads used to run, so an unknown
@@ -69,7 +69,7 @@ routes.post('/resolve', async (c) => {
 // cannot use this endpoint to choose an arbitrary personal provider.
 routes.post('/prewarm', async (c) => {
   const slug = c.get('agentSlug' as never) as string
-  const preferences = await agentRegistry.get(slug).config.get('preferences')
+  const preferences = await (await agents.require(slug)).config.get('preferences')
   const settings = await getSettings()
   const selected = await resolveSelectionHierarchyFrom(
     settings,

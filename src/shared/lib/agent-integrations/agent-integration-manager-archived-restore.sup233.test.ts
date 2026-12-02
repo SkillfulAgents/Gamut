@@ -13,6 +13,7 @@ vi.mock('./delivery-store', async () => ({ deliveryStore: (await import('./testi
  * the active session. It also covers the new active-only listing helper directly.
  */
 
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -99,6 +100,7 @@ describe('SUP-233 archived sessions are never followed', () => {
     testSqlite = new Database(':memory:')
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
+    await seedAgents(testDb, 'test-agent', 'test-agent-2')
     // connectIntegration cancels itself on a stopped manager; this harness
     // drives it directly (no start()), so mark the manager running.
     ;(agentIntegrationManager as unknown as { isRunning: boolean }).isRunning = true

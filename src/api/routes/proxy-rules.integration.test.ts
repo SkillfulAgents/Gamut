@@ -3,6 +3,7 @@
  * on a migrated in-memory database. Only the upstream call, the LLM
  * restatement and the session plumbing are stubbed.
  */
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 import Database from 'better-sqlite3'
@@ -53,7 +54,7 @@ import mcpProxy from './mcp-proxy'
 import xAgentRules, { _setProposalTimingForTest } from './x-agent-rules'
 import proxyRules from './proxy-rules'
 import { restateRule } from '@shared/lib/proxy/rules/author'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
 import { addRuleVersion, createRule, invalidateRuleCache, listRules } from '@shared/lib/proxy/rules/store'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
@@ -118,10 +119,11 @@ async function userRule(agentSlug: string | null = null, code = INTERNAL_ONLY, e
   return saved
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   sqlite = new Database(':memory:')
   testDb = drizzle(sqlite, { schema })
   migrate(testDb, { migrationsFolder: 'src/shared/lib/db/migrations' })
+  await seedAgents(testDb, 'agent-a', 'agent-b', 'agent-c')
   defaultPolicy = 'review'
   invalidateRuleCache()
   vi.mocked(logAuditEvent).mockClear()
@@ -369,6 +371,23 @@ describe('agent rule tools', () => {
 
     // The new rule now lets the agent's internal sends through.
     expect((await proxySend('agent-a', 'To: a@acme.com\r\n\r\n')).status).toBe(200)
+  })
+
+  it('raises the card in the calling session, so a chat on it gets the card', async () => {
+    const reviews = agentRegistry.get('agent-a').inputs.reviews
+    const request = vi.spyOn(reviews, 'request')
+    const pending = propose('agent-a', 'create', { ...draft, _callerSessionId: 'session-a' })
+    const review = await waitForReview('agent-a')
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ callerSessionId: 'session-a' }), expect.anything())
+    await reviews.submit(review.id, 'deny')
+    await pending
+
+    const rule = await userRule('agent-a')
+    request.mockClear()
+    const deleting = propose('agent-a', 'delete', { ruleId: rule.rule.id, _callerSessionId: 'session-a' })
+    await reviews.submit((await waitForReview('agent-a')).id, 'deny')
+    await deleting
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ callerSessionId: 'session-a' }), expect.anything())
   })
 
   it('saves a require rule an agent proposes with its effect', async () => {

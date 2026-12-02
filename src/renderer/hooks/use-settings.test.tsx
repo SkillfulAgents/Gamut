@@ -110,7 +110,7 @@ describe('useRestartRunner', () => {
 describe('useSettings', () => {
   const settings = { setupCompleted: true, app: { warmStartOnType: true } }
   const respond = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body })
-  const settingsRequests = () => apiFetchMock.mock.calls.filter(([url]) => url === '/api/settings').length
+  const settingsRequests = () => apiFetchMock.mock.calls.filter(([url]) => url === '/api/settings?runningAgents=omit').length
   const settle = () => new Promise(resolve => setTimeout(resolve, 20))
 
   beforeEach(() => {

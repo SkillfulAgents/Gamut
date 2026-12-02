@@ -2,7 +2,7 @@
  * The actor desktop and the Node server run, where every agent's container
  * and files are managed by the process itself. Their entry points spell it out:
  *
- *   initializeAgentRegistry((slug) => new LocalAgentActor(slug, { containers: containerHost, host: localHostPort }))
+ *   initializeAgentActors((slug) => new LocalAgentActor(slug, { containers: containerHost, host: localHostPort }))
  *
  * This is the same actor for the two places that have no entry point of their
  * own: tests, and the dev server. Both re-evaluate the backend modules while

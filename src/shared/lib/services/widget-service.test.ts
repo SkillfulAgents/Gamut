@@ -4,6 +4,9 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-1', 'agent-2'))
+
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'widget-service-'))
 
 vi.mock('@shared/lib/utils/file-storage', async (importOriginal) => {
@@ -25,7 +28,7 @@ const {
   widgetSnapshotPngPath,
 } = await import('./widget-service')
 const { listArtifactsFromFilesystem } = await import('./artifact-service')
-const { agentRegistry } = await import('@shared/lib/agent-actor')
+const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
 
 /** Both halves of an agent's artifacts, as its actor's listing scans them. */
 const listArtifactsAndWidgets = (slug: string) => scanArtifactsIn(agentRegistry.get(slug).files, { includeWidgets: true, agentSlug: slug })

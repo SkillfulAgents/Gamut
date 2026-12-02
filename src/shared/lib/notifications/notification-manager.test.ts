@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 // vi.mock is hoisted above all top-level locals, so any mock factory that
 // references a `vi.fn()` must define it inside `vi.hoisted` to be available.
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-x', 'caller-agent'))
+
 const mocks = vi.hoisted(() => ({
   createNotification: vi.fn(async () => 'notif-id'),
   deleteMessageNotifications: vi.fn(async (_messageUuid: string): Promise<Array<{ recipientUserId: string; agentSlug: string; sessionId: string }>> => []),

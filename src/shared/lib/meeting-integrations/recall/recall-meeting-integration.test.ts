@@ -6,7 +6,10 @@ import { MEETING_RECORDING_RETENTION_HOURS } from '../schemas'
 import { recallProvider } from './provider'
 
 // These tests exercise provider payloads, without an agent runtime or workspace.
-vi.mock('../../agent-actor', () => ({ agentCatalog: { get: vi.fn() }, agentRegistry: { get: vi.fn() } }))
+vi.mock('../../agent-actor', () => ({ agents: {
+  get: vi.fn(),
+  require: vi.fn(),
+} }))
 
 const bot = (...codes: Array<[string, string | null]>) => ({
   id: 'bot-1', recordings: [],

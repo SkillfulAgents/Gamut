@@ -1,4 +1,4 @@
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { getSettings } from '@shared/lib/config/settings'
 import { runWithOptionalUser } from '@shared/lib/platform-attribution/request-context'
@@ -117,7 +117,7 @@ export async function openWidgetRepairSession(
 ): Promise<RepairOutcome> {
   // One repair opens at a time, and every check below runs under the lock,
   // so it sees the repair the previous holder just opened.
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await agents.require(agentSlug)
   const opening = await actor.locks.tryAcquire(OPENING_LOCK)
   if (!opening) return { started: false, reason: 'agent-busy' }
   try {
@@ -138,7 +138,7 @@ async function openRepairSession(
   error: string,
   now: number,
 ): Promise<RepairOutcome> {
-  const metadata = await agentRegistry.get(agentSlug).sessions.readMetadata()
+  const metadata = await (await agents.require(agentSlug)).sessions.readMetadata()
   const previous = repairSessions(metadata, widgetSlug)
   // A repair still marked running is one in flight — but only inside the
   // cooldown window. A session killed by an app restart keeps 'running'
@@ -168,7 +168,7 @@ async function startRepairSession(
   error: string,
 ): Promise<RepairOutcome> {
   try {
-    const actor = agentRegistry.get(agentSlug)
+    const actor = await agents.require(agentSlug)
     await actor.container.start()
     // One read of the settings for this repair's session start.
     const settings = await getSettings()

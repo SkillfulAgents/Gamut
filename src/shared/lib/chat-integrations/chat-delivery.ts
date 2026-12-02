@@ -3,7 +3,7 @@ import type { ChatAgentIntegration, IncomingMessage, ToolOutcome } from './chat-
 import type { AgentIntegrationRecord } from '../agent-integrations/types'
 import type { SessionActivity } from '../types/agent'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
-import { agentRegistry, WorkspaceFileError, workspaceBasename } from '../agent-actor'
+import { agents, WorkspaceFileError, workspaceBasename } from '../agent-actor'
 import { NoImageError, segments, type ChatSegment, type VisualSegment } from './chat-visuals'
 import { getToolDefinition, getToolPresentation } from '@shared/lib/tools/registry'
 import { formatToolName } from '@shared/lib/tools/types'
@@ -195,7 +195,7 @@ export function startIndicatorTick(managed: ManagedConnector, sessionId: string)
 
 /** What the session is doing now, read through its agent's actor. */
 async function sessionActivity(managed: ManagedConnector, sessionId: string): Promise<SessionActivity> {
-  return (await agentRegistry.get(managed.integration.agentSlug).sessions.live(sessionId)).activity
+  return (await (await agents.require(managed.integration.agentSlug)).sessions.live(sessionId)).activity
 }
 
 /**
@@ -670,7 +670,7 @@ async function sendDeliveredFile(
     // filePath is a workspace path as the agent wrote it (`/workspace/output.png`).
     // The actor keeps it inside the workspace: a path that would leave it —
     // through `..` or a link — is refused (status 400) before anything is read.
-    const fileData = await agentRegistry.get(managed.integration.agentSlug).files.getDoc(filePath)
+    const fileData = await (await agents.require(managed.integration.agentSlug)).files.getDoc(filePath)
     if (fileData === null) {
       // Benign: the file isn't host-visible (e.g. a not-yet-flushed write across
       // the VM file-share). The text fallback below still reaches the user, so

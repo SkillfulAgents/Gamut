@@ -4,13 +4,12 @@ import {
   getAgentActivityStats,
   getConnectionActivityStats,
 } from '@shared/lib/services/activity-stats-service'
-import { agentRegistry } from '@shared/lib/agent-actor'
 import { parseActivityDays, parseActivityTzOffset } from './activity-query'
 import {
   AgentRead,
   Authenticated,
   ResolveAgent,
-  getAgentId,
+  getResolvedAgent,
 } from '../middleware/auth'
 
 const activityRouter = new Hono()
@@ -21,20 +20,17 @@ activityRouter.use('*', Authenticated())
 // some connection-loss paths, but a session is active only while a turn is
 // actually processing — a persisted 'running' with an inactive session is a
 // dead or stopped run and must downgrade to failed instead of pulsing forever.
-async function sessionLiveness(agentSlug: string): Promise<(agentSlug: string, sessionId: string) => boolean> {
-  const active = new Set((await agentRegistry.get(agentSlug).live()).activeSessionIds)
-  return (_agentSlug, sessionId) => active.has(sessionId)
-}
-
 activityRouter.get('/agents/:id', ResolveAgent(), AgentRead(), async (c) => {
   try {
     const days = parseActivityDays(c.req.query('days'))
     const tzOffsetMinutes = parseActivityTzOffset(c.req.query('tz'))
     const ownerId = getViewerUserId(c) ?? undefined
-    return c.json(await getAgentActivityStats(getAgentId(c), {
+    const agent = getResolvedAgent(c)
+    const active = new Set((await agent.live()).activeSessionIds)
+    return c.json(await getAgentActivityStats(agent, {
       days,
       tzOffsetMinutes,
-      isSessionLive: await sessionLiveness(getAgentId(c)),
+      isSessionLive: (_slug, sessionId) => active.has(sessionId),
       ownerId,
     }))
   } catch (error) {

@@ -38,6 +38,7 @@ import { closesTabs, labelTabList, ownTabCount, popupsOf, tabAfterClose, tabClos
 import { startTabPolling, stopTabPolling } from './tab-poll';
 import { runBrowserUpload } from './browser-upload';
 import { runBrowserDownload } from './browser-download';
+import { DownloadWatcher, hostDownloads, type DownloadReport } from './download-watcher';
 import { updateEnvFileEntry, healEnvFilePermissions } from './env-file-store';
 import { isAgentIdentityEnvKey } from './attribution-headers';
 import {
@@ -824,10 +825,10 @@ import { classifyWaitTarget, WAIT_PAGE_PROBE_SCRIPT, parseWaitPageProbe } from '
 /** Budget for the page probe around a wait — independent of the exec ceiling. */
 const WAIT_PAGE_PROBE_TIMEOUT_MS = 3000;
 import { resolveCommittedValue } from './field-value-readback';
-import { capBrowserOutput, redactCdpUrls, describeExecFailure, stripWebMcpNotices, cliJsonError, extractScreenshotPath, navigationNetError, BROWSER_EXEC_TIMEOUT_MS, MAX_BROWSER_OUTPUT_CHARS, MAX_SNAPSHOT_RAW_CHARS, MAX_BROWSER_ERROR_CHARS } from './browser-output';
+import { capBrowserOutput, redactCdpUrls, describeExecFailure, stripWebMcpNotices, cliJsonError, extractScreenshotPath, navigationNetError, navigationLoadTimeoutMs, BROWSER_EXEC_TIMEOUT_MS, MAX_BROWSER_OUTPUT_CHARS, MAX_SNAPSHOT_RAW_CHARS, MAX_BROWSER_ERROR_CHARS } from './browser-output';
 import { capSnapshot, capReadText, compactWithText, countRefs, formatIframePlaceholders, formatTextFooter, THIN_TREE_REFS } from './snapshot-format';
 import { observerScript, parseObservation, EMPTY_OBSERVATION, PREVIEW_CHARS, THIN_TREE_PREVIEW_CHARS, type PageObservation } from './page-observer';
-import { formatStatusLine, waitForLoaded } from './page-status';
+import { formatStatusLine, isBlankPage, unconfirmedNavigation, waitForLoaded } from './page-status';
 import { activeTabAddress, resolveErrorPageUrl } from './error-page-url';
 import { observeAction, pressPolicy, effectWantsTree, sameDocument, newDocument, ACTION_POLICIES, type ActionEffect, type ActionPolicy, type EffectTreeDiff } from './action-settle';
 import { diffTrees, formatUnknownRef, goneRefOf, lineWithoutRef, parseTreeRefs } from './tree-diff';
@@ -838,32 +839,6 @@ import { noteChallenge, resetChallengedSites, useHumanInput } from './challenge-
 import { parseNetworkActivity, type NetworkActivity } from './network-activity';
 import { harSchema, redactHar, summarizeEndpoints, formatCaptureSummary, captureFileName, bodyFileName, requestFileName, readableBody } from './traffic-capture';
 import { type UrlDigest, type ScrollInfo, parseScrollInfo } from './browser-digest';
-
-// Ensure Chrome download preferences are set in the browser profile directory.
-// Merges with existing preferences to avoid overwriting other settings.
-async function ensureBrowserDownloadPreferences(profileDir: string, downloadDir: string): Promise<void> {
-  const prefsDir = path.join(profileDir, 'Default');
-  const prefsPath = path.join(prefsDir, 'Preferences');
-
-  await fs.promises.mkdir(prefsDir, { recursive: true });
-  await fs.promises.mkdir(downloadDir, { recursive: true });
-
-  let prefs: Record<string, any> = {};
-  try {
-    const existing = await fs.promises.readFile(prefsPath, 'utf-8');
-    prefs = JSON.parse(existing);
-  } catch {
-    // No existing preferences file
-  }
-
-  prefs.download = {
-    ...prefs.download,
-    default_directory: downloadDir,
-    prompt_for_download: false,
-  };
-
-  await fs.promises.writeFile(prefsPath, JSON.stringify(prefs, null, 2));
-}
 
 import { readChromeDebugPort } from './chrome-debug-port';
 
@@ -976,8 +951,8 @@ async function observeUrlDigest(s: BrowserSession): Promise<UrlDigest | null> {
 }
 
 /** Run a page-observer script in the session's page; null when the page cannot be read. */
-async function observePage(s: BrowserSession, script: string): Promise<string | null> {
-  const r = await execBrowser(['eval', script], s);
+async function observePage(s: BrowserSession, script: string, timeoutMs?: number): Promise<string | null> {
+  const r = await execBrowser(['eval', script], s, { timeoutMs });
   return r.exitCode === 0 ? r.stdout : null;
 }
 
@@ -995,8 +970,8 @@ async function screenshotCssScale(s: BrowserSession): Promise<number | undefined
 }
 
 /** One observation of the session's current page. */
-async function observeNow(s: BrowserSession, opts: { previewChars?: number } = {}): Promise<PageObservation> {
-  const out = await observePage(s, observerScript(opts));
+async function observeNow(s: BrowserSession, opts: { previewChars?: number; timeoutMs?: number } = {}): Promise<PageObservation> {
+  const out = await observePage(s, observerScript(opts), opts.timeoutMs);
   const obs = out === null ? null : parseObservation(out);
   return obs ? withAddressBarUrl(s, obs) : EMPTY_OBSERVATION;
 }
@@ -1053,8 +1028,9 @@ async function runWithEffect(
   s: BrowserSession,
   action: (before: PageObservation | null) => Promise<{ exitCode: number; stdout: string }>,
   policy: ActionPolicy,
-  opts: { excludeRefs?: string[]; excludeSubtrees?: string[] } = {},
-): Promise<{ result: { exitCode: number; stdout: string }; digest: UrlDigest | null; effect: ActionEffect | null; settleMs: number; treeDiff: EffectTreeDiff | null; docStart: number }> {
+  opts: { excludeRefs?: string[]; excludeSubtrees?: string[]; reportDownloads?: boolean } = {},
+): Promise<{ result: { exitCode: number; stdout: string }; digest: UrlDigest | null; effect: ActionEffect | null; settleMs: number; treeDiff: EffectTreeDiff | null; docStart: number; downloads: DownloadReport[] | null }> {
+  const startedAt = await downloadsWatched();
   const settled = await observeAction({
     exec: action,
     isFailure: r => r.exitCode !== 0,
@@ -1064,7 +1040,7 @@ async function runWithEffect(
   });
   noteChallenge(settled.before);
   noteChallenge(settled.after);
-  if (settled.result.exitCode !== 0) return { result: settled.result, digest: null, effect: null, settleMs: 0, treeDiff: null, docStart: 0 };
+  if (settled.result.exitCode !== 0) return { result: settled.result, digest: null, effect: null, settleMs: 0, treeDiff: null, docStart: 0, downloads: null };
   const lastReported = s.urls.last();
   const recorded = settled.after?.url ? s.urls.observe(await addressBarUrl(s, settled.after.url)) : await observeUrlDigest(s);
   // With both reads in hand, the action navigated when the URL differs
@@ -1085,7 +1061,35 @@ async function runWithEffect(
   const treeDiff = effect && digest && effectWantsTree(effect, policy.verb)
     ? await readTreeDiff(s, digest.url, { refs: opts.excludeRefs, subtrees: opts.excludeSubtrees, overlayOpened: effect.opened.length > 0 }, docStart)
     : null;
-  return { result: settled.result, digest, effect, settleMs: settled.waitedMs, treeDiff, docStart };
+  const downloads = opts.reportDownloads === false ? null : await downloadsSince(s, startedAt);
+  return { result: settled.result, digest, effect, settleMs: settled.waitedMs, treeDiff, docStart, downloads };
+}
+
+/** How long an action waits for a download it started to reach the workspace. */
+const ACTION_DOWNLOAD_WAIT_MS = 20_000;
+
+/**
+ * Before an action that may start a download: the download watcher must be on
+ * (it reconnects here if its socket went). Answers the action's start.
+ */
+async function downloadsWatched(): Promise<number> {
+  await downloadWatcher?.ensure().catch((err) => console.error('[Browser] Download watcher:', err instanceof Error ? err.message : err));
+  return Date.now();
+}
+
+/**
+ * After the action: the downloads its result names (null: none). One it
+ * started lands in the workspace first, so the file is there when the agent
+ * looks. Another session's tab's downloads are that session's to hear about.
+ */
+async function downloadsSince(s: BrowserSession, startedAt: number): Promise<DownloadReport[] | null> {
+  const watcher = downloadWatcher;
+  if (!watcher) return null;
+  const reports = await watcher.report(startedAt, ACTION_DOWNLOAD_WAIT_MS, (frameId) => {
+    const opener = frameId ? openerOf(frameId) : undefined;
+    return !opener || opener === s;
+  });
+  return reports.length > 0 ? reports : null;
 }
 
 /**
@@ -1158,6 +1162,8 @@ function resetPerBrowserState(): void {
   closePreparedLogins();
   forgetInjectedSecrets();
   void passkeyKeeper.disarm();
+  void downloadWatcher?.close();
+  downloadWatcher = null;
 }
 
 /**
@@ -1196,8 +1202,15 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 interface HostBrowserInfo {
   cdpUrl: string;
-  /** Host-filesystem path where Chrome should save downloads */
-  hostDownloadDir: string;
+  /**
+   * A cloud browser (Browserbase, Steel, ...): it saves downloads on the
+   * provider's machine, and the download watcher fetches them. Chrome on the
+   * host saves into the agent's workspace itself: its profile's preferences
+   * name the host side of /workspace/downloads (chrome-provider.ts).
+   */
+  remote: boolean;
+  /** The provider's id for a cloud browser's session: the host's downloads routes take it. */
+  sessionId?: string;
 }
 
 // Relay a container-side browser-launch failure to the host for Sentry.
@@ -1220,7 +1233,7 @@ function reportHostBrowserLaunchError(
 }
 
 // Launch the host browser via CDP when this open request resolved to the host.
-// Returns the CDP WebSocket URL and host download dir, or undefined if not using host browser.
+// Returns the CDP WebSocket URL and whether it is a cloud browser, or undefined if not using host browser.
 // Throws if the request resolves to the host but that browser fails to launch.
 async function launchHostBrowserIfNeeded(location: BrowserRuntimeLocation): Promise<HostBrowserInfo | undefined> {
   if (location !== 'host') {
@@ -1266,11 +1279,11 @@ async function launchHostBrowserIfNeeded(location: BrowserRuntimeLocation): Prom
     throw new Error(`Failed to launch host browser: ${body}`);
   }
 
-  const data = await response.json() as { port?: number; cdpUrl?: string; downloadDir?: string };
+  const data = await response.json() as { port?: number; cdpUrl?: string; sessionId?: string };
 
   // Remote providers (e.g. Browserbase) return a CDP URL directly
   if (data.cdpUrl) {
-    return { cdpUrl: data.cdpUrl, hostDownloadDir: data.downloadDir || '' };
+    return { cdpUrl: data.cdpUrl, remote: true, ...(typeof data.sessionId === 'string' && data.sessionId ? { sessionId: data.sessionId } : {}) };
   }
 
   // Local providers (e.g. Chrome) return a port — resolve to CDP URL
@@ -1327,64 +1340,18 @@ async function launchHostBrowserIfNeeded(location: BrowserRuntimeLocation): Prom
     /^ws:\/\/[^/]+/,
     `ws://${cdpHost}`
   );
-  return { cdpUrl: debuggerUrl, hostDownloadDir: data.downloadDir || '' };
+  return { cdpUrl: debuggerUrl, remote: false };
 }
 
-// Use CDP to tell Chrome where to save downloads. This must be called AFTER
-// agent-browser has connected (via --cdp) so our call is the last to set
-// the download behavior, overriding Playwright's internal interception.
-async function setDownloadBehaviorViaCDP(cdpUrl: string, downloadPath: string): Promise<void> {
-  if (!downloadPath) return;
+// The open browser's downloads (download-watcher.ts): none for Chrome on the host.
+let downloadWatcher: DownloadWatcher | null = null;
 
-  return new Promise<void>((resolve, reject) => {
-    const ws = new WebSocket(cdpUrl);
-    const timeout = setTimeout(() => {
-      ws.close();
-      reject(new Error('CDP setDownloadBehavior timed out'));
-    }, 5000);
-
-    ws.on('open', () => {
-      ws.send(JSON.stringify({
-        id: 1,
-        method: 'Browser.setDownloadBehavior',
-        params: {
-          behavior: 'allowAndName',
-          downloadPath,
-          eventsEnabled: false,
-        },
-      }));
-    });
-
-    ws.on('message', (data) => {
-      const msg = JSON.parse(data.toString());
-      if (msg.id === 1) {
-        clearTimeout(timeout);
-        ws.close();
-        if (msg.error) {
-          reject(new Error(`CDP error: ${msg.error.message}`));
-        } else {
-          resolve();
-        }
-      }
-    });
-
-    ws.on('error', (err) => {
-      clearTimeout(timeout);
-      reject(err);
-    });
-  });
-}
-
-// The CDP download path applied for the current browser (host path in host
-// mode, /workspace/downloads locally). Playwright connections made mid-session
-// (browser_upload/browser_download) can clobber Browser.setDownloadBehavior,
-// so we remember what we applied and re-apply it after those calls.
-let appliedCdpDownloadPath: string | null = null;
-
+// Playwright connections made mid-session (browser_upload/browser_download)
+// reset Browser.setDownloadBehavior when they leave: the download watcher sets
+// it again (without, the container's Chrome refuses every download after).
 async function reapplyDownloadBehavior(): Promise<void> {
-  if (!browserState.cdpUrl || !appliedCdpDownloadPath) return;
   try {
-    await setDownloadBehaviorViaCDP(browserState.cdpUrl, appliedCdpDownloadPath);
+    await downloadWatcher?.reapply();
   } catch (err) {
     console.error('[Browser] Failed to re-apply download behavior via CDP:', err);
   }
@@ -1447,11 +1414,6 @@ function inBrowserLifecycle<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** Page targets that are blank: what a launched Chrome starts with, and what an attaching session's instance opens. */
-function isBlankPage(url: string): boolean {
-  return url === 'about:blank' || url.startsWith('chrome://newtab') || url.startsWith('chrome://new-tab-page');
-}
-
 /** Run `work` over a short-lived connection to the browser itself. */
 async function withBrowserConnection<T>(work: (cdp: CdpConnection) => Promise<T>): Promise<T> {
   const cdp = await CdpConnection.openBrowser(await browserWsUrl());
@@ -1503,11 +1465,14 @@ async function launchBrowser(location: BrowserRuntimeLocation): Promise<{ closeL
   const hostBrowser = await launchHostBrowserIfNeeded(location);
   const profile = process.env.AGENT_BROWSER_PROFILE || '/workspace/.browser-profile';
 
-  // Create /workspace/downloads and name it in the profile's preferences. The
-  // headless shell does not read those preferences: the Chrome agent-browser
-  // launches saves there because of AGENT_BROWSER_DOWNLOAD_PATH (Dockerfile),
-  // and a host browser because of setDownloadBehaviorViaCDP below.
-  await ensureBrowserDownloadPreferences(profile, WORKSPACE_DOWNLOADS_DIR);
+  // Every browser's downloads end up in /workspace/downloads. The Chrome
+  // agent-browser launches here (the headless shell, which reads no profile
+  // preferences) saves there because of AGENT_BROWSER_DOWNLOAD_PATH
+  // (Dockerfile), kept so by the download watcher below; Chrome on the host
+  // saves into the host side of the same folder (its profile's preferences,
+  // chrome-provider.ts); a cloud browser saves on the provider's machine,
+  // from where the download watcher fetches it.
+  await fs.promises.mkdir(WORKSPACE_DOWNLOADS_DIR, { recursive: true });
 
   // Clear leftover instances first. While a browser is active they hold the
   // container's Chrome, so this cleanup (which pkills agent-browser and
@@ -1532,16 +1497,27 @@ async function launchBrowser(location: BrowserRuntimeLocation): Promise<{ closeL
     cdpUrl = endpoint.stdout.trim();
   }
 
-  // Override Playwright's download interception via CDP so downloads go to workspace.
-  // For host browser: use the host-filesystem path (volume-mounted as /workspace).
-  appliedCdpDownloadPath = null;
-  if (hostBrowser) {
-    try {
-      await setDownloadBehaviorViaCDP(cdpUrl, hostBrowser.hostDownloadDir || WORKSPACE_DOWNLOADS_DIR);
-      appliedCdpDownloadPath = hostBrowser.hostDownloadDir || WORKSPACE_DOWNLOADS_DIR;
-    } catch (err) {
-      console.error('[Browser] Failed to set download behavior via CDP:', err);
-    }
+  // The downloads a page starts, seen through to /workspace/downloads
+  // (download-watcher.ts): a cloud browser's are fetched through the host; the
+  // container's own Chrome saves there itself, and the watcher keeps it able
+  // to. Chrome on the host saves there from its preferences, and needs none.
+  void downloadWatcher?.close();
+  downloadWatcher = null;
+  const browserUrl = cdpUrl;
+  const connectBrowser = () => CdpConnection.openBrowser(browserUrl, { callTimeoutMs: 10_000 });
+  if (hostBrowser?.remote && hostBrowser.sessionId) {
+    downloadWatcher = new DownloadWatcher({ connectBrowser, host: hostDownloads(hostBrowser.sessionId), downloadsDir: WORKSPACE_DOWNLOADS_DIR });
+  } else if (hostBrowser?.remote) {
+    console.log('[Browser] The host named no session for this cloud browser: its downloads are not fetched');
+  } else if (!hostBrowser) {
+    downloadWatcher = new DownloadWatcher({ connectBrowser, downloadsDir: WORKSPACE_DOWNLOADS_DIR });
+  }
+  if (downloadWatcher) {
+    // Before any page loads: what a provider has already is not this browser's to fetch.
+    downloadWatcher.start();
+    await downloadWatcher.ensure().catch((err) => {
+      console.error('[Browser] Could not start watching the browser\'s downloads:', err instanceof Error ? err.message : err);
+    });
   }
 
   browserOpenGeneration++;
@@ -1576,7 +1552,8 @@ async function attachSession(sessionId: string): Promise<BrowserSession> {
     await execBrowser(['close'], s);
     throw new Error(attached.stdout);
   }
-  await noteOpenedTab(s);
+  s.openingTargetId = await noteOpenedTab(s);
+  broadcastBrowserEvent(true, s);
   return s;
 }
 
@@ -1608,12 +1585,13 @@ async function prepareNewTabWindow(s: BrowserSession): Promise<() => Promise<voi
 }
 
 /** The tab the session just attached on is one it opened; the browser's other tabs are not new to it. */
-async function noteOpenedTab(s: BrowserSession): Promise<void> {
+async function noteOpenedTab(s: BrowserSession): Promise<string | undefined> {
   const tabs = await tabManager.queryTabs(s.key).catch(() => []);
   s.seenTabs = new Set(tabs.flatMap(t => (t.targetId ? [t.targetId] : [])));
   const current = tabs.find(t => t.active)?.targetId;
   if (current && !openerOf(current)) s.opened.add(current);
   s.tabCount = ownTabCount(tabs, s.opened);
+  return current;
 }
 
 /** Count the session's tabs as its instance lists them now. */
@@ -1705,10 +1683,20 @@ async function detachSession(s: BrowserSession, reason: string): Promise<void> {
   console.log(`[Browser] Session ${s.sessionId} stopped using the browser (${browserSessions().length} still on it)`);
 }
 
-/** Close the agent's browser: Chrome itself, and every session's use of it. */
-async function closeBrowser(reason: string): Promise<void> {
+/** How long closing a cloud browser waits for downloads still being fetched from the provider. */
+const CLOSE_DOWNLOAD_DRAIN_MS = 15_000;
+
+/**
+ * Close the agent's browser: Chrome itself, and every session's use of it.
+ * With `drainDownloads` (an agent's own close), a cloud browser's downloads
+ * still being fetched land first, any the watcher missed are fetched, and
+ * those not named yet are answered. A shutdown or a provider switch does not
+ * wait for them.
+ */
+async function closeBrowser(reason: string, options: { drainDownloads?: boolean } = {}): Promise<DownloadReport[]> {
   const { location } = browserState;
   const sessions = browserSessions();
+  const downloads = options.drainDownloads ? await downloadWatcher?.close(CLOSE_DOWNLOAD_DRAIN_MS) ?? [] : [];
   if (location === 'container') await execOwner(['close']);
   cleanupAgentBrowserDaemon();
   await stopHostBrowserIfNeeded(location);
@@ -1717,6 +1705,7 @@ async function closeBrowser(reason: string): Promise<void> {
   _setBrowserState({ active: false, cdpUrl: null, location: null });
   resetPerBrowserState();
   rejectBrowserBoundInputs(reason);
+  return downloads;
 }
 
 // A session that ended (deleted, evicted while idle, an automated turn done)
@@ -1738,6 +1727,9 @@ onBrowserSessionReleased((s, last) => {
 function urlHash(url: string): string {
   try { return new URL(url).hash; } catch { return ''; }
 }
+
+/** A document probe on a slow tab must not consume another full CLI deadline. */
+const OPEN_PROBE_TIMEOUT_MS = 2_000;
 
 // POST /browser/open - Start browser and navigate to URL
 app.post('/browser/open', async (c) => {
@@ -1767,9 +1759,7 @@ app.post('/browser/open', async (c) => {
     let switchedFrom: BrowserRuntimeLocation | null = null;
 
     let s = browserSessionOf(body.sessionId);
-    // A browser net-new to this session (it just attached: to a browser it
-    // launched, or one another session uses) is the one moment the
-    // browser-guide hint belongs on the result.
+    // An open that attached the session owns its initial preview target and guide hint.
     let launched = false;
     // A session's first open lands in the tab its instance opened on attaching.
     const attaching = !s || requiresBrowserLocationSwitch(browserState.location, location);
@@ -1807,6 +1797,8 @@ app.post('/browser/open', async (c) => {
     }
     if (!s) throw new Error('The browser session is missing');
     if (!attaching) {
+      // A viewer that lost its stream can reconnect on the next open, too.
+      broadcastBrowserEvent(true, s);
       // A tab already at this URL, unless another session is on it now (its
       // instance holds that tab: the switch would fail).
       const inUse = await currentTabs(browserSessions().filter(other => other !== s));
@@ -1834,15 +1826,28 @@ app.post('/browser/open', async (c) => {
         }
       }
     }
+    // A timed-out navigation can leave the old page in place. Compare browser document
+    // identities across the open, including redirects, without relying on the host's clock.
+    let previousDocument: Pick<PageObservation, 'url' | 'docStart'> | null = null;
+    if (!launched) {
+      const before = await observePage(s, 'JSON.stringify({url: location.href, docStart: performance.timeOrigin})', OPEN_PROBE_TIMEOUT_MS);
+      previousDocument = parseObservation(before ?? '') ?? EMPTY_OBSERVATION;
+    }
 
-    let result = await execBrowser(['open', body.url], s);
+    let result;
+    try {
+      result = await execBrowser(['open', body.url], s);
+    } finally {
+      if (launched) s.openingTargetId = undefined;
+    }
     // The session's tab was closed under it (by another session, or the
     // user): the page opens in a new tab of its own.
-    if (result.exitCode !== 0 && /tab_gone/.test(result.stdout)) {
+    const replaceClosedTab = result.exitCode !== 0 && /tab_gone/.test(result.stdout);
+    if (replaceClosedTab) {
       const opened = await prepareNewTabWindow(s);
       result = await execBrowser(['tab', 'new', body.url], s);
       await opened();
-      if (result.exitCode === 0) await noteOpenedTab(s);
+      previousDocument = null;
     }
 
     // A navigation Chrome answered with its own error page (refused
@@ -1850,23 +1855,33 @@ app.post('/browser/open', async (c) => {
     // exits non-zero, but the tab is on Chrome's error document for that
     // address, and the landing report below says so.
     const navNetError = result.exitCode !== 0 ? navigationNetError(result.stdout) : null;
-    if (result.exitCode !== 0 && !navNetError) {
+    const loadTimeoutMs = result.exitCode !== 0 ? navigationLoadTimeoutMs(result.stdout) : null;
+    if (result.exitCode !== 0 && !navNetError && loadTimeoutMs === null) {
       return c.json({ error: `${result.stdout} [location=${location}]`, success: false }, 500);
     }
 
+    // Probe the landing document once. It supplies the tool result and the URL
+    // baseline for the next action, even when a subresource held up load.
+    const observed = browserSessionOf(s.sessionId) === s
+      ? await observeNow(s, {
+        previewChars: THIN_TREE_PREVIEW_CHARS,
+        timeoutMs: loadTimeoutMs === null ? undefined : OPEN_PROBE_TIMEOUT_MS,
+      })
+      : EMPTY_OBSERVATION;
+    if (browserSessionOf(s.sessionId) !== s) {
+      return c.json({ error: 'The session stopped using this browser during navigation.', success: false }, 409);
+    }
+    if (loadTimeoutMs !== null) {
+      const issue = unconfirmedNavigation(body.url, observed, previousDocument);
+      if (issue) return c.json({ error: `${result.stdout} [location=${location}]. ${issue}`, success: false }, 500);
+    }
+    if (replaceClosedTab) await noteOpenedTab(s);
     // The daemon's count, not the one from before: the launch tabs closed
     // after the session attached, and a stale count reads as a tab more.
     await syncTabCount(s);
     s.urls.reset();
     // A new document: no tree from before it can be diffed against.
     s.trees.reset();
-    // Read the landing page once: it seeds the URL baseline so the FIRST
-    // post-action digest can distinguish "navigated" from "unchanged", and it
-    // tells the tool where the browser actually ended up — final URL, title,
-    // HTTP status, challenge wall, net error — instead of echoing the requested
-    // URL (transcript-mining theme 2: a 429, a login redirect and about:blank
-    // all used to read "Browser opened and navigating to <url>").
-    const observed = await observeNow(s, { previewChars: THIN_TREE_PREVIEW_CHARS });
     // The headless shell's error page carries no ERR_ code in its text; the
     // CLI's navigation error does.
     const page = navNetError && observed.url && (!observed.netError || observed.netError === 'net error')
@@ -1879,10 +1894,9 @@ app.post('/browser/open', async (c) => {
       const fallback = await execBrowser(['get', 'url'], s);
       if (fallback.exitCode === 0 && fallback.stdout.trim()) s.urls.observe(await addressBarUrl(s, fallback.stdout.trim()));
     }
-    broadcastBrowserEvent(true, s);
     notifyBrowserAction();
 
-    return c.json({ success: true, location, switchedFrom, page, launched });
+    return c.json({ success: true, location, switchedFrom, page, launched, ...(loadTimeoutMs !== null && { loadTimeoutMs }) });
   } catch (error: any) {
     if (error instanceof BrowserOpenRefusal) return c.json({ error: error.message }, 409);
     console.error('[Browser] Error opening browser:', error);
@@ -1908,6 +1922,7 @@ app.post('/browser/close', async (c) => {
     // awaiters unblock instead of hanging for the 24h human-input TTL behind a
     // card the user can no longer act on.
     const reason = 'The browser was closed before the user completed this request';
+    let downloads: DownloadReport[] = [];
     const othersStay = await inBrowserLifecycle(async () => {
       const s = browserSessionOf(body.sessionId);
       // Other sessions still use it: only this session lets go, and its tabs close.
@@ -1917,11 +1932,11 @@ app.post('/browser/close', async (c) => {
       }
       // The last one (or a close with no browser of this session's, as from the
       // viewer's close button after a restart): Chrome itself goes.
-      if (s || browserSessions().length === 0) await closeBrowser(reason);
+      if (s || browserSessions().length === 0) downloads = await closeBrowser(reason, { drainDownloads: true });
       return browserSessions().length > 0;
     });
 
-    return c.json({ success: true, othersStay });
+    return c.json({ success: true, othersStay, ...(downloads.length > 0 && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error closing browser:', error);
     return c.json({ error: error.message || 'Failed to close browser' }, 500);
@@ -2128,7 +2143,7 @@ app.post('/browser/click', async (c) => {
     // field is still closing (bench: Google Hotels).
     const target = s.trees.get((await tabManager.queryTabs(s.key).catch(() => [])).find(t => t.active)?.url ?? '')?.seen.get(body.ref.replace(/^@/, '')) ?? '';
     const clickedField = target === '' || /^(textbox|searchbox|combobox|textarea)\b/.test(target);
-    const { result, digest, effect, settleMs, treeDiff } = await runWithEffect(
+    const { result, digest, effect, settleMs, treeDiff, downloads } = await runWithEffect(
       s,
       (before) => {
         humanInput = useHumanInput(before);
@@ -2143,7 +2158,7 @@ app.post('/browser/click', async (c) => {
 
     const tabInfo = await detectNewTab(s);
     notifyBrowserAction();
-    return c.json({ success: true, settleMs, ...(digest && { digest }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(tabInfo && { tabInfo }), ...(humanInput ? { humanInput: true } : {}) });
+    return c.json({ success: true, settleMs, ...(digest && { digest }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(tabInfo && { tabInfo }), ...(humanInput ? { humanInput: true } : {}), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error clicking:', error);
     return c.json({ error: error.message || 'Failed to click' }, 500);
@@ -2168,7 +2183,7 @@ app.post('/browser/fill', async (c) => {
     // raise a validation message or reveal fields, and the result should say
     // so. The field's own line is left out of the tree diff — the read-back
     // below reports it.
-    const { result, digest, effect, settleMs, treeDiff, docStart } = await runWithEffect(
+    const { result, digest, effect, settleMs, treeDiff, docStart, downloads } = await runWithEffect(
       s,
       () => withRefRestore(s, body.ref, () => execBrowser(['fill', body.ref, body.value], s)),
       ACTION_POLICIES.fill,
@@ -2188,7 +2203,7 @@ app.post('/browser/fill', async (c) => {
     if (digest) s.trees.acknowledge(digest.url, body.ref, committedValue, docStart);
 
     notifyBrowserAction();
-    return c.json({ success: true, settleMs, ...(committedValue !== null && { committedValue }), ...(effect && { effect }), ...(treeDiff && { treeDiff }) });
+    return c.json({ success: true, settleMs, ...(committedValue !== null && { committedValue }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error filling:', error);
     return c.json({ error: error.message || 'Failed to fill' }, 500);
@@ -2330,7 +2345,7 @@ app.post('/browser/press', async (c) => {
       return c.json({ error: noBrowserOpen() }, 400);
     }
 
-    const { result, digest, effect, settleMs, treeDiff } = await runWithEffect(
+    const { result, digest, effect, settleMs, treeDiff, downloads } = await runWithEffect(
       s,
       () => execBrowser(['press', body.key], s),
       pressPolicy(body.key),
@@ -2342,7 +2357,7 @@ app.post('/browser/press', async (c) => {
 
     const tabInfo = await detectNewTab(s);
     notifyBrowserAction();
-    return c.json({ success: true, settleMs, ...(digest && { digest }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(tabInfo && { tabInfo }) });
+    return c.json({ success: true, settleMs, ...(digest && { digest }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(tabInfo && { tabInfo }), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error pressing key:', error);
     return c.json({ error: error.message || 'Failed to press key' }, 500);
@@ -2619,7 +2634,7 @@ app.post('/browser/select', async (c) => {
 
     const before = await readValue();
 
-    const { result, digest, effect, settleMs, treeDiff, docStart } = await runWithEffect(
+    const { result, digest, effect, settleMs, treeDiff, docStart, downloads } = await runWithEffect(
       s,
       () => withRefRestore(s, body.ref, () => execBrowser(['select', body.ref, body.value], s)),
       { ...ACTION_POLICIES.select, settleMs: SELECT_COMMIT_SETTLE_MS },
@@ -2655,7 +2670,7 @@ app.post('/browser/select', async (c) => {
     if (digest) s.trees.acknowledge(digest.url, body.ref, null, docStart);
 
     notifyBrowserAction();
-    return c.json({ success: true, committedValue: judgement.committed, settleMs, ...(effect && { effect }), ...(treeDiff && { treeDiff }) });
+    return c.json({ success: true, committedValue: judgement.committed, settleMs, ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error selecting:', error);
     return c.json({ error: error.message || 'Failed to select' }, 500);
@@ -2676,7 +2691,7 @@ app.post('/browser/hover', async (c) => {
       return c.json({ error: noBrowserOpen() }, 400);
     }
 
-    const { result, effect, settleMs, treeDiff } = await runWithEffect(
+    const { result, effect, settleMs, treeDiff, downloads } = await runWithEffect(
       s,
       () => withRefRestore(s, body.ref, () => execBrowser(['hover', body.ref], s)),
       ACTION_POLICIES.hover,
@@ -2687,7 +2702,7 @@ app.post('/browser/hover', async (c) => {
     }
 
     notifyBrowserAction();
-    return c.json({ success: true, settleMs, ...(effect && { effect }), ...(treeDiff && { treeDiff }) });
+    return c.json({ success: true, settleMs, ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error hovering:', error);
     return c.json({ error: error.message || 'Failed to hover' }, 500);
@@ -2707,8 +2722,8 @@ app.post('/browser/upload', async (c) => {
       urlsMatch: (left, right) => tabManager.urlsMatch(left, right),
     });
 
-    // Playwright's CDP attach can reset Browser.setDownloadBehavior — re-apply
-    // ours so click-triggered downloads keep landing in the workspace.
+    // Playwright's CDP connection resets Browser.setDownloadBehavior when it
+    // leaves: the download watcher sets it again.
     await reapplyDownloadBehavior();
 
     if (!result.success) {
@@ -2730,16 +2745,18 @@ app.post('/browser/download', async (c) => {
   try {
     const rawBody = await c.req.json().catch(() => ({}));
     const s = browserSessionOf(String(rawBody?.sessionId ?? ''));
+    const watcher = downloadWatcher;
     const result = await runBrowserDownload(rawBody, {
       validateSession: browserSessionRefusal,
       isBrowserActive: () => s !== null,
       getConnectionUrl: () => browserState.cdpUrl || getCdpHttpEndpoint(),
       getActiveTargetUrl: async () => (s ? (await findActivePageTarget(s))?.url ?? null : null),
       urlsMatch: (left, right) => tabManager.urlsMatch(left, right),
+      onDownloadFrame: watcher ? (frameId) => watcher.ignoreDownloadFrame(frameId) : undefined,
     });
 
-    // Playwright's CDP attach can reset Browser.setDownloadBehavior — re-apply
-    // ours so click-triggered downloads keep landing in the workspace.
+    // Playwright's CDP connection resets Browser.setDownloadBehavior when it
+    // leaves: the download watcher sets it again.
     await reapplyDownloadBehavior();
 
     if (!result.success) {
@@ -2772,7 +2789,7 @@ app.post('/browser/type', async (c) => {
     // this is what drives keystroke-listening widgets (Stripe card fields,
     // OTP boxes, typeaheads) that programmatic fill cannot. Through the
     // settle, so a suggestion list the typing opened is reported.
-    const { result, digest, effect, settleMs, treeDiff, docStart } = await runWithEffect(
+    const { result, digest, effect, settleMs, treeDiff, docStart, downloads } = await runWithEffect(
       s,
       async () => {
         if (body.ref) {
@@ -2799,7 +2816,7 @@ app.post('/browser/type', async (c) => {
     }
 
     notifyBrowserAction();
-    return c.json({ success: true, settleMs, ...(committedValue !== null && { committedValue }), ...(effect && { effect }), ...(treeDiff && { treeDiff }) });
+    return c.json({ success: true, settleMs, ...(committedValue !== null && { committedValue }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error typing:', error);
     return c.json({ error: error.message || 'Failed to type' }, 500);
@@ -2821,6 +2838,7 @@ app.post('/browser/eval', async (c) => {
     }
 
     const { script, wrapped } = prepareEvalScript(body.script);
+    const startedAt = await downloadsWatched();
     const result = await execBrowser(['eval', script], s);
 
     if (result.exitCode !== 0) {
@@ -2828,7 +2846,8 @@ app.post('/browser/eval', async (c) => {
     }
 
     notifyBrowserAction();
-    return c.json({ success: true, output: finalizeEvalOutput(result.stdout), wrapped });
+    const downloads = await downloadsSince(s, startedAt);
+    return c.json({ success: true, output: finalizeEvalOutput(result.stdout), wrapped, ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error running eval:', error);
     return c.json({ error: error.message || 'Failed to run eval' }, 500);
@@ -2866,6 +2885,7 @@ app.post('/browser/run', async (c) => {
 
     const opensTab = commands.some(command => command[0]?.toLowerCase() === 'tab' && command[1]?.toLowerCase() === 'new');
     const tabOpened = opensTab ? await prepareNewTabWindow(s) : null;
+    const startedAt = await downloadsWatched();
     const result = await execBrowser(commandArgs, s);
     await tabOpened?.();
     if (result.exitCode === 0 && closes?.closesOwnTabAt != null) await moveOffClosedTab(s, closes.closesOwnTabAt);
@@ -2924,8 +2944,9 @@ app.post('/browser/run', async (c) => {
         ? labelTabList(result.stdout, await tabsAsSeen(s))
         : result.stdout;
 
+    const downloads = await downloadsSince(s, startedAt);
     notifyBrowserAction();
-    return c.json({ success: true, output, ...(tabInfo && { tabInfo }) });
+    return c.json({ success: true, output, ...(tabInfo && { tabInfo }), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error running command:', error);
     return c.json({ error: error.message || 'Failed to run browser command' }, 500);
@@ -3759,6 +3780,8 @@ async function submitLoginForm(plan: SubmitPlan, sessionId: string): Promise<Sub
     // A submit that only shows an error message still changed the page:
     // wait for the settle like a click on a button.
     plan.submitRef ? { ...ACTION_POLICIES.click, recheck: () => true } : pressPolicy('Enter'),
+    // The login card names no downloads: the agent's next action does.
+    { reportDownloads: false },
   );
   const observation = { settleMs, ...(digest && { digest }), ...(effect && { effect }), ...(treeDiff && { treeDiff }) };
   if (activity) return { ok: true, submitted: null, activity, observation };
@@ -4158,9 +4181,21 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
   cleanupCdpScreencast(s);
 
   const generationAtDetection = browserOpenGeneration;
-  findActivePageTarget(s).then(async (target) => {
+  // The first open already knows the session's pinned tab. Asking the same
+  // daemon for it again can queue behind the navigation we want to show.
+  async function findStreamTarget() {
+    const id = s.openingTargetId;
+    if (id) return (await getAllPageTargets()).find(target => target.id === id) ?? null;
+    return findActivePageTarget(s);
+  }
+  findStreamTarget().then(async (target) => {
     if (!target) {
-      target = await recheckPageTarget(() => findActivePageTarget(s), sleep);
+      target = await recheckPageTarget(findStreamTarget, sleep);
+    }
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (browserSessionOf(s.sessionId) !== s) {
+      ws.close();
+      return;
     }
     if (!target) {
       if (

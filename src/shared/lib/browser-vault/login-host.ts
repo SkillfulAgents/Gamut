@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import type { LoginDecision, LoginRequestCall } from '@shared/lib/agent-actor/host-port'
 import { isOwnOrigin } from '@shared/lib/auth/own-origin'
 import {
@@ -64,7 +64,7 @@ export type LoginContextRead =
  * that); 502, anything else (the container unreachable or refusing the host).
  */
 export async function readLoginContext(agentSlug: string, toolUseId: string): Promise<LoginContextRead> {
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await agents.require(agentSlug)
   const request = await actor.inputs.get(toolUseId)
   const cached = loginContextSchema.safeParse(request?.kind === 'login' ? request.payload.login : undefined)
   if (cached.success) return { ok: true, context: cached.data }
@@ -139,7 +139,7 @@ export async function fillLoginInContainer(
   account?: FillAccountNote,
   options: { answer?: false } = {},
 ): Promise<{ ok: true; result: LoginFillResult } | LoginFillFailure> {
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await agents.require(agentSlug)
   const response = await actor.container.fetch('/browser/login/fill', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -208,7 +208,7 @@ export async function chooseLoginWayInContainer(input: {
   username?: string | null
 }): Promise<{ ok: true; result: LoginWayResult } | { ok: false; status: 409 | 502; error: string; browserClosed?: true }> {
   const { agentSlug, sessionId, toolUseId, context, index, by } = input
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await agents.require(agentSlug)
   const username = noteUsername(input.username)
   const response = await actor.container.fetch('/browser/login/choose', {
     method: 'POST',
@@ -258,7 +258,7 @@ export async function pickLoginWay(input: {
   const prompt = context.ways.length === 1 && !context.ways[0].clickable
   const index = 'index' in pick ? pick.index : prompt ? 0 : context.ways.findIndex((way) => way.label === pick.label)
   if (!context.ways[index]) return { ok: false, status: 400, error: 'The page offers no such way' }
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await agents.require(agentSlug)
   const claim = await actor.inputs.claim(toolUseId)
   if (!claim) return { ok: false, status: 409, error: 'This sign-in request is already being handled' }
   try {
@@ -298,7 +298,7 @@ export function answeredWayLabel(answer: unknown): string | null {
 
 /** Answer the agent's parked call with a result that fills nothing (its accounts, or a provider account to use). */
 export async function answerLoginRequest(agentSlug: string, toolUseId: string, resolution: Record<string, unknown>): Promise<boolean> {
-  const response = await agentRegistry.get(agentSlug).container.fetch(`/inputs/${encodeURIComponent(toolUseId)}/resolve`, {
+  const response = await (await agents.require(agentSlug)).container.fetch(`/inputs/${encodeURIComponent(toolUseId)}/resolve`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ value: JSON.stringify(resolution) }),
@@ -656,7 +656,7 @@ async function holdPasskeys(input: PasskeyHold): Promise<'armed' | 'held' | null
   const { agentSlug, sessionId, account, context, site } = input
   const passkeys = await readAccountPasskeys(account.id, hostnameOf(context.origin))
   if (passkeys.length === 0) return null
-  const container = agentRegistry.get(agentSlug).container
+  const container = (await agents.require(agentSlug)).container
   try {
     const state = passkeyStateSchema.safeParse(await (await container.fetch('/browser/passkey/state')).json().catch(() => null))
     if (state.success && state.data.armed && state.data.onActiveTab && passkeys.some((held) => state.data.credentialIds.includes(held.credentialId))) return 'held'

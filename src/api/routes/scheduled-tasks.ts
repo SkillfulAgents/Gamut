@@ -25,7 +25,7 @@ import {
 } from '@shared/lib/services/scheduled-task-service'
 import { promptUpdateSchema } from './trigger-prompt-schema'
 import { getSecretEnvVars } from '@shared/lib/services/secrets-service'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { withSessionStatus } from '@shared/lib/session-status'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { getSettings } from '@shared/lib/config/settings'
@@ -63,7 +63,7 @@ scheduledTasksRouter.get('/:taskId', TaskAgentRole('viewer'), async (c) => {
 scheduledTasksRouter.get('/:taskId/sessions', TaskAgentRole('viewer'), async (c) => {
   try {
     const task = c.get('scheduledTask' as never) as Awaited<ReturnType<typeof getScheduledTask>>
-    const actor = agentRegistry.get(task!.agentSlug)
+    const actor = await agents.require(task!.agentSlug)
     const sessions = await actor.sessions.byScheduledTask(task!.id)
     return c.json(withSessionStatus(sessions, await actor.live()))
   } catch (error) {
@@ -91,7 +91,7 @@ scheduledTasksRouter.delete('/:taskId', TaskAgentRole('user'), async (c) => {
         sessionId: task!.resumeSessionId,
         agentSlug: task!.agentSlug,
       })
-      await agentRegistry.get(task!.agentSlug).sessions.broadcastUpdate(task!.resumeSessionId)
+      await (await agents.require(task!.agentSlug)).sessions.broadcastUpdate(task!.resumeSessionId)
     }
 
     return c.body(null, 204)
@@ -297,7 +297,7 @@ scheduledTasksRouter.post('/:taskId/run-now', TaskAgentRole('user'), async (c) =
       return c.json({ error: 'Task is not pending' }, 400)
     }
 
-    const actor = agentRegistry.get(task.agentSlug)
+    const actor = await agents.require(task.agentSlug)
     await actor.container.start()
     const availableEnvVars = await getSecretEnvVars(task.agentSlug)
     // One read of the settings for this run. Model/effort/speed preference

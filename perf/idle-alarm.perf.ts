@@ -22,7 +22,7 @@ const AUTO_SLEEP_TIMEOUT_MS = 30 * 60 * 1000
 describe('idle alarm — small profile', () => {
   let perf: PerfApp
   let runningAgentSlugs: typeof import('@shared/lib/agent-actor').runningAgentSlugs
-  let registry: typeof import('@shared/lib/agent-actor').agentRegistry
+  let registry: typeof import('@shared/lib/agent-actor/registry').agentRegistry
 
   // Each agent's idle alarm, on its actor.
   const alarmOf = (slug: string) => (registry.get(slug) as LocalAgentActor).state.idleAlarm
@@ -32,7 +32,8 @@ describe('idle alarm — small profile', () => {
 
   beforeAll(async () => {
     perf = await bootPerfApp('small')
-    ;({ runningAgentSlugs, agentRegistry: registry } = await import('@shared/lib/agent-actor'))
+    ;({ runningAgentSlugs } = await import('@shared/lib/agent-actor'))
+    ;({ agentRegistry: registry } = await import('@shared/lib/agent-actor/registry'))
     for (const slug of perf.seeded.agentSlugs) await registry.get(slug).container.start()
   })
 

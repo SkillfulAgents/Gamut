@@ -22,16 +22,22 @@ export type FileCategory =
 /** The zip download limit and the per-file unpack limit: 5 MB as the drawer header counts sizes. */
 export const MAX_ZIP_BYTES = 5 * 1024 * 1024
 
+/** Compressed Office files are bounded before the renderer allocates its parser and expanded workbook or document. */
+export const MAX_OFFICE_BYTES = 32 * 1024 * 1024
+
 /** The renderer that can show a file in the preview drawer. */
 export type PreviewKind =
+  | 'docx'
   | 'markdown'
   | 'html'
   | 'csv'
+  | 'xlsx'
   | 'text'
   | 'image'
   | 'video'
   | 'audio'
   | 'pdf'
+  | 'pptx'
   | 'archive'
 
 interface FileTypeGroup {
@@ -52,7 +58,8 @@ interface FileTypeGroup {
  */
 const FILE_TYPES: readonly FileTypeGroup[] = [
   { category: 'document', preview: 'pdf', exts: ['pdf'] },
-  { category: 'document', exts: ['doc', 'docx', 'odt', 'fodt', 'rtf', 'pages', 'epub', 'wpd', 'wps', 'tex'] },
+  { category: 'document', preview: 'docx', exts: ['docx'] },
+  { category: 'document', exts: ['doc', 'odt', 'fodt', 'rtf', 'pages', 'epub', 'wpd', 'wps', 'tex'] },
 
   { category: 'text', preview: 'markdown', exts: ['md', 'markdown'] },
   {
@@ -91,9 +98,11 @@ const FILE_TYPES: readonly FileTypeGroup[] = [
   { category: 'shell', preview: 'text', exts: ['sh', 'bash', 'zsh', 'fish', 'bat', 'cmd', 'ps1'] },
 
   { category: 'spreadsheet', preview: 'csv', exts: ['csv', 'tsv'] },
-  { category: 'spreadsheet', exts: ['xls', 'xlsx', 'xlsm', 'xlr', 'ods', 'fods', 'numbers'] },
+  { category: 'spreadsheet', preview: 'xlsx', exts: ['xlsx'] },
+  { category: 'spreadsheet', exts: ['xls', 'xlsm', 'xlr', 'ods', 'fods', 'numbers'] },
 
-  { category: 'presentation', exts: ['ppt', 'pptx', 'odp', 'fodp', 'key'] },
+  { category: 'presentation', preview: 'pptx', exts: ['pptx'] },
+  { category: 'presentation', exts: ['ppt', 'odp', 'fodp', 'key'] },
 
   // HEIC/HEIF are converted to JPEG by the authenticated inline-file route;
   // every other format in this group is decoded directly by Chromium.

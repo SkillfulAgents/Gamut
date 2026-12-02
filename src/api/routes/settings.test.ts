@@ -374,8 +374,8 @@ describe('settings route', () => {
     app = createApp()
   })
 
-  async function putSettings(body: Record<string, unknown>): Promise<Response> {
-    return app.request('http://localhost/api/settings', {
+  async function putSettings(body: Record<string, unknown>, path = '/api/settings'): Promise<Response> {
+    return app.request(path, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -932,23 +932,23 @@ describe('settings route', () => {
   // =========================================================================
   describe('cannot change runner while agents running', () => {
     it('returns 409 when changing containerRunner while agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
       mockRunningAgentSlugs.mockResolvedValue(['agent-1', 'agent-2'])
 
       const res = await putSettings({
         container: { containerRunner: 'podman' },
-      })
+      }, '/api/settings?runningAgents=omit')
 
       expect(res.status).toBe(409)
       const body = await res.json()
       expect(body.error).toContain('Cannot change container runner')
       expect(body.runningAgents).toEqual(['agent-1', 'agent-2'])
+      expect(mockRunningAgentSlugs).toHaveBeenCalledOnce()
+      expect(mockHasRunningAgents).not.toHaveBeenCalled()
       // updateSettings should NOT have been called
       expect(mockUpdateSettings).not.toHaveBeenCalled()
     })
 
     it('returns 409 when changing resourceLimits while agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
       mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       const res = await putSettings({
@@ -960,8 +960,6 @@ describe('settings route', () => {
     })
 
     it('allows changing containerRunner when no agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(false)
-
       const res = await putSettings({
         container: { containerRunner: 'podman' },
       })
@@ -971,7 +969,7 @@ describe('settings route', () => {
     })
 
     it('allows changing same containerRunner value while agents running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       // Setting the same value as current should be allowed
       const res = await putSettings({
@@ -983,7 +981,7 @@ describe('settings route', () => {
     })
 
     it('allows a partial resource-limit patch whose merged result is unchanged', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       const res = await putSettings({
         container: { resourceLimits: { cpu: 2 } },
@@ -994,14 +992,34 @@ describe('settings route', () => {
     })
 
     it('allows changing non-restricted settings while agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       const res = await putSettings({
         container: { agentImage: 'new-image:v2' },
-      })
+      }, '/api/settings?runningAgents=omit')
 
       expect(res.status).toBe(200)
-      expect(mockUpdateSettings).toHaveBeenCalledOnce()
+      expect(await res.json()).not.toHaveProperty('hasRunningAgents')
+      expect(mockRunningAgentSlugs).not.toHaveBeenCalled()
+      expect(mockHasRunningAgents).not.toHaveBeenCalled()
+    })
+
+    it('skips the fleet check for the settings poll', async () => {
+      const res = await app.request('/api/settings?runningAgents=omit')
+      expect(res.status).toBe(200)
+      expect(await res.json()).not.toHaveProperty('hasRunningAgents')
+      expect(mockRunningAgentSlugs).not.toHaveBeenCalled()
+      expect(mockHasRunningAgents).not.toHaveBeenCalled()
+    })
+
+    it('asks the actors on each Runtime tab check without reading settings', async () => {
+      for (const running of [true, false]) {
+        mockHasRunningAgents.mockResolvedValueOnce(running)
+        const res = await app.request('/api/settings?runningAgents=only')
+        expect(await res.json()).toEqual({ hasRunningAgents: running })
+      }
+      expect(mockHasRunningAgents).toHaveBeenCalledTimes(2)
+      expect(mockGetSettings).not.toHaveBeenCalled()
     })
   })
 

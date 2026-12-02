@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('test-agent'))
+
 const { ENDPOINT_ID } = vi.hoisted(() => ({ ENDPOINT_ID: 'whep_11111111-2222-4333-8444-555555555555' }))
 
 // ============================================================================

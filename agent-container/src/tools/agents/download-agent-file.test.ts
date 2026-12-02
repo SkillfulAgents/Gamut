@@ -37,7 +37,7 @@ describe('download_agent_file', () => {
       slug: 'callee',
       sessionId: 'session',
       deliveryId: 'delivery',
-    })
+    }, {})
     expect(result).toEqual({ path: '/workspace/downloads/x-agent/callee/report.bin', bytes: 4 })
     expect(await fs.promises.readFile(path.join(workspace, 'downloads/x-agent/callee/report.bin'))).toEqual(Buffer.from(bytes))
   })

@@ -14,7 +14,7 @@ import {
   _resetAgentRegistryForTest,
   agentRegistry,
   createAgentRegistry as createRegistryOver,
-  initializeAgentRegistry,
+  initializeAgentActors,
   isAgentRegistryInitialized,
   reinstallAgentRegistry,
   type CreateAgentActor,
@@ -491,7 +491,7 @@ describe('createAgentRegistry', () => {
         headers: { 'x-forwarded': 'yes', 'x-host': '1' },
       })
       expect(fake.runtimes.get('a')?.getCachedInfo).toHaveBeenCalledTimes(1)
-      expect(fake.client.getWebSocketBaseUrl).toHaveBeenCalledWith(4321)
+      expect(fake.client.getWebSocketBaseUrl).toHaveBeenCalledWith(4321, '/browser/stream')
     })
 
     it('container.webSocketTarget has none while the container is not running', async () => {
@@ -737,7 +737,7 @@ describe('createAgentRegistry', () => {
       // As the dev server boots: the registry over the code that makes the actors.
       const before: CreateAgentActor = (slug) => new LocalAgentActor(slug, fake.deps, states)
       _resetAgentRegistryForTest()
-      initializeAgentRegistry(before)
+      initializeAgentActors(before)
       const actor = agentRegistry.get('a') as LocalAgentActor
       await actor.inputs.register({ id: 'q1', kind: 'question', scope: { sessionId: 's' }, blocking: true, payload: {} } as never)
 
@@ -747,7 +747,7 @@ describe('createAgentRegistry', () => {
       expect(isAgentRegistryInitialized(before)).toBe(true)
       expect(isAgentRegistryInitialized(edited)).toBe(false)
       // The entry point's call is not what swaps it: a repeat call does nothing.
-      initializeAgentRegistry(edited)
+      initializeAgentActors(edited)
       expect(isAgentRegistryInitialized(edited)).toBe(false)
 
       reinstallAgentRegistry(edited)

@@ -19,6 +19,9 @@ const mockMarkTaskExecuted = vi.fn()
 const mockUpdateNextExecution = vi.fn()
 const mockRecordTaskSkip = vi.fn()
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('background-bash-premature-idle'))
+
 vi.mock('@shared/lib/services/session-activity', () => ({
   recordSessionActivity: vi.fn(),
   recordProvisionalSessionActivity: (_store: unknown, _id: string, at: number) => ({ recordedAtMs: at, previousMs: null }),
@@ -116,7 +119,7 @@ vi.mock('@shared/lib/utils/file-storage', () => ({
   getSessionJsonlPath: (_agentSlug: string, _sessionId: string) => '/nonexistent/session.jsonl',
 }))
 
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import type { LocalAgentActor } from '@shared/lib/agent-actor/local-agent-actor'
 import { drain } from '@shared/lib/agent-actor/testing/drain'
 import { taskScheduler } from './task-scheduler'

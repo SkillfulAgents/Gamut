@@ -46,8 +46,7 @@ import { userHasMinRoleOnAgent } from '@shared/lib/services/agent-acl-role'
 import { db } from '@shared/lib/db'
 import { user as userTable, volumeDefinitions } from '@shared/lib/db/schema'
 // The catalog and registry leaves, not the actor package index (see middleware/auth.ts).
-import { agentCatalog } from '@shared/lib/agent-actor/agent-catalog'
-import { agentRegistry } from '@shared/lib/agent-actor/registry'
+import { agents } from '@shared/lib/agent-actor/agent-catalog'
 import { normalizeWorkspacePath } from '@shared/lib/agent-actor/workspace-path'
 import type { AgentRole } from '@shared/lib/types/agent'
 import { getVisibleVolumeDefinition, openVolumeDefinition, type VolumeViewer } from '@shared/lib/services/volume-service'
@@ -173,7 +172,7 @@ async function principalFor(userId: string, now: number): Promise<Principal> {
 
 /** The agent's canonical slug, once the principal holds at least `minRole` on it. */
 async function requireAgentRole(principal: Principal, agentSlug: string, minRole: AgentRole): Promise<string> {
-  const agent = await agentCatalog.resolveRecord(agentSlug)
+  const agent = await agents.resolveRecord(agentSlug)
   if (!agent) throw NOT_FOUND()
   if (principal.account) {
     // The AgentRead / AgentUser rule itself: an admin passes, anyone else needs the role.
@@ -435,7 +434,7 @@ export async function storeSignedUpload(
     }
   }
 
-  const files = agentRegistry.get(agentSlug).files
+  const files = (await agents.require(agentSlug)).files
   let uploadPath: string
   let size: number
   try {

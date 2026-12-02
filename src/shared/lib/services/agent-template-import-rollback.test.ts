@@ -14,7 +14,8 @@ let testDb: ReturnType<typeof drizzle>
 let sqlite: InstanceType<typeof Database>
 vi.mock('@shared/lib/db', () => ({ get db() { return testDb } }))
 
-import { agentCatalog, agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { createZipBuffer } from '@shared/lib/utils/zip'
 import { createAgentFromExistingWorkspace } from './agent-service'
 import { importAgentFromTemplate } from './agent-template-service'
@@ -45,7 +46,7 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 afterEach(async () => {
-  for (const slug of await agentCatalog.list()) await agentRegistry.evict(slug)
+  for (const { slug } of await agents.list()) await agentRegistry.evict(slug)
   sqlite.close()
   vi.unstubAllEnvs()
   fs.rmSync(testDir, { recursive: true, force: true })
@@ -58,7 +59,7 @@ describe.each(['template', 'full'] as const)('failed %s import cleanup', (mode) 
     const existing = await createAgentFromExistingWorkspace('Existing agent')
     const existingFile = path.join(testDir, 'agents', existing.slug, 'workspace', 'keep.txt')
     fs.writeFileSync(existingFile, 'KEEP_EXISTING_AGENT')
-    const before = await agentCatalog.list()
+    const before = (await agents.list()).map((agent) => agent.slug)
     const zip = await createZipBuffer({
       'AGENTS.md': instructions,
       'good.txt': 'EXTRACTED_BEFORE_FAILURE',
@@ -70,7 +71,7 @@ describe.each(['template', 'full'] as const)('failed %s import cleanup', (mode) 
     await expect(importAgentFromTemplate(source === 'buffer' ? zip : { filePath: zipPath }, undefined, mode))
       .rejects.toThrow(/invalid path|ENAMETOOLONG/i)
 
-    expect(await agentCatalog.list()).toEqual(before)
+    expect((await agents.list()).map((agent) => agent.slug)).toEqual(before)
     expect(fs.readdirSync(path.join(testDir, 'agents'))).toEqual(before)
     expect(fs.readFileSync(existingFile, 'utf8')).toBe('KEEP_EXISTING_AGENT')
     expect(stopContainer).toHaveBeenCalledTimes(1)
@@ -84,7 +85,7 @@ describe.each(['template', 'full'] as const)('failed %s import cleanup', (mode) 
 
     await expect(importAgentFromTemplate(zip, undefined, mode)).rejects.toThrow('finalization failed')
 
-    expect(await agentCatalog.list()).toEqual([])
+    expect((await agents.list()).map((agent) => agent.slug)).toEqual([])
     expect(stopContainer).toHaveBeenCalledTimes(1)
   })
 
@@ -102,7 +103,7 @@ describe.each(['template', 'full'] as const)('failed %s import cleanup', (mode) 
       cause: expect.objectContaining({ code: 'invalid-path' }),
     })
 
-    const slugs = await agentCatalog.list()
+    const slugs = (await agents.list()).map((agent) => agent.slug)
     expect(slugs).toHaveLength(1)
     expect(fs.readFileSync(path.join(testDir, 'agents', slugs[0], 'workspace', 'good.txt'), 'utf8'))
       .toBe('PRESERVE_WHILE_CONTAINER_STATE_IS_UNKNOWN')
@@ -111,7 +112,7 @@ describe.each(['template', 'full'] as const)('failed %s import cleanup', (mode) 
   it('keeps a successfully imported agent and its complete contents', async () => {
     const zip = await createZipBuffer({ 'AGENTS.md': instructions, 'good.txt': 'COMPLETE' })
     const agent = await importAgentFromTemplate(zip, undefined, mode)
-    expect(await agentCatalog.list()).toEqual([agent.slug])
+    expect((await agents.list()).map((agent) => agent.slug)).toEqual([agent.slug])
     expect(fs.readFileSync(path.join(testDir, 'agents', agent.slug, 'workspace', 'good.txt'), 'utf8')).toBe('COMPLETE')
     expect(stopContainer).not.toHaveBeenCalled()
   })

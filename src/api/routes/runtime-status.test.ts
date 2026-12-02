@@ -21,13 +21,14 @@ vi.mock('@shared/lib/db', async (importOriginal) => ({
 }))
 vi.mock('@shared/lib/agent-actor', () => ({
   containerHost: { getReadiness: () => ({ status: 'READY' }) },
-  hasRunningAgents: async () => false,
+  hasRunningAgents: vi.fn(async () => true),
 }))
 vi.mock('@shared/lib/startup', () => ({ getServicesInitError: () => null }))
 
 import { getSettings, mutateSettings, type AppSettings } from '@shared/lib/config/settings'
 import { llmConnections, user } from '@shared/lib/db/schema'
 import { resolveGlobalSelection, type ConnectionRow } from '@shared/lib/llm-provider/connections'
+import { hasRunningAgents } from '@shared/lib/agent-actor'
 import runtimeStatusRoutes from './runtime-status'
 
 const app = new Hono().route('/runtime-status', runtimeStatusRoutes)
@@ -62,10 +63,10 @@ async function connection(id: string, options: { userId?: string | null; apiKey?
 
 const setSettings = (change: (s: AppSettings) => void) => mutateSettings(change)
 
-async function status(): Promise<{ apiKeyConfigured: boolean }> {
-  const response = await app.request('/runtime-status')
+async function status(path = '/runtime-status?runningAgents=omit'): Promise<{ apiKeyConfigured: boolean; hasRunningAgents?: boolean }> {
+  const response = await app.request(path)
   expect(response.status).toBe(200)
-  return await response.json() as { apiKeyConfigured: boolean }
+  return response.json()
 }
 
 beforeEach(async () => {
@@ -80,6 +81,13 @@ afterEach(async () => {
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
   await handle.close()
+})
+
+it('skips the fleet check for window polls and preserves the full response for older clients', async () => {
+  expect(await status()).not.toHaveProperty('hasRunningAgents')
+  expect(hasRunningAgents).not.toHaveBeenCalled()
+  expect((await status('/runtime-status')).hasRunningAgents).toBe(true)
+  expect(hasRunningAgents).toHaveBeenCalledOnce()
 })
 
 interface State {

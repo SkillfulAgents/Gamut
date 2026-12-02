@@ -8,6 +8,9 @@ import type { IntegrationInputContext } from '../agent-integrations/types'
 
 // ── Test helpers ────────────────────────────────────────────────────────
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('test-agent'))
+
 function createManagedConnector(overrides?: Partial<ManagedConnector>): ManagedConnector {
   const connector = new MockChatAgentIntegration()
   return {

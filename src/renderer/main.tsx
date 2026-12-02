@@ -16,10 +16,9 @@ installAmbientAnimationPause()
 // Precaching service worker, web production only. __WEB__ is false in every
 // Electron build (dead-code-stripped; file:// can't host a SW anyway) and dev
 // is excluded so the Vite dev server is never shadowed by a stale cache. The
-// SW (built by vite-plugin-pwa in vite.config.ts) precaches the full hashed
-// asset set in the background: lazy route chunks stay warm for offline/flaky
-// networks, and deploys swap in as one atomic set. Registered after `load` so
-// it never competes with boot-critical fetches.
+// SW (built by vite-plugin-pwa in vite.config.ts) precaches the shell and its
+// lazy routes in the background. Office files load their rendering engine on
+// demand. Registration waits for `load` to avoid competing with the initial page load.
 if (__WEB__ && import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch((error) => {

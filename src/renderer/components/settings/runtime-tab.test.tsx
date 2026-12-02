@@ -34,7 +34,6 @@ const mockSettings = {
       },
     ],
     runtimeReadiness: { status: 'READY', message: 'Ready' },
-    hasRunningAgents: false,
     customEnvVars: {},
     dataDir: '/tmp/superagent',
     app: {
@@ -52,6 +51,8 @@ const mockUpdateSettings = {
   isPending: false,
   error: null as { error: string } | null,
 }
+
+const mockRunningAgents = { data: false as boolean | undefined, isError: false }
 
 const mockStartRunner = {
   mutateAsync: vi.fn(),
@@ -77,6 +78,7 @@ const mockRefreshAvailability = {
 vi.mock('@renderer/hooks/use-settings', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@renderer/hooks/use-settings')>()),
   useSettings: () => mockSettings,
+  useHasRunningAgents: () => mockRunningAgents,
   useUpdateSettings: () => mockUpdateSettings,
   useStartRunner: () => mockStartRunner,
   useRestartRunner: () => mockRestartRunner,
@@ -86,6 +88,8 @@ vi.mock('@renderer/hooks/use-settings', async (importOriginal) => ({
 describe('RuntimeTab', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockRunningAgents.data = false
+    mockRunningAgents.isError = false
     mockSettings.data.container.containerRunner = 'docker'
     mockSettings.data.container.agentImage = 'ghcr.io/skillfulagents/superagent-agent-container-base:latest'
     mockSettings.data.container.runtimeSettings = {}
@@ -104,6 +108,26 @@ describe('RuntimeTab', () => {
     ]
     mockUpdateSettings.isPending = false
     mockUpdateSettings.error = null
+  })
+
+  it.each([undefined, true, false])('locks runner and resource controls until the fleet is stopped (running=%s)', (running) => {
+    mockRunningAgents.data = running
+    renderWithProviders(<RuntimeTab />)
+    for (const name of ['Container runtime', 'CPU limit per agent', 'Memory limit per agent']) {
+      const control = screen.getByRole('combobox', { name })
+      if (running === false) expect(control).toBeEnabled()
+      else expect(control).toBeDisabled()
+    }
+    const warning = screen.queryByText(/Some settings cannot be changed while agents are running/)
+    expect(warning !== null).toBe(running === true)
+  })
+
+  it('explains the locked controls when the status check fails', () => {
+    mockRunningAgents.data = undefined
+    mockRunningAgents.isError = true
+    renderWithProviders(<RuntimeTab />)
+    expect(screen.getByText(/Couldn’t check whether agents are running/)).toBeVisible()
+    expect(screen.getByRole('combobox', { name: 'Container runtime' })).toBeDisabled()
   })
 
   it('disables save when agent image is blank', async () => {

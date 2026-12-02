@@ -212,6 +212,41 @@ describe('browser_open location', () => {
   })
 })
 
+describe('browser_open load timeout', () => {
+  const open = async (page: Record<string, unknown>) => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      page: { url: 'https://app.example/home', title: 'Home', httpStatus: 200, ...page },
+      location: 'host', loadTimeoutMs: 25_000,
+    })))
+    const tool = createBrowserTools(() => 'session').find(candidate => candidate.name === 'browser_open') as any
+    return tool.handler({ url: 'https://app.example/' })
+  }
+
+  it.each(['interactive', 'loading'])('reports readable content on a %s page', async readyState => {
+    const result = await open({ readyState, interactive: 3, textChars: 54 })
+    expect(result.isError).toBeUndefined()
+    const text = result.content[0].text
+    expect(text).toContain('timed out after 25s')
+    expect(text).toContain('https://app.example/home')
+    expect(text).toContain('HTTP 200')
+    expect(text).toContain('3 visible controls and 54 characters of visible text')
+    expect(text).toContain(`page still ${readyState}`)
+    expect(text).toContain('browser_snapshot')
+  })
+
+  it('reports a document that completed between the deadline and the probe', async () => {
+    const result = await open({ readyState: 'complete' })
+    expect(result.isError).toBeUndefined()
+    expect(result.content[0].text).toContain('The document is now complete.')
+  })
+
+  it('reports a Chrome error document as a failed open', async () => {
+    const result = await open({ readyState: 'complete', httpStatus: 0, netError: 'ERR_CONNECTION_REFUSED' })
+    expect(result.isError).toBe(true)
+    expect(result.content[0].text).toContain('site unreachable (ERR_CONNECTION_REFUSED)')
+  })
+})
+
 describe('browser guide hint frequency', () => {
   afterEach(() => vi.unstubAllGlobals())
 

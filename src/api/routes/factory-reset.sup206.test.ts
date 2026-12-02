@@ -80,13 +80,9 @@ const mockActors = new Map<string, MockActor>()
 
 vi.mock('@shared/lib/agent-actor/agent-catalog', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@shared/lib/agent-actor/agent-catalog')>()),
-  agentCatalog: { list: async () => [...mockActors.keys()] },
+  agents: { list: async () => [...mockActors].map(([slug, actor]) => ({ slug, ...actor })) },
 }))
 
-vi.mock('@shared/lib/agent-actor/registry', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@shared/lib/agent-actor/registry')>()),
-  agentRegistry: { get: (slug: string) => mockActors.get(slug) },
-}))
 
 vi.mock('@shared/lib/container/client-factory', () => ({
   checkAllRunnersAvailability: vi.fn().mockResolvedValue([]),

@@ -372,7 +372,7 @@ describe('ModelFamilyList', () => {
   })
 
   it('ranks the Platform Google rows in Google\'s own order, not by price', () => {
-    // Neon's output rate ($15) is above Carbon's intro rate ($10), so price alone would put Neon first.
+    // Argon's output rate ($20) equals Carbon's and is above Neon's ($15), so price alone would put Argon above Neon.
     const { container } = render(
       <ModelFamilyList catalog={getProviderCatalog('platform')} value="gemini-4-carbon" onPick={vi.fn()} />,
     )

@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { AgentRead } from '../middleware/auth'
-import { agentRegistry, WorkspaceFileError } from '@shared/lib/agent-actor'
+import { agents, WorkspaceFileError } from '@shared/lib/agent-actor'
 import { transformMessages } from '@shared/lib/utils/message-transform'
 import { streamJsonArrayResponse } from '../stream-json-array'
 
@@ -24,7 +24,7 @@ workflowRoutes.get('/:id/sessions/:sessionId/workflows/:runId/tree', AgentRead()
       return c.json({ error: 'Invalid workflow run id' }, 400)
     }
 
-    const tree = await agentRegistry.get(agentSlug).sessions.workflowTree(sessionId, runId)
+    const tree = await (await agents.require(agentSlug)).sessions.workflowTree(sessionId, runId)
     if (!tree) {
       return c.json({ error: 'Workflow run not found' }, 404)
     }
@@ -53,8 +53,7 @@ workflowRoutes.get(
         return c.json({ error: 'Invalid workflow run or agent id' }, 400)
       }
 
-      const entries = (await agentRegistry
-        .get(agentSlug)
+      const entries = (await (await agents.require(agentSlug))
         .sessions.workflowAgentTranscript(sessionId, runId, workflowAgentId)) as any[]
       const messageEntries = entries.filter((e) => e.type === 'user' || e.type === 'assistant')
       const transformed = transformMessages(messageEntries)
