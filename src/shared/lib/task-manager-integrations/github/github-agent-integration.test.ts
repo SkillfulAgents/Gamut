@@ -20,6 +20,7 @@ import { createAgentIntegration, deleteAgentIntegration, getAgentIntegration } f
 import { GitHubAgentIntegration } from './github-agent-integration'
 import { configured, body, comment, delivery } from './test-fixtures'
 import { readGitHubIntegration, updateGitHubConfig } from './store'
+import { IntegrationNeedsAttentionError } from '../../agent-integrations/agent-integration'
 const relay = createFakeWebhookRelay()
 let connections: IntegrationRelays
 let integration: GitHubAgentIntegration
@@ -114,6 +115,11 @@ it('stops old callbacks after reauthorization and contains deletion failures', a
   await deleteAgentIntegration(id)
   expect([...(await send()).values()]).toEqual(['retry'])
   expect(events).toEqual([])
+})
+it('asks for a person when its authorization is gone', async () => {
+  await updateGitHubConfig(id, value => ({ ...value, authorizationError: 'GitHub access was removed. Reconnect this integration.' }))
+  await integration.disconnect()
+  await expect(connect()).rejects.toBeInstanceOf(IntegrationNeedsAttentionError)
 })
 it('turns signed installation removal into reconnect-needed through the shared lifecycle', async () => {
   await send([delivery({ action: 'deleted', installation: { id: 456 } }, 'installation')])
