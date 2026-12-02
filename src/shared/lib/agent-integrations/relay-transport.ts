@@ -90,7 +90,7 @@ export async function releaseIntegrationTransport(record: AgentIntegrationRecord
   } catch {
     return
   }
-  if (!relay) return
+  if (!relay || relay.managedBy === 'directory') return
   try {
     if (await endpointSharedWith(relay.endpointId, record.id)) return
     await disableIntegrationRelay(relay)

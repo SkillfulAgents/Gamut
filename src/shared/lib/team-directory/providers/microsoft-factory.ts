@@ -1,0 +1,147 @@
+import { z } from 'zod'
+import { PNG } from 'pngjs'
+import jpeg from 'jpeg-js'
+import { factoryRelay, configureBlueprint } from '../../chat-integrations/teams-factory-blueprint'
+import { teamsFactoryPackage } from '../../chat-integrations/teams-factory-package'
+import { factoryPackageIcons } from '../../chat-integrations/teams-factory-icons'
+import { imageDimensions } from '../../utils/image-dimensions'
+import { DirectoryConnectError, type AgentIdentityProvisioner, type ProvisioningMode, type StoredDirectoryConnection } from '../types'
+import { microsoftClientToken, microsoftCredentialsSchema, MicrosoftHttpError, microsoftRequest } from './microsoft-api'
+import { createFactoryAgent, factorySetupSchema, factoryCheckpointSchema } from './microsoft-factory-create'
+
+const e7 = '9a18296a-025f-4e37-9ffa-30bf8d1ce775'
+const frontier = '304b93a3-b1f1-427f-aa02-da21e7c7d675'
+const docs = 'https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/agentic-identity/agent-factory/setup'
+const admin = 'https://admin.cloud.microsoft/#/agents/all'
+const skuList = z.object({ value: z.array(z.object({
+  skuId: z.uuid().toLowerCase(), capabilityStatus: z.string(), consumedUnits: z.number(), prepaidUnits: z.object({ enabled: z.number() }),
+})) })
+export const factoryCredentialsSchema = microsoftCredentialsSchema.extend({ ...factorySetupSchema.shape, mode: z.literal('factory') })
+export type FactoryCredentials = z.infer<typeof factoryCredentialsSchema>
+const factoryInput = factorySetupSchema.omit({ tenantId: true }).extend({
+  mode: z.literal('factory'), managedIdentityClientId: z.uuid().optional(), blueprintSecret: z.string().min(1).optional(),
+}).refine(input => !!input.managedIdentityClientId !== !!input.blueprintSecret, 'Enter a managed identity client ID or a development blueprint secret.')
+
+export const factoryMode: ProvisioningMode = {
+  id: 'factory', label: 'Agent Factory (Frontier)', usesBrowser: false,
+  description: 'Create searchable Agentic Users with one Microsoft 365 blueprint.',
+  fields: [
+    { key: 'blueprintId', label: 'Blueprint application (client) ID' },
+    { key: 'domain', label: 'Verified tenant domain', placeholder: 'contoso.onmicrosoft.com' },
+    { key: 'sponsorId', label: 'Directory sponsor object ID' },
+    { key: 'usageLocation', label: 'License usage location', placeholder: 'US' },
+    { key: 'managedIdentityClientId', label: 'Federated managed identity client ID', optional: true },
+    { key: 'blueprintSecret', label: 'Blueprint client secret (local development)', secret: true, optional: true },
+  ],
+  steps: [
+    'In Microsoft 365 admin center, open Agents → Overview and enroll in the Agent 365 Frontier program. Check Billing → Licenses for your Microsoft 365 E7 license and available Frontier seats.',
+    'Register a dedicated blueprint for this Gamut workspace with the Agent 365 CLI. Configure an Azure managed identity for a hosted deployment or a blueprint secret for local development.',
+    'Use a sponsor from this tenant. Saving shows the messaging endpoint and package to activate with your administrator.',
+  ], setupLink: { label: 'Microsoft Agent Factory setup', href: docs },
+}
+
+export async function availableFactorySeats(token: string) {
+  let result: z.infer<typeof skuList>
+  try { result = skuList.parse(await microsoftRequest('graph', token, '/subscribedSkus?$select=skuId,capabilityStatus,consumedUnits,prepaidUnits')) }
+  catch (error) {
+    if (error instanceof MicrosoftHttpError && error.status === 403) throw new DirectoryConnectError('Grant the directory application Microsoft Graph LicenseAssignment.Read.All to check Frontier licenses.')
+    throw error
+  }
+  const active = result.value.filter(sku => sku.capabilityStatus === 'Enabled')
+  if (!active.some(sku => sku.skuId === e7 && sku.prepaidUnits.enabled > 0) || !active.some(sku => sku.skuId === frontier)) {
+    throw new DirectoryConnectError('Agent Factory requires an enrolled Microsoft 365 tenant with an E7 license and a Frontier license pool. Check Agents → Overview and Billing → Licenses.')
+  }
+  return active.filter(sku => sku.skuId === frontier).reduce((total, sku) => total + Math.max(0, sku.prepaidUnits.enabled - sku.consumedUnits), 0)
+}
+
+export async function configureFactory(input: unknown, directory: StoredDirectoryConnection<unknown>) {
+  const settings = factoryInput.parse(input)
+  const client = microsoftCredentialsSchema.parse(directory.credentials)
+  if (client.tenantId !== directory.tenantId) throw new DirectoryConnectError('This application belongs to another directory.')
+  const credentials = factoryCredentialsSchema.parse({ ...settings, ...client })
+  const token = await microsoftClientToken(client)
+  await availableFactorySeats(token)
+  // The appId is the blueprint's public identifier. The tenant domain and sponsor must belong to this directory.
+  const [blueprint, organization, sponsor] = await Promise.all([
+    microsoftRequest('graph', token, "/applications(appId='" + credentials.blueprintId + "')/microsoft.graph.agentIdentityBlueprint?$select=appId"),
+    microsoftRequest('graph', token, '/organization?$select=verifiedDomains'),
+    microsoftRequest('graph', token, '/users/' + settings.sponsorId + '?$select=id,accountEnabled,userType'),
+  ])
+  if (z.object({ appId: z.uuid().toLowerCase() }).parse(blueprint).appId !== credentials.blueprintId ||
+    !z.object({ value: z.array(z.object({ verifiedDomains: z.array(z.object({ name: z.string().toLowerCase() })) })) }).parse(organization).value
+      .some(org => org.verifiedDomains.some(domain => domain.name === credentials.domain)) ||
+    !z.object({ id: z.literal(settings.sponsorId), accountEnabled: z.literal(true), userType: z.literal('Member') }).safeParse(sponsor).success) {
+    throw new DirectoryConnectError('Check the blueprint, verified domain and active member sponsor in this tenant.')
+  }
+  await configureBlueprint(credentials, settings.managedIdentityClientId
+    ? { managedIdentityClientId: settings.managedIdentityClientId } : { clientSecret: settings.blueprintSecret! })
+  return credentials
+}
+
+async function setAvatar(token: string, userId: string, icon?: Uint8Array) {
+  if (!icon) return false
+  const bytes = Buffer.from(icon)
+  const dimensions = imageDimensions(bytes)
+  if (!dimensions || dimensions.width !== dimensions.height || dimensions.width > 512 || bytes.length > 1_048_576) return false
+  try {
+    const data = jpeg.encode(PNG.sync.read(bytes), 90).data
+    await microsoftRequest('graph', token, '/users/' + userId + '/photo/$value', {
+      method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: new Uint8Array(data),
+    })
+    return true
+  } catch (error) {
+    if (error instanceof MicrosoftHttpError && [400, 403, 404].includes(error.status)) return false
+    throw error
+  }
+}
+
+export function factoryProvisioner(credentials: FactoryCredentials): AgentIdentityProvisioner {
+  return {
+    async details() {
+      return { mode: 'factory', packageName: 'gamut-agent-factory.zip', values: [
+        { label: 'Blueprint messaging endpoint', value: (await factoryRelay(credentials)).url },
+      ], links: [
+        { label: 'Set the blueprint messaging endpoint', href: 'https://dev.teams.microsoft.com/tools/agent-blueprint/' + credentials.blueprintId + '/configuration' },
+        { label: 'Upload the package and activate the factory for your authorized creators', href: admin },
+      ] }
+    },
+    downloadPackage: () => teamsFactoryPackage(credentials.blueprintId, factoryPackageIcons),
+    sharedRelay: () => factoryRelay(credentials),
+    async createApp({ name, operation, icon, webhookUrl }) {
+      if (!operation) throw new DirectoryConnectError('Agent Factory requires a saved provisioning operation.')
+      if (webhookUrl !== (await factoryRelay(credentials)).url) throw new DirectoryConnectError('Resume this operation with its original blueprint callback.')
+      const token = await microsoftClientToken(credentials)
+      if (!Object.keys(operation.record).length && await availableFactorySeats(token) === 0) throw new DirectoryConnectError('All Frontier licenses have been assigned. Free a seat or add licenses before creating another agent.')
+      const app = await createFactoryAgent(credentials, name, token, operation)
+      const { identity } = app
+      return { app, config: { factory: identity, tenantId: identity.tenantId, appId: identity.agentClientId, deliveryMode: 'https' },
+        installMode: 'external', publicationStatus: 'published', workloadStatus: 'onboarding', settingsUrl: admin,
+        installUrl: 'https://teams.microsoft.com/l/chat/0/0?' + new URLSearchParams({ users: app.upn, tenantId: identity.tenantId }),
+        iconSet: await setAvatar(token, identity.agentUserId, icon),
+      }
+    },
+    async completeInstall() { throw new DirectoryConnectError('Teams onboards this Agentic User automatically.') },
+    async updateApp(raw, input) {
+      const record = factoryCheckpointSchema.parse(raw)
+      if (!record.identity || record.tenantId !== credentials.tenantId) throw new DirectoryConnectError('The Agentic User has not finished provisioning in this tenant.')
+      const token = await microsoftClientToken(credentials)
+      if (input.name) await microsoftRequest('graph', token, '/users/microsoft.graph.agentUser/' + record.identity.agentUserId, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ '@odata.type': '#microsoft.graph.agentUser', displayName: input.name }),
+      })
+      if (input.icon && !await setAvatar(token, record.identity.agentUserId, input.icon)) {
+        throw new DirectoryConnectError('Microsoft could not update the Agentic User’s photo. Check profile-photo permissions and Teams onboarding.')
+      }
+      return { app: { ...record, displayName: input.name || record.displayName }, ...(input.icon && { iconSet: true }) }
+    },
+    async deleteApp(raw) {
+      const record = factoryCheckpointSchema.parse(raw)
+      if (!record.identity || record.tenantId !== credentials.tenantId) throw new DirectoryConnectError('Check the outstanding Agentic User in the Microsoft 365 admin center.')
+      const token = await microsoftClientToken(credentials)
+      for (const path of ['/users/microsoft.graph.agentUser/' + record.identity.agentUserId,
+        '/servicePrincipals/' + record.identity.agentPrincipalId + '/microsoft.graph.agentIdentity']) {
+        try { await microsoftRequest('graph', token, path, { method: 'DELETE' }) }
+        catch (error) { if (!(error instanceof MicrosoftHttpError) || error.status !== 404) throw error }
+      }
+    },
+  }
+}

@@ -18,6 +18,8 @@ export const integrationRelayBindingSchema = z.object({
   endpointId: z.string().min(1),
   url: z.string().url(),
   scope: z.string().min(1),
+  /** A directory owns a factory's callback even while it has no installed agents. */
+  managedBy: z.literal('directory').optional(),
 })
 export type IntegrationRelayBinding = z.infer<typeof integrationRelayBindingSchema>
 

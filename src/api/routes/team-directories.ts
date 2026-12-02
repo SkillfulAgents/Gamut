@@ -28,7 +28,7 @@ import { DirectoryConnectError, type DirectoryTenant } from '@shared/lib/team-di
 import type {
   DirectoryInstallStatus, DirectoryProviderView, DisconnectDirectoryResponse, StartDirectoryInstallResponse, TeamDirectoryView,
 } from '@shared/lib/team-directory/view-schema'
-import { connectProvisioning, disconnectProvisioning } from '@shared/lib/team-directory/provisioning'
+import { connectProvisioning, disconnectProvisioning, loadProvisioning } from '@shared/lib/team-directory/provisioning'
 import {
   abandonDirectoryInstall,
   completeDirectoryAppConnect,
@@ -117,6 +117,8 @@ async function views(connections: DirectoryConnection[]): Promise<TeamDirectoryV
     : new Map<string, string>()
   return Promise.all(connections.map(async (connection): Promise<TeamDirectoryView> => {
     const provider = getDirectoryProvider(connection.provider)
+    const configured = provider?.provisioning?.info.modes && connection.provisioningStatus === 'active' ? await loadProvisioning(connection.id) : null
+    const details = configured ? await configured.provisioning.open(configured.credentials).details?.() : undefined
     const describe = provider?.invitationMessages
     const invitationMessages = describe
       ? await readDirectoryCredentials(connection).then(({ credentials }) => describe(credentials))
@@ -131,7 +133,7 @@ async function views(connections: DirectoryConnection[]): Promise<TeamDirectoryV
       connectedBy: connection.createdByUserId ? creators.get(connection.createdByUserId) ?? null : null,
       connectedAt: connection.createdAt.getTime(),
       ...(invitationMessages ? { invitationMessages } : {}),
-      ...(provider?.provisioning ? { provisioning: { status: connection.provisioningStatus, error: connection.provisioningError } } : {}),
+      ...(provider?.provisioning ? { provisioning: { status: connection.provisioningStatus, error: connection.provisioningError, details } } : {}),
     }
   }))
 }
@@ -244,6 +246,16 @@ router.post('/:id/provisioning', async (c) => {
   await logAuditEvent({ userId: isAuthMode() ? getCurrentUserId(c) : null, object: 'team_directory', objectId: saved.id, action: 'connected', details: { provisioning: true } })
   const [view] = await views([saved])
   return c.json({ directory: view })
+})
+
+router.get('/:id/provisioning/package', async c => {
+  const loaded = await loadProvisioning(c.req.param('id'))
+  const provisioner = loaded?.provisioning.open(loaded.credentials)
+  const details = await provisioner?.details?.()
+  if (!details?.packageName || !provisioner?.downloadPackage) return c.json({ error: 'This directory has no setup package.' }, 404)
+  const filename = z.string().regex(/^[a-zA-Z0-9_-]+\.zip$/).parse(details.packageName)
+  return c.body(new Uint8Array(provisioner.downloadPackage()), 200, { 'Content-Type': 'application/zip',
+    'Content-Disposition': 'attachment; filename="' + filename + '"', 'Cache-Control': 'private, no-store' })
 })
 
 // DELETE /api/team-directories/:id/provisioning - Stops creating apps through it. Apps already installed keep working.

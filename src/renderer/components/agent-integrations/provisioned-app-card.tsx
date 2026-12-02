@@ -71,13 +71,24 @@ export function ProvisionedAppCard({ integration, provider }: {
 
   return <DetailCard label="App">
     <div className="space-y-3 text-sm" data-testid="provisioned-app-card">
-      {app.installMode === 'external' && <div className="space-y-2">
+      {app.workloadStatus && <div className="space-y-2">
+        <p>{app.workloadStatus === 'onboarding' ? `${provider.label} is setting up this agent.`
+          : app.workloadStatus === 'disabled' ? `${provider.label} disabled this agent.`
+          : app.workloadStatus === 'deleted' ? `${provider.label} deleted this agent.`
+          : app.roundTripVerified ? `Ready · Reply verified in ${provider.label}.` : `Send this agent a message in ${provider.label} to verify its first reply.`}</p>
+        {app.workloadStatus === 'enabled' && !app.roundTripVerified && <p className="text-xs text-muted-foreground">The agent can take longer to appear in {provider.label} people search. You can open its chat directly.</p>}
+        {app.workloadStatus === 'enabled' && <Button size="sm" variant="outline" disabled={busy}
+          onClick={() => void install().catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'Could not open agent chat'))}>
+          Open agent chat<ExternalLink className="h-3 w-3" />
+        </Button>}
+      </div>}
+      {app.installMode === 'external' && !app.workloadStatus && <div className="space-y-2">
         <p>{app.publicationStatus ? catalogStatus[app.publicationStatus] : 'Publication status is unavailable.'}</p>
         {pendingPublication && <Button size="sm" variant="outline" disabled={refresh.isPending}
           onClick={() => void run(() => refresh.mutateAsync(integration.id), 'Publication status checked')}>Check publication status</Button>}
         {app.installed && <p>{app.roundTripVerified ? `Installed · Reply verified in ${provider.label}` : `Installed · Send a message in ${provider.label} to verify the first reply.`}</p>}
       </div>}
-      {!app.installed && !pendingPublication && <>
+      {!app.installed && !pendingPublication && !app.workloadStatus && <>
         <p>This agent’s app is created. Install it to your workspace to connect.</p>
         <Button size="sm" disabled={busy} onClick={() => void install().catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'Could not start the install'))} data-testid="provisioned-app-finish-install">
           {busy && <Loader2 className="h-4 w-4 animate-spin" />}Finish install
@@ -85,7 +96,7 @@ export function ProvisionedAppCard({ integration, provider }: {
         {waiting && <IntegrationSetupFeedback state="pending">Approve the install in the window that opened. This page updates when it’s done.</IntegrationSetupFeedback>}
       </>}
       {app.installed && <>
-        <IntegrationSetupField id={`app-name-${integration.id}`} label="App name and handle" value={name} maxLength={35}
+        <IntegrationSetupField id={`app-name-${integration.id}`} label={app.workloadStatus ? `Agent name in ${provider.label}` : "App name and handle"} value={name} maxLength={35}
           onChange={(event) => { setName(event.target.value); setDone(null) }} />
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="outline" disabled={update.isPending || !name.trim() || name.trim() === app.name} onClick={() => void rename()} data-testid="provisioned-app-rename">

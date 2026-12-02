@@ -20,6 +20,9 @@ import { describeUnsupportedRequest, splitChatMessage } from './utils'
 import { incomingMessageSchema } from './message-schema'
 import { TeamsApi, TeamsRequestError } from './teams-api'
 import { confirmExternalAgentApp } from '../team-directory/provisioning'
+import { TeamsFactoryInstance } from './teams-factory-lifecycle'
+import { factoryAddress, teamsFactoryRelays } from './teams-factory-relay'
+import { factoryLifecycleSchema } from './teams-factory-schema'
 import { clearCompletedChannel } from '../agent-integrations/finished-setup'
 import { toPublicAgentIntegration } from '../agent-integrations/serialization'
 import { createTeamsSocket } from './teams-socket'
@@ -61,6 +64,7 @@ function matchesCardConversation(a: TeamsActivity, chatId: string, activityId?: 
 export class TeamsConnector extends ChatAgentIntegration {
   readonly provider = 'teams' as const
   readonly api: TeamsApi
+  private readonly factory?: TeamsFactoryInstance
   private readonly cards?: TeamsCardStore
   private readonly references?: TeamsConversationStore
   private connected = false
@@ -70,10 +74,11 @@ export class TeamsConnector extends ChatAgentIntegration {
 
   constructor(private readonly config: TeamsConfig, private appLink?: AppLinkContext, private record?: AgentIntegrationRecord) {
     super()
-    this.api = new TeamsApi(config)
+    if (record && config.factory) this.factory = new TeamsFactoryInstance(record.id, config.factory)
+    this.api = new TeamsApi(config, this.factory)
     if (record) {
       this.cards = new TeamsCardStore(record.id, config.tenantId, config.appId)
-      this.references = new TeamsConversationStore(record.id, config.tenantId, config.appId, this.api)
+      this.references = new TeamsConversationStore(record.id, config.tenantId, config.appId, this.api, config.factory)
     }
   }
   private get cardStore() {
@@ -142,6 +147,17 @@ export class TeamsConnector extends ChatAgentIntegration {
     }
     const binding = this.config.relay
     if (!binding || !this.host.relay) throw new Error('Teams HTTPS delivery requires a connected webhook relay.')
+    if (this.config.factory) {
+      if (!this.factory || binding.managedBy !== 'directory') throw new Error('The Agentic User requires its factory callback.')
+      this.relay = teamsFactoryRelays.attach(binding, { identity: this.config.factory,
+        accept: async raw => {
+          const result = await this.acceptActivity(raw)
+          return typeof result === 'string' ? relayAcceptResult(result) : result.status >= 500 ? 'retry' : 'accepted'
+        },
+      })
+      this.connected = true
+      return
+    }
     this.relay = this.host.relay.attach(binding, async events => {
       const results = new Map<string, RelayAcceptResult>()
       for (const event of events) {
@@ -198,8 +214,18 @@ export class TeamsConnector extends ChatAgentIntegration {
 
   async acceptActivity(raw: unknown): Promise<IntegrationInputResult | InvokeResponse> {
     if (!this.connected) return 'retry'
+    if (this.factory && this.config.factory) {
+      const identity = this.config.factory
+      const lifecycle = factoryLifecycleSchema.safeParse(raw)
+      if (lifecycle.success) return await this.factory.lifecycle(lifecycle.data) ? 'accepted' : 'rejected'
+      const address = factoryAddress(raw)
+      if (!address || address.tenantId !== identity.tenantId || address.blueprintId !== identity.blueprintId ||
+        address.agentUserId !== identity.agentUserId || address.agentClientId !== identity.agentClientId) return 'rejected'
+      const blocked = await this.factory.inboundStatus()
+      if (blocked) return blocked
+    }
     const parsed = teamsActivitySchema.safeParse(raw)
-    if (!parsed.success || !matchesTeamsInstallation(parsed.data, this.config.tenantId, this.config.appId)) return 'rejected'
+    if (!parsed.success || (!this.config.factory && !matchesTeamsInstallation(parsed.data, this.config.tenantId, this.config.appId))) return 'rejected'
     const activity = parsed.data
     const eventType = activity.channelData?.eventType
     const appRemoved = activity.type === 'installationUpdate' && ['remove', 'remove-upgrade'].includes(activity.action ?? '')

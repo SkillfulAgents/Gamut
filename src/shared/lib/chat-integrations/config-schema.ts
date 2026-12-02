@@ -7,21 +7,34 @@
 import { z } from 'zod'
 import { integrationRelayConfigShape } from '../agent-integrations/transport'
 import { provisionedAppConfigShape } from '../agent-integrations/provisioned-app'
+import { factoryIdentitySchema, factoryStateSchema } from './teams-factory-schema'
 
 const microsoftId = z.string().trim().uuid().toLowerCase()
 export const teamsIdentitySchema = z.object({ tenantId: microsoftId, appId: microsoftId })
-export const teamsConfigSchema = teamsIdentitySchema.extend({
+export const teamsBotConfigSchema = teamsIdentitySchema.extend({
   deliveryMode: z.enum(['https', 'socket']).default('https'),
   clientSecret: z.string().min(1, 'Microsoft client secret is required'),
   ...integrationRelayConfigShape,
   ...provisionedAppConfigShape,
 })
+const teamsFactoryConfigSchema = teamsIdentitySchema.extend({
+  deliveryMode: z.literal('https'),
+  factory: factoryIdentitySchema,
+  factoryState: factoryStateSchema.optional(),
+  clientSecret: z.never().optional(),
+  ...integrationRelayConfigShape,
+  ...provisionedAppConfigShape,
+}).refine(value => value.appId === value.factory.agentClientId && value.tenantId === value.factory.tenantId,
+  'The Teams factory identity must match this installation.')
+export const teamsConfigSchema = z.union([teamsFactoryConfigSchema, teamsBotConfigSchema.extend({ factory: z.never().optional() })])
 export type TeamsConfig = z.infer<typeof teamsConfigSchema>
 
 /** Settings edits keep the app, tenant and transport chosen during setup. */
 function teamsConfigUpdateSchema(installed: TeamsConfig) {
   const sameIdentity = 'Create a new installation to use a different Teams app or tenant'
-  return teamsConfigSchema.extend({
+  if (installed.factory) return teamsFactoryConfigSchema.refine(value =>
+    value.appId === installed.appId && value.tenantId === installed.tenantId, sameIdentity)
+  return teamsBotConfigSchema.extend({
     appId: microsoftId.pipe(z.literal(installed.appId, { error: sameIdentity })),
     tenantId: microsoftId.pipe(z.literal(installed.tenantId, { error: sameIdentity })),
     deliveryMode: z.literal(installed.deliveryMode, { error: 'Create a new Teams installation to change how it receives activities' }),
@@ -100,7 +113,7 @@ export const imessageConfigSchema = z.object({
 
 /** Config the host writes itself; a settings patch or setup input can't supply it. */
 const HOST_OWNED_FIELDS: Partial<Record<string, readonly string[]>> = {
-  teams: ['relay', 'provisionedApp'],
+  teams: ['relay', 'factory', 'factoryState', 'provisionedApp'],
   telegram: ['relay', 'webhookSecret'],
   slack: ['relay', 'webhookStatus', 'appId', 'provisionedApp'],
   imessage: ['relay', 'webhookSecret'],

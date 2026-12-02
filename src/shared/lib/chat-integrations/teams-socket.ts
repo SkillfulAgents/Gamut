@@ -1,14 +1,7 @@
 import { isInvokeResponse, PUBLIC } from '@microsoft/teams.api/dist/index.js'
 import { App, NegotiateError } from '@microsoft/teams.apps/dist/index.js'
 import type { IntegrationInputResult } from '../agent-integrations/types'
-
-// SDK and SignalR diagnostics may contain whole HTTP errors, including request headers.
-// Gamut reports socket health from typed status events and exposes only a status code on failure.
-const discard = () => {}
-const sdkLogger: App['log'] = {
-  debug: discard, info: discard, warn: discard, error: discard, trace: discard, log: discard,
-  child() { return this },
-}
+import { teamsSdkLogger } from './teams-sdk-logger'
 
 function socketError(error: unknown): Error {
   const status = error instanceof NegotiateError ? error.statusCode : undefined
@@ -25,7 +18,7 @@ export function createTeamsSocket(
 ) {
   const app = new App({
     clientId: config.appId, clientSecret: config.clientSecret, tenantId: config.tenantId,
-    socketMode: true, cloud: PUBLIC, logger: sdkLogger, client: { logger: sdkLogger },
+    socketMode: true, cloud: PUBLIC, logger: teamsSdkLogger, client: { logger: teamsSdkLogger },
   })
   let stopped = false
   let terminal = false

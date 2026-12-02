@@ -26,7 +26,7 @@ import { provisionedAppConfigSchema, publicProvisionedApp, type PublicProvisione
 import { pendingAppRequest } from './app-creation'
 import { openDirectoryCredentials, sealDirectoryCredentials } from './credentials'
 import { getDirectoryProvider } from './registry'
-import { getDirectoryConnection, listDirectoryConnections, type DirectoryConnection } from './store'
+import { getDirectoryConnection, listDirectoryConnections, readDirectoryCredentials, type DirectoryConnection } from './store'
 import {
   DirectoryConnectError,
   ProvisioningCredentialsError,
@@ -64,6 +64,15 @@ export async function saveProvisioningCredentials(
   app?: { directoryApp: string; replacing: string | null },
   expected?: { revision: number; provisioningRevision: number },
 ): Promise<boolean> {
+  const provider = provisioningOf(connection)
+  if (provider?.retainPrevious) {
+    const previous = await loadProvisioning(connection.id)
+    if (previous) {
+      if (expected && previous.revision !== expected.provisioningRevision) return false
+      expected ??= { revision: previous.connection.revision, provisioningRevision: previous.revision }
+      credentials = provider.retainPrevious(credentials, previous.credentials)
+    }
+  }
   return changesOf(await db.update(teamDirectories).set({
     provisioningCredentials: await sealDirectoryCredentials(sealedAs(connection), connection.tenantId, credentials),
     provisioningRevision: sql`${teamDirectories.provisioningRevision} + 1`,
@@ -84,8 +93,13 @@ export async function connectProvisioning(directoryId: string, input: unknown): 
   if (!connection) throw new DirectoryConnectError('Directory not found')
   const provisioning = provisioningOf(connection)
   if (!provisioning) throw new DirectoryConnectError('This directory can’t create agents’ apps.')
-  if (provisioning.authorization) throw new DirectoryConnectError('Sign in to authorize agent apps for this directory.')
-  await saveProvisioningCredentials(connection, await provisioning.verify(provisioning.credentialsSchema.parse(input), connection))
+  if (provisioning.authorization && !provisioning.fromDirectory) throw new DirectoryConnectError('Sign in to authorize agent apps for this directory.')
+  const credentials = provisioning.fromDirectory
+    ? await provisioning.fromDirectory(input, await readDirectoryCredentials(connection))
+    : provisioning.credentialsSchema.parse(input)
+  if (!await saveProvisioningCredentials(connection, await provisioning.verify(credentials, connection), undefined, connection)) {
+    throw new DirectoryConnectError('Directory settings changed during setup. Reopen the directory and try again.')
+  }
   return (await getDirectoryConnection(directoryId))!
 }
 
@@ -233,9 +247,11 @@ export async function findProvisioner(integrationProvider: string, agentSlug?: s
 
 // ── Apps ────────────────────────────────────────────────────────────
 
+type LoadedProvisioner = Awaited<ReturnType<typeof provisionerFor>>
+
 /** Provider grant failures affect only the revision that failed. A concurrent reconnect wins. */
-async function withProvisioner<T>(directoryId: string, run: (provisioner: AgentIdentityProvisioner, connection: DirectoryConnection) => Promise<T>): Promise<T> {
-  const loaded = await provisionerFor(directoryId)
+async function withProvisioner<T>(directoryId: string, run: (provisioner: AgentIdentityProvisioner, connection: DirectoryConnection) => Promise<T>, existing?: LoadedProvisioner): Promise<T> {
+  const loaded = existing ?? await provisionerFor(directoryId)
   try {
     return await run(loaded.provisioner, loaded.connection)
   } catch (error) {
@@ -257,6 +273,7 @@ export async function createAgentApp(input: {
   directoryId: string
   integrationProvider: string
   operation?: ProvisioningOperation
+  provisioner?: LoadedProvisioner
   identity: AgentAppIdentity
   webhookUrl: string
   redirectUrl: string
@@ -268,7 +285,7 @@ export async function createAgentApp(input: {
     const created = await provisioner.createApp({ ...input.identity, webhookUrl: input.webhookUrl, redirectUrl: input.redirectUrl,
       ...(input.operation && { operation: input.operation }) })
     return { created, managementAccess: provisioningOf(connection)?.managementAccess }
-  })
+  }, input.provisioner)
   const provisionedApp: ProvisionedAppConfig = provisionedAppConfigSchema.parse({
     directoryId: input.directoryId,
     ...(managementAccess && { managementAccess }),
@@ -277,6 +294,7 @@ export async function createAgentApp(input: {
     installed: false,
     ...(created.installMode && { installMode: created.installMode, roundTripVerified: false }),
     ...(created.publicationStatus && { publicationStatus: created.publicationStatus }),
+    ...(created.workloadStatus && { workloadStatus: created.workloadStatus }),
     name: input.identity.name,
     iconSet: created.iconSet,
     ...(created.settingsUrl ? { settingsUrl: created.settingsUrl } : {}),

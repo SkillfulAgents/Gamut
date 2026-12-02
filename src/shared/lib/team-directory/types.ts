@@ -9,6 +9,7 @@
  */
 import type { z } from 'zod'
 import type { VerificationProfile } from '@shared/lib/services/webhook-endpoint-schema'
+import type { IntegrationRelayBinding } from '../agent-integrations/transport'
 
 /** One person as a directory lists them. Bots, guests and deactivated accounts are never listed. */
 export interface DirectoryUser {
@@ -71,6 +72,18 @@ export interface DirectoryProviderInfo {
   setupLink?: { label: string; href: string }
 }
 
+export interface ProvisioningMode extends DirectoryProviderInfo {
+  usesBrowser: boolean
+}
+
+/** Public setup details for an already configured directory. */
+export interface ProvisioningDetails {
+  mode: string
+  values?: { label: string; value: string }[]
+  links?: { label: string; href: string }[]
+  packageName?: string
+}
+
 /** What verifying credentials learned about the workspace they open. */
 export interface DirectoryTenant {
   tenantId: string
@@ -119,7 +132,11 @@ export interface AgentIdentityProvisioning<P> {
   /** Required agent role to create or manage resources with this directory's credentials. Defaults to the integration's management role. */
   managementAccess?: 'owner' | 'user'
   /** The form for its credentials, drawn as the directory's own is. */
-  info: Omit<DirectoryProviderInfo, 'id' | 'label'>
+  info: Omit<DirectoryProviderInfo, 'id' | 'label'> & { modes?: ProvisioningMode[] }
+  /** A provisioning mode can reuse the directory grant. Only the provider can construct those credentials. */
+  fromDirectory?(input: unknown, directory: StoredDirectoryConnection<unknown>): Promise<P>
+  /** Retains authorization needed to manage apps created in another provisioning mode. */
+  retainPrevious?(incoming: P, previous: P): P
   credentialsSchema: z.ZodType<P>
   /**
    * Checks credentials an admin pasted and returns what to store, rotated
@@ -197,6 +214,7 @@ export interface CreatedAgentApp {
   /** External installs are confirmed by the provider's installation events. */
   installMode?: 'external'
   publicationStatus?: AppPublicationStatus
+  workloadStatus?: 'onboarding' | 'enabled'
   app: ProvisionedAppRecord
   /** Config fields the integration's runtime needs from the app (Slack's signing secret). */
   config: Record<string, unknown>
@@ -211,6 +229,9 @@ export interface CreatedAgentApp {
 }
 
 export interface AgentIdentityProvisioner {
+  sharedRelay?(): Promise<IntegrationRelayBinding>
+  details?(): Promise<ProvisioningDetails>
+  downloadPackage?(): Uint8Array
   createApp(input: AgentAppIdentity & { webhookUrl: string; redirectUrl: string; operation?: ProvisioningOperation }): Promise<CreatedAgentApp>
   getPublicationStatus?(app: ProvisionedAppRecord, lastKnown?: AppPublicationStatus): Promise<AppPublicationStatus>
   /** Finishes the install the person approved; returns the config fields that connect the integration (Slack's bot token). */

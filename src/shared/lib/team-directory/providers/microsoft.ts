@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { TeamsApi, TeamsRequestError } from '@shared/lib/chat-integrations/teams-api'
 import { DirectoryConnectError, type DirectoryMessage, type DirectoryUser, type TeamDirectoryProvider } from '../types'
 import { microsoftClientToken, microsoftCredentialsSchema, MicrosoftHttpError, microsoftRequest, microsoftTokenRequest } from './microsoft-api'
-import { microsoftAppProvisioning } from './microsoft-provisioning'
+import { microsoftAgentApps } from './microsoft-agent-apps'
 
 const providerId = 'microsoft'
 const guid = microsoftCredentialsSchema.shape.clientId
@@ -103,7 +103,7 @@ async function notifyUser(api: TeamsApi, credentials: Credentials, user: Directo
 
 export const microsoftDirectoryProvider: TeamDirectoryProvider<Credentials> = {
   requiresInviteIdentity: true,
-  provisioning: microsoftAppProvisioning,
+  provisioning: microsoftAgentApps,
   info: {
     id: providerId, label: 'Microsoft 365',
     description: 'Find people in your Microsoft 365 directory when sharing an agent or mentioning a teammate.',

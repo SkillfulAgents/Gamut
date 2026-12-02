@@ -91,7 +91,7 @@ export const chatProviders: IntegrationProvider[] = [
       if (!input.config) return
       const next = teamsConfigSchema.parse(mergeChatIntegrationConfig('teams', record.config, input.config))
       const previous = parseChatIntegrationConfig('teams', record.config)
-      if (!previous || !('clientSecret' in previous) || next.clientSecret !== previous.clientSecret) {
+      if (!next.factory && (!previous || !('clientSecret' in previous) || next.clientSecret !== previous.clientSecret)) {
         await testTeamsCredentials(next)
       }
     },

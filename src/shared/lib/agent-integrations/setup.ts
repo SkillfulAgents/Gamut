@@ -8,7 +8,7 @@ import { agentIntegrationRegistry } from './registry'
 import { IntegrationSetupError, type IntegrationSetupContext } from './setup-types'
 import { captureException } from '../error-reporting'
 import { disableIntegrationRelay, integrationRelayName, provisionIntegrationRelay, updateIntegrationRelayVerification } from './relay-transport'
-import { createAgentApp } from '../team-directory/provisioning'
+import { createAgentApp, provisionerFor } from '../team-directory/provisioning'
 import { requiresRelay, supportedTransports } from './transport'
 import type { IntegrationStatus } from './types'
 
@@ -71,8 +71,11 @@ export async function prepareIntegrationSetup(provider: string, rawInput: unknow
     algorithm: 'hmac-sha256' as const, encoding: 'hex' as const, header: 'x-gamut-pending-signature',
     template: '{body}', secret: randomBytes(32).toString('hex'),
   } : undefined)
-  const relay = creation?.relay ?? await provisionIntegrationRelay(integrationRelayName(definition.name, context.agentSlug), context.userId, initialVerification)
+  const loaded = provision ? await provisionerFor(provision.directoryId) : undefined
+  const sharedRelay = !creation?.relay ? await loaded?.provisioner.sharedRelay?.() : undefined
+  const relay = creation?.relay ?? sharedRelay ?? await provisionIntegrationRelay(integrationRelayName(definition.name, context.agentSlug), context.userId, initialVerification)
   const releaseRelay = async () => {
+    if (relay.managedBy === 'directory') return
     try {
       await disableIntegrationRelay(relay)
     } catch (error) {
@@ -99,11 +102,14 @@ export async function prepareIntegrationSetup(provider: string, rawInput: unknow
         ...(provision.outlineIcon ? { outlineIcon: decodeIcon(provision.outlineIcon) } : {}),
       },
       operation: creation?.operation,
+      provisioner: loaded,
       webhookUrl: relay.url,
       redirectUrl: context.callbackUrl,
     })
-    if (creation && !app.verification) throw new IntegrationSetupError('The app did not provide a webhook verification profile.')
-    if (app.verification) await updateIntegrationRelayVerification(relay, app.verification)
+    if (relay.managedBy !== 'directory') {
+      if (creation && !app.verification) throw new IntegrationSetupError('The app did not provide a webhook verification profile.')
+      if (app.verification) await updateIntegrationRelayVerification(relay, app.verification)
+    }
   } catch (error) {
     if (!creation) await releaseRelay()
     throw error
