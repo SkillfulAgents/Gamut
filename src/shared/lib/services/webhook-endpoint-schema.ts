@@ -51,7 +51,7 @@ const hmacVerificationSchema = z
 
 export const verificationProfileSchema = z.union([
   hmacVerificationSchema,
-  z.strictObject({ algorithm: z.literal('microsoft-teams'), app_id: z.uuid(), tenant_id: z.uuid() }),
+  z.strictObject({ algorithm: z.literal('microsoft-teams'), app_id: z.uuid(), tenant_id: z.uuid(), identity: z.literal('agent-factory').optional() }),
 ])
 export type VerificationProfile = z.infer<typeof verificationProfileSchema>
 

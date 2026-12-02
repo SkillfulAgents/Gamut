@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, isNull, max, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/sqlite-core'
 import { z } from 'zod'
+import type { FactoryIdentity } from './teams-factory-schema'
 import { appState, defineNamespace, digestKeyPart } from '../app-state'
 import { outboundSessionFlagPath } from '../agent-integrations/delivery-schema'
 import { db } from '../db'
@@ -18,7 +19,8 @@ const channelIds = defineNamespace({ name: 'cache:teams-channels', consistency: 
   schema: z.array(z.string()), expiry: { ttlMs: 60_000, onUpdate: 'reset' } })
 
 export class TeamsConversationStore {
-  constructor(readonly integrationId: string, private tenantId: string, private appId: string, private api: Pick<TeamsApi, 'listChannels'>) {}
+  constructor(readonly integrationId: string, private tenantId: string, private appId: string, private api: Pick<TeamsApi, 'listChannels'>,
+    private factory?: FactoryIdentity) {}
 
   private get installation() {
     return and(eq(installations.id, this.integrationId), eq(installations.provider, 'teams'),
@@ -73,7 +75,9 @@ export class TeamsConversationStore {
   }
 
   private sameIdentity(ref: typeof sessionReference) {
-    return sql`json_extract(${ref}, '$.appId') = ${this.appId} and json_extract(${ref}, '$.tenantId') = ${this.tenantId}`
+    const same = sql`json_extract(${ref}, '$.appId') = ${this.appId} and json_extract(${ref}, '$.tenantId') = ${this.tenantId}`
+    return this.factory ? sql`${same} and json_extract(${ref}, '$.agentUserId') = ${this.factory.agentUserId}
+      and json_extract(${ref}, '$.blueprintId') = ${this.factory.blueprintId}` : sql`${same} and json_extract(${ref}, '$.agentUserId') is null`
   }
 
   async remember(a: TeamsActivity, sender: string, displayName?: string) {
@@ -81,6 +85,7 @@ export class TeamsConversationStore {
     const threadRoot = teamsThreadRoot(a)
     const ref = teamsReferenceSchema.parse({
       tenantId: this.tenantId, appId: this.appId, scopeType: a.conversation.conversationType, scopeId: teamsScopeId(a),
+      ...(this.factory && { agentUserId: this.factory.agentUserId, blueprintId: this.factory.blueprintId }),
       conversationId: a.conversation.id, serviceUrl: a.serviceUrl, originatorId: sender,
       ...(teamId && { teamId }), ...(threadRoot && { threadRoot }), ...(displayName && { displayName }),
     })

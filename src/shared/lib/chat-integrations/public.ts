@@ -42,6 +42,7 @@ export interface PublicTeamsDelivery {
   tenantId: string
   appId: string
   messagingEndpoint?: string
+  factory?: { blueprintId: string; agentUserId: string }
 }
 
 export type PublicChatIntegration = PublicAgentIntegration<PublicChatIntegrationSettings>
@@ -96,7 +97,9 @@ export function toPublicChatIntegration(integration: ChatIntegration): PublicCha
     // A Slack installation set up with webhooks has no bot token until its app exists.
     hasCredentials: parsed !== null && (!slack || !!slack.botToken),
     settings,
-    ...(teams ? { teams: { deliveryMode: teams.deliveryMode, appId: teams.appId, tenantId: teams.tenantId, messagingEndpoint: teams.deliveryMode === 'https' ? teams.relay?.url : undefined } } : {}),
+    ...(teams && { teams: { deliveryMode: teams.deliveryMode, appId: teams.appId, tenantId: teams.tenantId,
+      ...(teams.factory ? { factory: { blueprintId: teams.factory.blueprintId, agentUserId: teams.factory.agentUserId } }
+        : teams.deliveryMode === 'https' && { messagingEndpoint: teams.relay?.url }) } }),
     ...(slack ? {
       slack: {
         botTokenSaved: !!slack.botToken,

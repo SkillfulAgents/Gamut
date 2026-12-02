@@ -6,7 +6,8 @@ import { TEAMS_CHAT_SCOPES, teamsChatScope, type TeamsScope } from './teams-chat
 export { teamsChatScope, type TeamsScope } from './teams-chat-scope'
 
 const id = z.string().min(1).max(2048)
-const account = z.object({ id, name: z.string().optional(), aadObjectId: z.string().uuid().optional() })
+const account = z.object({ id, name: z.string().optional(), aadObjectId: z.string().uuid().optional(), objectId: z.string().uuid().optional() })
+  .transform(({ objectId, ...account }) => objectId && !account.aadObjectId ? { ...account, aadObjectId: objectId } : account)
 const scope = z.enum(TEAMS_CHAT_SCOPES)
 export const teamsActivitySchema = z.object({
   type: z.string(), id: id.optional(), action: z.string().optional(), name: z.string().optional(),

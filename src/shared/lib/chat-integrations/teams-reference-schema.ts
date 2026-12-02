@@ -8,6 +8,7 @@ export const teamsInstallationDataSchema = teamsIdentitySchema.extend({ teams: z
 export const teamsReferenceSchema = teamsIdentitySchema.extend({
   scopeType: z.enum(TEAMS_CHAT_SCOPES), scopeId: id, conversationId: id, serviceUrl: z.string().url(),
   teamId: id.optional(), threadRoot: id.optional(), originatorId: z.string().uuid(), displayName: z.string().optional(),
+  agentUserId: z.uuid().optional(), blueprintId: z.uuid().optional(),
 })
 
 export type InstalledTeam = z.infer<typeof installedTeamSchema>

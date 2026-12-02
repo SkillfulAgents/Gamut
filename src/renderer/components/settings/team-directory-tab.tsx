@@ -4,6 +4,8 @@ import { toast } from 'sonner'
 import { useQueryClient } from '@tanstack/react-query'
 import { useLoginWindow } from '@renderer/hooks/use-login-window'
 import { useWebhookRelay } from '@renderer/hooks/use-webhook-relay'
+import { apiFetch } from '@renderer/lib/api'
+import { downloadBlob } from '@renderer/lib/download'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
 import { Label } from '@renderer/components/ui/label'
@@ -387,20 +389,25 @@ function ProvisioningPanel({ directory, provider }: { directory: TeamDirectoryVi
     }
   }, [authorizationId, outcome, client, close, directory.tenantName])
   if (!info) return null
-  const complete = info.fields.every((field) => field.optional || values[field.key]?.trim())
+  const details = directory.provisioning?.details
+  const mode = info.modes?.find(option => option.id === (values.mode || details?.mode)) ?? info.modes?.[0]
+  const form = mode ?? info
+  const authorizeInBrowser = info.authorizationCallbackUrl && (!mode || mode.usesBrowser)
+  const complete = form.fields.every((field) => field.optional || values[field.key]?.trim())
 
   const save = async () => {
     setError(null)
     try {
-      if (info.authorizationCallbackUrl) {
+      const credentials = mode ? { ...values, mode: mode.id } : values
+      if (authorizeInBrowser) {
         await login.open(async () => {
-          const attempt = await authorize.mutateAsync({ id: directory.id, credentials: values })
+          const attempt = await authorize.mutateAsync({ id: directory.id, credentials })
           setAuthorizationId(attempt.installId)
           return attempt.url
         })
         return
       }
-      await connect.mutateAsync({ id: directory.id, credentials: values })
+      await connect.mutateAsync({ id: directory.id, credentials })
       setValues({})
       setEditing(false)
       toast.success(`${directory.tenantName} can create agents’ apps now`)
@@ -423,7 +430,19 @@ function ProvisioningPanel({ directory, provider }: { directory: TeamDirectoryVi
         <span className="font-medium">{directory.tenantName}</span>
         <ProvisioningBadge status={status} />
       </div>
-      <p className="text-muted-foreground">{info.description}</p>
+      <p className="text-muted-foreground">{form.description}</p>
+      {status === 'active' && !editing && details && <>
+        {details.values?.map(item => <label key={item.label} className="grid gap-1 text-xs">{item.label}
+          <Input readOnly value={item.value} onFocus={event => event.target.select()} /></label>)}
+        {details.links?.map(link => <a key={link.href} href={link.href} target="_blank" rel="noreferrer" className="block text-sm underline">{link.label}</a>)}
+        {details.packageName && <Button variant="outline" size="sm" onClick={async () => {
+          try {
+            const res = await apiFetch('/api/team-directories/' + encodeURIComponent(directory.id) + '/provisioning/package')
+            if (!res.ok) throw new Error('Could not download the directory package.')
+            await downloadBlob(res, details.packageName!)
+          } catch (err) { toast.error(err instanceof Error ? err.message : 'Could not download the directory package.') }
+        }}>Download factory package</Button>}
+      </>}
       {status === 'needs_reconnect' && directory.provisioning?.error && (
         <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{directory.provisioning.error} Apps already installed keep working.</p>
       )}
@@ -439,19 +458,24 @@ function ProvisioningPanel({ directory, provider }: { directory: TeamDirectoryVi
         </div>
       ) : (
         <>
-          <Steps steps={info.steps} link={info.setupLink} />
-          {info.authorizationCallbackUrl && <div className="grid gap-1">
+          {mode && <label className="grid gap-1 text-xs">Provisioning mode
+            <select className="h-9 rounded-md border bg-background px-2 text-sm" value={mode.id}
+              onChange={event => { setValues({ mode: event.target.value }); setError(null) }}>
+              {info.modes?.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+            </select></label>}
+          <Steps steps={form.steps} link={form.setupLink} />
+          {authorizeInBrowser && <div className="grid gap-1">
             <Label htmlFor={`redirect-${directory.id}`}>Web redirect URI</Label>
             <Input id={`redirect-${directory.id}`} value={info.authorizationCallbackUrl} readOnly onFocus={event => event.target.select()} />
           </div>}
           <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); if (complete && !busy) void save() }}>
-            <CredentialFields idPrefix={`provisioning-${directory.id}`} fields={info.fields} values={values}
+            <CredentialFields idPrefix={`provisioning-${directory.id}`} fields={form.fields} values={values}
               onChange={(key, value) => { setValues((previous) => ({ ...previous, [key]: value })); setError(null) }} />
             {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
             <div className="flex gap-2">
               <Button type="submit" size="sm" disabled={!complete || busy}>
                 {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {info.authorizationCallbackUrl ? `Authorize with ${provider.label}` : 'Save'}
+                {authorizeInBrowser ? `Authorize with ${provider.label}` : 'Save'}
               </Button>
               {status === 'active' && <Button type="button" variant="ghost" size="sm" onClick={() => { setEditing(false); setValues({}) }}>Cancel</Button>}
             </div>

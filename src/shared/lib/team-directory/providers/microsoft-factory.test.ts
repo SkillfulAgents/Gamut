@@ -1,0 +1,100 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { strFromU8, unzipSync } from 'fflate'
+import { availableFactorySeats } from './microsoft-factory'
+import { createFactoryAgent, factoryOperationPath } from './microsoft-factory-create'
+import { teamsFactoryPackage } from '../../chat-integrations/teams-factory-package'
+import { factoryPackageIcons } from '../../chat-integrations/teams-factory-icons'
+import { factoryAddress } from '../../chat-integrations/teams-factory-relay'
+import { canMessageAsFactory, updateFactoryState } from '../../chat-integrations/teams-factory-lifecycle'
+import { factoryLifecycleSchema, factoryStateSchema } from '../../chat-integrations/teams-factory-schema'
+
+const tenantId = '1438446a-2822-4713-8f42-dd66b6b2ebdf'
+const blueprintId = 'b277f82a-7524-4616-95a3-942a6f63fc4b'
+const sponsor = '191a0e85-41a4-447d-977c-c1e235156d87'
+const agentUserId = '06c3e131-166e-4d29-b97f-af07bb6dc289'
+const agentClientId = 'b7bdfd4a-642c-4637-9d3e-51ca0a9bf657'
+const principal = '2e2463b4-a779-4f42-bbee-26f73231d8e8'
+const setup = { tenantId, blueprintId, sponsorId: sponsor, domain: 'gamut.example', usageLocation: 'US' }
+const path = "/beta/aiTeammateManagement/lifecycleOperations('create_1234')"
+function journal() {
+  return { id: '24a8fe95-4a76-4f63-b91f-3927109bdefd', record: {} as Record<string, unknown>,
+    async save(record: Record<string, unknown>) { this.record = record } }
+}
+afterEach(() => vi.unstubAllGlobals())
+
+describe('Microsoft Agent Factory provisioning', () => {
+  it('resumes the accepted operation after a retry and resolves the user, principal and client as distinct identities', async () => {
+    const saved = journal()
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 202, headers: { Location: path, 'Retry-After': '120' } }))
+    vi.stubGlobal('fetch', fetcher)
+    await expect(createFactoryAgent(setup, 'Helper', 'access', saved)).rejects.toThrow('same operation')
+    expect(saved.record.stage).toBe('polling')
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({ upn: saved.record.upn, displayName: 'Helper', usageLocation: 'US',
+      agentIdentityBlueprintId: blueprintId, sponsorUserIds: [sponsor] })
+    saved.record.nextPollAt = 0
+    fetcher.mockResolvedValueOnce(Response.json({ status: 'succeeded' }))
+      .mockResolvedValueOnce(Response.json({ id: agentUserId, userPrincipalName: saved.record.upn, identityParentId: principal }))
+      .mockResolvedValueOnce(Response.json({ id: principal, appId: agentClientId, agentIdentityBlueprintId: blueprintId }))
+    const app = await createFactoryAgent(setup, 'Renamed', 'access', saved)
+    expect(app.identity).toEqual({ tenantId, blueprintId, agentUserId, agentClientId, agentPrincipalId: principal })
+    await createFactoryAgent(setup, 'Renamed', 'access', saved)
+    expect(fetcher).toHaveBeenCalledTimes(4)
+  })
+  it('recovers an uncertain submit by its original UPN without sending a second create', async () => {
+    const saved = journal()
+    const fetcher = vi.fn().mockRejectedValueOnce(new Error('connection closed'))
+    vi.stubGlobal('fetch', fetcher)
+    await expect(createFactoryAgent(setup, 'Helper', 'access', saved)).rejects.toThrow('connection closed')
+    fetcher.mockResolvedValueOnce(Response.json({ error: { code: 'Request_ResourceNotFound' } }, { status: 404 }))
+    await expect(createFactoryAgent(setup, 'Helper', 'access', saved)).rejects.toThrow('not visible')
+    expect(fetcher.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1)
+  })
+  it('restricts polling to Microsoft Graph lifecycle operation URLs', () => {
+    expect(factoryOperationPath('https://graph.microsoft.com' + path)).toBe(path)
+    for (const url of ['https://example.org' + path, 'https://name@graph.microsoft.com' + path, '/v1.0/users', path + '?x=y']) {
+      expect(() => factoryOperationPath(url)).toThrow()
+    }
+  })
+  it('checks the tenant E7 entitlement and usable seats in the live Frontier SKU', async () => {
+    const enabled = (skuId: string, count: number, used: number) => ({ skuId, capabilityStatus: 'Enabled', consumedUnits: used, prepaidUnits: { enabled: count } })
+    const pool = { value: [enabled('9a18296a-025f-4e37-9ffa-30bf8d1ce775', 1, 1), enabled('304b93a3-b1f1-427f-aa02-da21e7c7d675', 25, 22)] }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(pool)).mockResolvedValueOnce(Response.json({ value: pool.value.slice(0, 1) })))
+    await expect(availableFactorySeats('access')).resolves.toBe(3)
+    await expect(availableFactorySeats('access')).rejects.toThrow('Frontier')
+  })
+  it('builds one factory package with the Microsoft preview template and both icons', () => {
+    const files = unzipSync(teamsFactoryPackage(blueprintId, factoryPackageIcons))
+    const manifest = JSON.parse(strFromU8(files['manifest.json']))
+    expect(Object.keys(files).sort()).toEqual(['agentic-user.json', 'color.png', 'manifest.json', 'outline.png'])
+    expect(manifest.manifestVersion).toBe('1.30')
+    expect(manifest).not.toHaveProperty('bots')
+    const entry = manifest.agenticUserTemplates[0]
+    expect(JSON.parse(strFromU8(files[entry.file]))).toMatchObject({ id: entry.id, agentIdentityBlueprintId: blueprintId, communicationProtocol: 'activityProtocol' })
+    expect([files['color.png'], files['outline.png']].map(bytes => Buffer.from(bytes).readUInt32BE(16))).toEqual([192, 32])
+  })
+})
+
+describe('Agentic User instance routing and readiness', () => {
+  const recipient = { agenticAppBlueprintId: blueprintId, agenticAppId: agentClientId, agenticUserId: agentUserId, tenantId }
+  const value = { tenantId, agentIdentityBlueprintId: blueprintId, agenticUserId: agentUserId }
+  const event = (valueType: string, fields: Record<string, unknown>) => factoryLifecycleSchema.parse({
+    type: 'event', name: 'agentLifecycle', valueType, value: { ...value, ...fields },
+  })
+  it('binds messages and lifecycle to the user and rejects a mismatched conversation tenant', () => {
+    expect(factoryAddress({ recipient, conversation: { tenantId } })).toEqual({ tenantId, blueprintId, agentClientId, agentUserId })
+    expect(factoryAddress({ recipient, conversation: { tenantId: sponsor } })).toBeUndefined()
+    expect(factoryAddress(event('AgenticUserDeleted', {}))).toMatchObject({ tenantId, blueprintId, agentUserId })
+  })
+  it('waits for Teams onboarding and rejects a stale enable on a disabled instance', () => {
+    const blank = factoryStateSchema.parse({})
+    const onboarding = event('AgenticUserWorkloadOnboardingUpdated', { workloadName: 'Teams', workloadOnboardingState: 'succeeded', version: 1 })
+    expect(canMessageAsFactory(updateFactoryState(blank, { ...onboarding, value: { ...onboarding.value, workloadName: 'Exchange' } }))).toBe(false)
+    const onboarded = updateFactoryState(blank, onboarding)
+    expect(canMessageAsFactory(onboarded)).toBe(true)
+    const disabled = updateFactoryState(onboarded, event('AgenticUserDisabled', { version: 7 }))
+    expect(updateFactoryState(disabled, event('AgenticUserEnabled', { version: 6 }))).toBe(disabled)
+    expect(canMessageAsFactory(disabled)).toBe(false)
+    expect(canMessageAsFactory(updateFactoryState(disabled, event('AgenticUserEnabled', { version: 8 })))).toBe(true)
+  })
+})

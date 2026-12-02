@@ -292,7 +292,15 @@ export function TeamsConnectionSettings({ integration }: { integration: PublicAg
   const [secret, setSecret] = useState('')
   const [showInstructions, setShowInstructions] = useState(false)
   const update = useUpdateAgentIntegration()
-  if (!teams || integration.provisionedApp) return null
+  if (!teams) return null
+  if (teams.factory) return <DetailCard label="Agent Factory connection">
+    <dl className="space-y-2 text-xs" data-testid="teams-factory-identity">
+      {Object.entries({ 'Directory (tenant) ID': teams.tenantId, 'Blueprint application (client) ID': teams.factory.blueprintId,
+        'Agent identity client ID': teams.appId, 'Agentic User object ID': teams.factory.agentUserId }).map(([label, value]) =>
+        <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="break-all font-mono">{value}</dd></div>)}
+    </dl>
+  </DetailCard>
+  if (integration.provisionedApp) return null
 
   return <DetailCard label="Teams App">
     <div className="space-y-4 text-sm">

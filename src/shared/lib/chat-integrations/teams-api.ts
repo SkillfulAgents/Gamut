@@ -2,6 +2,8 @@ import { Client } from '@microsoft/teams.api/dist/index.js'
 import { z } from 'zod'
 import { isTeamsInlineImageUrl, isTeamsServiceHost } from './teams-files'
 import type { TeamsConfig } from './config-schema'
+import { TeamsFactorySender } from './teams-factory-blueprint'
+import type { TeamsFactoryInstance } from './teams-factory-lifecycle'
 
 const accessTokenResponse = z.object({
   token_type: z.literal('Bearer'),
@@ -35,7 +37,10 @@ export class TeamsApi {
   private token?: { value: string; expiresAt: number }
   private refreshing?: Promise<string>
 
-  constructor(private readonly config: Pick<TeamsConfig, 'tenantId' | 'appId' | 'clientSecret'>) {}
+  private readonly sender?: TeamsFactorySender
+  constructor(private readonly config: Pick<TeamsConfig, 'tenantId' | 'appId' | 'clientSecret' | 'factory'>, private readonly instance?: TeamsFactoryInstance) {
+    if (config.factory) this.sender = new TeamsFactorySender(config.factory)
+  }
 
   async fetchInlineImage(url: string): Promise<Response> {
     if (!isTeamsInlineImageUrl(url)) throw new Error('Invalid Teams inline image attachment URL')
@@ -50,6 +55,11 @@ export class TeamsApi {
   }
 
   private async getToken(): Promise<string> {
+    if (this.sender) {
+      if (!this.instance) throw new Error('The Agentic User must belong to an installed Teams integration.')
+      await this.instance.assertCanSend()
+      return this.sender.token()
+    }
     if (this.token && Date.now() < this.token.expiresAt) return this.token.value
     this.refreshing ??= this.requestToken().finally(() => { this.refreshing = undefined })
     return this.refreshing
@@ -57,6 +67,7 @@ export class TeamsApi {
 
   private async requestToken(): Promise<string> {
     const { tenantId, appId, clientSecret } = this.config
+    if (!clientSecret) throw new Error('The bot registration has no client secret.')
     const response = await fetch(`https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
       body: new URLSearchParams({
@@ -111,7 +122,7 @@ export class TeamsApi {
   private activity(conversationId: string, activity: Record<string, unknown>) {
     return outboundActivity.parse({
       ...activity,
-      from: { id: `28:${this.config.appId}` },
+      from: this.config.factory ? { id: this.config.factory.blueprintId, role: 'bot' } : { id: `28:${this.config.appId}` },
       conversation: { id: conversationId, tenantId: this.config.tenantId },
     })
   }

@@ -1,6 +1,6 @@
 import { IntegrationSetupError, type IntegrationProviderSetup } from '../agent-integrations/setup-types'
 import { CHAT_AGENT_GUIDES } from './agent-guides'
-import { teamsConfigSchema, withoutHostOwnedConfig, type TeamsConfig } from './config-schema'
+import { teamsBotConfigSchema, withoutHostOwnedConfig, type TeamsConfig } from './config-schema'
 import { inputSchema } from './setup-schema'
 
 export async function testTeamsCredentials(config: TeamsConfig): Promise<void> {
@@ -15,13 +15,13 @@ export async function testTeamsCredentials(config: TeamsConfig): Promise<void> {
 export const teamsSetup: IntegrationProviderSetup = {
   agentGuide: CHAT_AGENT_GUIDES.teams,
   async testCredentials(input) {
-    await testTeamsCredentials(teamsConfigSchema.parse(input))
+    await testTeamsCredentials(teamsBotConfigSchema.parse(input))
     return { valid: true }
   },
   async prepare(input, context) {
     // The directory creates the bot credentials. Never accept a client-supplied identity or relay here.
     if (context.provisioning) return { config: {}, relay: true, status: 'active' }
-    const config = teamsConfigSchema.parse(withoutHostOwnedConfig('teams', inputSchema.parse(input)))
+    const config = teamsBotConfigSchema.parse(withoutHostOwnedConfig('teams', inputSchema.parse(input)))
     await testTeamsCredentials(config)
     if (config.deliveryMode === 'socket') return { config }
     return { config, relay: true, verification: { algorithm: 'microsoft-teams', app_id: config.appId, tenant_id: config.tenantId } }
