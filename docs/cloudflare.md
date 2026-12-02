@@ -71,8 +71,9 @@ A folder with nothing in it is an entry of kind `dir`, and a link is an entry of
 - `{ "status": "missing", "missing": [...], "blobPrefix": "..." }`: store the bytes of each hash in the workspaces R2 bucket at `blobPrefix` followed by the hash, then send the same request again with those hashes in `uploaded`.
 - `{ "status": "imported" }`: the files are in the agent's workspace.
 - 409 with `{ "status": "running" }`: the agent runs, and nothing was imported. Stop it first.
+- 409 with `{ "status": "conflict", "paths": [...] }`: these entries would change or remove files the agent already has, and nothing was imported.
 
-Sending the same files again changes nothing, so an import that stopped part-way can be run again. Send a large workspace in several requests.
+An import only adds files: it never overwrites or deletes one. Sending the same files again changes nothing, so an import that stopped part-way can be run again. Send a large workspace in several requests.
 
 ## Options
 

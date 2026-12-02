@@ -125,11 +125,13 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
 /**
  * What an import of files into an agent's saved workspace answers. `missing`: the hashes whose
  * bytes the caller has to store in R2, each at `blobPrefix` followed by the hash, before it sends
- * the same files again and names them as uploaded. `running`: nothing was recorded.
+ * the same files again and names them as uploaded. `conflict`: the paths that would change a saved
+ * entry. `conflict` and `running`: nothing was recorded.
  */
 export type WorkspaceImport =
   | { status: 'imported'; blobPrefix: string }
   | { status: 'missing'; missing: string[]; blobPrefix: string }
+  | { status: 'conflict'; paths: string[] }
   | { status: 'running' }
 
 /**
@@ -142,7 +144,7 @@ export async function serveWorkspaceImport(request: Request, env: Env, agentId: 
   const { entries, uploaded = [] } = ((await request.json().catch(() => null)) ?? {}) as { entries?: unknown; uploaded?: unknown }
   if (!isList(entries, isWorkspaceFile) || !isList(uploaded, isHash)) return new Response('malformed import', { status: 400 })
   const outcome = await withAgentObject(env.AGENT, agentId, env.VERSION?.timestamp, (agent) => agent.importWorkspace(entries, uploaded))
-  return Response.json(outcome, { status: outcome.status === 'running' ? 409 : 200 })
+  return Response.json(outcome, { status: outcome.status === 'running' || outcome.status === 'conflict' ? 409 : 200 })
 }
 
 /** The container's calls to the host (proxy, host tools, bootstrap): the API, in the Worker. */
@@ -492,16 +494,23 @@ export class AgentDurableObject extends DurableObject<Env> {
    * (serveWorkspaceImport). It works as a save of the container's changes does: it answers the
    * hashes it has no bytes for, and records the files once the caller has uploaded them all. Files
    * sent again record nothing new, so an import that stopped part-way is sent again from its start.
+   * An import only adds: when one of its entries would change or remove a saved one, none of them
+   * is recorded, so the caller's secret cannot be used to overwrite or delete an agent's files.
    * Nothing is recorded while the agent runs: its container holds the files then.
    */
   async importWorkspace(entries: WorkspaceFile[], uploaded: string[]): Promise<WorkspaceImport> {
     const blobPrefix = workspaceBlobKey(this.ctx.id.toString(), '')
+    let taken: string[] = []
     let missing: string[] = []
     const asleep = await this.storeChange(async () => {
+      taken = this.workspace.taken(entries)
+      if (taken.length > 0) return
       missing = this.workspace.missingBlobs(entries, uploaded)
-      if (missing.length === 0) await this.workspace.dropUnreferenced(this.workspace.record(entries))
+      // No saved entry is replaced, so no bytes are dropped.
+      if (missing.length === 0) this.workspace.record(entries)
     })
     if (!asleep) return { status: 'running' }
+    if (taken.length > 0) return { status: 'conflict', paths: taken }
     return missing.length > 0 ? { status: 'missing', missing, blobPrefix } : { status: 'imported', blobPrefix }
   }
 

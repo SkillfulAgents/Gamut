@@ -486,6 +486,51 @@ describe('AgentDurableObject importing files while its agent sleeps', () => {
     expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
   })
 
+  it('changes nothing when an entry would replace a saved file, its mode included, and keeps the saved bytes', async () => {
+    const agent = runningAgent(false)
+    await agent.object.importWorkspace(entries, [])
+    agent.r2.set(blobPrefix + H1, 'echo')
+    await agent.object.importWorkspace(entries, [H1])
+    const before = files(agent)
+    const added: WorkspaceFile = { path: 'notes/leads.md', hash: H2, size: 4, mode: 0o644, mtimeMs: 1, kind: 'file' }
+
+    expect(await agent.object.importWorkspace([added, { ...entries[0], hash: H2 }], [])).toEqual({ status: 'conflict', paths: ['bin/report.sh'] })
+    expect(await agent.object.importWorkspace([{ ...entries[0], mode: 0o644 }], [])).toEqual({ status: 'conflict', paths: ['bin/report.sh'] })
+
+    expect(files(agent)).toEqual(before)
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+    // The refused import asked for no bytes.
+    expect(agent.pending()).not.toContain(H2)
+  })
+
+  it('changes nothing when an entry would take the place of a saved folder, or sit under a saved file or link', async () => {
+    const agent = runningAgent(false)
+    await agent.object.importWorkspace(entries, [])
+    agent.r2.set(blobPrefix + H1, 'echo')
+    await agent.object.importWorkspace(entries, [H1])
+    const before = files(agent)
+    const link = (path: string): WorkspaceFile => ({ path, hash: '', size: 0, mode: 0o777, mtimeMs: 1, kind: 'symlink', target: '/etc' })
+    const under = (path: string): WorkspaceFile => ({ path, hash: H1, size: 4, mode: 0o644, mtimeMs: 1, kind: 'file' })
+
+    expect(await agent.object.importWorkspace([link('bin')], [])).toEqual({ status: 'conflict', paths: ['bin'] })
+    expect(await agent.object.importWorkspace([under('bin')], [])).toEqual({ status: 'conflict', paths: ['bin'] })
+    expect(await agent.object.importWorkspace([under('bin/report.sh/copy'), under('latest/copy')], [])).toEqual({ status: 'conflict', paths: ['bin/report.sh/copy', 'latest/copy'] })
+    expect(await agent.object.importWorkspace([link('drafts')], [])).toEqual({ status: 'conflict', paths: ['drafts'] })
+
+    expect(files(agent)).toEqual(before)
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+  })
+
+  it('adds a file under a saved folder next to what the folder holds', async () => {
+    const agent = runningAgent(false)
+    await agent.object.importWorkspace(entries, [])
+    agent.r2.set(blobPrefix + H1, 'echo')
+    await agent.object.importWorkspace(entries, [H1])
+
+    expect(await agent.object.importWorkspace([{ path: 'bin/copy.sh', hash: H1, size: 4, mode: 0o755, mtimeMs: 5, kind: 'file' }, { path: 'drafts/q3.md', hash: H1, size: 4, mode: 0o644, mtimeMs: 6, kind: 'file' }], [])).toEqual({ status: 'imported', blobPrefix })
+    expect(files(agent).map((file) => file.path)).toEqual(['bin/copy.sh', 'bin/report.sh', 'drafts', 'drafts/q3.md', 'latest'])
+  })
+
   it('does not take an upload on trust that it never asked for', async () => {
     const agent = runningAgent(false)
 
@@ -522,13 +567,15 @@ describe('serveWorkspaceImport', () => {
     expect(importWorkspace).toHaveBeenCalledWith([entry], [])
   })
 
-  it('answers 409 when the agent runs', async () => {
-    const { value } = agents({ status: 'running' })
+  it('answers 409 when the agent runs, and when an entry would change a saved one', async () => {
+    for (const outcome of [{ status: 'running' }, { status: 'conflict', paths: ['notes/leads.md'] }]) {
+      const { value } = agents(outcome)
 
-    const response = await serveWorkspaceImport(post(JSON.stringify({ entries: [entry], uploaded: [H1] })), value, 'sales')
+      const response = await serveWorkspaceImport(post(JSON.stringify({ entries: [entry], uploaded: [H1] })), value, 'sales')
 
-    expect(response.status).toBe(409)
-    expect(await response.json()).toEqual({ status: 'running' })
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual(outcome)
+    }
   })
 
   it("refuses a file outside the workspace, a malformed hash and a body that is not JSON before the agent's object is reached", async () => {

@@ -261,6 +261,28 @@ export class SavedWorkspace {
     return replaced
   }
 
+  /**
+   * The paths of these entries that cannot be added without changing what is saved: a path that
+   * holds a different entry, a path under a saved file or link, and a file or link where a saved
+   * folder has entries. An entry equal to the saved one is not among them.
+   */
+  taken(files: WorkspaceFile[]): string[] {
+    const sql = this.sql
+    type Row = { hash: string; size: number; mode: number; mtime: number; kind: string; target: string | null }
+    const blocked = (file: WorkspaceFile) => {
+      const kind = file.kind ?? 'file'
+      const saved = sql.exec<Row>('SELECT hash, size, mode, mtime, kind, target FROM workspace_file WHERE path = ?', file.path).toArray()[0]
+      if (saved) {
+        const equal = saved.kind === kind && saved.hash === file.hash && saved.size === file.size && saved.mode === file.mode
+          && saved.mtime === Math.round(file.mtimeMs ?? 0) && saved.target === (file.target ?? null)
+        return !equal
+      }
+      if (this.nonFolderParent(file.path)) return true
+      return kind !== 'dir' && sql.exec('SELECT 1 FROM workspace_file WHERE path >= ? AND path < ? LIMIT 1', ...under(file.path)).toArray().length > 0
+    }
+    return files.filter(blocked).map((file) => file.path)
+  }
+
   /** Replaces the whole file list with what a full save found. Returns the new version. */
   replaceAll(files: WorkspaceFile[]): number {
     const sql = this.sql

@@ -111,7 +111,7 @@ export default {
     const importedAgent = request.method === 'POST' ? IMPORT_WORKSPACE_PATH.exec(pathname)?.[1] : undefined
     if (importedAgent) {
       if (!(await deployAuthorized(request, env.DEPLOY_TOKEN))) return new Response('unauthorized', { status: 401 })
-      return serveWorkspaceImport(request, env, decodeURIComponent(importedAgent))
+      return serveWorkspaceImport(request, env, importedAgent)
     }
     if (!servedByApi(pathname)) return serveAppShell(request, env.ASSETS)
     try {
