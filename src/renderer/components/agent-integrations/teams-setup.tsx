@@ -78,10 +78,12 @@ function ConfigureBot({ mode }: { mode: DeliveryMode }) {
 function InstallInstructions() {
   return <div className="space-y-4">
     <IntegrationSetupList items={[
-      <>In <IntegrationSetupWizardLink href={TEAMS_URL}>Teams</IntegrationSetupWizardLink>, open <strong>Apps → Manage your apps → More options → Upload an app → Upload a custom app</strong>. Select the ZIP and add the agent to a chat or team.</>,
-      <>If your organization manages uploads, an admin can upload the same ZIP under <strong>Teams apps → Manage apps → Upload new app</strong> in the <IntegrationSetupWizardLink href={TEAMS_ADMIN_URL}>Teams admin center</IntegrationSetupWizardLink>.</>,
-      <>Send the agent a personal message to start chatting. In channels and group chats, @mention the agent on each message, including replies.</>,
+      <>In <IntegrationSetupWizardLink href={TEAMS_URL}>Teams</IntegrationSetupWizardLink>, click the <strong>square +</strong> in the far-left sidebar to open Apps.</>,
+      <>Click the <strong>gear on the right</strong> of the apps panel to open <strong>Manage your apps</strong>.</>,
+      <>Select <strong>Upload an app</strong> (under <strong>More options (…)</strong> if needed), then <strong>Upload a custom app</strong>. Choose the ZIP from Gamut and select <strong>Add</strong>.</>,
+      <>Select <strong>Open</strong> for a personal chat, or choose a chat or channel. In channels and group chats, @mention the agent on each message, including replies.</>,
     ]} />
+    <p className="text-xs text-muted-foreground">If custom uploads are unavailable, an admin can upload the ZIP under <strong>Teams apps → Manage apps → Upload new app</strong> in the <IntegrationSetupWizardLink href={TEAMS_ADMIN_URL}>Teams admin center</IntegrationSetupWizardLink>.</p>
     <details className="text-xs text-muted-foreground">
       <summary className="cursor-pointer">Private channels, shared channels, and files</summary>
       <p className="pt-2">Add the app to the host team and then to the channel. Channel members can @mention the agent there. Channel file links require access in Gamut. Use personal chat in the registered tenant for file transfers.</p>
@@ -156,11 +158,16 @@ export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }
       },
       {
         label: 'Enter credentials',
-        subtitle: <>In the <IntegrationSetupWizardLink href={ENTRA_URL}>Microsoft Entra admin center</IntegrationSetupWizardLink>, open <strong>Entra ID → Overview</strong> and copy the tenant ID. In the bot’s <strong>Client secrets</strong> in Teams Developer Portal, add a secret and copy its value.</>,
-        content: <>
-          <IntegrationSetupField id="teams-tenant-id" label="Directory (tenant) ID" value={tenantId} onChange={event => setTenantId(event.target.value)} autoComplete="off" spellCheck={false} disabled={locked} />
-          <IntegrationSetupField id="teams-client-secret" label="Client secret value" type="password" value={clientSecret} onChange={event => setSecret(event.target.value)} autoComplete="new-password" disabled={locked} />
-        </>,
+        content: <div className="space-y-6 text-sm [&_legend]:mb-2 [&_legend]:text-muted-foreground [&_strong]:font-normal [&_strong]:text-foreground">
+          <fieldset>
+            <legend>In the <IntegrationSetupWizardLink href={ENTRA_URL}>Microsoft Entra admin center</IntegrationSetupWizardLink>, open <strong>Entra ID → Overview</strong> and copy the tenant ID.</legend>
+            <IntegrationSetupField id="teams-tenant-id" label="Directory (tenant) ID" value={tenantId} onChange={event => setTenantId(event.target.value)} autoComplete="off" spellCheck={false} disabled={locked} />
+          </fieldset>
+          <fieldset>
+            <legend>In the <IntegrationSetupWizardLink href={parsedAppId ? `${BOT_MANAGEMENT_URL}/${parsedAppId}` : BOT_MANAGEMENT_URL}>Teams Developer Portal</IntegrationSetupWizardLink>, open your bot’s <strong>Client secrets</strong>, create a secret, and copy its value.</legend>
+            <IntegrationSetupField id="teams-client-secret" label="Client secret value" type="password" value={clientSecret} onChange={event => setSecret(event.target.value)} autoComplete="new-password" disabled={locked} />
+          </fieldset>
+        </div>,
       },
       {
         label: 'Choose delivery',
