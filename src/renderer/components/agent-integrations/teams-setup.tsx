@@ -111,7 +111,11 @@ export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }
   const [chosenMode, setMode] = useState<DeliveryMode>()
   const parsedAppId = appIdSchema.safeParse(appId).data
   const delivery = saved ? publicTeamsDelivery(saved) : undefined
-  const mode = delivery?.deliveryMode ?? chosenMode ?? (relay.data?.available === false ? 'socket' : 'https')
+  const relayAvailable = relay.data?.available === true && !relay.isError
+  const mode = delivery?.deliveryMode ?? (relayAvailable ? chosenMode ?? 'https' : 'socket')
+  const relayStatusText = relay.isPending ? 'Checking webhook relay availability…'
+    : relay.isError ? 'Gamut couldn’t verify webhook relay availability.'
+    : 'HTTPS delivery requires a connected Gamut webhook relay.'
   const endpoint = delivery?.messagingEndpoint
   const locked = !!saved || create.isPending
 
@@ -179,13 +183,12 @@ export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }
         subtitle: <>Choose how Teams delivers messages to the agent.</>,
         content: <>
           <IntegrationSetupChoices<DeliveryMode> label="Delivery method" value={mode} onChange={setMode} disabled={locked}
-            options={[{ value: 'https', label: 'HTTPS endpoint' }, { value: 'socket', label: 'Socket mode (preview)' }]}
+            options={[{ value: 'https', label: 'HTTPS endpoint', disabledReason: !saved && !relayAvailable ? relayStatusText : undefined },
+              { value: 'socket', label: 'Socket mode (preview)' }]}
             details={mode === 'socket' ? 'For development and testing with a newly created bot. Gamut opens an outbound connection to Teams.' : 'For production. The Gamut webhook relay receives Teams messages while your workspace is offline.'} />
-          {mode === 'https' && !saved && !relay.isPending && <IntegrationSetupNote>{relay.data?.available
-            ? 'Save the credentials to generate this bot’s public messaging endpoint.'
-            : 'Connect your Gamut account to enable the webhook relay, or choose Socket mode for development.'}</IntegrationSetupNote>}
+          {mode === 'https' && !saved && <IntegrationSetupNote>Save the credentials to generate this bot’s public messaging endpoint.</IntegrationSetupNote>}
         </>,
-        action: saved ? undefined : { label: 'Save and continue', disabled: mode === 'https' && !relay.data?.available, busy: create.isPending, busyLabel: 'Saving…', onClick: () => void save() },
+        action: saved ? undefined : { label: 'Save and continue', busy: create.isPending, busyLabel: 'Saving…', onClick: () => void save() },
       },
       {
         label: 'Configure the bot',

@@ -9,20 +9,28 @@ const APP_ID = 'aea78f5e-77a2-4b06-9694-dfaeda7d2dcd'
 const TENANT_ID = '3b984d1f-9e6d-4c6e-a0cc-35b28d001999'
 const ENDPOINT = 'https://platform.test/v1/hooks/whep_teams-demo'
 const agent = { name: 'Design Agent', slug: 'design', avatar: undefined, description: 'Design reviews' }
-const state = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn(), navigate: vi.fn(), pack: vi.fn(), save: vi.fn(), relayAvailable: true }))
+const state = vi.hoisted(() => ({
+  create: vi.fn(), update: vi.fn(), navigate: vi.fn(), pack: vi.fn(), save: vi.fn(),
+  relay: { data: { available: true } as { available: boolean } | undefined, isPending: false, isError: false },
+}))
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => state.navigate }))
 vi.mock('@renderer/hooks/use-agents', () => ({ useAgent: () => ({ data: agent }) }))
 vi.mock('@renderer/hooks/use-agent-integrations', () => ({
   useCreateAgentIntegration: () => ({ mutateAsync: state.create }),
   useUpdateAgentIntegration: () => ({ mutateAsync: state.update, reset: () => {} }),
 }))
-vi.mock('@renderer/hooks/use-webhook-relay', () => ({ useWebhookRelay: () => ({ data: { available: state.relayAvailable } }) }))
+vi.mock('@renderer/hooks/use-webhook-relay', () => ({ useWebhookRelay: () => state.relay }))
 vi.mock('./teams-app-package', () => ({ teamsAppPackage: state.pack }))
 vi.mock('@renderer/lib/download', () => ({ saveBlob: state.save }))
 
-const row = () => makeChatIntegration({ id: 'i1', provider: 'teams', name: 'Design Agent', teams: { appId: APP_ID, tenantId: TENANT_ID, deliveryMode: 'https', messagingEndpoint: ENDPOINT } })
+const row = (deliveryMode: 'https' | 'socket' = 'https') => makeChatIntegration({
+  id: 'i1', provider: 'teams', name: 'Design Agent',
+  teams: { appId: APP_ID, tenantId: TENANT_ID, deliveryMode, messagingEndpoint: deliveryMode === 'https' ? ENDPOINT : undefined },
+})
 function wizard(onIntegrationCreated?: (id: string) => void) {
-  return render(<Dialog open><DialogContent><TeamsSetup agentSlug="design" onClose={vi.fn()} onIntegrationCreated={onIntegrationCreated} /></DialogContent></Dialog>)
+  const content = () => <Dialog open><DialogContent><TeamsSetup agentSlug="design" onClose={vi.fn()} onIntegrationCreated={onIntegrationCreated} /></DialogContent></Dialog>
+  const view = render(content())
+  return () => view.rerender(content())
 }
 const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
@@ -34,7 +42,7 @@ function enterCredentials(tenantId = TENANT_ID) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  state.relayAvailable = true
+  state.relay = { data: { available: true }, isPending: false, isError: false }
   state.create.mockResolvedValue(row())
   state.pack.mockResolvedValue(new Blob(['zip']))
 })
@@ -42,7 +50,7 @@ afterEach(cleanup)
 
 it('downloads a per-agent package before saving and guides a directory-free installation through a relay', async () => {
   const done = vi.fn()
-  wizard(done)
+  const refresh = wizard(done)
   expect(screen.getByRole('link', { name: 'Tools → Bot management' })).toHaveAttribute('href', 'https://dev.teams.microsoft.com/tools/bots')
   expect(screen.queryByRole('button', { name: 'Download app package' })).toBeNull()
   expect(screen.getByLabelText('App name in Teams')).toHaveValue(agent.name)
@@ -61,6 +69,8 @@ it('downloads a per-agent package before saving and guides a directory-free inst
   expect(tenant).toAppearBefore(portal)
   expect(portal).toAppearBefore(screen.getByLabelText('Client secret value'))
   click('Next')
+  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeEnabled()
+  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeChecked()
   expect(screen.getByText(/generate this bot’s public messaging endpoint/i)).toBeVisible()
   click('Save and continue')
   await screen.findByText('Credentials saved for Design Agent.')
@@ -69,6 +79,12 @@ it('downloads a per-agent package before saving and guides a directory-free inst
     appId: APP_ID, tenantId: TENANT_ID, clientSecret: 'secret-value', deliveryMode: 'https',
   } })
   expect(screen.getByTestId('teams-messaging-endpoint')).toHaveTextContent(ENDPOINT)
+  state.relay.data = { available: false }
+  refresh()
+  click('Choose delivery')
+  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeChecked()
+  expect(screen.getByRole('radio', { name: /Socket mode/ })).toBeDisabled()
+  click('Next')
   click('Next')
   const uploadStep = screen.getByText('Upload a custom app').closest('li')
   expect(uploadStep?.nextElementSibling).toHaveTextContent(/click Add below your agent’s name/)
@@ -82,18 +98,18 @@ it('downloads a per-agent package before saving and guides a directory-free inst
 })
 
 it('requires the shared relay for HTTPS and offers native socket setup when it is unavailable', async () => {
-  state.relayAvailable = false
+  state.relay.data = { available: false }
   wizard()
   fill('Bot ID', APP_ID)
   enterCredentials()
   click('Next')
+  const https = screen.getByRole('radio', { name: 'HTTPS endpoint' })
+  expect(https).toBeDisabled()
+  expect(https).toHaveAccessibleDescription(/webhook relay/i)
+  fireEvent.click(https)
   expect(screen.getByRole('radio', { name: /Socket mode/ })).toBeChecked()
-  fireEvent.click(screen.getByRole('radio', { name: /HTTPS endpoint/ }))
-  expect(screen.getByRole('button', { name: 'Save and continue' })).toBeDisabled()
-  expect(screen.getByText(/connect your Gamut account/i)).toBeVisible()
-  const saved = row()
-  state.create.mockResolvedValue({ ...saved, teams: { ...saved.teams, deliveryMode: 'socket', messagingEndpoint: undefined } })
-  fireEvent.click(screen.getByRole('radio', { name: /Socket mode/ }))
+  expect(screen.getByRole('button', { name: 'Save and continue' })).toBeEnabled()
+  state.create.mockResolvedValue(row('socket'))
   expect(screen.queryByTestId('teams-messaging-endpoint')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }))
   await screen.findByRole('heading', { name: 'Configure the bot' })
@@ -103,6 +119,43 @@ it('requires the shared relay for HTTPS and offers native socket setup when it i
   click('Next')
   fireEvent.click(screen.getByRole('button', { name: 'Done' }))
   expect(state.navigate).toHaveBeenCalledWith({ to: '/agents/$slug/chat/$integrationId', params: { slug: 'design', integrationId: 'i1' } })
+})
+
+it.each([
+  { status: 'loading', data: undefined, isPending: true, isError: false },
+  { status: 'failed', data: undefined, isPending: false, isError: true },
+  { status: 'failed with a previously available relay', data: { available: true }, isPending: false, isError: true },
+])('offers socket mode until the relay lookup succeeds when its status is $status', ({ data, isPending, isError }) => {
+  state.relay = { data, isPending, isError }
+  const refresh = wizard()
+  click('Choose delivery')
+  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeDisabled()
+  expect(screen.getByRole('radio', { name: /Socket mode/ })).toBeChecked()
+  expect(screen.getByRole('button', { name: 'Save and continue' })).toBeEnabled()
+
+  state.relay = { data: { available: true }, isPending: false, isError: false }
+  refresh()
+  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeEnabled()
+  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeChecked()
+})
+
+it('switches an unsaved HTTPS choice to socket mode when the relay disconnects', async () => {
+  const refresh = wizard()
+  fill('Bot ID', APP_ID)
+  enterCredentials()
+  click('Next')
+  fireEvent.click(screen.getByRole('radio', { name: /Socket mode/ }))
+  fireEvent.click(screen.getByRole('radio', { name: 'HTTPS endpoint' }))
+  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeChecked()
+
+  state.relay.data = { available: false }
+  refresh()
+  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeDisabled()
+  expect(screen.getByRole('radio', { name: /Socket mode/ })).toBeChecked()
+  state.create.mockResolvedValue(row('socket'))
+  click('Save and continue')
+  await screen.findByRole('heading', { name: 'Configure the bot' })
+  expect(state.create.mock.calls[0][0].config.deliveryMode).toBe('socket')
 })
 
 it('keeps invalid or rejected credentials editable', async () => {
