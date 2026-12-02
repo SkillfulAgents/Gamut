@@ -90,6 +90,7 @@ describe('Traditional Microsoft app provisioning', () => {
       if (url.pathname.includes('appCatalogs')) {
         expect(token).toBe('Bearer delegated-catalog')
         if (method === 'GET') {
+          if (url.pathname.endsWith('/appDefinitions/definition')) return json({ error: { code: 'NotFound' } }, 404)
           expect(url.searchParams.get('$filter')).toBe("externalId eq '" + appId + "'")
           return json({ value: uploaded ? [{ id: catalogId, appDefinitions: [{ id: 'definition', version: '1.0.0', publishingState: publication }] }] : [] })
         }
@@ -160,7 +161,67 @@ describe('Traditional Microsoft app provisioning', () => {
   })
 
   const catalogPath = '/v1.0/appCatalogs/teamsApps/' + catalogId
-  const savedApp = { appId, objectId, catalogId, tenantId, subscriptionId, resourceGroup: credentials.resourceGroup, resourceName: 'gamut-' + 'a'.repeat(32) }
+  const savedApp = { appId, objectId, catalogId, tenantId, subscriptionId, resourceGroup: credentials.resourceGroup, resourceName: 'gamut-' + 'a'.repeat(32), version: '1.0.0' }
+
+  const stagingId = '77777777-7777-4777-8777-777777777777'
+  it.each([appId, catalogId, stagingId])('retains the exact review receipt and recovers a listed revision without uploading twice (%s)', async parentId => {
+    const app = { ...savedApp, kind: 'traditional', colorIcon: icon.toString('base64'), outlineIcon: outlineIcon.toString('base64'), name: 'Test Agent' }
+    const update = { id: 'opaque-definition', version: '1.0.1', teamsAppId: parentId, displayName: app.name, publishingState: 'submitted', '@odata.etag': 'provider-etag' }
+    let uploads = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
+      const url = new URL(input)
+      if (!init.method) return json({ value: [{ id: catalogId, appDefinitions: uploads ? [update] : [] }] })
+      expect(url.pathname).toBe(catalogPath + '/appDefinitions')
+      expect(url.searchParams.get('requiresReview')).toBe('true')
+      const files = unzipSync(new Uint8Array(await (init.body as Blob).arrayBuffer()))
+      expect(JSON.parse(new TextDecoder().decode(files['manifest.json']))).toMatchObject({ id: appId, version: '1.0.1' })
+      uploads++
+      return json(update, 201)
+    }))
+    const provider = microsoftAppProvisioning.open({ ...credentials, publicationMode: 'review' })
+    const first = await provider.updateApp(app, { icon })
+    expect(first).toMatchObject({ publicationStatus: 'submitted', app: { appId, catalogId, version: '1.0.1', submittedDefinitionId: update.id, submittedDefinitionETag: 'provider-etag' } })
+    expect(first.app?.submittedCatalogId).toBe(parentId === stagingId ? stagingId : undefined)
+    expect(await provider.updateApp(app, { icon })).toEqual(first)
+    expect(uploads).toBe(1)
+  })
+
+  it('records acknowledgement of a submitted package without adopting an older revision’s ID or ETag', async () => {
+    const app = { ...savedApp, kind: 'traditional', colorIcon: icon.toString('base64'), outlineIcon: outlineIcon.toString('base64'), name: 'Test Agent', submittedDefinitionId: 'old', submittedDefinitionETag: 'old-etag' }
+    const old = { id: 'old', version: '1.0.0', teamsAppId: catalogId, publishingState: 'published', '@odata.etag': 'old-etag' }
+    vi.stubGlobal('fetch', vi.fn(async (_input: string, init: RequestInit) =>
+      init.method === 'POST' ? json(old, 201) : json({ value: [{ id: catalogId, appDefinitions: [old] }] })))
+    const provider = microsoftAppProvisioning.open({ ...credentials, publicationMode: 'review' })
+    const result = await provider.updateApp(app, { icon })
+    expect(result).toMatchObject({ publicationStatus: 'submitted', app: { version: '1.0.1' } })
+    expect(result.app).not.toHaveProperty('submittedDefinitionId')
+    expect(result.app).not.toHaveProperty('submittedDefinitionETag')
+  })
+
+  it('keeps the prior published app in the cleanup target when an updated definition is pending', async () => {
+    const calls = recordCleanup(route => {
+      if (route === 'GET ' + catalogPath) return json({ id: catalogId, appDefinitions: [{ id: 'original', version: '1.0.0', publishingState: 'published' }, { id: 'next', version: '1.0.1', publishingState: 'submitted' }] })
+      expect(route).toBe('DELETE ' + catalogPath)
+      return empty()
+    })
+    await microsoftAppProvisioning.open(credentials).deleteApp({ ...savedApp, version: '1.0.1', submittedDefinitionId: 'next' }, 'submitted')
+    expect(calls).toContain('DELETE ' + catalogPath)
+  })
+
+  it('checks the saved review definition independently of the installed app and removes both entries on disconnect', async () => {
+    const app = { ...savedApp, kind: 'traditional', colorIcon: icon.toString('base64'), outlineIcon: outlineIcon.toString('base64'), name: 'Test Agent', version: '1.0.1', submittedCatalogId: stagingId, submittedDefinitionId: 'staged' }
+    const stagingPath = '/v1.0/appCatalogs/teamsApps/' + stagingId + '/appDefinitions/staged'
+    const calls = recordCleanup(route => {
+      if (route === 'GET /v1.0/appCatalogs/teamsApps') return json({ value: [{ id: catalogId, appDefinitions: [{ id: 'original', version: '1.0.0', publishingState: 'published' }] }] })
+      if (route === 'GET ' + stagingPath) return json({ id: 'staged', version: '1.0.1', teamsAppId: stagingId, publishingState: 'submitted' })
+      expect(['DELETE ' + stagingPath, 'DELETE ' + catalogPath]).toContain(route)
+      return empty()
+    })
+    const provider = microsoftAppProvisioning.open(credentials)
+    await expect(provider.getPublicationStatus!(app, 'submitted')).resolves.toBe('submitted')
+    await provider.deleteApp(app, 'submitted')
+    expect(calls).toEqual(expect.arrayContaining(['GET ' + stagingPath, 'DELETE ' + stagingPath, 'DELETE ' + catalogPath]))
+  })
 
   function recordCleanup(catalogResponse: (route: string) => Response) {
     const calls: string[] = []

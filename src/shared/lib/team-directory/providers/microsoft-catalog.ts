@@ -6,9 +6,11 @@ import { catalogStateSchema, type CatalogState, type MicrosoftAppRecord } from '
 import { DirectoryConnectError, ProvisioningCredentialsError } from '../types'
 
 const catalogPath = '/appCatalogs/teamsApps'
+const catalogDefinition = z.object({ id: z.string().min(1), version: z.string(), publishingState: catalogStateSchema,
+  teamsAppId: z.uuid().toLowerCase().optional(), displayName: z.string().optional(), '@odata.etag': z.string().min(1).optional() })
 const catalogEntry = z.object({
   id: z.uuid(),
-  appDefinitions: z.array(z.object({ id: z.string(), version: z.string(), publishingState: catalogStateSchema })).optional(),
+  appDefinitions: z.array(catalogDefinition).optional(),
 })
 type CatalogEntry = z.infer<typeof catalogEntry>
 
@@ -32,10 +34,15 @@ function packageBytes(app: Pick<MicrosoftAppRecord, 'appId' | 'name' | 'version'
 }
 
 /** One catalog entry per manifest ID. Retrying a lost publish response retrieves the original entry. */
-export async function findCatalogApp(token: string, appId: string): Promise<CatalogEntry | undefined> {
+async function listCatalogApps(token: string, appId: string): Promise<CatalogEntry[]> {
   const query = new URLSearchParams({ '$filter': "externalId eq '" + z.uuid().parse(appId) + "'", '$expand': 'appDefinitions' })
   const result = await catalogRequest(token, catalogPath + '?' + query)
-  return z.object({ value: z.array(catalogEntry) }).parse(result).value[0]
+  return z.object({ value: z.array(catalogEntry) }).parse(result).value
+}
+
+export async function findCatalogApp(token: string, appId: string, catalogId?: string): Promise<CatalogEntry | undefined> {
+  const entries = await listCatalogApps(token, appId)
+  return catalogId ? entries.find(entry => entry.id === catalogId) : entries[0]
 }
 
 export function publicationState(entry: CatalogEntry, version: string): CatalogState {
@@ -46,7 +53,12 @@ function catalogReceipt(entry: CatalogEntry, version: string, fallback?: Catalog
   const definition = entry.appDefinitions?.find(item => item.version === version)
   const status = definition?.publishingState ?? fallback
   if (!status) throw new DirectoryConnectError('Teams is still processing this app version. Check again shortly.')
-  return { catalogId: entry.id, status, ...(definition?.publishingState === 'submitted' && { submittedDefinitionId: definition.id }) }
+  return { catalogId: entry.id, status, ...pendingRevision(definition) }
+}
+
+function pendingRevision(definition?: z.infer<typeof catalogDefinition>) {
+  if (definition?.publishingState !== 'submitted') return {}
+  return { submittedDefinitionId: definition.id, ...(definition['@odata.etag'] && { submittedDefinitionETag: definition['@odata.etag'] }) }
 }
 
 export async function ensureCatalogApp(token: string, app: Parameters<typeof packageBytes>[0], review: boolean) {
@@ -66,10 +78,55 @@ export async function ensureCatalogApp(token: string, app: Parameters<typeof pac
   }
 }
 
+function updateReceipt(app: MicrosoftAppRecord, definition: z.infer<typeof catalogDefinition>, review: boolean, parent = definition.teamsAppId) {
+  // Microsoft can create a separate catalog entry for review of this version. The original entry still installs the app.
+  const separateSubmission = parent && parent !== app.appId && parent !== app.catalogId
+  if (separateSubmission && (!review || definition.publishingState !== 'submitted' ||
+      (definition.displayName !== app.name && definition.displayName !== Array.from(app.name).slice(0, 30).join('')))) {
+    throw new DirectoryConnectError('Microsoft returned a revision for a different Teams app.')
+  }
+  return { publicationStatus: definition.publishingState, ...pendingRevision(definition), ...(separateSubmission && { submittedCatalogId: parent }) }
+}
+
 export async function updateCatalogApp(token: string, app: MicrosoftAppRecord, review: boolean) {
-  await catalogRequest(token, catalogPath + '/' + app.catalogId + '/appDefinitions' + (review ? '?requiresReview=true' : ''), {
-    method: 'POST', headers: { 'content-type': 'application/zip' }, body: packageBytes(app),
-  })
+  // Check the intended revision before retrying an update whose acknowledgement did not reach Gamut.
+  const entries = await listCatalogApps(token, app.appId)
+  for (const entry of entries) {
+    const found = entry.appDefinitions?.find(item => item.version === app.version)
+    if (found) return updateReceipt(app, found, review, entry.id === app.catalogId ? found.teamsAppId : entry.id)
+  }
+  let response: unknown
+  try {
+    response = await catalogRequest(token, catalogPath + '/' + app.catalogId + '/appDefinitions' + (review ? '?requiresReview=true' : ''), {
+      method: 'POST', headers: { 'content-type': 'application/zip' }, body: packageBytes(app),
+    })
+  } catch (error) {
+    if (error instanceof MicrosoftHttpError && error.status === 409) {
+      throw new DirectoryConnectError('Teams already has a submission for this app version. Check its status in Teams admin center, then retry when the catalog lists it.')
+    }
+    throw error
+  }
+  // Direct publication can return 204. A review submission normally returns its distinct revision and ETag.
+  if (response === null) return { publicationStatus: review ? 'submitted' as const : 'published' as const }
+  const definition = catalogDefinition.parse(response)
+  if (definition.version !== app.version) {
+    // The POST accepted this package. A descriptor for the previous version cannot identify the new submission.
+    if (review) return { publicationStatus: 'submitted' as const }
+    throw new DirectoryConnectError('Microsoft acknowledged the update with version ' + definition.version + '. Check the app in Teams admin center, then retry.')
+  }
+  return updateReceipt(app, definition, review)
+}
+
+export async function submittedRevisionStatus(token: string, app: MicrosoftAppRecord): Promise<CatalogState | undefined> {
+  if (!app.submittedDefinitionId) return
+  const parent = app.submittedCatalogId ?? app.catalogId
+  const path = catalogPath + '/' + parent + '/appDefinitions/' + encodeURIComponent(app.submittedDefinitionId)
+  try {
+    const revision = catalogDefinition.parse(await catalogRequest(token, path))
+    if (revision.version === app.version && (!revision.teamsAppId || [app.appId, app.catalogId, parent].includes(revision.teamsAppId))) return revision.publishingState
+  } catch (error) {
+    if (!(error instanceof MicrosoftHttpError && error.status === 404)) throw error
+  }
 }
 
 export async function deleteCatalogApp(token: string, appId: string, saved: Partial<MicrosoftAppRecord>, lastKnown?: CatalogState) {
@@ -79,9 +136,19 @@ export async function deleteCatalogApp(token: string, appId: string, saved: Part
   if (!catalogId) return
   const path = catalogPath + '/' + catalogId
   try {
-    if (lastKnown === 'submitted' && saved.submittedDefinitionId) {
+    if (lastKnown !== 'published' && saved.submittedCatalogId && saved.submittedCatalogId !== catalogId && saved.submittedDefinitionId) {
+      // Disconnect retires the published app as well as its separately submitted update, even if one deletion fails.
+      const stagingPath = catalogPath + '/' + saved.submittedCatalogId + '/appDefinitions/' + encodeURIComponent(saved.submittedDefinitionId)
+      const removals = await Promise.allSettled([catalogRequest(token, stagingPath, { method: 'DELETE' }), catalogRequest(token, path, { method: 'DELETE' })])
+      for (const removal of removals) if (removal.status === 'rejected') throw removal.reason
+      return
+    }
+    // With an update, the published base also needs removal. Resolve all revisions below.
+    if (lastKnown === 'submitted' && saved.submittedDefinitionId && saved.version === '1.0.0') {
       try {
-        await catalogRequest(token, path + '/appDefinitions/' + encodeURIComponent(saved.submittedDefinitionId), { method: 'DELETE' })
+        await catalogRequest(token, path + '/appDefinitions/' + encodeURIComponent(saved.submittedDefinitionId), {
+          method: 'DELETE', ...(saved.submittedDefinitionETag && { headers: { 'If-Match': saved.submittedDefinitionETag } }),
+        })
         return
       } catch (error) {
         // The admin might have approved it since the receipt. Check the current catalog revisions.
@@ -101,6 +168,7 @@ export async function deleteCatalogApp(token: string, appId: string, saved: Part
     await catalogRequest(token, deletePath, { method: 'DELETE' })
   } catch (cause) {
     // A published app can still be absent from the caller's catalog view. Do not accept a 404 as removal.
-    throw new DirectoryConnectError('Microsoft did not confirm removal of Teams catalog app ' + catalogId + '. Check the app in Teams admin center.', { cause })
+    const receipt = saved.submittedCatalogId ? catalogId + ' and its submission ' + saved.submittedCatalogId : catalogId
+    throw new DirectoryConnectError('Microsoft did not confirm removal of Teams catalog app ' + receipt + '. Check the app in Teams admin center.', { cause })
   }
 }

@@ -4,7 +4,7 @@ import {
   botResourceName, botResourcePath, createBotPassword, deleteRegistration, ensureApplication, ensureServicePrincipal,
   findApplication, registerBot, renameBot, resourceGroupPath,
 } from './microsoft-bot-registration'
-import { deleteCatalogApp, ensureCatalogApp, findCatalogApp, publicationState, updateCatalogApp } from './microsoft-catalog'
+import { deleteCatalogApp, ensureCatalogApp, findCatalogApp, publicationState, submittedRevisionStatus, updateCatalogApp } from './microsoft-catalog'
 import { microsoftCatalogAuthorization, rotateMicrosoftCatalogGrant } from './microsoft-catalog-grant'
 import {
   microsoftAppRecordSchema, microsoftCheckpointSchema, microsoftProvisioningCredentialsSchema, type CatalogState, type MicrosoftAppRecord, type MicrosoftProvisioningCredentials,
@@ -105,9 +105,11 @@ function provisioner(credentials: MicrosoftProvisioningCredentials): AgentIdenti
 
     async getPublicationStatus(record, lastKnown) {
       const app = microsoftAppRecordSchema.parse(record)
-      const entry = await findCatalogApp(accessToken, app.appId)
+      const entry = await findCatalogApp(accessToken, app.appId, app.catalogId)
       // Graph returns a receipt immediately but can hide this version from the catalog until an admin publishes it.
-      if (lastKnown === 'submitted' && !entry?.appDefinitions?.some(item => item.version === app.version)) return lastKnown
+      if (lastKnown === 'submitted' && !entry?.appDefinitions?.some(item => item.version === app.version)) {
+        return await submittedRevisionStatus(accessToken, app) ?? lastKnown
+      }
       if (!entry) throw new DirectoryConnectError('The Teams catalog has not returned this app. Check again shortly or look for it in Teams admin center.')
       return publicationState(entry, app.version)
     },
@@ -120,17 +122,20 @@ function provisioner(credentials: MicrosoftProvisioningCredentials): AgentIdenti
       const app = microsoftAppRecordSchema.parse(record)
       const [major, minor, patch] = app.version.split('.')
       const next = {
-        ...app, version: [major, minor, Number(patch) + 1].join('.'), submittedDefinitionId: undefined,
+        ...app, version: [major, minor, Number(patch) + 1].join('.'),
         name: input.name?.trim() || app.name,
         colorIcon: input.icon ? iconBase64(input.icon, 192) : app.colorIcon,
         outlineIcon: input.outlineIcon ? iconBase64(input.outlineIcon, 32) : app.outlineIcon,
       }
+      delete next.submittedDefinitionId
+      delete next.submittedDefinitionETag
+      delete next.submittedCatalogId
       if (next.name !== app.name) {
         const [graphToken, armToken] = await Promise.all([microsoftClientToken(credentials), microsoftClientToken(credentials, 'arm')])
         await renameBot(armToken, graphToken, app, next.name)
       }
-      await updateCatalogApp(accessToken, next, review)
-      return { app: next, iconSet: true, publicationStatus: review ? 'submitted' : 'published' }
+      const { publicationStatus, ...receipt } = await updateCatalogApp(accessToken, next, review)
+      return { app: { ...next, ...receipt }, iconSet: true, publicationStatus }
     },
 
     async deleteApp(record, lastKnown) {
