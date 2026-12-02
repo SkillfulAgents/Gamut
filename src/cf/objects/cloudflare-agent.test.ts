@@ -488,8 +488,8 @@ describe("AgentDurableObject starting its agent's container", () => {
   const SNAPSHOT = { id: 'snap-1', name: 'agent-0.6.11', size: 2254857830 }
   type Start = { image?: string; containerSnapshot?: unknown; entrypoint: string[]; env: Record<string, string> }
 
-  /** The real start code over a container that records each start; `ports` says whether the n-th start's port opens. */
-  function starting(variable: string | undefined, ports: boolean[] = [true]) {
+  /** The real start code over a container that records each start; `ports` says whether the n-th start's port opens, or that it never answers. */
+  function starting(variable: string | undefined, ports: Array<boolean | 'no answer'> = [true]) {
     const starts: Start[] = []
     const calls: string[] = []
     const container = {
@@ -515,7 +515,9 @@ describe("AgentDurableObject starting its agent's container", () => {
       },
       watchContainer: () => {},
       waitForPort: async () => {
-        if (!ports[starts.length - 1]) throw new Error("Port 8090 of agent sales agent's container did not open")
+        const port = ports[starts.length - 1]
+        if (port === 'no answer') await new Promise(() => {})
+        if (!port) throw new Error("Port 8090 of agent sales agent's container did not open")
       },
     })
     const start = () => (object as unknown as { startContainer(env: Record<string, string>): Promise<void> }).startContainer({ AGENT_ID: 'sales agent' })
@@ -576,6 +578,38 @@ describe("AgentDurableObject starting its agent's container", () => {
 
     await expect(start()).rejects.toThrow('did not open')
     expect(starts).toHaveLength(2)
+  })
+
+  describe('when a container neither answers nor fails', () => {
+    beforeEach(() => void vi.useFakeTimers())
+    afterEach(() => void vi.useRealTimers())
+
+    it('gives the snapshot start up after two minutes, reports it, and starts from the image', async () => {
+      vi.mocked(captureException).mockClear()
+      const { start, starts, calls } = starting(JSON.stringify(SNAPSHOT), ['no answer', true])
+      let started = false
+      const done = start().then(() => { started = true })
+
+      await vi.advanceTimersByTimeAsync(119_000)
+      expect(starts).toHaveLength(1)
+      expect(started).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(2_000)
+      await done
+      expect(starts.map((options) => (options.containerSnapshot ? 'snapshot' : 'image'))).toEqual(['snapshot', 'image'])
+      // The container that gave no answer is gone before the image starts.
+      expect(calls).toEqual(['route', 'destroy', 'route'])
+      expect(String(vi.mocked(captureException).mock.calls[0][0])).toContain('did not start within 120 s')
+    })
+
+    it('fails the start, not waits for good, when the image gives no answer either', async () => {
+      const { start, starts } = starting(undefined, ['no answer'])
+      const failed = expect(start()).rejects.toThrow('The container of agent sales agent did not start within 120 s')
+
+      await vi.advanceTimersByTimeAsync(121_000)
+      await failed
+      expect(starts).toHaveLength(1)
+    })
   })
 })
 

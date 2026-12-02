@@ -42,6 +42,7 @@ const CONTAINER_INTERNAL_PORT = 3000
 const WORKSPACE_SERVER_PORT = 8090
 const WORKSPACE_SERVER = ['gamut-start', 'node', '/opt/gamut/cloudflare/cf-workspace-server.mjs']
 // How often a boot checks whether a port in the starting container answers, and for how long.
+// A start from the snapshot or from the image gets the same time as a whole.
 const PORT_POLL_MS = 50
 const PORT_WAIT_MS = 120_000
 // How long a stop waits for the container to exit after asking it to.
@@ -55,6 +56,9 @@ const STATE_RETRY_MS = 200
 const MAX_INACTIVITY_TIMEOUT_MS = 6 * 60 * 60_000
 // How much later than the agent's auto-sleep the runtime may stop its container: SuperAgent's idle check sleeps it first, with a save.
 const INACTIVITY_MARGIN_MS = 5 * 60_000
+
+/** What a container starts from: the deployment's container snapshot, or the image. */
+type ContainerSource = { image: string; entrypoint: string[] } | { containerSnapshot: ContainerSnapshot; entrypoint: string[] }
 
 /**
  * How long the runtime keeps a container running after its object goes quiet: past the agent's
@@ -605,7 +609,24 @@ export class AgentDurableObject extends DurableObject<Env> {
     await this.startFrom({ image: this.container.images.agent, entrypoint: WORKSPACE_SERVER }, env)
   }
 
-  private async startFrom(source: { image: string; entrypoint: string[] } | { containerSnapshot: ContainerSnapshot; entrypoint: string[] }, env: Record<string, string>): Promise<void> {
+  /**
+   * Starts the container and waits until its cf-workspace-server answers. The whole start has one
+   * deadline, not only a port that refuses requests: a call to a container that never comes up can
+   * stay without an answer and without an error, and the start would then wait on it for good.
+   */
+  private async startFrom(source: ContainerSource, env: Record<string, string>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`The container of agent ${this.agentName()} did not start within ${PORT_WAIT_MS / 1000} s`)), PORT_WAIT_MS)
+    })
+    try {
+      await Promise.race([this.bringUp(source, env), late])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  private async bringUp(source: ContainerSource, env: Record<string, string>): Promise<void> {
     // Calls to the deploy's hosts are routed before each start, as the container may call them at once:
     // the routes of a container that was destroyed do not carry over to the next one.
     await this.routeContainerCalls()
