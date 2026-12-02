@@ -14,6 +14,7 @@ import { serviceHost, stopBackgroundWork, taskManager, type Service } from './ba
 import { liveSessions } from './voice/live-sessions'
 import { askAfterTurnTask } from './browser-vault/method-request'
 import { recordPasskeyTask } from './browser-vault/passkey-capture'
+import { sessionWatchTask } from './browser-vault/session-host'
 import { OllamaCatalogService } from './llm-provider/ollama-service'
 import { TeamDirectoryProvisioningService } from './team-directory/service'
 import { registerAllAccountProviders } from './account-providers/register'
@@ -191,6 +192,8 @@ export function registerBackgroundWork(options: BackgroundWorkOptions = {}): voi
   // A sign-in card can ask for a passkey as soon as the API is bound.
   taskManager().register(recordPasskeyTask)
   taskManager().register(askAfterTurnTask)
+  // A sign-in step can go in as soon as the API is bound.
+  taskManager().register(sessionWatchTask)
   // The image check is one of the services left out, so readiness comes from the runners' setup.
   if (options.localContainers === false) containerHost.deriveReadiness()
 }
