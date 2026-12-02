@@ -19,7 +19,6 @@ const skuList = z.object({ value: z.array(z.object({
 })) })
 const factoryPermissions = [
   'AgentIdUser.ReadWrite.IdentityParentedBy', 'LicenseAssignment.Read.All', 'AgentIdentityBlueprint.Read.All', 'AgentIdentity.Read.All',
-  'AgentIdentity.DeleteRestore.All',
 ] as const
 export const factoryCredentialsSchema = microsoftCredentialsSchema.extend({
   ...factorySetupSchema.shape, ...microsoftDelegatedGrantSchema.shape, mode: z.literal('factory'),
@@ -42,7 +41,7 @@ export const factoryMode: DirectoryProviderInfo = {
   ],
   steps: [
     'In Microsoft 365 admin center, open Agents → Overview and enroll in the Agent 365 Frontier program. Check Billing → Licenses for your Microsoft 365 E7 license and available Frontier seats.',
-    'Register a dedicated blueprint for this Gamut workspace with the Agent 365 CLI. Configure an Azure managed identity for a hosted deployment or a blueprint secret for local development.',
+    'In the Microsoft Entra admin center, open Entra ID → Agents → Agent blueprints → New agent blueprint. Choose an owner and sponsor, review, and create. Copy the Blueprint Application ID. For local development, open Developer settings → Credentials and add a client secret. For a hosted deployment, configure a federated managed identity.',
     'Register the callback URL as a Web redirect on your directory application. Sign in as an authorized factory creator. After sign-in, set the blueprint endpoint and activate the package in Microsoft 365.',
   ], setupLink: { label: 'Microsoft Agent Factory setup', href: docs },
 }
@@ -177,11 +176,11 @@ export function factoryProvisioner(credentials: FactoryCredentials): AgentIdenti
     async deleteApp(raw) {
       const record = factoryCheckpointSchema.parse(raw)
       if (!record.identity || record.tenantId !== credentials.tenantId) throw new DirectoryConnectError('Check the outstanding Agentic User in the Microsoft 365 admin center.')
-      const token = credentials.accessToken
-      for (const path of ['/users/microsoft.graph.agentUser/' + record.identity.agentUserId,
-        '/servicePrincipals/' + record.identity.agentPrincipalId + '/microsoft.graph.agentIdentity']) {
-        try { await microsoftRequest('graph', token, path, { method: 'DELETE' }) }
-        catch (error) { if (!(error instanceof MicrosoftHttpError) || error.status !== 404) throw error }
+      // The creator grant can retire the Agentic User. An Entra administrator separately manages the underlying principal.
+      try {
+        await microsoftRequest('graph', credentials.accessToken, '/users/microsoft.graph.agentUser/' + record.identity.agentUserId, { method: 'DELETE' })
+      } catch (error) {
+        if (!(error instanceof MicrosoftHttpError) || error.status !== 404) throw error
       }
     },
   }
