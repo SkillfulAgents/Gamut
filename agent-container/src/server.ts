@@ -819,13 +819,16 @@ const execFileAsync = promisify(execFile);
 import { resolveRunCommandArgs, runCommandRefusal, runCommands } from './browser-command-args';
 import { validatePressKey } from './press-key';
 import { prepareEvalScript, finalizeEvalOutput, evalErrorHint } from './eval-script';
-import { judgeSelectCommit, parseSelectOptions, targetOptionMatches, SELECT_COMMIT_SETTLE_MS } from './select-verify';
+import { judgeSelectCommit, parseSelectOptions, selectRefusalText, SELECT_COMMIT_SETTLE_MS } from './select-verify';
 import { classifyWaitTarget, WAIT_PAGE_PROBE_SCRIPT, parseWaitPageProbe } from './wait-target';
 
 /** Budget for the page probe around a wait — independent of the exec ceiling. */
 const WAIT_PAGE_PROBE_TIMEOUT_MS = 3000;
 import { resolveCommittedValue } from './field-value-readback';
-import { capBrowserOutput, redactCdpUrls, describeExecFailure, stripWebMcpNotices, cliJsonError, extractScreenshotPath, navigationNetError, navigationLoadTimeoutMs, BROWSER_EXEC_TIMEOUT_MS, MAX_BROWSER_OUTPUT_CHARS, MAX_SNAPSHOT_RAW_CHARS, MAX_BROWSER_ERROR_CHARS } from './browser-output';
+import { topFrameScript, ranInFrame, stepOutOfFrame, atTopFrame, selectFramePath } from './top-frame-probe';
+import { frameTargetOf, nextFramePath, runFrameBatch, sameFramePath, describeFramePath, isFrameRef } from './frame-selection';
+import { frameInventory, formatFrameInventory, formatFrameLine, frameUrlShown, parseFrameInfo, FRAME_INFO_SCRIPT, type SelectedFrame } from './frame-inventory';
+import { capBrowserOutput, redactCdpUrls, describeExecFailure, commandWarnings, cliJsonError, extractScreenshotPath, navigationNetError, navigationLoadTimeoutMs, BROWSER_EXEC_TIMEOUT_MS, MAX_BROWSER_OUTPUT_CHARS, MAX_SNAPSHOT_RAW_CHARS, MAX_BROWSER_ERROR_CHARS } from './browser-output';
 import { capSnapshot, capReadText, compactWithText, countRefs, formatIframePlaceholders, formatTextFooter, THIN_TREE_REFS } from './snapshot-format';
 import { observerScript, parseObservation, EMPTY_OBSERVATION, PREVIEW_CHARS, THIN_TREE_PREVIEW_CHARS, type PageObservation } from './page-observer';
 import { formatStatusLine, isBlankPage, unconfirmedNavigation, waitForLoaded } from './page-status';
@@ -866,14 +869,38 @@ function cleanupAgentBrowserDaemon(): void {
   try { fs.unlinkSync(path.join(profile, 'SingletonLock')); } catch { /* ignore */ }
 }
 
-type BrowserExecOptions = { timeoutMs?: number; outputCap?: number };
+type BrowserExecOptions = {
+  timeoutMs?: number;
+  outputCap?: number;
+  /** A command of the step out of the agent's frame itself, which every other command of the session waits for (stepOutOfFrame). */
+  withinFrameStep?: boolean;
+};
 
 // Execute an agent-browser CLI command in a session's own instance: attached
 // to the agent's Chrome and pinned to the session's tab. Never while a
-// saved-session operation of that session runs (browser-gate.ts).
-function execBrowser(args: string[], s: BrowserSession, opts: BrowserExecOptions = {}): ReturnType<typeof runBrowserCommand> {
+// saved-session operation of that session runs (browser-gate.ts), nor while
+// the harness has stepped out of the agent's frame to read the top page.
+async function execBrowser(args: string[], s: BrowserSession, opts: BrowserExecOptions = {}): ReturnType<typeof runBrowserCommand> {
+  if (!opts.withinFrameStep) while (s.frameStep) await s.frameStep;
   const instance = ['--session', s.key, '--cdp', browserState.cdpUrl ?? '', '--pin-tab'];
   return browserCommand(s.sessionId, () => runBrowserCommand(instance, args, opts));
+}
+
+/**
+ * Run a harness probe script on the session's top frame, whatever frame the
+ * agent selected (top-frame-probe.ts): one `eval` when the instance is on the
+ * top frame, as it is unless the agent ran `frame <target>`.
+ */
+async function probeTopFrame(s: BrowserSession, script: string, opts: BrowserExecOptions = {}): Promise<{ stdout: string; exitCode: number }> {
+  const r = await execBrowser(['eval', topFrameScript(script)], s, opts);
+  if (r.exitCode !== 0) return r;
+  if (!ranInFrame(r.stdout)) {
+    // On the top frame: any frame the agent selected has been left (a
+    // navigation, a tab change or a removed frame resets it in the CLI).
+    s.framePath = [];
+    return r;
+  }
+  return stepOutOfFrame(s, script, (args) => execBrowser(args, s, { ...opts, withinFrameStep: true }));
 }
 
 /** A command for the instance that launches (and closes) the container's Chrome: no session's tab. */
@@ -886,12 +913,12 @@ async function runBrowserCommand(
   instance: string[],
   args: string[],
   opts: BrowserExecOptions = {},
-): Promise<{ stdout: string; exitCode: number }> {
+): Promise<{ stdout: string; exitCode: number; warnings?: string[] }> {
   const started = Date.now();
   const outputCap = opts.outputCap ?? MAX_BROWSER_OUTPUT_CHARS;
   const fullArgs = [...instance, ...args];
   try {
-    const { stdout } = await execFileAsync('agent-browser', fullArgs, {
+    const { stdout, stderr } = await execFileAsync('agent-browser', fullArgs, {
       timeout: opts.timeoutMs ?? BROWSER_EXEC_TIMEOUT_MS,
       // Large-but-legitimate outputs must not THROW (the throw path used to
       // stuff up to 1 MiB of partial output into an error string);
@@ -904,8 +931,11 @@ async function runBrowserCommand(
       },
     });
     // Raw on purpose: the server parses this output itself. Text bound for the
-    // agent is redacted where it leaves (the browser tools' results).
-    return { stdout: capBrowserOutput(stripWebMcpNotices(stdout.trim()), outputCap), exitCode: 0 };
+    // agent is redacted where it leaves (the browser tools' results). The
+    // CLI's warnings about the page (a value it truncated, a range it
+    // snapped to its step) come on stderr: the action routes pass them on.
+    const warnings = commandWarnings(String(stderr ?? ''));
+    return { stdout: capBrowserOutput(stdout.trim(), outputCap), exitCode: 0, ...(warnings.length > 0 && { warnings: warnings.map(w => capBrowserOutput(w, MAX_BROWSER_ERROR_CHARS)) }) };
   } catch (error: any) {
     // Full, unsanitized detail (incl. the command line with the CDP URL) goes
     // to container logs for connectivity debugging — never to the model.
@@ -950,9 +980,28 @@ async function observeUrlDigest(s: BrowserSession): Promise<UrlDigest | null> {
   return s.urls.observe(await addressBarUrl(s, r.stdout.trim()));
 }
 
-/** Run a page-observer script in the session's page; null when the page cannot be read. */
+/**
+ * The frame the agent selected, read inside it: its address and title. Null
+ * when none is selected; a remembered selection the CLI has since dropped (a
+ * navigation, a tab change, the frame removed) is forgotten here. A frame
+ * that does not answer the read is still the selected one, so what the
+ * routes read and show stays the frame's (review of #2262: browser_read
+ * returned the page around a frame whose answer did not parse).
+ */
+async function selectedFrame(s: BrowserSession): Promise<SelectedFrame | null> {
+  if (s.framePath.length === 0) return null;
+  const target = describeFramePath(s.framePath);
+  const r = await execBrowser(['eval', FRAME_INFO_SCRIPT], s);
+  if (r.exitCode === 0 && r.stdout.trim() === 'null') {
+    s.framePath = [];
+    return null;
+  }
+  return (r.exitCode === 0 ? parseFrameInfo(r.stdout, target) : null) ?? { target, url: null, title: null };
+}
+
+/** Run a page-observer script in the session's page (its top frame); null when the page cannot be read. */
 async function observePage(s: BrowserSession, script: string, timeoutMs?: number): Promise<string | null> {
-  const r = await execBrowser(['eval', script], s, { timeoutMs });
+  const r = await probeTopFrame(s, script, { timeoutMs });
   return r.exitCode === 0 ? r.stdout : null;
 }
 
@@ -993,6 +1042,21 @@ const actionNetwork = (s: BrowserSession) => ({
 const TREE_READ_TIMEOUT_MS = 10_000;
 
 /**
+ * Since 0.44 a snapshot whose page loaded a new document while it was being
+ * captured fails ("The document changed while the snapshot was being
+ * captured … Take the snapshot again", upstream #2685) instead of mixing two
+ * documents' nodes. The new document is there to read: take it once more.
+ */
+const SNAPSHOT_DOCUMENT_CHANGED = /The document changed while the snapshot was being captured/;
+
+/** A snapshot of the session's page, taken again once when the document changed under it. */
+async function readSnapshot(s: BrowserSession, args: string[], opts: BrowserExecOptions = {}): ReturnType<typeof runBrowserCommand> {
+  const first = await execBrowser(args, s, opts);
+  if (first.exitCode === 0 || !SNAPSHOT_DOCUMENT_CHANGED.test(first.stdout)) return first;
+  return execBrowser(args, s, opts);
+}
+
+/**
  * Read the interactive tree after an action and diff it, by ref, against the
  * last tree the agent was shown on this page (tree-diff.ts). The read becomes
  * the new baseline either way. Null when it could not run or there was no
@@ -1000,7 +1064,7 @@ const TREE_READ_TIMEOUT_MS = 10_000;
  */
 async function readTreeDiff(s: BrowserSession, url: string, exclude: { refs?: string[]; subtrees?: string[]; overlayOpened?: boolean }, docStart = 0): Promise<EffectTreeDiff | null> {
   const prior = s.trees.get(url, docStart);
-  const r = await execBrowser(['snapshot', '-i', '-c'], s, { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+  const r = await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
   if (r.exitCode !== 0) return null;
   const now = Date.now();
   // Diff before the read becomes the baseline: the baseline's `seen` lines
@@ -1112,12 +1176,12 @@ async function explainUnknownRef(s: BrowserSession, stdout: string, actionRef?: 
   if (!was) {
     // A ref from before the page loaded a new document (the observer's load
     // start moved on): every ref of that document is gone.
-    const old = s.trees.fromPreviousDocument(ref);
+    const old = s.trees.fromPreviousDocument(ref, page.url, page.docStart);
     return old
       ? `${stdout}\n${ref} was ${lineWithoutRef(old.text).slice(0, 160)} on the previous page load (${old.url}); the page has loaded a new document since, and refs from before the load do not carry over.`
       : stdout;
   }
-  const fresh = await execBrowser(['snapshot', '-i', '-c'], s, { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+  const fresh = await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
   if (fresh.exitCode !== 0) return stdout;
   s.trees.set(page.url, fresh.stdout, 'action', Date.now(), page.docStart);
   return stdout + formatUnknownRef(ref, was, parseTreeRefs(fresh.stdout));
@@ -1126,15 +1190,17 @@ async function explainUnknownRef(s: BrowserSession, stdout: string, actionRef?: 
 /**
  * Run a ref action; when the CLI answers `Unknown ref` for it, read the tree
  * once and, if the ref is in it, run the action again. The CLI drops its whole
- * ref table when a snapshot fails part-way or a tab command runs, and a read
- * brings every ref back unchanged — so the agent's ref was right all along.
+ * ref table when a tab command runs (new, switch, close, a click that opens a
+ * tab, a new window), and a read brings every ref back unchanged — so the
+ * agent's ref was right all along. A ref of a document the page has since
+ * replaced is refused as such (0.44+) and is not retried: it is not coming back.
  * When the ref is not back, the first answer stands (explainUnknownRef).
  */
 async function withRefRestore(s: BrowserSession, ref: string | undefined, run: () => Promise<{ exitCode: number; stdout: string }>): Promise<{ exitCode: number; stdout: string }> {
   const r = await run();
   const id = r.exitCode !== 0 && ref ? /Unknown ref: @?(e\d+)/.exec(r.stdout)?.[1] : undefined;
   if (!id || id !== ref?.replace(/^@/, '')) return r;
-  const fresh = await execBrowser(['snapshot', '-i', '-c'], s, { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+  const fresh = await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
   if (fresh.exitCode !== 0 || !parseTreeRefs(fresh.stdout).lines.has(id)) return r;
   console.log(`[Browser] ${id} was unknown to the CLI but is in a fresh read — running the action again`);
   return run();
@@ -2062,17 +2128,11 @@ app.post('/browser/snapshot', async (c) => {
 
     // The snapshot has its own cap (capSnapshot) that reports the true size;
     // the exec-level cap must not truncate first.
-    const result = await execBrowser(snapshotArgs, s, { outputCap: MAX_SNAPSHOT_RAW_CHARS });
+    const result = await readSnapshot(s, snapshotArgs, { outputCap: MAX_SNAPSHOT_RAW_CHARS });
 
     if (result.exitCode !== 0) {
-      // agent-browser clears its ref table before it resolves the scope, so a
-      // selector that matched nothing left every ref "Unknown" (bench, Toyota:
-      // two clicks on refs still on the page failed). One unscoped read
-      // restores the table — refs persist, so they come back unchanged.
-      if (body.scope) {
-        const restore = await execBrowser(['snapshot', '-i', '-c'], s, { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
-        if (restore.exitCode === 0 && probe.url) s.trees.set(probe.url, restore.stdout, 'snapshot', Date.now(), probe.docStart);
-      }
+      // A failed snapshot leaves the CLI's refs as they were (0.44+,
+      // upstream #2666): a scope that matched nothing no longer resets them.
       return c.json({ error: result.stdout, success: false }, 500);
     }
 
@@ -2104,15 +2164,22 @@ app.post('/browser/snapshot', async (c) => {
     // page and would read as everything else having been removed.
     if (!body.scope && probe.url) s.trees.set(probe.url, result.stdout, 'snapshot', Date.now(), probe.docStart);
 
-    const header = formatStatusLine(probe, refCount, { waitedMs });
+    // With a frame selected the tree is that frame's (the CLI's snapshot
+    // follows the selection): the page line says where the page is, the frame
+    // line where the tree is from, and the page's text footer and frame
+    // placeholders, which describe the page, are left out.
+    const frame = await selectedFrame(s);
+    const header = frame
+      ? `${formatStatusLine(probe, null, { waitedMs })}\n${formatFrameLine(frame, refCount)}`
+      : formatStatusLine(probe, refCount, { waitedMs });
     return c.json({
       snapshot:
         (header ? `${header}\n\n` : '') +
-        capSnapshot(tree, Boolean(body.scope), probe.top.find(t => t.kind === 'dialog' || t.kind === 'alertdialog')) +
-        formatTextFooter(probe, { fullText, scoped: Boolean(body.scope), previewChars }) +
-        formatIframePlaceholders(iframes, tree),
+        capSnapshot(tree, Boolean(body.scope), frame ? undefined : probe.top.find(t => t.kind === 'dialog' || t.kind === 'alertdialog')) +
+        (frame ? '' : formatTextFooter(probe, { fullText, scoped: Boolean(body.scope), previewChars }) + formatIframePlaceholders(iframes, tree)),
       iframes,
       page: { ...probe, preview: probe.preview.slice(0, previewChars) },
+      ...(frame && { frame }),
       tabCount: s.tabCount,
     });
   } catch (error: any) {
@@ -2185,7 +2252,9 @@ app.post('/browser/fill', async (c) => {
     // below reports it.
     const { result, digest, effect, settleMs, treeDiff, docStart, downloads } = await runWithEffect(
       s,
-      () => withRefRestore(s, body.ref, () => execBrowser(['fill', body.ref, body.value], s)),
+      // The value after `--`: "-v", "--json" or "--" are text to fill, not
+      // flags (the CLI reads a flag-shaped argument before `--` as its own).
+      () => withRefRestore(s, body.ref, () => execBrowser(['fill', body.ref, '--', body.value], s)),
       ACTION_POLICIES.fill,
       { excludeRefs: [body.ref] },
     );
@@ -2237,10 +2306,7 @@ app.post('/browser/scroll', async (c) => {
     }
 
     const readScroll = async (): Promise<ScrollInfo | null> => {
-      const probe = await execBrowser(
-        ['eval', 'JSON.stringify({y:window.scrollY,vh:window.innerHeight,h:document.documentElement.scrollHeight})'],
-        s
-      );
+      const probe = await probeTopFrame(s, 'JSON.stringify({y:window.scrollY,vh:window.innerHeight,h:document.documentElement.scrollHeight})');
       return probe.exitCode === 0 ? parseScrollInfo(probe.stdout) : null;
     };
     let scrollInfo = await readScroll();
@@ -2294,7 +2360,7 @@ app.post('/browser/wait', async (c) => {
     // it again (review: one hang could cost ~60 s). A browser that does not
     // answer in time simply yields no page line.
     const probePage = async (): Promise<{ url: string; readyState: string } | null> => {
-      const probe = await execBrowser(['eval', WAIT_PAGE_PROBE_SCRIPT], s, { timeoutMs: WAIT_PAGE_PROBE_TIMEOUT_MS });
+      const probe = await probeTopFrame(s, WAIT_PAGE_PROBE_SCRIPT, { timeoutMs: WAIT_PAGE_PROBE_TIMEOUT_MS });
       const page = probe.exitCode === 0 ? parseWaitPageProbe(probe.stdout) : null;
       return page ? { ...page, url: await addressBarUrl(s, page.url) } : null;
     };
@@ -2462,8 +2528,12 @@ app.post('/browser/read', async (c) => {
     if (probe.url) s.urls.observe(probe.url);
 
     // The page's whole text comes back as one JSON string: past the default
-    // exec cap it would be cut mid-string and unparseable.
-    const raw = await execBrowser(['eval', readerScript()], s, { outputCap: MAX_SNAPSHOT_RAW_CHARS });
+    // exec cap it would be cut mid-string and unparseable. With a frame
+    // selected (browser_frame) the text is that frame's: the reader runs in it.
+    const frame = await selectedFrame(s);
+    const raw = frame
+      ? await execBrowser(['eval', readerScript()], s, { outputCap: MAX_SNAPSHOT_RAW_CHARS })
+      : await probeTopFrame(s, readerScript(), { outputCap: MAX_SNAPSHOT_RAW_CHARS });
     const read = raw.exitCode === 0 ? parseReadResult(raw.stdout) : null;
     if (!read) {
       // No page to answer: the session's tab was closed under it.
@@ -2486,14 +2556,15 @@ app.post('/browser/read', async (c) => {
     } else {
       content = text;
       // Nothing visible is an observation too — not an empty result to read as "no data".
-      if (!content) note = `The reader found no visible text on the page${probe.textChars > 0 ? `; the document's innerText has ${probe.textChars.toLocaleString('en-US')} chars (browser_snapshot with fullText:true shows text beside refs)` : ''}.`;
+      if (!content && frame) note = 'The reader found no visible text in the selected frame.';
+      else if (!content) note = `The reader found no visible text on the page${probe.textChars > 0 ? `; the document's innerText has ${probe.textChars.toLocaleString('en-US')} chars (browser_snapshot with fullText:true shows text beside refs)` : ''}.`;
     }
 
     // A dialog or banner on top reads like the page's own text; name it.
     const onTop = probe.top.length > 0
       ? `\nOpen on top of the page: ${probe.top.map(t => `${t.kind}${t.name ? ` ${JSON.stringify(t.name)}` : ''}`).join(', ')}`
       : '';
-    const header = formatStatusLine(probe, null, { waitedMs }) + (formatStatusLine(probe, null) ? onTop : '');
+    const header = formatStatusLine(probe, null, { waitedMs }) + (formatStatusLine(probe, null) ? onTop : '') + (frame ? `\n${formatFrameLine(frame, null)}` : '');
     return c.json({
       success: true,
       text: (header ? `${header}\n\n` : '') + (content ? capReadText(content, { collectTruncated: read.truncated && !body.outline && !body.section }) : '') + (note ? `${content ? '\n\n' : ''}${note}` : '') + formatUnreadFrames(read.frames),
@@ -2543,7 +2614,14 @@ app.post('/browser/capture-traffic', async (c) => {
     s.capture = null;
     try {
       if (stopped.exitCode !== 0) {
-        return c.json({ error: stopped.stdout, success: false }, 500);
+        // The session's instance holds no recording (0.44+ #2689; it drops
+        // one when it restarts). The CLI's advice names a command
+        // browser_run refuses.
+        const lost = /no_har_recording:/.test(stopped.stdout);
+        const error = lost
+          ? 'The browser instance had no recording to stop (agent-browser drops one when its instance restarts), so nothing was saved. browser_capture_traffic with action="start" begins a new one.'
+          : stopped.stdout;
+        return c.json({ error, success: false }, 500);
       }
       const har = harSchema.parse(JSON.parse(await fs.promises.readFile(rawPath, 'utf-8')));
       // By name (tokens, cookies, auth headers), then by value: a password or
@@ -2613,10 +2691,13 @@ app.post('/browser/capture-traffic', async (c) => {
 // POST /browser/select - Select dropdown option by ref
 app.post('/browser/select', async (c) => {
   try {
-    const body = await c.req.json<{ sessionId: string; ref: string; value: string }>();
+    const body = await c.req.json<{ sessionId: string; ref: string; value: string; by?: 'value' | 'label' }>();
 
     if (!body.sessionId || !body.ref || body.value === undefined) {
       return c.json({ error: 'sessionId, ref, and value are required' }, 400);
+    }
+    if (body.by !== undefined && body.by !== 'value' && body.by !== 'label') {
+      return c.json({ error: 'by must be "value" or "label"' }, 400);
     }
 
     const s = browserSessionOf(body.sessionId);
@@ -2624,44 +2705,85 @@ app.post('/browser/select', async (c) => {
       return c.json({ error: noBrowserOpen() }, 400);
     }
 
-    // Read the element's value before and after: the CLI reports "✓ Done"
-    // even when nothing commits (custom dropdown divs, React-reverted
-    // selects) — the read-back is what makes the result honest.
+    // Read a native <select>'s value before and after: the CLI reports
+    // "✓ Done" even when the page reverts it (React-controlled selects) —
+    // the read-back is what makes the result honest (select-verify.ts).
     const readValue = async (): Promise<string | null> => {
       const r = await execBrowser(['get', 'value', body.ref], s);
       return r.exitCode === 0 ? r.stdout.trim() : null;
     };
 
-    const before = await readValue();
+    // The target's options as the CLI reads them through the ref (its inner
+    // HTML): none when the read fails.
+    const readOptions = async (): Promise<ReturnType<typeof parseSelectOptions> | null> => {
+      const html = await execBrowser(['get', 'html', body.ref], s);
+      return html.exitCode === 0 ? parseSelectOptions(html.stdout) : null;
+    };
 
+    const before = await readValue();
+    // A native <select> has <option>s inside it before the select; a
+    // combobox or listbox widget never has. Read before, because a change
+    // handler can empty the list (select-verify.ts). Null: not known.
+    const optionsBefore = await readOptions();
+    const native = optionsBefore === null ? null : optionsBefore.length > 0;
+
+    // The value after `--`: an option text such as "-- Select --" or "-v" is
+    // a value, not a flag.
+    const selectArgs = ['select', body.ref, ...(body.by ? ['--by', body.by] : []), '--', body.value];
     const { result, digest, effect, settleMs, treeDiff, docStart, downloads } = await runWithEffect(
       s,
-      () => withRefRestore(s, body.ref, () => execBrowser(['select', body.ref, body.value], s)),
+      () => withRefRestore(s, body.ref, () => execBrowser(selectArgs, s)),
       { ...ACTION_POLICIES.select, settleMs: SELECT_COMMIT_SETTLE_MS },
       { excludeSubtrees: [body.ref] },
     );
 
     if (result.exitCode !== 0) {
-      return c.json({ error: await explainUnknownRef(s, result.stdout, body.ref), success: false }, 500);
+      return c.json({ error: selectRefusalText(await explainUnknownRef(s, result.stdout, body.ref)), success: false }, 500);
     }
+
+    // The select loaded a new document (a sort or language picker that
+    // submits its form): the ref is the old document's, and its value
+    // cannot be read on the new one.
+    if (digest?.navigated && !digest.sameDocument) {
+      notifyBrowserAction();
+      return c.json({ success: true, navigated: true, digest, settleMs });
+    }
+
+    // A combobox or listbox the CLI opened and picked the matching
+    // role=option in: there is no value to read back; its own tree line is
+    // (what a combobox shows, a listbox's selected options), and it becomes
+    // the baseline.
+    const answerWidget = async () => {
+      const tree = await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+      const id = body.ref.replace(/^@/, '');
+      const lines = tree.exitCode === 0 ? parseTreeRefs(tree.stdout).lines : null;
+      const line = lines?.get(id);
+      const shows = line?.value || undefined;
+      const selected = lines && line
+        ? [...lines.values()].filter(l => l.parent === id && l.attrs.includes('selected')).map(l => l.name)
+        : [];
+      if (tree.exitCode === 0 && digest) s.trees.set(digest.url, tree.stdout, 'action', Date.now(), docStart);
+      notifyBrowserAction();
+      return c.json({ success: true, widget: true, settleMs, ...(shows !== undefined && { shows }), ...(selected.length > 0 && { selected }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(downloads && { downloads }) });
+    };
+    if (native === false) return answerWidget();
 
     const after = await readValue();
 
-    // Unchanged value that is not the requested string: the agent may have
-    // asked by label for the option that was already selected. Focus the
-    // target and read ITS selected option — a probe over every <select> on
-    // the page could be satisfied by a different dropdown.
-    let labelMatches = false;
-    if (after !== null && after === before && after !== body.value) {
-      // Read the target's own option list through the same ref the select
-      // and the value read used. No page script: a page-wide search, a
-      // focused element or the element at the target's rectangle can all be
-      // a different dropdown (each verified the wrong one in review).
-      const html = await execBrowser(['get', 'html', body.ref], s);
-      labelMatches = html.exitCode === 0 && targetOptionMatches(parseSelectOptions(html.stdout), body.value, after);
-    }
+    // The read-back value is the request itself, unless the request was by
+    // label. Otherwise ITS option list says which option holds the value:
+    // a probe over every <select> on the page could be satisfied by a
+    // different dropdown. Through the same ref the select and the value
+    // read used, and no page script: a page-wide search, a focused element
+    // or the element at the target's rectangle can all be a different
+    // dropdown (each verified the wrong one in review).
+    const valueIsRequest = after !== null && after === body.value && body.by !== 'label';
+    const options = valueIsRequest ? null : await readOptions();
+    // Not known before (the ref was restored for the select): an element with
+    // no <option>s now is taken for a widget, as nothing says otherwise.
+    if (native === null && options !== null && options.length === 0) return answerWidget();
 
-    const judgement = judgeSelectCommit(body.value, before, after, labelMatches);
+    const judgement = judgeSelectCommit(body.value, body.by, before, after, options);
     if (!judgement.ok) {
       return c.json({ error: judgement.reason, success: false }, 500);
     }
@@ -2796,7 +2918,7 @@ app.post('/browser/type', async (c) => {
           const focusResult = await withRefRestore(s, body.ref, () => execBrowser(['focus', body.ref as string], s));
           if (focusResult.exitCode !== 0) return focusResult;
         }
-        return execBrowser(['keyboard', 'type', body.text], s);
+        return execBrowser(['keyboard', 'type', '--', body.text], s);
       },
       ACTION_POLICIES.type,
       { excludeRefs: body.ref ? [body.ref] : [] },
@@ -2854,6 +2976,106 @@ app.post('/browser/eval', async (c) => {
   }
 });
 
+/**
+ * The page's frames, for browser_frame without a target: the top frame's
+ * observer lists the visible iframes, and the page's tree gives each the ref
+ * of its `Iframe` line. Read on the top frame whatever frame is selected.
+ */
+async function pageFrames(s: BrowserSession): Promise<string> {
+  // Held while the document loads, like a snapshot: right after an open, a
+  // page that mounts its frames late lists them before the tree has them.
+  const { obs: observed } = await waitForLoaded(async () => {
+    const out = await observePage(s, observerScript());
+    return out === null ? null : parseObservation(out);
+  });
+  const obs = observed ?? EMPTY_OBSERVATION;
+  const run = (args: string[]) => execBrowser(args, s, { withinFrameStep: true, timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+  const readTree = async (): Promise<string> => {
+    const tree = s.framePath.length > 0
+      ? await atTopFrame(s, run, () => run(['snapshot', '-i', '-c']))
+      : await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+    return tree.exitCode === 0 ? tree.stdout : '';
+  };
+  // A frame is in the DOM (the observer lists it) before the tree has its
+  // line: a page that mounts its frames by script (Stripe) showed none in the
+  // tree right after load and both 3 s later. Read again while a named frame
+  // has no line yet, a few times.
+  let entries = frameInventory(obs.iframes, await readTree());
+  const unlisted = (): boolean => entries.some(e => e.title && !e.ref);
+  for (let attempt = 0; attempt < FRAME_TREE_RETRIES && unlisted(); attempt++) {
+    await sleep(FRAME_TREE_RETRY_MS);
+    entries = frameInventory(obs.iframes, await readTree());
+  }
+  return formatFrameInventory(entries, s.framePath.length > 0 ? describeFramePath(s.framePath) : null);
+}
+
+/** How many more tree reads, how far apart, while a listed frame has no tree line yet. */
+const FRAME_TREE_RETRIES = 3;
+const FRAME_TREE_RETRY_MS = 800;
+
+// POST /browser/frame - Select an iframe (by ref or selector), go back to the page, or list the frames
+app.post('/browser/frame', async (c) => {
+  try {
+    const body = await c.req.json<{ sessionId: string; target?: string }>();
+    if (!body.sessionId) {
+      return c.json({ error: 'sessionId is required' }, 400);
+    }
+    const s = browserSessionOf(body.sessionId);
+    if (!s) {
+      return c.json({ error: noBrowserOpen() }, 400);
+    }
+    const target = typeof body.target === 'string' ? body.target.trim() : '';
+    if (!target) {
+      // Forget a selection the CLI has dropped before saying which is selected.
+      await selectedFrame(s);
+      return c.json({ success: true, frames: await pageFrames(s) });
+    }
+    if (target === 'main' || target === 'top') {
+      const r = await execBrowser(['frame', 'main'], s);
+      if (r.exitCode !== 0) return c.json({ error: r.stdout, success: false }, 500);
+      if (s.framePath.length > 0) s.trees.reset();
+      s.framePath = [];
+      const page = await observeNow(s);
+      notifyBrowserAction();
+      return c.json({ success: true, main: true, url: page.url, title: page.title });
+    }
+    // A selector resolves inside the frame selected now, a ref anywhere on
+    // the page (frame-selection.ts).
+    const before = s.framePath;
+    let r = await execBrowser(['frame', target], s);
+    if (r.exitCode !== 0 && isFrameRef(target) && /Unknown ref/.test(r.stdout)) {
+      // A snapshot inside a frame replaced the CLI's refs with that frame's:
+      // the page's refs (its Iframe lines among them) come back with a read
+      // of the page. Read it there, then select again.
+      await execBrowser(['frame', 'main'], s);
+      s.framePath = [];
+      await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+      r = await execBrowser(['frame', target], s);
+      // Not selected: the agent's frames as they were (review of #2262: a
+      // failed switch left the session on the top page).
+      if (r.exitCode !== 0 && before.length > 0 && await selectFramePath(before, (args) => execBrowser(args, s))) s.framePath = before;
+    }
+    if (r.exitCode !== 0) {
+      // What the page has to select instead: facts, not a guess at which.
+      return c.json({ error: `${r.stdout}\n${await pageFrames(s)}`, success: false }, 500);
+    }
+    const next = nextFramePath(before, target);
+    if (!sameFramePath(before, next)) s.trees.reset();
+    s.framePath = next;
+    const frame = await selectedFrame(s);
+    notifyBrowserAction();
+    return c.json({
+      success: true,
+      target,
+      ...(next.length > 1 && { path: describeFramePath(next) }),
+      ...(frame && frame.url !== null && { url: frameUrlShown(frame.url), title: frame.title }),
+    });
+  } catch (error: any) {
+    console.error('[Browser] Error selecting frame:', error);
+    return c.json({ error: error.message || 'Failed to select frame' }, 500);
+  }
+});
+
 // POST /browser/run - Generic catch-all for any agent-browser command
 app.post('/browser/run', async (c) => {
   try {
@@ -2885,15 +3107,32 @@ app.post('/browser/run', async (c) => {
 
     const opensTab = commands.some(command => command[0]?.toLowerCase() === 'tab' && command[1]?.toLowerCase() === 'new');
     const tabOpened = opensTab ? await prepareNewTabWindow(s) : null;
+    // A batch that selects frames runs in parts, so the frame path follows
+    // the selections that ran (frame-selection.ts).
+    const selectsFrames = commandArgs[0].toLowerCase() === 'batch' && commands.some(command => frameTargetOf(command) !== null);
     const startedAt = await downloadsWatched();
-    const result = await execBrowser(commandArgs, s);
+    const framed = selectsFrames ? await runFrameBatch(s.framePath, commandArgs, (args) => execBrowser(args, s)) : null;
+    const result = framed ? framed.result : await execBrowser(commandArgs, s);
     await tabOpened?.();
     if (result.exitCode === 0 && closes?.closesOwnTabAt != null) await moveOffClosedTab(s, closes.closesOwnTabAt);
     const verb = commandArgs[0].toLowerCase();
     const joined = commandArgs.join(' ').toLowerCase();
-    // A bare `tab` / `tab list` only lists: the page in front is the same.
-    const listsTabs = verb.startsWith('tab') && (commandArgs.length === 1 || commandArgs[1]?.toLowerCase() === 'list');
-    const navigates = (verb.startsWith('tab') && !listsTabs) || ['back', 'forward', 'reload', 'open', 'goto', 'navigate'].includes(verb);
+    // A bare `tab` / `tab list` only lists, and `tab keep live|throttled|frozen`
+    // only changes how a tab runs in the background: the page in front is the same.
+    const tabVerb = verb.startsWith('tab') ? commandArgs[1]?.toLowerCase() : undefined;
+    const listsTabs = verb.startsWith('tab') && (commandArgs.length === 1 || tabVerb === 'list');
+    const keepsTab = tabVerb === 'keep';
+    const navigates = (verb.startsWith('tab') && !listsTabs && !keepsTab) || ['back', 'forward', 'reload', 'open', 'goto', 'navigate'].includes(verb);
+    // A `frame` command selects a frame from the one selected before it; a
+    // navigation or a tab change leaves the CLI on the top frame.
+    const pathBefore = s.framePath;
+    const frameTarget = frameTargetOf(commandArgs);
+    if (framed) s.framePath = framed.path;
+    else if (frameTarget !== null) {
+      if (result.exitCode === 0) s.framePath = nextFramePath(s.framePath, frameTarget);
+    } else if (result.exitCode === 0 && navigates) s.framePath = [];
+    // Another frame's tree: the baseline was the frame (or page) left.
+    if (!sameFramePath(pathBefore, s.framePath)) s.trees.reset();
     // A navigation Chrome answered with its own error page still happened:
     // `tab new <dead url>` leaves a new tab in front. The error stands, and
     // the bookkeeping below runs as for a success, so the tab is reported now
@@ -2904,9 +3143,11 @@ app.post('/browser/run', async (c) => {
       // The CLI's tab_locked names this instance's peer and says to close it:
       // what it means here is that another session is on the tab.
       const locked = /tab_locked: tab (\S+) is pinned/.exec(result.stdout);
-      const error = locked
-        ? `Not switched: another session is on tab ${commandArgs[1] ?? locked[1]} now. This session is still on its own tab.`
-        : result.stdout;
+      const error = !locked
+        ? result.stdout
+        : keepsTab
+          ? `Not changed: tab ${locked[1]} is another session's tab now. This session's tabs are as they were.`
+          : `Not switched: another session is on tab ${commandArgs[1] ?? locked[1]} now. This session is still on its own tab.`;
       return c.json({ error, success: false }, 500);
     }
 
@@ -2922,8 +3163,8 @@ app.post('/browser/run', async (c) => {
       // close), so the refs the agent holds for the tab now in front all read
       // "Unknown ref" until a snapshot. Refs persist per document, so one read
       // brings them back unchanged.
-      if (verb.startsWith('tab') && commandArgs[1]?.toLowerCase() !== 'list' && commandArgs.length > 1) {
-        const restore = await execBrowser(['snapshot', '-i', '-c'], s, { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+      if (verb.startsWith('tab') && !listsTabs && !keepsTab) {
+        const restore = await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
         if (restore.exitCode === 0 && front.url) s.trees.set(front.url, restore.stdout, 'action', Date.now(), front.docStart);
       }
     }
@@ -2938,11 +3179,16 @@ app.post('/browser/run', async (c) => {
 
     // `get url` on Chrome's error page reads chrome-error://; report the
     // address that failed instead, as every other URL the agent sees does.
-    const output = verb === 'get' && commandArgs[1]?.toLowerCase() === 'url' && commandArgs.length === 2
+    const answer = verb === 'get' && commandArgs[1]?.toLowerCase() === 'url' && commandArgs.length === 2
       ? await addressBarUrl(s, result.stdout)
       : listsTabs && !commandArgs.includes('--json')
         ? labelTabList(result.stdout, await tabsAsSeen(s))
         : result.stdout;
+    // The CLI's own warnings about what it did (a value truncated or snapped,
+    // a page that navigated before the state could be checked). The action
+    // tools read the outcome back themselves; a raw command has only these.
+    const warnings = result.warnings?.length ? result.warnings.map(w => `⚠ ${w}`).join('\n') : '';
+    const output = warnings ? `${answer}\n${warnings}` : answer;
 
     const downloads = await downloadsSince(s, startedAt);
     notifyBrowserAction();
@@ -3734,8 +3980,9 @@ function loginFillDeps(sessionId: string): LoginFillDeps {
  * with no submit ref, press Enter — only while focus is still in the last
  * field written, so Enter cannot land in another document or field.
  * Right before each try, the page is checked once more: one that moved on by
- * itself gets nothing (the CLI resolves a stale ref by role and name, on
- * whatever page is there by then).
+ * itself gets nothing. (Since 0.44 the CLI refuses a ref of a document the
+ * page has replaced rather than resolving it by role and name on whatever
+ * page is there, but Enter has no ref, and the in-page click is our own.)
  */
 async function submitLoginForm(plan: SubmitPlan, sessionId: string): Promise<SubmitOutcome> {
   const s = browserSessionOf(sessionId);

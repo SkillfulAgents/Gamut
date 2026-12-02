@@ -560,6 +560,48 @@ describe('SUP-1265 tools', () => {
       .toBe('Saved 3 requests recorded over 5s to /workspace/captures/x.har.')
   })
 
+  it('browser_frame lists the frames, says what it selected, and says when it is back on the page', async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    let answer: unknown = { success: true, frames: 'Frames on the page (1):\n- "Pay" (js.stripe.com, cross-origin) — browser_frame("@e12")' }
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      return json(answer)
+    }))
+    expect((await toolNamed('browser_frame').handler({})).content[0].text).toBe('Frames on the page (1):\n- "Pay" (js.stripe.com, cross-origin) — browser_frame("@e12")')
+    expect(bodies[0]).not.toHaveProperty('target')
+    answer = { success: true, target: '@e12', url: 'https://js.stripe.com/v3/card.html', title: '' }
+    expect((await toolNamed('browser_frame').handler({ target: '@e12' })).content[0].text)
+      .toBe('Selected frame @e12 — https://js.stripe.com/v3/card.html. browser_snapshot, browser_read, browser_eval and browser_wait now act inside it; browser_frame("main") returns to the page.')
+    expect(bodies[1]).toMatchObject({ target: '@e12' })
+    // A frame inside the one selected: the whole path.
+    answer = { success: true, target: 'iframe.x', path: '#outer › iframe.x', url: 'https://shop.test/nested.html', title: 'Nested' }
+    expect((await toolNamed('browser_frame').handler({ target: 'iframe.x' })).content[0].text)
+      .toBe('Selected frame #outer › iframe.x — https://shop.test/nested.html · "Nested". browser_snapshot, browser_read, browser_eval and browser_wait now act inside it; browser_frame("main") returns to the page.')
+    answer = { success: true, main: true, url: 'https://shop.test/checkout', title: 'Checkout' }
+    expect((await toolNamed('browser_frame').handler({ target: 'main' })).content[0].text)
+      .toBe('Back on the page: https://shop.test/checkout. browser_snapshot, browser_read, browser_eval and browser_wait act on the page again.')
+  })
+
+  it('browser_select says what a custom dropdown shows, since it has no value to read back', async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      return json({ success: true, widget: true, shows: 'Pear', settleMs: 300 })
+    }))
+    expect((await toolNamed('browser_select').handler({ ref: '@e46', value: 'Pear', by: 'label' })).content[0].text)
+      .toBe('Selected "Pear" in @e46. It is not a native <select>, so it has no value to read back. It now shows "Pear".')
+    expect(bodies[0]).toMatchObject({ ref: '@e46', value: 'Pear', by: 'label' })
+    vi.stubGlobal('fetch', vi.fn(async () => json({ success: true, widget: true, selected: ['Cheese', 'Ham'], settleMs: 300 })))
+    expect((await toolNamed('browser_select').handler({ ref: '@e44', value: 'Cheese' })).content[0].text)
+      .toBe('Selected "Cheese" in @e44. It is not a native <select>, so it has no value to read back. Its selected options are now: "Cheese", "Ham".')
+  })
+
+  it('browser_select reports a select that loaded a new document without a read-back', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ success: true, navigated: true, settleMs: 300, digest: { url: 'https://shop.test/?sort=old', navigated: true, firstObservation: false } })))
+    expect((await toolNamed('browser_select').handler({ ref: '@e14', value: 'Oldest' })).content[0].text)
+      .toBe('Selected "Oldest" in @e14; the page then loaded a new document, so the element\'s value was not read back.\nPage NAVIGATED — now at https://shop.test/?sort=old. Refs from previous snapshots are stale; take a fresh browser_snapshot before further ref actions.')
+  })
+
   it('browser_click says when it used the human-like path, and shows the tree changes', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => json({
       success: true, settleMs: 300, humanInput: true,
@@ -567,10 +609,10 @@ describe('SUP-1265 tools', () => {
       effect: { opened: [], closed: [], interactiveDelta: 2, stateChanged: true, announced: [], textChanged: false, textDelta: 0, focus: 'button "Menu"', focusChanged: true, focusValueChanged: false, focusValue: '', focusValueChars: 0 },
       treeDiff: {
         diff: {
-          added: [{ ref: 'e18', text: 'link "Menu A" [ref=e18]', name: 'Menu A', attrs: [], value: '', parent: null }],
+          added: [{ ref: 'e18', text: 'link "Menu A" [ref=e18]', shown: 'link "Menu A" [ref=e18]', hint: '', name: 'Menu A', attrs: [], value: '', parent: null }],
           returned: [],
           rerendered: [],
-          changed: [{ line: { ref: 'e7', text: 'button "Menu" [expanded=true, ref=e7]', name: 'Menu', attrs: ['expanded=true'], value: '', parent: null }, was: 'expanded: false → true' }],
+          changed: [{ line: { ref: 'e7', text: 'button "Menu" [expanded=true, ref=e7]', shown: 'button "Menu" [expanded=true, ref=e7]', hint: '', name: 'Menu', attrs: ['expanded=true'], value: '', parent: null }, was: 'expanded: false → true' }],
           removed: [],
         },
         baselineAgeMs: 3000,

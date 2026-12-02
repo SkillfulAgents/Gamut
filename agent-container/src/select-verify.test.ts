@@ -1,53 +1,113 @@
 import { describe, it, expect } from 'vitest'
-import { judgeSelectCommit, parseSelectOptions, targetOptionMatches } from './select-verify'
+import { judgeSelectCommit, parseSelectOptions, targetOptionMatches, selectRefusalText, CUSTOM_DROPDOWN_RECIPE } from './select-verify'
 
 describe('judgeSelectCommit', () => {
+  const states = parseSelectOptions('<option value="">Choose</option><option value="us">United States</option><option value="CA">California</option><option value="NY">CA</option>')
+
   it('passes when the value committed exactly (select by value)', () => {
-    expect(judgeSelectCommit('us', '', 'us')).toEqual({ ok: true, committed: 'us' })
+    expect(judgeSelectCommit('us', undefined, '', 'us', null)).toEqual({ ok: true, committed: 'us' })
+    expect(judgeSelectCommit('us', 'value', '', 'us', null)).toEqual({ ok: true, committed: 'us' })
   })
 
-  it('passes when the value changed to a different string (select by visible label)', () => {
+  it('passes when the option holding the value has the requested label (select by visible label)', () => {
     // selecting "United States" (label) commits the option value "us"
-    const r = judgeSelectCommit('United States', '', 'us')
-    expect(r).toEqual({ ok: true, committed: 'us' })
+    expect(judgeSelectCommit('United States', undefined, '', 'us', states)).toEqual({ ok: true, committed: 'us' })
+    expect(judgeSelectCommit('United States', 'label', '', 'us', states)).toEqual({ ok: true, committed: 'us' })
   })
 
   it('passes when the requested value was already selected (no-op commit)', () => {
-    expect(judgeSelectCommit('us', 'us', 'us')).toEqual({ ok: true, committed: 'us' })
+    expect(judgeSelectCommit('us', undefined, 'us', 'us', null)).toEqual({ ok: true, committed: 'us' })
   })
 
   it('passes when the requested LABEL names the option the target already holds', () => {
     // mining theme 24: 'requested "California", element value is still "CA"' — CA is California
-    expect(judgeSelectCommit('California', 'CA', 'CA', true)).toEqual({ ok: true, committed: 'CA' })
+    expect(judgeSelectCommit('California', undefined, 'CA', 'CA', states)).toEqual({ ok: true, committed: 'CA' })
+  })
+
+  it('judges a request by value by the value alone: a label that equals it does not count', () => {
+    // Review of #2261: CA by value, the page put back NY, whose label is "CA".
+    const r = judgeSelectCommit('CA', 'value', 'NY', 'NY', states)
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.reason).toContain('still "NY"; requested value "CA"')
+  })
+
+  it('judges a request by label by the label alone: a value that equals it does not count', () => {
+    // "CA" by label is New York's option (value NY); the value CA is California's.
+    const r = judgeSelectCommit('CA', 'label', 'NY', 'CA', states)
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.reason).toContain('value is "CA" afterwards (the option labeled "California"); requested label "CA"')
+    expect(judgeSelectCommit('CA', 'label', 'CA', 'NY', states)).toEqual({ ok: true, committed: 'NY' })
+  })
+
+  it('does not take a change to another option for the request', () => {
+    // Was: any change counted as a commit by label.
+    const r = judgeSelectCommit('United States', undefined, '', 'CA', states)
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.reason).toContain('value is "CA" afterwards (the option labeled "California"); requested "United States"')
+  })
+
+  it('fails when the select was emptied by the page', () => {
+    // Review of #2261: a change handler cleared the options; the value is "".
+    const r = judgeSelectCommit('b', undefined, 'a', '', [])
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.reason).toContain('has no options afterwards (its value is ""; requested "b")')
+    // A placeholder's "" before and after: the list is what changed.
+    const placeholder = judgeSelectCommit('b', undefined, '', '', [])
+    if (!placeholder.ok) expect(placeholder.reason).toContain('has no options afterwards')
   })
 
   it('fails when the value reverted (React-controlled select, probe P2)', () => {
-    const r = judgeSelectCommit('US', '', '')
+    const r = judgeSelectCommit('US', undefined, '', '', states)
     expect(r.ok).toBe(false)
     if (!r.ok) {
       expect(r.reason).toContain('did not change')
       expect(r.reason).toContain('requested "US"')
-      expect(r.reason).toContain('Recipe:')
       expect(r.reason).not.toContain('reverted')
     }
   })
 
   it('reports an unreadable value as unverified, without diagnosing the element', () => {
-    const r = judgeSelectCommit('AI Tools', null, null)
+    const r = judgeSelectCommit('AI Tools', undefined, null, null, null)
     expect(r.ok).toBe(false)
     if (!r.ok) {
       expect(r.reason).toContain('could not be read back')
       expect(r.reason).toContain('unverified')
       expect(r.reason).not.toContain('so it is not a native')
       expect(r.reason).not.toContain('probably')
-      expect(r.reason).toContain('Recipe:')
     }
   })
 
+  it('reports unreadable options as unverified when the value is not itself the request', () => {
+    const r = judgeSelectCommit('United States', undefined, '', 'us', null)
+    expect(r.ok).toBe(false)
+    if (!r.ok) expect(r.reason).toContain('options could not be read back')
+  })
+
   it('fails when the value stayed on a different option whose label is not the request', () => {
-    const r = judgeSelectCommit('b', 'a', 'a', false)
+    const r = judgeSelectCommit('b', undefined, 'a', 'a', parseSelectOptions('<option value="a">Alpha</option><option value="b">Beta</option>'))
     expect(r.ok).toBe(false)
     if (!r.ok) expect(r.reason).toContain('still "a"')
+  })
+})
+
+describe('selectRefusalText', () => {
+  // Refusals agent-browser 0.45.0 printed (forms.rs select_failure).
+  it('adds the click recipe for a target that is no select, combobox or listbox', () => {
+    const text = selectRefusalText('✗ not_editable: select target is not a <select> or a role=combobox/listbox element')
+    expect(text).toContain(CUSTOM_DROPDOWN_RECIPE)
+    expect(selectRefusalText('✗ combobox opened but no visible role=option elements were found')).toContain(CUSTOM_DROPDOWN_RECIPE)
+  })
+
+  it('puts the CLI\'s --by advice in the tool\'s terms', () => {
+    expect(selectRefusalText('✗ ambiguous: Multiple options matched "CA" (2 options with different values). Pass --by value to match option values or --by label to match visible labels.'))
+      .toBe('✗ ambiguous: Multiple options matched "CA" (2 options with different values). Pass by: "value" to match option values or by: "label" to match visible labels.')
+    expect(selectRefusalText('✗ ambiguous: Multiple options matched "CA" (2 options with different values). Several options share that label; pass --by value with the option value.'))
+      .toContain('pass by: "value" with the option value.')
+  })
+
+  it('passes other refusals through unchanged', () => {
+    const notFound = '✗ option_not_found: No option matched ["Gamma"]. The select has 2 options\nAvailable options:\n{"label":"Alpha","value":"a"}'
+    expect(selectRefusalText(notFound)).toBe(notFound)
   })
 })
 
