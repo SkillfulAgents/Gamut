@@ -115,12 +115,12 @@ describe('Microsoft Agent Factory provisioning', () => {
   })
   it('identifies a missing provisioning configuration and keeps the original account name on retry', async () => {
     const saved = journal()
-    const rejected = () => Response.json({ error: { code: 'Forbidden', message: `Agent blueprint '${blueprintId}' configuration not found.` } }, { status: 403 })
+    const rejected = () => Response.json({ error: { code: 'Forbidden', message: `Agent blueprint '${blueprintId}' configuration not found.` } }, { status: 403, headers: { 'request-id': principal } })
     const fetcher = vi.fn().mockResolvedValueOnce(rejected()).mockResolvedValueOnce(rejected())
     vi.stubGlobal('fetch', fetcher)
     await expect(createFactoryAgent(setup, 'Helper', 'access', saved)).rejects.toThrow('activated for the signed-in creator')
     expect(saved.record.stage).toBe('rejected')
-    await expect(createFactoryAgent(setup, 'Renamed', 'access', saved)).rejects.toThrow('retry this same operation')
+    await expect(createFactoryAgent(setup, 'Renamed', 'access', saved)).rejects.toThrow('Microsoft support can trace request ' + principal)
     expect(fetcher.mock.calls[0][1].body).toEqual(fetcher.mock.calls[1][1].body)
   })
   it('honors throttling before resubmitting a definitively rejected operation', async () => {

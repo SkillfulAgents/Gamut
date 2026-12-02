@@ -96,7 +96,9 @@ export async function createFactoryAgent(setup: FactorySetup, name: string, toke
       if (response.status === 429) await save({ stage: 'rejected', errorCode, nextPollAt: nextPoll(response, 1_000) })
       else if ([400, 401, 403, 404, 412, 422].includes(response.status)) await save({ stage: 'rejected', errorCode })
       if (response.status === 403 && message === `Agent blueprint '${record.blueprintId}' configuration not found.`) {
-        throw new DirectoryConnectError('Microsoft Graph could not find the provisioning configuration for this blueprint. Open the factory in Microsoft 365 admin center and check that it is activated for the signed-in creator. If activation is recent, allow time for it to take effect, then retry this same operation. If it persists, confirm that the tenant supports in-product provisioning through Microsoft Graph.')
+        const requestId = z.uuid().safeParse(response.headers.get('request-id'))
+        const reference = requestId.success ? ' Microsoft support can trace request ' + requestId.data + '.' : ''
+        throw new DirectoryConnectError('Microsoft Graph could not find the provisioning configuration for this blueprint. Open the factory in Microsoft 365 admin center and check that it is activated for the signed-in creator. If activation is recent, allow time for it to take effect, then retry this same operation. If it persists, confirm that the tenant supports in-product provisioning through Microsoft Graph.' + reference)
       }
       throw new DirectoryConnectError('Microsoft could not accept this Agent Factory request (HTTP ' + response.status + ', ' + errorCode + '). Check preview eligibility, activation and provisioning permissions.')
     }
