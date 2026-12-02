@@ -166,7 +166,6 @@ describe('getProviderCatalog', () => {
     ['grok-4.6', ['low', 'medium', 'high', 'xhigh']],
     ['grok-4.5', ['low', 'medium', 'high']],
     ['gemini-4-carbon', ['low', 'medium', 'high']],
-    ['gemini-4-argon', ['low', 'medium', 'high']],
     ['gemini-4-hydrogen', ['low', 'medium', 'high', 'xhigh']],
     ['gemini-4-neon', ['low', 'medium', 'high', 'xhigh']],
     ['muse-wonder-1.0', ['low', 'medium', 'high', 'xhigh', 'max']],
@@ -832,6 +831,12 @@ describe('resolveModelForProvider', () => {
     expect(await resolveModelForProvider('x-ai/grok-4.7', 'openrouter', 'agent')).toBe('x-ai/grok-4.7')
     expect(await resolveModelForProvider('x-ai/grok-4.6', 'openrouter', 'agent')).toBe('x-ai/grok-4.6')
     expect(await resolveModelForProvider('x-ai/grok-4.5', 'openrouter', 'agent')).toBe('x-ai/grok-4.5')
+  })
+
+  it('resolves a stored Gemini Argon alias to Gemini 4 Carbon, which Google redirects Argon to', async () => {
+    expect(await resolveModelForProvider('gemini-argon', 'platform', 'agent')).toBe('gemini-4-carbon')
+    // A pinned Argon id still passes through; the proxy routes it until Google redirects it.
+    expect(await resolveModelForProvider('gemini-4-argon', 'platform', 'agent')).toBe('gemini-4-argon')
   })
 
   it('resolves the kimi alias per provider, since the two catalogs use different ids', async () => {

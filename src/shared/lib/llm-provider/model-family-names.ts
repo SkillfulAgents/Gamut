@@ -9,7 +9,6 @@ const FAMILY_LABELS: Record<string, string> = {
   deepseek: 'DeepSeek',
   minimax: 'MiniMax',
   'gemini-carbon': 'Gemini Carbon',
-  'gemini-argon': 'Gemini Argon',
   'gemini-hydrogen': 'Gemini Hydrogen',
   'gemini-neon': 'Gemini Neon',
   'muse-wonder': 'Muse Wonder',
