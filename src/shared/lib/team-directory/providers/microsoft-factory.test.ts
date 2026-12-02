@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { strFromU8, unzipSync } from 'fflate'
-import { availableFactorySeats, factoryAuthorization, renewFactory } from './microsoft-factory'
+import { availableFactorySeats, factoryAuthorization, factoryProvisioner, renewFactory } from './microsoft-factory'
+import * as blueprints from '../../chat-integrations/teams-factory-blueprint'
 import { microsoftAgentApps } from './microsoft-agent-apps'
 import { createFactoryAgent, factoryOperationPath } from './microsoft-factory-create'
 import { teamsFactoryPackage } from '../../chat-integrations/teams-factory-package'
@@ -45,6 +46,32 @@ describe('Microsoft Agent Factory provisioning', () => {
     const result = microsoftAgentApps.retainPrevious!({ mode: 'traditional', traditional }, { mode: 'factory', factory: expired })
     expect(result.factory?.refreshToken).toBe('creator-refresh')
     expect(result.traditional?.refreshToken).toBe('catalog-refresh')
+  })
+  it('uses the creator grant for licensed agent creation without minting an application-only token', async () => {
+    const relay = { url: 'https://relay.example/hooks/one', endpointId: 'one', scope: 'local', managedBy: 'directory' as const }
+    const shared = vi.spyOn(blueprints, 'factoryRelay').mockResolvedValue(relay)
+    const operation = journal()
+    const create = factoryProvisioner({ ...setup, mode: 'factory', clientId: blueprintId, clientSecret: 'sealed-directory-secret',
+      accessToken: 'signed-in-creator', refreshToken: 'creator-renewal', expiresAt: Date.now() + 3600_000 })
+    const response = vi.fn(async (input: string, init: RequestInit) => {
+      const url = new URL(input)
+      expect(url.origin).toBe('https://graph.microsoft.com')
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer signed-in-creator')
+      if (url.pathname.endsWith('/subscribedSkus')) {
+        return Response.json({ value: ['9a18296a-025f-4e37-9ffa-30bf8d1ce775', '304b93a3-b1f1-427f-aa02-da21e7c7d675'].map(skuId =>
+          ({ skuId, capabilityStatus: 'Enabled', prepaidUnits: { enabled: 2 }, consumedUnits: 0 })) })
+      }
+      if (url.pathname.endsWith('/aiTeammates')) return new Response(null, { status: 202, headers: { Location: path, 'Retry-After': '0' } })
+      if (url.pathname.includes('lifecycleOperations')) return Response.json({ status: 'succeeded' })
+      if (url.pathname.includes('/users/')) return Response.json({ id: agentUserId, userPrincipalName: operation.record.upn, identityParentId: principal })
+      return Response.json({ id: principal, appId: agentClientId, agentIdentityBlueprintId: blueprintId })
+    })
+    vi.stubGlobal('fetch', response)
+    try {
+      expect(await create.createApp({ name: 'Helper', webhookUrl: relay.url, redirectUrl: 'https://gamut.example/callback', operation }))
+        .toMatchObject({ workloadStatus: 'onboarding', config: { factory: { agentClientId, agentUserId } } })
+      expect(response).toHaveBeenCalledTimes(5)
+    } finally { shared.mockRestore() }
   })
   it('resumes the accepted operation after a retry and resolves the user, principal and client as distinct identities', async () => {
     const saved = journal()
