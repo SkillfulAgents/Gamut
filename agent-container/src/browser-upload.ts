@@ -63,19 +63,22 @@ type BrowserUploadResponse =
   }
 
 const MIME_TYPES: Record<string, string> = {
-  '.avif': 'image/avif',
   '.csv': 'text/csv',
   '.gif': 'image/gif',
-  '.html': 'text/html',
   '.jpeg': 'image/jpeg',
   '.jpg': 'image/jpeg',
   '.json': 'application/json',
+  '.m4a': 'audio/mp4',
+  '.m4v': 'video/x-m4v',
+  '.mov': 'video/quicktime',
   '.mp3': 'audio/mpeg',
   '.mp4': 'video/mp4',
   '.pdf': 'application/pdf',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.txt': 'text/plain',
+  '.wav': 'audio/wav',
+  '.webm': 'video/webm',
   '.webp': 'image/webp',
   '.zip': 'application/zip',
 }
