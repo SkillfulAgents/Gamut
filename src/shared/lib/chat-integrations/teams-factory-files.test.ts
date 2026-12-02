@@ -36,7 +36,7 @@ it('resolves the share using the active agent’s Graph token and follows the On
   vi.stubGlobal('fetch', fetch)
   expect(await (await api.fetchSharedFile(url)).text()).toBe('csv bytes')
   expect(ready).toHaveBeenCalledOnce()
-  expect(token).toHaveBeenCalledWith('https://graph.microsoft.com/.default')
+  expect(token).toHaveBeenCalledWith('files')
   expect(fetch.mock.calls[0]).toEqual(['https://graph.microsoft.com/v1.0/shares/u!' + Buffer.from(url).toString('base64url') + '/driveItem/content',
     expect.objectContaining({ headers: { Authorization: 'Bearer graph-token' }, redirect: 'manual' })])
   expect(fetch.mock.calls[1][0]).toBe(destination)
@@ -51,4 +51,14 @@ it('restricts sharing URLs and rejects a disabled sender before requesting a tok
   expect(ready).not.toHaveBeenCalled()
   await expect(api.fetchSharedFile(url)).rejects.toThrow('disabled')
   expect(token).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled()
+})
+
+it('reports a refusal of the authenticated share link without exposing its URL', async () => {
+  vi.spyOn(instance, 'assertCanSend').mockResolvedValue(undefined)
+  const token = vi.spyOn(TeamsFactorySender.prototype, 'token').mockResolvedValueOnce('graph-token')
+  const fetch = vi.fn().mockResolvedValue(Response.json({ error: { message: 'sensitive sharing URL' } }, { status: 403 }))
+  vi.stubGlobal('fetch', fetch)
+  await expect(api.fetchSharedFile(url)).rejects.toThrow('Microsoft Graph denied this agent access to the file link supplied by Teams.')
+  expect(token).toHaveBeenCalledExactlyOnceWith('files')
+  expect(fetch).toHaveBeenCalledOnce()
 })

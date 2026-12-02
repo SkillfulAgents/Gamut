@@ -94,9 +94,6 @@ export class TeamsConnector extends ChatAgentIntegration {
     if (isTeamsInlineImageUrl(url)) return this.api.fetchInlineImage(url)
     return this.factory ? this.api.fetchSharedFile(url) : fetchTeamsFile(url)
   }
-  protected get attachmentFailureHint() {
-    return this.factory ? 'For documents, share the file with this agent and check that its blueprint has delegated Microsoft Graph Files.Read permission.' : ''
-  }
   async listChatUsers() {
     const rows = await this.store.destinations(true)
     return { items: rows.slice(0, 200).map(row => ({ id: row.userId, name: row.name || row.userId })), truncated: rows.length > 200 }

@@ -1,3 +1,4 @@
+import { IntegrationPolicyError } from '../agent-integrations/errors'
 import type { AgentIntegrationRecord } from '../agent-integrations/types'
 import { isMultiPartyChatType, type ChatConnectorClass, type IncomingMessage } from './chat-agent-integration'
 import { parseChatIntegrationConfig, type ChatProvider } from './config-schema'
@@ -75,8 +76,12 @@ export class ChatInputBuilder {
           failedFiles.push(file.name)
         }
       } catch (err) {
-        console.error(`[ChatAgentIntegration] Failed to download file ${file.name}:`, err)
-        failedFiles.push(file.name)
+        if (err instanceof IntegrationPolicyError) {
+          failedFiles.push(`${file.name} (${err.message})`)
+        } else {
+          console.error(`[ChatAgentIntegration] Failed to download file ${file.name}:`, err)
+          failedFiles.push(file.name)
+        }
       }
     }
 
@@ -102,6 +107,7 @@ export class ChatInputBuilder {
       if (!buffer || !this.validateFileContent(buffer)) return null
       return buffer
     } catch (err) {
+      if (err instanceof IntegrationPolicyError) throw err
       console.error(`[ChatAgentIntegration] File download failed:`, err)
       return null
     }

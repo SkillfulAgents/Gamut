@@ -57,6 +57,7 @@ export interface DirectoryCredentialField {
   /** Rendered as a password input. */
   optional?: boolean
   choices?: { value: string; label: string }[]
+  checkbox?: boolean
   secret?: boolean
 }
 
@@ -75,6 +76,8 @@ export interface DirectoryProviderInfo {
 /** Public setup details for an already configured directory. */
 export interface ProvisioningDetails {
   mode: string
+  /** Public settings used to prefill this mode when reconnecting. Never include credentials. */
+  fieldValues?: Record<string, string>
   values?: { label: string; value: string }[]
   links?: { label: string; href: string }[]
   packageName?: string

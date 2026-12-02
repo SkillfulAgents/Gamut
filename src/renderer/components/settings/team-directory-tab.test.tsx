@@ -271,6 +271,32 @@ describe('Team Directory settings', () => {
     expect(state.invalidate).toHaveBeenCalled()
   })
 
+  it('defaults optional shared files off, shows the saved opt-in, and allows an admin to turn it off again', async () => {
+    const label = 'Read files shared in Teams'
+    const mode = { id: 'factory', label: 'Factory', description: 'Factory settings', steps: [],
+      fields: [{ key: 'readSharedFiles', label, checkbox: true, optional: true }] }
+    const provider = { ...other, provisioning: { description: 'Agent apps', fields: [], steps: [],
+      modes: [mode], authorizationCallbackUrl: 'https://gamut.example/callback' } }
+    const directory = { ...acme, provider: 'other', providerLabel: 'Other' }
+    state.data = { providers: [provider], directories: [{ ...directory, provisioning: { status: null, error: null } }] }
+    state.authorizeProvisioning.mockResolvedValue({ installId: 'i1', url: 'https://example.test' })
+    state.loginOpen.mockImplementation(async (getUrl: () => Promise<string>) => { await getUrl(); return 'waiting' })
+    const { rerender } = render(<TeamDirectoryTab />)
+    expect(screen.getByRole('checkbox', { name: label })).not.toBeChecked()
+    await userEvent.click(screen.getByRole('checkbox', { name: label }))
+    await userEvent.click(screen.getByRole('button', { name: 'Authorize with Other' }))
+    expect(state.authorizeProvisioning).toHaveBeenLastCalledWith({ id: 'd1', credentials: { mode: 'factory', readSharedFiles: 'on' } })
+    state.installStatus = { status: 'connected', directoryId: 'd1', tenantName: 'Acme', notices: [] }
+    state.data.directories = [{ ...directory, provisioning: { status: 'active', error: null,
+      details: { mode: 'factory', fieldValues: { readSharedFiles: 'on' } } } }]
+    rerender(<TeamDirectoryTab />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Reconnect' }))
+    expect(screen.getByRole('checkbox', { name: label })).toBeChecked()
+    await userEvent.click(screen.getByRole('checkbox', { name: label }))
+    await userEvent.click(screen.getByRole('button', { name: 'Authorize with Other' }))
+    expect(state.authorizeProvisioning).toHaveBeenLastCalledWith({ id: 'd1', credentials: { mode: 'factory', readSharedFiles: 'off' } })
+  })
+
   it('warns when the app Gamut made for a directory couldn’t be deleted with it', async () => {
     state.data = { providers: [slack], directories: [acme] }
     state.disconnect.mockResolvedValue({ appLeftBehind: true })

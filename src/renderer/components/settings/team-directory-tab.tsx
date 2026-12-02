@@ -325,6 +325,13 @@ function CredentialFields({ idPrefix, fields, values, onChange }: {
 }) {
   return <>{fields.map((field) => {
     const id = `${idPrefix}-${field.key}`
+    if (field.checkbox) {
+      return <label key={field.key} htmlFor={id} className="flex items-center gap-2 text-sm">
+        <input type="checkbox" id={id} checked={values[field.key] === 'on'}
+          onChange={event => onChange(field.key, event.target.checked ? 'on' : 'off')} />
+        {field.label}
+      </label>
+    }
     const props = {
       id,
       value: values[field.key] ?? '',
@@ -392,12 +399,13 @@ function ProvisioningPanel({ directory, provider }: { directory: TeamDirectoryVi
   const details = directory.provisioning?.details
   const mode = info.modes?.find(option => option.id === (values.mode || details?.mode)) ?? info.modes?.[0]
   const form = mode ?? info
-  const complete = form.fields.every((field) => field.optional || values[field.key]?.trim())
+  const formValues = { ...(details?.mode === mode?.id ? details?.fieldValues : undefined), ...values }
+  const complete = form.fields.every((field) => field.optional || formValues[field.key]?.trim())
 
   const save = async () => {
     setError(null)
     try {
-      const credentials = mode ? { ...values, mode: mode.id } : values
+      const credentials = mode ? { ...formValues, mode: mode.id } : formValues
       if (info.authorizationCallbackUrl) {
         await login.open(async () => {
           const attempt = await authorize.mutateAsync({ id: directory.id, credentials })
@@ -468,7 +476,7 @@ function ProvisioningPanel({ directory, provider }: { directory: TeamDirectoryVi
             <Input id={`redirect-${directory.id}`} value={info.authorizationCallbackUrl} readOnly onFocus={event => event.target.select()} />
           </div>}
           <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); if (complete && !busy) void save() }}>
-            <CredentialFields idPrefix={`provisioning-${directory.id}`} fields={form.fields} values={values}
+            <CredentialFields idPrefix={`provisioning-${directory.id}`} fields={form.fields} values={formValues}
               onChange={(key, value) => { setValues((previous) => ({ ...previous, [key]: value })); setError(null) }} />
             {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
             <div className="flex gap-2">
