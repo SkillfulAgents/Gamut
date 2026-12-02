@@ -146,6 +146,18 @@ describe('reviewCardFromRegistry', () => {
     )
   })
 
+  it('names who a rule applies to and points to the app for what it does', () => {
+    const ruleProposal = {
+      ruleKind: 'api', targetId: 'acct-1', targetName: 'Slack', appliesTo: 'all_agents', description: 'agent words',
+      restatement: 'word '.repeat(1000), patterns: [], code: '() => true', tests: [], coverage: [], warnings: ['Matches every channel.'],
+    }
+    const card = reviewCardFromRegistry(request('proxy_review', { toolkit: 'slack', displayText: 'Add rule "Team posts" on Slack?', ruleProposal }))
+    expect((card as { questions: Array<{ question: string }> }).questions[0].question).toBe(
+      '🔐 *Slack — Permission Request*\nAdd rule "Team posts" on Slack?'
+      + '\nApplies to every agent using this connection. Read what it does, and any warnings, in the Gamut app before allowing it.',
+    )
+  })
+
   it('returns null for a non-review kind', () => {
     expect(reviewCardFromRegistry(request('secret', { secretName: 'K' }))).toBeNull()
   })
@@ -154,3 +166,4 @@ describe('reviewCardFromRegistry', () => {
     expect(reviewCardFromRegistry(request('proxy_review', {}, { agentSlug: null, sessionId: null }))).toBeNull()
   })
 })
+

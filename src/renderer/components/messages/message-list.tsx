@@ -64,7 +64,8 @@ const TURN_WORK_REVEAL_CLASS = 'animate-in fade-in-0 slide-in-from-top-2 duratio
 
 interface CompletedTurn {
   id: string
-  startMessageId: string
+  /** Null when the turn started in older, unloaded history: its numbers cover only the loaded part. */
+  startMessageId: string | null
   /** The final textual response for this visual work phase. */
   answerMessageIds: ReadonlySet<string>
   /** Tool cards on the answer message that appear only after expansion. */
@@ -84,10 +85,12 @@ function TurnSummaryRow({
   expanded: boolean
   onToggle: () => void
 }) {
+  const partial = turn.startMessageId === null
+  const more = partial ? '+' : ''
   const pieces = [
-    `Worked for ${formatElapsed(turn.elapsedMs)}`,
-    `${turn.toolCallCount} ${turn.toolCallCount === 1 ? 'tool call' : 'tool calls'}`,
-    ...(turn.hasTokenUsage ? [`${turn.tokenCount.toLocaleString('en-US')} tokens`] : []),
+    `Worked for ${formatElapsed(turn.elapsedMs)}${more}`,
+    `${turn.toolCallCount}${more} ${turn.toolCallCount === 1 && !partial ? 'tool call' : 'tool calls'}`,
+    ...(turn.hasTokenUsage ? [`${turn.tokenCount.toLocaleString('en-US')}${more} tokens`] : []),
   ]
   return (
     <div className="flex items-center gap-3 border-b border-border text-muted-foreground">
@@ -626,17 +629,17 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     const turns: CompletedTurn[] = []
     const byItemId = new Map<string, CompletedTurn>()
     const collapsedById = new Map<string, ApiMessage>()
-    let actualTurnStartIndex: number | null = null
+    // A page can be cut mid-turn: fold its head like a turn whose start is still unloaded.
+    let actualTurnStartIndex: number | null = hasOlder ? 0 : null
 
     const finishWorkPhase = (
       startIndex: number,
       endIndex: number,
       isTerminalPhase: boolean,
     ) => {
-      if (endIndex <= startIndex + 1) return
       const items = visibleMessages.slice(startIndex, endIndex)
       const start = items[0]
-      if (!start || start.type !== 'user') return
+      if (!start) return
 
       const assistantMessages = items.filter(
         (item): item is ApiMessage => item.type === 'assistant'
@@ -712,7 +715,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       const endTime = new Date(finalAssistant.createdAt).getTime()
       const turn: CompletedTurn = {
         id: start.id,
-        startMessageId: start.id,
+        startMessageId: start.type !== 'user' || foldsIntoWork(start) ? null : start.id,
         answerMessageIds,
         revealedToolCallIds,
         elapsedMs:
@@ -730,7 +733,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     const finishActualTurn = (endIndex: number) => {
       if (
         actualTurnStartIndex === null ||
-        endIndex <= actualTurnStartIndex + 1
+        endIndex <= actualTurnStartIndex
       ) return
 
       let phaseStartIndex = actualTurnStartIndex
@@ -760,7 +763,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       completedTurnByItemId: byItemId,
       collapsedMessageById: collapsedById,
     }
-  }, [visibleMessages, isActive, hasTurnStartingPendingMessage])
+  }, [visibleMessages, isActive, hasTurnStartingPendingMessage, hasOlder])
 
   // Landing opens the message's turn and keeps it open once the URL drops the request.
   const targetIndex = useMemo(

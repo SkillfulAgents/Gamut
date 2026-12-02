@@ -284,7 +284,6 @@ export function checkCallerPolicy(
   options: {
     preview?: string
     fileTransfer?: XAgentFileTransfer
-    callerSessionId?: string
     savedDecision?: Promise<XAgentDecision>
     runtime?: XAgentRuntime
   } = {},
@@ -297,7 +296,7 @@ export function checkCallerPolicy(
     targetName,
     options.preview,
     options.fileTransfer,
-    options.callerSessionId,
+    caller.sessionId,
     options.savedDecision,
     options.runtime,
   )

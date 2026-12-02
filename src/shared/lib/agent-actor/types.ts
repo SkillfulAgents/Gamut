@@ -849,14 +849,14 @@ export interface ReviewOps {
   get(id: string): Promise<({ id: string; displayText: string } & ReviewDetails) | null>
   /** `AgentReviews.submit` — only a review this agent holds can be found. */
   submit(id: string, decision: 'allow' | 'deny', detail?: ReviewDecisionDetail): Promise<boolean>
-  /** `AgentReviews.allowForSession`: "Allow for this session" on a review this agent holds. */
-  allowForSession(id: string): Promise<SessionGrantResult>
+  /** `AgentReviews.allowForSession`: "Allow for this session" on a review this agent holds; `decidedBy` is the user (auth mode). */
+  allowForSession(id: string, decidedBy?: string): Promise<SessionGrantResult>
   /** `AgentReviews.sessionAllows`: whether the calling session's grants cover a request. */
   sessionAllows(check: SessionGrantCheck): Promise<boolean>
   /** `AgentReviews.resolveMatching` */
-  resolveMatching(scope: string, decision: 'allow' | 'deny'): Promise<void>
+  resolveMatching(scope: string, decision: 'allow' | 'deny', decidedBy?: string): Promise<void>
   /** `AgentReviews.resolveMatchingByLabel` */
-  resolveMatchingByLabel(label: ScopeLabel, decision: 'allow' | 'deny'): Promise<void>
+  resolveMatchingByLabel(label: ScopeLabel, decision: 'allow' | 'deny', decidedBy?: string): Promise<void>
   /** `AgentReviews.resolveMatchingXAgent` */
   resolveMatchingXAgent(operation: 'list' | 'read' | 'invoke' | 'create', decision: 'allow' | 'deny'): Promise<void>
   /**

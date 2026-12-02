@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { callHost, textResult, XAgentError } from './host-client'
 import { getSessionsResultSchema } from './host-response-schemas'
 
-export const getSessionsTool = tool(
+export const makeGetSessionsTool = (getCallerSessionId: () => string) => tool(
   'get_agent_sessions',
   `List the sessions of another agent in this workspace, newest first. Returns each session's id, name, last activity time, and whether it is currently running.
 
@@ -21,7 +21,7 @@ Use the returned session ID with get_session_transcript to read the conversation
         slug: args.slug,
         limit: args.limit,
         offset: args.offset,
-      }, getSessionsResultSchema)
+      }, getSessionsResultSchema, { callerSessionId: getCallerSessionId() })
       if (data.total === 0) {
         return textResult(`Agent "${args.slug}" has no sessions.`)
       }

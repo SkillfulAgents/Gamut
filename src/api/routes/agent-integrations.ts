@@ -586,7 +586,7 @@ agentIntegrationsRouter.get('/:integrationId/sessions', IntegrationAgentRole('vi
   try {
     const id = c.req.param('integrationId')
     const sessions = await listAgentIntegrationSessions(id)
-    return c.json(sessions)
+    return c.json(sessions.map(({ providerData: _providerData, ...session }) => session))
   } catch (error) {
     console.error('Failed to list agent integration sessions:', error)
     captureException(error, { tags: { ...SENTRY_TAGS, operation: 'list-sessions' }, extra: { integrationId: c.req.param('integrationId') } })

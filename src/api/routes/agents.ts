@@ -224,6 +224,7 @@ import { isOwnOrigin } from '@shared/lib/auth/own-origin'
 import { getViewerUserId, ownerScope } from '@shared/lib/auth/ownership'
 import { normalizeMcpRequestLog, normalizeProxyRequestLog } from '@shared/lib/types/request-log'
 import { withRuleNames } from '@shared/lib/proxy/rules/log-names'
+import { withDeciders } from '@shared/lib/proxy/request-log-deciders'
 import { auditRuleDecision } from '@shared/lib/proxy/rules/audit-events'
 import { getProvider } from '@shared/lib/account-providers'
 // getAgentSkills is superseded by getAgentSkillsWithStatus from skillset-service
@@ -6767,7 +6768,7 @@ agents.get('/:id/audit-log', AgentAdmin(), async (c) => {
     // Sort by time descending, then paginate
     normalized.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     const total = (proxyTotal[0]?.count ?? 0) + (mcpTotal[0]?.count ?? 0)
-    const entries = await withRuleNames(normalized.slice(offset, offset + limit))
+    const entries = await withDeciders(await withRuleNames(normalized.slice(offset, offset + limit)))
 
     return c.json({ entries, total })
   } catch (error) {
@@ -8351,6 +8352,11 @@ const ALLOW_NEEDS_BOTH = 'Only a User or Owner of both agents can allow this req
 /** Every route that saves a link checks the other agent with this, after its gate checked the calling agent. */
 const LINK_NEEDS_BOTH = 'Only a User or Owner of both agents can change this connection.'
 
+/** Who decides a review, for the request's audit row: the signed-in user, in auth mode only. */
+function reviewDecider(c: Context): string | undefined {
+  return isAuthMode() ? getCurrentUserId(c) : undefined
+}
+
 /** Allowing a request to read or message another agent needs someone who uses both. List and create requests name no other agent. */
 async function canAllowXAgentCard(c: Context, slug: string, review: XAgentReview | undefined): Promise<boolean> {
   if (!review || !xAgentReviewNamesTarget(review)) return true
@@ -8416,7 +8422,7 @@ agents.post('/:id/proxy-review/:reviewId', AgentUser(), async (c) => {
   // Pass slug so submitDecision rejects cross-agent attempts. AgentUser()
   // verifies the URL agent only — without this, a user with role on agent A
   // could resolve agent B's review by sending B's reviewId to A's URL.
-  const success = await getResolvedAgent(c).inputs.reviews.submit(reviewId, body.decision, { reason: cleanUserReason(body.reason), pick: checked.pick })
+  const success = await getResolvedAgent(c).inputs.reviews.submit(reviewId, body.decision, { reason: cleanUserReason(body.reason), pick: checked.pick, decidedBy: reviewDecider(c) })
   if (!success) {
     return c.json({ error: 'Review not found or already resolved' }, 404)
   }
@@ -8434,7 +8440,7 @@ agents.post('/:id/proxy-review/:reviewId', AgentUser(), async (c) => {
 // once" it saves nothing on the account, so anyone who can decide the review
 // can grant it.
 agents.post('/:id/proxy-review/:reviewId/session', AgentUser(), async (c) => {
-  const result = await getResolvedAgent(c).inputs.reviews.allowForSession(c.req.param('reviewId'))
+  const result = await getResolvedAgent(c).inputs.reviews.allowForSession(c.req.param('reviewId'), reviewDecider(c))
   // The 404 the card already reads as settled elsewhere.
   if (result === 'not_found') return c.json({ error: 'Review not found or already resolved' }, 404)
   if (result === 'not_offered') {
@@ -8621,15 +8627,16 @@ agents.post('/:id/proxy-review/:reviewId/always', AgentUser(), async (c) => {
 
   // Submit decision for this review (and any others matching the same scope).
   // Pass slug so submitDecision rejects cross-agent attempts (see B1).
-  await getResolvedAgent(c).inputs.reviews.submit(reviewId, body.decision, { pick: checked.pick })
-  await getResolvedAgent(c).inputs.reviews.resolveMatching(body.scope, body.decision)
+  const decidedBy = reviewDecider(c)
+  await getResolvedAgent(c).inputs.reviews.submit(reviewId, body.decision, { pick: checked.pick, decidedBy })
+  await getResolvedAgent(c).inputs.reviews.resolveMatching(body.scope, body.decision, decidedBy)
 
   // "Allow all <label>" saves a label sentinel ('*read'/'*write'/'*destructive'),
   // which the exact-scope sweep above can't match. Sweep sibling pending API
   // reviews whose matched scopes carry the same risk label so they resolve now
   // instead of timing out.
   if (isLabelDefaultKey(body.scope)) {
-    await getResolvedAgent(c).inputs.reviews.resolveMatchingByLabel(body.scope.slice(1) as ScopeLabel, body.decision)
+    await getResolvedAgent(c).inputs.reviews.resolveMatchingByLabel(body.scope.slice(1) as ScopeLabel, body.decision, decidedBy)
   }
 
   // For x-agent "always allow for all agents" (targetSlug=null on read/invoke),

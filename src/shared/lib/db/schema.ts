@@ -736,6 +736,9 @@ export const proxyAuditLog = sqliteTable('proxy_audit_log', {
   matchedScopes: text('matched_scopes'), // JSON array string of matched scope names
   ruleVersionId: text('rule_version_id'), // proxy rule version that allowed the request
   ruleOutcomes: text('rule_outcomes'), // JSON RuleEvaluation[] for every rule that ran
+  // The user who approved or denied it on its review card (auth mode only).
+  // No foreign key: the row outlives the user.
+  decidedByUserId: text('decided_by_user_id'),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
   agentSlugCreatedAtIdx: index('proxy_audit_log_agent_slug_created_at_idx').on(table.agentSlug, table.createdAt),
@@ -801,6 +804,7 @@ export const mcpAuditLog = sqliteTable('mcp_audit_log', {
   matchedTool: text('matched_tool'), // tool name for tools/call requests
   ruleVersionId: text('rule_version_id'), // proxy rule version that allowed the request
   ruleOutcomes: text('rule_outcomes'), // JSON RuleEvaluation[] for every rule that ran
+  decidedByUserId: text('decided_by_user_id'), // as on proxy_audit_log
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
   agentSlugCreatedAtIdx: index('mcp_audit_log_agent_slug_created_at_idx').on(table.agentSlug, table.createdAt),
@@ -1128,6 +1132,8 @@ export const chatIntegrations = sqliteTable('chat_integrations', {
 
   // Provider credentials (JSON: { botToken, chatId } | { botToken, appToken, channelId } | { gatewayUrl, phoneNumber, token })
   config: text('config').notNull(),
+  /** Installation context learned from the provider, independent of editable credentials. */
+  providerData: text('provider_data'),
 
   // Behavior settings
   showToolCalls: integer('show_tool_calls', { mode: 'boolean' }).notNull().default(false),
@@ -1189,6 +1195,8 @@ export const chatIntegrationSessions = sqliteTable('chat_integration_sessions', 
   externalChatId: text('external_chat_id').notNull(), // Telegram chat_id or Slack channel_id
   sessionId: text('session_id').notNull(),
   displayName: text('display_name'), // e.g. "John's DM", "#general"
+  /** Provider-specific address needed to resume sending to this conversation. */
+  providerData: text('provider_data'),
   archivedAt: integer('archived_at', { mode: 'timestamp_ms' }), // Set when session is cleared; null = active
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),

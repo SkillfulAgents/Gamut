@@ -50,7 +50,6 @@ describe('familyDisplayName', () => {
     expect(familyDisplayName('glm')).toBe('GLM')
     expect(familyDisplayName('muse-wonder')).toBe('Muse Wonder')
     expect(familyDisplayName('gemini-carbon')).toBe('Gemini Carbon')
-    expect(familyDisplayName('gemini-argon')).toBe('Gemini Argon')
     expect(familyDisplayName('gemini-hydrogen')).toBe('Gemini Hydrogen')
     expect(familyDisplayName('gemini-neon')).toBe('Gemini Neon')
     expect(familyDisplayName('muse-ember')).toBe('Muse Ember')
@@ -372,14 +371,12 @@ describe('ModelFamilyList', () => {
   })
 
   it('ranks the Platform Google rows in Google\'s own order, not by price', () => {
-    // Argon's output rate ($20) equals Carbon's and is above Neon's ($15), so price alone would put Argon above Neon.
     const { container } = render(
       <ModelFamilyList catalog={getProviderCatalog('platform')} value="gemini-4-carbon" onPick={vi.fn()} />,
     )
     expect(testIds(container).filter((id) => /^model-family-gemini-[a-z]+$/.test(id))).toEqual([
       'model-family-gemini-carbon',
       'model-family-gemini-neon',
-      'model-family-gemini-argon',
       'model-family-gemini-hydrogen',
     ])
   })
@@ -407,7 +404,7 @@ describe('ModelFamilyList', () => {
   const EIGHT_LABS: ModelDefinition[] = [
     ...CATALOG,
     { id: 'grok-4.7', label: 'Grok 4.7', family: 'grok', isDefault: true, icon: 'xai', supportedEfforts: STD },
-    { id: 'gemini-4-argon', label: 'Gemini 4 Argon', family: 'gemini-argon', isDefault: true, icon: 'gemini', supportedEfforts: STD },
+    { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', family: 'gemini-carbon', isDefault: true, icon: 'gemini', supportedEfforts: STD },
     { id: 'kimi-k3', label: 'Kimi K3', family: 'kimi', isDefault: true, icon: 'kimi', supportedEfforts: STD },
     { id: 'muse-wonder-1.0', label: 'Muse Wonder 1.0', family: 'muse-wonder', isDefault: true, icon: 'meta', supportedEfforts: STD },
     { id: 'glm-5.3-flash', label: 'GLM-5.3 Flash', family: 'glm', isDefault: true, icon: 'zai', supportedEfforts: STD },

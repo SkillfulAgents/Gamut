@@ -9,6 +9,7 @@ import { captureException } from '../error-reporting'
 import { chunksOf } from '../agent-actor/jsonl-files'
 import { heicUploadAsJpeg } from '@/api/routes/heic-jpeg'
 const MAX_FILE_DOWNLOAD_SIZE = 50 * 1024 * 1024
+type FetchAttachment = (url: string) => Promise<Response>
 const reportError = (err: unknown, operation: string, extra?: Record<string, unknown>, level?: 'error' | 'warning') =>
   captureException(err, { tags: { component: 'chat-integration', operation }, extra, level })
 function isTrustedSlackDownloadHost(u: URL): boolean {
@@ -20,6 +21,7 @@ export class ChatInputBuilder {
   async buildMessageContent(
     integration: AgentIntegrationRecord,
     message: IncomingMessage,
+    fetchAttachment: FetchAttachment,
   ): Promise<{ text: string; failedFiles: string[]; request: string }> {
     // Attribution is best-effort metadata, so lookup failure falls back to no prefix.
     let connectorClass: ChatConnectorClass | undefined
@@ -51,7 +53,7 @@ export class ChatInputBuilder {
       }
 
       try {
-        const data = await this.downloadFileBuffer(integration, file.url)
+        const data = await this.downloadFileBuffer(integration, file.url, fetchAttachment)
         if (data) {
           // For iMessage voice notes, try to transcribe audio files
           if (integration.provider === 'imessage' && file.mimeType?.startsWith('audio/')) {
@@ -82,7 +84,7 @@ export class ChatInputBuilder {
   }
 
   /** Download a file from the chat platform, returning a Buffer. */
-  private async downloadFileBuffer(integration: AgentIntegrationRecord, fileUrl: string): Promise<Buffer | null> {
+  private async downloadFileBuffer(integration: AgentIntegrationRecord, fileUrl: string, fetchAttachment: FetchAttachment): Promise<Buffer | null> {
     try {
       const config = parseChatIntegrationConfig(
         integration.provider as ChatProvider,
@@ -94,8 +96,7 @@ export class ChatInputBuilder {
         return await this.downloadSlackFile(config.botToken, fileUrl)
       }
 
-      // Telegram & iMessage: direct URL download (no auth needed)
-      const response = await fetch(fileUrl)
+      const response = await fetchAttachment(fileUrl)
       if (!response.ok) return null
       const buffer = await this.readDownload(response)
       if (!buffer || !this.validateFileContent(buffer)) return null

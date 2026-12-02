@@ -17,6 +17,7 @@ import type {
 } from '@shared/lib/tools/requests/request-schema'
 import { formatProviderName } from '@shared/lib/agent-integrations/presentation'
 import { siteLabel, summarizeLoginWays } from '@shared/lib/tools/request-login/login-request'
+import { parseRuleProposal } from '@shared/lib/proxy/rules/proposal-schema'
 
 /**
  * Kind → the card `type` a connector switches on.
@@ -26,9 +27,9 @@ import { siteLabel, summarizeLoginWays } from '@shared/lib/tools/request-login/l
  * the "finish this in the app" notice via their switch default, so the only
  * way a kind can go silent in chat is an explicit `null` in this table.
  *
- * The two review kinds are null: they are agent-scoped, arrive on the global
- * notification channel rather than any session stream, and render as the
- * synthetic Allow/Deny card `reviewCardFromRegistry` builds.
+ * The two review kinds are null: they arrive on the stream of the session that
+ * raised them and render as the synthetic Allow/Deny card
+ * `reviewCardFromRegistry` builds.
  */
 const KIND_TO_CARD_TYPE: Record<UserInputRequestKind, UserRequestEvent['type'] | null> = {
   question: 'question_request',
@@ -110,15 +111,21 @@ export function reviewCardFromRegistry(request: PendingUserInputRequest): UserRe
   const agentSlug = request.scope.agentSlug
   if (!agentSlug) return null
 
-  const payload = request.payload as { displayText?: unknown; toolkit?: unknown }
+  const payload = request.payload as { displayText?: unknown; toolkit?: unknown; ruleProposal?: unknown }
   const displayText =
     typeof payload.displayText === 'string' && payload.displayText
       ? payload.displayText
       : 'Allow this action?'
   const toolkit = typeof payload.toolkit === 'string' ? payload.toolkit : ''
+  const rule = parseRuleProposal(payload.ruleProposal)
+  // The app is the one place that shows what a rule does; chat names who it applies to and points there.
+  const ruleText = rule
+    ? `\n${rule.appliesTo === 'agent' ? 'Applies to this agent only.' : 'Applies to every agent using this connection.'}`
+      + ' Read what it does, and any warnings, in the Gamut app before allowing it.'
+    : ''
   const text = toolkit
-    ? `🔐 *${formatProviderName(toolkit)} — Permission Request*\n${displayText}`
-    : `🔐 *Permission Request*\n${displayText}`
+    ? `🔐 *${formatProviderName(toolkit)} — Permission Request*\n${displayText}${ruleText}`
+    : `🔐 *Permission Request*\n${displayText}${ruleText}`
 
   return {
     type: 'question_request',
@@ -132,3 +139,4 @@ export function reviewCardFromRegistry(request: PendingUserInputRequest): UserRe
     agentSlug,
   }
 }
+

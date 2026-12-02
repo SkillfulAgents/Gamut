@@ -1479,6 +1479,7 @@ describe('GET /:id/chat-integrations', () => {
       agentSlug: 'test-agent',
       provider: 'telegram',
       name: 'Alerts bot',
+      providerData: JSON.stringify({ private: true }),
       config: JSON.stringify({
         botToken: 'telegram-viewer-secret',
         chatId: 'private-chat-id',
@@ -1504,6 +1505,7 @@ describe('GET /:id/chat-integrations', () => {
 
     expect(res.status).toBe(200)
     expect(body[0]).not.toHaveProperty('config')
+    expect(body[0]).not.toHaveProperty('providerData')
     expect(body[0]).toMatchObject({
       id: 'integration-1',
       hasCredentials: true,

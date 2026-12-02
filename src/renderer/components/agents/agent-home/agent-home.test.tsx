@@ -73,7 +73,7 @@ vi.mock('@renderer/hooks/use-sessions', () => ({
   useForkSession: () => ({ mutate: vi.fn(), isPending: false }),
   useForkAndCompact: () => ({ mutate: vi.fn(), isPending: false }),
   useCreateSession: () => mockCreateSession,
-  useSessions: () => ({ data: mockSessionsData }),
+  useSessions: () => ({ data: mockSessionsData, isSuccess: mockSessionsData !== undefined }),
   useDeleteSession: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
   useSession: () => ({ data: undefined }),
   useUpdateSessionName: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
@@ -317,6 +317,22 @@ describe('AgentHome', () => {
   })
 
   // --- Rendering ---
+
+  it('shows the getting-started cards only once the session list has loaded empty', () => {
+    mockSessionsData = undefined
+    const { unmount } = renderWithProviders(
+      <AgentHome agent={testAgent} onSessionCreated={onSessionCreated} />
+    )
+    expect(screen.queryByText('Other ways to get started')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('home-recent-sessions')).not.toBeInTheDocument()
+    unmount()
+
+    mockSessionsData = []
+    renderWithProviders(
+      <AgentHome agent={testAgent} onSessionCreated={onSessionCreated} />
+    )
+    expect(screen.getByText('Other ways to get started')).toBeInTheDocument()
+  })
 
   it('renders landing page with agent name', () => {
     renderWithProviders(

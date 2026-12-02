@@ -10,7 +10,7 @@ import {
   TableHeader,
   TableRow,
 } from '@renderer/components/ui/table'
-import type { RequestLogEntry } from '@shared/lib/types/request-log'
+import type { RequestLogDecider, RequestLogEntry } from '@shared/lib/types/request-log'
 
 export const REQUEST_LOG_PAGE_SIZE = 15
 
@@ -97,6 +97,11 @@ function PolicyBadge({ decision }: { decision: string | null }) {
   )
 }
 
+/** The person who decided a review, as the table names them; a removed user keeps only an id. */
+function deciderName(decider: RequestLogDecider): string {
+  return decider.name || decider.email || 'Removed user'
+}
+
 interface RuleOutcomeLogEntry { versionId: string; version: number; effect: string; name: string; restatement: string; result: string }
 
 function parseRuleOutcomeLog(json: string | null): RuleOutcomeLogEntry[] {
@@ -166,6 +171,19 @@ function EntryDetails({
       <DetailRow label="Method" value={entry.method} />
       <DetailRow label="Status" value={entry.statusCode ?? '—'} />
       {entry.policyDecision && <DetailRow label="Policy" value={<PolicyBadge decision={entry.policyDecision} />} />}
+      {entry.decidedBy && (
+        <DetailRow
+          label="Decided by"
+          value={
+            <span data-testid="request-log-decided-by">
+              {deciderName(entry.decidedBy)}
+              {entry.decidedBy.email && entry.decidedBy.name && (
+                <span className="text-muted-foreground"> ({entry.decidedBy.email})</span>
+              )}
+            </span>
+          }
+        />
+      )}
       {ruleOutcomes.length > 0 && (
         <DetailRow
           label="Rules"
@@ -293,6 +311,15 @@ export function RequestLogsTable({
                   <TableCell><StatusBadge status={entry.statusCode} /></TableCell>
                   <TableCell className="whitespace-nowrap">
                     {entry.policyDecision ? <PolicyBadge decision={entry.policyDecision} /> : null}
+                    {entry.decidedBy && (
+                      <span
+                        className="ml-1.5 inline-block max-w-[140px] truncate align-middle text-muted-foreground"
+                        title={entry.decidedBy.email ?? deciderName(entry.decidedBy)}
+                        data-testid="request-log-decider"
+                      >
+                        by {deciderName(entry.decidedBy)}
+                      </span>
+                    )}
                   </TableCell>
                   {columns.toolkit && (
                     <TableCell className="max-w-[120px]">

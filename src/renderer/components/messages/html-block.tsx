@@ -5,7 +5,7 @@ import { htmlPreviewBodyStyle, htmlPreviewDocument } from '@shared/lib/html-prev
 const HEIGHT_MESSAGE = 'superagent:html-block-height'
 const WHEEL_MESSAGE = 'superagent:html-block-wheel'
 const INITIAL_HEIGHT = 160
-const MAX_HEIGHT = 1200
+const MAX_HEIGHT = 3000
 const MAX_REMEMBERED_HEIGHTS = 200
 
 // Remembered per block so switching back to a session doesn't reflow from the initial height.
@@ -38,8 +38,9 @@ function themeStyle(): string {
   )
 }
 
-// Reports the content height, and shows a scrollbar only past the cap. Wheel input the page
-// can't use scrolls the chat instead; the chat's scroll engine never sees it, so it's forwarded.
+// Reports the content height, and shows a scrollbar past the cap or when the guard below ignores
+// growth, so no content is cut off. Wheel input the page can't use scrolls the chat instead;
+// the chat's scroll engine never sees it, so it's forwarded.
 // A report caused by the frame only getting taller means the content follows the frame's height
 // (100vh, innerHeight), so growing for it would loop up to the cap.
 const FRAME_SCRIPT = `(() => {
@@ -54,7 +55,7 @@ const FRAME_SCRIPT = `(() => {
   })
   const post = () => {
     const height = document.body ? document.body.scrollHeight : root.scrollHeight
-    root.style.overflowY = height > ${MAX_HEIGHT} ? 'auto' : 'hidden'
+    root.style.overflowY = height > ${MAX_HEIGHT} || (followsFrame && height > innerHeight + 4) ? 'auto' : 'hidden'
     parent.postMessage({ type: '${HEIGHT_MESSAGE}', height, followsFrame }, '*')
   }
   const observer = new ResizeObserver(post)
