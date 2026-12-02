@@ -1,8 +1,8 @@
 [TEST_PASS]
-[REASON] Opened agent QA-20261201-025327-nxan, confirmed it was idle, sent "Hello! What is 2+2?", and verified the reply contains 4.
-[STEP] Step 1: navigated to http://localhost:47891 — the Gamut home page loaded with the sidebar listing both agents (QA-20261201-025328-5rhg and QA-20261201-025327-nxan).
-[STEP] Step 2: clicked QA-20261201-025327-nxan in the sidebar — its agent page opened at /agents/qa-20261201-025327-nxan-wp9um930lf. Screenshot: step1-home.png.
-[STEP] Step 3: verified status — the header shows "idle" and the sidebar shows "Idle", so the status check passes.
-[STEP] Step 4: typed "Hello! What is 2+2?" into the message input and clicked Send — the page navigated to a new session (/sessions/8a2ad39e-…), and the user message appeared in the message list.
-[STEP] Step 5: waited for the response — "2 + 2 = 4." appeared in the message list. It was already present in the first screenshot taken after sending, so no further wait was needed.
-[STEP] Step 6: verified the response mentions "4" — it does ("2 + 2 = 4."). Screenshot taken: step4-sent.png.
+[REASON] Opened agent QA-20261202-011823-xzcb, confirmed it was idle, sent "Hello! What is 2+2?", and verified the reply contains 4.
+[STEP] 1. Navigated to http://localhost:47891 — the Gamut app loaded and the sidebar listed QA-20261202-011823-xzcb under "Your Agents" (screenshot: step1-home.png).
+[STEP] 2. Clicked QA-20261202-011823-xzcb in the sidebar — its agent page opened at /agents/qa-20261202-011823-xzcb-xxekm2kajz.
+[STEP] 3. Checked agent status — the header badge and sidebar both show "idle", which is an allowed status.
+[STEP] 4. Sent "Hello! What is 2+2?" — pressing Enter only left the text in the composer. Clicking the send button then created a new session titled "Simple Arithmetic Question Check" and posted the message (screenshots: step4-message-typed.png, step4-message-sent.png). The composer's own hint reads "Press cmd+enter to send", so Enter not submitting is consistent with the app, not a bug.
+[STEP] 5. Waited for a response — none was needed; "2 + 2 = 4." was already in the message list when checked, and the agent status returned to idle.
+[STEP] 6. Verified the response mentions "4" — the assistant reply reads "2 + 2 = 4." (screenshot: step6-response.png).
