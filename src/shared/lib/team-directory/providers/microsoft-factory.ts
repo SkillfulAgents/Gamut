@@ -54,6 +54,15 @@ export async function availableFactorySeats(token: string) {
   return active.filter(sku => sku.skuId === frontier).reduce((total, sku) => total + Math.max(0, sku.prepaidUnits.enabled - sku.consumedUnits), 0)
 }
 
+async function readBlueprint(token: string, blueprintId: string) {
+  try { return await microsoftRequest('graph', token, "/applications(appId='" + blueprintId + "')/microsoft.graph.agentIdentityBlueprint?$select=appId") }
+  catch (error) {
+    if (error instanceof MicrosoftHttpError && error.status === 403) throw new DirectoryConnectError('Grant the directory application Microsoft Graph AgentIdentityBlueprint.Read.All to verify this blueprint.')
+    if (error instanceof MicrosoftHttpError && error.status === 404) throw new DirectoryConnectError('No Agent Factory blueprint with that application ID was found in this directory.')
+    throw error
+  }
+}
+
 export async function configureFactory(input: unknown, directory: StoredDirectoryConnection<unknown>) {
   const settings = factoryInput.parse(input)
   const client = microsoftCredentialsSchema.parse(directory.credentials)
@@ -63,7 +72,7 @@ export async function configureFactory(input: unknown, directory: StoredDirector
   await availableFactorySeats(token)
   // The appId is the blueprint's public identifier. The tenant domain and sponsor must belong to this directory.
   const [blueprint, organization, sponsor] = await Promise.all([
-    microsoftRequest('graph', token, "/applications(appId='" + credentials.blueprintId + "')/microsoft.graph.agentIdentityBlueprint?$select=appId"),
+    readBlueprint(token, credentials.blueprintId),
     microsoftRequest('graph', token, '/organization?$select=verifiedDomains'),
     microsoftRequest('graph', token, '/users/' + settings.sponsorId + '?$select=id,accountEnabled,userType'),
   ])

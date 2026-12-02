@@ -50,6 +50,15 @@ describe('Microsoft Agent Factory provisioning', () => {
     await expect(createFactoryAgent(setup, 'Helper', 'access', saved)).rejects.toThrow('not visible')
     expect(fetcher.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1)
   })
+  it('honors throttling before resubmitting a definitively rejected operation', async () => {
+    const saved = journal()
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ error: { code: 'TooManyRequests' } }, { status: 429, headers: { 'Retry-After': '120' } }))
+    vi.stubGlobal('fetch', fetcher)
+    await expect(createFactoryAgent(setup, 'Helper', 'access', saved)).rejects.toThrow('429')
+    expect(saved.record.stage).toBe('rejected')
+    await expect(createFactoryAgent(setup, 'Helper', 'access', saved)).rejects.toThrow('throttling')
+    expect(fetcher).toHaveBeenCalledOnce()
+  })
   it('restricts polling to Microsoft Graph lifecycle operation URLs', () => {
     expect(factoryOperationPath('https://graph.microsoft.com' + path)).toBe(path)
     for (const url of ['https://example.org' + path, 'https://name@graph.microsoft.com' + path, '/v1.0/users', path + '?x=y']) {
