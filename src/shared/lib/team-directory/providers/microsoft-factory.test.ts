@@ -34,6 +34,7 @@ describe('Microsoft Agent Factory provisioning', () => {
     const scopes = url.searchParams.get('scope')!.split(' ')
     expect(scopes).toContain('https://graph.microsoft.com/AgentIdUser.ReadWrite.IdentityParentedBy')
     expect(scopes).not.toContain('https://graph.microsoft.com/AppCatalog.ReadWrite.All')
+    expect(scopes).not.toContain('https://graph.microsoft.com/AgentIdentity.DeleteRestore.All')
     const expired = { ...directory.credentials, ...setup, mode: 'factory' as const, accessToken: 'expired', refreshToken: 'creator-refresh', expiresAt: 0 }
     const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ access_token: 'new-access', expires_in: 3600, scope: scopes.join(' ') }))
     vi.stubGlobal('fetch', fetcher)
@@ -46,6 +47,18 @@ describe('Microsoft Agent Factory provisioning', () => {
     const result = microsoftAgentApps.retainPrevious!({ mode: 'traditional', traditional }, { mode: 'factory', factory: expired })
     expect(result.factory?.refreshToken).toBe('creator-refresh')
     expect(result.traditional?.refreshToken).toBe('catalog-refresh')
+  })
+  it('soft-deletes the bound Agentic User with the scoped grant', async () => {
+    const credentials = { ...setup, clientId: blueprintId, clientSecret: 'directory', mode: 'factory' as const,
+      accessToken: 'creator', refreshToken: 'refresh', expiresAt: Date.now() + 3600_000 }
+    const record = { ...setup, kind: 'factory', upn: 'one@gamut.example', displayName: 'Agent', stage: 'created',
+      identity: { tenantId, blueprintId, agentUserId, agentClientId, agentPrincipalId: principal } }
+    const calls = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', calls)
+    await factoryProvisioner(credentials).deleteApp(record)
+    expect(calls).toHaveBeenCalledOnce()
+    expect(String(calls.mock.calls[0][0])).toBe('https://graph.microsoft.com/v1.0/users/microsoft.graph.agentUser/' + agentUserId)
+    expect(calls.mock.calls[0][1].method).toBe('DELETE')
   })
   it('uses the creator grant for licensed agent creation without minting an application-only token', async () => {
     const relay = { url: 'https://relay.example/hooks/one', endpointId: 'one', scope: 'local', managedBy: 'directory' as const }

@@ -275,9 +275,10 @@ export function TeamsConnectionSettings({ integration }: { integration: PublicAg
   if (teams.factory) return <DetailCard label="Agent Factory connection">
     <dl className="space-y-2 text-xs" data-testid="teams-factory-identity">
       {Object.entries({ 'Directory (tenant) ID': teams.tenantId, 'Blueprint application (client) ID': teams.factory.blueprintId,
-        'Agent identity client ID': teams.appId, 'Agentic User object ID': teams.factory.agentUserId }).map(([label, value]) =>
+        'Agent identity client ID': teams.appId, 'Agent identity object ID': teams.factory.agentPrincipalId, 'Agentic User object ID': teams.factory.agentUserId }).map(([label, value]) =>
         <div key={label}><dt className="text-muted-foreground">{label}</dt><dd className="break-all font-mono">{value}</dd></div>)}
     </dl>
+    <p className="mt-2 text-xs text-muted-foreground">Removing this integration deletes the Agentic User. An administrator can also retire its agent identity in Microsoft Entra using the agent identity object ID.</p>
   </DetailCard>
   if (integration.provisionedApp) return null
 

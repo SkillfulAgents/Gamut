@@ -42,7 +42,7 @@ export interface PublicTeamsDelivery {
   tenantId: string
   appId: string
   messagingEndpoint?: string
-  factory?: { blueprintId: string; agentUserId: string }
+  factory?: { blueprintId: string; agentUserId: string; agentPrincipalId: string }
 }
 
 export type PublicChatIntegration = PublicAgentIntegration<PublicChatIntegrationSettings>
@@ -98,7 +98,7 @@ export function toPublicChatIntegration(integration: ChatIntegration): PublicCha
     hasCredentials: parsed !== null && (!slack || !!slack.botToken),
     settings,
     ...(teams && { teams: { deliveryMode: teams.deliveryMode, appId: teams.appId, tenantId: teams.tenantId,
-      ...(teams.factory ? { factory: { blueprintId: teams.factory.blueprintId, agentUserId: teams.factory.agentUserId } }
+      ...(teams.factory ? { factory: { blueprintId: teams.factory.blueprintId, agentUserId: teams.factory.agentUserId, agentPrincipalId: teams.factory.agentPrincipalId } }
         : teams.deliveryMode === 'https' && { messagingEndpoint: teams.relay?.url }) } }),
     ...(slack ? {
       slack: {
