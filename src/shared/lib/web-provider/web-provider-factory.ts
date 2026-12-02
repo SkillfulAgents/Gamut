@@ -3,6 +3,7 @@ import type { BaseWebProvider } from './base-web-provider'
 import { ExaWebProvider } from './exa-web-provider'
 import { ParallelWebProvider } from './parallel-web-provider'
 import { YouComWebProvider } from './youcom-web-provider'
+import { KeenableWebProvider } from './keenable-web-provider'
 import { PlatformWebProvider } from './platform-web-provider'
 import type { WebProviderId } from './types'
 
@@ -13,6 +14,7 @@ const WEB_PROVIDERS: Record<WebVendorId, BaseWebProvider> = {
   parallel: new ParallelWebProvider(),
   platform: new PlatformWebProvider(),
   youcom: new YouComWebProvider(),
+  keenable: new KeenableWebProvider(),
 }
 
 function isVendorId(id: string): id is WebVendorId {

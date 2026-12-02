@@ -7,6 +7,7 @@ vi.mock('@shared/lib/config/settings', () => ({
 import { getSettings } from '@shared/lib/config/settings'
 import { ParallelWebProvider } from './parallel-web-provider'
 import { YouComWebProvider } from './youcom-web-provider'
+import { KeenableWebProvider } from './keenable-web-provider'
 import { ExaWebProvider } from './exa-web-provider'
 import { PlatformWebProvider } from './platform-web-provider'
 import type { WebProviderId } from './types'
@@ -35,6 +36,7 @@ describe('findWebProvider', () => {
   it('returns the provider for a known vendor id string', async () => {
     expect(findWebProvider('parallel')).toBeInstanceOf(ParallelWebProvider)
     expect(findWebProvider('youcom')).toBeInstanceOf(YouComWebProvider)
+    expect(findWebProvider('keenable')).toBeInstanceOf(KeenableWebProvider)
     expect(findWebProvider('exa')).toBeInstanceOf(ExaWebProvider)
     expect(findWebProvider('platform')).toBeInstanceOf(PlatformWebProvider)
   })
@@ -68,6 +70,13 @@ describe('resolveEffectiveWebVendor', () => {
     expect(await resolveEffectiveWebVendor()).toBe('youcom')
     expect((await getActiveWebProvider())?.search).toBeTypeOf('function')
     expect((await getActiveWebProvider())?.fetch).toBeUndefined()
+  })
+
+  it('honors a keyless Keenable pin with both search and fetch', async () => {
+    setActive('keenable')
+    expect(await resolveEffectiveWebVendor()).toBe('keenable')
+    expect((await getActiveWebProvider())?.search).toBeTypeOf('function')
+    expect((await getActiveWebProvider())?.fetch).toBeTypeOf('function')
   })
 
   it('honors a pinned vendor even when its credential is gone (fail loud, no silent swap)', async () => {

@@ -38,6 +38,12 @@ const WEB_PROVIDERS: {
     docsUrl: 'https://you.com/docs/agents/mcp-server',
   },
   {
+    value: 'keenable',
+    label: 'Keenable',
+    note: 'Web search and full page reading without an API key, rate-limited per IP. Works with every model. Add an API key for higher limits.',
+    docsUrl: 'https://docs.keenable.ai',
+  },
+  {
     value: 'native',
     label: 'Native',
     note: "Uses the model's built-in web tools. Nothing to set up, but not all models have them.",
@@ -216,6 +222,18 @@ export function WebTab() {
                     envVarName="YDC_API_KEY"
                     helpText="Saving a key runs one search to verify access."
                     placeholder="Enter your You.com API key"
+                    showNotConfiguredAlert={false}
+                  />
+                ) : provider.value === 'keenable' ? (
+                  <ProviderApiKeyInput
+                    providerId="keenable"
+                    label="Keenable API Key (optional)"
+                    apiKeySettingsField="keenableApiKey"
+                    apiKeyStatusKey="keenable"
+                    validationEndpoint="/api/settings/validate-web-key"
+                    validationBody={(apiKey) => ({ provider: 'keenable', apiKey })}
+                    envVarName="KEENABLE_API_KEY"
+                    placeholder="Enter your Keenable API key"
                     showNotConfiguredAlert={false}
                   />
                 ) : null}
