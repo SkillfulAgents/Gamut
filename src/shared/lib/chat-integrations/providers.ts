@@ -2,7 +2,7 @@ import { THREAD_NAME_SEPARATOR } from '../agent-integrations/presentation'
 import { chatProviderSetup } from './setup'
 import { testTeamsCredentials } from './teams-setup'
 import { upgradeTeamsWebhook } from './teams-webhooks'
-import { chatIntegrationAccess, chatIntegrationSessions, slackThreadState, teamsCards, teamsConversationReferences } from '../db/schema'
+import { chatIntegrationAccess, chatIntegrationSessions, slackThreadState } from '../db/schema'
 import { z, type ZodType } from 'zod'
 import type { IntegrationProvider } from '../agent-integrations/registry'
 import type { AgentIntegrationRecord } from '../agent-integrations/types'
@@ -41,7 +41,7 @@ function chatProvider<Config, Connector extends ConnectorConstructor<Config>>(
     async isAvailable() { return (await load()).isAvailable() },
     policy: chatIntegrationPolicy,
     setup: chatProviderSetup(provider, schema),
-    storage: () => [chatIntegrationAccess, chatIntegrationSessions, ...(provider === 'slack' ? [slackThreadState] : []), ...(provider === 'teams' ? [teamsCards, teamsConversationReferences] : [])],
+    storage: () => [chatIntegrationAccess, chatIntegrationSessions, ...(provider === 'slack' ? [slackThreadState] : [])],
     serialize: record => toPublicChatIntegration(record as ChatIntegration),
     configuration: {
       identityLabel: provider === 'teams' ? 'Teams app' : provider === 'imessage' ? 'Phone number' : 'Bot token',

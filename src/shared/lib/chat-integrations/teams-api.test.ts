@@ -103,6 +103,23 @@ it('supplies the SDK token for messages, thread replies, updates, typing and rea
     expect(http.mock.calls.at(-1)?.[0].url).toContain('/v3/conversations/wire-id/activities')
     http.mockRejectedValueOnce({ response: { status: 404 } })
     await expect(api.sendThreadActivity(serviceUrl, 'c', 'original', 'wire-id', 'personal', msg)).rejects.toThrow('404')
+    const result = (data: unknown) => ({ config: requests[0], headers: {}, data, status: 200, statusText: 'OK' })
+    http.mockResolvedValueOnce(result({ conversations: [{ id: '19:general', name: null }] }))
+    expect(await api.listChannels(serviceUrl, '19:general')).toEqual([{ id: '19:general', name: null }])
+    expect(http.mock.calls.at(-1)?.[0].url).toContain('/v3/teams/19%3Ageneral/conversations')
+
+    await expect(api.startChannelPost(serviceUrl, '19:general', msg)).resolves.toBe('message-1')
+    expect(http.mock.calls.at(-1)?.[0].url).toContain('/v3/conversations/19%3Ageneral/activities')
+    http.mockRejectedValueOnce({ response: { status: 404 } })
+      .mockResolvedValueOnce(result({ id: '19:general;messageid=123', activityId: '123' }))
+    await expect(api.startChannelPost(serviceUrl, '19:general', msg)).resolves.toBe('123')
+    const classic = http.mock.calls.at(-1)![0]
+    expect(classic.url).toMatch(/\/v3\/conversations$/)
+    expect(JSON.parse(classic.data)).toMatchObject({ isGroup: true, tenantId: config.tenantId,
+      channelData: { channel: { id: '19:general' } }, activity: msg })
+    http.mockClear().mockRejectedValueOnce({ response: { status: 503 } })
+    await expect(api.startChannelPost(serviceUrl, '19:general', msg)).rejects.toThrow('503')
+    expect(http).toHaveBeenCalledTimes(1)
   } finally {
     axios.defaults.adapter = original
   }

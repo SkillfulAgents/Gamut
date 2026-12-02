@@ -70,6 +70,8 @@ export interface IntegrationRoute {
   interactionId?: string
   /** Reply destination is distinct from the logical session key. */
   replyTarget?: Readonly<Record<string, string>>
+  /** Provider address to retain on a new session mapping for future replies. */
+  sessionReference?: Record<string, string>
   action: 'run' | 'reset' | 'ignore'
   notice?: string
 }

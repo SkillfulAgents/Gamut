@@ -3,7 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { ConversationHistorySection } from './conversation-history-section'
 import { makeChatIntegration, makeSession, makeAccess } from './test-factories'
-import type { AgentIntegrationSession, ChatIntegrationAccess } from '@shared/lib/db/schema'
+import type { ChatIntegrationAccess } from '@shared/lib/db/schema'
+import type { PublicIntegrationSession as AgentIntegrationSession } from '@shared/lib/agent-integrations/public'
 
 vi.mock('@renderer/components/messages/session-thread', () => ({
   SessionThread: (p: any) => <div data-testid="session-thread">{p.sessionId}</div>,

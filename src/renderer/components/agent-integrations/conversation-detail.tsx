@@ -13,7 +13,7 @@ import { WorkflowProvider } from '@renderer/context/workflow-context'
 import { formatSessionTimestamp } from '@shared/lib/agent-integrations/presentation'
 import { AccessActions } from './access-actions'
 import type { ChatRow } from './chat-inbox-model'
-import type { AgentIntegrationSession } from '@shared/lib/db/schema'
+import type { PublicIntegrationSession as AgentIntegrationSession } from '@shared/lib/agent-integrations/public'
 
 // The thread hugs its content when short and scrolls internally once it grows past
 // this cap - we cap SessionThread's own scroller (data-message-content-area) and

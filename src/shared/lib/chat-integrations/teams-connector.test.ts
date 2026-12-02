@@ -2,14 +2,15 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppDatabase } from '../db/drivers/types'
 import { createTestDatabase, type TestDatabase } from '../db/testing/create-test-database'
-import { chatIntegrations, teamsCards } from '../db/schema'
-import { eq } from 'drizzle-orm'
+import { chatIntegrations, chatIntegrationSessions } from '../db/schema'
+import { eq, sql } from 'drizzle-orm'
 import { PNG } from 'pngjs'
 import { deliverMarkdown } from './chat-delivery'
 import type { AgentIntegrationRecord, IntegrationSessionContext } from '../agent-integrations/types'
 import type { TeamsConfig } from './config-schema'
 import { TeamsConnector } from './teams-connector'
 import { TeamsConversationStore } from './teams-conversation-store'
+import { teamsSessionCards } from './teams-card-schema'
 import { TeamsRequestError } from './teams-api'
 import { agents } from '../agent-actor'
 import * as errorReporting from '../error-reporting'
@@ -17,17 +18,20 @@ import { teamsExternalId, teamsParentChatId } from './teams-activity'
 import { fetchTeamsFile, uploadTeamsFile } from './teams-files'
 import { consumeOrCancelAwaitingInput } from './resolve-awaiting-input'
 import { backgroundSettled } from '../background'
+import { getAgentIntegrationSession, createAgentIntegrationSession } from '../services/agent-integration-session-service'
+import { deliveryStore } from '../agent-integrations/delivery-store'
 
 let db: AppDatabase
 let database: TestDatabase
 vi.mock('../db', () => ({ get db() { return db } }))
 const microsoft = vi.hoisted(() => ({
   readSized: vi.fn(), containerFetch: vi.fn(), containerStatus: vi.fn(),
-  send: vi.fn(), thread: vi.fn(), edit: vi.fn(), remove: vi.fn(), react: vi.fn(), getDoc: vi.fn(), putDoc: vi.fn(),
+  channels: vi.fn(), send: vi.fn(), thread: vi.fn(), edit: vi.fn(), remove: vi.fn(), react: vi.fn(), getDoc: vi.fn(), putDoc: vi.fn(),
 }))
 vi.mock('./teams-api', async importOriginal => {
   const actual = await importOriginal<typeof import('./teams-api')>()
   return { ...actual, TeamsApi: class extends actual.TeamsApi {
+    listChannels = microsoft.channels
     sendActivity = microsoft.send
     sendThreadActivity = microsoft.thread
     updateActivity = microsoft.edit
@@ -52,6 +56,7 @@ const config: TeamsConfig = { tenantId: tenant, appId: app, clientSecret: 'test'
 const record = { id: 'installation', agentSlug: 'agent', provider: 'teams', config: JSON.stringify(config) } as AgentIntegrationRecord
 const chatId = teamsExternalId('personal', 'a:personal')
 const channel = '19:channel@thread.tacv2'
+const teamId = '19:general@thread.tacv2'
 const thread = teamsExternalId('channel', channel, '1000')
 const activity = {
   type: 'message', id: '1000', channelId: 'msteams', serviceUrl, text: 'Hello', from: { id: '29:user', name: 'Ada', aadObjectId: user },
@@ -60,15 +65,28 @@ const activity = {
 }
 const channelActivity = {
   ...activity, conversation: { id: channel + ';messageid=1000', conversationType: 'channel', tenantId: tenant },
-  channelData: { channel: { id: channel, name: 'Support' }, tenant: { id: tenant }, replyChain: { id: '1000' } },
+  channelData: { team: { id: teamId }, channel: { id: channel, name: 'Support' }, tenant: { id: tenant }, replyChain: { id: '1000' } },
   text: '<at>Gamut</at> check this', entities: [{ type: 'mention', text: '<at>Gamut</at>', mentioned: activity.recipient }],
 }
 let connector: TeamsConnector
 let events = vi.fn()
-async function open(savedConfig = config, installation = record) {
+async function open(savedConfig = config, installation = record, createMapping = true) {
   const connector = new TeamsConnector(savedConfig, undefined, installation)
   connector.bindHost({ session: async () => undefined, relay: { attach: () => ({ detach() {}, isAttached: () => true }) } })
-  connector.onEvent(events)
+  connector.onEvent(async event => {
+    const result = await events(event)
+    if (result === 'accepted' && event.type === 'input') {
+      const route = connector.resolveRoute(event)
+      if ('sessionReference' in route && route.sessionReference) {
+        await deliveryStore.accept(installation.id, event, route)
+        if (createMapping && !(await getAgentIntegrationSession(installation.id, event.externalId))) {
+          await createAgentIntegrationSession({ integrationId: installation.id, externalChatId: event.externalId,
+            sessionId: crypto.randomUUID(), sessionReference: route.sessionReference })
+        }
+      }
+    }
+    return result
+  })
   await connector.connect()
   return connector
 }
@@ -78,6 +96,7 @@ beforeEach(async () => {
   db = database.db
   await db.insert(chatIntegrations).values({ id: record.id, agentSlug: record.agentSlug, provider: 'teams', config: record.config, createdAt: new Date(), updatedAt: new Date() }).run()
   events = vi.fn().mockResolvedValue('accepted')
+  microsoft.channels.mockResolvedValue([{ id: channel, name: 'Support' }])
   microsoft.send.mockResolvedValue('2000')
   microsoft.thread.mockResolvedValue('2000')
   connector = await open()
@@ -92,6 +111,12 @@ afterEach(async () => {
 function invocation(token: string, data: Record<string, unknown> = {}) {
   return { ...activity, type: 'invoke', name: 'adaptiveCard/action', id: '3000', replyToId: '2000',
     value: { action: { type: 'Action.Execute', verb: 'gamut.respond', data: { token, ...data } } } }
+}
+
+async function savedCards(id = chatId) {
+  const session = await db.select({ raw: chatIntegrationSessions.providerData }).from(chatIntegrationSessions)
+    .where(eq(chatIntegrationSessions.externalChatId, id)).get()
+  return teamsSessionCards.parse(JSON.parse(session?.raw ?? '{}').cards ?? {})
 }
 
 describe('Teams visuals in agent replies', () => {
@@ -113,7 +138,7 @@ describe('Teams visuals in agent replies', () => {
     expect(microsoft.send.mock.lastCall?.[2].attachments).toEqual([{
       name: 'Chart description', contentType: 'image/png', contentUrl: `data:image/png;base64,${fitted.toString('base64')}`,
     }])
-    expect(await db.select().from(teamsCards).all()).toEqual([])
+    expect(await savedCards()).toEqual({})
 
     await connector.sendFile(chatId, original, 'chart.png', undefined, { workspacePath: path })
     expect(microsoft.send.mock.lastCall?.[2].attachments).toMatchObject([{
@@ -226,6 +251,55 @@ describe('Teams conversations and native activities', () => {
     }
   })
 
+  it('discovers new channels on installation and posts before any session exists, across multiple teams and restarts', async () => {
+    const otherTeam = '19:other@thread.tacv2'
+    const otherUrl = 'https://smba.trafficmanager.net/emea/'
+    const install = (id: string, name: string, url: string) => ({ ...channelActivity, type: 'installationUpdate', action: 'add',
+      from: { id: 'system' }, serviceUrl: url, channelData: { tenant: { id: tenant }, team: { id, name } } })
+    await Promise.all([connector.acceptActivity(install(teamId, 'Gamut', serviceUrl)), connector.acceptActivity(install(otherTeam, 'Other', otherUrl))])
+    await connector.disconnect()
+    connector = await open()
+    microsoft.channels.mockImplementation(async (_url: string, id: string) =>
+      id === teamId ? [{ id: teamId, name: null }, { id: channel, name: 'Support' }] : [{ id: otherTeam, name: null }])
+    const listed = await connector.listChatChannels()
+    expect(listed.items).toEqual(expect.arrayContaining([
+      { id: teamsExternalId('channel', teamId), name: 'Gamut / General', isMember: true },
+      { id: teamsExternalId('channel', channel), name: 'Gamut / Support', isMember: true },
+      { id: teamsExternalId('channel', otherTeam), name: 'Other / General', isMember: true },
+    ]))
+    expect(listed.truncated).toBe(false)
+    expect(events).not.toHaveBeenCalled()
+    expect(await getAgentIntegrationSession(record.id, teamsExternalId('channel', channel))).toBeNull()
+    microsoft.channels.mockClear()
+    await connector.sendMessage(teamsExternalId('channel', channel), { text: 'Proactive' })
+    await connector.sendMessage(teamsExternalId('channel', otherTeam), { text: 'Other region' })
+    expect(microsoft.channels).not.toHaveBeenCalled()
+    expect(microsoft.send).toHaveBeenCalledWith(serviceUrl, channel, expect.objectContaining({ text: 'Proactive' }))
+    expect(microsoft.send).toHaveBeenCalledWith(otherUrl, otherTeam, expect.objectContaining({ text: 'Other region' }))
+
+    microsoft.channels.mockResolvedValueOnce([{ id: teamId, name: null }, { id: channel, name: 'Customer Support' }])
+      .mockResolvedValueOnce([{ id: otherTeam, name: null }])
+    expect((await connector.listChatChannels()).items.some(c => c.name.endsWith('Customer Support'))).toBe(true)
+  })
+
+  it('can acknowledge a queued first message and forgets its pending address when the bot is uninstalled', async () => {
+    await connector.disconnect()
+    connector = await open(config, record, false)
+    await connector.acceptActivity(activity)
+    expect(await getAgentIntegrationSession(record.id, chatId)).toBeNull()
+    await connector.acknowledgeInput(events.mock.calls[0][0])
+    expect(microsoft.react).toHaveBeenCalledWith(serviceUrl, 'a:personal', '1000', '1f440_eyes', true)
+    await connector.acceptActivity({ ...activity, type: 'installationUpdate', action: 'remove' })
+    await expect(connector.sendMessage(chatId, { text: 'Cancelled' })).rejects.toThrow('no longer available')
+  })
+
+  it('discovers and reaches a personal conversation whose only mapped session is a thread', async () => {
+    await connector.acceptActivity({ ...activity, id: '1001', channelData: { ...activity.channelData, replyChain: { id: '1000' } } })
+    expect(await getAgentIntegrationSession(record.id, chatId)).toBeNull()
+    expect(await connector.resolveDirectChat(user)).toBe(chatId)
+    await connector.sendMessage(chatId, { text: 'New DM' })
+    expect(microsoft.send).toHaveBeenCalledWith(serviceUrl, 'a:personal', expect.objectContaining({ text: 'New DM' }), undefined)
+  })
   it('restores an authenticated DM destination across connector recreation and prepares display metadata', async () => {
     expect(await connector.acceptActivity(activity)).toBe('accepted')
     expect(events).toHaveBeenCalledWith(expect.objectContaining({ externalId: chatId, payload: expect.objectContaining({
@@ -255,7 +329,7 @@ describe('Teams conversations and native activities', () => {
     await connector.sendMessage(thread, { text: 'Reply' })
     expect(microsoft.thread).toHaveBeenCalledWith(serviceUrl, channel, '1000', channel + ';messageid=1000', 'channel', expect.objectContaining({ text: 'Reply' }))
     await connector.sendMessage(teamsParentChatId(thread)!, { text: 'New post' })
-    expect(microsoft.send).toHaveBeenCalledWith(serviceUrl, channel, expect.objectContaining({ text: 'New post' }), undefined)
+    expect(microsoft.send).toHaveBeenCalledWith(serviceUrl, channel, expect.objectContaining({ text: 'New post' }))
   })
   it('keeps top-level personal messages together and places explicit thread replies in separate sessions', async () => {
     const channelData = { ...activity.channelData, chat: { id: 'a:personal' }, replyChain: { id: '1000' } }
@@ -318,7 +392,7 @@ describe('Teams cards and files', () => {
     const input = { connector, chatId, session, messageText: 'A fresh turn', hasFiles: false }
     expect(await consumeOrCancelAwaitingInput(input)).toBe(false)
     expect(microsoft.edit.mock.calls.map(call => call[2]).sort()).toEqual(['activity-q1', 'activity-q2'])
-    expect(await db.select({ request: teamsCards.requestId }).from(teamsCards).all()).toEqual([{ request: null }])
+    expect(Object.values(await savedCards()).map(entry => entry.card.kind)).toEqual(['file'])
     expect(await consumeOrCancelAwaitingInput(input)).toBe(false)
     expect(microsoft.edit).toHaveBeenCalledTimes(2)
     expect(report).toHaveBeenCalledTimes(status === 404 ? 0 : 1)
@@ -329,13 +403,14 @@ describe('Teams cards and files', () => {
     await connector.acceptActivity(activity)
     await connector.sendUserRequestCard(chatId, { type: 'question_request', toolUseId: 'question-1',
       questions: [{ question: 'Choose', options: [{ label: 'A' }, { label: 'B' }], multiSelect: true }, { question: 'Why?' }] })
-    const [row] = await db.select().from(teamsCards).all()
+    const { token, chatId: postedChat } = microsoft.send.mock.lastCall![2].attachments[0].content.actions[0].data
+    expect(postedChat).toBe(chatId)
     expect(await connector.sessionsToRecover()).toEqual([{ externalId: chatId }])
-    const press = invocation(row.token, { q0: '1,0', q1: 'Because' })
+    const press = invocation(token, { chatId: postedChat, q0: '1,0', q1: 'Because' })
     expect(microsoft.send.mock.calls.at(-1)?.[2].attachments[0].content.actions[0].type).toBe('Action.Execute')
     for (const attempt of [
       { ...press, from: { ...activity.from, aadObjectId: colleague } }, { ...press, replyToId: 'other-card' },
-      { ...press, conversation: { ...activity.conversation, id: 'other-chat' } }, invocation(row.token, { q0: '9', q1: 'Because' }),
+      { ...press, conversation: { ...activity.conversation, id: 'other-chat' } }, invocation(token, { chatId: postedChat, q0: '9', q1: 'Because' }),
     ]) expect(await connector.acceptActivity(attempt)).toMatchObject({ body: { statusCode: 400 } })
     expect(await connector.acceptActivity(press)).toMatchObject({ body: { statusCode: 200 } })
     expect(events).toHaveBeenCalledWith({ type: 'response', externalId: chatId, requestKind: 'input', requestId: 'question-1', value: { Choose: 'B, A', 'Why?': 'Because' } })
@@ -344,12 +419,12 @@ describe('Teams cards and files', () => {
     expect(microsoft.edit.mock.calls[0][3].attachments[0].content.actions).toBeUndefined()
     expect(await connector.acceptActivity(press)).toMatchObject({ body: { statusCode: 400 } })
   })
-  it.each(['allow', 'deny'] as const)('handles %s from the posted button after a restart and credential rotation, without a Teams card row', async decision => {
+  it.each(['allow', 'deny'] as const)('handles %s from the posted button after a restart and credential rotation, without saving a pending card', async decision => {
     await connector.acceptActivity(activity)
     await connector.sendUserRequestCard(chatId, { type: 'question_request', toolUseId: 'review:review-1:agent', questions: [{ question: 'Read this file?' }] })
     const actions = microsoft.send.mock.lastCall![2].attachments[0].content.actions
     expect(actions.map((action: { title: string }) => action.title)).toEqual(['Allow', 'Deny'])
-    expect(await db.select().from(teamsCards).all()).toEqual([])
+    expect(await savedCards()).toEqual({})
     const button = actions[decision === 'allow' ? 0 : 1]
     expect(button.fallback).toMatchObject({ type: 'Action.Submit', data: button.data })
 
@@ -365,7 +440,7 @@ describe('Teams cards and files', () => {
     }
     expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: 'response', externalId: chatId, requestKind: 'review', requestId: 'review-1', value: decision }))
     expect(microsoft.edit).toHaveBeenCalledWith(serviceUrl, 'a:personal', '2000', expect.anything())
-    expect(await db.select().from(teamsCards).all()).toEqual([])
+    expect(await savedCards()).toEqual({})
   })
 
   it('edits the clicked card with an already-handled notice if the shared review has settled', async () => {
@@ -377,7 +452,7 @@ describe('Teams cards and files', () => {
     expect(JSON.stringify(result)).toMatch(/already handled/i)
     expect(microsoft.edit).toHaveBeenCalledWith(serviceUrl, 'a:personal', '2000', expect.anything())
     expect(JSON.stringify(microsoft.edit.mock.lastCall![3])).toMatch(/already handled/i)
-    expect(await db.select().from(teamsCards).all()).toEqual([])
+    expect(await savedCards()).toEqual({})
   })
 
   it('checks the intended Teams user and conversation before submitting a review decision', async () => {
@@ -403,38 +478,95 @@ describe('Teams cards and files', () => {
   it('still accepts an outstanding review card posted by an earlier version', async () => {
     await connector.acceptActivity(activity)
     const token = '0fcf9847-beca-4f32-841f-d9731a2ac45b'
-    const store = new TeamsConversationStore(record.id, tenant, app)
-    await store.saveCard(chatId, token, 'old-review', { kind: 'review', question: 'Continue?' }, user)
-    await store.bindCard(token, '2000')
+    // This is the provider_data shape copied by the preview migration.
+    const cards = teamsSessionCards.parse({ [token]: { requestId: 'old-review', respondentId: user, activityId: '2000',
+      createdAt: Date.now(), card: { kind: 'review', question: 'Continue?' } } })
+    await db.update(chatIntegrationSessions).set({
+      providerData: sql`json_set(${chatIntegrationSessions.providerData}, '$.cards', json(${JSON.stringify(cards)}))`,
+    }).where(eq(chatIntegrationSessions.externalChatId, chatId)).run()
+    await connector.disconnect()
+    connector = await open()
+    events.mockImplementation(event => { event.onReviewResult?.(true) })
     expect(await connector.acceptActivity(invocation(token, { answer: 'deny' }))).toMatchObject({ body: { statusCode: 200 } })
     expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: 'response', externalId: chatId, requestKind: 'review', requestId: 'old-review', value: 'deny' }))
+    expect(await savedCards()).toEqual({})
   })
   it('uploads only the exact bytes offered, after authenticated personal consent, then replaces the card with the actual file', async () => {
     await connector.acceptActivity(activity)
     const bytes = Buffer.from('contents')
     await connector.sendFile(chatId, bytes, 'report.txt', 'Report', { workspacePath: 'report.txt' })
-    const [row] = await db.select().from(teamsCards).all()
+    const offer = microsoft.send.mock.lastCall![2].attachments[0].content.acceptContext
     const url = 'https://gamut.sharepoint.com/up?auth=example'
     const consent = { ...activity, type: 'invoke', name: 'fileConsent/invoke', replyToId: '2000',
-      value: { action: 'accept', context: { token: row.token }, uploadInfo: { uploadUrl: url, contentUrl: 'https://gamut.sharepoint.com/report.txt', uniqueId: 'item', fileType: 'txt' } } }
+      value: { action: 'accept', context: offer, uploadInfo: { uploadUrl: url, contentUrl: 'https://gamut.sharepoint.com/report.txt', uniqueId: 'item', fileType: 'txt' } } }
     const upload = vi.fn().mockResolvedValue(new Response(null, { status: 201 }))
     vi.stubGlobal('fetch', upload)
     microsoft.getDoc.mockResolvedValue(bytes)
     expect(await connector.acceptActivity(consent)).toEqual({ status: 200 })
     expect(upload).not.toHaveBeenCalled()
     const receipt = events.mock.calls.at(-1)![0]
-    expect(receipt).toMatchObject({ id: 'teams-file-consent:' + row.token, payload: { kind: 'teams.file-consent' } })
+    expect(receipt).toMatchObject({ id: 'teams-file-consent:' + offer.token, payload: { kind: 'teams.file-consent' } })
     expect(await connector.handleProviderInput(receipt, { integration: record, externalId: chatId })).toBe(true)
     expect(upload).toHaveBeenCalledWith(url, expect.objectContaining({ method: 'PUT', redirect: 'error', headers: expect.objectContaining({ 'Content-Range': 'bytes 0-7/8' }) }))
     expect(microsoft.edit.mock.calls.at(-1)?.[3].attachments[0]).toMatchObject({ contentType: 'application/vnd.microsoft.teams.card.file.info', name: 'report.txt' })
     expect(await connector.acceptActivity(consent)).toEqual({ status: 403 })
   })
+  it('finishes a retried legacy file consent after restarting without uploading twice', async () => {
+    await connector.acceptActivity(activity)
+    const bytes = Buffer.from('contents')
+    await connector.sendFile(chatId, bytes, 'report.txt', undefined, { workspacePath: 'report.txt' })
+    const { token } = microsoft.send.mock.lastCall![2].attachments[0].content.acceptContext
+    // Previews put only a token on the wire. Its migrated session record must
+    // survive both receiving consent and restarting before its Teams edit.
+    const url = 'https://tenant.sharepoint.com/file'
+    const consent = { action: 'accept', context: { token },
+      uploadInfo: { uploadUrl: url, contentUrl: url, uniqueId: 'item', fileType: 'txt' } }
+    await connector.disconnect()
+    connector = await open()
+    const invoke = { ...activity, type: 'invoke', name: 'fileConsent/invoke', replyToId: '2000', value: consent }
+    expect(await connector.acceptActivity({ ...invoke, from: { ...activity.from, aadObjectId: colleague } })).toEqual({ status: 403 })
+    expect(await connector.acceptActivity(invoke)).toEqual({ status: 200 })
+    const receipt = events.mock.calls.at(-1)![0]
+    microsoft.getDoc.mockResolvedValue(bytes)
+    const upload = vi.fn().mockResolvedValue(new Response(null, { status: 201 }))
+    vi.stubGlobal('fetch', upload)
+    microsoft.edit.mockRejectedValueOnce(new TeamsRequestError(503))
+    await expect(connector.handleProviderInput(receipt, { integration: record, externalId: chatId })).rejects.toThrow('503')
+    await connector.disconnect()
+    connector = await open()
+    await connector.handleProviderInput(receipt, { integration: record, externalId: chatId })
+    expect(upload).toHaveBeenCalledTimes(1)
+    expect(microsoft.getDoc).toHaveBeenCalledTimes(1)
+    expect(microsoft.edit).toHaveBeenCalledTimes(2)
+    expect(await savedCards()).toEqual({})
+  })
+  it('preserves concurrent posts and retires their offers when the chat session is archived', async () => {
+    await connector.acceptActivity(activity)
+    await Promise.all(['a', 'b', 'c'].map(name =>
+      connector.sendFile(chatId, Buffer.from(name), name, undefined, { workspacePath: name })))
+    expect(Object.keys(await savedCards())).toHaveLength(3)
+    const { token } = microsoft.send.mock.lastCall![2].attachments[0].content.acceptContext
+    await db.update(chatIntegrationSessions).set({ archivedAt: new Date() })
+      .where(eq(chatIntegrationSessions.externalChatId, chatId)).run()
+    const invoke = { ...activity, type: 'invoke', name: 'fileConsent/invoke', value: { action: 'decline', context: { token } } }
+    expect(await connector.acceptActivity(invoke)).toEqual({ status: 403 })
+  })
+  it('invalidates outstanding OneDrive consent when the bot is removed, including after reinstallation', async () => {
+    await connector.acceptActivity(activity)
+    await connector.sendFile(chatId, Buffer.from('a'), 'a.txt', undefined, { workspacePath: 'a.txt' })
+    const offer = microsoft.send.mock.lastCall![2].attachments[0].content.acceptContext
+    await connector.acceptActivity({ ...activity, type: 'installationUpdate', action: 'remove' })
+    await connector.acceptActivity({ ...activity, id: 'reinstalled', text: 'Hello again' })
+    const invoke = { ...activity, type: 'invoke', name: 'fileConsent/invoke', value: { action: 'decline', context: offer } }
+    expect(await connector.acceptActivity(invoke)).toEqual({ status: 403 })
+    expect(await savedCards()).toEqual({})
+  })
   it('consumes a changed workspace file without sending its new contents or starting an agent turn', async () => {
     await connector.acceptActivity(activity)
     await connector.sendFile(chatId, Buffer.from('offered'), 'report.txt', undefined, { workspacePath: 'report.txt' })
-    const [row] = await db.select().from(teamsCards).all()
+    const offer = microsoft.send.mock.lastCall![2].attachments[0].content.acceptContext
     const url = 'https://tenant.sharepoint.com/file'
-    const consent = { action: 'accept', context: { token: row.token }, uploadInfo: { uploadUrl: url, contentUrl: url, uniqueId: 'item', fileType: 'txt' } }
+    const consent = { action: 'accept', context: offer, uploadInfo: { uploadUrl: url, contentUrl: url, uniqueId: 'item', fileType: 'txt' } }
     expect(await connector.acceptActivity({ ...activity, type: 'invoke', name: 'fileConsent/invoke', value: consent })).toEqual({ status: 200 })
     microsoft.getDoc.mockResolvedValue(Buffer.from('different'))
     const upload = vi.fn()
@@ -459,12 +591,12 @@ describe('Teams cards and files', () => {
   it('discards offers on decline without touching file bytes or issuing any upload', async () => {
     await connector.acceptActivity(activity)
     await connector.sendFile(chatId, Buffer.from('offer'), 'private.txt', undefined, { workspacePath: 'private.txt' })
-    const [row] = await db.select().from(teamsCards).all()
-    const result = await connector.acceptActivity({ ...activity, type: 'invoke', name: 'fileConsent/invoke', replyToId: '2000', value: { action: 'decline', context: { token: row.token } } })
+    const offer = microsoft.send.mock.lastCall![2].attachments[0].content.acceptContext
+    const result = await connector.acceptActivity({ ...activity, type: 'invoke', name: 'fileConsent/invoke', replyToId: '2000', value: { action: 'decline', context: offer } })
     expect(result).toEqual({ status: 200 })
     await connector.handleProviderInput(events.mock.calls.at(-1)![0], { integration: record, externalId: chatId })
     expect(microsoft.getDoc).not.toHaveBeenCalled()
-    expect(await db.select().from(teamsCards).where(eq(teamsCards.token, row.token)).get()).toBeUndefined()
+    expect(await savedCards()).toEqual({})
   })
 })
 
@@ -503,9 +635,9 @@ describe('Teams delivery boundaries', () => {
     const route = connector.resolveRoute(events.mock.calls.at(-1)?.[0])
     expect(route.replyTarget.respondentId).toBe(colleague)
     await connector.sendUserRequestCard(thread, { type: 'question_request', toolUseId: 'input-43', questions: [{ question: 'Continue?' }] }, 'session', route.replyTarget.respondentId)
-    const [row] = await db.select().from(teamsCards).all()
-    expect(row.respondentId).toBe(colleague)
-    const press = { ...invocation(row.token, { q0: 'Yes' }), conversation: channelActivity.conversation, channelData: channelActivity.channelData }
+    const { token } = microsoft.thread.mock.lastCall![5].attachments[0].content.actions[0].data
+    expect((await savedCards(thread))[token].respondentId).toBe(colleague)
+    const press = { ...invocation(token, { chatId: thread, q0: 'Yes' }), conversation: channelActivity.conversation, channelData: channelActivity.channelData }
     expect(await connector.acceptActivity(press)).toMatchObject({ body: { statusCode: 400 } })
     expect(await connector.acceptActivity({ ...press, from: { ...activity.from, aadObjectId: colleague } })).toMatchObject({ body: { statusCode: 200 } })
   })

@@ -71,7 +71,7 @@ export class TeamsApi {
     return this.token.value
   }
 
-  private conversations(serviceUrl: string, signal?: AbortSignal) {
+  private client(serviceUrl: string, signal?: AbortSignal) {
     return new Client(teamsServiceUrl(serviceUrl), {
       token: () => this.getToken(),
       timeout: 15_000,
@@ -88,7 +88,12 @@ export class TeamsApi {
           }
         },
       }],
-    }).conversations
+    })
+  }
+
+  async listChannels(serviceUrl: string, teamId: string) {
+    const channels = await this.client(serviceUrl).teams.getConversations(pathId(teamId))
+    return z.array(z.object({ id: z.string().min(1), name: z.string().nullish() })).parse(channels)
   }
 
   private activity(conversationId: string, activity: Record<string, unknown>) {
@@ -100,7 +105,7 @@ export class TeamsApi {
   }
 
   async sendActivity(serviceUrl: string, conversationId: string, activity: Record<string, unknown>, replyToId?: string, signal?: AbortSignal): Promise<string> {
-    const client = this.conversations(serviceUrl, signal)
+    const client = this.client(serviceUrl, signal).conversations
     const body = this.activity(conversationId, activity)
     const posted = replyToId
       ? await client.replyToActivity(pathId(conversationId), replyToId, body)
@@ -110,10 +115,24 @@ export class TeamsApi {
     return posted.id
   }
 
+  async startChannelPost(serviceUrl: string, channelId: string, activity: Record<string, unknown>): Promise<string> {
+    try {
+      return await this.sendActivity(serviceUrl, channelId, activity)
+    } catch (error) {
+      // Classic channels can require the conversation-creation endpoint for a new root post.
+      // Only fall back after a definitive rejection; resending after an uncertain failure could double-post.
+      if (!(error instanceof TeamsRequestError) || ![400, 404, 405].includes(error.status ?? 0)) throw error
+      const posted = await this.client(serviceUrl).conversations.create({ isGroup: true, tenantId: this.config.tenantId,
+        channelData: { channel: { id: channelId } }, activity: this.activity(channelId, activity) })
+      if (!posted?.activityId) throw new Error('Microsoft Teams returned no channel message ID')
+      return posted.activityId
+    }
+  }
+
   async sendThreadActivity(serviceUrl: string, scopeId: string, threadRoot: string, conversationId: string,
     scopeType: 'personal' | 'channel' | 'groupChat', activity: Record<string, unknown>): Promise<string> {
     try {
-      const posted = await this.conversations(serviceUrl).createReplyChainActivity(scopeId, threadRoot, this.activity(scopeId, activity))
+      const posted = await this.client(serviceUrl).conversations.createReplyChainActivity(scopeId, threadRoot, this.activity(scopeId, activity))
       if (!posted?.id) throw new Error('Microsoft Teams returned no thread message ID')
       return posted.id
     } catch (error) {
@@ -124,15 +143,15 @@ export class TeamsApi {
   }
 
   async updateActivity(serviceUrl: string, conversationId: string, activityId: string, activity: Record<string, unknown>): Promise<void> {
-    await this.conversations(serviceUrl).updateActivity(pathId(conversationId), pathId(activityId), this.activity(conversationId, activity))
+    await this.client(serviceUrl).conversations.updateActivity(pathId(conversationId), pathId(activityId), this.activity(conversationId, activity))
   }
 
   async deleteActivity(serviceUrl: string, conversationId: string, activityId: string): Promise<void> {
-    await this.conversations(serviceUrl).deleteActivity(pathId(conversationId), pathId(activityId))
+    await this.client(serviceUrl).conversations.deleteActivity(pathId(conversationId), pathId(activityId))
   }
 
   async setReaction(serviceUrl: string, conversationId: string, activityId: string, name: string, add: boolean): Promise<void> {
-    const client = this.conversations(serviceUrl)
+    const client = this.client(serviceUrl).conversations
     if (add) await client.addReaction(pathId(conversationId), pathId(activityId), pathId(name))
     else await client.deleteReaction(pathId(conversationId), pathId(activityId), pathId(name))
   }

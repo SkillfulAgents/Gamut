@@ -1,4 +1,5 @@
-import type { AgentIntegrationSession, ChatIntegrationAccess } from '@shared/lib/db/schema'
+import type { ChatIntegrationAccess } from '@shared/lib/db/schema'
+import type { PublicIntegrationSession as AgentIntegrationSession } from '@shared/lib/agent-integrations/public'
 
 import { TEAMS_SCOPE_LABEL, teamsChatScope } from '@shared/lib/chat-integrations/teams-chat-scope'
 

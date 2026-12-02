@@ -216,6 +216,18 @@ describe('input handoff results', () => {
 })
 
 describe('shared manager durability with real integration storage', () => {
+  it('copies the provider reply address from the durable delivery into the first session mapping', async () => {
+    await start()
+    const chat = adapter as Chat
+    const resolve = chat.resolveRoute.bind(chat)
+    const reference = { conversationId: 'wire-id', serviceUrl: 'https://provider.example' }
+    vi.spyOn(chat, 'resolveRoute').mockImplementation(event => ({ ...resolve(event), sessionReference: reference }))
+    await chat.input('first')
+    await vi.waitFor(async () => expect((await rows())[0]?.state).toBe('delivered'))
+    const mapping = await getAgentIntegrationSession('integration', 'conversation')
+    expect(JSON.parse(mapping!.providerData!)).toEqual({ reference })
+  })
+
   it.each(['slack', 'linear'] as const)('keys each %s card by its delivery, for the first input and a follow-up', async provider => {
     await start(provider)
     await adapter.input('first')

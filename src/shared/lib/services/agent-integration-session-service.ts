@@ -7,6 +7,7 @@
 
 import { eq, and, isNull, isNotNull, ne, desc } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
+import { sessionReferenceSchema } from '../agent-integrations/delivery-schema'
 import { changesOf } from '@shared/lib/db/batch'
 import { chatIntegrationSessions, chatIntegrations } from '@shared/lib/db/schema'
 import type { AgentIntegrationSession, NewAgentIntegrationSession } from '@shared/lib/db/schema'
@@ -93,6 +94,7 @@ export async function createAgentIntegrationSession(params: {
   externalChatId: string
   sessionId: string
   displayName?: string
+  sessionReference?: Record<string, string>
 }): Promise<string> {
   const id = crypto.randomUUID()
   const now = new Date()
@@ -103,6 +105,7 @@ export async function createAgentIntegrationSession(params: {
     externalChatId: params.externalChatId,
     sessionId: params.sessionId,
     displayName: params.displayName ?? null,
+    ...(params.sessionReference ? { providerData: JSON.stringify({ reference: sessionReferenceSchema.parse(params.sessionReference) }) } : {}),
     createdAt: now,
     updatedAt: now,
   }

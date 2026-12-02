@@ -22,7 +22,7 @@ export const teamsActivitySchema = z.object({
     type: z.string(), text: z.string().optional(), mentioned: z.object({ id }).optional(),
   })).optional(),
   attachments: z.array(z.object({ name: z.string().optional(), contentType: z.string(), content: z.unknown().optional(), contentUrl: z.string().optional() })).optional(),
-  membersRemoved: z.array(account).optional(), value: z.unknown().optional(),
+  membersAdded: z.array(account).optional(), membersRemoved: z.array(account).optional(), value: z.unknown().optional(),
 })
 export type TeamsActivity = z.infer<typeof teamsActivitySchema>
 const encode = (value: string) => Buffer.from(value, 'utf8').toString('base64url')

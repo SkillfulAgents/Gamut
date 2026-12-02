@@ -69,7 +69,7 @@ export function isPublicChatIntegration(integration: PublicAgentIntegration): in
  */
 export function toPublicChatIntegration(integration: ChatIntegration): PublicChatIntegration {
   if (!CHAT_PROVIDERS.some(provider => provider === integration.provider)) throw new Error('Use the agent integration API for this provider')
-  const { config, provider, ...publicFields } = integration
+  const { config, provider, providerData: _providerData, ...publicFields } = integration
   const parsed = typeof config === 'string'
     ? parseChatIntegrationConfig(provider as ChatProvider, config)
     : null

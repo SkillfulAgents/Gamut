@@ -16,13 +16,17 @@ export const teamsCardPayload = z.discriminatedUnion('kind', [
   }),
 ])
 export type TeamsCard = z.infer<typeof teamsCardPayload>
-export const serializeTeamsCard = (card: TeamsCard) => JSON.stringify(teamsCardPayload.parse(card))
+export const teamsSessionCard = z.object({
+  respondentId: z.uuid(), requestId: z.string().nullable(), activityId: z.string().nullable(),
+  createdAt: z.number().int(), card: teamsCardPayload,
+})
+export const teamsSessionCards = z.record(z.uuid(), teamsSessionCard)
 export const adaptiveContentType = 'application/vnd.microsoft.card.adaptive'
 export const executeAction = z.object({ action: z.object({
   type: z.literal('Action.Execute'), verb: z.literal('gamut.respond'), data: z.record(z.string(), z.unknown()),
 }) })
 export const fileConsentAction = z.object({
-  action: z.enum(['accept', 'decline']), context: z.object({ token: z.string().uuid() }),
+  action: z.enum(['accept', 'decline']), context: z.object({ token: z.uuid(), chatId: z.string().optional() }),
   uploadInfo: z.object({ uploadUrl: z.string(), contentUrl: z.string(), uniqueId: z.string().min(1), fileType: z.string() }).optional(),
 })
 
@@ -42,7 +46,7 @@ export function teamsReviewCard(question: string, review: string) {
     button('Allow', { review, answer: 'allow' }), button('Deny', { review, answer: 'deny' }),
   ])
 }
-export function teamsQuestionCard(token: string, card: Extract<TeamsCard, { kind: 'question' }>) {
+export function teamsQuestionCard(token: string, chatId: string, card: Extract<TeamsCard, { kind: 'question' }>) {
   return adaptiveCard(card.questions.flatMap((q, i) => {
     const input = { id: 'q' + i, label: q.question, isRequired: false }
     if (!q.options?.length) return [{ type: 'Input.Text', ...input, isMultiline: true }]
@@ -51,7 +55,7 @@ export function teamsQuestionCard(token: string, card: Extract<TeamsCard, { kind
         choices: q.options.map((o, index) => ({ title: o.description ? o.label + ' — ' + o.description : o.label, value: String(index) })) },
       { type: 'Input.Text', id: 'other' + i, label: 'Other answer', isMultiline: true },
     ]
-  }), [button('Send answers', { token })])
+  }), [button('Send answers', { token, chatId })])
 }
 export function teamsQuestionAnswers(questions: Question[], data: Record<string, unknown>): Record<string, string> | undefined {
   const answers: [string, string][] = []

@@ -1507,6 +1507,7 @@ export class AgentIntegrationManager implements Service {
       externalId: chatId,
       sessionId,
       displayName,
+      sessionReference: route.sessionReference,
     })
     if (this.replacedSessions.get(chatKey) === continuesFrom) this.replacedSessions.delete(chatKey)
 

@@ -273,7 +273,15 @@ Teams Allow and Deny buttons carry the pending review ID, chat and intended
 respondent in signed action data. The agent's existing review decides whether
 the click applies. Gamut uses the message ID from the click to update the card.
 If someone already settled the review elsewhere, clicking it shows that it was
-handled. Question forms and OneDrive file offers keep their own card records.
+handled. A question form or OneDrive file offer stores its pending action on the
+chat session until it is answered or expires. A file offer includes the size and
+SHA-256 of the bytes the recipient agreed to upload.
+
+When a team installs the bot, Gamut remembers its team ID and service URL on
+the integration. Channel discovery asks Teams for the current channels in each
+installed team. The bot can start a top-level post before anyone mentions it
+there. To continue a thread, Gamut uses the reply address on the corresponding
+chat session. Each new channel turn starts with an @mention.
 
 Existing HTTPS installations from the preview keep their conversations and
 credentials. On the next connection, Gamut upgrades their relay verification or
