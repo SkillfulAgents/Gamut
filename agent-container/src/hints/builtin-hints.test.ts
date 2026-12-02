@@ -71,6 +71,14 @@ const CASES: Array<[string, HintEventInput, string[]]> = [
   ['word instagram without the API host', bash('grep -rn instagram notes/'), []],
   ['facebook graph publish (has file upload)', bash('curl -s -X POST "$B/graph.facebook.com/v21.0/123/media" -d "media_type=STORIES" -d "upload_type=resumable"'), []],
   ['grep for the install phrase (refused once, retry runs)', bash('grep -rn "playwright install chromium" notes/'), ['playwright-install']],
+  ['pkill -f', bash('pkill -f "node server.js"'), ['pkill-f-self-match']],
+  ['pkill with a signal then -f, then more steps', bash('pkill -9 -f vite; sleep 1 && npm run dev'), ['pkill-f-self-match']],
+  ['pkill -f with a bracket class (refused once, retry runs)', bash("pkill -f '[v]ite'"), ['pkill-f-self-match']],
+  ['pkill by name without -f', bash('pkill node'), []],
+  ['pkill with combined flags', bash('pkill -9f vite'), []],
+  ['pgrep -f', bash('pgrep -af "node server.js"'), []],
+  ['echo a pkill -f command', bash('echo "pkill -f vite"'), []],
+  ['grep for a chained pkill -f (not quote-aware, fires)', bash('grep -n "stop; pkill -f vite" notes.md'), ['pkill-f-self-match']],
 ]
 
 describe('built-in hints: which hints each call triggers', () => {
@@ -105,6 +113,24 @@ describe('built-in hints: which hints each call triggers', () => {
     expect(first).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } })
     expect(JSON.stringify(first)).toContain('/opt/playwright-browsers/chromium-current')
     expect(JSON.stringify(first)).toContain('run the same command again')
+    expect(JSON.stringify(await run('tool-2'))).not.toContain('deny')
+
+    turn = 2
+    expect(await run('tool-3')).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } })
+  })
+
+  it('pkill-f-self-match refuses the first pkill -f call of each turn', async () => {
+    let turn = 1
+    const hook = createHintsHook(allBuiltinHints, () => turn)
+    const call = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'pkill -f vite && npm run dev' } } as HookInput
+    const run = (id: string) => hook(call, id, { signal: new AbortController().signal })
+
+    const first = await run('tool-1')
+    expect(first).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } })
+    expect(JSON.stringify(first)).toContain('This command was not run')
+    expect(JSON.stringify(first)).toContain('bracket class')
+    expect(JSON.stringify(first)).toContain('as a call of its own')
+    expect(JSON.stringify(first)).not.toContain('$(pgrep')
     expect(JSON.stringify(await run('tool-2'))).not.toContain('deny')
 
     turn = 2
