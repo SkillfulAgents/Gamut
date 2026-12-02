@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { TelegramConnector, isTelegramPhotoRefusal } from './telegram-connector'
 import type { IncomingMessage } from './chat-agent-integration'
+import { IntegrationNeedsAttentionError } from '../agent-integrations/agent-integration'
+import { captureException } from '@shared/lib/error-reporting'
 import type { IntegrationResponseEvent } from '../agent-integrations/types'
 
 // ── grammY mock ────────────────────────────────────────────────────────────────
@@ -9,20 +11,43 @@ import type { IntegrationResponseEvent } from '../agent-integrations/types'
 // registry. We mock grammY's Bot to capture the handlers connect() registers and
 // to stub api.getFile. The text-handler describes never call connect(), so they
 // never touch the mock.
-const { capturedHandlers, getFileMock } = vi.hoisted(() => ({
-  capturedHandlers: {} as Record<string, (ctx: any) => unknown>,
-  getFileMock: vi.fn(),
-}))
+const { capturedHandlers, getFileMock, startFailure, GrammyError, grammyError } = vi.hoisted(() => {
+  class GrammyError extends Error {
+    constructor(readonly error_code: number, readonly description: string) { super(`Call failed! (${error_code}: ${description})`) }
+  }
+  return {
+    capturedHandlers: {} as Record<string, (ctx: any) => unknown>,
+    getFileMock: vi.fn(),
+    startFailure: { next: null as Error | null, afterStartMs: null as number | null },
+    GrammyError,
+    grammyError: (code: number, description: string) => new GrammyError(code, description),
+  }
+})
+
+vi.mock('@shared/lib/error-reporting', async (importOriginal) => ({ ...(await importOriginal<object>()), captureException: vi.fn() }))
 
 vi.mock('grammy', () => ({
   Bot: class {
     api = { getFile: getFileMock }
     on(event: string, handler: (ctx: any) => unknown): void { capturedHandlers[event] = handler }
-    start(opts: { onStart?: () => void }): Promise<void> { opts?.onStart?.(); return Promise.resolve() }
+    start(opts: { onStart?: () => void }): Promise<void> {
+      const failure = startFailure.next
+      const afterStartMs = startFailure.afterStartMs
+      startFailure.next = null
+      startFailure.afterStartMs = null
+      if (failure && afterStartMs !== null) {
+        opts?.onStart?.()
+        // grammY calls onStart before its first getUpdates, so polling can still fail after it.
+        return new Promise((_, reject) => setTimeout(() => reject(failure), afterStartMs))
+      }
+      if (failure) return Promise.reject(failure)
+      opts?.onStart?.()
+      return Promise.resolve()
+    }
     async stop(): Promise<void> {}
   },
   InputFile: class { constructor(readonly data: Uint8Array, readonly filename: string) {} },
-  GrammyError: class extends Error {},
+  GrammyError,
 }))
 
 // ── Minimal ctx mock ──────────────────────────────────────────────────────────
@@ -106,6 +131,54 @@ function makeCbCtx(data: string, opts: { messageId?: number; chatId?: number; te
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+describe('TelegramConnector — connect failures', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
+
+  const emitted: Error[] = []
+  async function failedConnect(error: Error): Promise<unknown> {
+    startFailure.next = error
+    const connector = makeConnector()
+    connector.onError(e => { emitted.push(e) })
+    const connect = connector.connect().catch((e: unknown) => e)
+    await vi.advanceTimersByTimeAsync(200)
+    return connect
+  }
+
+  it('asks for a person when Telegram rejects the token, reporting it once through connect()', async () => {
+    emitted.length = 0
+    vi.mocked(captureException).mockClear()
+    expect(await failedConnect(grammyError(401, 'Unauthorized'))).toBeInstanceOf(IntegrationNeedsAttentionError)
+    expect(emitted).toEqual([])
+    expect(captureException).not.toHaveBeenCalled()
+  })
+
+  it('reports a polling failure right after onStart once, through connect()', async () => {
+    emitted.length = 0
+    vi.mocked(captureException).mockClear()
+    startFailure.afterStartMs = 50
+    const conflict = grammyError(409, 'Conflict')
+    expect(await failedConnect(conflict)).toBe(conflict)
+    expect(emitted).toEqual([])
+    expect(captureException).not.toHaveBeenCalled()
+  })
+
+  it('reports a polling failure after connect() resolved through onError', async () => {
+    emitted.length = 0
+    vi.mocked(captureException).mockClear()
+    startFailure.next = grammyError(409, 'Conflict')
+    startFailure.afterStartMs = 500
+    const connector = makeConnector()
+    connector.onError(e => { emitted.push(e) })
+    const connected = connector.connect()
+    await vi.advanceTimersByTimeAsync(200)
+    await connected
+    await vi.advanceTimersByTimeAsync(400)
+    expect(emitted).toHaveLength(1)
+    expect(captureException).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('TelegramConnector — chatType propagation', () => {
   let connector: TelegramConnector

@@ -20,7 +20,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 // stubbed, and assert:
 //   1. an orphaned integration (in DB, not in the map) is reconnected,
 //   2. a FAILED reconnect is retried on the next tick (the regression),
-//   3. the failure counter survives ticks so auto-pause is reachable,
+//   3. a failure time can fix keeps retrying, and one only a person can fix pauses,
 //   4. a present-but-disconnected connector gets a grace window before the
 //      manager tears it down (its own reconnect loop goes first),
 //   5. recovery writes status 'active' back (both via manager reconnect and
@@ -69,6 +69,8 @@ vi.mock('@shared/lib/notifications/notification-manager', () => ({
 }))
 
 import { agentIntegrationManager } from './agent-integration-manager'
+import { IntegrationNeedsAttentionError } from './agent-integration'
+import { captureException } from '@shared/lib/error-reporting'
 import { registerTasks } from '@shared/lib/background-work/testing/register-tasks'
 
 beforeEach(() => registerTasks(agentIntegrationManager))
@@ -203,24 +205,38 @@ describe('reconcile: DB-driven health check', () => {
     expect(mgr.connections.has(INT)).toBe(true)
   })
 
-  it('failure counter survives ticks; auto-pause fires after the max, then attempts stop', async () => {
+  it('keeps retrying a failure time can fix, reporting it once per outage', async () => {
     const row = integrationRow()
     seedRow(row)
     vi.spyOn(mgr, 'createConnector').mockImplementation(async () =>
-      fakeConnector({ connectImpl: async () => { throw new Error('still down') } }))
+      fakeConnector({ connectImpl: async () => { throw new Error('getaddrinfo ENOTFOUND slack.com') } }))
+    vi.mocked(captureException).mockClear()
 
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 20; i++) {
       await mgr.runHealthChecks()
     }
 
-    expect(updateStatusMock).toHaveBeenCalledWith(INT, 'paused', expect.stringContaining('Auto-paused'))
+    expect(mgr.createConnector).toHaveBeenCalledTimes(20)
+    expect(updateStatusMock).not.toHaveBeenCalledWith(INT, 'paused', expect.anything())
+    expect(updateStatusMock).toHaveBeenLastCalledWith(INT, 'error', expect.stringContaining('attempt 20'))
+    expect(captureException).toHaveBeenCalledTimes(1)
+  })
+
+  it('pauses at once on a failure only a person can fix, then attempts stop', async () => {
+    const row = integrationRow()
+    seedRow(row)
+    vi.spyOn(mgr, 'createConnector').mockImplementation(async () =>
+      fakeConnector({ connectImpl: async () => { throw new IntegrationNeedsAttentionError('Slack bot token invalid: invalid_auth') } }))
+
+    await mgr.runHealthChecks()
+
+    expect(updateStatusMock).toHaveBeenCalledWith(INT, 'paused', 'Slack bot token invalid: invalid_auth')
     expect(mgr.consecutiveFailures.has(INT)).toBe(false)
 
     // Once paused the service stops listing it — no further attempts.
     listStartupMock.mockResolvedValue([])
-    const attemptsSoFar = vi.mocked(mgr.createConnector).mock.calls.length
     await mgr.runHealthChecks()
-    expect(vi.mocked(mgr.createConnector).mock.calls.length).toBe(attemptsSoFar)
+    expect(mgr.createConnector).toHaveBeenCalledTimes(1)
   })
 
   it('gives a present-but-disconnected connector a grace window before rebuilding', async () => {
@@ -301,6 +317,39 @@ describe('reconcile: DB-driven health check', () => {
     const errorNotifications = vi.mocked(notificationManager.triggerChatIntegrationEvent)
       .mock.calls.filter((c) => c[3] === 'error')
     expect(errorNotifications.length).toBe(1)
+  })
+
+  it('reports and announces an outage that starts at boot once, not again on the first tick', async () => {
+    seedRow(integrationRow())
+    vi.spyOn(mgr, 'createConnector').mockImplementation(async () =>
+      fakeConnector({ connectImpl: async () => { throw new Error('getaddrinfo ENOTFOUND slack.com') } }))
+    mgr.isRunning = false
+    await agentIntegrationManager.start()
+    await mgr.runHealthChecks()
+    await mgr.runHealthChecks()
+    await new Promise((r) => setTimeout(r, 0))
+
+    expect(captureException).toHaveBeenCalledTimes(1)
+    const errorNotifications = vi.mocked(notificationManager.triggerChatIntegrationEvent)
+      .mock.calls.filter((c) => c[3] === 'error')
+    expect(errorNotifications.length).toBe(1)
+  })
+
+  it('says nothing about a boot connect that a pause cancelled', async () => {
+    seedRow(integrationRow())
+    let failConnect: (err: Error) => void = () => {}
+    vi.spyOn(mgr, 'createConnector').mockImplementation(async () =>
+      fakeConnector({ connectImpl: () => new Promise<void>((_resolve, reject) => { failConnect = reject }) }))
+    mgr.isRunning = false
+    const starting = agentIntegrationManager.start()
+    await new Promise((r) => setTimeout(r, 0))
+    await mgr.pauseIntegration(INT)
+    failConnect(new Error('Slack connector was disconnected during connect'))
+    await starting
+    await new Promise((r) => setTimeout(r, 0))
+
+    expect(captureException).not.toHaveBeenCalled()
+    expect(vi.mocked(notificationManager.triggerChatIntegrationEvent).mock.calls.filter((c) => c[3] === 'error')).toEqual([])
   })
 
   it('in-flight guard: an integration mid-reconnect is skipped by the next tick', async () => {

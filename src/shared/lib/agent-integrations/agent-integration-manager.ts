@@ -12,7 +12,7 @@ import { syncRemoteMcpAgents } from '../services/connection-sync-service'
 
 import { IntegrationAuthorizationWatch, type IntegrationAuthorizationEvent } from './authorization-events'
 import { containerPendingInputsSchema, integrationRequestEventSchema } from './runtime-schema'
-import type { AgentIntegration } from './agent-integration'
+import { IntegrationNeedsAttentionError, type AgentIntegration } from './agent-integration'
 import type { AgentIntegrationRecord, IntegrationStatus, IntegrationInputEvent, IntegrationInputResult, IntegrationRoute, IntegrationSessionContext, IntegrationOutput, IntegrationResponseEvent, PreparedIntegrationInput } from './types'
 import { agentIntegrationRegistry, type AgentIntegrationRegistry } from './registry'
 import { integrationRelays } from './relay-transport'
@@ -69,7 +69,6 @@ function breadcrumb(message: string, data?: Record<string, unknown>): void {
 
 const HEALTH_CHECK_INTERVAL_MS = 5 * 60 * 1000
 const HEALTH_CHECK_ERROR_THRESHOLD_MS = 5 * 60 * 1000
-const HEALTH_CHECK_MAX_CONSECUTIVE_FAILURES = 15
 
 // ── Types ───────────────────────────────────────────────────────────────
 
@@ -337,9 +336,15 @@ export class AgentIntegrationManager implements Service {
           try { await this.writeStatus(integration.id, generation, 'active', null) } catch { /* best-effort */ }
         }
       } catch (err) {
+        // A pause or stop() that cancelled this connect owns the row now: report nothing.
+        if (!this.isRunning || this.generationOf(integration.id) !== generation) continue
         console.error(`[AgentIntegrationManager] Failed to connect integration ${integration.id}:`, err)
         reportError(err, 'start-connect', { integrationId: integration.id, provider: integration.provider, agentSlug: integration.agentSlug })
-        try { await this.writeStatus(integration.id, generation, 'error', String(err)) } catch { /* best-effort */ }
+        // This outage is reported and announced here; the health tick's retries count on from it.
+        this.consecutiveFailures.set(integration.id, 1)
+        try { await this.writeStatus(integration.id, generation, 'error', err instanceof Error ? err.message : String(err)) } catch { /* best-effort */ }
+        // A failure a person must fix is announced with its reason when the tick pauses it.
+        if (!(err instanceof IntegrationNeedsAttentionError)) this.emitNotification(integration, 'error', 'Connection lost')
       }
     }
 
@@ -630,7 +635,15 @@ export class AgentIntegrationManager implements Service {
     // A token invalidation or replacement after the read must win this activation.
     if (await this.writeStatus(id, generation, 'active', null, integration.config) === false) return
     if (this.generationOf(id) !== generation) return
-    await this.connectIntegration({ ...integration, status: 'active' }, generation)
+    try {
+      await this.connectIntegration({ ...integration, status: 'active' }, generation)
+    } catch (err) {
+      // The row was just written active: say why it isn't, until the health tick retries or pauses it.
+      // The caller reports this failure; the person who resumed it sees the reason.
+      this.consecutiveFailures.set(id, 1)
+      try { await this.writeStatus(id, generation, 'error', err instanceof Error ? err.message : String(err)) } catch { /* best-effort */ }
+      throw err
+    }
   }
 
   getConnector(integrationId: string): AgentIntegration | undefined {
@@ -1232,25 +1245,28 @@ export class AgentIntegrationManager implements Service {
         const failures = prevFailures + 1
         this.consecutiveFailures.set(id, failures)
         console.error(`[AgentIntegrationManager] Reconnect failed for ${id} (attempt ${failures}):`, err)
-        reportError(err, operation, { integrationId: id, provider: integration.provider, attempt: failures })
 
-        if (failures >= HEALTH_CHECK_MAX_CONSECUTIVE_FAILURES) {
-          console.error(`[AgentIntegrationManager] ${id}: ${failures} consecutive reconnect failures — pausing`)
-          reportError(new Error(`Auto-paused after ${failures} failures`), 'health-check-auto-pause', { integrationId: id, provider: integration.provider, failures }, 'warning')
+        // Only a failure a person must fix pauses; anything else retries every tick until it connects.
+        if (err instanceof IntegrationNeedsAttentionError) {
+          console.error(`[AgentIntegrationManager] ${id}: needs attention — pausing`)
+          reportError(err, 'health-check-auto-pause', { integrationId: id, provider: integration.provider, failures }, 'warning')
           try {
             await this.deliveries.cancel(id)
-            await this.writeStatus(id, generation, 'paused', `Auto-paused after ${failures} failed reconnection attempts`)
+            await this.writeStatus(id, generation, 'paused', err.message)
             if (this.isRunning && this.generationOf(id) === generation) await this.syncMcpEnvironment(integration)
           } catch { /* best-effort */ }
-          this.emitNotification(integration, 'error', `Auto-paused after ${failures} failed reconnect attempts`)
+          this.emitNotification(integration, 'error', err.message)
           this.disconnectedSince.delete(id)
           this.consecutiveFailures.delete(id)
           return
         }
 
         try { await this.writeStatus(id, generation, 'error', `Reconnect failed (attempt ${failures}): ${err}`) } catch { /* best-effort */ }
-        // Notify once per outage, not once per 5-minute tick.
-        if (failures === 1) this.emitNotification(integration, 'error', 'Connection lost')
+        // Notify and report once per outage, not once per 5-minute tick.
+        if (failures === 1) {
+          reportError(err, operation, { integrationId: id, provider: integration.provider })
+          this.emitNotification(integration, 'error', 'Connection lost')
+        }
       }
     } finally {
       this.reconcilingIds.delete(id)

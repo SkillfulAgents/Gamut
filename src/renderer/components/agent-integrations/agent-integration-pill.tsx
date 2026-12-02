@@ -1,4 +1,5 @@
 import { Pause } from 'lucide-react'
+import { AwaitingDot } from '@renderer/components/agents/status-indicators'
 import {
   type AgentIntegrationState,
   AGENT_INTEGRATION_STATE_LABEL,
@@ -7,9 +8,10 @@ import {
 
 // Dot/icon treatment per state. Pulse marks the in-progress state (Connecting);
 // the settled live state (Listening) shows a steady dot - pulse = transitioning,
-// steady = up. Paused shows a pause glyph instead of a dot.
-const STATE_DOT: Record<AgentIntegrationState, { dot?: string; pulse?: boolean; pauseIcon?: boolean }> = {
-  reconnect_needed: { dot: 'bg-amber-500' },
+// steady = up. Paused shows a pause glyph instead of a dot; needing the person
+// shows the same glow as an agent waiting on them.
+const STATE_DOT: Record<AgentIntegrationState, { dot?: string; pulse?: boolean; pauseIcon?: boolean; awaiting?: boolean }> = {
+  reconnect_needed: { awaiting: true },
   disconnected: { dot: 'bg-muted-foreground' },
   paused: { pauseIcon: true },
   connecting: { dot: 'bg-green-500', pulse: true },
@@ -36,7 +38,9 @@ export function AgentIntegrationPill({ state, size = 'sm', showDot = size === 's
   const dot = showDot
     ? display.pauseIcon
       ? <Pause className="h-2.5 w-2.5 fill-current" />
-      : <span className={`h-1.5 w-1.5 rounded-full ${display.dot} ${display.pulse ? 'animate-pulse' : ''}`} />
+      : display.awaiting
+        ? <AwaitingDot />
+        : <span className={`h-1.5 w-1.5 rounded-full ${display.dot} ${display.pulse ? 'animate-pulse' : ''}`} />
     : null
   return (
     <span className={`${dot ? 'inline-flex items-center gap-1 ' : ''}rounded-full ${sizing} ${AGENT_INTEGRATION_STATE_PILL[state]}`}>
