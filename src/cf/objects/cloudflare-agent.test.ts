@@ -541,9 +541,29 @@ describe('AgentDurableObject importing files while its agent sleeps', () => {
   it('records nothing while the agent runs: its container holds the files', async () => {
     const agent = runningAgent(true)
 
-    expect(await agent.object.importWorkspace(entries, [H1])).toEqual({ status: 'running' })
+    expect(await agent.object.importWorkspace(entries, [H1], [{ sessionId: 'weekly-report', metadata: { name: 'Weekly report' } }])).toEqual({ status: 'running' })
     expect(agent.saved()).toEqual([])
     expect(agent.pending()).toEqual([])
+    expect(await createObjectSessionIndexStorage(() => agent.ctx.storage.sql as never).list()).toEqual([])
+  })
+
+  it("records the sessions' names and stars with the files, and leaves a session it already knows as it is", async () => {
+    const agent = runningAgent(false)
+    const index = createObjectSessionIndexStorage(() => agent.ctx.storage.sql as never)
+    await index.fill([{ sessionId: 'pipeline-review', meta: { name: 'Named here' }, transcript: null }])
+    const sessions = [
+      { sessionId: 'weekly-report', metadata: { name: 'Weekly report', starred: true } },
+      { sessionId: 'pipeline-review', metadata: { name: 'Named on the other deployment' } },
+    ]
+
+    expect(await agent.object.importWorkspace(entries, [], sessions)).toEqual({ status: 'missing', missing: [H1], blobPrefix })
+    expect(await index.get('weekly-report')).toBeNull()
+
+    agent.r2.set(blobPrefix + H1, 'echo')
+    expect(await agent.object.importWorkspace(entries, [H1], sessions)).toEqual({ status: 'imported', blobPrefix })
+
+    expect((await index.get('weekly-report'))?.meta).toEqual({ name: 'Weekly report', starred: true })
+    expect((await index.get('pipeline-review'))?.meta).toEqual({ name: 'Named here' })
   })
 })
 
@@ -564,7 +584,16 @@ describe('serveWorkspaceImport', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ status: 'missing', missing: [H1], blobPrefix: 'agents/a/blobs/' })
     expect(getByName).toHaveBeenCalledWith('sales')
-    expect(importWorkspace).toHaveBeenCalledWith([entry], [])
+    expect(importWorkspace).toHaveBeenCalledWith([entry], [], [])
+  })
+
+  it("hands the sessions' metadata to the agent's object with the files", async () => {
+    const { value, importWorkspace } = agents({ status: 'imported', blobPrefix: 'agents/a/blobs/' })
+    const sessions = [{ sessionId: 'weekly-report', metadata: { name: 'Weekly report', starred: true, scheduledTaskId: 'task-1' } }]
+
+    await serveWorkspaceImport(post(JSON.stringify({ entries: [entry], uploaded: [H1], sessions })), value, 'sales')
+
+    expect(importWorkspace).toHaveBeenCalledWith([entry], [H1], sessions)
   })
 
   it('answers 409 when the agent runs, and when an entry would change a saved one', async () => {
@@ -578,13 +607,16 @@ describe('serveWorkspaceImport', () => {
     }
   })
 
-  it("refuses a file outside the workspace, a malformed hash, an empty list and a body that is not JSON before the agent's object is reached", async () => {
+  it("refuses a file outside the workspace, a malformed hash or session, an empty list and a body that is not JSON before the agent's object is reached", async () => {
     const { value, getByName } = agents({ status: 'imported', blobPrefix: 'agents/a/blobs/' })
 
     for (const body of [
       JSON.stringify({ entries: [{ ...entry, path: '../etc/passwd' }] }),
       JSON.stringify({ entries: [{ ...entry, hash: 'not-a-hash' }] }),
       JSON.stringify({ entries: [entry], uploaded: ['not-a-hash'] }),
+      JSON.stringify({ entries: [entry], sessions: [{ sessionId: '../weekly-report', metadata: {} }] }),
+      JSON.stringify({ entries: [entry], sessions: [{ sessionId: 'weekly-report', metadata: { starred: 'yes' } }] }),
+      JSON.stringify({ entries: [entry], sessions: [{ sessionId: 'weekly-report' }] }),
       JSON.stringify({ uploaded: [H1] }),
       JSON.stringify({ entries: [] }),
       'not json',

@@ -22,6 +22,9 @@ import { DurableObject, type Container, type DurableObjectState, type SqlStorage
 import { ASLEEP_HEADER, sleepingStoreOn, withAgentObject, type AgentCalls, type ByteRange, type StoredEntry, type StoredRefusal } from '../cloudflare-container-control'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import type { AgentListing, AgentLiveSummary } from '@shared/lib/agent-actor/types'
+import { isSessionIdWellFormed } from '@shared/lib/agent-actor/session-store'
+import { sessionMetadataSchema } from '@shared/lib/services/session-metadata-schema'
+import type { SessionMetadata } from '@shared/lib/types/agent'
 import { runActorOp, runAsAgentObject, type ActorOutcome } from './cloudflare-agent-actor'
 import { evictObjectActor } from './object-actors'
 import { checkedCall, restartIfOlder, type Checked, type Restarting } from '../lib/object-version'
@@ -134,16 +137,29 @@ export type WorkspaceImport =
   | { status: 'conflict'; paths: string[] }
   | { status: 'running' }
 
+/** What the other deployment kept about one of the agent's sessions: its name, star, and the rest of its metadata. */
+export type ImportedSession = { sessionId: string; metadata: SessionMetadata }
+
+function isImportedSession(value: unknown): value is ImportedSession {
+  const session = value as Partial<ImportedSession> | null
+  return typeof session?.sessionId === 'string' && isSessionIdWellFormed(session.sessionId) &&
+    sessionMetadataSchema.safeParse(session.metadata).success
+}
+
 /**
  * An import of files into one agent's saved workspace, for an agent brought over from another
  * deployment. It comes from outside the org, so index.ts lets in only a request with the deploy
- * secret. The body is `{ entries, uploaded? }`, as a container's save sends them; the file bytes
- * never come through here: the caller stores them in R2 itself.
+ * secret. The body is `{ entries, uploaded?, sessions? }`: the files as a container's save sends
+ * them, and what the other deployment kept about the agent's sessions, which this deployment keeps
+ * in the agent's object instead of the app database. The file bytes never come through here: the
+ * caller stores them in R2 itself.
  */
 export async function serveWorkspaceImport(request: Request, env: Env, agentId: string): Promise<Response> {
-  const { entries, uploaded = [] } = ((await request.json().catch(() => null)) ?? {}) as { entries?: unknown; uploaded?: unknown }
-  if (!isList(entries, isWorkspaceFile) || entries.length === 0 || !isList(uploaded, isHash)) return new Response('malformed import', { status: 400 })
-  const outcome = await withAgentObject(env.AGENT, agentId, env.VERSION?.timestamp, (agent) => agent.importWorkspace(entries, uploaded))
+  const { entries, uploaded = [], sessions = [] } = ((await request.json().catch(() => null)) ?? {}) as { entries?: unknown; uploaded?: unknown; sessions?: unknown }
+  if (!isList(entries, isWorkspaceFile) || entries.length === 0 || !isList(uploaded, isHash) || !isList(sessions, isImportedSession)) {
+    return new Response('malformed import', { status: 400 })
+  }
+  const outcome = await withAgentObject(env.AGENT, agentId, env.VERSION?.timestamp, (agent) => agent.importWorkspace(entries, uploaded, sessions))
   return Response.json(outcome, { status: outcome.status === 'running' || outcome.status === 'conflict' ? 409 : 200 })
 }
 
@@ -496,18 +512,24 @@ export class AgentDurableObject extends DurableObject<Env> {
    * sent again record nothing new, so an import that stopped part-way is sent again from its start.
    * An import only adds: when one of its entries would change or remove a saved one, none of them
    * is recorded, so the caller's secret cannot be used to overwrite or delete an agent's files.
-   * Nothing is recorded while the agent runs: its container holds the files then.
+   * Nothing is recorded while the agent runs: its container holds the files then. The sessions'
+   * metadata is recorded with the files, and also only adds: a session this agent already knows
+   * keeps its own.
    */
-  async importWorkspace(entries: WorkspaceFile[], uploaded: string[]): Promise<WorkspaceImport> {
+  async importWorkspace(entries: WorkspaceFile[], uploaded: string[], sessions: ImportedSession[] = []): Promise<WorkspaceImport> {
     const blobPrefix = workspaceBlobKey(this.ctx.id.toString(), '')
+    const { createObjectSessionIndexStorage } = await import('../lib/object-session-index-storage')
+    const index = createObjectSessionIndexStorage(() => this.sessionIndexSql())
     let taken: string[] = []
     let missing: string[] = []
     const asleep = await this.storeChange(async () => {
       taken = this.workspace.taken(entries)
       if (taken.length > 0) return
       missing = this.workspace.missingBlobs(entries, uploaded)
+      if (missing.length > 0) return
       // No saved entry is replaced, so no bytes are dropped.
-      if (missing.length === 0) this.workspace.record(entries)
+      this.workspace.record(entries)
+      await index.fill(sessions.map(({ sessionId, metadata }) => ({ sessionId, meta: metadata, transcript: null })))
     })
     if (!asleep) return { status: 'running' }
     if (taken.length > 0) return { status: 'conflict', paths: taken }

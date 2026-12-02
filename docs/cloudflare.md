@@ -73,6 +73,8 @@ A folder with nothing in it is an entry of kind `dir`, and a link is an entry of
 - 409 with `{ "status": "running" }`: the agent runs, and nothing was imported. Stop it first.
 - 409 with `{ "status": "conflict", "paths": [...] }`: these entries would change or remove files the agent already has, and nothing was imported.
 
+Here an agent's session list (names, stars, which scheduled task or trigger started a session) is kept in the agent's object, not in the app database. To keep it, add `"sessions": [{ "sessionId": "<id>", "metadata": { "name": "Weekly report", "starred": true } }]`, with each session's metadata as the other deployment stored it (its `agent_sessions.metadata`). The sessions are recorded with the files, in the request that answers `imported`; a session the agent already knows keeps its own metadata.
+
 An import only adds files: it never overwrites or deletes one. Until the agent first starts, sending the same files again changes nothing, so an import that stopped part-way can be run again. A start gives each empty folder a new time, so after it the same folder answers 409. Send a large workspace in several requests.
 
 ## Options
