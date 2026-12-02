@@ -64,6 +64,7 @@ describe('Traditional Microsoft app provisioning', () => {
     const publication = publicationMode === 'review' ? 'submitted' : 'published'
     const calls: string[] = []
     let authKeyIssued = false
+    let ownerVisible = publicationMode === 'review'
     let uploaded = false
     let checkpoint: ProvisionedAppRecord = {}
     vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
@@ -103,7 +104,13 @@ describe('Traditional Microsoft app provisioning', () => {
       }
       expect(token).toBe('Bearer graph-app')
       if (route.includes('/applications(uniqueName=')) return json({ id: objectId, appId })
-      if (route.includes('/servicePrincipals(')) return empty()
+      if (route.includes('/servicePrincipals(')) {
+        if (!ownerVisible) {
+          ownerVisible = true
+          return json({ error: { code: 'Authorization_RequestDenied' } }, 403)
+        }
+        return empty()
+      }
       if (route.endsWith('/addPassword')) {
         expect(authKeyIssued).toBe(false)
         authKeyIssued = true

@@ -32,16 +32,22 @@ function createdApp(app: MicrosoftAppRecord, clientSecret: string, publicationSt
   }
 }
 
-/** Surface Microsoft's redacted diagnostic code and the two resource grants that can block creation. */
-async function createMicrosoftApp(run: () => ReturnType<AgentIdentityProvisioner['createApp']>) {
-  try {
-    return await run()
-  } catch (error) {
-    if (!(error instanceof MicrosoftHttpError)) throw error
-    const reason = error.status === 403
-      ? 'Check Application.ReadWrite.OwnedBy in Entra and the app’s access to Azure Bot resources in the resource group.'
-      : 'Retry setup to continue creating this app.'
-    throw new DirectoryConnectError('Microsoft could not create the Teams app (' + error.code + '). ' + reason)
+async function provisionStep<T>(step: string, work: () => Promise<T>, waitForEntraOwnership = false): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await work()
+    } catch (error) {
+      if (!(error instanceof MicrosoftHttpError)) throw error
+      // Entra can acknowledge the app creation before its owner or registration is visible to a writer.
+      // Retry only an explicit rejection. A lost addPassword response needs checkpoint recovery.
+      if (waitForEntraOwnership && attempt < 4 &&
+          ((error.status === 403 && error.code === 'Authorization_RequestDenied') ||
+           (error.status === 404 && error.code === 'Request_ResourceNotFound'))) {
+        await new Promise<void>(resolve => setTimeout(resolve, 1000 * 2 ** attempt))
+        continue
+      }
+      throw new DirectoryConnectError(step + ' failed in Microsoft (' + error.code + '). Resume setup to continue with the same app.')
+    }
   }
 }
 
@@ -49,7 +55,7 @@ function provisioner(credentials: MicrosoftProvisioningCredentials): AgentIdenti
   const { tenantId, subscriptionId, resourceGroup, accessToken } = credentials
   const review = credentials.publicationMode === 'review'
   return {
-    createApp: ({ name, description, icon, outlineIcon, webhookUrl, operation }) => createMicrosoftApp(async () => {
+    async createApp({ name, description, icon, outlineIcon, webhookUrl, operation }) {
       if (!operation) throw new DirectoryConnectError('Microsoft app creation requires a saved provisioning operation.')
       const checkpoint = microsoftCheckpointSchema.parse(operation.record)
       if (checkpoint.tenantId && checkpoint.tenantId !== tenantId) {
@@ -70,25 +76,32 @@ function provisioner(credentials: MicrosoftProvisioningCredentials): AgentIdenti
         kind: 'traditional' as const, tenantId, ...location, name, ...(description && { description }), version: '1.0.0',
         colorIcon: iconBase64(icon, 192), outlineIcon: iconBase64(outlineIcon, 32),
       }
-      const [graphToken, armToken] = await Promise.all([microsoftClientToken(credentials), microsoftClientToken(credentials, 'arm')])
+      const [graphToken, armToken] = await provisionStep('Directory authentication', () =>
+        Promise.all([microsoftClientToken(credentials), microsoftClientToken(credentials, 'arm')]))
       // Save the alternate key before the first remote write so an interrupted creation can be removed too.
       if (!checkpoint.resourceName) await operation.save({ ...identity, publicationMode })
-      const application = checkpoint.appId ? await findApplication(graphToken, resourceName) : await ensureApplication(graphToken, resourceName, name)
+      const application = await provisionStep('Entra app registration', () => checkpoint.appId
+        ? findApplication(graphToken, resourceName) : ensureApplication(graphToken, resourceName, name))
       if (!application || (checkpoint.appId && application.appId !== checkpoint.appId)) {
         throw new DirectoryConnectError('The original Microsoft app registration was removed. Recreate the integration to get a new identity.')
       }
       const { appId, id: objectId } = application
       const started = { ...identity, publicationMode, appId, objectId, clientSecret: checkpoint.clientSecret }
       await operation.save(started)
-      await ensureServicePrincipal(graphToken, appId, name)
-      const clientSecret = checkpoint.clientSecret ?? await createBotPassword(graphToken, objectId, operation.id)
-      if (!checkpoint.clientSecret) await operation.save({ ...started, clientSecret })
-      await registerBot(armToken, location, { appId, tenantId, name, webhookUrl })
-      const { catalogId, status } = await ensureCatalogApp(accessToken, { ...identity, appId }, publicationMode === 'review')
+      let clientSecret = checkpoint.clientSecret
+      if (!clientSecret) {
+        await provisionStep('Entra service principal creation', () => ensureServicePrincipal(graphToken, appId, name), true)
+        clientSecret = await provisionStep('Bot credential creation', () => createBotPassword(graphToken, objectId, operation.id), true)
+        await operation.save({ ...started, clientSecret })
+      }
+      await provisionStep('Azure Bot and Teams channel registration', () =>
+        registerBot(armToken, location, { appId, tenantId, name, webhookUrl }))
+      const { catalogId, status } = await provisionStep('Teams catalog publication', () =>
+        ensureCatalogApp(accessToken, { ...identity, appId }, publicationMode === 'review'))
       const app = microsoftAppRecordSchema.parse({ ...identity, appId, objectId, catalogId })
       await operation.save({ ...app, clientSecret, publicationMode, publicationStatus: status })
       return createdApp(app, clientSecret, status)
-    }),
+    },
 
     async getPublicationStatus(record) {
       const app = microsoftAppRecordSchema.parse(record)
