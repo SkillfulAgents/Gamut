@@ -8,7 +8,6 @@ const question = z.object({
 })
 export const teamsCardPayload = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('question'), questions: z.array(question).min(1) }),
-  z.object({ kind: z.literal('review'), question: z.string() }),
   z.object({
     kind: z.literal('file'), path: z.string().min(1), filename: z.string().min(1), size: z.number().int().positive(),
     sha256: z.string().length(64),
@@ -25,8 +24,9 @@ export const adaptiveContentType = 'application/vnd.microsoft.card.adaptive'
 export const executeAction = z.object({ action: z.object({
   type: z.literal('Action.Execute'), verb: z.literal('gamut.respond'), data: z.record(z.string(), z.unknown()),
 }) })
+export const teamsCardContext = z.object({ token: z.uuid(), chatId: z.string().min(1) })
 export const fileConsentAction = z.object({
-  action: z.enum(['accept', 'decline']), context: z.object({ token: z.uuid(), chatId: z.string().optional() }),
+  action: z.enum(['accept', 'decline']), context: teamsCardContext,
   uploadInfo: z.object({ uploadUrl: z.string(), contentUrl: z.string(), uniqueId: z.string().min(1), fileType: z.string() }).optional(),
 })
 

@@ -131,12 +131,15 @@ it('always provisions a bot-bound relay endpoint for HTTPS and keeps caller-supp
   const binding = { endpointId: 'whep_test', scope: 'local', url: 'https://platform.example/v1/hooks/whep_test' }
   const create = vi.spyOn(relayTransport, 'provisionIntegrationRelay').mockResolvedValue(binding)
   const release = vi.spyOn(relayTransport, 'disableIntegrationRelay').mockResolvedValue(undefined)
-  const input = { ...config, messagingEndpoint: 'https://elsewhere.example', relay: { endpointId: 'foreign' } }
+  const foreignBinding = { ...binding, endpointId: 'whep_foreign', url: 'https://elsewhere.example/v1/hooks/whep_foreign' }
+  const input = { ...config, messagingEndpoint: foreignBinding.url, relay: foreignBinding }
   const prepared = await prepareIntegrationSetup('teams', input, context)
   expect(create).toHaveBeenCalledExactlyOnceWith(expect.any(String), undefined, {
     algorithm: 'microsoft-teams', app_id: config.appId, tenant_id: config.tenantId,
   })
   expect(prepared.config).toEqual({ ...config, relay: binding })
+  expect(mergeChatIntegrationConfig('teams', JSON.stringify(prepared.config),
+    { relay: foreignBinding, messagingEndpoint: foreignBinding.url })).toEqual(prepared.config)
   expect(mergeChatIntegrationConfig('teams', JSON.stringify(prepared.config), { clientSecret: '••••' })).toEqual(prepared.config)
   expect(mergeChatIntegrationConfig('teams', JSON.stringify(prepared.config), { clientSecret: 'rotated' })).toEqual({ ...prepared.config, clientSecret: 'rotated' })
   expect(() => mergeChatIntegrationConfig('teams', JSON.stringify(prepared.config), { tenantId: config.appId })).toThrow()

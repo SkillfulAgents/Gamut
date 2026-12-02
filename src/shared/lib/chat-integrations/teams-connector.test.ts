@@ -3,7 +3,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppDatabase } from '../db/drivers/types'
 import { createTestDatabase, type TestDatabase } from '../db/testing/create-test-database'
 import { chatIntegrations, chatIntegrationSessions } from '../db/schema'
-import { eq, sql } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import { PNG } from 'pngjs'
 import { deliverMarkdown } from './chat-delivery'
 import type { AgentIntegrationRecord, IntegrationSessionContext } from '../agent-integrations/types'
@@ -493,6 +493,7 @@ describe('Teams cards and files', () => {
     for (const attempt of [
       { ...press, from: { ...activity.from, aadObjectId: colleague } }, { ...press, replyToId: 'other-card' },
       { ...press, conversation: { ...activity.conversation, id: 'other-chat' } }, invocation(token, { chatId: postedChat, q0: '9', q1: 'Because' }),
+      invocation(token, { q0: '1,0', q1: 'Because' }), invocation(token, { chatId: thread, q0: '1,0', q1: 'Because' }),
     ]) expect(await connector.acceptActivity(attempt)).toMatchObject({ body: { statusCode: 400 } })
     expect(await connector.acceptActivity(press)).toMatchObject({ body: { statusCode: 200 } })
     expect(events).toHaveBeenCalledWith({ type: 'response', externalId: chatId, requestKind: 'input', requestId: 'question-1', value: { Choose: 'B, A', 'Why?': 'Because' } })
@@ -557,22 +558,6 @@ describe('Teams cards and files', () => {
     expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: 'response', externalId: thread, requestKind: 'review', requestId: 'review-1', value: 'allow' }))
   })
 
-  it('still accepts an outstanding review card posted by an earlier version', async () => {
-    await connector.acceptActivity(activity)
-    const token = '0fcf9847-beca-4f32-841f-d9731a2ac45b'
-    // This is the provider_data shape copied by the preview migration.
-    const cards = teamsSessionCards.parse({ [token]: { requestId: 'old-review', respondentId: user, activityId: '2000',
-      createdAt: Date.now(), card: { kind: 'review', question: 'Continue?' } } })
-    await db.update(chatIntegrationSessions).set({
-      providerData: sql`json_set(${chatIntegrationSessions.providerData}, '$.cards', json(${JSON.stringify(cards)}))`,
-    }).where(eq(chatIntegrationSessions.externalChatId, chatId)).run()
-    await connector.disconnect()
-    connector = await open()
-    events.mockImplementation(event => { event.onReviewResult?.(true) })
-    expect(await connector.acceptActivity(invocation(token, { answer: 'deny' }))).toMatchObject({ body: { statusCode: 200 } })
-    expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: 'response', externalId: chatId, requestKind: 'review', requestId: 'old-review', value: 'deny' }))
-    expect(await savedCards()).toEqual({})
-  })
   it('uploads only the exact bytes offered, after authenticated personal consent, then replaces the card with the actual file', async () => {
     await connector.acceptActivity(activity)
     const bytes = Buffer.from('contents')
@@ -593,15 +578,13 @@ describe('Teams cards and files', () => {
     expect(microsoft.edit.mock.calls.at(-1)?.[3].attachments[0]).toMatchObject({ contentType: 'application/vnd.microsoft.teams.card.file.info', name: 'report.txt' })
     expect(await connector.acceptActivity(consent)).toEqual({ status: 403 })
   })
-  it('finishes a retried legacy file consent after restarting without uploading twice', async () => {
+  it('finishes a retried file consent after restarting without uploading twice', async () => {
     await connector.acceptActivity(activity)
     const bytes = Buffer.from('contents')
     await connector.sendFile(chatId, bytes, 'report.txt', undefined, { workspacePath: 'report.txt' })
-    const { token } = microsoft.send.mock.lastCall![2].attachments[0].content.acceptContext
-    // Previews put only a token on the wire. Its migrated session record must
-    // survive both receiving consent and restarting before its Teams edit.
+    const offer = microsoft.send.mock.lastCall![2].attachments[0].content.acceptContext
     const url = 'https://tenant.sharepoint.com/file'
-    const consent = { action: 'accept', context: { token },
+    const consent = { action: 'accept', context: offer,
       uploadInfo: { uploadUrl: url, contentUrl: url, uniqueId: 'item', fileType: 'txt' } }
     await connector.disconnect()
     connector = await open()
@@ -627,10 +610,10 @@ describe('Teams cards and files', () => {
     await Promise.all(['a', 'b', 'c'].map(name =>
       connector.sendFile(chatId, Buffer.from(name), name, undefined, { workspacePath: name })))
     expect(Object.keys(await savedCards())).toHaveLength(3)
-    const { token } = microsoft.send.mock.lastCall![2].attachments[0].content.acceptContext
+    const offer = microsoft.send.mock.lastCall![2].attachments[0].content.acceptContext
     await db.update(chatIntegrationSessions).set({ archivedAt: new Date() })
       .where(eq(chatIntegrationSessions.externalChatId, chatId)).run()
-    const invoke = { ...activity, type: 'invoke', name: 'fileConsent/invoke', value: { action: 'decline', context: { token } } }
+    const invoke = { ...activity, type: 'invoke', name: 'fileConsent/invoke', value: { action: 'decline', context: offer } }
     expect(await connector.acceptActivity(invoke)).toEqual({ status: 403 })
   })
   it('invalidates outstanding OneDrive consent when the bot is removed, including after reinstallation', async () => {

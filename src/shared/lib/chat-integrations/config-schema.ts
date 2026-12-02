@@ -13,8 +13,6 @@ export const teamsIdentitySchema = z.object({ tenantId: microsoftId, appId: micr
 export const teamsConfigSchema = teamsIdentitySchema.extend({
   deliveryMode: z.enum(['https', 'socket']).default('https'),
   clientSecret: z.string().min(1, 'Microsoft client secret is required'),
-  /** Previous preview callback. Removed when the installation switches to a native relay endpoint. */
-  messagingEndpoint: z.string().url().optional(),
   ...integrationRelayConfigShape,
 })
 export type TeamsConfig = z.infer<typeof teamsConfigSchema>
@@ -91,7 +89,7 @@ export const imessageConfigSchema = z.object({
 
 /** Config the host writes itself; a settings patch or setup input can't supply it. */
 const HOST_OWNED_FIELDS: Partial<Record<string, readonly string[]>> = {
-  teams: ['relay', 'messagingEndpoint'],
+  teams: ['relay'],
   telegram: ['relay', 'webhookSecret'],
   slack: ['relay', 'webhookStatus', 'appId', 'provisionedApp'],
   imessage: ['relay', 'webhookSecret'],
@@ -199,9 +197,8 @@ export function mergeChatIntegrationConfig(
     if ('deliveryMode' in unmaskedPatch && unmaskedPatch.deliveryMode !== previous.deliveryMode) {
       throw new z.ZodError([{ code: 'custom', path: ['deliveryMode'], message: 'Create a new Teams installation to change how it receives activities' }])
     }
-    const identity = previous
     const updated = teamsIdentitySchema.parse(merged)
-    if (updated.appId !== identity.appId || updated.tenantId !== identity.tenantId) {
+    if (updated.appId !== previous.appId || updated.tenantId !== previous.tenantId) {
       throw new z.ZodError([{ code: 'custom', path: ['appId'], message: 'Create a new installation to use a different Teams app or tenant' }])
     }
   }

@@ -9,8 +9,6 @@ import { teamsConfigSchema } from '@shared/lib/chat-integrations/config-schema'
 import { toPublicChatIntegration } from '@shared/lib/chat-integrations/public'
 import { createAgentIntegration, DuplicateIntegrationIdentityError, getAgentIntegration } from '@shared/lib/services/agent-integration-service'
 import { TeamsConnector } from '@shared/lib/chat-integrations/teams-connector'
-import { upgradeTeamsWebhook } from './teams-webhooks'
-import { getWebhookRelay } from '../webhook-relay'
 
 const binding = { endpointId: 'whep_test', scope: 'local', url: 'https://platform.test/v1/hooks/whep_test' }
 const config = teamsConfigSchema.parse({
@@ -36,31 +34,6 @@ it('keeps two agents separate, prevents duplicate app registrations, and withhol
   const safe = toPublicChatIntegration(rows[0])
   expect(safe.teams).toEqual({ tenantId: config.tenantId, appId: config.appId, deliveryMode: 'https', messagingEndpoint: binding.url })
   expect(JSON.stringify(safe)).not.toContain(config.clientSecret)
-})
-
-it.each(['direct', 'gateway'] as const)('upgrades the %s preview callback in place and displays the shared relay URL', async previous => {
-  const preview = { ...config, relay: previous === 'gateway' ? binding : undefined, messagingEndpoint: 'https://old-gamut.test/callback' }
-  const id = await createAgentIntegration({ provider: 'teams', agentSlug: 'first', config: preview })
-  const row = (await getAgentIntegration(id))!
-  expect(toPublicChatIntegration(row).teams?.messagingEndpoint).toBeUndefined()
-  const endpoint = { id: binding.endpointId, url: binding.url, name: 'Teams', status: 'active' }
-  const update = vi.spyOn(getWebhookRelay(), 'updateEndpoint').mockResolvedValue(endpoint)
-  const create = vi.spyOn(getWebhookRelay(), 'createEndpoint').mockResolvedValue(endpoint)
-  const upgraded = await upgradeTeamsWebhook(row, preview)
-  expect(upgraded.messagingEndpoint).toBeUndefined()
-  expect(upgraded.relay?.url).toEqual(binding.url)
-  const verification = { algorithm: 'microsoft-teams', app_id: config.appId, tenant_id: config.tenantId }
-  if (previous === 'gateway') {
-    expect(update).toHaveBeenCalledExactlyOnceWith(binding.scope, binding.endpointId, { verification })
-    expect(create).not.toHaveBeenCalled()
-  } else {
-    expect(create).toHaveBeenCalledExactlyOnceWith(expect.any(String), { name: 'Microsoft Teams integration for first', verification })
-    expect(update).not.toHaveBeenCalled()
-  }
-  const current = (await getAgentIntegration(id))!
-  expect(toPublicChatIntegration(current).teams?.messagingEndpoint).toBe(binding.url)
-  expect(await upgradeTeamsWebhook(current, upgraded)).toEqual(upgraded)
-  expect(update.mock.calls.length + create.mock.calls.length).toBe(1)
 })
 
 it('retains a verified activity while the private host is detached and durably accepts it once across reconnects', async () => {

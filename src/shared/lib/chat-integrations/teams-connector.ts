@@ -28,7 +28,7 @@ import {
 } from './teams-activity'
 import {
   adaptiveCard, adaptiveContentType, adaptiveReply, executeAction, fileConsentAction,
-  teamsFileEvent, teamsQuestionAnswers, teamsQuestionCard, teamsReviewCard, type TeamsCard,
+  teamsCardContext, teamsFileEvent, teamsQuestionAnswers, teamsQuestionCard, teamsReviewCard, type TeamsCard,
 } from './teams-card-schema'
 import { readTeamsReview, signTeamsReview } from './teams-review-action'
 import { TeamsCardStore } from './teams-card-store'
@@ -278,7 +278,7 @@ export class TeamsConnector extends ChatAgentIntegration {
   protected addAcknowledgement(chatId: string, messageId: string) { return this.react(chatId, messageId, true) }
   protected removeAcknowledgement(chatId: string, messageId: string) { return this.react(chatId, messageId, false) }
 
-  private async postCard(chatId: string, requestId: string | undefined, card: Exclude<TeamsCard, { kind: 'review' }>, render: (token: string) => Record<string, unknown>, respondentId?: string) {
+  private async postCard(chatId: string, requestId: string | undefined, card: TeamsCard, render: (token: string) => Record<string, unknown>, respondentId?: string) {
     const token = randomUUID()
     const recipient = await this.cardRecipient(chatId, respondentId)
     await this.cardStore.save(chatId, token, requestId, card, recipient)
@@ -339,9 +339,8 @@ export class TeamsConnector extends ChatAgentIntegration {
     }))
   }
 
-  private async currentCard(a: TeamsActivity, token: unknown, chatId?: unknown): Promise<SavedCard | undefined> {
-    if (typeof token !== 'string' || !z.string().uuid().safeParse(token).success) return
-    const row = await this.cardStore.get(token, typeof chatId === 'string' ? chatId : undefined)
+  private async currentCard(a: TeamsActivity, { token, chatId }: z.infer<typeof teamsCardContext>): Promise<SavedCard | undefined> {
+    const row = await this.cardStore.get(token, chatId)
     if (!row?.activityId || row.respondentId !== a.from.aadObjectId?.toLowerCase() || (a.replyToId && a.replyToId !== row.activityId)) return
     if (!matchesCardConversation(a, row.externalId, row.activityId)) return
     if (!(await isChatAllowed(this.store.integrationId, row.externalId))) return
@@ -349,14 +348,9 @@ export class TeamsConnector extends ChatAgentIntegration {
   }
   private async answer(a: TeamsActivity, data: Record<string, unknown>) {
     if (typeof data.review === 'string') return this.answerReview(a, data.review, data.answer)
-    // Question forms and previously posted token-based reviews still use a saved card.
-    const row = await this.currentCard(a, data.token, data.chatId)
-    if (!row?.requestId || row.card.kind === 'file') return adaptiveReply(400, 'This request is unavailable to this account.')
-    if (row.card.kind === 'review') {
-      const result = await this.submitReview(row.externalId, row.requestId, data.answer, row.activityId ?? undefined)
-      if (result.body.statusCode === 200) await this.cardStore.forget(row.externalId, row.token)
-      return result
-    }
+    const address = teamsCardContext.safeParse(data)
+    const row = address.success ? await this.currentCard(a, address.data) : undefined
+    if (!row?.requestId || row.card.kind !== 'question') return adaptiveReply(400, 'This request is unavailable to this account.')
     const value = teamsQuestionAnswers(row.card.questions, data)
     if (!value) return adaptiveReply(400, 'Select an answer for each question.')
     await this.emitEvent({ type: 'response', externalId: row.externalId, requestKind: 'input', requestId: row.requestId, value })
@@ -368,18 +362,15 @@ export class TeamsConnector extends ChatAgentIntegration {
       || !matchesCardConversation(a, context.chatId, a.replyToId) || !(await isChatAllowed(this.store.integrationId, context.chatId))) {
       return adaptiveReply(400, 'This request is unavailable to this account.')
     }
-    return this.submitReview(context.chatId, context.requestId, decision, a.replyToId)
-  }
-  private async submitReview(chatId: string, requestId: string, decision: unknown, activityId?: string) {
     if (decision !== 'allow' && decision !== 'deny') return adaptiveReply(400, 'Select Allow or Deny.')
     let applied: boolean | undefined
     await this.emitEvent({
-      type: 'response', requestKind: 'review', requestId, externalId: chatId,
+      type: 'response', requestKind: 'review', requestId: context.requestId, externalId: context.chatId,
       value: decision, onReviewResult: result => { applied = result },
     })
     if (applied === undefined) return { ...adaptiveReply(503, 'Could not submit the decision.'), status: 503 }
     const message = applied ? (decision === 'allow' ? 'Approved.' : 'Denied.') : 'This request was already handled.'
-    if (activityId) await this.closeCard(chatId, activityId, message)
+    if (a.replyToId) await this.closeCard(context.chatId, a.replyToId, message)
     return adaptiveReply(200, message)
   }
   private async invoke(a: TeamsActivity): Promise<InvokeResponse> {
@@ -390,7 +381,7 @@ export class TeamsConnector extends ChatAgentIntegration {
     if (a.name !== 'fileConsent/invoke') return { status: 501 }
     const action = fileConsentAction.safeParse(a.value)
     if (!action.success) return { status: 400 }
-    const row = await this.currentCard(a, action.data.context.token, action.data.context.chatId)
+    const row = await this.currentCard(a, action.data.context)
     if (!row || row.card.kind !== 'file') return { status: 403 }
     const { uploadInfo } = action.data
     if (action.data.action === 'accept' && (!uploadInfo || !isTeamsFileUrl(uploadInfo.uploadUrl) || !isTeamsFileUrl(uploadInfo.contentUrl))) return { status: 400 }
@@ -413,7 +404,7 @@ export class TeamsConnector extends ChatAgentIntegration {
     const operation = teamsFileEvent.safeParse(event.payload)
     if (!operation.success) return false
     const { consent, senderId } = operation.data
-    const row = await this.cardStore.get(consent.context.token, context.externalId)
+    const row = await this.cardStore.get(consent.context.token, consent.context.chatId)
     if (!row?.activityId || row.card.kind !== 'file' || row.externalId !== context.externalId || row.respondentId !== senderId || !(await this.isAllowed(context))) return true
     assertCurrent()
     const card = row.card

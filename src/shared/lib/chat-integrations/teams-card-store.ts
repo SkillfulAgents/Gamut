@@ -70,10 +70,7 @@ export class TeamsCardStore {
     }, token)
   }
 
-  async get(token: string, chatId?: string) {
-    // New cards carry a chat ID to seek directly to the indexed session.
-    // Earlier preview buttons carried only a UUID. The authenticated activity
-    // and stored recipient are checked by the connector for both formats.
+  async get(token: string, chatId: string) {
     const path = '$.cards."' + token + '"'
     const value = sql<string | null>`json_extract(${sessions.providerData}, ${path})`
     const row = await db.select({ value, externalId: sessions.externalChatId }).from(sessions)

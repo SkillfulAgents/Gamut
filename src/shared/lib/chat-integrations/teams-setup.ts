@@ -1,5 +1,4 @@
 import { IntegrationSetupError, type IntegrationProviderSetup } from '../agent-integrations/setup-types'
-import { teamsVerificationProfile } from './teams-webhooks'
 import { CHAT_AGENT_GUIDES } from './agent-guides'
 import { teamsConfigSchema, withoutHostOwnedConfig, type TeamsConfig } from './config-schema'
 import { inputSchema } from './setup-schema'
@@ -23,6 +22,6 @@ export const teamsSetup: IntegrationProviderSetup = {
     const config = teamsConfigSchema.parse(withoutHostOwnedConfig('teams', inputSchema.parse(input)))
     await testTeamsCredentials(config)
     if (config.deliveryMode === 'socket') return { config }
-    return { config, relay: true, verification: teamsVerificationProfile(config) }
+    return { config, relay: true, verification: { algorithm: 'microsoft-teams', app_id: config.appId, tenant_id: config.tenantId } }
   },
 }

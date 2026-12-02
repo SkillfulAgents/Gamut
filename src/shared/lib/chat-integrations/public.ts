@@ -96,7 +96,7 @@ export function toPublicChatIntegration(integration: ChatIntegration): PublicCha
     // A Slack installation set up with webhooks has no bot token until its app exists.
     hasCredentials: parsed !== null && (!slack || !!slack.botToken),
     settings,
-    ...(teams ? { teams: { deliveryMode: teams.deliveryMode, appId: teams.appId, tenantId: teams.tenantId, messagingEndpoint: teams.deliveryMode === 'https' && !teams.messagingEndpoint ? teams.relay?.url : undefined } } : {}),
+    ...(teams ? { teams: { deliveryMode: teams.deliveryMode, appId: teams.appId, tenantId: teams.tenantId, messagingEndpoint: teams.deliveryMode === 'https' ? teams.relay?.url : undefined } } : {}),
     ...(slack ? {
       slack: {
         botTokenSaved: !!slack.botToken,

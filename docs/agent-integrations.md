@@ -283,11 +283,6 @@ installed team. The bot can start a top-level post before anyone mentions it
 there. To continue a thread, Gamut uses the reply address on the corresponding
 chat session. Each new channel turn starts with an @mention.
 
-Existing HTTPS installations from the preview keep their conversations and
-credentials. On the next connection, Gamut upgrades their relay verification or
-mints a relay endpoint if they previously posted directly to Gamut. Copy the new
-messaging endpoint from **Teams app connection** into the bot's configuration.
-
 iMessage sets its webhooks up itself, and with a relay it opens no socket. The
 first connect offered a relay mints the endpoint, with a verification profile
 for the gateway's signature and a secret the host generates. Every such connect
