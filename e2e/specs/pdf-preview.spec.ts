@@ -205,6 +205,44 @@ test.describe('PDF preview with the real PDF.js worker', () => {
     await expectAlignedText(page)
   })
 
+  test('zoom resizes the page with aligned text and keeps the point under the pointer in place', async ({ page }) => {
+    await uploadPdfs(page)
+    await filePill(page, 'report.pdf').click()
+    await expectPage(page, 1)
+    const canvas = page.getByTestId('pdf-renderer').locator('canvas')
+    const percent = page.getByRole('button', { name: 'Fit to view' })
+    const canvasWidth = async () => (await canvas.boundingBox())!.width
+    const fitted = await canvasWidth()
+
+    await page.getByRole('button', { name: 'Zoom in' }).click()
+    await page.getByRole('button', { name: 'Zoom in' }).click()
+    await expect(percent).toHaveText('150%')
+    await expect.poll(async () => Math.abs(await canvasWidth() - fitted * 1.5)).toBeLessThan(2)
+    await expectAlignedText(page)
+
+    const before = (await canvas.boundingBox())!
+    const pointer = { x: before.x + before.width * 0.25, y: before.y + 120 }
+    const pointed = { x: (pointer.x - before.x) / before.width, y: (pointer.y - before.y) / before.height }
+    await page.mouse.move(pointer.x, pointer.y)
+    await page.keyboard.down('Control')
+    await page.mouse.wheel(0, -100)
+    await page.keyboard.up('Control')
+    await expect(percent).toHaveText('193%')
+    await expect.poll(async () => {
+      const after = (await canvas.boundingBox())!
+      if (Math.abs(after.width - before.width * 1.284) > 4) return Infinity
+      return Math.max(
+        Math.abs((pointer.x - after.x) / after.width - pointed.x),
+        Math.abs((pointer.y - after.y) / after.height - pointed.y),
+      )
+    }).toBeLessThan(0.01)
+    await expectAlignedText(page)
+
+    await percent.click()
+    await expect(percent).toHaveText('100%')
+    await expect.poll(async () => Math.abs(await canvasWidth() - fitted)).toBeLessThan(2)
+  })
+
   test('a malformed PDF shows an error and does not poison a valid document in another tab', async ({ page, browserName }, testInfo) => {
     const errors: string[] = []
     page.on('pageerror', error => {

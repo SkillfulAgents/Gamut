@@ -96,7 +96,7 @@ export function PdfRenderer({
                 inputRef={zoom.target}
                 renderTextLayer={true}
                 renderAnnotationLayer={true}
-                className="mx-auto"
+                className="mx-auto w-fit"
               />
             )}
           </Document>
