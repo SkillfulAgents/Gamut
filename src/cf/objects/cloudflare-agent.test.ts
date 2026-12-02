@@ -493,6 +493,33 @@ describe("AgentDurableObject saving the container's changes", () => {
     expect(agent.saved()).toEqual([{ path: 'media/final.mp4', hash: H1, kind: 'file' }])
   })
 
+  it("keeps a cold file's only copy when a stop's full save is the first to see its new path", async () => {
+    const agent = runningAgent()
+    const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace
+    await agent.save([file('media/raw.mp4', H1)])
+    workspace.setColdHashes([H1])
+    // A save of changes records that the old path is gone before any save has the new path.
+    expect((await agent.send([], ['media/raw.mp4'])).status).toBe(204)
+    // The stop's scan finds the file at its new path. The container has no local copy to upload.
+    const calls: string[] = []
+    Object.assign(agent.object, {
+      containerFetch: async (request: Request) => {
+        calls.push(new URL(request.url).pathname)
+        if (calls.at(-1) === '/scan') return Response.json({ files: [file('media/final.mp4', H1)] })
+        return Response.json({ changed: [], skipped: ['media/final.mp4'], removed: [] })
+      },
+    })
+
+    expect(await agent.object.saveWorkspace()).toBe(true)
+    expect(calls).toEqual(['/scan'])
+    expect(agent.saved()).toEqual([{ path: 'media/final.mp4', hash: H1, kind: 'file' }])
+
+    // The next start drops only the cold bytes that no file uses.
+    Object.assign(agent.object, { containerFetch: async () => new Response('restored') })
+    await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+  })
+
   it('drops at the next start the bytes of a cold file deleted in a session that ended without a full save', async () => {
     const agent = runningAgent()
     const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace

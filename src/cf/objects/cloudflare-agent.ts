@@ -767,10 +767,10 @@ export class AgentDurableObject extends DurableObject<Env> {
       let { files } = (await scan.json()) as { files: WorkspaceFile[] }
       if (!isList(files, isWorkspaceFile)) throw new Error('scan returned an entry that is malformed or outside the workspace')
       const stored = new Set(workspace.storedHashes())
-      const kept = new Set(files.filter((file) => (file.kind ?? 'file') === 'file').map((file) => file.hash))
-      const missing = [...kept].filter((hash) => !stored.has(hash))
+      // The same check as a save of changes: a cold file's bytes are in R2 also while no saved path
+      // uses them (its old path's removal is saved, its new path is first seen by this scan).
+      const missing = workspace.missingBlobs(files, [])
       if (missing.length > 0) {
-        workspace.markPending(missing)
         const upload = await this.containerFetch(new Request('http://container/upload', { method: 'POST', body: JSON.stringify({ hashes: missing }) }), WORKSPACE_SERVER_PORT)
         if (!upload.ok) throw new Error(`upload returned ${upload.status}: ${await upload.text()}`)
         const uploaded = (await upload.json()) as UploadResult
