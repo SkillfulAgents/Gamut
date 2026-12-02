@@ -82,7 +82,8 @@ export async function createFactoryAgent(setup: FactorySetup, name: string, toke
   }
   if (record.stage === 'created' && record.identity) return { ...record, identity: record.identity }
   if (!existing || record.stage === 'rejected') {
-    await save({ stage: 'submitting', errorCode: undefined })
+    if ((record.nextPollAt ?? 0) > Date.now()) throw new DirectoryConnectError('Microsoft is throttling Agent Factory requests. Retry this operation after ' + new Date(record.nextPollAt!).toISOString() + '.')
+    await save({ stage: 'submitting', errorCode: undefined, nextPollAt: undefined })
     const response = await fetch(graph + provisioning + '/aiTeammates', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30_000),
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
@@ -92,7 +93,8 @@ export async function createFactoryAgent(setup: FactorySetup, name: string, toke
     if (response.status !== 202) {
       const errorCode = await readCode(response)
       // Only a definitive input/auth rejection is safe to submit again. A timeout or conflict may have created it.
-      if ([400, 401, 403, 404, 422].includes(response.status)) await save({ stage: 'rejected', errorCode })
+      if (response.status === 429) await save({ stage: 'rejected', errorCode, nextPollAt: nextPoll(response, 1_000) })
+      else if ([400, 401, 403, 404, 422].includes(response.status)) await save({ stage: 'rejected', errorCode })
       throw new DirectoryConnectError('Microsoft could not accept this Agent Factory request (HTTP ' + response.status + ', ' + errorCode + '). Check preview eligibility, activation and provisioning permissions.')
     }
     const operationPath = factoryOperationPath(response.headers.get('Location'))
