@@ -1,3 +1,4 @@
+// @libsql-must-pass
 /**
  * Who a notification is pushed to, against a real database, for both push
  * channels: the recipient matrix (membership, account status, the tagged
@@ -24,7 +25,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('web-push', () => ({ default: { sendNotification: mocks.sendNotification } }))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: { get: () => ({ sessions: { metadata: mocks.sessionMetadata } }) },
+  agents: { require: () => ({ sessions: { metadata: mocks.sessionMetadata } }) },
 }))
 vi.mock('@shared/lib/config/settings', () => ({
   getApnsRelayConfig: async () => ({ url: 'https://relay.example', enabled: true }),

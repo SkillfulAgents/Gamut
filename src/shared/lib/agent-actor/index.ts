@@ -7,9 +7,11 @@ export {
   type StartErrorCode,
   type StartFailure,
 } from './delivery-errors'
-export { agentRegistry } from './registry'
+export { initializeAgentActors } from './registry'
+export { createLocalAgentActor } from './local-agent-registry'
+export { agentsHoldingDrives, hasRunningAgents, markRunningAgentsStale, runningAgentSlugs, stopAllAgents, wakeAgents } from './all-agents'
 export { containerHost, type ContainerHost } from './host'
-export { agentCatalog } from './agent-catalog'
+export { agents } from './agent-catalog'
 export { identityFromInstructions } from './agent-directories'
 export { copyHostDirIntoWorkspace } from './copy-into-workspace'
 export { CONFIG_DOCS, ConfigDocError, type ConfigDoc, type ConfigDocErrorCode, type ConfigDocId } from './config-schema'
@@ -41,7 +43,8 @@ export type {
   AgentLiveSummary,
   AgentPlacement,
   AgentRecord,
-  AgentRegistry,
+  AgentOperations,
+  AgentReference,
   AgentSlug,
   ByteRange,
   ComputerUseOps,

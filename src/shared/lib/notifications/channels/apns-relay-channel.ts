@@ -1,4 +1,4 @@
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { getApnsRelayConfig } from '@shared/lib/config/settings'
 import {
@@ -175,7 +175,7 @@ export class ApnsRelayChannel implements NotificationChannel {
    */
   private async getOriginDeviceId(event: NotificationEvent): Promise<string | null> {
     try {
-      const meta = await agentRegistry.get(event.agentSlug).sessions.metadata(event.sessionId)
+      const meta = await (await agents.require(event.agentSlug)).sessions.metadata(event.sessionId)
       if (!meta) return null
       if (meta.alertDeviceId !== undefined) return meta.alertDeviceId
       return meta.createdByDeviceId ?? null

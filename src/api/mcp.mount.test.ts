@@ -1,3 +1,4 @@
+// @libsql-must-pass
 /**
  * `/mcp` as the real app mounts it (src/api/index.ts), without auth mode:
  * the installation token, the admin switch, both protocol eras over raw
@@ -31,7 +32,7 @@ vi.mock('@shared/lib/agent-actor/registry', () => ({
   agentRegistry: {
     get: (slug: string) => ({
       live: async () => ({
-        container: { status: slug === 'alpha' ? 'running' : 'stopped', port: null, healthWarnings: [], stale: false, idleSince: null },
+        container: { status: slug === 'alpha' ? 'running' : 'stopped', port: null, healthWarnings: [], missingDrives: [], stale: false, idleSince: null },
         activeSessionIds: [],
       }),
       listing: async () => (slug === 'alpha'

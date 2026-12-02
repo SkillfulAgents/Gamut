@@ -12,39 +12,19 @@ import {
   SelectValue,
 } from '@renderer/components/ui/select'
 import { TriangleAlert } from 'lucide-react'
-import type { ReactNode } from 'react'
 import {
   computerUsePreferences,
   PERMISSION_LEVEL_LABELS,
   type ComputerUseInputMode,
   type ComputerUseSettings,
 } from '@shared/lib/computer-use/types'
-
-const CARD_CLASS = 'rounded-card border bg-background divide-y divide-border/50 overflow-hidden'
-const SECTION_HEADING = 'text-xs font-medium text-muted-foreground px-1'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 // Stored as 'headed' / 'headless'; what they mean now is whether agents may
 // ask for real pointer and keyboard input (agent-desktop's --headed).
 const INPUT_MODE_LABELS: Record<ComputerUseInputMode, string> = {
   headed: 'Allowed',
   headless: 'Never',
-}
-
-function SettingRow({ name, subtitle, right, htmlFor }: {
-  name: string
-  subtitle: ReactNode
-  right: ReactNode
-  htmlFor: string
-}) {
-  return (
-    <div className="flex items-center gap-3 py-3 px-4">
-      <div className="min-w-0 flex-1">
-        <label htmlFor={htmlFor} className="text-xs font-medium truncate block cursor-pointer">{name}</label>
-        <div className="text-[11px] text-muted-foreground mt-0.5">{subtitle}</div>
-      </div>
-      <div className="flex items-center gap-2 shrink-0">{right}</div>
-    </div>
-  )
 }
 
 export function ComputerUseTab() {
@@ -105,12 +85,10 @@ export function ComputerUseTab() {
         </p>
       </div>
 
-      <div className="space-y-2">
-        <h3 className={SECTION_HEADING}>How Agents Work</h3>
-        <div className={CARD_CLASS}>
+      <SettingsSection title="How agents work">
+        <SettingsCard>
           <SettingRow
-            name="Show Agent Cursor"
-            subtitle="Draw each agent's cursor where it acts, in the agent's colour and labelled with its name."
+            name="Show each agent's cursor on screen"
             htmlFor="computer-use-show-cursor"
             right={
               <Switch
@@ -122,20 +100,17 @@ export function ComputerUseTab() {
             }
           />
           <SettingRow
-            name="Physical Input"
-            subtitle={
-              inputMode === 'headed'
-                ? 'Agents act through accessibility, without moving your pointer. Where a task needs real input (double-click, hover, drag, or clicking something with no accessible control), they can use it, bringing the app forward and moving your pointer.'
-                : 'Agents act through accessibility only, so your pointer and focus stay yours. Double-click, hover, drag and clicking things with no accessible control are unavailable.'
-            }
+            name="Let agents take your pointer and keyboard"
+            help="Agents normally act through accessibility, without moving your pointer. Double-click, hover, drag and clicking something with no accessible control need real input: when allowed, the agent brings the app forward and moves your pointer for those. With Never, those actions are unavailable."
             htmlFor="computer-use-input-mode"
             right={
               <Select
+                variant="row"
                 value={inputMode}
                 onValueChange={(value) => updateSettings.mutate({ computerUse: { inputMode: value as ComputerUseInputMode } })}
                 disabled={updateSettings.isPending}
               >
-                <SelectTrigger id="computer-use-input-mode" className="h-8 w-[120px]">
+                <SelectTrigger id="computer-use-input-mode">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -146,21 +121,20 @@ export function ComputerUseTab() {
               </Select>
             }
           />
-        </div>
-      </div>
+        </SettingsCard>
+      </SettingsSection>
 
-      <div className="space-y-2">
-        <h3 className={SECTION_HEADING}>Persistent Permissions</h3>
+      <SettingsSection title="Persistent permissions">
         {!hasGrants ? (
-          <div className={CARD_CLASS}>
+          <SettingsCard>
             <p className="py-3 px-4 text-[11px] text-muted-foreground leading-relaxed">
               Agents you grant `always allow` computer use permissions will appear here.
             </p>
-          </div>
+          </SettingsCard>
         ) : (
           <div className="space-y-3">
             {Object.entries(agentPermissions).map(([agentSlug, agentPerms]) => (
-              <div key={agentSlug} className={CARD_CLASS}>
+              <SettingsCard key={agentSlug}>
                 <div className="group flex items-center justify-between py-2 pl-4 pr-2">
                   <span className="text-xs font-medium truncate">{displayName(agentSlug)}</span>
                   <Button
@@ -170,7 +144,7 @@ export function ComputerUseTab() {
                     aria-label={`Revoke all computer use permissions for ${displayName(agentSlug)}`}
                     className="h-7 text-muted-foreground hover:text-destructive opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
                   >
-                    Revoke All
+                    Revoke all
                   </Button>
                 </div>
                 {agentPerms.grants.map((grant, i) => (
@@ -194,11 +168,11 @@ export function ComputerUseTab() {
                     </Button>
                   </div>
                 ))}
-              </div>
+              </SettingsCard>
             ))}
           </div>
         )}
-      </div>
+      </SettingsSection>
     </div>
   )
 }

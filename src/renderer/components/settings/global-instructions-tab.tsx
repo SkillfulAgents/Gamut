@@ -1,11 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@renderer/components/ui/button'
-import { Textarea } from '@renderer/components/ui/textarea'
+import { MarkdownComposerEditor } from '@renderer/components/messages/markdown-composer-editor'
 import { useUser } from '@renderer/context/user-context'
 import { useGlobalInstructions, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { GLOBAL_INSTRUCTIONS_MAX_LENGTH } from '@shared/lib/config/global-instructions-schema'
-
-const SECTION_HEADING = 'text-xs font-medium text-muted-foreground px-1'
 
 export function GlobalInstructionsTab() {
   const { isAuthMode, isAdmin } = useUser()
@@ -34,16 +32,16 @@ export function GlobalInstructionsTab() {
 
   return (
     <div className="space-y-2">
-      <h3 className={SECTION_HEADING}>Global guidance</h3>
-      <Textarea
+      {/* The guidance is Markdown in every agent's system prompt, so it is written with the editor an agent's own
+          system prompt and the composer use. */}
+      <MarkdownComposerEditor
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={setDraft}
         placeholder={canEdit ? 'Guidance every agent should follow, e.g. tone, conventions, or things to never do…' : 'No global guidance has been set.'}
-        className="min-h-[320px] font-mono text-sm"
-        readOnly={!canEdit}
-        disabled={isLoading}
-        aria-label="Global guidance"
-        data-testid="global-instructions-editor"
+        ariaLabel="Global guidance"
+        disabled={!canEdit || isLoading}
+        dataTestId="global-instructions-editor"
+        className="min-h-[320px] rounded-control border border-input bg-background px-3 py-2 shadow-sm focus-visible:ring-1 focus-visible:ring-ring"
       />
       <div className="flex items-start gap-3 px-1">
         <p className="flex-1 text-[11px] text-muted-foreground leading-relaxed">
@@ -57,7 +55,7 @@ export function GlobalInstructionsTab() {
               {draft.length.toLocaleString()} / {GLOBAL_INSTRUCTIONS_MAX_LENGTH.toLocaleString()}
             </span>
             {hasChanges && (
-              <Button variant="outline" size="sm" onClick={() => setDraft(saved)} disabled={updateSettings.isPending}>
+              <Button variant="soft" size="sm" onClick={() => setDraft(saved)} disabled={updateSettings.isPending}>
                 Discard
               </Button>
             )}

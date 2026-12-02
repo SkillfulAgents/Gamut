@@ -4,13 +4,10 @@ import api from '../api'
 import { mountWebBuild } from './web-build'
 import { mountCompression } from './compression'
 import { openDatabase } from '@shared/lib/db'
-import { initializeLocalAppState } from '@shared/lib/app-state'
-import { installServerKeyManager } from '@shared/lib/keys/install-server-key-manager'
+import { initializeLocalApi } from './initialize-local-api'
 import { attachErrorReportingIdentity, flushErrorReporting, initErrorReporting } from '@shared/lib/error-reporting'
 import { createServerProvider } from '@shared/lib/error-reporting/sentry-provider'
-import { initializeBackgroundWork } from '@shared/lib/background-work'
-import { LocalTaskManager } from '@shared/lib/background-work/local-task-manager'
-import { afterBindInitialize, registerBackgroundWork, shutdownServices, setupServerHandlers } from '@shared/lib/startup'
+import { afterBindInitialize, shutdownServices, setupServerHandlers } from '@shared/lib/startup'
 import { markBoot } from '@shared/lib/boot-timing'
 import { bindServerWithRetry, type BoundServer } from '@shared/lib/server-bind'
 
@@ -29,7 +26,7 @@ if (existsSync('./dist/renderer')) {
   mountWebBuild(app, './dist/renderer')
 }
 
-let server: BoundServer['server']
+let server: BoundServer['server'] | undefined
 
 // Graceful shutdown handling
 let isShuttingDown = false
@@ -48,13 +45,22 @@ async function gracefulShutdown(signal: string) {
     console.error('Error stopping services:', error)
   }
 
+  // The signal came during boot: there is no server to close, and start()
+  // stops before it binds one. Leave now, or the process would stay up until
+  // the forced exit below while whoever sent the signal waits on it.
+  if (!server) {
+    console.log('Stopped before the server was bound.')
+    process.exit(0)
+    return
+  }
+
   // Close the server
-  server?.close(() => {
+  server.close(() => {
     console.log('Server closed.')
     process.exit(0)
   })
   // close() waits for keep-alive / streaming sockets; drop them so it can call back.
-  ;(server as { closeAllConnections?: () => void } | undefined)?.closeAllConnections?.()
+  ;(server as { closeAllConnections?: () => void }).closeAllConnections?.()
 
   // Force exit after timeout
   setTimeout(() => {
@@ -83,14 +89,11 @@ async function start() {
   // tenant identity now that it can be read.
   await openDatabase()
   await attachErrorReportingIdentity()
-  // Then the state the API's processes share; this one process keeps it in memory.
-  await initializeLocalAppState()
-  // Then key custody: the vault seals and opens through it, and it checks a
-  // key against the sealed data, so after the database and before any request.
-  await installServerKeyManager()
-  // Then task dispatch: a request can schedule work as soon as the bind below lands.
-  await initializeBackgroundWork(new LocalTaskManager())
-  registerBackgroundWork()
+  await initializeLocalApi()
+
+  // A shutdown signal during boot has already stopped the services: binding
+  // now would serve without them. gracefulShutdown ends the process.
+  if (isShuttingDown) return
 
   const defaultPort = parseInt(process.env.PORT || '47891', 10)
 

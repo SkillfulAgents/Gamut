@@ -1,6 +1,9 @@
 import { testDeliveryAttempt } from './testing/delivery-attempt'
 import type { IntegrationRoute } from './types'
 import type { DeliveryAttempt } from './delivery-queue'
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent'))
+
 vi.mock('./delivery-store', async () => ({ deliveryStore: (await import('./testing/memory-delivery-store')).memoryDeliveryStore() }))
 import { inputEvent, mockChatIntegration } from '../chat-integrations/test-helpers'
 import type { IntegrationInputEvent } from './types'

@@ -205,6 +205,15 @@ What the user typed for a later sign-in step, and the username the last step wen
 - The identity is a plain `set` with `reset`: 30 minutes from the latest remember, and the latest remember wins.
 
 Who may use what (the agent's grants, the page's origin, whether a saved account is still theirs) is decided by the callers at the host boundary, in `login-host.ts` and the sign-in routes. AppState only scopes the records; a read for a named account returns nothing held for another.
+## Proxy session grants
+
+"Allow for this session" on an API or MCP review card (`src/shared/lib/proxy/session-grants.ts`). The strong namespace `proxy:session-grants` has key parts agent slug and session id: one record per session, listing what it was granted, each grant a scope (API) or a tool (MCP) on one connected account or MCP server. A record holds at most 200 grants, expires 24 hours after its latest one (`reset`), and is deleted with its session (`session-deletion.ts`).
+
+- A grant is made from the pending review, never from what the client sends: the review's session and what its request matched. A card shown to the whole agent, a request that matched no scope, a rule proposal and a request a require rule held offer none.
+- A grant only moves a request from `review` to `allow`, before the proxy rules run: a Block still blocks, and a rule that requires review still holds the request. The audit log records `allowed_for_session`.
+- A request names its session itself (the `/s/<sessionId>` in a session's `PROXY_BASE_URL`, the `x-superagent-session-id` header on an MCP call). That is a claim from the agent's own container, not an authorization check, so another session of the same agent could name a session that holds a grant. The agent's actor adds the other half (`AgentReviews.sessionAllows`): a grant counts only while its session is at work, so a session URL left in a script or a dashboard stops skipping the card when the session stops.
+- A grant check that fails leaves the request to its review card.
+
 ## MCP OAuth pending flows
 
 A remote MCP sign-in is stored from its start until its callback is answered (`src/shared/lib/mcp/oauth-pending-flows.ts`), so the callback can reach any process. The ticket's `oauth:mcp:H(state)` is the strong namespace `oauth:mcp`, with the key part `digestKeyPart(state)`. The record is created with `insertIfAbsent`. It expires 15 minutes after creation (`keep`), and it moves through three states:
@@ -267,6 +276,22 @@ With `LocalAppState` the manifests live in memory, so a restart forgets uploads 
 ## Agent creation
 
 The New Agent page saves a request ID before submitting the confirmed name and avatar. The strong `flow:agent-creation` namespace scopes that ID to the current user for 24 hours. An atomic claim lets only one request create the agent and grant ownership. A concurrent request receives HTTP 202 while creation is in progress. Once the agent is ready, a replay checks the user's current access and returns the same agent.
+
+## Cloud browser sessions
+
+Which cloud session an agent's browser is (`src/main/host-browser/live-session.ts`), for the providers whose browsers run in a provider's cloud: Browserbase, Platform, Steel and Tab Tender. `CloudBrowserProvider` (`src/main/host-browser/cloud-browser-provider.ts`) does the launch and the stop once for all of them. An agent's container asks the host to open its browser and later to close it, and the two calls can reach different processes; a process that starts over has also forgotten the browsers it opened. The strong namespaces `browser:{provider}:live-session`, key part the agent's slug, hold `{ sessionId, unreleased }`: one record per agent and provider. `sessionId` is the agent's browser, or null; `unreleased` lists sessions that were let go of but whose release did not get through.
+
+- Every launch and stop of one agent's browser with one provider runs in the agent's turn: the lease `claim:browser-session` (30 s, renewed while its holder works), key parts the provider and the agent's slug. A launch or stop waits up to ten minutes for another's turn to end, far longer than an open takes, so a stop does not give up on an open that records a browser after it. A holder that is gone frees the turn within 30 s. So a session a launch creates is recorded before a stop can look, and a session a stop releases stays recorded until the provider has answered; a launch that comes meanwhile waits, then opens a new browser. Each write is also a compare-and-set against the record read in the turn.
+- A launch reads the record and uses its session while the provider says it runs. Otherwise it creates a session and records it. A recorded session that could not be reached may still run: it goes to `unreleased`, and the launch releases it once the new one is recorded.
+- If recording a newly created session fails, the launch reads the record again. A write whose reply was lost may already have recorded it. The launch releases a session it created that is still unclaimed and adds its ID to `unreleased` if release fails. It retries cleanup in a fresh turn if it loses its lease or cannot reach AppState. If storage and cleanup remain unavailable after those retries, the host logs the session ID. A session found on the profile (`found`) stays available to the agent.
+- A stop releases the recorded session and every `unreleased` one. With no session recorded, it asks the provider for a live session on the agent's profile where the provider can (`findUnrecorded`). A release that did not get through (no answer, a 5xx, a 429, or a credential the provider did not take) stays in the record for the next stop; the record is removed once nothing is left in it.
+- A stop that has no account to release with (no API key, signed out) leaves the record for one that has.
+- A record has no expiry. A session that ended by itself is found out at the next launch and replaced.
+- Agent deletion and the container-stop hook take the same turn as an open. They release recorded sessions and skip the provider's profile lookup when there is nothing recorded. An explicit stop can still recover a browser by its profile. A stop that cannot acquire the lease or read the record reports the error so it can be retried.
+- `isRunning` reports whether the turn is held or a session is recorded.
+- Each process keeps the sessions it launched only to name what `stopAll` lets go of at shutdown. `stopAll` stops an agent's browser only while the record still names the session that process holds.
+
+With `LocalAppState` the records live in memory, so a process that restarts while a container runs on has forgotten its browser. A provider that can find the live session on the agent's profile (`findUnrecorded`) still stops it.
 
 ## Team directory listings
 

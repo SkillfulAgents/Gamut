@@ -52,6 +52,7 @@ import { runsInAppSandbox } from '../facts/capabilities'
 import { getServerFacts } from '../facts/server-facts'
 import { contextBreakdownResponseSchema, type RuntimeContext } from './context-breakdown-schema'
 import { dockerStoppedInspectSchema } from './container-stop-schema'
+import { containerSessionOwner, type ContainerSessionOwner } from './agent-sessions-access'
 
 /**
  * The integration families whose providers this host can run, by the same
@@ -96,23 +97,6 @@ const COMMON_BINARY_PATHS: Record<string, string[]> = {
     'C:\\Program Files\\Docker\\Docker\\resources\\bin',
     'C:\\ProgramData\\DockerDesktop\\version-bin',
   ],
-}
-
-/**
- * Get the PATH environment variable with common binary locations added.
- */
-/**
- * The session's turns run on this runtime now: its agent keeps the non-secret
- * facts its errors and analytics are read with. Best-effort, after the container
- * took the session or the message: a failure here must not unsay that.
- */
-async function recordSessionRuntime(agentId: string, sessionId: string, runtime: ConnectionRuntime): Promise<void> {
-  try {
-    const { agentRegistry } = await import('@shared/lib/agent-actor')
-    await agentRegistry.get(agentId).sessions.recordRuntime(sessionId, { provider: runtime.provider })
-  } catch (error) {
-    console.error(`[ContainerClient] Could not record the runtime of session ${sessionId}:`, error)
-  }
 }
 
 export function getEnhancedPath(): string {
@@ -311,6 +295,16 @@ const DELETE_SESSION_TIMEOUT_MS = 10000
 // (inspect, stats). The container watch runs these on a few slots shared by
 // every agent, so a read that hangs must give its slot back.
 const RUNTIME_READ_TIMEOUT_MS = 30_000
+// A session stream can stall without closing (a runtime's port proxy stops
+// delivering, and neither end sees a FIN). The host pings it, and the guest's
+// `ws` answers pings on its own. A stream is ended, so the close path
+// resubscribes, only on evidence that it alone is broken: it left this many
+// pings in a row unanswered, and the container answers a new request.
+// Counting pings, not time, keeps a host that slept from ending a good
+// stream; asking the container keeps a busy or frozen one from reading as a
+// dead stream.
+const SESSION_STREAM_PING_INTERVAL_MS = 15_000
+const SESSION_STREAM_UNANSWERED_PINGS_LIMIT = 3
 
 // Reads stderr only: an exec error's message repeats the command line, flags included.
 export function refusedVolumeFlags(error: { stderr?: unknown } | null | undefined, flags: string): boolean {
@@ -365,6 +359,11 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
 
   /** Whether settings.container.agentImage is honored by this runtime. */
   static readonly supportsCustomAgentImage: boolean = true
+
+  /** The CLI the Debug tab lists containers and reads logs with, or null when this runner's containers are not on this machine. */
+  static debugCliCommand(): string | null {
+    return null
+  }
 
   /** Whether the CLI is installed. Subclasses must override. */
   static async isAvailable(): Promise<boolean> {
@@ -1375,6 +1374,16 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     }
   }
 
+  /** Record the selected provider for error presentation and session analytics. */
+  private async recordSessionRuntime(sessionId: string, runtime: ConnectionRuntime, owner?: ContainerSessionOwner): Promise<void> {
+    try {
+      const agent = owner ?? await containerSessionOwner(this.config)
+      await agent.sessions.recordRuntime(sessionId, { provider: runtime.provider })
+    } catch (error) {
+      console.error(`[ContainerClient] Could not record the runtime of session ${sessionId}:`, error)
+    }
+  }
+
   async createSession(options: CreateSessionOptions): Promise<ContainerSession> {
     const port = await this.getPortOrThrow().catch(error => {
       throw new MessageNotAcceptedError('unavailable', error instanceof Error ? error.message : 'Container unavailable', { cause: error })
@@ -1539,7 +1548,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       }
 
       const session = await response.json()
-      await recordSessionRuntime(this.config.agentId, session.id, llmRuntime)
+      await this.recordSessionRuntime(session.id, llmRuntime)
       return session
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error))
@@ -1639,8 +1648,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     const result: SendMessageResult = { llmDefault: Boolean(settings.llmDefault) }
     if (!preserveRuntime) {
       try {
-        const { agentRegistry } = await import('@shared/lib/agent-actor')
-        const actor = agentRegistry.get(this.config.agentId)
+        const actor = await containerSessionOwner(this.config)
         const metadata = options?.sessionMetadata !== undefined ? options.sessionMetadata : await actor.sessions.metadata(sessionId)
         const selected = await resolveSelectionHierarchyFrom(
           settings,
@@ -1654,7 +1662,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
           },
         )
         llmRuntime = await sessionConnectionRuntime(selected, this.config.agentId, settings)
-        await recordSessionRuntime(this.config.agentId, sessionId, llmRuntime)
+        await this.recordSessionRuntime(sessionId, llmRuntime, actor)
         result.selection = { llmProviderId: selected.llmProviderId, model: selected.model }
         // The container checks its credentials back through llm-runtime/resolve,
         // which serves the STORED binding and refuses another, so a changed
@@ -1914,11 +1922,41 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       socket = ws
       this.wsReadyRejectors.set(ws, rejectReady)
 
+      let unansweredPings = 0
+      let askingContainer = false
+      let watchdog: ReturnType<typeof setInterval> | undefined
+      const stopWatchdog = () => clearInterval(watchdog)
+      const endIfOnlyTheStreamIsSilent = async () => {
+        askingContainer = true
+        const containerAnswers = await this.isHealthy().catch(() => false)
+        askingContainer = false
+        // A pong or a frame that arrived meanwhile reset the count.
+        if (!containerAnswers || unansweredPings < SESSION_STREAM_UNANSWERED_PINGS_LIMIT || ws.readyState !== WebSocket.OPEN) return
+        console.warn(`WebSocket for session ${sessionId} left ${unansweredPings} pings unanswered while the container answers, closing it`)
+        stopWatchdog()
+        ws.terminate()
+      }
+
       ws.on('open', () => {
         console.log(`WebSocket connected for session ${sessionId}`)
+        watchdog = setInterval(() => {
+          // A deliberate close drops this socket's listeners, 'close' included.
+          if (ws.readyState !== WebSocket.OPEN) return stopWatchdog()
+          if (unansweredPings >= SESSION_STREAM_UNANSWERED_PINGS_LIMIT && !askingContainer) {
+            background(endIfOnlyTheStreamIsSilent(), { name: 'container-client.check-silent-session-stream' })
+          }
+          unansweredPings++
+          ws.ping()
+        }, SESSION_STREAM_PING_INTERVAL_MS)
+        watchdog.unref?.()
+      })
+
+      ws.on('pong', () => {
+        unansweredPings = 0
       })
 
       ws.on('message', (data) => {
+        unansweredPings = 0
         try {
           const message = JSON.parse(data.toString())
           const streamMessage: StreamMessage = {
@@ -1963,6 +2001,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       })
 
       ws.on('close', () => {
+        stopWatchdog()
         console.log(`WebSocket closed for session ${sessionId}`)
         rejectReady(new Error('Session stream closed before initialization'))
         this.wsConnections.delete(sessionId)

@@ -6,8 +6,9 @@ import os from 'os'
 import { getDataDir } from '@shared/lib/config/data-dir'
 import { runsInAppSandbox } from '@shared/lib/facts/capabilities'
 import { getServerCapabilities, getServerFacts } from '@shared/lib/facts/server-facts'
-import { agentRegistry, containerHost } from '@shared/lib/agent-actor'
-import type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
+import { agents, containerHost } from '@shared/lib/agent-actor'
+import type { HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
+import { HostBrowserProvider } from './host-browser-provider'
 import { captureException, addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { readJsonFileStrictSync, writeFileAtomicSync, CorruptFileError } from '@shared/lib/utils/file-storage'
 import { waitForBrowserProfileCleanup, markProfileInUse, unmarkProfileInUse } from './profile-maintenance'
@@ -220,15 +221,13 @@ function collectChromeDiagnostics(chromePath: string | null, port: number, userD
   return diag
 }
 
-export class ChromeProvider implements HostBrowserProvider {
+export class ChromeProvider extends HostBrowserProvider {
   readonly id = 'chrome' as const
   readonly name = 'Google Chrome'
 
   private instances: Map<string, BrowserInstance> = new Map()
   private detectedPath: string | null = null
   private passkeyRecovery = new GooglePasskeyRecovery()
-
-  onExternalClose: ((instanceId: string) => void) | null = null
 
   async detect(): Promise<HostBrowserProviderStatus> {
     // Unavailable rather than absent, so Settings says why.
@@ -326,7 +325,10 @@ export class ChromeProvider implements HostBrowserProvider {
     // Set Chrome download preferences so files go to the agent's workspace
     // instead of the user's ~/Downloads folder. The host browser runs on this
     // machine, so this is a host-only feature: it takes the workspace's host
-    // path from the container host rather than asking the actor.
+    // path from the container host rather than asking the actor. These
+    // preferences are all that puts a download there, under the page's name:
+    // nothing sets a download behaviour over CDP for this browser (one set
+    // over CDP lapses when the connection that set it closes).
     const downloadDir = path.join(containerHost.workspaceHostPath(instanceId), 'downloads')
     fs.mkdirSync(downloadDir, { recursive: true })
     const prefsDir = path.join(userDataDir, 'Default')
@@ -352,6 +354,31 @@ export class ChromeProvider implements HostBrowserProvider {
         ...(prefs.download as Record<string, unknown> | undefined),
         default_directory: downloadDir,
         prompt_for_download: false,
+      }
+      // Chrome checks every password signed in with against known breaches
+      // and, on a hit, opens a tab-modal "Change your password" dialog that
+      // makes the tab ignore input. The dialog is browser UI: the screencast
+      // never shows it, and CDP input reports success while nothing reaches
+      // the page, so the page looks frozen to the agent and the viewer until
+      // someone dismisses it in the Chrome window.
+      prefs.profile = {
+        ...(prefs.profile as Record<string, unknown> | undefined),
+        password_manager_leak_detection: false,
+        // A site's second download a script starts (no click: a page's own
+        // "export", an agent's browser_eval) is blocked by default, with no
+        // prompt a headless or unattended browser could answer (measured,
+        // Chrome on macOS): the file never comes. Cloud browsers allow them.
+        default_content_setting_values: {
+          ...((prefs.profile as Record<string, unknown> | undefined)?.default_content_setting_values as Record<string, unknown> | undefined),
+          automatic_downloads: 1,
+        },
+      }
+      // Safe Browsing's password-reuse warning (a password typed on a site it
+      // rates phishing) is the same kind of dialog, modal to the whole window.
+      // 0 is PASSWORD_PROTECTION_OFF; the rest of Safe Browsing stays on.
+      prefs.safebrowsing = {
+        ...(prefs.safebrowsing as Record<string, unknown> | undefined),
+        password_protection_warning_trigger: 0,
       }
       // Atomic write so an interrupted write can't truncate Chrome's Preferences.
       writeFileAtomicSync(prefsPath, JSON.stringify(prefs, null, 2))
@@ -691,7 +718,7 @@ export class ChromeProvider implements HostBrowserProvider {
     await this.watchPasskeyRecovery(instanceId, port)
 
     console.log(`[ChromeProvider] Chrome CDP on ${CDP_LOOPBACK_ADDRESS}:${port}${proxyPort ? `, proxy on ${proxyHost}:${proxyPort}` : ''} for instance ${instanceId} (pid ${chromePid})`)
-    return { port: exposedPort, downloadDir }
+    return { port: exposedPort }
   }
 
   // Google's passkey prompt opens a native WebAuthn dialog that swallows the viewer's CDP clicks.
@@ -768,7 +795,7 @@ export class ChromeProvider implements HostBrowserProvider {
     }
   }
 
-  isRunning(instanceId?: string): boolean {
+  async isRunning(instanceId?: string): Promise<boolean> {
     if (instanceId) {
       const instance = this.instances.get(instanceId)
       if (!instance) return false
@@ -889,7 +916,7 @@ export class ChromeProvider implements HostBrowserProvider {
     port: number,
   ): Promise<'reachable' | 'unreachable' | 'unknown'> {
     try {
-      return await agentRegistry.get(instanceId).container.probeHostPort(host, port)
+      return await (await agents.require(instanceId)).container.probeHostPort(host, port)
     } catch (error) {
       console.warn('[ChromeProvider] CDP proxy reachability probe failed to run:', error)
       return 'unknown'
@@ -899,7 +926,7 @@ export class ChromeProvider implements HostBrowserProvider {
   private async getHostBridgeIp(instanceId: string): Promise<string | null> {
     let ip: string | null = null
     try {
-      ip = await agentRegistry.get(instanceId).container.hostBridgeIp()
+      ip = await (await agents.require(instanceId)).container.hostBridgeIp()
     } catch (error) {
       console.warn('[ChromeProvider] Could not resolve host bridge IP for CDP proxy:', error)
       return null

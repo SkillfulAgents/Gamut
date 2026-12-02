@@ -40,6 +40,12 @@ async function goToTab(page: Page, tabId: string) {
   await page.locator(`[data-testid="settings-nav-${tabId}"]`).click()
 }
 
+async function skipIfAgentsRunning(page: Page) {
+  const warning = page.getByText('Some settings cannot be changed while agents are running.', { exact: false })
+  await expect(page.locator('#container-runner:enabled').or(warning)).toBeVisible()
+  test.skip(await warning.isVisible(), 'Agents are running')
+}
+
 /** Click a Radix UI Select trigger and pick an option by visible text. */
 async function pickSelectOption(page: Page, triggerId: string, optionText: string) {
   await page.locator(`#${triggerId}`).click()
@@ -181,8 +187,8 @@ test.describe('Settings Page', () => {
     // Global defaults and the connection list are always available, including
     // before the first connection is configured.
     await expect(page.getByRole('button', { name: 'Add connection', exact: true })).toBeVisible()
-    await expect(page.getByText('App default', { exact: true })).toBeVisible()
-    await expect(page.getByText('Summarizer', { exact: true })).toBeVisible()
+    await expect(page.getByText('Default model for agents', { exact: true })).toBeVisible()
+    await expect(page.getByText('Model for session titles and summaries', { exact: true })).toBeVisible()
   })
 
   test('Runtime tab shows container config fields', async ({ page }) => {
@@ -384,18 +390,16 @@ test.describe('Settings persistence', () => {
       await openSettings(page)
       await goToTab(page, 'runtime')
 
-      const input = page.locator('#auto-sleep-timeout')
-      await expect(input).toHaveValue('30')
+      await expect(page.locator('#auto-sleep-timeout')).toContainText('30 minutes')
 
-      await input.fill('15')
       const savePromise = waitForSettingsSave(page)
-      await input.blur()
+      await pickSelectOption(page, 'auto-sleep-timeout', '15 minutes')
       await savePromise
 
       await closeSettings(page)
       await openSettings(page)
       await goToTab(page, 'runtime')
-      await expect(page.locator('#auto-sleep-timeout')).toHaveValue('15')
+      await expect(page.locator('#auto-sleep-timeout')).toContainText('15 minutes')
 
       const persisted = await settings(request)
       expect(persisted.app.autoSleepTimeoutMinutes).toBe(15)
@@ -415,7 +419,7 @@ test.describe('Settings persistence', () => {
 
       await page.locator('#provider-user-id').fill(userId)
 
-      const saveBtn = page.getByRole('button', { name: 'Save User ID' })
+      const saveBtn = page.getByRole('button', { name: 'Save user ID' })
       await expect(saveBtn).toBeVisible()
 
       const savePromise = waitForSettingsSave(page)
@@ -432,7 +436,7 @@ test.describe('Settings persistence', () => {
       const persisted = await settings(request)
       expect(persisted.accountProviderUserId).toBe(userId)
 
-      const removeBtn = page.getByRole('button', { name: 'Remove User ID' })
+      const removeBtn = page.getByRole('button', { name: 'Remove user ID' })
       const removePromise = waitForSettingsSave(page)
       await removeBtn.click()
       await removePromise
@@ -504,13 +508,13 @@ test.describe('Custom environment variables', () => {
       await openSettings(page)
       await goToTab(page, 'runtime')
 
-      await page.getByRole('button', { name: 'Add Variable' }).click()
+      await page.getByRole('button', { name: 'Add variable' }).click()
       const dialog = page.getByRole('dialog').filter({ hasText: 'Add Custom Environment Variable' })
       await expect(dialog).toBeVisible()
       await dialog.getByLabel('Variable Name').fill(envKey)
 
       const addPromise = waitForSettingsSave(page)
-      await dialog.getByRole('button', { name: 'Add Variable' }).click()
+      await dialog.getByRole('button', { name: 'Add variable' }).click()
       await addPromise
 
       const row = page.locator(`[data-testid="custom-env-var-row"][data-env-var-key="${envKey}"]`)
@@ -568,10 +572,8 @@ test.describe('Settings validation errors', () => {
     await openSettings(page)
     await goToTab(page, 'runtime')
 
-    // Memory dropdown is disabled when agents are running — skip if disabled
     const memoryTrigger = page.locator('#memory-limit')
-    const isDisabled = await memoryTrigger.isDisabled()
-    test.skip(isDisabled, 'Memory dropdown is disabled because agents are running')
+    await skipIfAgentsRunning(page)
 
     await memoryTrigger.click()
 
@@ -587,14 +589,14 @@ test.describe('Settings validation errors', () => {
     await goToTab(page, 'runtime')
 
     // Clear the agent image
-    const imageInput = page.locator('#agent-image')
-    await imageInput.fill('')
+    await pickSelectOption(page, 'agent-image', 'Custom…')
+    await page.getByLabel('Custom agent image').fill('')
 
     // Error message should appear
     await expect(page.getByText('Agent image is required.')).toBeVisible()
 
     // Save button should be disabled
-    const saveBtn = page.getByRole('button', { name: 'Save' })
+    const saveBtn = page.getByRole('button', { name: 'Apply' })
     await expect(saveBtn).toBeVisible()
     await expect(saveBtn).toBeDisabled()
   })
@@ -603,13 +605,11 @@ test.describe('Settings validation errors', () => {
     await openSettings(page)
     await goToTab(page, 'runtime')
 
-    // CPU dropdown is disabled when agents are running — skip if disabled
     const cpuTrigger = page.locator('#cpu-limit')
-    const isDisabled = await cpuTrigger.isDisabled()
-    test.skip(isDisabled, 'CPU dropdown is disabled because agents are running')
+    await skipIfAgentsRunning(page)
 
     // Initially no save button (no changes)
-    await expect(page.getByRole('button', { name: 'Save' })).not.toBeVisible()
+    await expect(page.getByRole('button', { name: 'Apply' })).not.toBeVisible()
 
     // Capture the current selection text ("1 core", "2 cores", etc.) and pick
     // a different option from the dropdown.
@@ -620,32 +620,32 @@ test.describe('Settings validation errors', () => {
     await page.getByRole('option', { name: targetOption }).click()
 
     // Save and Reset buttons should now appear
-    await expect(page.getByRole('button', { name: 'Save' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Apply' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Reset' })).toBeVisible()
 
     // Click Reset — buttons should disappear, value restored
     await page.getByRole('button', { name: 'Reset' }).click()
     await expect(cpuTrigger).toHaveText(originalText)
-    await expect(page.getByRole('button', { name: 'Save' })).not.toBeVisible()
+    await expect(page.getByRole('button', { name: 'Apply' })).not.toBeVisible()
   })
 
   test('handles API save failure gracefully', async ({ page }) => {
     await openSettings(page)
     await goToTab(page, 'runtime')
 
-    // CPU dropdown is disabled when agents are running — skip if disabled
     const cpuTrigger = page.locator('#cpu-limit')
-    test.skip(await cpuTrigger.isDisabled(), 'CPU dropdown is disabled because agents are running')
+    await skipIfAgentsRunning(page)
 
     // Make a change so Save button appears — pick an option different from the current one
     const originalText = (await cpuTrigger.textContent())?.trim() ?? ''
     const targetOption = originalText.startsWith('4') ? '2 cores' : '4 cores'
     await cpuTrigger.click()
     await page.getByRole('option', { name: targetOption }).click()
-    await expect(page.getByRole('button', { name: 'Save' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Apply' })).toBeVisible()
 
     // Intercept the next PUT request to simulate server error
-    await page.route('**/api/settings', async (route) => {
+    const settingsRoute = (url: URL) => url.pathname === '/api/settings'
+    await page.route(settingsRoute, async (route) => {
       if (route.request().method() === 'PUT') {
         await route.fulfill({
           status: 500,
@@ -658,13 +658,13 @@ test.describe('Settings validation errors', () => {
     })
 
     // Click Save
-    await page.getByRole('button', { name: 'Save' }).click()
+    await page.getByRole('button', { name: 'Apply' }).click()
 
     // Error message should appear in the form
     await expect(page.getByText('Simulated server error')).toBeVisible()
 
     // Remove the route intercept so subsequent tests work
-    await page.unroute('**/api/settings')
+    await page.unroute(settingsRoute)
   })
 })
 

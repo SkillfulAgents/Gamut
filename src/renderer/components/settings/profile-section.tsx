@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -14,34 +14,12 @@ import { authClient } from '@renderer/lib/auth-client'
 import { useChangePasswordSchema } from '@renderer/lib/password-utils'
 import { cn } from '@shared/lib/utils'
 import { ProfilePhoto } from './profile-photo'
+import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 // Shared with the Account tab's other sections so this card looks native there.
-const CARD_CLASS = 'rounded-card border bg-background divide-y divide-border/50 overflow-hidden'
-const SECTION_HEADING = 'text-xs font-medium text-muted-foreground px-1'
 const VALUE_CLASS = 'text-xs text-muted-foreground truncate max-w-[260px]'
 const FIELD_CLASS = 'h-8 text-xs w-full md:w-[260px]'
 
-interface SettingRowProps {
-  name: string
-  subtitle?: ReactNode
-  right: ReactNode
-}
-
-function SettingRow({ name, subtitle, right }: SettingRowProps) {
-  return (
-    <div className="py-3 px-4">
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-medium truncate">{name}</div>
-          {subtitle && (
-            <div className="text-[11px] text-muted-foreground mt-0.5">{subtitle}</div>
-          )}
-        </div>
-        <div className="flex items-center gap-2 shrink-0">{right}</div>
-      </div>
-    </div>
-  )
-}
 
 interface FieldRowProps {
   id: string
@@ -61,7 +39,7 @@ function FieldRow({ id, label, error, requestError, children }: FieldRowProps) {
   return (
     <div className="py-3 px-4">
       <div className="flex flex-col items-stretch gap-3 md:flex-row md:items-center">
-        <label htmlFor={id} className="min-w-0 flex-1 text-xs font-medium truncate block cursor-default">
+        <label htmlFor={id} className="min-w-0 flex-1 text-xs font-normal truncate block cursor-default">
           {label}
         </label>
         <div className="flex items-center gap-2 w-full md:w-auto">{children}</div>
@@ -91,11 +69,33 @@ function NameRow({ currentName }: { currentName: string }) {
     register,
     handleSubmit,
     reset,
+    getValues,
+    setValue,
     formState: { errors, isSubmitting, isDirty },
   } = useForm<NameValues>({
     resolver: zodResolver(nameSchema),
     defaultValues: { name: currentName },
   })
+
+  // The name Save compares the field against. Every reset goes through here.
+  const baseline = useRef(currentName)
+  const rebaseline = useCallback((name: string) => {
+    baseline.current = name
+    reset({ name })
+  }, [reset])
+
+  // The session's name can change while the row is up: when the session
+  // catches up with a save made here, or when the user is renamed elsewhere.
+  // It becomes the baseline, and the field's value unless someone is typing:
+  // a draft stays, and stays a draft, so a session that lands mid-edit does
+  // not throw the edit away.
+  useEffect(() => {
+    if (currentName === baseline.current) return
+    const typed = getValues('name')
+    const typing = typed !== baseline.current
+    rebaseline(currentName)
+    if (typing && typed !== currentName) setValue('name', typed, { shouldDirty: true })
+  }, [currentName, getValues, rebaseline, setValue])
 
   async function onSubmit(data: NameValues) {
     setRequestError(null)
@@ -106,7 +106,7 @@ function NameRow({ currentName }: { currentName: string }) {
         return
       }
       // Re-baseline the form so Save disables again until the next edit.
-      reset({ name: data.name })
+      rebaseline(data.name)
       toast.success('Name updated')
     } catch {
       setRequestError('Failed to update name')
@@ -232,7 +232,7 @@ function PasswordRow() {
     <SettingRow
       name="Password"
       right={
-        <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        <Button size="sm" variant="soft" onClick={() => setOpen(true)}>
           Change password
         </Button>
       }
@@ -257,19 +257,18 @@ export function ProfileSection() {
     authConfig.allowLocalAuth
 
   return (
-    <div className="space-y-2">
-      <h3 className={SECTION_HEADING}>Profile & Login</h3>
-      <div className={CARD_CLASS}>
+    <SettingsSection title="Profile & login">
+      <SettingsCard>
         <ProfilePhoto />
         <SettingRow
           name="Email"
           right={<span className={VALUE_CLASS}>{user?.email ?? '—'}</span>}
         />
-        {/* Keyed on the session's name so a refreshed session re-baselines the
-            form instead of leaving a stale default in the field. */}
-        <NameRow key={user?.name ?? ''} currentName={user?.name ?? ''} />
+        {/* Keyed on the user, not the name: the row follows a renamed session
+            itself, keeping a draft, where a remount would discard it. */}
+        <NameRow key={user?.id ?? ''} currentName={user?.name ?? ''} />
         {showChangePassword ? <PasswordRow /> : null}
-      </div>
-    </div>
+      </SettingsCard>
+    </SettingsSection>
   )
 }

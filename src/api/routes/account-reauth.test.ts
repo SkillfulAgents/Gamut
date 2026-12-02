@@ -1,3 +1,5 @@
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
+import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 import Database from 'better-sqlite3'
@@ -34,6 +36,7 @@ vi.mock('@shared/lib/container/container-host', () => ({
       dispose: () => {},
       getCachedInfo: () => ({ status: 'running' }),
       getHealthWarnings: () => [],
+      getMissingDrives: () => [],
       isStale: () => false,
       idleSince: () => null,
       ensureRunning: async () => {},
@@ -56,11 +59,11 @@ vi.mock('@shared/lib/utils/file-storage', () => ({ resolveAgentId: vi.fn() }))
 vi.mock('@shared/lib/proxy/token-store', () => ({ validateProxyToken: vi.fn() }))
 
 import accountReauth from './account-reauth'
-import { accountReauthManager } from '@shared/lib/proxy/account-reauth-manager'
-import { agentRegistry } from '@shared/lib/agent-actor'
-import { userInputRequestManager } from '@shared/lib/tools/requests/request-manager'
+import { accountReauthManager } from '@shared/lib/agent-actor/testing/routers/account-reauth-manager'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
+import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
 
-type TestEnv = { Variables: { user: { id: string }; agentId: string } }
+type TestEnv = { Variables: { user: { id: string }; agentId: string; agentRecord: ReturnType<typeof agentFixture> } }
 let app: Hono<TestEnv>
 
 function account(id: string, userId: string, status: 'active' | 'expired' = 'active', toolkitSlug = 'slack') {
@@ -96,10 +99,11 @@ function replace(requestId: string, accountIds = ['mine'], agentSlug = 'shared-a
   })
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   sqlite = new Database(':memory:')
   testDb = drizzle(sqlite, { schema })
   migrate(testDb, { migrationsFolder: 'src/shared/lib/db/migrations' })
+  await seedAgents(testDb, 'shared-agent', 'other-agent')
   currentUserId = 'member'
   authMode = true
   syncEnvironment.mockReset().mockResolvedValue(true)
@@ -130,6 +134,7 @@ beforeEach(() => {
   app.use('/api/agents/:id/*', async (c, next) => {
     c.set('user', { id: currentUserId })
     c.set('agentId', c.req.param('id'))
+    c.set('agentRecord', agentFixture(c.req.param('id')))
     await next()
   })
   app.route('/api/agents', accountReauth)

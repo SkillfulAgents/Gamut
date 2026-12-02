@@ -201,3 +201,22 @@ describe('text comments', () => {
     expect(describeAnchor(page)).toBe('Page 3')
   })
 })
+
+describe('workbook range pins', () => {
+  it('pins the visible part of a wide cell below a frozen row and hides it once covered', () => {
+    const canvas = document.createElement('canvas')
+    const host = box([100, 100, 400, 300])
+    canvas.getBoundingClientRect = host.getBoundingClientRect
+    const pin = { row: 6, col: 1 }
+    let frozenBottom = 124
+    const surface: CommentSurface = { sheetRange: { host, viewer: {
+      canvasElement: canvas, selectionState: null, sheetNames: ['Notes'], sheetIndex: 0,
+      getCellViewportRect: () => ({ x: 40, y: -10, width: 900, height: 70 }),
+      getCellAt: (_x, y) => y < frozenBottom ? { row: 1, col: 1 } : pin,
+    } } }
+    const anchor = { kind: 'sheetRange' as const, sheet: 'Notes', range: 'A6', pin }
+    expect(locateAnchor(surface, anchor, false)).toEqual([{ host, x: 97.5, y: 100 * 50 / 300 }])
+    frozenBottom = 165
+    expect(locateAnchor(surface, anchor, false)).toEqual([])
+  })
+})

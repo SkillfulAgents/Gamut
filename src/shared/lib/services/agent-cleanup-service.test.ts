@@ -1,3 +1,4 @@
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { backgroundSettled } from '@shared/lib/background'
@@ -56,6 +57,7 @@ describe('agent-cleanup-service', () => {
     const migrationsFolder = path.join(process.cwd(), 'src/shared/lib/db/migrations')
     migrate(testDb, { migrationsFolder })
 
+    await seedAgents(testDb, 'test-agent', 'other-agent')
     vi.clearAllMocks()
     mockIsPlatformComposioActive.mockReturnValue(true)
   })

@@ -1,3 +1,5 @@
+import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
+import '@shared/lib/agent-actor/local-agent-registry'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import path from 'node:path'
 import Database from 'better-sqlite3'
@@ -123,7 +125,7 @@ describe('home-card-health-service', () => {
     ])
 
     const result = await buildHomeCardHealth({
-      agentSlugs: ['agent-a', 'agent-without-charts'],
+      agents: [agentFixture('agent-a'), agentFixture('agent-without-charts')],
       days: 7,
       now: NOW,
       tzOffsetMinutes: 0,
@@ -161,7 +163,7 @@ describe('home-card-health-service', () => {
 
   it('short-circuits an empty visible-agent scope', async () => {
     const result = await buildHomeCardHealth({
-      agentSlugs: [],
+      agents: [],
       days: 14,
       now: NOW,
     })

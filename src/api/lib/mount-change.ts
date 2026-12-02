@@ -1,10 +1,10 @@
-import { containerHost } from '@shared/lib/agent-actor'
-import { agentRegistry } from '@shared/lib/agent-actor/registry'
-import { agentsWithVolume, getMounts } from '@shared/lib/services/mount-service'
+import { agentsHoldingDrives } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor/agent-catalog'
+import { agentsWithVolume, getMounts, listVolumes } from '@shared/lib/services/mount-service'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 
 async function invalidate(agentSlug: string, restart?: boolean): Promise<void> {
-  if (await agentRegistry.get(agentSlug).container.invalidate({ restart }) === 'marked-stale') {
+  if (await (await agents.require(agentSlug)).container.invalidate({ restart }) === 'marked-stale') {
     globalFeed.publish({ type: 'agent_updated', agentSlug })
   }
 }
@@ -27,16 +27,21 @@ async function markStale(slugs: string[]): Promise<void> {
 export async function afterVolumeChange(volumeId: string): Promise<void> {
   globalFeed.publish({ type: 'volume_attention_changed' })
   try {
-    const holding = new Set(containerHost.getAgentIdsHoldingDrives())
+    const holding = new Set(await agentsHoldingDrives())
     await markStale((await agentsWithVolume(volumeId)).filter(slug => holding.has(slug)))
   } catch (error) {
     console.error('[volumes] Could not find the agents a drive change reached:', error)
   }
 }
 
+/** A reconnected account can bring back a drive a running agent started without. Reading the agents' drives again tells them. */
+export async function recheckAgentDrives(): Promise<void> {
+  await Promise.all((await agentsHoldingDrives()).map((slug) => listVolumes(slug)))
+}
+
 /** Each agent's drives, or null for one that could not be read, which is then left out rather than the rest. */
 async function heldMounts(options?: { orStarting?: boolean }): Promise<Map<string, string | null>> {
-  const slugs = containerHost.getAgentIdsHoldingDrives(options)
+  const slugs = await agentsHoldingDrives(options)
   const reads = await Promise.allSettled(slugs.map(async slug => JSON.stringify(await getMounts(slug))))
   return new Map(reads.map((read, i) => {
     if (read.status === 'fulfilled') return [slugs[i], read.value]

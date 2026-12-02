@@ -7,7 +7,7 @@ import { requestBodyPreview } from '@shared/lib/proxy/review-display'
 import { isPreviewableContentType } from '@shared/lib/proxy/body-translation'
 import { canonicalizeTargetPath, rawRouteTail } from '@shared/lib/proxy/target-path'
 import { resolveApiPolicy } from '@shared/lib/proxy/policy-resolver'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { withUserReason } from '@shared/lib/proxy/user-reason'
 import { awaitReauth } from '@shared/lib/proxy/reauth-request'
 import { getAccountProviderByName } from '@shared/lib/account-providers'
@@ -163,7 +163,7 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
     | { ok: false; reason: 'timeout' | 'dismissed' | 'missing' | 'inactive'; dismissReason?: string }
 
   const holdForReauth = async (status: 'expired' | 'revoked'): Promise<ReauthResult> => {
-    const wait = await awaitReauth(agentRegistry.get(agentSlug).inputs.accountReauth, {
+    const wait = await awaitReauth((await agents.require(agentSlug)).inputs.accountReauth, {
       accountId,
       toolkit: account!.toolkitSlug,
       accountStatus: status,
@@ -301,8 +301,30 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
     }, 403)
   }
 
+  // 3.55 "Allow for this session": a grant of the calling session stands in
+  // for the review the policy asks for. It is read as the policy's own answer,
+  // so a proxy rule that requires review still holds the request. A check
+  // that fails leaves the request to its card.
+  const allowedForSession = async (policy: typeof policyResult): Promise<boolean> => {
+    if (policy.decision !== 'review' || !callerSessionId) return false
+    try {
+      return await (await agents.require(agentSlug)).inputs.reviews.sessionAllows({
+        callerSessionId,
+        kind: 'api',
+        targetId: accountId,
+        scopes: policy.matchedScopes,
+        ambiguous: policy.endpointAmbiguous === true,
+      })
+    } catch (grantError) {
+      console.warn('[proxy] Session grant check failed, leaving the request to review:', grantError)
+      return false
+    }
+  }
+  const sessionGranted = await allowedForSession(policyResult)
+  const policyOutcome: 'allow' | 'review' = sessionGranted ? 'allow' : policyResult.decision
+
   // Track the precise outcome for audit logging
-  let resolvedPolicyDecision: string = policyResult.decision // 'allow' or 'review'
+  let resolvedPolicyDecision: string = sessionGranted ? 'allowed_for_session' : policyResult.decision // 'allow', 'allowed_for_session' or 'review'
 
   // 3.6 Proxy rules: a require rule can send an allowed request to review; an
   // allow rule can move a reviewed request to allow.
@@ -322,12 +344,12 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
       body: await readBody(),
     }),
   )
-  const ruleGate = await runRules(policyResult.decision)
+  const ruleGate = await runRules(policyOutcome)
   const ruleAudit = {
     ruleVersionId: decidingRuleVersionId(ruleGate),
     ruleOutcomes: auditRuleOutcomes(ruleGate.evaluations),
   }
-  if (ruleGate.unavailable && policyResult.decision === 'allow') {
+  if (ruleGate.unavailable && policyOutcome === 'allow') {
     // No one can tell whether a require rule would hold this request. Answer
     // now so the agent can retry, rather than parking an allowed request on
     // a review card for minutes.
@@ -351,7 +373,7 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
     const ruleOutcomes = reviewRuleOutcomes(ruleGate.evaluations)
     const rules = reportedRules(ruleGate)
     try {
-      const reviews = agentRegistry.get(agentSlug).inputs.reviews
+      const reviews = (await agents.require(agentSlug)).inputs.reviews
       const review = await awaitReview(reviews, (raise) => reviews.request({
         accountId,
         reviewType: 'api',
@@ -372,7 +394,7 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
         reevaluate: async () => {
           const policy = await resolvePolicy()
           if (policy.decision === 'block') return 'deny'
-          const gate = await runRules(policy.decision)
+          const gate = await runRules(await allowedForSession(policy) ? 'allow' : policy.decision)
           return gate.unavailable ? 'review' : gate.decision
         },
       })
@@ -407,8 +429,8 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
     }
   }
 
-  // resolvedPolicyDecision is now 'allow' (auto), 'allowed_by_rule' or
-  // 'approved_by_user' (manual)
+  // resolvedPolicyDecision is now 'allow' (auto), 'allowed_for_session',
+  // 'allowed_by_rule' or 'approved_by_user' (manual)
 
   // Audit helper: curried with all the context fields shared by every
   // post-policy audit entry. Caller supplies only what varies (statusCode,

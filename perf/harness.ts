@@ -77,7 +77,7 @@ export async function bootPerfApp(profileName: keyof typeof PROFILES): Promise<P
   registerAllAccountProviders()
   const { Hono: HonoCtor } = await import('hono')
   const agentsRouter = (await import('@/api/routes/agents')).default
-  const { agentRegistry } = await import('@shared/lib/agent-actor')
+  const { releaseAgentHandle } = await import('@shared/lib/agent-actor/registry')
 
   const app = new HonoCtor()
   app.route('/api/agents', agentsRouter)
@@ -86,7 +86,7 @@ export async function bootPerfApp(profileName: keyof typeof PROFILES): Promise<P
   // dropping the actor drops it, and the next request builds a fresh handle
   // (no I/O) that has to look at the directory again.
   const restartActors = async () => {
-    await Promise.all(seeded.agentSlugs.map((slug) => agentRegistry.evict(slug)))
+    await Promise.all(seeded.agentSlugs.map(releaseAgentHandle))
   }
 
   // One throwaway request, unmeasured: pays Hono's first-request setup and

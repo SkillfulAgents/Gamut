@@ -1086,7 +1086,7 @@ describe('MessageItem', () => {
       report(frame.contentWindow, 240)
       expect(frame.style.height).toBe('240px')
       report(frame.contentWindow, 50_000)
-      expect(frame.style.height).toBe('1200px')
+      expect(frame.style.height).toBe('3000px')
     })
 
     it('does not grow for content that follows the frame height, but still shrinks', () => {

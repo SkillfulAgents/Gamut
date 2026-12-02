@@ -1,3 +1,4 @@
+// @libsql-must-pass
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
@@ -9,7 +10,7 @@ let handle: TestDatabase
 let testDb: AppDatabase
 vi.mock('@shared/lib/db', () => ({ get db() { return testDb } }))
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
-vi.mock('@shared/lib/agent-actor', () => ({ agentCatalog: { get: vi.fn(async () => ({ slug: 'agent', name: 'Ada', avatar: { color: 'tonal-blue', shape: 'hexagon' } })) } }))
+vi.mock('@shared/lib/agent-actor', () => ({ agents: { get: vi.fn(async () => ({ slug: 'agent', name: 'Ada', avatar: { color: 'tonal-blue', shape: 'hexagon' } })) } }))
 const { createMeeting, mintParticipantToken, setMeetingSession, transitionMeeting } = await import('@shared/lib/meeting-integrations/store')
 const { meetingRoster } = await import('@shared/lib/meeting-integrations/roster')
 const { meetingSpeakersKey } = await import('@shared/lib/meeting-integrations/transcript-speakers')

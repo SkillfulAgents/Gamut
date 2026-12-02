@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { ApiAgentWidget } from '@shared/lib/widgets/widget-schema'
+import { underActorTransport } from '@shared/lib/agent-actor/testing/via-test-transport'
+
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-1'))
 
 const mocks = vi.hoisted(() => ({
   listWidgets: vi.fn<() => Promise<ApiAgentWidget[]>>(),
@@ -34,7 +38,7 @@ vi.mock('@shared/lib/notifications/global-feed', () => ({
 }))
 
 const { widgetRefreshService } = await import('./widget-refresh-service')
-const { agentRegistry } = await import('@shared/lib/agent-actor')
+const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
 
 const AGENT = 'agent-1'
 
@@ -145,11 +149,13 @@ describe('widgetRefreshService', () => {
   it('a failed script asks the agent to fix it; a clean run does not', async () => {
     mocks.clientFetch.mockResolvedValue(okResponse(snapshot({ lastError: 'Refresh script failed (exit code 1): boom' })))
     await widgetRefreshService.refreshWidget(AGENT, 'macros', { wake: false, reason: 'after-run' })
-    expect(mocks.openRepair).toHaveBeenCalledWith(AGENT, 'macros', 'Refresh script failed (exit code 1): boom')
+    // The host asks, from the actor's event, so the ask follows the refresh's answer.
+    await vi.waitFor(() => expect(mocks.openRepair).toHaveBeenCalledWith(AGENT, 'macros', 'Refresh script failed (exit code 1): boom'))
 
     mocks.openRepair.mockClear()
     mocks.clientFetch.mockResolvedValue(okResponse(snapshot()))
     await widgetRefreshService.refreshWidget(AGENT, 'other', { wake: false, reason: 'after-run' })
+    await flush()
     expect(mocks.openRepair).not.toHaveBeenCalled()
   })
 
@@ -172,7 +178,9 @@ describe('widgetRefreshService', () => {
     expect(await widgetRefreshService.isRefreshing(AGENT, 'macros')).toBe(false)
   })
 
-  it('a call arriving while a refresh completes joins it instead of running the script again', async () => {
+  // Only a caller in the actor's own process can arrive in this window: it is inside the actor,
+  // which ends the refresh itself. A call across a wire lands after it, and starts the next refresh.
+  it.skipIf(underActorTransport)('a call arriving while a refresh completes joins it instead of running the script again', async () => {
     // The second caller asks in the window between the container answering
     // and the refresh being recorded as over: start-or-join is one step.
     let second: Promise<unknown> | undefined
@@ -188,6 +196,23 @@ describe('widgetRefreshService', () => {
     await vi.waitFor(() => expect(second).toBeDefined())
     expect(await second).toEqual(first)
     expect(mocks.clientFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it("the agent's actor runs a refresh it is asked to start: in flight at once, and over when the container answers, with nobody waiting on it", async () => {
+    let answer!: (response: Response) => void
+    mocks.clientFetch.mockReturnValue(new Promise<Response>((resolve) => { answer = resolve }))
+    const widgets = agentRegistry.get(AGENT).widgets
+
+    await widgets.startRefresh('macros', { wake: true, reason: 'stale' })
+    expect(await widgets.refreshing()).toEqual(['macros'])
+    // Asked again while it runs: nothing more starts.
+    await widgets.startRefresh('macros', { wake: true, reason: 'stale' })
+
+    answer(okResponse(snapshot()))
+    await vi.waitFor(async () => expect(await widgets.refreshing()).toEqual([]))
+    expect(mocks.clientFetch).toHaveBeenCalledTimes(1)
+    expect(mocks.publishGlobal).toHaveBeenCalledWith(expect.objectContaining({ type: 'widget_snapshot_ready', agentSlug: AGENT, widgetSlug: 'macros' }))
+    expect(Object.keys(await widgets.refreshedAt())).toEqual(['macros'])
   })
 
   it('refreshStale starts only stale widgets and throttles repeat sweeps', async () => {

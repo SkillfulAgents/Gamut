@@ -839,15 +839,19 @@ const PLATFORM_EXTRA_MODELS: ModelDefinition[] = [
     promptHints: GROK_BROWSER_TOOL_PROMPT_HINTS,
   },
   {
-    // Same route and limits as gemini-4-argon below; measured 2026-11-10:
-    // efforts low/medium/high only (xhigh/max 400). Listed first so it is the
-    // Google tab default, as Google's strongest model. The Google rows carry
-    // `strengthRank` in Google's own order (Carbon, Neon, then Argon and
-    // Hydrogen): Carbon's intro price is below Neon's, so price would misrank them.
+    // Bare id matches the platform proxy's gemini-* → gemini route (Gemini API
+    // OpenAI-compatible chat). Measured 2026-11-10: efforts low/medium/high
+    // only (xhigh/max 400, so the proxy caps them); no speed tier; the proxy
+    // drops server tools, so search and fetch need a Settings → Web vendor;
+    // images and PDFs are read. Listed first so it is the Google tab default,
+    // as Google's strongest model. The Google rows carry `strengthRank` in
+    // Google's own order (Carbon, Neon, Hydrogen).
     id: 'gemini-4-carbon',
     label: 'Gemini 4 Carbon',
     blurb: 'Google strongest model, served via Platform',
     family: 'gemini-carbon',
+    // Google redirects Gemini 4 Argon to Carbon from 2026-12-15.
+    familyAliases: ['gemini-argon'],
     isLatest: true,
     strengthRank: 1,
     isDefault: true,
@@ -856,12 +860,11 @@ const PLATFORM_EXTRA_MODELS: ModelDefinition[] = [
     supportsWebSearch: false,
     supportsWebFetch: false,
     supportsImageInput: true,
-    // Google intro rates through 2026-11-30 ($2 / $10, cache read 95% off).
     pricing: pricingFor('gemini-4-carbon'),
     contextWindow: 1_048_576,
   },
   {
-    // Same route as gemini-4-argon; measured 2026-11-18: efforts low through
+    // Same route as gemini-4-carbon; measured 2026-11-18: efforts low through
     // xhigh (max 400). Flat price across the 1M window.
     id: 'gemini-4-neon',
     label: 'Gemini 4 Neon',
@@ -878,36 +881,14 @@ const PLATFORM_EXTRA_MODELS: ModelDefinition[] = [
     contextWindow: 1_048_576,
   },
   {
-    // Bare id matches the platform proxy's gemini-* → gemini route (Gemini API
-    // OpenAI-compatible chat). Measured against gemini-4-argon on 2026-10-14:
-    // efforts are low/medium/high only (xhigh/max 400, so the proxy caps them);
-    // no speed tier is offered; the proxy drops server tools, so search and
-    // fetch need a Settings → Web vendor; images and PDFs are read.
-    id: 'gemini-4-argon',
-    label: 'Gemini 4 Argon',
-    blurb: 'Google flagship, served via Platform',
-    family: 'gemini-argon',
-    isLatest: true,
-    strengthRank: 3,
-    icon: 'gemini',
-    supportedEfforts: STANDARD_EFFORTS,
-    supportsWebSearch: false,
-    supportsWebFetch: false,
-    supportsImageInput: true,
-    // Google intro rates through 2026-11-30 ($2 / $10, cache read 95% off).
-    pricing: pricingFor('gemini-4-argon'),
-    // Unified input + output limit (ai.google.dev/gemini-api/docs/models/gemini-4-argon).
-    contextWindow: 1_048_576,
-  },
-  {
-    // Same route as gemini-4-argon; measured 2026-11-12: efforts low through
+    // Same route as gemini-4-carbon; measured 2026-11-12: efforts low through
     // xhigh (max 400). Flat price across the 1M window.
     id: 'gemini-4-hydrogen',
     label: 'Gemini 4 Hydrogen',
     blurb: 'Google fast model, served via Platform',
     family: 'gemini-hydrogen',
     isLatest: true,
-    strengthRank: 4,
+    strengthRank: 3,
     icon: 'gemini',
     supportedEfforts: XHIGH_EFFORTS,
     supportsWebSearch: false,

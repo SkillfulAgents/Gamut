@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { callHost, textResult, XAgentError } from './host-client'
 import { transcriptResultSchema } from './host-response-schemas'
 
-export const getSessionTranscriptTool = tool(
+export const makeGetSessionTranscriptTool = (getCallerSessionId: () => string) => tool(
   'get_agent_session_transcript',
   `Read the message transcript of a session belonging to another agent. Returns a status line ('running' | 'idle' | 'awaiting_input') followed by the messages.
 
@@ -27,7 +27,7 @@ If sync=true and the session is currently running, the tool waits up to ~2 minut
         sync: args.sync ?? false,
         ...(args.limit ? { limit: args.limit } : {}),
         ...(args.full_transcript ? { fullTranscript: true } : {}),
-      }, transcriptResultSchema)
+      }, transcriptResultSchema, { callerSessionId: getCallerSessionId() })
       const shown = data.messages.length
       const header = shown < data.total
         ? `status: ${data.status}\nmessages: showing last ${shown} of ${data.total}`

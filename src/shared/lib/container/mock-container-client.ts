@@ -1,3 +1,4 @@
+import { containerSessionOwner } from './agent-sessions-access'
 import { MessageNotAcceptedError } from './message-dispatch-error'
 import { getSettings } from '../config/settings'
 import { resolveSelectionHierarchyFrom, storedSelection } from '../llm-provider/connections'
@@ -23,7 +24,8 @@ import type {
 import type { ObserveUnexpectedDeathInput, RuntimeFatalKind, UnexpectedDeathPlan } from './runtime-death'
 import { resolveContainerModel } from './resolve-model'
 import { getAgentWorkspaceDir, getSessionJsonlPath, readJsonlFile } from '../utils/file-storage'
-import { reviewManager } from '../proxy/review-manager'
+import { awaitReview } from '../proxy/review-request'
+import { agents } from '../agent-actor/agent-catalog'
 import { matchScopes } from '../proxy/scope-matcher'
 import { withUserReason } from '../proxy/user-reason'
 import { db } from '../db'
@@ -1655,8 +1657,8 @@ export class ProxyReviewScenario implements MockScenario {
     setTimeout(() => background(async () => {
       await seedMockConnectedAccount(accountId)
       // Fire-and-forget — the promise resolves when the user decides
-      background(reviewManager.requestReview({
-        agentSlug,
+      const reviews = (await agents.require(agentSlug)).inputs.reviews
+      background(awaitReview(reviews, (raise) => reviews.request({
         accountId,
         callerSessionId,
         reviewType: 'api',
@@ -1666,7 +1668,7 @@ export class ProxyReviewScenario implements MockScenario {
         matchedScopes: this.matchedScopes,
         scopeDescriptions: this.scopeDescriptions,
         endpointDescription: matchScopes(this.toolkit, this.method, '/' + this.targetPath).endpointDescription,
-      }).then((review) => {
+      }, raise)).then((review) => {
         // Write JSONL and complete the session after the user decides
         client.writeJsonlEntry(sessionId, {
           type: 'user',
@@ -1735,8 +1737,8 @@ export class MixedPendingRequestsScenario implements MockScenario {
     // specs wait for all three cards independently.
     setTimeout(() => background(async () => {
       await seedMockConnectedAccount(accountId)
-      background(reviewManager.requestReview({
-        agentSlug,
+      const reviews = (await agents.require(agentSlug)).inputs.reviews
+      background(awaitReview(reviews, (raise) => reviews.request({
         accountId,
         reviewType: 'api',
         toolkit: 'slack',
@@ -1744,7 +1746,7 @@ export class MixedPendingRequestsScenario implements MockScenario {
         targetPath: 'api/chat.postMessage',
         matchedScopes: ['chat:write'],
         scopeDescriptions: { 'chat:write': 'Send messages to channels' },
-      }).catch(() => {
+      }, raise)).catch(() => {
         // Denied or timed out — the turn lifecycle is owned by the input
         // machinery, so nothing to do here.
       }), { name: 'mock-mixed-pending-requests-scenario.request-review' })
@@ -1806,12 +1808,14 @@ export class XAgentReviewScenario implements MockScenario {
 
     const capturedDelay = delay
     setTimeout(() => {
-      background(reviewManager.requestXAgentReview(
-        agentSlug,
-        this.targetAgentSlug,
-        this.targetAgentName,
-        this.operation,
-      ).then(({ decision }) => {
+      const review = agents.require(agentSlug).then(({ inputs: { reviews } }) =>
+        awaitReview(reviews, (raise) => reviews.requestXAgent({
+          targetAgentSlug: this.targetAgentSlug,
+          targetAgentName: this.targetAgentName,
+          operation: this.operation,
+        }, raise)),
+      )
+      background(review.then(({ decision }) => {
         client.writeJsonlEntry(sessionId, {
           type: 'user',
           message: { content: userMessage },
@@ -2622,6 +2626,13 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
       'src/index.ts\nsrc/utils.ts\nsrc/types.ts',
       'I found 3 TypeScript files.'
     )],
+    // As the container's browser_frame answers (agent-container/src/tools/browser.ts).
+    ['select frame', new ToolUseScenario(
+      'mcp__browser__browser_frame',
+      { target: '@e18' },
+      'Selected frame @e18 — https://js.stripe.com/v3/elements-inner-card.html?…. browser_snapshot, browser_read, browser_eval and browser_wait now act inside it; browser_frame("main") returns to the page.',
+      'I selected the card payment frame.'
+    )],
     // Mirrors the real formatter output (agent-container/src/tools/web/format-results.ts):
     // Links JSON contract line (title/url/published, optional favicon), then the numbered list.
     ['search web', new ToolUseScenario(
@@ -2817,7 +2828,7 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
   // written through the view SHADOWS instead of mutating the underlying
   // client — /browser/status (served by the map instance) would then always
   // read null. Static state is immune to view shadowing.
-  private static activeBrowserSessions = new Map<string, string>()
+  private static activeBrowserSessions = new Map<string, { sessionId: string; port: number }>()
   private sessions: Map<string, ContainerSession> = new Map()
   private streamCallbacks: Map<string, Set<(message: StreamMessage) => void>> = new Map()
   // Map from containerSessionId to our internal sessionId (which is the same as the API sessionId)
@@ -2876,16 +2887,16 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
     return this.config.agentId
   }
 
-  setActiveBrowserSession(sessionId: string | null): void {
-    if (sessionId === null) {
+  setActiveBrowserSession(browser: { sessionId: string; port: number } | null): void {
+    if (browser === null) {
       MockContainerClient.activeBrowserSessions.delete(this.config.agentId)
     } else {
-      MockContainerClient.activeBrowserSessions.set(this.config.agentId, sessionId)
+      MockContainerClient.activeBrowserSessions.set(this.config.agentId, browser)
     }
   }
 
   private get activeBrowserSessionId(): string | null {
-    return MockContainerClient.activeBrowserSessions.get(this.config.agentId) ?? null
+    return MockContainerClient.activeBrowserSessions.get(this.config.agentId)?.sessionId ?? null
   }
 
   /**
@@ -3217,7 +3228,7 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
     if (fetchPath === '/browser/status') {
       return new Response(JSON.stringify({
         active: this.activeBrowserSessionId !== null,
-        sessionId: this.activeBrowserSessionId,
+        sessionIds: this.activeBrowserSessionId ? [this.activeBrowserSessionId] : [],
       }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -3562,7 +3573,8 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
     }
   }
 
-  getWebSocketBaseUrl(port: number): string {
+  getWebSocketBaseUrl(port: number, path?: string): string {
+    if (path === '/browser/stream') port = MockContainerClient.activeBrowserSessions.get(this.config.agentId)?.port ?? port
     return `ws://127.0.0.1:${port}`
   }
 
@@ -3791,8 +3803,7 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
     const settings = await getSettings()
     const result: SendMessageResult = { llmDefault: Boolean(settings.llmDefault) }
     if (settings.llmDefault && !options?.preserveRuntime) {
-      const { agentRegistry } = await import('../agent-actor')
-      const actor = agentRegistry.get(this.config.agentId)
+      const actor = await containerSessionOwner(this.config)
       const metadata = options?.sessionMetadata !== undefined ? options.sessionMetadata : await actor.sessions.metadata(sessionId)
       const selected = await resolveSelectionHierarchyFrom(
         settings,

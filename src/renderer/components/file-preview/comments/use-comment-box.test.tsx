@@ -5,12 +5,17 @@ import { describe, expect, it, vi } from 'vitest'
 import { FilePreviewProvider, useFilePreview, type FileCommentContent } from '@renderer/context/file-preview-context'
 import { renderWithProviders as render } from '@renderer/test/test-utils'
 import { useCommentBox } from './use-comment-box'
-import type { CommentSurface } from './kinds'
+import type { CommentAnchor, CommentSurface } from './kinds'
 
 /** A viewer of one line of text, or of a whole file when `whole`, as the drawer's renderers set themselves up. */
-function Viewer({ name, whole = false, onAdd }: { name: string; whole?: boolean; onAdd?: (comment: FileCommentContent) => void }) {
+function Viewer({ name, whole = false, onAdd, resolveClick }: {
+  name: string
+  whole?: boolean
+  onAdd?: (comment: FileCommentContent) => void
+  resolveClick?: CommentSurface['resolveClick']
+}) {
   const ref = useRef<HTMLDivElement>(null)
-  const surface = useMemo<CommentSurface>(() => (whole ? {} : { text: { blocks: ref }, file: null }), [whole])
+  const surface = useMemo<CommentSurface>(() => ({ ...(whole ? {} : { text: { blocks: ref }, file: null }), resolveClick }), [whole, resolveClick])
   const { box } = useCommentBox(ref, surface, `/${name}.md`, 'agent', onAdd)
   const { commentsFor } = useFilePreview()
   return (
@@ -38,6 +43,34 @@ describe('useCommentBox with several viewers on a page', () => {
     fireEvent.keyDown(document.body, { key: 'c' })
     expect(within(screen.getByTestId('drawer')).getByText('Whole file')).toBeInTheDocument()
     expect(within(screen.getByTestId('card')).queryByPlaceholderText(BOX)).toBeNull()
+  })
+
+  it('opens only the newest resolved click and preserves typed feedback when moving it', async () => {
+    const replies: Array<(anchor: CommentAnchor) => void> = []
+    const resolveClick = () => new Promise<CommentAnchor>(resolve => replies.push(resolve))
+    const onAdd = vi.fn()
+    render(<FilePreviewProvider commentsEnabled><Viewer name="canvas" resolveClick={resolveClick} onAdd={onAdd} /></FilePreviewProvider>)
+    const file = screen.getByText('canvas line')
+    fireEvent.click(file)
+    fireEvent.click(file)
+    expect(replies).toHaveLength(2)
+    expect(screen.queryByPlaceholderText(BOX)).toBeNull()
+
+    await act(async () => replies[1]({ kind: 'text', quote: 'newest' }))
+    const box = screen.getByPlaceholderText(BOX)
+    fireEvent.change(box, { target: { value: 'Keep this feedback' } })
+    await act(async () => replies[0]({ kind: 'text', quote: 'outdated' }))
+    expect(screen.queryByText(/outdated/)).toBeNull()
+
+    fireEvent.click(file)
+    await act(async () => replies[2]({ kind: 'text', quote: 'new position' }))
+    expect(screen.getAllByPlaceholderText(BOX)).toHaveLength(1)
+    fireEvent.click(file)
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    await act(async () => replies[3]({ kind: 'text', quote: 'already submitted' }))
+    expect(screen.queryByPlaceholderText(BOX)).toBeNull()
+    expect(onAdd).toHaveBeenCalledOnce()
+    expect(onAdd).toHaveBeenCalledWith({ anchor: { kind: 'text', quote: 'new position' }, text: 'Keep this feedback' })
   })
 
   it('hands an added comment to onAdd, numbers none and keeps none in the file list', async () => {

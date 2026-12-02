@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { InMemoryFileOps } from '../agent-actor/testing/in-memory-file-ops'
 import { backgroundSettled } from '../background'
 
-vi.mock('../agent-actor', () => ({ agentRegistry: { get: vi.fn() } }))
+vi.mock('../agent-actor', () => ({ agents: { require: vi.fn() } }))
 vi.mock('../error-reporting', () => ({ captureException: vi.fn() }))
 
 const { MeetingScreenshotStore, SCREENSHOTS_PER_MEETING_MAX, meetingScreenshotsDir, screenshotFileName } = await import('./screenshots')

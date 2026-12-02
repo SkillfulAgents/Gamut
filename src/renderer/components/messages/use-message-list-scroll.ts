@@ -659,6 +659,29 @@ export function useMessageListScroll<T>(options: MessageListScrollOptions<T>) {
     }
   }, [])
 
+  // Near the top: reveal the next local chunk, or fetch the next API page.
+  // prevScrollHeightRef is only set when we know the DOM will grow (local
+  // expand, or fetchOlder about to prepend) so a failed/empty fetch cannot wedge.
+  // A failed or empty page is not asked for again at the same message count.
+  const loadedCount = visibleMessages.length
+  const failedAtCountRef = useRef<number | null>(null)
+  const loadAbove = useCallback((el: HTMLDivElement) => {
+    if (prevScrollHeightRef.current != null) return
+    if (hiddenCount > 0) {
+      prevScrollHeightRef.current = el.scrollHeight
+      setWindowSize((n) => n + LOAD_STEP)
+    } else if (hasOlder && !isFetchingOlder && fetchOlder) {
+      void fetchOlder(capturePrepend).then((added) => { failedAtCountRef.current = added ? null : loadedCount })
+    }
+  }, [hiddenCount, hasOlder, isFetchingOlder, fetchOlder, capturePrepend, loadedCount])
+  // A list too short to scroll never reaches handleScroll's near-top load.
+  // Locating a message owns paging.
+  const loadAboveIfShort = useCallback((el: HTMLDivElement) => {
+    if (failedAtCountRef.current === loadedCount || locateRef.current || el.clientHeight === 0 || el.scrollHeight > el.clientHeight) return
+    loadAbove(el)
+  }, [loadAbove, loadedCount])
+  const loadAboveIfShortRef = useRef(loadAboveIfShort)
+
   const handleScroll = useCallback((event: ReactUIEvent<HTMLDivElement>) => {
     const el = event.currentTarget
     const baseline = baselineRef.current
@@ -677,6 +700,11 @@ export function useMessageListScroll<T>(options: MessageListScrollOptions<T>) {
       baseline.clientHeight === el.clientHeight
     const upwardDelta = sizeStable ? Math.max(0, baseline.scrollTop - el.scrollTop) : 0
     const downwardDelta = baseline ? Math.max(0, el.scrollTop - baseline.scrollTop) : 0
+    const now = performance.now()
+    const inputBacked =
+      pointerDownRef.current ||
+      touchActiveRef.current ||
+      now - lastInputAtRef.current < INPUT_EVIDENCE_WINDOW_MS
 
     if (upwardDelta > 0) {
       // Stable geometry narrows the author to the reader or the engine itself
@@ -687,11 +715,6 @@ export function useMessageListScroll<T>(options: MessageListScrollOptions<T>) {
       // (rollbacks revert to stale-layout bottoms that fall between our
       // writes). Off that path it is a programmatic jump and is treated
       // exactly like the reader's.
-      const now = performance.now()
-      const inputBacked =
-        pointerDownRef.current ||
-        touchActiveRef.current ||
-        now - lastInputAtRef.current < INPUT_EVIDENCE_WINDOW_MS
       const trail = positionTrailRef.current
       let onTrail = false
       for (let i = 0; i < trail.length && !onTrail; i++) {
@@ -771,22 +794,12 @@ export function useMessageListScroll<T>(options: MessageListScrollOptions<T>) {
       scheduleTouchSettleRef.current?.()
     }
 
-    // Near the top: reveal the next local chunk, or fetch the next API page.
-    // prevScrollHeightRef is only set when we know the DOM will grow (local
-    // expand, or fetchOlder about to prepend) so a failed/empty fetch cannot wedge.
-    if (el.scrollTop < 200 && prevScrollHeightRef.current == null) {
-      if (hiddenCount > 0) {
-        prevScrollHeightRef.current = el.scrollHeight
-        setWindowSize((n) => n + LOAD_STEP)
-      } else if (hasOlder && !isFetchingOlder && fetchOlder) {
-        void fetchOlder(capturePrepend)
-      }
-    }
+    if (el.scrollTop < 200 && (inputBacked || failedAtCountRef.current !== loadedCount)) loadAbove(el)
 
     // Re-read rather than reuse the entry sample: reserve eating above may
     // have changed the spacer (and with it scrollHeight) inside this handler.
     rememberPosition()
-  }, [hiddenCount, hasOlder, isFetchingOlder, fetchOlder, capturePrepend, setBottomSpacerHeight, releaseFollow, engageFollow, rememberPosition])
+  }, [loadAbove, loadedCount, setBottomSpacerHeight, releaseFollow, engageFollow, rememberPosition])
 
   // After a scroll-up expansion adds older messages above the viewport, restore the
   // scroll position so the content the user was reading stays put (no jump).
@@ -841,6 +854,14 @@ export function useMessageListScroll<T>(options: MessageListScrollOptions<T>) {
       settle('landed')
     }
   }, [target, isFetchingOlder, visibleMessages.length, windowSize, hasOlder, onTargetSettled, fetchOlder, capturePrepend, releaseFollow, writeScrollTop, bottomInset, rememberPosition])
+
+  useLayoutEffect(() => {
+    loadAboveIfShortRef.current = loadAboveIfShort
+  }, [loadAboveIfShort])
+  // Passive, so it runs after the prepend restore (windowSize), the locate step and useMessages' mount reset.
+  useEffect(() => {
+    if (scrollRef.current) loadAboveIfShort(scrollRef.current)
+  }, [loadAboveIfShort, windowSize])
 
   const scrollToBottom = useCallback(() => {
     // Drop the turn reserve first so the trip's target is the true live edge,
@@ -950,6 +971,7 @@ export function useMessageListScroll<T>(options: MessageListScrollOptions<T>) {
     if (!content || !viewport || typeof ResizeObserver === 'undefined') return
     let lastWidth = viewport.clientWidth
     const observer = new ResizeObserver(() => {
+      loadAboveIfShortRef.current(viewport)
       const width = viewport.clientWidth
       const widthChanged = width !== lastWidth
       lastWidth = width
@@ -1070,7 +1092,11 @@ export function useMessageListScroll<T>(options: MessageListScrollOptions<T>) {
     lastInputAtRef.current = performance.now()
     if (event.deltaY < 0) {
       cancelGlide()
-      if (outer.scrollHeight <= outer.clientHeight + 1) return
+      if (outer.scrollHeight <= outer.clientHeight + 1) {
+        failedAtCountRef.current = null
+        loadAboveIfShortRef.current(outer)
+        return
+      }
       if (anchoredTurnRef.current && bottomSpacerHeightRef.current > 0) return
       if (followingRef.current) releaseFollow()
     } else if (event.deltaY > 0 && !followingRef.current) {
@@ -1082,10 +1108,17 @@ export function useMessageListScroll<T>(options: MessageListScrollOptions<T>) {
 
   const handleScrollKey = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
     const el = scrollRef.current
-    if (!el || el.scrollHeight <= el.clientHeight + 1) return
-    lastInputAtRef.current = performance.now()
+    if (!el) return
     const upward =
       UPWARD_SCROLL_KEYS.has(event.key) || (event.key === ' ' && event.shiftKey)
+    if (el.scrollHeight <= el.clientHeight + 1) {
+      if (upward) {
+        failedAtCountRef.current = null
+        loadAboveIfShortRef.current(el)
+      }
+      return
+    }
+    lastInputAtRef.current = performance.now()
     if (upward) {
       cancelGlide()
       if (anchoredTurnRef.current && bottomSpacerHeightRef.current > 0) return

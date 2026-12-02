@@ -6,6 +6,7 @@
  * Uses the REAL platform-attribution resolver against seeded rows; only the
  * upstream clients and token source are mocked.
  */
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as path from 'path'
 import Database from 'better-sqlite3'
@@ -160,6 +161,7 @@ describe('upstream teardown attribution (SUP-765)', () => {
     testSqlite.pragma('foreign_keys = ON')
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
+    await seedAgents(testDb, 'agent-1', 'doomed-agent')
   })
 
   afterEach(async () => {

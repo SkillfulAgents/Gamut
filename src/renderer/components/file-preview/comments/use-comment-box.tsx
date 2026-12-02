@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { createPortal } from 'react-dom'
 import { useFilePreview, type FileComment, type FileCommentContent } from '@renderer/context/file-preview-context'
 import { mediaKeyAction } from '../renderers/use-media-keys'
-import { locateAnchor, markerOf, placeMarkers, prepareAnchor, refineAnchor, resolveAnchor, type Placed } from './anchor'
+import { locateAnchor, markerOf, onPart, placeMarkers, prepareAnchor, refineAnchor, resolveAnchor, type Placed } from './anchor'
 import { CommentOverlay } from './comment-overlay'
 import { CommentPin } from './comment-pin'
 import type { AnchorKind, AnchorOf, CommentAnchor, CommentSurface } from './kinds'
@@ -128,16 +128,31 @@ export function useCommentBox(
     if (!latest.current.pending) begin(at ? [at, { on: 'elsewhere' }] : [{ on: 'elsewhere' }], false)
   }, [begin])
 
+  // A worker hit needs the geometry at dispatch, before resize or other bubbling handlers.
+  const captureClick = !!surface?.resolveClick
   useEffect(() => {
     if (!enabled) return
+    let generation = 0
     const inFile = (target: EventTarget | null): target is Element =>
       target instanceof Element && !!containerRef.current?.contains(target)
 
-    const onClick = (e: MouseEvent) => {
+    const onClick = async (e: MouseEvent) => {
+      const request = ++generation
       if (!inFile(e.target) || e.target.closest(OWN_UI)) return
       const at: PointerAt = { on: 'click', target: e.target, clientX: e.clientX, clientY: e.clientY }
-      if (latest.current.pending) refine(at, true)
-      else begin([at], false)
+      const surface = latest.current.surface
+      if (!surface?.resolveClick) {
+        if (latest.current.pending) refine(at, true)
+        else begin([at], false)
+        return
+      }
+      if (selectionIn(containerRef.current)) return
+      const anchor = onPart(surface, await surface.resolveClick(at))
+      if (!anchor || request !== generation) return
+      const pending = latest.current.pending
+      if (!pending) prepareAnchor(surface, anchor)
+      const rect = boxRect(surface, anchor, { on: 'elsewhere' })
+      setPending(pending ? { ...pending, anchor, rect } : { anchor, rect, chip: false, listen: false })
     }
     const onPointerMove = (e: PointerEvent | MouseEvent) => {
       pointer.current = inFile(e.target) ? { on: 'mouse', target: e.target, clientX: e.clientX, clientY: e.clientY } : null
@@ -160,6 +175,7 @@ export function useCommentBox(
     // Text selected here or the mouse over it takes the key first, in the capture phase, so of several viewers on a
     // page the one targeted wins over another's fallback, whichever mounted first.
     const onKeyDownTargeted = (e: KeyboardEvent) => {
+      generation++
       onCommentKey(e, () => {
         const selected = selectionIn(containerRef.current)
         return [...(selected ? [selected] : []), ...(pointer.current ? [pointer.current] : [])]
@@ -175,6 +191,7 @@ export function useCommentBox(
     }
     // The chip closes on any outside press, as a selection does. An open box never does.
     const onMouseDown = (e: MouseEvent) => {
+      generation++
       pressedInFile.current = e.button === 0 && inFile(e.target) && !e.target.closest(`button, a, ${OWN_UI}`)
         && getComputedStyle(e.target).userSelect !== 'none'
       if (latest.current.pending?.chip && !(e.target instanceof Element && e.target.closest('[data-comment-overlay]'))) setPending(null)
@@ -185,7 +202,7 @@ export function useCommentBox(
       const selected = selectionIn(containerRef.current)
       if (selected) begin([selected], false, true)
     })
-    window.addEventListener('click', onClick)
+    window.addEventListener('click', onClick, captureClick)
     window.addEventListener('pointermove', onPointerMove)
     window.addEventListener('pointerout', onPointerOut)
     window.addEventListener('keydown', onKeyDown)
@@ -193,15 +210,16 @@ export function useCommentBox(
     window.addEventListener('mousedown', onMouseDown)
     window.addEventListener('mouseup', onMouseUp)
     return () => {
+      generation++
       window.removeEventListener('mousedown', onMouseDown)
       window.removeEventListener('mouseup', onMouseUp)
-      window.removeEventListener('click', onClick)
+      window.removeEventListener('click', onClick, captureClick)
       window.removeEventListener('pointermove', onPointerMove)
       window.removeEventListener('pointerout', onPointerOut)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keydown', onKeyDownTargeted, true)
     }
-  }, [enabled, containerRef, begin, refine, close])
+  }, [enabled, containerRef, begin, boxRect, captureClick, close, refine])
 
   const comments = commentsFor(filePath, agentSlug)
   const box = enabled && surface && (

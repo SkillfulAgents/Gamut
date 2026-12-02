@@ -168,12 +168,14 @@ export const SkillsetConfigSchema = z.object({
 })
 
 /**
- * A path inside a skillset repository. The host joins it onto its own cache folder, and an
- * install record is a file in the agent's workspace that the agent can write, so a path that
- * is absolute or climbs out with `..` is refused where the record is read.
+ * A path inside a skillset repository. The host joins it onto its own cache folder. Install
+ * requests carry one from the caller, and an install record is a file in the agent's workspace
+ * that the agent can write, so a path that is absolute or climbs out with `..` is refused where
+ * the request or the record is read. So is a path through `.git`: the cache's git folder holds
+ * the clone's remote URL, which can carry a token for platform skillsets.
  */
-const RepoRelativePathSchema = z.string().refine(
-  (value) => !value.startsWith('/') && !value.includes('\\') && !/^[a-zA-Z]:/.test(value) && !value.split('/').includes('..'),
+export const RepoRelativePathSchema = z.string().refine(
+  (value) => !value.startsWith('/') && !value.includes('\\') && !/^[a-zA-Z]:/.test(value) && !value.split('/').some((part) => part === '..' || part.toLowerCase() === '.git'),
   { message: 'must be a relative path inside the skillset repository' },
 )
 
@@ -196,7 +198,7 @@ export const InstalledAgentMetadataSchema = z.object({
   skillsetId: z.string(),
   skillsetUrl: z.string(),
   agentName: z.string(),
-  agentPath: z.string(),
+  agentPath: RepoRelativePathSchema,
   installedVersion: z.string(),
   installedAt: z.string(),
   originalContentHash: z.string(),

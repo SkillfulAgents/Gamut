@@ -5,11 +5,22 @@ import {
   mergeCustomEnvVars,
   findReservedEnvVarKeys,
   customEnvVarsSchema,
+  secretNameError,
 } from './reserved-env-vars'
 
 describe('reserved-env-vars', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('secretNameError refuses reserved names and anything beyond letters, numbers and underscores', () => {
+    for (const name of ['GITHUB_TOKEN', 'github_token', 'AIRFLOW__CORE__FERNET_KEY', '_TOKEN']) {
+      expect(secretNameError(name)).toBeNull()
+    }
+    expect(secretNameError('PROXY_BASE_URL')).toMatch(/reserved runtime variable/)
+    for (const name of ['', ' ', 'MY KEY', 'A=B', 'FOO\nPROXY_BASE_URL=http://x']) {
+      expect(secretNameError(name)).toMatch(/only letters, numbers and underscores/)
+    }
   })
 
   it('reserves the full set of runtime keys', () => {

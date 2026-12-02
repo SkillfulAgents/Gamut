@@ -11,7 +11,7 @@
  * before the send loses nothing.
  */
 
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { background } from '@shared/lib/background'
@@ -53,7 +53,7 @@ export async function deliverSessionWake(
 
   // A task never changes agents, so the caller's copy names the one that
   // holds the claim. Cross-restart duplication is the lastWake guard's.
-  const locks = agentRegistry.get(staleTask.agentSlug).locks
+  const locks = (await agents.require(staleTask.agentSlug)).locks
   const claimKey = `wake:${staleTask.id}`
   const claim = await locks.tryAcquire(claimKey)
   if (!claim) {
@@ -67,7 +67,7 @@ export async function deliverSessionWake(
     if (!task || (task.status !== 'pending' && task.status !== 'paused')) {
       return { outcome: 'not-pending', status: task?.status ?? 'missing' }
     }
-    const actor = agentRegistry.get(task.agentSlug)
+    const actor = await agents.require(task.agentSlug)
 
     // Session-exists guard: the wake outlives most session lifecycles, so the
     // target may have been deleted while sleeping.

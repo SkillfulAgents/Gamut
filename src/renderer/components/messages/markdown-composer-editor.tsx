@@ -50,6 +50,8 @@ export interface MarkdownComposerEditorProps {
   onChange: (value: string) => void
   onKeyDown?: (event: KeyboardEvent, view: EditorView) => void
   placeholder: string
+  /** The editor's accessible name, where the placeholder is not one (a page's field, read-only to some). Defaults to the placeholder. */
+  ariaLabel?: string
   disabled?: boolean
   autoFocus?: boolean
   dataTestId?: string
@@ -896,13 +898,13 @@ function buildComposerDecorationsPlugin(
   })
 }
 
-function setEditorA11yState(view: EditorView, placeholder: string, disabled: boolean) {
+function setEditorA11yState(view: EditorView, placeholder: string, disabled: boolean, ariaLabel = placeholder) {
   const isEmpty = view.state.doc.childCount === 1
     && view.state.doc.firstChild?.type.name === 'paragraph'
     && view.state.doc.firstChild.content.size === 0
   view.dom.dataset.empty = String(isEmpty)
   view.dom.dataset.placeholder = placeholder
-  view.dom.setAttribute('aria-label', placeholder)
+  view.dom.setAttribute('aria-label', ariaLabel)
   view.dom.setAttribute('aria-disabled', String(disabled))
   view.dom.setAttribute('placeholder', placeholder)
 }
@@ -921,6 +923,7 @@ export function MarkdownComposerEditor({
   onChange,
   onKeyDown,
   placeholder,
+  ariaLabel,
   disabled = false,
   autoFocus = false,
   dataTestId,
@@ -944,6 +947,7 @@ export function MarkdownComposerEditor({
     onKeyDown,
     value,
     placeholder,
+    ariaLabel,
     disabled,
     potentialSecrets,
     chipContext,
@@ -964,6 +968,7 @@ export function MarkdownComposerEditor({
     onKeyDown,
     value,
     placeholder,
+    ariaLabel,
     disabled,
     potentialSecrets,
     chipContext,
@@ -1094,7 +1099,7 @@ export function MarkdownComposerEditor({
         // The link card closes on an edit or when the caret leaves every link. A click opens it before the caret moves there.
         const leavesLink = tr.docChanged || (tr.selectionSet && !isInLink(nextState, nextState.selection.head))
         if (leavesLink) setLinkCard(null)
-        setEditorA11yState(view, latestRef.current.placeholder, latestRef.current.disabled)
+        setEditorA11yState(view, latestRef.current.placeholder, latestRef.current.disabled, latestRef.current.ariaLabel)
         if (tr.docChanged || tr.selectionSet) updatePick(nextState)
         if (!tr.docChanged) return
         const markdown = serializeComposerMarkdown(nextState.doc)
@@ -1139,7 +1144,7 @@ export function MarkdownComposerEditor({
 
     viewRef.current = view
     editorViews.set(view.dom, view)
-    setEditorA11yState(view, latestRef.current.placeholder, latestRef.current.disabled)
+    setEditorA11yState(view, latestRef.current.placeholder, latestRef.current.disabled, latestRef.current.ariaLabel)
     onEditorElement?.(view.dom as HTMLDivElement)
     if (autoFocus) requestAnimationFrame(() => view.focus())
 
@@ -1166,16 +1171,16 @@ export function MarkdownComposerEditor({
     lastMarkdownRef.current = value
     // The redraw detaches the link the card points at.
     setLinkCard(null)
-    setEditorA11yState(view, placeholder, disabled)
-  }, [disabled, placeholder, value])
+    setEditorA11yState(view, placeholder, disabled, ariaLabel)
+  }, [ariaLabel, disabled, placeholder, value])
 
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
     view.setProps({ editable: () => !disabled })
     if (disabled) setLinkCard(null)
-    setEditorA11yState(view, placeholder, disabled)
-  }, [disabled, placeholder])
+    setEditorA11yState(view, placeholder, disabled, ariaLabel)
+  }, [ariaLabel, disabled, placeholder])
 
   useEffect(() => {
     const view = viewRef.current

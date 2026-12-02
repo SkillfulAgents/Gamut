@@ -228,41 +228,41 @@ function parseConnectedAccounts(): Map<string, ConnectedAccountView[]> {
 
 /** One toolkit's connected accounts, as the template's `connectedAccounts` list. */
 interface ConnectedAccountGroup {
-  displayName: string;
-  entries: ConnectedAccountView[];
+  displayNameJson: string;
+  entries: { nameJson: string; id: string; status: ConnectedAccountStatus }[];
 }
 
 /** One remote MCP server, as the template's `remoteMcps` list. */
 interface RemoteMcpView {
-  name: string;
+  nameJson: string;
   tools: string;
   sanitizedName: string;
   hasTools: boolean;
   needsReauth: boolean;
   agentOwned: boolean;
-  identityName: string;
+  identityNameJson: string;
   identityProvider: string;
-  identityWorkspace: string;
+  identityWorkspaceJson: string;
 }
 
 function connectedAccountGroups(): ConnectedAccountGroup[] {
   return [...parseConnectedAccounts()].map(([toolkit, entries]) => ({
-    displayName: toolkit.charAt(0).toUpperCase() + toolkit.slice(1),
-    entries,
+    displayNameJson: JSON.stringify(toolkit.charAt(0).toUpperCase() + toolkit.slice(1)),
+    entries: entries.map(({ name, id, status }) => ({ nameJson: JSON.stringify(name), id, status })),
   }));
 }
 
 function remoteMcpViews(): RemoteMcpView[] {
   return parseRemoteMcps().map(mcp => ({
-    name: mcp.name,
-    tools: mcp.tools.map(t => t.name).join(', '),
+    nameJson: JSON.stringify(mcp.name),
+    tools: mcp.tools.map(t => JSON.stringify(t.name)).join(', '),
     sanitizedName: sanitizeMcpName(mcp.name, !!mcp.integration),
     hasTools: mcp.tools.length > 0,
     needsReauth: mcp.status === 'auth_required',
     agentOwned: !!mcp.integration,
-    identityName: mcp.integration?.name ?? '',
+    identityNameJson: JSON.stringify(mcp.integration?.name ?? ''),
     identityProvider: mcp.integration?.provider ?? '',
-    identityWorkspace: mcp.integration?.workspace ?? '',
+    identityWorkspaceJson: JSON.stringify(mcp.integration?.workspace ?? ''),
   }));
 }
 
@@ -903,7 +903,7 @@ export class ClaudeCodeProcess extends EventEmitter {
         await this.interrupt();
         console.log(`[ClaudeCodeProcess] Interrupt complete, sending MCP continuation for: ${sanitizedName}`);
         await this.sendMessage(
-          `${SYSTEM_MESSAGE_PREFIX}The remote MCP server "${name}" has been fully registered and its tools are now available. Please proceed to use them to fulfill the original request. Do not request the MCP server again.`
+          `${SYSTEM_MESSAGE_PREFIX}The remote MCP server ${JSON.stringify(name)} has been fully registered and its tools are now available. Please proceed to use them to fulfill the original request. Do not request the MCP server again.`
         );
       } catch (err) {
         console.error(`[ClaudeCodeProcess] MCP injection via interrupt failed:`, err);
@@ -1081,7 +1081,7 @@ export class ClaudeCodeProcess extends EventEmitter {
       'agents': createAgentsMcpServer(() => this.sessionId),
       'chat': createChatMcpServer(() => this.sessionId),
       ...(meetingsAvailable(this.availableIntegrationFamilies) ? { 'meetings': createMeetingsMcpServer() } : {}),
-      'rules': createRulesMcpServer(),
+      'rules': createRulesMcpServer(() => this.sessionId),
       ...((this.webSearchProvider || this.webFetchProvider)
         ? { 'web': createWebMcpServer({ search: !!this.webSearchProvider, fetch: !!this.webFetchProvider }) }
         : {}),
@@ -1135,7 +1135,7 @@ export class ClaudeCodeProcess extends EventEmitter {
 
     // Browser tools are bound per-session via a getter read on every request:
     // this.sessionId changes when the query (re)starts, and a module-global id
-    // shared across sessions stranded browser calls on the ownership lock.
+    // shared across sessions would drive one session's browser tab from another's.
     const browserMcpTools = createBrowserTools(() => this.sessionId);
 
     console.log(`[Session ${this.sessionId}] createQuery: model=${this.model ?? '(default)'}, effort=${this.effort ?? '(default)'}, speed=${this.speed ?? '(default)'}`);
@@ -1845,11 +1845,11 @@ export class ClaudeCodeProcess extends EventEmitter {
           // broadcast to the correct session in the session manager
           const previousSessionId = this.sessionId;
           this.sessionId = message.session_id;
-          // If this session already owns the browser under its previous id
-          // (query restart mid-browse), re-key the lock or every subsequent
-          // browser call 409s against our own browser.
+          // If this session already uses the browser under its previous id
+          // (query restart mid-browse), re-key it or every subsequent browser
+          // call finds no browser of this session's.
           if (previousSessionId !== this.sessionId && renameBrowserSession(previousSessionId, this.sessionId)) {
-            console.log(`[Session ${this.sessionId}] Re-keyed browser lock from ${previousSessionId}`);
+            console.log(`[Session ${this.sessionId}] Re-keyed the browser from ${previousSessionId}`);
           }
           console.log(`[Session ${this.sessionId}] Captured Claude session ID:`, this.claudeSessionId);
           this.emit('claude-session-id', this.claudeSessionId);

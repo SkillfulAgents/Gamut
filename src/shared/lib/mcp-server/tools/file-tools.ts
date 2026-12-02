@@ -7,8 +7,10 @@
  */
 import { z } from 'zod'
 import type { ToolAnnotations } from '@modelcontextprotocol/server'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { displaySlug } from '@shared/lib/utils/file-storage'
 import { normalizeWorkspacePath, WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
+import { isSecretsDocumentPath, SECRETS_FILE_OWNER_ONLY } from '@shared/lib/agent-actor/config-schema'
+import { callerHasRoleOnTarget } from '@shared/lib/services/x-agent/caller'
 import { openDeliveredFile } from '@shared/lib/services/x-agent/operations'
 import { mintSignedDownloadUrl, mintSignedUploadUrl, SIGNED_UPLOAD_RESULT_TTL_MS } from '@shared/lib/signed-file-urls/signed-file-urls'
 import { MAX_UPLOAD_REQUEST_SIZE } from '@shared/lib/utils/chunked-upload'
@@ -61,7 +63,7 @@ export const prepareFileUpload = defineTool({
       instructions: [
         'Send the file now as the raw body of one HTTP PUT to upload_url, with no Authorization header and no multipart encoding,',
         `for example: curl -sS -T "./${filename.replace(/["\\]/g, '')}" "${minted.url}"`,
-        `A 201 answer means it landed. Then call invoke_agent with agent "${target.display}" and attachments ["${minted.uploadId}"] within ${SIGNED_UPLOAD_RESULT_TTL_MS / 60_000} minutes.`,
+        `A 201 answer means it landed. Then call invoke_agent with agent "${displaySlug(target.name, target.slug)}" and attachments ["${minted.uploadId}"] within ${SIGNED_UPLOAD_RESULT_TTL_MS / 60_000} minutes.`,
         'The URL works once and expires at expires_at; call prepare_file_upload again for a new one. Do not share it.',
       ].join(' '),
     }
@@ -129,9 +131,12 @@ export const getFileDownload = defineTool({
       throw new McpToolError('Invalid path: give a path inside the agent\'s workspace, like "output/report.md", with no "..".')
     }
     if (!normalized) throw new McpToolError('That path is the workspace root, not a file.')
+    if (isSecretsDocumentPath(normalized) && !(await callerHasRoleOnTarget(xAgentCallerFor(ctx), target.slug, 'owner'))) {
+      throw new McpToolError(SECRETS_FILE_OWNER_ONLY)
+    }
     let file: { size: number; stream: ReadableStream<Uint8Array> }
     try {
-      file = await agentRegistry.get(target.slug).files.readSized(normalized, { confined: true })
+      file = await target.files.readSized(normalized, { confined: true })
     } catch (error) {
       if (error instanceof WorkspaceFileError && error.code === 'not-found') throw new McpToolError(`No file at "${normalized}" in this agent's workspace.`)
       if (error instanceof WorkspaceFileError && error.code === 'not-a-file') throw new McpToolError(`"${normalized}" is a folder, not a file.`)

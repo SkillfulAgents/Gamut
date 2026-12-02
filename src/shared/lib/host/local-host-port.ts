@@ -8,7 +8,7 @@
  * import graph of anything that touches an agent. Notifications, analytics
  * and the global feed are handed over synchronously, as they always were.
  */
-import { createLocalHostPort, type ComputerUseCaller, type SessionNotification } from '@shared/lib/agent-actor/host-port'
+import { createLocalHostPort, type ComputerUseCaller, type HostCallHandlers, type HostEventHandlers, type SessionNotification } from '@shared/lib/agent-actor/host-port'
 import { globalFeed, type GlobalFeedEvent } from '@shared/lib/notifications/global-feed'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
@@ -84,12 +84,18 @@ function feedEvent(event: GlobalFeedEvent): Promise<void> {
   return hostWorkFor(event)
 }
 
-/** Loaded on first use, as the tools are: both services reach back to the agent registry. */
+/** Loaded on first use, as the tools are: these services reach back to the agent registry. */
 async function hostWorkFor(event: GlobalFeedEvent): Promise<void> {
   // A session settled: the agent's stale and opted-in widgets re-run.
   if (event.type === 'session_idle' && typeof event.agentSlug === 'string') {
     const { widgetRefreshService } = await import('@shared/lib/services/widget-refresh-service')
     widgetRefreshService.afterSessionSettled(event.agentSlug)
+  }
+  // A widget's refresh ran and its script failed: that is the agent's code, and
+  // no turn is going to notice on its own. Ask the agent to fix it.
+  if (event.type === 'widget_snapshot_ready' && typeof event.agentSlug === 'string' && typeof event.widgetSlug === 'string' && typeof event.error === 'string' && event.error) {
+    const { openWidgetRepairSession } = await import('@shared/lib/services/widget-repair-service')
+    await openWidgetRepairSession(event.agentSlug, event.widgetSlug, event.error)
   }
   // A session started a turn: the chat it belongs to, if any, follows it.
   if (event.type === 'session_active' && typeof event.agentSlug === 'string' && typeof event.sessionId === 'string') {
@@ -98,29 +104,32 @@ async function hostWorkFor(event: GlobalFeedEvent): Promise<void> {
   }
 }
 
-export const localHostPort = createLocalHostPort({
-  calls: {
-    hostTool: async (request) => (await import('./tools')).runHostTool(request),
-    computerUse: async ({ method, params, caller, startBy, app }) => {
-      if (!isE2EMock()) return (await computerUse()).executeComputerUseCommand(method, params, await computerUseCaller(caller), { startBy, app })
-      const acted = app ?? (await mockTargetApp(method, params))
-      return { output: `[mock] ${method} executed successfully`, ...(acted !== undefined && { app: acted }) }
-    },
-    computerUsePermissions: async (needs) => (isE2EMock() ? null : (await computerUse()).checkComputerUsePermissions(needs)),
-    computerUseTargetApp: async ({ method, params }) =>
-      isE2EMock()
-        ? mockTargetApp(method, params)
-        : (await computerUse()).placeComputerUseCall(method, params),
-    computerUseAppIcon: async ({ app }) => (await import('@shared/lib/computer-use/app-icon')).getAppIconBase64(app),
-    hostScript: async ({ script, scriptType }) => (await import('./script')).runHostScript(script, scriptType),
-    loginRequest: async (request) => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request),
+/** What each host call does in this process. */
+export const localHostCalls: HostCallHandlers = {
+  hostTool: async (request) => (await import('./tools')).runHostTool(request),
+  computerUse: async ({ method, params, caller, startBy, app }) => {
+    if (!isE2EMock()) return (await computerUse()).executeComputerUseCommand(method, params, await computerUseCaller(caller), { startBy, app })
+    const acted = app ?? (await mockTargetApp(method, params))
+    return { output: `[mock] ${method} executed successfully`, ...(acted !== undefined && { app: acted }) }
   },
-  events: {
-    global: feedEvent,
-    notification: notify,
-    analytics: ({ event, properties }) => trackServerEvent(event, properties),
-    computerUseTurnEnded: async ({ sessionId }) => {
-      if (!isE2EMock()) (await computerUse()).endComputerUseTurn(sessionId)
-    },
+  computerUsePermissions: async (needs) => (isE2EMock() ? null : (await computerUse()).checkComputerUsePermissions(needs)),
+  computerUseTargetApp: async ({ method, params }) =>
+    isE2EMock()
+      ? mockTargetApp(method, params)
+      : (await computerUse()).placeComputerUseCall(method, params),
+  computerUseAppIcon: async ({ app }) => (await import('@shared/lib/computer-use/app-icon')).getAppIconBase64(app),
+  hostScript: async ({ script, scriptType }) => (await import('./script')).runHostScript(script, scriptType),
+  loginRequest: async (request) => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request),
+}
+
+/** What each host event does in this process. */
+export const localHostEvents: HostEventHandlers = {
+  global: feedEvent,
+  notification: notify,
+  analytics: ({ event, properties }) => trackServerEvent(event, properties),
+  computerUseTurnEnded: async ({ sessionId }) => {
+    if (!isE2EMock()) (await computerUse()).endComputerUseTurn(sessionId)
   },
-})
+}
+
+export const localHostPort = createLocalHostPort({ calls: localHostCalls, events: localHostEvents })

@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-1', 'agent-busy'))
+
 const mocks = vi.hoisted(() => ({
   hasActiveSessions: false,
   metadata: {} as Record<string, SessionMetadata>,

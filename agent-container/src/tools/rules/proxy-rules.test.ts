@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { proposeAndWait } from './proxy-rules'
+import { makeCreateApiRuleTool, makeDeleteProxyRuleTool, proposeAndWait } from './proxy-rules'
 
 describe('rule proposals', () => {
   let replies: Array<() => Response>
@@ -35,6 +35,14 @@ describe('rule proposals', () => {
     expect(result).toMatchObject({ ok: true, status: 200, data: { ok: true, rule: { id: 'r1' } } })
     expect(calls.map((c) => c.op)).toEqual(['create', 'wait', 'wait', 'wait'])
     expect(calls[1].body).toEqual({ proposalId: 'p1' })
+  })
+
+  it('names the calling session, so the card shows in its chat', async () => {
+    type Handler = { handler: (a: unknown, extra: unknown) => Promise<unknown> }
+    replies.push(() => Response.json({ ok: true }), () => Response.json({ ok: true, deleted: 'r1' }))
+    await (makeCreateApiRuleTool(() => 'session-a') as Handler).handler({ accountId: 'a1', description: 'd', patterns: [], code: 'c', tests: [] }, {})
+    await (makeDeleteProxyRuleTool(() => 'session-a') as Handler).handler({ ruleId: 'r1' }, {})
+    expect(calls.map((c) => c.body._callerSessionId)).toEqual(['session-a', 'session-a'])
   })
 
   it('keeps waiting through a proxy error page instead of reporting it', async () => {

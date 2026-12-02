@@ -326,6 +326,47 @@ describe('stopping the turn while background tasks run', () => {
     expect(sseEvents.some((e) => e.type === 'stream_delta')).toBe(false)
   })
 
+  // A task notification queued during the stopped turn: the runtime starts its
+  // turn right after the stopped turn's result, with no `running` state.
+  const wakeReply = () => {
+    mockClient.emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_wake' } } })
+    mockClient.emit({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking' } } })
+    mockClient.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Pausing now.' } } })
+    mockClient.emit({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } })
+  }
+
+  it('lets a queued notification’s wake reply through after the stop, with its thinking id', async () => {
+    sessions().markActive(SESSION_ID)
+    runtime('running')
+    startBackgroundTask('bg-1')
+    const turnGenerationBefore = sessions().turnGeneration(SESSION_ID)
+    abortedResult()
+    sessions().markInterrupted(SESSION_ID, { processKept: true, turnGenerationBefore })
+    sseEvents.length = 0
+
+    wakeReply()
+
+    expect(sseEvents.find((e) => e.type === 'thinking_start')).toMatchObject({ thinkingId: 'msg_wake:0' })
+    expect(sseEvents.filter((e) => e.type === 'thinking_delta').map((e) => e.thinkingId)).toEqual(['msg_wake:0'])
+    expect(sessions().isActive(SESSION_ID)).toBe(true)
+  })
+
+  it('leaves a queued notification’s wake reply alone when it starts while the stop is in flight', async () => {
+    sessions().markActive(SESSION_ID)
+    runtime('running')
+    startBackgroundTask('bg-1')
+    const turnGenerationBefore = sessions().turnGeneration(SESSION_ID)
+    abortedResult()
+    mockClient.emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_wake' } } })
+    sseEvents.length = 0
+
+    sessions().markInterrupted(SESSION_ID, { processKept: true, turnGenerationBefore })
+    mockClient.emit({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking' } } })
+
+    expect(sseEvents.some((e) => e.type === 'session_idle' || e.type === 'session_waiting_background')).toBe(false)
+    expect(sseEvents.find((e) => e.type === 'thinking_start')).toMatchObject({ thinkingId: 'msg_wake:0' })
+  })
+
   it('tells clients once that the stopped turn waits on its spared task, when the idle follows the stop', async () => {
     sessions().markActive(SESSION_ID)
     runtime('running')

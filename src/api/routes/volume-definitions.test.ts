@@ -1,3 +1,4 @@
+// @libsql-must-pass
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runtimeCapabilities } from '@shared/lib/facts/capabilities'
 import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
@@ -42,9 +43,10 @@ vi.mock('@shared/lib/services/mount-service', async (original) => {
 })
 // Agents as the container sees them: a running one is marked stale, a stopped one is left alone.
 const containers = vi.hoisted(() => ({ running: new Set<string>(), starting: new Set<string>(), stale: new Set<string>(), calls: [] as string[] }))
-vi.mock('@shared/lib/agent-actor/registry', () => ({
-  agentRegistry: {
-    get: (slug: string) => ({
+vi.mock('@shared/lib/agent-actor/agent-catalog', () => ({
+  isAgentRegistryInitialized: () => false,
+  agents: {
+    require: (slug: string) => ({
       container: {
         invalidate: async (options?: { restart?: boolean }) => {
           containers.calls.push(slug)
@@ -58,10 +60,10 @@ vi.mock('@shared/lib/agent-actor/registry', () => ({
   },
 }))
 const running = vi.hoisted(() => ({ read: vi.fn() }))
-vi.mock('@shared/lib/agent-actor', () => ({ containerHost: { getAgentIdsHoldingDrives: (options?: { orStarting?: boolean }) => {
+vi.mock('@shared/lib/agent-actor', () => ({ agentsHoldingDrives: async (options?: { orStarting?: boolean }) => {
   running.read()
   return [...containers.running, ...(options?.orStarting ? containers.starting : [])]
-} } }))
+} }))
 const feed = vi.hoisted(() => ({ publish: vi.fn() }))
 vi.mock('@shared/lib/notifications/global-feed', () => ({ globalFeed: feed }))
 import routes from './volume-definitions'

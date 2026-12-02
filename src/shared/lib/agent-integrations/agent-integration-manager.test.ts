@@ -61,8 +61,9 @@ vi.mock('@shared/lib/agent-actor', async () => {
   // Through the serializing transport in the transport suite, as callers reach a real actor.
   const { viaTestTransport } = await import('@shared/lib/agent-actor/testing/via-test-transport')
   return {
-  agentCatalog: { exists: async () => true },
-  agentRegistry: { get: () => viaTestTransport({
+  agents: {
+    exists: async () => true,
+    require: () => viaTestTransport({
     // The sessions of its chats run a turn whenever the test says a session is busy.
     live: async () => ({ activeSessionIds: state.activity() === 'idle' ? [] : [...state.mappings.values()].map(mapping => mapping.sessionId), awaitingSessionIds: [] }),
     container: { start: state.start },
@@ -98,7 +99,8 @@ vi.mock('@shared/lib/agent-actor', async () => {
         })
       },
     },
-  }) },
+  }),
+  },
   }
 })
 vi.mock('@shared/lib/services/agent-service', () => ({ agentExists: async () => true }))

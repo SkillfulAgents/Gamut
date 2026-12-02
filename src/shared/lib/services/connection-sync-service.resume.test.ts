@@ -1,3 +1,4 @@
+// @libsql-must-pass
 /**
  * Resuming the calls parked on a reconnected connection, over a real
  * database: the mapping tables decide which agents are told.
@@ -17,13 +18,13 @@ vi.mock('@shared/lib/db', () => ({
 const completeConnection = vi.fn(async (_slug: string, _mcpId: string) => 1)
 const completeAccount = vi.fn(async (_slug: string, _accountId: string) => 1)
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: {
-    get: (slug: string) => ({
+  agents: {
+    getMany: async (slugs: string[]) => [...new Set(slugs)].map((slug) => ({
       inputs: {
         mcpReauth: { completeConnection: (mcpId: string) => completeConnection(slug, mcpId) },
         accountReauth: { completeAccount: (accountId: string) => completeAccount(slug, accountId) },
       },
-    }),
+    })),
   },
 }))
 

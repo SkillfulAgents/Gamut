@@ -1,3 +1,5 @@
+// @libsql-must-pass
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppDatabase } from '@shared/lib/db'
 import { scheduledTasks } from '@shared/lib/db/schema'
@@ -148,6 +150,7 @@ describe('scheduled tasks fired by their wakeups', () => {
     attributedTo.length = 0
     handle = await createTestDatabase()
     testDb = handle.db
+    await seedAgents(testDb, 'wakeup-agent')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     vi.setSystemTime(NOW)
     registerTasks(taskScheduler)

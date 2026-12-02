@@ -1,3 +1,4 @@
+// @libsql-must-pass
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createTestDatabase, type TestDatabase } from '../db/testing/create-test-database'
 import type { AppSettings } from '../config/settings'
@@ -18,7 +19,7 @@ vi.mock('../config/settings', async original => ({
   mutateSettings: (change: (s: AppSettings) => void) => change(state.settings),
 }))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: { get: () => ({ config: { get: async () => state.preferences } }) },
+  agents: { require: () => ({ config: { get: async () => state.preferences } }) },
 }))
 
 import { saveConnection, setGlobalSelection } from '../llm-provider/connections'

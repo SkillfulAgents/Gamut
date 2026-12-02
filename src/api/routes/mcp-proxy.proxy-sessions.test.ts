@@ -11,7 +11,7 @@ import { AgentLocks } from '@shared/lib/agent-actor/agent-locks'
 import { AgentMcpSessions } from '@shared/lib/mcp/agent-mcp-sessions'
 
 const mock = vi.hoisted(() => ({ actor: undefined as unknown, connection: undefined as unknown as Record<string, any>, fetch: vi.fn() }))
-vi.mock('@shared/lib/agent-actor', () => ({ agentRegistry: { get: () => mock.actor } }))
+vi.mock('@shared/lib/agent-actor', () => ({ agents: { require: () => mock.actor } }))
 vi.mock('@shared/lib/proxy/token-store', () => ({ validateProxyToken: async () => 'agent' }))
 vi.mock('@shared/lib/db', () => ({ db: { insert: () => ({ values: async () => {} }) } }))
 vi.mock('@shared/lib/mcp/connections', () => ({ resolveMcpConnection: async () => ({ ok: true, connection: mock.connection }) }))

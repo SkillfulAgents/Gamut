@@ -1,3 +1,4 @@
+// @libsql-must-pass
 /**
  * What a tool lets a person see, decided by their own access: drive
  * visibility (public drives and their own, `selectableVolumes`) and their
@@ -25,7 +26,7 @@ vi.mock('@shared/lib/auth/config', async (original) => ({
 vi.mock('@shared/lib/agent-actor/registry', () => ({
   agentRegistry: {
     get: (slug: string) => ({
-      live: async () => ({ container: { status: 'stopped', port: null, healthWarnings: [], stale: false, idleSince: null }, activeSessionIds: [] }),
+      live: async () => ({ container: { status: 'stopped', port: null, healthWarnings: [], missingDrives: [], stale: false, idleSince: null }, activeSessionIds: [] }),
       listing: async () => ({
         live: { activeSessionIds: [], awaitingSessionIds: [], pendingReviews: [] },
         sessions: { sessionIds: [], sessionCount: 0, lastActivityAt: null, metadata: {} },

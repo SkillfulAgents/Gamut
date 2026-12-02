@@ -1,4 +1,4 @@
-import { agentRegistry, updateConfigDoc } from '@shared/lib/agent-actor'
+import { agents, updateConfigDoc } from '@shared/lib/agent-actor'
 import { background } from '@shared/lib/background'
 import { listAgentIntegrations } from '@shared/lib/services/agent-integration-service'
 import { toPublicAgentIntegration } from './serialization'
@@ -9,7 +9,7 @@ import { channelSetupComplete, type PublicAgentIntegration } from './public'
 const previousFilename = 'finished-setup.json'
 
 async function setupConfig(slug: string) {
-  const { config, files } = agentRegistry.get(slug)
+  const { config, files } = await agents.require(slug)
   const previous = await files.getDoc(previousFilename)
   if (previous) {
     // Keep a newer copy if another request already migrated and edited it.

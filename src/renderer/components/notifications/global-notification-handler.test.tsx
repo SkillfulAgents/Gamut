@@ -75,10 +75,6 @@ vi.mock('@renderer/hooks/use-user-settings', () => ({
   useUserSettings: vi.fn(() => ({ data: undefined })),
 }))
 
-vi.mock('@renderer/hooks/use-mount-warnings', () => ({
-  setMountWarning: vi.fn(),
-}))
-
 import { STREAM_RECONNECT_MS } from '@renderer/lib/stream-liveness'
 import { GlobalNotificationHandler, isRefetchableAfterOutage } from './global-notification-handler'
 import { closePreopenedNotificationStream, preopenNotificationStream } from './notification-stream'
@@ -145,14 +141,14 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
       message: 'Pulling agent image',
       pullProgress: { status: `Pulling image... ${percent}%`, percent, completedLayers: 3, totalLayers: 7 },
     })
-    queryClient.setQueryData(['runtime-status'], { runtimeReadiness: pulling(44), hasRunningAgents: false })
+    queryClient.setQueryData(['runtime-status'], { runtimeReadiness: pulling(44), apiKeyConfigured: true })
     queryClient.setQueryData(['settings'], { runtimeReadiness: pulling(44), app: { theme: 'dark' } })
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
 
     simulateSSEMessage(getLatestEventSource(), { type: 'runtime_readiness_changed', readiness: pulling(45) })
     expect(invalidate).not.toHaveBeenCalled()
-    expect(queryClient.getQueryData(['runtime-status'])).toEqual({ runtimeReadiness: pulling(45), hasRunningAgents: false })
+    expect(queryClient.getQueryData(['runtime-status'])).toEqual({ runtimeReadiness: pulling(45), apiKeyConfigured: true })
     expect(queryClient.getQueryData(['settings'])).toEqual({ runtimeReadiness: pulling(45), app: { theme: 'dark' } })
 
     const ready = { status: 'READY', message: 'Ready', pullProgress: null }

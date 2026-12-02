@@ -13,6 +13,9 @@ import * as os from 'os'
 // per-test SUPERAGENT_DATA_DIR still applies.
 import { setSecret, deleteSecret, updateSecret, listSecrets, getSecret, hasSecrets, getSecretEnvVars } from './secrets-service'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent', 'dir-agent', 'ghost-agent'))
+
 let tmpDir: string
 
 function envPath(slug: string): string {

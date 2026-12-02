@@ -1,3 +1,4 @@
+// @libsql-must-pass
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { Hono, type Context, type MiddlewareHandler } from 'hono'
 import { sql } from 'drizzle-orm'
@@ -42,9 +43,6 @@ vi.mock('../middleware/auth', () => ({
 vi.mock('@shared/lib/services/user-settings-service', () => ({
   isExperimentEnabled: async (userId: string, id: string) => id === 'todo-board' && state.experimentOn.has(userId),
 }))
-vi.mock('@shared/lib/services/agent-service', () => ({
-  agentExists: async (slug: string) => state.agents.has(slug),
-}))
 vi.mock('@shared/lib/services/scheduled-task-service', () => ({
   listPendingWakesByAgent: async (slug: string) => state.wakes.filter((w) => w.agentSlug === slug),
 }))
@@ -61,29 +59,38 @@ function workspacePath(raw: string) {
   return raw.replace(/^\/workspace\//, '').replace(/^\/+/, '')
 }
 
+function todoAgent(slug: string) {
+  return {
+    slug,
+    sessions: {
+      isKnown: async (id: string) => state.sessions.has(`${slug}/${id}`),
+      readMetadata: async () => Object.fromEntries([...state.names].flatMap(([key, name]) =>
+        key.startsWith(`${slug}/`) ? [[key.slice(slug.length + 1), { name }]] : [])),
+      rename: async (id: string, name: string) => { state.names.set(`${slug}/${id}`, name) },
+      live: async (id: string) => ({
+        isActive: state.sessions.get(`${slug}/${id}`)?.isActive ?? false,
+        isAwaitingInput: state.sessions.get(`${slug}/${id}`)?.isAwaitingInput ?? false,
+      }),
+    },
+    inputs: { snapshot: (id: string) => state.requests.get(`${slug}/${id}`) ?? [] },
+    files: {
+      stat: async (p: string) => {
+        const item = workspaceOf(slug).get(workspacePath(p))
+        if (!item) return null
+        return { kind: item.kind, size: item.bytes?.length ?? 0, mtimeMs: 0 }
+      },
+    },
+  }
+}
+
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: {
-    get: (slug: string) => ({
-      slug,
-      sessions: {
-        isKnown: async (id: string) => state.sessions.has(`${slug}/${id}`),
-        readMetadata: async () => Object.fromEntries([...state.names].flatMap(([key, name]) =>
-          key.startsWith(`${slug}/`) ? [[key.slice(slug.length + 1), { name }]] : [])),
-        rename: async (id: string, name: string) => { state.names.set(`${slug}/${id}`, name) },
-        live: async (id: string) => ({
-          isActive: state.sessions.get(`${slug}/${id}`)?.isActive ?? false,
-          isAwaitingInput: state.sessions.get(`${slug}/${id}`)?.isAwaitingInput ?? false,
-        }),
-      },
-      inputs: { snapshot: (id: string) => state.requests.get(`${slug}/${id}`) ?? [] },
-      files: {
-        stat: async (p: string) => {
-          const item = workspaceOf(slug).get(workspacePath(p))
-          if (!item) return null
-          return { kind: item.kind, size: item.bytes?.length ?? 0, mtimeMs: 0 }
-        },
-      },
-    }),
+  agents: {
+    get: async (slug: string) => state.agents.has(slug) ? todoAgent(slug) : null,
+    require: async (slug: string) => {
+      if (!state.agents.has(slug)) throw new Error(`Agent not found: ${slug}`)
+      return todoAgent(slug)
+    },
+    getMany: async (slugs: string[]) => slugs.filter((slug) => state.agents.has(slug)).map(todoAgent),
   },
 }))
 
@@ -289,6 +296,16 @@ describe('starting', () => {
     expect((await call(`/${draft.id}/start`, 'POST', { sessionId: 'session-1', claim })).status).toBe(404)
   })
 
+  it('returns 404 if the assigned agent disappears after the start is claimed', async () => {
+    const draft = await createDraft({ title: 'Report', agentSlug: 'agent-a' })
+    const { claim } = await (await call(`/${draft.id}/claim`, 'POST', {})).json()
+    state.agents.delete('agent-a')
+
+    const response = await call(`/${draft.id}/start`, 'POST', { sessionId: 'session-1', claim })
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'Session not found' })
+  })
+
   it('refuses a link without the claim', async () => {
     const draft = await createDraft({ title: 'x', agentSlug: 'agent-a' })
     await call(`/${draft.id}/claim`, 'POST', {})
@@ -351,6 +368,16 @@ describe('renaming started work', () => {
     expect((await call(`/${draft.id}/title`, 'POST', { title: 'Renamed' })).status).toBe(409)
   })
 
+  it('renames the board item if its link outlives the agent', async () => {
+    const todo = await startDraft()
+    state.agents.delete('agent-a')
+
+    const response = await call(`/${todo.id}/title`, 'POST', { title: 'Saved report' })
+    expect(response.status).toBe(200)
+    expect((await response.json()).title).toBe('Saved report')
+    expect(state.names.has('agent-a/session-1')).toBe(false)
+  })
+
   it('refuses an empty title and someone else\'s item', async () => {
     const todo = await startDraft()
     expect((await call(`/${todo.id}/title`, 'POST', { title: '  ' })).status).toBe(400)
@@ -406,6 +433,15 @@ describe('adding a session that already exists', () => {
   it('needs a title', async () => {
     state.sessions.set('agent-a/session-1', { isActive: false, isAwaitingInput: false })
     expect((await call('/sessions', 'POST', { title: '  ', agentSlug: 'agent-a', sessionId: 'session-1' })).status).toBe(400)
+  })
+
+  it('returns 404 when adding a session of a deleted agent', async () => {
+    state.sessions.set('agent-a/session-1', { isActive: false, isAwaitingInput: false })
+    state.agents.delete('agent-a')
+    const response = await call('/sessions', 'POST', { title: 'Report', agentSlug: 'agent-a', sessionId: 'session-1' })
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'Session not found' })
+    expect((await (await call('')).json()).todos).toEqual([])
   })
 })
 

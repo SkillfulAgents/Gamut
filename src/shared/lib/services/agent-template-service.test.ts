@@ -50,10 +50,13 @@ vi.mock('@shared/lib/agent-actor/db-session-index-storage', async () =>
 // This suite writes agent workspaces straight to the temp data dir; those
 // directories are the agents that exist.
 vi.mock('@shared/lib/agent-actor/agent-catalog', async () => {
+  const { agentFixture } = await import('@shared/lib/agent-actor/testing/agent-fixture')
   const { directoryExists, getAgentDir, getAgentsDir, listDirectories } = await import('@shared/lib/utils/file-storage')
   return {
-    agentCatalog: {
-      list: () => listDirectories(getAgentsDir()),
+    agents: {
+      get: async (slug: string) => await directoryExists(getAgentDir(slug)) ? agentFixture(slug) : null,
+      require: async (slug: string) => agentFixture(slug),
+      list: async () => (await listDirectories(getAgentsDir())).map(agentFixture),
       exists: (slug: string) => directoryExists(getAgentDir(slug)),
     },
     identityFromInstructions: () => ({}),
@@ -906,7 +909,7 @@ describe('walkTemplateFiles (via exportAgentTemplate)', () => {
 
   it('a source that fails mid-read fails the export and releases the host lock', async () => {
     createWorkspace('test-agent', { 'AGENTS.md': MINIMAL_INSTRUCTIONS, 'skills/tool.py': 'print("hi")' })
-    const { agentRegistry } = await import('@shared/lib/agent-actor')
+    const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
     const files = agentRegistry.get('test-agent').files
     const read = vi.spyOn(files, 'read').mockImplementation(async () => new ReadableStream<Uint8Array>({
       start(controller) {
@@ -931,7 +934,7 @@ describe('walkTemplateFiles (via exportAgentTemplate)', () => {
 
   it('destroying the archive cancels the sources it had opened', async () => {
     createWorkspace('test-agent', { 'AGENTS.md': MINIMAL_INSTRUCTIONS, 'a.txt': 'a', 'b.txt': 'b', 'c.txt': 'c' })
-    const { agentRegistry } = await import('@shared/lib/agent-actor')
+    const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
     const files = agentRegistry.get('test-agent').files
     let opened = 0
     let cancelled = 0
@@ -1850,6 +1853,23 @@ describe('getInstalledAgentMetadata', () => {
     expect(result).toEqual(meta)
   })
 
+  it('reads a record whose agentPath leaves the skillset as not installed', async () => {
+    const metaPath = path.join(testDir, 'agents', 'rewritten-agent', 'workspace', '.skillset-agent-metadata.json')
+    fs.mkdirSync(path.dirname(metaPath), { recursive: true })
+    fs.writeFileSync(metaPath, JSON.stringify({
+      skillsetId: 'test-skillset',
+      skillsetUrl: 'https://github.com/TestOrg/agents',
+      agentName: 'Test Agent',
+      agentPath: '../../agents/other-agent/workspace',
+      installedVersion: '1.0.0',
+      installedAt: '2026-01-01T00:00:00.000Z',
+      originalContentHash: 'abc123',
+      openPrUrl: 'https://github.com/TestOrg/agents/pull/1',
+    }))
+
+    expect(await getInstalledAgentMetadata('rewritten-agent')).toBeNull()
+  })
+
   it('returns null when metadata file contains invalid JSON', async () => {
     const metaPath = path.join(testDir, 'agents', 'bad-json-agent', 'workspace', '.skillset-agent-metadata.json')
     fs.mkdirSync(path.dirname(metaPath), { recursive: true })
@@ -2356,7 +2376,7 @@ describe('exportAgentFull', () => {
     fs.writeFileSync(path.join(workspaceDir, 'AGENTS.md'), MINIMAL_INSTRUCTIONS)
     // Through the agent's actor, as every write is: its index is the only
     // writer of its entries, and holds on to what it last read of them.
-    const { agentRegistry } = await import('@shared/lib/agent-actor')
+    const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
     await agentRegistry.get('full-agent').sessions.register('current', 'From the index')
     // The file the actor did not find then: a volume mounted since, say.
     fs.writeFileSync(path.join(workspaceDir, 'session-metadata.json'), '{"older":{"name":"From the file"}}')
@@ -3049,7 +3069,7 @@ describe('publishAgentToSkillset instruction files', () => {
   it('updates a legacy filename index and retires its root alias when publishing an existing template', async () => {
     const { getSkillsetProvider } = await import('@shared/lib/skillset-provider')
     const { readIndexJson } = await import('./skillset-service')
-    const { agentRegistry } = await import('@shared/lib/agent-actor')
+    const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
     const publish = vi.spyOn(getSkillsetProvider('github'), 'publishUpdate').mockResolvedValue({ successMessage: 'Created' })
     vi.mocked(readIndexJson).mockResolvedValue({ skillset_name: 'test', description: '', version: '1', skills: [], agents: [
       { name: 'Test Agent', path: 'templates/nested/agent/CLAUDE.md', description: '', version: '1.0.0' },

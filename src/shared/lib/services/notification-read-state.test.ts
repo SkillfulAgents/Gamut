@@ -1,3 +1,4 @@
+// @libsql-must-pass
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono, type Context } from 'hono'
 import type { AppDatabase } from '../db/drivers/types'
@@ -11,7 +12,8 @@ const live = { awaitingSessionIds: [] as string[], pendingReviews: [] }
 const metadata: SessionMetadataMap = { hidden: { isScheduledExecution: true } }
 const failures = { summary: false }
 vi.mock('../db', () => ({ get db() { return database } }))
-vi.mock('../agent-actor', () => ({ agentRegistry: { get: () => ({
+vi.mock('../agent-actor', () => ({ agents: {
+  require: () => ({
   live: async () => live,
   sessions: {
     summary: async () => {
@@ -19,11 +21,14 @@ vi.mock('../agent-actor', () => ({ agentRegistry: { get: () => ({
       return { sessionIds: ['s1', 's2', 'manual', 'hidden'], sessionCount: 4, lastActivityAt: null, metadata }
     },
   },
-}) } }))
+}),
+} }))
 vi.mock('../auth/mode', () => ({ isAuthMode: () => true }))
 vi.mock('../../../api/middleware/auth', () => ({
   Authenticated: () => async (c: Context, next: () => Promise<void>) => { c.set('user', { id: 'viewer' }); await next() },
   HasNotificationAccess: () => async (_c: Context, next: () => Promise<void>) => next(),
+  // The middleware said nothing, so the handler asks the database which agent to report.
+  getNotificationAccess: () => undefined,
 }))
 
 import { createNotification, getNotification } from './notification-service'

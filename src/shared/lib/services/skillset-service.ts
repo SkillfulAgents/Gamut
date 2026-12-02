@@ -26,7 +26,7 @@ import {
   fileExists,
 } from '@shared/lib/utils/file-storage'
 import {
-  agentRegistry,
+  agents,
   joinWorkspacePath,
   WorkspaceFileError,
   type FileOps,
@@ -109,8 +109,8 @@ function getSkillMetadataPath(skillDirName: string): string {
   return skillWorkspacePath(sanitizeDirName(skillDirName), '.skillset-metadata.json')
 }
 
-function agentFiles(agentSlug: string): FileOps {
-  return agentRegistry.get(agentSlug).files
+async function agentFiles(agentSlug: string): Promise<FileOps> {
+  return (await agents.require(agentSlug)).files
 }
 
 /** A workspace file's bytes, or null when there is nothing (or not a file) at the path. */
@@ -1145,7 +1145,7 @@ export async function installSkillFromSkillset(
   // Source is the host cache; destination is the agent's workspace.
   const skillDirInRepo = path.join(repoDir, path.dirname(skillPath))
   const skillDirName = sanitizeDirName(skillPathToDirName(skillPath))
-  const files = agentFiles(agentSlug)
+  const files = await agentFiles(agentSlug)
   const destDir = skillWorkspacePath(skillDirName)
 
   if (!(await directoryExists(skillDirInRepo))) {
@@ -1240,7 +1240,7 @@ export async function getInstalledSkillMetadata(
   screen?: SkillsetAuthContext,
 ): Promise<InstalledSkillMetadata | null> {
   const metadataPath = getSkillMetadataPath(skillDirName)
-  const files = agentFiles(agentSlug)
+  const files = await agentFiles(agentSlug)
   const content = await readWorkspaceText(files, metadataPath)
   if (!content) return null
 
@@ -1278,7 +1278,7 @@ export async function getAgentSkillsWithStatus(
   agentSlug: string,
   skillsets: SkillsetConfig[],
 ): Promise<SkillWithStatus[]> {
-  const files = agentFiles(agentSlug)
+  const files = await agentFiles(agentSlug)
   const skillsDir = skillWorkspacePath()
 
   if (!(await workspaceDirExists(files, skillsDir))) {
@@ -1452,7 +1452,7 @@ export async function refreshAgentSkills(
     }
   })))
 
-  const files = agentFiles(agentSlug)
+  const files = await agentFiles(agentSlug)
   const skillsDir = skillWorkspacePath()
   if (!(await workspaceDirExists(files, skillsDir))) return
 
@@ -1582,7 +1582,7 @@ export async function getDiscoverableSkills(
   skillsets: SkillsetConfig[],
 ): Promise<DiscoverableSkill[]> {
   // Get set of already-installed skill directory names
-  const files = agentFiles(agentSlug)
+  const files = await agentFiles(agentSlug)
   const skillsDir = skillWorkspacePath()
   const installedDirs = new Set<string>()
 
@@ -1632,7 +1632,7 @@ async function generatePRSuggestions(
     suggestedVersion: meta.installedVersion,
   }
 
-  const files = agentFiles(agentSlug)
+  const files = await agentFiles(agentSlug)
   const skillDir = skillWorkspacePath(skillDirName)
   const repoDir = getSkillsetRepoDirForRef(toSkillsetRefFromMeta(meta))
   const modifiedPackageFiles = await readWorkspaceSkillPackageFiles(files, skillDir)
@@ -1784,7 +1784,7 @@ export async function createSkillPR(
     throw new Error('Skill has no skillset metadata - cannot create PR')
   }
 
-  const files = agentFiles(agentSlug)
+  const files = await agentFiles(agentSlug)
   const skillDir = skillWorkspacePath(skillDirName)
   let packageFiles = await readWorkspaceSkillPackageFiles(files, skillDir)
   let modifiedContent = getSkillMdFromPackageFiles(packageFiles)
@@ -1967,7 +1967,7 @@ export async function getSkillPublishInfo(
     throw new Error('Skill already belongs to a skillset — use Open PR instead')
   }
 
-  const skillContent = await readWorkspaceText(agentFiles(agentSlug), skillWorkspacePath(skillDirName, 'SKILL.md'))
+  const skillContent = await readWorkspaceText(await agentFiles(agentSlug), skillWorkspacePath(skillDirName, 'SKILL.md'))
   if (!skillContent) {
     throw new Error('SKILL.md not found')
   }
@@ -2001,7 +2001,7 @@ export async function publishSkillToSkillset(
 ): Promise<{ prUrl?: string; successMessage: string }> {
   sanitizeDirName(skillDirName)
 
-  const files = agentFiles(agentSlug)
+  const files = await agentFiles(agentSlug)
   const skillDir = skillWorkspacePath(skillDirName)
   let packageFiles = await readWorkspaceSkillPackageFiles(files, skillDir)
   let skillContent = getSkillMdFromPackageFiles(packageFiles)
@@ -2115,7 +2115,7 @@ export async function exportSkill(
   skillDirName: string,
 ): Promise<{ zipBuffer: Buffer; skillName: string | null }> {
   sanitizeDirName(skillDirName)
-  const files = agentFiles(agentSlug)
+  const files = await agentFiles(agentSlug)
   const skillDir = skillWorkspacePath(skillDirName)
 
   if (!(await workspaceDirExists(files, skillDir))) {
@@ -2145,7 +2145,7 @@ export async function exportSkill(
  */
 export async function deleteSkill(agentSlug: string, skillDirName: string): Promise<void> {
   sanitizeDirName(skillDirName)
-  const files = agentFiles(agentSlug)
+  const files = await agentFiles(agentSlug)
   const skillDir = skillWorkspacePath(skillDirName)
 
   if (!(await workspaceDirExists(files, skillDir))) {
@@ -2282,7 +2282,7 @@ export async function importSkillFromZip(
       .replace(/^-+|-+$/g, '') || 'imported-skill'
 
     // Ensure unique directory name
-    const files = agentFiles(agentSlug)
+    const files = await agentFiles(agentSlug)
     await files.mkdir(skillWorkspacePath())
     let dirName = baseDirName
     let suffix = 1

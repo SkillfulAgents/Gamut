@@ -8,8 +8,8 @@ import { agentAcl, connectedAccounts, remoteMcpServers, notifications } from '@s
 import { validateProxyToken, validateProxyTokenWithOwner } from '@shared/lib/proxy/token-store'
 // The catalog leaf, not the actor package index: the index loads the
 // container layer, which every route test would then have to mock.
-import { agentCatalog, resolveAgentRecordWithRole } from '@shared/lib/agent-actor/agent-catalog'
-import type { AgentRecord } from '@shared/lib/agent-actor/types'
+import { agents, resolveAgentRecordWithRole } from '@shared/lib/agent-actor/agent-catalog'
+import type { AgentReference } from '@shared/lib/agent-actor/types'
 import { getUserAgentRole, userHasMinRoleOnAgent } from '@shared/lib/services/agent-acl-role'
 
 // Lazy import to avoid pulling in better-auth ESM at import time
@@ -31,6 +31,7 @@ const AUTHORIZED_AGENT_ROLE_CONTEXT_KEY = 'authorizedAgentRole'
 const REQUEST_SESSION_CONTEXT_KEY = 'requestSession'
 const MEETING_PARTICIPANT_CONTEXT_KEY = 'meetingParticipant'
 const RESOLVED_AGENT_ROLE_CONTEXT_KEY = 'resolvedAgentRole'
+const NOTIFICATION_ACCESS_CONTEXT_KEY = 'notificationAccess'
 
 /**
  * The meeting bot's page acting for the person who started the meeting (see
@@ -173,7 +174,7 @@ export function ResolveAgent(): MiddlewareHandler {
     if (c.get('agentRecord' as never) === undefined) {
       const input = c.req.param('id') ?? ''
       const member = memberWhoseRoleDecides(c)
-      let agent: AgentRecord | null
+      let agent: AgentReference | null
       if (member) {
         const resolved = await resolveAgentRecordWithRole(input, member.id)
         agent = resolved?.agent ?? null
@@ -182,7 +183,7 @@ export function ResolveAgent(): MiddlewareHandler {
           c.set(RESOLVED_AGENT_ROLE_CONTEXT_KEY as never, known as never)
         }
       } else {
-        agent = await agentCatalog.resolveRecord(input)
+        agent = await agents.resolveRecord(input)
       }
       if (!agent) return c.json({ error: 'Agent not found' }, 404)
       c.set('agentId' as never, agent.slug as never)
@@ -222,8 +223,8 @@ async function roleFromResolveAgent(c: Context, userId: string, agentSlug: strin
  * that only reads it does not read its row again. A handler that changes the
  * agent reads it again after the change. Throws if ResolveAgent() did not run.
  */
-export function getResolvedAgent(c: Context): AgentRecord {
-  const agent = c.get('agentRecord' as never) as AgentRecord | undefined
+export function getResolvedAgent(c: Context): AgentReference {
+  const agent = c.get('agentRecord' as never) as AgentReference | undefined
   if (!agent) throw new Error('agentRecord not resolved — ResolveAgent() middleware missing?')
   return agent
 }
@@ -544,22 +545,39 @@ export function HasNotificationAccess(): MiddlewareHandler {
     const user = getUser(c)
 
     const notificationId = c.req.param('id')!
+    // The row and the viewer's role on its agent in one statement: `agent_acl`
+    // holds at most one row per (user, agent), so the join adds none.
     const row = await db
-      .select({ agentSlug: notifications.agentSlug, recipientUserId: notifications.recipientUserId })
+      .select({ agentSlug: notifications.agentSlug, recipientUserId: notifications.recipientUserId, role: agentAcl.role })
       .from(notifications)
+      .leftJoin(agentAcl, and(eq(agentAcl.agentSlug, notifications.agentSlug), eq(agentAcl.userId, user.id)))
       .where(eq(notifications.id, notificationId))
       .limit(1)
 
     if (!row[0] || (row[0].recipientUserId && row[0].recipientUserId !== user.id)) {
       return c.json({ error: 'Not found' }, 404)
     }
-    if (isAdmin(user)) return next()
+    if (!isAdmin(user) && !row[0].role) return c.json({ error: 'Forbidden' }, 403)
 
-    const role = await getUserAgentRole(user.id, row[0].agentSlug)
-    if (!role) return c.json({ error: 'Forbidden' }, 403)
-
+    const access: NotificationAccess = { viewerHasAgent: !!row[0].role }
+    c.set(NOTIFICATION_ACCESS_CONTEXT_KEY as never, access as never)
     return next()
   }
+}
+
+/** What {@link HasNotificationAccess} read about the notification it let through. */
+export interface NotificationAccess {
+  /** False for an admin let in without an `agent_acl` row on the agent. */
+  viewerHasAgent: boolean
+}
+
+/**
+ * What {@link HasNotificationAccess} learned in its one statement, so the
+ * handler does not read the row again. Undefined outside auth mode, where the
+ * middleware reads nothing.
+ */
+export function getNotificationAccess(c: Context): NotificationAccess | undefined {
+  return c.get(NOTIFICATION_ACCESS_CONTEXT_KEY as never) as NotificationAccess | undefined
 }
 
 // ---------------------------------------------------------------------------

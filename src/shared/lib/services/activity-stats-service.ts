@@ -1,6 +1,6 @@
 import { and, eq, gte, inArray, sql, type SQL } from 'drizzle-orm'
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import type { AgentSlug, SessionOps } from '@shared/lib/agent-actor'
 import { db } from '@shared/lib/db'
 import {
   agentConnectedAccounts,
@@ -243,9 +243,10 @@ function requestEventsByConnection(
 }
 
 export async function getAgentActivityStats(
-  agentSlug: string,
+  agent: { slug: AgentSlug; sessions: Pick<SessionOps, 'readMetadata'> },
   options: ActivityStatsOptions,
 ): Promise<AgentActivityStats> {
+  const agentSlug = agent.slug
   const now = options.now ?? new Date()
   const tzOffsetMinutes = options.tzOffsetMinutes ?? 0
   const from = getActivityWindowStart(options.days, now, tzOffsetMinutes)
@@ -267,7 +268,7 @@ export async function getAgentActivityStats(
   ] = await Promise.all([
     db.select().from(scheduledTasks).where(eq(scheduledTasks.agentSlug, agentSlug)),
     db.select().from(webhookTriggers).where(eq(webhookTriggers.agentSlug, agentSlug)),
-    agentRegistry.get(agentSlug).sessions.readMetadata(),
+    agent.sessions.readMetadata(),
     db.select({ id: agentConnectedAccounts.connectedAccountId })
       .from(agentConnectedAccounts)
       .innerJoin(
@@ -366,31 +367,27 @@ export async function getConnectionActivityStats(
     ? eq(remoteMcpServers.userId, options.ownerId)
     : undefined
 
-  const [accounts, mcps] = await Promise.all([
-    accountCondition
-      ? db.select({ id: connectedAccounts.id }).from(connectedAccounts).where(accountCondition)
-      : db.select({ id: connectedAccounts.id }).from(connectedAccounts),
-    mcpCondition
-      ? db.select({ id: remoteMcpServers.id }).from(remoteMcpServers).where(mcpCondition)
-      : db.select({ id: remoteMcpServers.id }).from(remoteMcpServers),
+  // The rollups name their connections with a subquery instead of the ids
+  // read here, so no read waits for another and all four are issued together.
+  // It is also one bound parameter at most, where a list of ids grew with the
+  // number of connections (Cloudflare D1 binds 100 per statement).
+  const accountIdQuery = db.select({ id: connectedAccounts.id }).from(connectedAccounts).where(accountCondition)
+  const mcpIdQuery = db.select({ id: remoteMcpServers.id }).from(remoteMcpServers).where(mcpCondition)
+
+  const [accounts, mcps, proxyRows, mcpRows] = await Promise.all([
+    accountIdQuery,
+    mcpIdQuery,
+    auditRollupQuery(proxyAuditLog, proxyAuditLog.accountId, and(
+      inArray(proxyAuditLog.accountId, accountIdQuery),
+      gte(proxyAuditLog.createdAt, from),
+    ), tzOffsetMinutes),
+    auditRollupQuery(mcpAuditLog, mcpAuditLog.remoteMcpId, and(
+      inArray(mcpAuditLog.remoteMcpId, mcpIdQuery),
+      gte(mcpAuditLog.createdAt, from),
+    ), tzOffsetMinutes),
   ])
   const accountIds = accounts.map((account) => account.id)
   const mcpIds = mcps.map((mcp) => mcp.id)
-
-  const [proxyRows, mcpRows] = await Promise.all([
-    accountIds.length > 0
-      ? auditRollupQuery(proxyAuditLog, proxyAuditLog.accountId, and(
-          inArray(proxyAuditLog.accountId, accountIds),
-          gte(proxyAuditLog.createdAt, from),
-        ), tzOffsetMinutes)
-      : Promise.resolve([]),
-    mcpIds.length > 0
-      ? auditRollupQuery(mcpAuditLog, mcpAuditLog.remoteMcpId, and(
-          inArray(mcpAuditLog.remoteMcpId, mcpIds),
-          gte(mcpAuditLog.createdAt, from),
-        ), tzOffsetMinutes)
-      : Promise.resolve([]),
-  ])
 
   const connectionIds = [
     ...accountIds.map((id) => `account-${id}`),

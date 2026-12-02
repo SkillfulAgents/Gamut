@@ -2,7 +2,7 @@ import { listAgents } from '@shared/lib/services/agent-service'
 import { readStoredAgentPreferences } from '@shared/lib/services/agent-preferences-service'
 import { deleteSessionRecords } from '@shared/lib/services/session-deletion'
 import { listSessionIdsWithPendingWakes } from '@shared/lib/services/scheduled-task-service'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import type { AgentOperations } from '@shared/lib/agent-actor'
 import { getSettings } from '@shared/lib/config/settings'
 import { background } from '@shared/lib/background'
 import { PassTask, taskManager, type Service } from '@shared/lib/background-work'
@@ -58,7 +58,7 @@ class SessionAutoDeleteMonitor implements Service {
           const effectiveDays = agentPrefs.autoDeleteInactiveDays ?? globalDefault
           if (effectiveDays === undefined || effectiveDays <= 0) continue
 
-          await this.cleanupAgent(agent.slug, effectiveDays)
+          await this.cleanupAgent(agent, effectiveDays)
         } catch (error) {
           console.error(
             `[SessionAutoDeleteMonitor] Error cleaning agent ${agent.slug}:`,
@@ -72,10 +72,10 @@ class SessionAutoDeleteMonitor implements Service {
   }
 
   private async cleanupAgent(
-    agentSlug: string,
+    actor: AgentOperations,
     inactiveDays: number
   ): Promise<void> {
-    const actor = agentRegistry.get(agentSlug)
+    const agentSlug = actor.slug
     const sessions = await actor.sessions.list()
     if (sessions.length === 0) return
 

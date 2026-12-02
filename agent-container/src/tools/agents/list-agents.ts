@@ -2,7 +2,7 @@ import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { callHost, textResult, XAgentError } from './host-client'
 import { listAgentsResultSchema, type ListedAgent } from './host-response-schemas'
 
-export const listAgentsTool = tool(
+export const makeListAgentsTool = (getCallerSessionId: () => string) => tool(
   'list_agents',
   `List the other agents in this workspace that you can interact with. Each entry gives the agent's slug, name and description, its members (people and agents, with their roles), when it was created, whether it is running or needs input, when it was last active, its session count, its dashboards, and the services it has accounts for.
 
@@ -12,7 +12,7 @@ In auth mode, the list is filtered to agents the workspace owner has access to.`
   {},
   async () => {
     try {
-      const data = await callHost('list', {}, listAgentsResultSchema)
+      const data = await callHost('list', {}, listAgentsResultSchema, { callerSessionId: getCallerSessionId() })
       if (data.agents.length === 0) {
         return textResult('No other agents available in this workspace.')
       }

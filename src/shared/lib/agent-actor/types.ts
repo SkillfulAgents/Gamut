@@ -3,7 +3,7 @@ export type { SubagentRef } from './subagent-metadata'
 /**
  * Agent actor — the single entry point for everything that acts on one agent.
  *
- * `agentRegistry.get(slug)` returns an `AgentActor`: a handle with typed method
+ * A catalog reference reaches an `AgentActor`: a handle with typed method
  * groups (`container`, `sessions`, `messages`, `inputs`, `files`, `memories`). Consumers
  * outside `src/shared/lib/container/**` and this package talk to an agent only
  * through this handle; the container manager, the live sessions, and the
@@ -21,7 +21,7 @@ export type { SubagentRef } from './subagent-metadata'
  *
  * Every op returns a Promise and takes and returns data, so the same callers
  * work whether the actor is an object in this process or one behind a
- * transport; only `agentRegistry.get()` and `actor.slug` are synchronous. What
+ * transport. What
  * the agent and one of its sessions are doing is read as one snapshot
  * (`live()`, `sessions.live()`): reads consumed together are taken together,
  * and a read → decide → write is one op, so no state changes between them.
@@ -37,6 +37,7 @@ import type {
   InterruptSessionResult,
   StopOptions,
 } from '@shared/lib/container/types'
+import type { NotMountedReason, NotMountedVolume } from '@shared/lib/types/mount'
 import type { RuntimeOptions } from '@shared/lib/container/runtime-options'
 import type { SessionModelRuntime } from './live/live-sessions'
 import type { SessionEvent, WireFrame } from './live/session-channel'
@@ -70,34 +71,19 @@ import type {
   UserInputRequestOutcome,
 } from '@shared/lib/tools/requests/request-schema'
 import type { SettledUserInputRequest } from '@shared/lib/tools/requests/agent-input-requests'
-import type { ReviewDecisionDetail, ReviewDetails, ReviewOutcome, ReviewRequest } from '@shared/lib/proxy/review-manager'
-import type { AccountReauthDetails } from '@shared/lib/proxy/account-reauth-manager'
-import type { McpReauthDetails } from '@shared/lib/proxy/mcp-reauth-manager'
-import type { ReauthOutcome } from '@shared/lib/proxy/reauth-waits'
+import type { ReviewDecisionDetail, ReviewOutcome, ReviewRequest, SessionGrantCheck, SessionGrantResult } from '@shared/lib/proxy/agent-reviews'
+import type { ReviewDetails } from '@shared/lib/proxy/review-display'
+import type { AccountReauthDetails, McpReauthDetails, ReauthOutcome } from '@shared/lib/proxy/reauth-waits'
 import type { ScopeLabel } from '@shared/lib/proxy/scope-metadata'
 import type { ComputerUsePermissionLevel, PermissionGrantType } from '@shared/lib/computer-use/types'
 import type { ComputerUseRun, HostRunOutcome, ScriptRun } from './host-runs'
-import type { WidgetRefreshOutcome } from '@shared/lib/widgets/agent-widget-refreshes'
+import type { WidgetRefreshOutcome, WidgetRefreshRequest } from '@shared/lib/widgets/agent-widget-refreshes'
 import type { McpProxySession } from '@shared/lib/mcp/agent-mcp-sessions'
 import type { SessionContext } from '@shared/lib/container/context-breakdown-schema'
 import type { VolumeUploadOutcome } from '@shared/lib/volumes/volume-upload-guard'
 
 /** The agent's directory-name slug. Not the URL `displaySlug`. */
 export type AgentSlug = string
-
-export interface AgentRegistry {
-  /** Never fails and never does I/O; creates the handle on first use. */
-  get(slug: AgentSlug): AgentActor
-  /**
-   * Drop the handle and forget its container runtime, releasing everything
-   * the handle owns: parked reviews and re-auth waits are rejected, open
-   * input requests are settled as invalidated, in-memory grants and what
-   * the session index held in memory are gone. Does not stop the container.
-   */
-  evict(slug: AgentSlug): Promise<void>
-  /** `evict` for every handle, at shutdown: parked callers are let go. Does not stop containers. */
-  evictAll(): Promise<void>
-}
 
 /**
  * The keys of `AgentActor` that hold op groups, for a transport that wraps
@@ -124,6 +110,29 @@ export interface AgentActor {
   live(): Promise<AgentLiveSummary>
   /** What the agent list shows about the agent, read in one call. */
   listing(): Promise<AgentListing>
+  /**
+   * Settles once the actor knows whether its container runs: an actor is made
+   * without I/O, and reads its container first thing after. Startup waits for
+   * this on every agent, so one nobody opens still sees a container left
+   * running from before this launch.
+   */
+  ready(): Promise<void>
+  /**
+   * The registry is dropping the actor: release everything it holds in this
+   * process. Parked reviews and re-auth waits are rejected, open input
+   * requests are settled as invalidated, in-memory grants are gone, and its
+   * container runtime is forgotten (the container is not stopped). At
+   * `'shutdown'` what it has recorded and not stored yet is stored first,
+   * since nothing reads it again.
+   */
+  dispose(reason?: 'shutdown'): Promise<void>
+  /**
+   * The agent is being deleted: remove everything it stored, its workspace
+   * and its session index. The caller has stopped its container, and removes
+   * the agent from the catalog after: a removal that fails here leaves the
+   * agent listed, so the delete can be tried again.
+   */
+  delete(): Promise<void>
   readonly container: ContainerOps
   readonly sessions: SessionOps
   readonly messages: MessageOps
@@ -154,20 +163,16 @@ export interface LockOps {
 }
 
 /**
- * What the host's widget refresh service remembers about the agent's
- * widgets (see `AgentWidgetRefreshes`). The service runs the refreshes.
+ * The agent's widget refreshes, and what the host's widget refresh service
+ * remembers about them (see `AgentWidgetRefreshes`). The service decides when
+ * to refresh; a refresh runs here, where the agent runs, so it ends and is
+ * no longer in flight whether or not its caller is still there.
  */
 export interface WidgetOps {
-  /** Start refreshing a widget unless a refresh of it is in flight: the token that finishes it, or null. */
-  beginRefresh(widgetSlug: string): Promise<string | null>
-  /**
-   * Start refreshing a widget, or join the refresh in flight: the token that
-   * finishes the new one, or the joined one's outcome once it ends. Decided in
-   * one step, so a refresh ending in between cannot make the caller run another.
-   */
-  beginOrJoinRefresh(widgetSlug: string): Promise<{ token: string } | { outcome: WidgetRefreshOutcome }>
-  /** The refresh `token` began is over: hand its outcome to whoever joined it, and note when it ended. */
-  finishRefresh(widgetSlug: string, token: string, outcome: WidgetRefreshOutcome): Promise<void>
+  /** Refresh a widget, or join the refresh of it in flight: how that refresh ended. Never rejects. */
+  refresh(widgetSlug: string, request: WidgetRefreshRequest): Promise<WidgetRefreshOutcome>
+  /** Start refreshing a widget unless a refresh of it is in flight. Resolves once it is in flight, not when it ends. */
+  startRefresh(widgetSlug: string, request: WidgetRefreshRequest): Promise<void>
   /** The widgets with a refresh in flight. */
   refreshing(): Promise<string[]>
   /** When each widget's last refresh ended, epoch ms by widget slug. */
@@ -231,6 +236,12 @@ export interface AgentRecord {
   placement: AgentPlacement
 }
 
+/** Operations on one agent. Releasing a process's handles belongs to its runtime. */
+export type AgentOperations = Omit<AgentActor, 'dispose'>
+
+/** A snapshot of the saved identity with operations that reach its actor on first call. */
+export type AgentReference = AgentRecord & AgentOperations
+
 export interface AgentIdentityChanges {
   name?: string
   avatar?: AgentAvatar
@@ -249,14 +260,14 @@ export interface AgentIdentityChanges {
  * the host, so the agent still sees who it is and exports still carry it.
  */
 export interface AgentCatalog {
-  /** Every agent slug on this host, newest first. */
-  list(): Promise<AgentSlug[]>
-  /** Every agent, newest first. */
-  records(): Promise<AgentRecord[]>
+  /** Every saved agent, newest first. Reading its identity does not materialize an actor. */
+  list(): Promise<AgentReference[]>
   /** The agent for a slug, or null when there is no such agent. */
-  get(slug: AgentSlug): Promise<AgentRecord | null>
+  get(slug: AgentSlug): Promise<AgentReference | null>
+  /** The saved agent for a required slug. Throws if the agent no longer exists. */
+  require(slug: AgentSlug): Promise<AgentReference>
   /** The agents for these slugs, newest first; unknown slugs are skipped. */
-  getMany(slugs: AgentSlug[]): Promise<AgentRecord[]>
+  getMany(slugs: AgentSlug[]): Promise<AgentReference[]>
   exists(slug: AgentSlug): Promise<boolean>
   /** A fresh, unused agent slug. Nothing exists until `insert` records it. */
   mint(): Promise<AgentSlug>
@@ -264,14 +275,19 @@ export interface AgentCatalog {
    * Record a new local agent. The caller has written its workspace already.
    * Without an avatar it is given a random one.
    */
-  insert(record: { slug: AgentSlug; name: string; description?: string; avatar?: AgentAvatar; createdAt: Date }, request?: { receiptKey: string; ownerId?: string }): Promise<AgentRecord>
+  insert(record: { slug: AgentSlug; name: string; description?: string; avatar?: AgentAvatar; createdAt: Date }, request?: { receiptKey: string; ownerId?: string }): Promise<AgentReference>
   /** Change an agent's identity or appearance; null when there is no such agent. */
-  update(slug: AgentSlug, changes: AgentIdentityChanges): Promise<AgentRecord | null>
+  update(slug: AgentSlug, changes: AgentIdentityChanges): Promise<AgentReference | null>
   /** The agent slug for a display slug or a slug, or null when there is no such agent. */
   resolve(input: string): Promise<AgentSlug | null>
   /** The agent for a display slug or a slug, or null when there is no such agent. */
-  resolveRecord(input: string): Promise<AgentRecord | null>
-  /** Remove an agent and everything it owns. The caller stops its container first. */
+  resolveRecord(input: string): Promise<AgentReference | null>
+  /** Resolve several externally supplied identifiers in one database read. */
+  resolveMany(inputs: readonly string[]): Promise<Map<string, AgentReference | null>>
+  /**
+   * Remove an agent from the catalog. What the agent stored is deleted
+   * first, by its actor (`AgentActor.delete`).
+   */
   remove(slug: AgentSlug): Promise<void>
 }
 
@@ -290,6 +306,14 @@ export interface ContainerOps {
    * marked stale (`AgentLiveSummary.container.stale`) for the user to restart.
    */
   invalidate(options?: { restart?: boolean }): Promise<'not-running' | 'marked-stale' | 'restarted'>
+  /**
+   * Whether a change to the agent's drives reaches it only through a restart:
+   * its container runs, or a start is past reading the drives. With
+   * `orStarting`, any start in flight counts too.
+   */
+  holdsDrives(options?: { orStarting?: boolean }): Promise<boolean>
+  /** A health read of a drive. True when it changed a drive this container started without (`AgentLiveSummary.container.missingDrives`). */
+  noteDriveHealth(driveId: string, reason: NotMountedReason | null): Promise<boolean>
   /** `client.getInfo` — queries the runtime; prefer `status()` unless freshness matters. */
   info(): Promise<ContainerInfo>
   /**
@@ -346,6 +370,8 @@ export interface SessionOps {
   listByIds(sessionIds: string[], options?: { excludeAutomated?: boolean }): Promise<SessionInfo[]>
   /** `getSession` */
   get(sessionId: string, already?: { metadata: SessionMetadata | null }): Promise<SessionInfo | null>
+  /** `getSessionWithMetadata` — `get`, with the session's metadata, from one read of its index entry. */
+  getWithMetadata(sessionId: string): Promise<{ session: SessionInfo; metadata: SessionMetadata | null } | null>
   /** `getSessionSummary` */
   summary(): Promise<SessionSummary>
   /** `sessionExists` */
@@ -505,6 +531,8 @@ export interface AgentLiveSummary {
   /** The container's cached status: no runtime is queried. */
   container: ContainerInfo & {
     healthWarnings: HealthCheckResult[]
+    /** The drives this container started without, and why. */
+    missingDrives: NotMountedVolume[]
     /** Running on a container environment or drives that a change replaced (`invalidate`). */
     stale: boolean
     /**
@@ -821,6 +849,10 @@ export interface ReviewOps {
   get(id: string): Promise<({ id: string; displayText: string } & ReviewDetails) | null>
   /** `AgentReviews.submit` — only a review this agent holds can be found. */
   submit(id: string, decision: 'allow' | 'deny', detail?: ReviewDecisionDetail): Promise<boolean>
+  /** `AgentReviews.allowForSession`: "Allow for this session" on a review this agent holds. */
+  allowForSession(id: string): Promise<SessionGrantResult>
+  /** `AgentReviews.sessionAllows`: whether the calling session's grants cover a request. */
+  sessionAllows(check: SessionGrantCheck): Promise<boolean>
   /** `AgentReviews.resolveMatching` */
   resolveMatching(scope: string, decision: 'allow' | 'deny'): Promise<void>
   /** `AgentReviews.resolveMatchingByLabel` */

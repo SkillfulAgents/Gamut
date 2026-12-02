@@ -1,8 +1,30 @@
 import { describe, it, expect } from 'vitest'
 import { EMPTY_OBSERVATION, type PageObservation } from './page-observer'
-import { formatStatusLine, landedElsewhere, pageWarnings, waitForLoaded } from './page-status'
+import { formatStatusLine, landedElsewhere, pageWarnings, unconfirmedNavigation, waitForLoaded } from './page-status'
 
 const healthy: PageObservation = { ...EMPTY_OBSERVATION, url: 'https://acme.com/checkout', title: 'Checkout — Acme', readyState: 'complete', httpStatus: 200, contentType: 'text/html' }
+
+describe('a tab observed after a navigation timeout', () => {
+  const requested = 'https://acme.com/'
+  const landing = { ...healthy, readyState: 'interactive', docStart: 200 }
+  const previous = { url: 'https://acme.com/cart', docStart: 100 }
+
+  it('accepts the requested URL and redirects committed in a new or reused tab', () => {
+    expect(unconfirmedNavigation(landing.url, landing, previous)).toBeNull()
+    expect(unconfirmedNavigation(requested, landing, null)).toBeNull()
+    expect(unconfirmedNavigation(requested, landing, previous)).toBeNull()
+    const anchor = { ...landing, url: landing.url + '#summary' }
+    expect(unconfirmedNavigation(anchor.url, anchor, landing)).toBeNull()
+  })
+
+  it('distinguishes an unreadable tab, a placeholder, the old page, and an unverified redirect', () => {
+    expect(unconfirmedNavigation(requested, EMPTY_OBSERVATION, null)).toMatch(/could not read/)
+    expect(unconfirmedNavigation(requested, { ...landing, url: 'about:blank' }, null)).toMatch(/about:blank/)
+    expect(unconfirmedNavigation(requested, landing, landing)).toContain('previous document at https://acme.com/checkout')
+    expect(unconfirmedNavigation(landing.url, landing, landing)).toMatch(/previous document/)
+    expect(unconfirmedNavigation(requested, landing, EMPTY_OBSERVATION)).toMatch(/could not be confirmed/)
+  })
+})
 
 function clock() {
   let t = 0

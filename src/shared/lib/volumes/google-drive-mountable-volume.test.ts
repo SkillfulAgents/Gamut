@@ -4,6 +4,9 @@ import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 
 import type { DriveRequest } from './google-drive-client'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent'))
+
 const { request, upload, requireAccount, TooLarge } = vi.hoisted(() => ({
   request: vi.fn<(accountId: string, request: DriveRequest, options?: { agentSlug?: string }) => Promise<Response>>(),
   upload: vi.fn(), requireAccount: vi.fn(), TooLarge: class extends Error {},

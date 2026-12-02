@@ -10,14 +10,13 @@
 import { db } from '@shared/lib/db'
 import { agentConnectedAccounts, agentRemoteMcps } from '@shared/lib/db/schema'
 import { eq } from 'drizzle-orm'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import type { ConnectionRuntimeKind } from '@shared/lib/container/connection-runtime-sync'
 
 async function syncAgents(agentSlugs: string[], kind: ConnectionRuntimeKind): Promise<boolean> {
-  const results = await Promise.all(
-    [...new Set(agentSlugs)].map((slug) => agentRegistry.get(slug).container.syncConnectionEnvironment(kind)),
-  )
-  return results.every(Boolean)
+  const targets = await agents.getMany(agentSlugs)
+  const results = await Promise.all(targets.map((agent) => agent.container.syncConnectionEnvironment(kind)))
+  return targets.length === new Set(agentSlugs).size && results.every(Boolean)
 }
 
 export async function findAgentsAssignedRemoteMcp(mcpId: string): Promise<string[]> {
@@ -44,7 +43,8 @@ export async function findAgentsAssignedConnectedAccount(accountId: string): Pro
 export async function resumeMcpReauthWaits(mcpId: string): Promise<void> {
   try {
     const slugs = await findAgentsAssignedRemoteMcp(mcpId)
-    await Promise.all(slugs.map((slug) => agentRegistry.get(slug).inputs.mcpReauth.completeConnection(mcpId)))
+    const targets = await agents.getMany(slugs)
+    await Promise.all(targets.map((agent) => agent.inputs.mcpReauth.completeConnection(mcpId)))
   } catch (error) {
     console.warn(`[ConnectionSync] Failed to resume the calls parked on MCP ${mcpId}:`, error)
   }
@@ -54,7 +54,8 @@ export async function resumeMcpReauthWaits(mcpId: string): Promise<void> {
 export async function resumeAccountReauthWaits(accountId: string): Promise<void> {
   try {
     const slugs = await findAgentsAssignedConnectedAccount(accountId)
-    await Promise.all(slugs.map((slug) => agentRegistry.get(slug).inputs.accountReauth.completeAccount(accountId)))
+    const targets = await agents.getMany(slugs)
+    await Promise.all(targets.map((agent) => agent.inputs.accountReauth.completeAccount(accountId)))
   } catch (error) {
     console.warn(`[ConnectionSync] Failed to resume the calls parked on account ${accountId}:`, error)
   }

@@ -29,16 +29,15 @@ import { workspaceAgentDescriptionSchema, workspaceAgentNameSchema } from './age
 import { getSettings } from '@shared/lib/config/settings'
 import type { TeamBrainStored } from '@shared/lib/config/team-brain-schema'
 import {
+  agents,
   CONFIG_DOCS,
-  agentCatalog,
-  agentRegistry,
   identityFromInstructions,
   type AgentIdentityChanges,
   type AgentListing,
   type AgentLiveSummary,
   type AgentRecord,
+  type AgentReference,
 } from '@shared/lib/agent-actor'
-import { removeAgentWorkspace } from '@shared/lib/agent-actor/workspace-removal'
 
 // ============================================================================
 // Internal to API Type Conversion
@@ -55,16 +54,18 @@ async function teamBrainOf(): Promise<TeamBrainStored | null> {
  */
 function toApiAgent(
   record: AgentRecord,
-  container: Pick<AgentLiveSummary['container'], 'status' | 'port' | 'healthWarnings' | 'stale'>,
+  container: Pick<AgentLiveSummary['container'], 'status' | 'port' | 'healthWarnings' | 'missingDrives' | 'stale'>,
   teamBrain: TeamBrainStored | null,
   instructions?: string,
 ): ApiAgent {
-  const { status, port, healthWarnings, stale } = container
+  const { status, port, healthWarnings, missingDrives, stale } = container
   return {
     ...newAgentResponse(record, teamBrain, instructions),
     status,
     containerPort: port,
     ...(healthWarnings.length > 0 ? { healthWarnings } : {}),
+    // A starting agent's list is still settling: shown once it runs.
+    ...(status === 'running' && missingDrives.length > 0 ? { missingDrives: missingDrives.map(({ name, reason }) => ({ name, reason })) } : {}),
     ...(stale ? { stale: true } : {}),
   }
 }
@@ -109,8 +110,8 @@ interface InstructionsDocument {
   raw: string
 }
 
-async function readInstructionsDocument(slug: string): Promise<InstructionsDocument | null> {
-  const content = await agentRegistry.get(slug).config.get('instructions')
+async function readInstructionsDocument(agent: AgentReference): Promise<InstructionsDocument | null> {
+  const content = await agent.config.get('instructions')
   if (content === null) return null
   return { ...parseMarkdownWithFrontmatter<Record<string, unknown>>(content), raw: content }
 }
@@ -122,11 +123,15 @@ async function readInstructionsDocument(slug: string): Promise<InstructionsDocum
  * one name and the document with the other.
  */
 const IDENTITY_LOCK = 'identity'
-async function withIdentityLock<T>(slug: string, fn: () => Promise<T>): Promise<T> {
-  const { locks } = agentRegistry.get(slug)
+async function withIdentityLock<T>(slug: string, missing: T, fn: (record: AgentReference) => Promise<T>): Promise<T> {
+  const agent = await agents.get(slug)
+  if (!agent) return missing
+  const { locks } = agent
   const token = await locks.acquire(IDENTITY_LOCK)
   try {
-    return await fn()
+    // Another writer may have renamed or deleted the agent while we waited.
+    const current = await agents.get(slug)
+    return current ? await fn(current) : missing
   } finally {
     await locks.release(IDENTITY_LOCK, token)
   }
@@ -139,29 +144,28 @@ async function withIdentityLock<T>(slug: string, fn: () => Promise<T>): Promise<
  * read the document and holds the identity lock.
  */
 async function commitIdentity(
-  record: AgentRecord,
+  record: AgentReference,
   changes: AgentIdentityChanges,
   document: InstructionsDocument | null,
   body: string,
-): Promise<AgentRecord | null> {
+): Promise<AgentReference | null> {
   const next: AgentRecord = { ...record }
   if (changes.name !== undefined) next.name = changes.name
   if (changes.description !== undefined) {
     if (changes.description === null) delete next.description
     else next.description = changes.description
   }
-  const actor = agentRegistry.get(record.slug)
-  await actor.config.put(
+  await record.config.put(
     'instructions',
     serializeMarkdownWithFrontmatter(projectedFrontmatter(next, document?.frontmatter ?? {}), body),
   )
   try {
-    return await agentCatalog.update(record.slug, changes)
+    return await agents.update(record.slug, changes)
   } catch (error) {
     // Put the document back as it was: its old text, or its absence, so the
     // rejected identity is not left behind in a file the row does not match.
-    if (document) await actor.config.put('instructions', document.raw).catch(() => undefined)
-    else await actor.files.delete(CONFIG_DOCS.instructions.path).catch(() => undefined)
+    if (document) await record.config.put('instructions', document.raw).catch(() => undefined)
+    else await record.files.delete(CONFIG_DOCS.instructions.path).catch(() => undefined)
     throw error
   }
 }
@@ -174,13 +178,13 @@ async function commitIdentity(
  * An agent's identity and placement, from the catalog alone. For callers that
  * need a name, a description or a creation date and never the instructions.
  */
-export async function getAgentRecord(slug: string): Promise<AgentRecord | null> {
-  return agentCatalog.get(slug)
+export async function getAgentRecord(slug: string): Promise<AgentReference | null> {
+  return agents.get(slug)
 }
 
 /** Every agent slug on this host, newest first. */
 export async function listAgentSlugs(): Promise<string[]> {
-  return agentCatalog.list()
+  return (await agents.list()).map((agent) => agent.slug)
 }
 
 /**
@@ -189,9 +193,9 @@ export async function listAgentSlugs(): Promise<string[]> {
  * `AGENTS.md` cannot be read is an error, not a missing agent.
  */
 export async function getAgent(slug: string): Promise<AgentConfig | null> {
-  const record = await agentCatalog.get(slug)
+  const record = await agents.get(slug)
   if (!record) return null
-  const document = await readInstructionsDocument(slug)
+  const document = await readInstructionsDocument(record)
   return {
     slug,
     frontmatter: projectedFrontmatter(record, document?.frontmatter ?? {}),
@@ -206,18 +210,17 @@ export async function getAgent(slug: string): Promise<AgentConfig | null> {
  * the row is not read again.
  */
 export async function getAgentWithStatus(
-  agent: string | AgentRecord,
+  agent: string | AgentReference,
   options: { includeSummary?: boolean } = {},
 ): Promise<ApiAgent | null> {
-  const record = typeof agent === 'string' ? await agentCatalog.get(agent) : agent
+  const record = typeof agent === 'string' ? await agents.get(agent) : agent
   if (!record) {
     return null
   }
-  const document = await readInstructionsDocument(record.slug)
+  const document = await readInstructionsDocument(record)
 
-  const actor = agentRegistry.get(record.slug)
   // The cached container status: no docker process is spawned.
-  const live = await actor.live()
+  const live = await record.live()
   const base = toApiAgent(record, live.container, await teamBrainOf(), document?.body ?? '')
 
   // A route that discards the body (/start) skips this O(session-count) stat
@@ -226,7 +229,7 @@ export async function getAgentWithStatus(
 
   // The same session flags as the list endpoint: pending proxy reviews need
   // the user whether or not a session waits on them.
-  const sessionSummary = await actor.sessions.summary()
+  const sessionSummary = await record.sessions.summary()
   return {
     ...base,
     hasActiveSessions: live.activeSessionIds.length > 0,
@@ -237,8 +240,8 @@ export async function getAgentWithStatus(
 }
 
 /** Every agent, newest first. One query; no workspace is read. */
-export async function listAgents(): Promise<AgentRecord[]> {
-  return agentCatalog.records()
+export async function listAgents(): Promise<AgentReference[]> {
+  return agents.list()
 }
 
 /**
@@ -250,13 +253,13 @@ export async function listAgentsWithStatus(options: { slugs?: string[] } = {}): 
   const [records, teamBrain] = await listedRecords(options)
 
   // The cached container statuses: no docker process is spawned.
-  return Promise.all(records.map(async (record) => toApiAgent(record, (await agentRegistry.get(record.slug).live()).container, teamBrain)))
+  return Promise.all(records.map(async (record) => toApiAgent(record, (await record.live()).container, teamBrain)))
 }
 
 /** The records a list shows, newest first, and the Team Brain record their flags read. Two independent reads, so neither waits for the other. */
-function listedRecords(options: { slugs?: string[] }): Promise<[AgentRecord[], TeamBrainStored | null]> {
+function listedRecords(options: { slugs?: string[] }): Promise<[AgentReference[], TeamBrainStored | null]> {
   return Promise.all([
-    options.slugs ? agentCatalog.getMany(options.slugs) : agentCatalog.records(),
+    options.slugs ? agents.getMany(options.slugs) : agents.list(),
     teamBrainOf(),
   ])
 }
@@ -269,7 +272,7 @@ export interface ListedAgent {
 
 /** An agent the list is about to show: `listed()` asks its actor for its `listing()`. */
 export interface AgentToList {
-  slug: string
+  reference: AgentReference
   listed(): Promise<ListedAgent>
 }
 
@@ -281,19 +284,19 @@ export interface AgentToList {
 export async function listAgentsToList(options: { slugs?: string[] } = {}): Promise<AgentToList[]> {
   const [records, teamBrain] = await listedRecords(options)
   return records.map((record) => ({
-    slug: record.slug,
+    reference: record,
     listed: async () => {
-      const listing = await agentRegistry.get(record.slug).listing()
+      const listing = await record.listing()
       return { agent: toApiAgent(record, listing.live.container, teamBrain), listing }
     },
   }))
 }
 
 /** One agent as the agent list shows it, with its instructions (the agent's own page). */
-export async function getAgentWithListing(record: AgentRecord): Promise<ListedAgent> {
+export async function getAgentWithListing(record: AgentReference): Promise<ListedAgent> {
   const [document, listing, teamBrain] = await Promise.all([
-    readInstructionsDocument(record.slug),
-    agentRegistry.get(record.slug).listing(),
+    readInstructionsDocument(record),
+    record.listing(),
     teamBrainOf(),
   ])
   return { agent: toApiAgent(record, listing.live.container, teamBrain, document?.body ?? ''), listing }
@@ -323,17 +326,18 @@ export async function createAgent(input: CreateAgentInput): Promise<ApiAgent> {
 async function writeNewAgent(
   identity: { name: string; description?: string; avatar?: AgentAvatar },
   body: string,
-): Promise<AgentRecord> {
+): Promise<AgentReference> {
   // Mint an opaque id — the name no longer feeds the folder, so the "Untitled"
   // promptless-create flow can't poison it.
-  const slug = await agentCatalog.mint()
+  const slug = await agents.mint()
   const createdAt = new Date()
-  const record = await agentCatalog.insert({ slug, name: identity.name, description: identity.description, avatar: identity.avatar, createdAt })
+  const record = await agents.insert({ slug, name: identity.name, description: identity.description, avatar: identity.avatar, createdAt })
 
   try {
     await writeAgentWorkspace(record, body)
   } catch (error) {
-    await agentCatalog.remove(slug).catch(() => undefined)
+    await record.delete().catch(() => undefined)
+    await agents.remove(slug).catch(() => undefined)
     throw error
   }
 
@@ -341,16 +345,15 @@ async function writeNewAgent(
 }
 
 /** Replaying a create after a restart must preserve any instructions edited since. */
-export function ensureAgentWorkspace(record: AgentRecord) {
+export function ensureAgentWorkspace(record: AgentReference) {
   return writeAgentWorkspace(record, DEFAULT_AGENT_INSTRUCTIONS, { ifRevision: null })
 }
 
-async function writeAgentWorkspace(record: AgentRecord, body: string, options?: { ifRevision: null }) {
+async function writeAgentWorkspace(record: AgentReference, body: string, options?: { ifRevision: null }) {
   const frontmatter: AgentFrontmatter = { name: record.name, createdAt: record.createdAt.toISOString() }
   if (record.description) frontmatter.description = record.description
-  const actor = agentRegistry.get(record.slug)
-  await actor.files.mkdir('')
-  await actor.config.put('instructions', serializeMarkdownWithFrontmatter(frontmatter, body), options)
+  await record.files.mkdir('')
+  await record.config.put('instructions', serializeMarkdownWithFrontmatter(frontmatter, body), options)
 }
 
 /**
@@ -360,11 +363,7 @@ export async function updateAgent(
   slug: string,
   updates: UpdateAgentInput
 ): Promise<ApiAgent | null> {
-  return withIdentityLock(slug, async () => {
-    const record = await agentCatalog.get(slug)
-    if (!record) {
-      return null
-    }
+  return withIdentityLock(slug, null, async (record) => {
 
     const changes: AgentIdentityChanges = {}
     if (updates.name !== undefined) {
@@ -376,14 +375,13 @@ export async function updateAgent(
 
     // Rewrite the document: the new body if given, and the identity
     // projection either way, so the agent sees its new name; then the row.
-    const document = await readInstructionsDocument(slug)
+    const document = await readInstructionsDocument(record)
     const body = updates.instructions !== undefined ? updates.instructions : document?.body ?? ''
     const updated = await commitIdentity(record, changes, document, body)
     if (!updated) return null
 
     // The runtime's own status, with the cached health beside it.
-    const actor = agentRegistry.get(slug)
-    const [info, live] = await Promise.all([actor.container.info(), actor.live()])
+    const [info, live] = await Promise.all([record.container.info(), record.live()])
     return toApiAgent(updated, { ...live.container, status: info.status, port: info.port }, await teamBrainOf(), body)
   })
 }
@@ -391,7 +389,7 @@ export async function updateAgent(
 /** Appearance lives entirely in the catalog, so changing it never reads a workspace. */
 export async function updateAgentAvatar(slug: string, input: AgentAvatar): Promise<AgentAvatar | null> {
   const avatar = agentAvatarSchema.parse(input)
-  const record = await agentCatalog.update(slug, { avatar })
+  const record = await agents.update(slug, { avatar })
   return record?.avatar ?? null
 }
 
@@ -401,20 +399,18 @@ export async function updateAgentAvatar(slug: string, input: AgentAvatar): Promi
  * something else has replaced the document, such as a template update.
  */
 export async function writeAgentIdentityProjection(slug: string): Promise<void> {
-  await withIdentityLock(slug, async () => {
-    const record = await agentCatalog.get(slug)
-    if (!record) return
-    const document = await readInstructionsDocument(slug)
+  await withIdentityLock(slug, undefined, async (record) => {
+    const document = await readInstructionsDocument(record)
     if (!document) return
     await writeProjection(record, document)
   })
 }
 
 async function writeProjection(
-  record: AgentRecord,
+  record: AgentReference,
   document: { frontmatter: Record<string, unknown>; body: string },
 ): Promise<void> {
-  await agentRegistry.get(record.slug).config.put(
+  await record.config.put(
     'instructions',
     serializeMarkdownWithFrontmatter(projectedFrontmatter(record, document.frontmatter), document.body),
   )
@@ -429,18 +425,16 @@ async function writeProjection(
 export async function adoptAgentIdentityFromWorkspace(
   slug: string,
   overrides: { name?: string } = {},
-): Promise<AgentRecord | null> {
-  return withIdentityLock(slug, async () => {
-    const record = await agentCatalog.get(slug)
-    if (!record) return null
+): Promise<AgentReference | null> {
+  return withIdentityLock(slug, null, async (record) => {
     // One read of the document serves both the adoption and the projection.
-    const document = await readInstructionsDocument(slug)
+    const document = await readInstructionsDocument(record)
     const carried = document === null ? {} : identityFromInstructions(document.raw)
     const name = overrides.name?.trim() || carried.name || record.name
     const description = carried.description ?? record.description ?? null
     if (document === null) {
       // Nothing to project into: the row alone.
-      return (await agentCatalog.update(slug, { name, description })) ?? record
+      return (await agents.update(slug, { name, description })) ?? record
     }
     return commitIdentity(record, { name, description }, document, document.body)
   })
@@ -452,10 +446,8 @@ export async function adoptAgentIdentityFromWorkspace(
  * column alone. Returns the fields that changed.
  */
 export async function syncAgentIdentityFromWorkspace(slug: string): Promise<Array<'name' | 'description'>> {
-  return withIdentityLock(slug, async () => {
-    const record = await agentCatalog.get(slug)
-    if (!record) return []
-    const document = await readInstructionsDocument(slug)
+  return withIdentityLock<Array<'name' | 'description'>>(slug, [], async (record) => {
+    const document = await readInstructionsDocument(record)
     if (!document) return []
     const carried = identityFromInstructions(document.raw)
     const name = workspaceAgentNameSchema.safeParse(carried.name)
@@ -464,7 +456,7 @@ export async function syncAgentIdentityFromWorkspace(slug: string): Promise<Arra
     if (name.success && name.data !== record.name) changes.name = name.data
     if (description.success && description.data !== record.description) changes.description = description.data
     const fields = Object.keys(changes) as Array<'name' | 'description'>
-    if (fields.length > 0) await agentCatalog.update(slug, changes)
+    if (fields.length > 0) await agents.update(slug, changes)
     return fields
   })
 }
@@ -492,7 +484,8 @@ export class AgentContainerStopError extends Error {
  * Delete an agent and all its data
  */
 export async function deleteAgent(slug: string): Promise<boolean> {
-  if (!(await agentCatalog.exists(slug))) {
+  const actor = await agents.get(slug)
+  if (!actor) {
     return false
   }
 
@@ -505,34 +498,35 @@ export async function deleteAgent(slug: string): Promise<boolean> {
   // case the container may still be running or be in an unknown stop state.
   //
   // We must NOT delete the host workspace in that situation. Re-throw as a
-  // typed error so the API/UI can surface an actionable failure; the catalog
-  // removal below never runs, so the workspace is preserved and the delete is
-  // retryable.
+  // typed error so the API/UI can surface an actionable failure; nothing
+  // below runs, so the workspace is preserved and the delete is retryable.
   try {
-    await agentRegistry.get(slug).container.stop({ forDeletion: true })
+    await actor.container.stop({ forDeletion: true })
   } catch (error) {
     throw new AgentContainerStopError(slug, error)
   }
 
-  // Remove the agent only after the container has been confirmed stopped, then
-  // forget the handle and runtime the stop above created for it.
-  await agentCatalog.remove(slug)
-  await agentRegistry.evict(slug)
+  // Only after the container has been confirmed stopped. What the agent
+  // stored goes before its row: a removal that fails (a busy mount, a
+  // permission) leaves the agent listed, so the delete can be retried,
+  // instead of a workspace that nothing lists. Then forget the handle and
+  // runtime the stop above created for it.
+  await actor.delete()
+  await agents.remove(slug)
 
   return true
 }
 
 /**
  * For a factory reset: stop every running agent through its actor, then
- * remove every agent's workspace through the workspace removal. Agents whose
- * containers this process does not hold are reached too. A failed stop is
- * logged and the reset goes on, as `containerHost.stopAll` does; a failed
- * removal fails the reset. The caller clears the tables after.
+ * have every agent delete what it stored. Agents whose containers this
+ * process does not hold are reached too. A failed stop is logged and the
+ * reset goes on, as `stopAllAgents` does; a failed removal fails the reset.
+ * The caller clears the tables after.
  */
 export async function stopAgentsAndRemoveWorkspaces(): Promise<void> {
-  const slugs = await agentCatalog.list()
-  await Promise.all(slugs.map(async (slug) => {
-    const container = agentRegistry.get(slug).container
+  const saved = await agents.list()
+  await Promise.all(saved.map(async ({ slug, container }) => {
     try {
       // Running ones only, as stopAll does: every stop calls the runtime.
       if ((await container.status()).status !== 'running') return
@@ -541,7 +535,7 @@ export async function stopAgentsAndRemoveWorkspaces(): Promise<void> {
       console.error(`Failed to stop container for agent ${slug}:`, error)
     }
   }))
-  await Promise.all(slugs.map((slug) => removeAgentWorkspace(slug)))
+  await Promise.all(saved.map((agent) => agent.delete()))
 }
 
 // ============================================================================
@@ -564,14 +558,15 @@ export async function createAgentFromExistingWorkspace(rawName: string): Promise
  * Check if an agent exists
  */
 export async function agentExists(slug: string): Promise<boolean> {
-  return agentCatalog.exists(slug)
+  return agents.exists(slug)
 }
 
 /**
  * Get raw AGENTS.md content (for editor)
  */
 export async function getAgentInstructionsContent(slug: string): Promise<string | null> {
-  return agentRegistry.get(slug).config.get('instructions')
+  const agent = await agents.get(slug)
+  return agent ? agent.config.get('instructions') : null
 }
 
 /**
@@ -581,5 +576,5 @@ export async function setAgentInstructionsContent(
   slug: string,
   content: string
 ): Promise<void> {
-  await agentRegistry.get(slug).config.put('instructions', content)
+  await (await agents.require(slug)).config.put('instructions', content)
 }

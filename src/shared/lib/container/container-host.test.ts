@@ -16,11 +16,16 @@ const mockGetStats = vi.fn()
 const mockIsHealthy = vi.fn()
 
 const mockClearRunnerAvailabilityCache = vi.fn()
+const mockGetContainerClientClass = vi.fn((_runner: string): { requiresLocalImage: boolean; isEligible: () => boolean } => ({
+  requiresLocalImage: true,
+  isEligible: () => true,
+}))
 
 const FUSE_FLAGS = '--device /dev/fuse --cap-add SYS_ADMIN'
 const mockVolumeRunFlags = vi.fn((): string | null => FUSE_FLAGS)
 const mockHealth = vi.fn()
 const mockVolumeStop = vi.fn(async () => Response.json({ drained: true, recovered: 0, recoveryErrors: 0 }))
+const mockReportsExits = vi.fn(() => false)
 
 vi.mock('./client-factory', () => ({
   createContainerClient: () => ({
@@ -37,8 +42,11 @@ vi.mock('./client-factory', () => ({
     getHostApiBaseUrl: () => `http://${mockGetContainerHostUrl()}:${mockGetAppPort()}`,
     health: (port?: number) => mockHealth(port),
     volumeRunFlags: () => mockVolumeRunFlags(),
+    get reportsExits() {
+      return mockReportsExits()
+    },
   }),
-  getContainerClientClass: () => ({ requiresLocalImage: true }),
+  getContainerClientClass: (runner: string) => mockGetContainerClientClass(runner),
   checkAllRunnersAvailability: vi.fn().mockResolvedValue([]),
   checkImageExists: vi.fn().mockResolvedValue(true),
   pullImage: vi.fn(),
@@ -193,7 +201,7 @@ vi.mock('@shared/lib/services/mount-service', () => ({
   remounted: (...args: unknown[]) => mockRemounted(...args),
 }))
 
-import { containerHost } from './container-host'
+import { ContainerHost, containerHost } from './container-host'
 import { attachTestRuntimes } from './testing/test-runtimes'
 
 const agents = attachTestRuntimes(containerHost)
@@ -483,10 +491,8 @@ describe('ContainerRuntime.ensureRunning — env var construction', () => {
 // ============================================================================
 
 describe('ContainerRuntime.ensureRunning — mount volumes', () => {
-  // The folder list of every mount banner broadcast, in order.
-  const mountWarnings = () => vi.mocked(globalFeed.publish).mock.calls
-    .filter(([msg]: any) => msg.type === 'mount_health_warning')
-    .map(([msg]: any) => msg.notMounted)
+  // The drives the agent's banner lists.
+  const mountWarnings = () => agents.runtime('test-agent').getMissingDrives()
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -513,7 +519,7 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     await agents.runtime('test-agent').ensureRunning()
 
     expect(mockStart.mock.calls[0][0].volumes).toEqual([])
-    expect(mountWarnings()).toEqual([[]])
+    expect(mountWarnings()).toEqual([])
     expect(mockHealth).not.toHaveBeenCalled()
     mockStop.mockResolvedValueOnce({ forceStopUsed: false, stopped: true })
     await agents.runtime('test-agent').stopContainer()
@@ -534,38 +540,45 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     expect(opts.volumes).toEqual([{ volumeId: 'm1', name: 'ok' }, { volumeId: 'm2', name: 'stuck' }])
     expect(opts.envVars).not.toHaveProperty('SUPERAGENT_VOLUMES')
     expect(mockHealth).toHaveBeenCalledWith(8080)
-    expect(mountWarnings()).toEqual([[{ name: 'gone', reason: 'not found' }, { name: 'stuck', reason: 'failed in the agent' }]])
+    expect(mountWarnings()).toEqual([{ name: 'gone', reason: 'not found' }, { name: 'stuck', reason: 'failed in the agent' }])
     expect(mockCaptureMessage).toHaveBeenCalledWith('Agent container could not mount folders', expect.objectContaining({ extra: { agentId: 'test-agent', count: 1 } }))
     // Its drives start with empty caches, so they forget what earlier mounts held.
     expect(mockRemounted).toHaveBeenCalledExactlyOnceWith('test-agent')
   })
 
-  it.each(['preparing', 'preparing: GitHub is busy'])('marks the agent stale once a drive that missed its start (%s) can mount', async (reason) => {
+  it.each(['preparing', 'preparing: GitHub is busy'])('reads the drives again once a drive that missed its start (%s) has its first copy', async (reason) => {
     let copied!: () => void
     mockFirstCopies.mockReturnValueOnce(new Promise<void>((resolve) => { copied = resolve }))
     mockListVolumes.mockResolvedValueOnce({ volumes: [], notMounted: [{ name: 'repo', reason }] })
-      .mockResolvedValueOnce({ volumes: [{ volumeId: 'm1', name: 'repo' }], notMounted: [] })
-    const runtime = agents.runtime('test-agent')
+    await agents.runtime('test-agent').ensureRunning()
+    expect(mockListVolumes).toHaveBeenCalledTimes(1)
 
-    await runtime.ensureRunning()
-    expect(mountWarnings()).toEqual([[{ name: 'repo', reason }]])
-    expect(runtime.isStale()).toBe(false)
     copied()
-
-    await vi.waitFor(() => expect(runtime.isStale()).toBe(true))
-    expect(globalFeed.publish).toHaveBeenCalledWith({ type: 'agent_updated', agentSlug: 'test-agent' })
+    await vi.waitFor(() => expect(mockListVolumes).toHaveBeenCalledTimes(2))
   })
 
-  it('leaves the agent as it is when a drive that missed its start fails its first copy', async () => {
-    mockFirstCopies.mockResolvedValueOnce(undefined)
-    mockListVolumes.mockResolvedValueOnce({ volumes: [], notMounted: [{ name: 'repo', reason: 'preparing' }] })
-      .mockResolvedValueOnce({ volumes: [], notMounted: [{ name: 'repo', reason: 'preparing: GitHub is busy' }] })
-    const runtime = agents.runtime('test-agent')
+  it('drops the drives a start went without when that start fails', async () => {
+    mockListVolumes.mockResolvedValueOnce({ volumes: [], notMounted: [{ name: 'gone', reason: 'not found', driveId: 'd1' }] })
+    mockStart.mockRejectedValueOnce(new Error('no runtime'))
 
+    await expect(agents.runtime('test-agent').ensureRunning()).rejects.toThrow('no runtime')
+    expect(mountWarnings()).toEqual([])
+  })
+
+  it('marks a drive the start went without as back, and the agent stale, when a health read finds it fine', async () => {
+    mockListVolumes.mockResolvedValueOnce({ volumes: [], notMounted: [{ name: 'team', reason: 'unreadable', driveId: 'd1' }, { name: 'gone', reason: 'not found' }] })
+    const runtime = agents.runtime('test-agent')
     await runtime.ensureRunning()
-    await vi.waitFor(() => expect(mockListVolumes).toHaveBeenCalledTimes(2))
-    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(runtime.noteDriveHealth('d1', 'unreadable')).toBe(false)
     expect(runtime.isStale()).toBe(false)
+    expect(runtime.noteDriveHealth('d1', null)).toBe(true)
+    expect(mountWarnings()).toEqual([{ name: 'team', reason: 'ready after a restart', driveId: 'd1' }, { name: 'gone', reason: 'not found' }])
+    expect(runtime.isStale()).toBe(true)
+
+    mockStop.mockResolvedValueOnce({ forceStopUsed: false, stopped: true })
+    await runtime.stopContainer()
+    expect(mountWarnings()).toEqual([])
   })
 
   it.each([
@@ -577,7 +590,7 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
 
     await agents.runtime('test-agent').ensureRunning()
 
-    expect(mountWarnings()).toEqual([[{ name: 'gone', reason: 'not found' }, { name: 'ok', reason: 'not confirmed' }]])
+    expect(mountWarnings()).toEqual([{ name: 'gone', reason: 'not found' }, { name: 'ok', reason: 'not confirmed' }])
   })
 
   // A stop, or a stop and a later start, during the report read own the agent now.
@@ -682,6 +695,24 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     }
   })
 
+  it('watches nothing when the runner hears the container exit itself', async () => {
+    mockReportsExits.mockReturnValue(true)
+    const watch = new ContainerWatch({ checkHealth: async () => {}, checkStatus: async () => {} })
+    agents.drop('test-agent')
+    const previous: TestRuntimeParts = agents.use((slug, self) => ({ ...previous(slug, self), containerWatch: watch }))
+    const runtime = agents.runtime('test-agent')
+
+    try {
+      await runtime.ensureRunning()
+      expect(runtime.getCachedInfo().status).toBe('running')
+      expect(watch.isWatching()).toBe(false)
+    } finally {
+      mockReportsExits.mockReturnValue(false)
+      agents.use(previous)
+      agents.drop('test-agent')
+    }
+  })
+
   it.each([
     ['during its report read', () => {
       let release = () => {}
@@ -711,7 +742,8 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
 
   // A container already running got its volumes from an earlier start, not this list.
   it('reads no mount report when the container was already running', async () => {
-    mockListVolumes.mockResolvedValue({ volumes: [{ volumeId: 'm1', name: 'ok' }], notMounted: [] })
+    // Today's health says nothing about what that container mounted when it started.
+    mockListVolumes.mockResolvedValue({ volumes: [{ volumeId: 'm1', name: 'ok' }], notMounted: [{ name: 'gone', reason: 'not found', driveId: 'd1' }] })
     mockStart.mockImplementationOnce(async (options: { onAlreadyRunning?: () => void }) => {
       options.onAlreadyRunning?.()
       return { status: 'running', port: 3000 }
@@ -733,7 +765,7 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
 
     await agents.runtime('test-agent').ensureRunning()
 
-    expect(mountWarnings().at(-1)).toEqual([{ name: 'gone', reason: 'not found' }, { name: 'ok', reason: 'start failed with folders' }])
+    expect(mountWarnings()).toEqual([{ name: 'gone', reason: 'not found' }, { name: 'ok', reason: 'start failed with folders' }])
     expect(mockHealth).not.toHaveBeenCalled()
   })
 
@@ -745,7 +777,7 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     await agents.runtime('test-agent').ensureRunning()
 
     expect(mockHealth).toHaveBeenCalled()
-    expect(mountWarnings()).toEqual([[]])
+    expect(mountWarnings()).toEqual([])
   })
 
   it('leaves every folder out on a runtime that cannot mount', async () => {
@@ -755,7 +787,7 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     await agents.runtime('test-agent').ensureRunning()
 
     expect(mockStart.mock.calls[0][0].volumes).toEqual([])
-    expect(mountWarnings()).toEqual([[{ name: 'ok', reason: 'not supported here' }]])
+    expect(mountWarnings()).toEqual([{ name: 'ok', reason: 'not supported here' }])
   })
 })
 
@@ -917,59 +949,13 @@ describe('ContainerRuntime.ensureRunning — cached running liveness TTL', () =>
 // hasRunningAgents / getRunningAgentIds
 // ============================================================================
 
-describe('ContainerHost — hasRunningAgents / getRunningAgentIds', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    containerHost.clearRuntimes()
-  })
-
-  it('hasRunningAgents returns false when no agents are cached', () => {
-    expect(containerHost.hasRunningAgents()).toBe(false)
-  })
-
-  it('hasRunningAgents returns false when all agents are stopped', () => {
-    agents.runtime('agent-1').updateCachedStatus('stopped', null)
-    agents.runtime('agent-2').updateCachedStatus('stopped', null)
-    expect(containerHost.hasRunningAgents()).toBe(false)
-  })
-
-  it('hasRunningAgents returns true when at least one agent is running', () => {
-    agents.runtime('agent-1').updateCachedStatus('stopped', null)
-    agents.runtime('agent-2').updateCachedStatus('running', 4002)
-    expect(containerHost.hasRunningAgents()).toBe(true)
-  })
-
-  it('getRunningAgentIds returns empty array when none are running', () => {
-    agents.runtime('agent-1').updateCachedStatus('stopped', null)
-    expect(containerHost.getRunningAgentIds()).toEqual([])
-  })
-
-  it('getRunningAgentIds returns only running agent IDs', () => {
-    agents.runtime('agent-1').updateCachedStatus('stopped', null)
-    agents.runtime('agent-2').updateCachedStatus('running', 4002)
-    agents.runtime('agent-3').updateCachedStatus('running', 4003)
-    const running = containerHost.getRunningAgentIds()
-    expect(running).toHaveLength(2)
-    expect(running).toContain('agent-2')
-    expect(running).toContain('agent-3')
-  })
-
-  it('getRunningAgentIds reflects status changes', () => {
-    agents.runtime('agent-1').updateCachedStatus('running', 4001)
-    expect(containerHost.getRunningAgentIds()).toContain('agent-1')
-
-    agents.runtime('agent-1').markAsStopped()
-    expect(containerHost.getRunningAgentIds()).not.toContain('agent-1')
-  })
-})
-
 // ============================================================================
 // clearRuntimes while a container is starting
 //
 // The settings route clears the runtimes when the container runner changes.
 // A start already in flight finishes on the runtime it began on; that runtime
-// has to stay known to the host, or the container it brings up is running
-// with nothing counting it as running or stopping it on quit.
+// has to stay the agent's, or the container it brings up is running with
+// nothing counting it as running or stopping it on quit.
 // ============================================================================
 
 describe('ContainerHost.clearRuntimes', () => {
@@ -999,7 +985,6 @@ describe('ContainerHost.clearRuntimes', () => {
     expect(agents.peek('agent-1')).toBe(runtime)
     finishStart()
     await started
-    expect(containerHost.hasRunningAgents()).toBe(true)
     expect(agents.runtime('agent-1').getCachedInfo()).toEqual({ status: 'running', port: 4001 })
   })
 
@@ -1026,7 +1011,20 @@ describe('ContainerHost.clearRuntimes', () => {
     containerHost.clearRuntimes()
 
     expect(agents.peek('agent-1')).toBeUndefined()
-    expect(containerHost.hasRunningAgents()).toBe(false)
+    // The agent's next runtime starts from nothing.
+    expect(agents.runtime('agent-1').getCachedInfo().status).toBe('stopped')
+  })
+
+  it('forgets a runtime its agent dropped: a later clear leaves the agent\'s new one alone', () => {
+    const first = agents.runtime('agent-1')
+    agents.drop('agent-1')
+    const second = agents.runtime('agent-1')
+    second.updateCachedStatus('running', 4001)
+    expect(second).not.toBe(first)
+
+    containerHost.clearRuntimes()
+
+    expect(agents.peek('agent-1')).toBeUndefined()
   })
 })
 
@@ -1496,15 +1494,6 @@ describe('ContainerRuntime.syncAgentStatus', () => {
     expect(globalFeed.publish).not.toHaveBeenCalled()
   })
 
-  it('wakes every agent at startup, and waits until each has read its container', async () => {
-    mockGetInfoFromRuntime.mockResolvedValue({ status: 'running', port: 4005 })
-
-    await containerHost.initializeAgents(['wake-1', 'wake-2'])
-
-    for (const slug of ['wake-1', 'wake-2']) expect(agents.peek(slug)?.getCachedInfo()).toEqual({ status: 'running', port: 4005 })
-    expect(containerHost.getRunningAgentIds().sort()).toEqual(['wake-1', 'wake-2'])
-  })
-
   it('marks sessions inactive when container transitions to stopped', async () => {
     agents.runtime('sync-agent').getClient()
     agents.runtime('sync-agent').updateCachedStatus('running', 4005)
@@ -1620,81 +1609,6 @@ describe('ContainerHost start/fail guards vs PULLING_IMAGE', () => {
     }
     act()
     assert()
-  })
-})
-
-// ============================================================================
-// stopAll — timeout and error isolation
-// ============================================================================
-
-describe('ContainerHost.stopAll', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    containerHost.clearRuntimes()
-    vi.useFakeTimers()
-  })
-
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
-  it('stops all containers and clears state', async () => {
-    agents.runtime('agent-1').getClient()
-    agents.runtime('agent-2').getClient()
-    agents.runtime('agent-1').updateCachedStatus('running', 4001)
-    agents.runtime('agent-2').updateCachedStatus('running', 4002)
-    mockStop.mockResolvedValue({ forceStopUsed: false })
-    mockGetInfoFromRuntime.mockResolvedValue({ status: 'stopped', port: null })
-
-    const promise = containerHost.stopAll()
-    await vi.advanceTimersByTimeAsync(0)
-    await promise
-
-    expect(mockStop).toHaveBeenCalledTimes(2)
-    // After stopAll, clients and statuses are cleared — getCachedInfo returns default 'stopped'
-    expect(agents.runtime('agent-1').getCachedInfo()).toEqual({ status: 'stopped', port: null })
-  })
-
-  it('does not throw when individual container stop fails', async () => {
-    agents.runtime('agent-1').getClient()
-    agents.runtime('agent-2').getClient()
-    agents.runtime('agent-1').updateCachedStatus('running', 4001)
-    agents.runtime('agent-2').updateCachedStatus('running', 4002)
-    // First stop fails, second succeeds
-    mockStop.mockRejectedValueOnce(new Error('connection refused'))
-    mockStop.mockResolvedValueOnce({ forceStopUsed: false })
-    mockGetInfoFromRuntime.mockResolvedValue({ status: 'stopped', port: null })
-
-    const promise = containerHost.stopAll()
-    await vi.advanceTimersByTimeAsync(0)
-    // Should not throw
-    await expect(promise).resolves.toBeUndefined()
-  })
-
-  it('times out individual containers without blocking others', async () => {
-    agents.runtime('fast-agent').getClient()
-    agents.runtime('slow-agent').getClient()
-    agents.runtime('fast-agent').updateCachedStatus('running', 4001)
-    agents.runtime('slow-agent').updateCachedStatus('running', 4002)
-
-    let callCount = 0
-    mockStop.mockImplementation(() => {
-      callCount++
-      if (callCount === 2) {
-        // Second container hangs
-        return new Promise(() => {})
-      }
-      return Promise.resolve({ forceStopUsed: false })
-    })
-    mockGetInfoFromRuntime.mockResolvedValue({ status: 'stopped', port: null })
-
-    const promise = containerHost.stopAll()
-    // Preparation plus the existing runtime escalation chain.
-    await vi.advanceTimersByTimeAsync(51000)
-    await promise
-
-    // Both were attempted
-    expect(mockStop).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -1869,7 +1783,7 @@ describe('ContainerRuntime.stopContainer force stop recovery', () => {
 
 // The stale-agents record: agents still running on a container env that a
 // setting change replaced. Stops clear it.
-describe('ContainerHost stale agents', () => {
+describe('ContainerRuntime stale agents', () => {
   beforeEach(() => {
     containerHost.clearRuntimes()
   })
@@ -1880,16 +1794,73 @@ describe('ContainerHost stale agents', () => {
 
   const stale = () => ['a', 'b', 'c'].map((s) => agents.runtime(s).isStale())
 
-  it('markAgentsStale marks every running agent; a stop or a drop clears one', () => {
+  it('a running agent marked stale stays so; a stop or a drop clears it', () => {
     running('a', 'b')
-    containerHost.markAgentsStale()
+    for (const slug of ['a', 'b']) agents.runtime(slug).markStale()
     running('c') // started after the change: fresh until the next change
     expect(stale()).toEqual([true, true, false])
-    containerHost.markAgentsStale()
+    agents.runtime('c').markStale()
     expect(stale()).toEqual([true, true, true])
 
     agents.runtime('a').updateCachedStatus('stopped', null)
     agents.drop('b')
     expect(stale()).toEqual([false, false, true])
+  })
+})
+
+describe('ContainerHost.getReadiness before this process has checked', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    delete process.env.E2E_MOCK
+    mockGetContainerClientClass.mockImplementation((runner: string) => ({
+      requiresLocalImage: runner !== 'lambda-microvm',
+      isEligible: () => true,
+    }))
+  })
+
+  afterEach(() => {
+    mockGetContainerClientClass.mockImplementation(() => ({ requiresLocalImage: true, isEligible: () => true }))
+    mockSettingsState.containerRunner = 'docker'
+  })
+
+  // As on Cloudflare, where startup's localContainers: false leaves out the readiness check.
+  const uncheckedProcess = () => {
+    const host = new ContainerHost()
+    host.deriveReadiness()
+    return host
+  }
+
+  it('reads as ready when a runner that needs no local image is set up here, without a check', () => {
+    const freshProcess = uncheckedProcess()
+
+    expect(freshProcess.getReadiness()).toEqual({ status: 'READY', message: 'Ready (lambda-microvm)', pullProgress: null })
+    expect(checkAllRunnersAvailability).not.toHaveBeenCalled()
+  })
+
+  it('stays checking when every runner set up here pulls an image', () => {
+    mockGetContainerClientClass.mockImplementation(() => ({ requiresLocalImage: true, isEligible: () => true }))
+    expect(uncheckedProcess().getReadiness().status).toBe('CHECKING')
+  })
+
+  it('stays checking for a runner that needs no image but is not set up here', () => {
+    mockGetContainerClientClass.mockImplementation(() => ({ requiresLocalImage: false, isEligible: () => false }))
+    expect(uncheckedProcess().getReadiness().status).toBe('CHECKING')
+  })
+
+  it('reports what a check found once one ran', async () => {
+    mockSettingsState.containerRunner = 'lambda-microvm'
+    vi.mocked(checkAllRunnersAvailability).mockResolvedValue([
+      { runner: 'lambda-microvm', installed: false, running: false, available: false, canStart: false, supportsCustomAgentImage: false },
+    ])
+    const freshProcess = uncheckedProcess()
+
+    await freshProcess.ensureImageReady()
+
+    expect(freshProcess.getReadiness().status).toBe('RUNTIME_UNAVAILABLE')
+  })
+
+  it('stays checking until its own check in a process that runs one, such as a MicroVM host', () => {
+    expect(new ContainerHost().getReadiness().status).toBe('CHECKING')
+    expect(checkAllRunnersAvailability).not.toHaveBeenCalled()
   })
 })

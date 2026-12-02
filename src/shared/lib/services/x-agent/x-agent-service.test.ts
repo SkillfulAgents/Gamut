@@ -1,3 +1,5 @@
+// @libsql-must-pass
+import { agents } from '@shared/lib/agent-actor'
 /**
  * The x-agent service seen from its callers: the per-call sync wait, and the
  * user caller's authorization (its own agent_acl role, no policy, no review).
@@ -113,10 +115,11 @@ const fakeActor = {
 }
 
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentCatalog: {
-    resolveRecord: async (slug: string) => ([TARGET, OTHER, CALLER_AGENT].includes(slug) ? { slug, name: slug } : null),
+  agents: {
+    resolveRecord: async (slug: string) => ([TARGET, OTHER, CALLER_AGENT].includes(slug) ? { ...fakeActor, slug, name: slug } : null),
+    resolveMany: async (ids: string[]) => new Map(ids.map((slug) => [slug, [TARGET, OTHER, CALLER_AGENT].includes(slug) ? { ...fakeActor, slug, name: slug } : null])),
+    require: () => fakeActor,
   },
-  agentRegistry: { get: () => fakeActor },
 }))
 
 import { userXAgentCaller, agentXAgentCaller, type XAgentCaller } from './caller'
@@ -486,7 +489,7 @@ describe('the last assistant reply after a boundary', () => {
   it('reads up to the given attempts at the given interval while the boundary is still last, then gives up', async () => {
     findLastEntry.mockImplementation(async () => assistant('old', 'previous answer'))
     const started = Date.now()
-    expect(await readLastAssistantReply(TARGET, SESSION_ID, { boundaryUuid: 'old', attempts: 3, intervalMs: 20 })).toBeNull()
+    expect(await readLastAssistantReply(await agents.require(TARGET), SESSION_ID, { boundaryUuid: 'old', attempts: 3, intervalMs: 20 })).toBeNull()
     expect(findLastEntry).toHaveBeenCalledTimes(3)
     expect(Date.now() - started).toBeGreaterThanOrEqual(35)
   })
@@ -495,15 +498,15 @@ describe('the last assistant reply after a boundary', () => {
     findLastEntry
       .mockImplementationOnce(async () => assistant('old', 'previous answer'))
       .mockImplementationOnce(async () => assistant('new', [{ type: 'text', text: 'Overloaded' }, { type: 'tool_use', name: 'Read', id: 't', input: {} }], { isApiErrorMessage: true }))
-    expect(await readLastAssistantReply(TARGET, SESSION_ID, { boundaryUuid: 'old', attempts: 3, intervalMs: 5 })).toEqual({
+    expect(await readLastAssistantReply(await agents.require(TARGET), SESSION_ID, { boundaryUuid: 'old', attempts: 3, intervalMs: 5 })).toEqual({
       uuid: 'new', role: 'assistant', content: 'Overloaded\n[tool_use: Read]', spoken: 'Overloaded', toolName: 'Read', isApiErrorMessage: true,
     })
   })
 
   it('counts a system entry as the reply unless told not to, as the x-agent read always has', async () => {
     findLastEntry.mockImplementation(async () => ({ type: 'system', uuid: 'sys', subtype: 'compact_boundary' }))
-    expect(await readLastAssistantMessage(TARGET, SESSION_ID)).toEqual({ role: 'system', content: '[context compacted]' })
-    expect(await readLastAssistantReply(TARGET, SESSION_ID, { attempts: 1, includeSystem: false })).toBeNull()
+    expect(await readLastAssistantMessage(await agents.require(TARGET), SESSION_ID)).toEqual({ role: 'system', content: '[context compacted]' })
+    expect(await readLastAssistantReply(await agents.require(TARGET), SESSION_ID, { attempts: 1, includeSystem: false })).toBeNull()
   })
 })
 
