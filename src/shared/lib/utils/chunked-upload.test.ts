@@ -6,6 +6,7 @@ import { appState, digestKeyPart } from '@shared/lib/app-state'
 import { backgroundSettled } from '@shared/lib/background'
 import { LocalFileOps } from '@shared/lib/agent-actor/local-file-ops'
 import {
+  MAX_UPLOAD_REQUEST_SIZE,
   MAX_UPLOAD_TOTAL_SIZE,
   UPLOAD_IDLE_EXPIRY_MS,
   UploadConflictError,
@@ -666,6 +667,18 @@ describe.each<[string, () => UploadByteStore]>([
       await expect(storeUploadChunk(chunk(0, 2, '0123456789', { maxTotalBytes: 5 }), neverFinishes())).rejects.toBeInstanceOf(UploadTooLargeError)
       expect(put).not.toHaveBeenCalled()
       await expect(storeUploadChunk(chunk(0, 2, 'x', { maxTotalBytes: 5 }), neverFinishes())).rejects.toThrow('already ended')
+    })
+
+    it('refuses a chunk said to be over one request before it reserves anything', async () => {
+      const put = vi.spyOn(store, 'put')
+      const declared = { size: MAX_UPLOAD_REQUEST_SIZE + 1, stream: blobStream('x') }
+
+      await expect(storeUploadChunk(chunk(0, 1, 'x', { chunk: declared, maxTotalBytes: MAX_UPLOAD_TOTAL_SIZE }), neverFinishes())).rejects.toMatchObject({
+        name: 'UploadTooLargeError', maxBytes: MAX_UPLOAD_REQUEST_SIZE,
+      })
+
+      expect(put).not.toHaveBeenCalled()
+      expect(await manifest()).toBeUndefined()
     })
 
     it('accepts an upload of exactly the cap', async () => {

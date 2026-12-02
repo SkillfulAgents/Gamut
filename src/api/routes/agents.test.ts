@@ -4912,6 +4912,42 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
     expect((await res.json()).error).toContain('Start a new upload')
   })
 
+  it('puts a chunked file where a relativePath sent after the chunk says', async () => {
+    mockStoreUploadChunk.mockImplementation(async (input: { chunk: { stream: ReadableStream<Uint8Array> } }, finish: (assembled: unknown) => Promise<unknown>) => {
+      await new Response(input.chunk.stream).arrayBuffer()
+      return { status: 'finished', result: await finish({ size: 5, stream: () => new Blob(['final']).stream(), toFile: vi.fn() }) }
+    })
+    mockFsStat.mockResolvedValue({ isFile: () => true, isDirectory: () => false, size: 5 })
+    const form = new FormData()
+    form.append('uploadId', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+    form.append('chunkIndex', '0')
+    form.append('totalChunks', '1')
+    form.append('chunkSize', '5')
+    form.append('filename', 'report.pdf')
+    form.append('chunk', new File(['final'], 'blob'))
+    form.append('relativePath', 'reports/report.pdf')
+
+    const res = await postFormData(app, '/api/agents/test-agent/upload-file', form)
+
+    expect(res.status).toBe(200)
+    expect((await res.json()).path).toBe('/workspace/uploads/reports/report.pdf')
+  })
+
+  it('answers 400 to a file sent in base64, and stores nothing', async () => {
+    const boundary = 'upload-test-boundary'
+    const body = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\nContent-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n--${boundary}--\r\n`
+
+    const res = await app.request('http://localhost/api/agents/test-agent/upload-file', {
+      method: 'POST',
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      body,
+    })
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toContain('base64')
+    expect(mockCreateWriteStream).not.toHaveBeenCalled()
+  })
+
   it('answers a plain failure when the write into the workspace fails', async () => {
     mockStoreUploadChunk.mockImplementation(assembleTo('/mock/never', 11))
     vi.mocked(writeFileAtomicStream).mockRejectedValueOnce(new Error('disk full'))

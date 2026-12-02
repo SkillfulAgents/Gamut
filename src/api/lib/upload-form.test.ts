@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readUploadForm } from './upload-form'
+import { UploadFormError, readUploadForm } from './upload-form'
 
 const BOUNDARY = 'upload-form-test'
 const field = (name: string, value: string) => `--${BOUNDARY}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`
@@ -43,6 +43,28 @@ function wholeRequest(body: string): Request {
 }
 
 const text = (stream: ReadableStream<Uint8Array>) => new Response(stream).text()
+
+/** A request that sends `head`, then soon after breaks off as a client that went away does. */
+function breakingRequest(head: string): Request {
+  let sent = false
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (sent) {
+        // Late enough for the parser to have begun the last part.
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        return controller.error(new Error('client went away'))
+      }
+      sent = true
+      controller.enqueue(new TextEncoder().encode(head))
+    },
+  })
+  return new Request('http://localhost/upload', {
+    method: 'POST',
+    headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}` },
+    body,
+    duplex: 'half',
+  } as RequestInit)
+}
 
 describe('readUploadForm', () => {
   it('hands on a chunk whose size came first while the request is still arriving', async () => {
@@ -153,6 +175,35 @@ describe('readUploadForm', () => {
 
     await expect(reader.read()).rejects.toThrow('client went away')
     await expect(form.end()).resolves.toBeUndefined()
+  })
+
+  it.each([
+    ['a part under another name', filePart('other', 'x.bin', 'skipped, then cut ')],
+    ['a second part under a name already taken', filePart('file', 'first.txt', 'one') + filePart('file', 'second.txt', 'two, then cut ')],
+  ])('fails the form, and only the form, when the request breaks off inside %s', async (_name, sent) => {
+    const form = readUploadForm(breakingRequest(sent.slice(0, -2)))
+
+    await expect(form).rejects.toThrow('client went away')
+  })
+
+  it('fails a chunk that was read through when the form after it does not close', async () => {
+    const form = await readUploadForm(wholeRequest(field('chunkSize', '5') + filePart('chunk', 'blob', 'bytes') + `--${BOUNDARY}`))
+
+    await expect(text(form.chunk!.stream)).rejects.toThrow('Unexpected end of form')
+    await form.end()
+  })
+
+  it('ends a streamed chunk only once the fields after it are read', async () => {
+    const form = await readUploadForm(wholeRequest(field('chunkSize', '5') + filePart('chunk', 'blob', 'bytes') + field('relativePath', 'photos/a.txt') + END))
+
+    expect(await text(form.chunk!.stream)).toBe('bytes')
+    expect(form.fields.get('relativePath')).toBe('photos/a.txt')
+  })
+
+  it('refuses a part sent in base64 instead of keeping it encoded', async () => {
+    const encoded = `--${BOUNDARY}\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\nContent-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n`
+
+    await expect(readUploadForm(wholeRequest(encoded + END))).rejects.toBeInstanceOf(UploadFormError)
   })
 
   it('fails on a form that ends before its last boundary', async () => {

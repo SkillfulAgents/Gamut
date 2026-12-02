@@ -48,7 +48,7 @@ import { MESSAGES_PAGE_MAX_LIMIT, capMessagesPageLimit, clampMessagesPageBytes }
 import { streamJsonArrayResponse } from '../stream-json-array'
 import { readLimitedJsonBody } from '../lib/read-limited-json-body'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
-import { readUploadForm, type UploadForm } from '../lib/upload-form'
+import { UploadFormError, readUploadForm, type UploadForm } from '../lib/upload-form'
 import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
 import {
   listAgentsToList,
@@ -1071,6 +1071,9 @@ agents.post('/import-template', uploadRequestBodyLimit, async (c) => {
     }
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
+    }
+    if (error instanceof UploadFormError) {
+      return c.json({ error: error.message }, 400)
     }
     const message = error instanceof Error ? error.message : 'Failed to import template'
     console.error('Failed to import template:', error)
@@ -6607,6 +6610,9 @@ agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, asyn
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
     }
+    if (error instanceof UploadFormError) {
+      return c.json({ error: error.message }, 400)
+    }
     const message = error instanceof Error ? error.message : 'Failed to import skill'
     console.error('Failed to import skill:', error)
     return c.json({ error: message }, 500)
@@ -6846,8 +6852,6 @@ async function handleChunkedFileUpload(c: Context, agentSlug: string, formData: 
   if (!parsed.ok) return { pending: c.json({ error: parsed.error }, 400) }
 
   const filename = (formData.get('filename') as string | null) || 'upload'
-  const relativePath = formData.get('relativePath') as string | null
-
   const result = await storeUploadChunk({
     ownerId: getCurrentUserId(c),
     uploadId: parsed.uploadId,
@@ -6857,6 +6861,8 @@ async function handleChunkedFileUpload(c: Context, agentSlug: string, formData: 
     chunk,
     maxTotalBytes: MAX_UPLOAD_TOTAL_SIZE,
   }, async ({ stream }) => {
+    // Read only now: a field after the chunk is there once the chunk is stored.
+    const relativePath = formData.get('relativePath') as string | null
     const uploadPath = resolveUploadDestPath(filename, relativePath || undefined)
     // Straight from the chunks into the workspace. A read that fails fails the
     // write, which leaves nothing behind.
@@ -6904,6 +6910,9 @@ async function respondUploadFile(c: Context) {
     }
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
+    }
+    if (error instanceof UploadFormError) {
+      return c.json({ error: error.message }, 400)
     }
     console.error('Failed to upload file:', error)
     captureException(error, { tags: { component: 'agents', operation: 'upload-file' }, extra: { agentSlug: getAgentId(c) } })
