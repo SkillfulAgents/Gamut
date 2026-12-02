@@ -7,6 +7,7 @@ import type {
   ProviderCredentials,
 } from './base-account-provider'
 import { resolveDisplayName } from './display-name-helpers'
+import { ConnectionDisplayNameSchema } from './composio-connection-schema'
 import { getProviderSlug, getToolkitSlugFromProviderSlug } from './service-catalog'
 import {
   getOrCreateAuthConfig,
@@ -17,6 +18,7 @@ import {
   getConnectionToken,
   proxyExecute,
   composioAuthFrom,
+  composioFetch,
   resolveComposioAuth,
   ComposioRedactedTokenError,
 } from '@shared/lib/composio/client'
@@ -128,12 +130,21 @@ export class ComposioAccountProvider extends BaseAccountProvider {
     toolkitSlug: string,
     fallbackName: string,
   ): Promise<string> {
-    return resolveDisplayName(
+    const resolved = await resolveDisplayName(
       (p) => this.makeApiCall(p),
       connectionId,
       toolkitSlug,
       fallbackName,
     )
+    if (resolved !== fallbackName) return resolved
+    // Our own lookups found nothing: use the name Composio holds for the account, if any.
+    const connection = await composioFetch<unknown>(`/connected_accounts/${encodeURIComponent(connectionId)}`)
+      .then((raw) => ConnectionDisplayNameSchema.parse(raw))
+      .catch((error) => {
+        console.warn('Could not read the Composio account name for display name:', error)
+        return null
+      })
+    return connection?.state?.val?.displayName?.replace(/\s+/g, ' ').trim() || fallbackName
   }
 
   private async resolveConnectionMode(
