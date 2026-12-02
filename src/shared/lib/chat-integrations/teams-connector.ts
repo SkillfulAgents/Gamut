@@ -89,7 +89,11 @@ export class TeamsConnector extends ChatAgentIntegration {
       case 'groupChat': return 'group' as const
     }
   }
-  static generateSystemPrompt = () => 'You are chatting in Microsoft Teams. In channels and group chats people mention you on every turn. Keep replies in the conversation. You can receive and send files directly in a personal chat.'
+  static generateSystemPrompt = () => [
+    'You are chatting in Microsoft Teams. In channels and group chats people mention you on every turn. Keep replies in the conversation.',
+    'When someone asks to see a chart or image, show it inline in your reply using Markdown, for example ![Chart description](/workspace/output/chart.png). Gamut fits the image to Teams automatically.',
+    'Use deliver_file for documents or when someone asks for the original image as a downloadable file. In personal chat, Teams asks them to allow a OneDrive upload.',
+  ].join('\n')
 
   async connect() {
     if (this.socket) return this.socket.start()

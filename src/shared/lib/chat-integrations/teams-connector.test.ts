@@ -94,6 +94,30 @@ function invocation(token: string, data: Record<string, unknown> = {}) {
 describe('Teams visuals in agent replies', () => {
   const png = (width: number, height: number) => PNG.sync.write(new PNG({ width, height }))
 
+  it('shows the chart from the Teams prompt in a personal chat and offers the original only on file delivery', async () => {
+    await connector.acceptActivity(activity)
+    const input = await connector.prepareInput(events.mock.calls[0][0], { integration: record, externalId: chatId, actor: agentRegistry.get(record.agentSlug) })
+    const path = '/workspace/output/chart.png'
+    const markdown = `![Chart description](${path})`
+    expect(input.systemPrompt).toContain(markdown)
+    const original = png(1500, 900)
+    const fitted = png(1024, 614)
+    microsoft.readSized.mockResolvedValue({ size: original.length, stream: new Response(new Uint8Array(original)).body })
+    microsoft.containerStatus.mockResolvedValue({ status: 'running' })
+    microsoft.containerFetch.mockResolvedValue(new Response(new Uint8Array(fitted)))
+
+    await deliverMarkdown(connector, record.agentSlug, chatId, markdown, {})
+    expect(microsoft.send.mock.lastCall?.[2].attachments).toEqual([{
+      name: 'Chart description', contentType: 'image/png', contentUrl: `data:image/png;base64,${fitted.toString('base64')}`,
+    }])
+    expect(await db.select().from(teamsCards).all()).toEqual([])
+
+    await connector.sendFile(chatId, original, 'chart.png', undefined, { workspacePath: path })
+    expect(microsoft.send.mock.lastCall?.[2].attachments).toMatchObject([{
+      name: 'chart.png', contentType: 'application/vnd.microsoft.teams.card.file.consent', content: { sizeInBytes: original.length },
+    }])
+  })
+
   it('posts a fitted preview of a full-width fenced diagram to its channel thread', async () => {
     await connector.acceptActivity(channelActivity)
     const drawn = png(1440, 180)
