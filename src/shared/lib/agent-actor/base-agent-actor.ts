@@ -612,10 +612,10 @@ function createReviewOps(state: AgentState): ReviewOps {
   return {
     get: async (id) => reviews.pending().find((review) => review.id === id) ?? null,
     submit: async (id, decision, detail) => reviews.submit(id, decision, detail),
-    allowForSession: (id) => reviews.allowForSession(id),
+    allowForSession: (id, decidedBy) => reviews.allowForSession(id, decidedBy),
     sessionAllows: (check) => reviews.sessionAllows(check),
-    resolveMatching: async (scope, decision) => reviews.resolveMatching(scope, decision),
-    resolveMatchingByLabel: async (label, decision) => reviews.resolveMatchingByLabel(label, decision),
+    resolveMatching: async (scope, decision, decidedBy) => reviews.resolveMatching(scope, decision, decidedBy),
+    resolveMatchingByLabel: async (label, decision, decidedBy) => reviews.resolveMatchingByLabel(label, decision, decidedBy),
     resolveMatchingXAgent: async (operation, decision) => reviews.resolveMatchingXAgent(operation, decision),
     request: (details, options) => reviews.request(details, options),
     requestXAgent: (request, options) => reviews.requestXAgent(request, options),

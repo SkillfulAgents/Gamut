@@ -25,8 +25,13 @@ export interface ReviewParking {
   takeDecisionDetail(id: string): Promise<ReviewDecisionDetail>
 }
 
-/** How a review was decided; a deny carries what the person typed, an allow the model they picked, if anything. */
-export type ReviewResult = { decision: 'allow'; pick?: XAgentPick } | { decision: 'deny'; reason?: string }
+/**
+ * How a review was decided; a deny carries what the person typed, an allow the
+ * model they picked, if anything, and either the user who decided (auth mode).
+ */
+export type ReviewResult =
+  | { decision: 'allow'; pick?: XAgentPick; decidedBy?: string }
+  | { decision: 'deny'; reason?: string; decidedBy?: string }
 
 /**
  * Raise a review with `raise` and wait for its decision. Throws when nobody
@@ -60,8 +65,8 @@ export async function awaitReview(
     const detail = await reviews.takeDecisionDetail(id)
     if (outcome === 'timeout') throw new Error('Review timeout')
     if (outcome === 'withdrawn') throw new Error('Request aborted')
-    if (outcome === 'allow') return { decision: 'allow', pick: detail.pick }
-    return { decision: 'deny', reason: detail.reason }
+    if (outcome === 'allow') return { decision: 'allow', pick: detail.pick, decidedBy: detail.decidedBy }
+    return { decision: 'deny', reason: detail.reason, decidedBy: detail.decidedBy }
   } finally {
     signal?.removeEventListener('abort', withdraw)
   }

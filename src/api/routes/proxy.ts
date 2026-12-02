@@ -369,6 +369,8 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
   if (ruleGate.allowedBy) resolvedPolicyDecision = 'allowed_by_rule'
   else if (ruleGate.decision === 'review') resolvedPolicyDecision = 'review'
 
+  // Who approved the request on its card, for every audit row after the review.
+  let decidedByUserId: string | undefined
   if (resolvedPolicyDecision === 'review') {
     const ruleOutcomes = reviewRuleOutcomes(ruleGate.evaluations)
     const rules = reportedRules(ruleGate)
@@ -409,10 +411,12 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
           policyDecision: 'denied_by_user',
           matchedScopes: JSON.stringify(policyResult.matchedScopes),
           ...ruleAudit,
+          decidedByUserId: review.decidedBy,
         })
         return c.json({ error: 'denied_by_user', message: withUserReason('Request denied by user.', review.reason), rules }, 403)
       }
       resolvedPolicyDecision = 'approved_by_user'
+      decidedByUserId = review.decidedBy
     } catch {
       await logAuditEntry({
         agentSlug,
@@ -449,6 +453,7 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
       policyDecision: resolvedPolicyDecision,
       matchedScopes: JSON.stringify(policyResult.matchedScopes),
       ...ruleAudit,
+      decidedByUserId,
       ...extras,
     })
 

@@ -736,6 +736,9 @@ export const proxyAuditLog = sqliteTable('proxy_audit_log', {
   matchedScopes: text('matched_scopes'), // JSON array string of matched scope names
   ruleVersionId: text('rule_version_id'), // proxy rule version that allowed the request
   ruleOutcomes: text('rule_outcomes'), // JSON RuleEvaluation[] for every rule that ran
+  // The user who approved or denied it on its review card (auth mode only).
+  // No foreign key: the row outlives the user.
+  decidedByUserId: text('decided_by_user_id'),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
   agentSlugCreatedAtIdx: index('proxy_audit_log_agent_slug_created_at_idx').on(table.agentSlug, table.createdAt),
@@ -801,6 +804,7 @@ export const mcpAuditLog = sqliteTable('mcp_audit_log', {
   matchedTool: text('matched_tool'), // tool name for tools/call requests
   ruleVersionId: text('rule_version_id'), // proxy rule version that allowed the request
   ruleOutcomes: text('rule_outcomes'), // JSON RuleEvaluation[] for every rule that ran
+  decidedByUserId: text('decided_by_user_id'), // as on proxy_audit_log
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
   agentSlugCreatedAtIdx: index('mcp_audit_log_agent_slug_created_at_idx').on(table.agentSlug, table.createdAt),

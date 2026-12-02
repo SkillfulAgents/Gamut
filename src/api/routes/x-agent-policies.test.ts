@@ -753,7 +753,7 @@ describe('allowing an agent request needs someone who uses both agents', () => {
     expect(await res.json()).toEqual({ error: 'Only a User or Owner of both agents can allow this request.' })
     expect(reviewAnswers.submit).not.toHaveBeenCalled()
     expect((await once('deny')).status).toBe(200)
-    expect(reviewAnswers.submit).toHaveBeenCalledWith(CALLER, 'review-1', 'deny', { reason: undefined })
+    expect(reviewAnswers.submit).toHaveBeenCalledWith(CALLER, 'review-1', 'deny', { reason: undefined, decidedBy: 'ana' })
   })
 
   it.each([
