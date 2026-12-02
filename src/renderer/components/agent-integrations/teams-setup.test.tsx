@@ -43,6 +43,7 @@ afterEach(cleanup)
 it('downloads a per-agent package before saving and guides a directory-free installation through a relay', async () => {
   const done = vi.fn()
   wizard(done)
+  expect(screen.getByRole('link', { name: 'Tools → Bot management' })).toHaveAttribute('href', 'https://dev.teams.microsoft.com/tools/bots')
   expect(screen.queryByRole('button', { name: 'Download app package' })).toBeNull()
   expect(screen.getByLabelText('App name in Teams')).toHaveValue(agent.name)
   fill('Bot ID', APP_ID)
@@ -55,6 +56,7 @@ it('downloads a per-agent package before saving and guides a directory-free inst
   expect(screen.getByText(/generate this bot’s public messaging endpoint/i)).toBeVisible()
   click('Save and continue')
   await screen.findByText('Credentials saved for Design Agent.')
+  expect(screen.getByRole('link', { name: 'Bot management' })).toHaveAttribute('href', 'https://dev.teams.microsoft.com/tools/bots')
   expect(state.create).toHaveBeenCalledWith({ provider: 'teams', agentSlug: 'design', name: undefined, config: {
     appId: APP_ID, tenantId: TENANT_ID, clientSecret: 'secret-value', deliveryMode: 'https',
   } })

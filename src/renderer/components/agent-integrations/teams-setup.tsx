@@ -20,7 +20,7 @@ import type { IntegrationSetupProps } from './setup-types'
 
 const appIdSchema = teamsIdentitySchema.shape.appId
 const ENTRA_URL = 'https://entra.microsoft.com/'
-const DEV_PORTAL_URL = 'https://dev.teams.microsoft.com/bots'
+const BOT_MANAGEMENT_URL = 'https://dev.teams.microsoft.com/tools/bots'
 const TEAMS_URL = 'https://teams.microsoft.com/'
 const TEAMS_ADMIN_URL = 'https://admin.teams.microsoft.com/policies/manage-apps'
 type DeliveryMode = TeamsConfig['deliveryMode']
@@ -70,7 +70,7 @@ function PackageDownload({ agent, appId, name, canUpdate }: {
 }
 
 function ConfigureBot({ mode }: { mode: DeliveryMode }) {
-  return <>In the <IntegrationSetupWizardLink href={DEV_PORTAL_URL}>Teams Developer Portal</IntegrationSetupWizardLink>, select your bot and open <strong>Configure → Delivery method</strong>. {mode === 'socket'
+  return <>In <IntegrationSetupWizardLink href={BOT_MANAGEMENT_URL}>Bot management</IntegrationSetupWizardLink>, select your bot and open <strong>Configure → Delivery method</strong>. {mode === 'socket'
     ? <>Select <strong>Socket mode</strong> and save.</>
     : <>Select <strong>HTTPS endpoint</strong>, paste the messaging endpoint, and save.</>}</>
 }
@@ -147,7 +147,7 @@ export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }
       {
         label: 'Create the bot',
         lead: <IntegrationSetupField id="teams-name" label="App name in Teams" {...name.input} disabled={locked} />,
-        subtitle: <>In the <IntegrationSetupWizardLink href={DEV_PORTAL_URL}>Teams Developer Portal</IntegrationSetupWizardLink>, open <strong>Tools → Bot management → New bot</strong>. Enter the app name and copy its <strong>Bot ID</strong>. This is the bot’s application (client) ID in Microsoft Entra.</>,
+        subtitle: <>In the Teams Developer Portal, open <IntegrationSetupWizardLink href={BOT_MANAGEMENT_URL}>Tools → Bot management</IntegrationSetupWizardLink> and select <strong>+ New bot</strong>. Enter the app name and copy its <strong>Bot ID</strong>. This is the bot’s application (client) ID in Microsoft Entra.</>,
         content: <>
           <IntegrationSetupField id="teams-app-id" label="Bot ID" value={appId} onChange={event => setAppId(event.target.value)} autoComplete="off" spellCheck={false} disabled={locked} />
           {parsedAppId && !saved && <PackageDownload agent={agent} appId={parsedAppId} name={name.effective} />}
