@@ -113,6 +113,16 @@ describe('Microsoft Agent Factory provisioning', () => {
     await expect(createFactoryAgent(setup, 'Helper', 'access', saved)).rejects.toThrow('not visible')
     expect(fetcher.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1)
   })
+  it('identifies a missing provisioning configuration and keeps the original account name on retry', async () => {
+    const saved = journal()
+    const rejected = () => Response.json({ error: { code: 'Forbidden', message: `Agent blueprint '${blueprintId}' configuration not found.` } }, { status: 403 })
+    const fetcher = vi.fn().mockResolvedValueOnce(rejected()).mockResolvedValueOnce(rejected())
+    vi.stubGlobal('fetch', fetcher)
+    await expect(createFactoryAgent(setup, 'Helper', 'access', saved)).rejects.toThrow('activated for the signed-in creator')
+    expect(saved.record.stage).toBe('rejected')
+    await expect(createFactoryAgent(setup, 'Renamed', 'access', saved)).rejects.toThrow('retry this same operation')
+    expect(fetcher.mock.calls[0][1].body).toEqual(fetcher.mock.calls[1][1].body)
+  })
   it('honors throttling before resubmitting a definitively rejected operation', async () => {
     const saved = journal()
     const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ error: { code: 'TooManyRequests' } }, { status: 429, headers: { 'Retry-After': '120' } }))
