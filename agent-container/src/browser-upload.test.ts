@@ -7,6 +7,7 @@ import {
   resolveUploadPath,
   validateUploadVerification,
 } from './browser-upload'
+import { extensionForContentType } from './browser-download'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -48,6 +49,26 @@ describe('browser upload helpers', () => {
     expect(guessMimeType('/tmp/file.txt')).toBe('text/plain')
     expect(guessMimeType('/tmp/file.PNG')).toBe('image/png')
     expect(guessMimeType('/tmp/file.bin')).toBe('application/octet-stream')
+  })
+
+  it('guesses video and audio mime types so sites that filter by type accept them', () => {
+    expect(guessMimeType('/workspace/uploads/clip.mp4')).toBe('video/mp4')
+    expect(guessMimeType('/workspace/uploads/clip.MP4')).toBe('video/mp4')
+    expect(guessMimeType('/workspace/uploads/voice.mp3')).toBe('audio/mpeg')
+    expect(guessMimeType('/workspace/uploads/voice.Mp3')).toBe('audio/mpeg')
+  })
+
+  it('maps every content type the download helper knows back to the same type', () => {
+    const contentTypes = [
+      'application/json', 'application/pdf', 'application/zip', 'audio/mpeg',
+      'image/avif', 'image/gif', 'image/jpeg', 'image/png', 'image/svg+xml', 'image/webp',
+      'text/csv', 'text/html', 'text/plain', 'video/mp4',
+    ]
+    for (const contentType of contentTypes) {
+      const ext = extensionForContentType(contentType)
+      expect(ext).not.toBeNull()
+      expect(guessMimeType(`/workspace/uploads/file${ext}`)).toBe(contentType)
+    }
   })
 
   it('creates a Playwright file payload with the real file bytes', async () => {
