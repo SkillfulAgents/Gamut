@@ -106,7 +106,8 @@ const { grantAccount, getOwnedAccount, readAccountValues, recordAccountUse, save
 const { totpCode } = await import('./totp')
 const { heldLoginKey, holdLoginValues, heldLoginFor, recentSignInIdentity, rememberSignInIdentity } = await import('./held-values')
 const { heldSessionVersion, readAccountSession, saveAccountSession } = await import('./session-service')
-const { resetSessionWatches } = await import('./session-host')
+const { sessionWatchTask } = await import('./session-host')
+const { taskManager } = await import('@shared/lib/background-work')
 
 const field = (kind: LoginContext['fields'][number]['kind'], label: string, inputType = 'text') =>
   ({ kind, label, inputType, inputMode: '', autocomplete: '', maxLength: -1 })
@@ -142,6 +143,7 @@ beforeEach(async () => {
   handle = await createTestDatabase()
   testDb = handle.db
   await testDb.insert(agents).values({ slug: 'agent-a', name: 'Agent A', createdAt: new Date() }).run()
+  taskManager().register(sessionWatchTask)
   container.context = GITHUB
   container.contextStatus = []
   container.fillStatus = 200
@@ -157,7 +159,8 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  resetSessionWatches()
+  // No look of a watch this test started runs after its database is closed.
+  await taskManager().stop()
   await handle.close()
 })
 

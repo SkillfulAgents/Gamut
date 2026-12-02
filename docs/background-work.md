@@ -174,3 +174,7 @@ Two tasks with no service around them carry the Browser Vault work that outlasts
 
 - `browser-vault.record-passkey` (`src/shared/lib/browser-vault/passkey-capture.ts`), one job per agent session. A run waits up to 60 s for the passkey the page creates, then schedules the next run, until the recording in AppState ends ([app-state.md](app-state.md#passkey-recordings)).
 - `browser-vault.ask-after-turn` (`src/shared/lib/browser-vault/method-request.ts`), one job per session, account and kind of ask. A run waits for the session's turn to end, for 30 minutes at most from when it was scheduled, then asks the agent for the sign-in method if the account's request is still open. The payload carries the user whose request started the wait, and the run enters that user's scope.
+
+## Sign-in watches
+
+`browser-vault.session-watch` (`src/shared/lib/browser-vault/session-host.ts`) is a task with no service around it: one job per agent, session and site, set 2 s after a sign-in step. A run looks at the site once and saves the account's session when it changed, then schedules the next run 15 s later, for three minutes. What it watches is in AppState ([app-state.md](app-state.md#sign-in-watches)), so any process can start or end a watch, and a run whose watch has ended does nothing.

@@ -1,11 +1,13 @@
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { agents } from '@shared/lib/agent-actor'
-import { background } from '@shared/lib/background'
+import { appState, defineNamespace, reduceRecord } from '@shared/lib/app-state'
+import { Task, taskManager, type TaskContext, type TaskResult } from '@shared/lib/background-work'
 import { getSettings } from '@shared/lib/config/settings'
 import { rememberSignInIdentity } from './held-values'
 import { heldSessionVersion, markSessionHeld, readAccountSession, saveAccountSession } from './session-service'
 import { registrableDomain, usernameKey } from './site'
-import { sessionBundleSchema, type BrowserType } from './vault-schemas'
+import { BROWSER_TYPES, sessionBundleSchema, type BrowserType } from './vault-schemas'
 import { recordAccountUse, type VaultAccount } from './vault-service'
 
 /**
@@ -38,7 +40,10 @@ import { recordAccountUse, type VaultAccount } from './vault-service'
  * What a restore puts in is not watched: a session saved again for every
  * cookie a site rewrites on each page would go round between agents.
  *
- * Watches live in this process's memory: a timer per sign-in.
+ * The sign-ins watched or remembered in an agent's browser are one record in
+ * AppState, and each look of a watch is one run of a task. So any process can
+ * start or end a watch, and a watch does not end with the process that
+ * started it.
  */
 
 const browserStatusSchema = z.object({
@@ -124,7 +129,7 @@ export async function restoreSavedSession(input: {
     const saved = await readAccountSession(account, browser.type, { unlessVersion: await heldSessionVersion(agentSlug, account.id) })
     if (!saved) return null
     // Whatever comes of it, what the browser holds is no longer a sign-in being watched.
-    beginSignInStep(agentSlug, { site: account.site, username: account.username, accountId: account.id })
+    await beginSignInStep(agentSlug, { site: account.site, username: account.username, accountId: account.id })
     const response = await (await agents.require(agentSlug)).container.fetch('/browser/session/restore', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -171,6 +176,7 @@ const POLL_MS = 15_000
 const SAVE_EVERY_MS = 60_000
 /** How long a sign-in step's account is remembered for a hand-over that finishes it (as held values are kept). */
 const SIGN_IN_MEMORY_MS = 30 * 60_000
+const SESSION_WATCH_TASK = 'browser-vault.session-watch'
 
 const captureResponseSchema = z.object({ hash: z.string(), bundle: sessionBundleSchema.optional() }).loose()
 
@@ -184,34 +190,66 @@ export interface SignInBaseline {
 }
 
 /** A sign-in being watched, or remembered for a hand-over: whose it is, where, and the state last seen as the account's. */
-interface SignIn {
-  agentSlug: string
-  sessionId: string
-  account: SessionAccount
-  browserType: BrowserType
-  generation: number | null
-  scope: SessionScope
+const signInSchema = z.object({
+  sessionId: z.string(),
+  account: z.object({
+    id: z.string(),
+    site: z.string(),
+    origin: z.string(),
+    ownerId: z.string().nullable(),
+    via: z.object({ id: z.string(), site: z.string(), username: z.string(), label: z.string().nullable() }).nullable(),
+  }),
+  browserType: z.enum(BROWSER_TYPES),
+  generation: z.number().nullable(),
+  scope: z.object({ site: z.string(), origin: z.string() }),
   /** The site's state before the step, or as last saved: a capture is saved only when it differs. */
-  hash: string
-}
+  hash: z.string(),
+})
+type SignIn = z.infer<typeof signInSchema>
 
-interface Watch extends SignIn {
-  key: string
-  until: number
-  savedAt: number | null
+const watchSchema = signInSchema.extend({
+  /** New for each watch: a look goes on only while the watch is still its own. */
+  id: z.string(),
+  until: z.number(),
+  savedAt: z.number().nullable(),
   /** The fingerprint the last look saw, and whether it differed from what was saved then. */
-  lastLook: { hash: string; changed: boolean }
-  timer: ReturnType<typeof setTimeout> | null
-  stopped: boolean
+  lastLook: z.object({ hash: z.string(), changed: z.boolean() }),
+})
+type Watch = z.infer<typeof watchSchema>
+
+const signInsSchema = z.object({
+  /** One per session and site. */
+  watches: z.array(watchSchema),
+  /** Each session's last sign-in, for a hand-over that finishes it. */
+  last: z.array(signInSchema.extend({ at: z.number() })),
+})
+type SignIns = z.infer<typeof signInsSchema>
+
+/** `vault:sign-ins:{agentSlug}`: the sign-ins watched or remembered in one agent's browser. Kept as long as a last sign-in is. */
+const signIns = defineNamespace({
+  name: 'vault:sign-ins',
+  consistency: 'strong',
+  schema: signInsSchema,
+  expiry: { ttlMs: SIGN_IN_MEMORY_MS, onUpdate: 'reset' },
+})
+
+/** Changes the agent's sign-ins, from what is stored now. `decide` returns none to leave them as they are. */
+function changeSignIns(agentSlug: string, decide: (current: SignIns) => SignIns | null): Promise<void> {
+  return reduceRecord(signIns.key(agentSlug), (current) => {
+    const next = decide(current ?? { watches: [], last: [] })
+    if (!next) return { result: undefined }
+    return { result: undefined, value: next.watches.length > 0 || next.last.length > 0 ? next : null }
+  })
 }
 
-const watches = new Map<string, Watch>()
-/** Each session's last sign-in, for a hand-over that finishes it. */
-const lastSignIns = new Map<string, SignIn & { at: number }>()
-
-const watchKey = (agentSlug: string, sessionId: string, site: string) => `${agentSlug}\u0000${sessionId}\u0000${site}`
-const sessionKey = (agentSlug: string, sessionId: string) => `${agentSlug}\u0000${sessionId}`
-const ofAgent = (key: string, agentSlug: string) => key.startsWith(`${agentSlug}\u0000`)
+/** Ends the agent's sign-ins that `ends` names: their watches stop, and a hand-over no longer finishes them. */
+function endSignIns(agentSlug: string, ends: (signIn: SignIn) => boolean): Promise<void> {
+  return changeSignIns(agentSlug, (current) => {
+    const watches = current.watches.filter((watch) => !ends(watch))
+    const last = current.last.filter((signIn) => !ends(signIn))
+    return watches.length === current.watches.length && last.length === current.last.length ? null : { watches, last }
+  })
+}
 
 async function capture(agentSlug: string, body: Record<string, unknown>): Promise<Response> {
   return (await agents.require(agentSlug)).container.fetch('/browser/session/capture', {
@@ -241,28 +279,24 @@ export async function sessionBaseline(input: { agentSlug: string; sessionId: str
   }
 }
 
-function stop(watch: Watch): void {
-  watch.stopped = true
-  if (watch.timer) clearTimeout(watch.timer)
-  if (watches.get(watch.key) === watch) watches.delete(watch.key)
-}
-
-function schedule(watch: Watch, delayMs: number): void {
-  if (watch.stopped) return
-  watch.timer = setTimeout(() => {
-    watch.timer = null
-    background(() => tick(watch), { name: 'browser-vault.session-watch' })
-  }, delayMs)
-  watch.timer.unref?.()
-}
-
-function startWatch(signIn: SignIn, firstLookMs: number): void {
-  const key = watchKey(signIn.agentSlug, signIn.sessionId, signIn.scope.site)
-  const previous = watches.get(key)
-  if (previous) stop(previous)
-  const watch: Watch = { ...signIn, key, until: Date.now() + WATCH_MS, savedAt: null, lastLook: { hash: signIn.hash, changed: false }, timer: null, stopped: false }
-  watches.set(key, watch)
-  schedule(watch, firstLookMs)
+/** Watch the sign-in from its first look, in place of a watch on the same session and site. `remember`: it is the session's last sign-in step. */
+async function startWatch(agentSlug: string, signIn: SignIn, firstLookMs: number, remember: boolean): Promise<void> {
+  const id = randomUUID()
+  const { sessionId, scope } = signIn
+  await changeSignIns(agentSlug, (current) => {
+    const now = Date.now()
+    const watch: Watch = { ...signIn, id, until: now + WATCH_MS, savedAt: null, lastLook: { hash: signIn.hash, changed: false } }
+    return {
+      watches: [...current.watches.filter((other) => other.sessionId !== sessionId || other.scope.site !== scope.site), watch],
+      last: remember
+        ? [...current.last.filter((other) => other.sessionId !== sessionId && now - other.at <= SIGN_IN_MEMORY_MS), { ...signIn, at: now }]
+        : current.last,
+    }
+  })
+  await taskManager().at(Date.now() + firstLookMs, `${SESSION_WATCH_TASK}:${agentSlug}:${sessionId}:${scope.site}`, {
+    taskType: SESSION_WATCH_TASK,
+    payload: { agentSlug, id },
+  })
 }
 
 /**
@@ -272,25 +306,22 @@ function startWatch(signIn: SignIn, firstLookMs: number): void {
  * not be read before), nothing of this sign-in is saved, and a watch for an
  * earlier step on the site ends.
  */
-export function watchSignIn(input: { agentSlug: string; sessionId: string; account: SessionAccount; baseline: SignInBaseline | null }): void {
+export async function watchSignIn(input: { agentSlug: string; sessionId: string; account: SessionAccount; baseline: SignInBaseline | null }): Promise<void> {
   const { agentSlug, sessionId, account, baseline } = input
   if (!baseline || baseline.scope.site !== account.site) {
-    endSignIn(agentSlug, sessionId, account.site)
+    // What is on the site is no longer the last sign-in step's.
+    await endSignIns(agentSlug, (signIn) => signIn.sessionId === sessionId && signIn.scope.site === account.site)
     return
   }
-  const signIn: SignIn = { agentSlug, sessionId, account, browserType: baseline.browserType, generation: baseline.generation, scope: baseline.scope, hash: baseline.hash }
-  const now = Date.now()
-  for (const [session, last] of lastSignIns) if (now - last.at > SIGN_IN_MEMORY_MS) lastSignIns.delete(session)
-  lastSignIns.set(sessionKey(agentSlug, sessionId), { ...signIn, at: now })
-  startWatch(signIn, FIRST_LOOK_MS)
-}
-
-/** What is on the site is no longer the last sign-in step's: its watch stops, and a hand-over no longer finishes it. */
-function endSignIn(agentSlug: string, sessionId: string, site: string): void {
-  const watch = watches.get(watchKey(agentSlug, sessionId, site))
-  if (watch) stop(watch)
-  const key = sessionKey(agentSlug, sessionId)
-  if (lastSignIns.get(key)?.scope.site === site) lastSignIns.delete(key)
+  const { id, site, origin, ownerId, via } = account
+  await startWatch(agentSlug, {
+    sessionId,
+    account: { id, site, origin, ownerId, via: via ? { id: via.id, site: via.site, username: via.username, label: via.label } : null },
+    browserType: baseline.browserType,
+    generation: baseline.generation,
+    scope: { site: baseline.scope.site, origin: baseline.scope.origin },
+    hash: baseline.hash,
+  }, FIRST_LOOK_MS, true)
 }
 
 /** Whether a step is the provider step of a sign-in through it (`via`): that sign-in goes on. */
@@ -309,21 +340,8 @@ function continues(step: SignInStep, signIn: SignIn): boolean {
  * step of. The step's own account is watched again once it went in
  * (watchSignIn).
  */
-export function beginSignInStep(agentSlug: string, step: SignInStep): void {
-  for (const watch of [...watches.values()]) {
-    if (watch.agentSlug === agentSlug && !continues(step, watch)) stop(watch)
-  }
-  for (const [key, last] of lastSignIns) {
-    if (ofAgent(key, agentSlug) && !continues(step, last)) lastSignIns.delete(key)
-  }
-}
-
-/** Someone other than the account's owner had the session's browser: none of its sign-ins goes on. */
-function endSessionSignIns(agentSlug: string, sessionId: string): void {
-  for (const watch of [...watches.values()]) {
-    if (watch.agentSlug === agentSlug && watch.sessionId === sessionId) stop(watch)
-  }
-  lastSignIns.delete(sessionKey(agentSlug, sessionId))
+export function beginSignInStep(agentSlug: string, step: SignInStep): Promise<void> {
+  return endSignIns(agentSlug, (signIn) => !continues(step, signIn))
 }
 
 /** The user has the session's browser: a hand-over or a sign-in card waits on them. */
@@ -332,41 +350,71 @@ async function userHasBrowser(agentSlug: string, sessionId: string): Promise<boo
   return open.some((request) => (request.kind === 'browser_input' || request.kind === 'login') && request.scope.sessionId === sessionId)
 }
 
-async function tick(watch: Watch): Promise<void> {
-  if (watch.stopped) return
-  let keepWatching = true
-  try {
-    keepWatching = await captureOnce(watch)
-  } catch (error) {
-    // The next poll tries again: a container restarting, a page between documents.
-    console.error('[browser-vault] Saving a sign-in\'s session failed:', error instanceof Error ? error.message : error)
+const lookPayloadSchema = z.object({ agentSlug: z.string(), id: z.string() }).strict()
+type LookPayload = z.infer<typeof lookPayloadSchema>
+
+/** One look of a watch at its site. It runs again every `POLL_MS` until the watch ends. */
+class SessionWatchTask extends Task<LookPayload> {
+  readonly type = SESSION_WATCH_TASK
+  readonly payloadSchema = lookPayloadSchema
+
+  async execute(payload: LookPayload, ctx: TaskContext): Promise<TaskResult<LookPayload>> {
+    const { agentSlug, id } = payload
+    const watch = (await appState().get(signIns.key(agentSlug)))?.value.watches.find((other) => other.id === id)
+    // A newer step, a restore or a deletion ended the watch.
+    if (!watch) return { kind: 'done' }
+    let keepWatching = true
+    try {
+      keepWatching = await captureOnce(agentSlug, watch)
+    } catch (error) {
+      // The next poll tries again: a container restarting, a page between documents.
+      console.error('[browser-vault] Saving a sign-in\'s session failed:', error instanceof Error ? error.message : error)
+    }
+    if (keepWatching && ctx.now() < watch.until) return { kind: 'next', at: ctx.now() + POLL_MS, payload }
+    await changeSignIns(agentSlug, (current) => (current.watches.some((other) => other.id === id) ? {
+      watches: current.watches.filter((other) => other.id !== id),
+      // The browser it was in is gone: nor does a hand-over finish it.
+      last: keepWatching
+        ? current.last
+        : current.last.filter((signIn) => signIn.sessionId !== watch.sessionId || signIn.account.id !== watch.account.id || signIn.scope.site !== watch.scope.site),
+    } : null))
+    return { kind: 'done' }
   }
-  if (!keepWatching) {
-    stop(watch)
-    // Nor does a hand-over finish it: the browser it was in is gone.
-    const key = sessionKey(watch.agentSlug, watch.sessionId)
-    const last = lastSignIns.get(key)
-    if (last?.account.id === watch.account.id && last.scope.site === watch.scope.site) lastSignIns.delete(key)
-  } else if (Date.now() >= watch.until) {
-    stop(watch)
-  } else {
-    schedule(watch, POLL_MS)
-  }
+}
+export const sessionWatchTask = new SessionWatchTask()
+
+/** Notes what a look saw on its watch (and on the session's last sign-in, a new saved state). False: the watch ended while it looked. */
+function noteLook(agentSlug: string, id: string, seen: Pick<Watch, 'lastLook'> & Partial<Pick<Watch, 'hash' | 'savedAt'>>): Promise<boolean> {
+  return reduceRecord(signIns.key(agentSlug), (current) => {
+    const watch = current?.watches.find((other) => other.id === id)
+    if (!current || !watch) return { result: false }
+    if (seen.hash === undefined && watch.lastLook.hash === seen.lastLook.hash && watch.lastLook.changed === seen.lastLook.changed) return { result: true }
+    return {
+      result: true,
+      value: {
+        watches: current.watches.map((other) => (other === watch ? { ...watch, ...seen } : other)),
+        last: seen.hash === undefined
+          ? current.last
+          : current.last.map((signIn) => (signIn.sessionId === watch.sessionId && signIn.account.id === watch.account.id ? { ...signIn, hash: seen.hash ?? signIn.hash } : signIn)),
+      },
+    }
+  })
 }
 
 /**
  * One look at the site's session, saved when it changed. False: stop
  * watching (the browser is gone, someone else's, another kind, or opened
- * again since the step).
+ * again since the step; or the watch ended while it looked).
  */
-async function captureOnce(watch: Watch): Promise<boolean> {
+async function captureOnce(agentSlug: string, watch: Watch): Promise<boolean> {
+  const { sessionId } = watch
   // Another kind of browser, or one opened again, is another browser: its state is not this sign-in's.
-  const browser = await browserOf(watch.agentSlug, watch.sessionId)
+  const browser = await browserOf(agentSlug, sessionId)
   if (!browser || browser.type !== watch.browserType || browser.generation !== watch.generation) return false
   // What the user does in the browser is theirs to finish (watchAfterHandOver).
-  if (await userHasBrowser(watch.agentSlug, watch.sessionId)) return true
-  const response = await capture(watch.agentSlug, {
-    sessionId: watch.sessionId,
+  if (await userHasBrowser(agentSlug, sessionId)) return true
+  const response = await capture(agentSlug, {
+    sessionId,
     site: watch.scope.site,
     origin: watch.scope.origin,
     unlessHash: watch.hash,
@@ -378,18 +426,15 @@ async function captureOnce(watch: Watch): Promise<boolean> {
   const result = captureResponseSchema.parse(await response.json())
   // Changing on look after look, to something new each time: a site that rewrites a cookie on every page.
   const churning = watch.lastLook.changed && result.hash !== watch.lastLook.hash
-  watch.lastLook = { hash: result.hash, changed: result.bundle !== undefined }
+  const lastLook = { hash: result.hash, changed: result.bundle !== undefined }
+  const watching = await noteLook(agentSlug, watch.id, { lastLook })
   // Unchanged; or a newer step, a restore or a deletion ended the watch while it read.
-  if (!result.bundle || watch.stopped) return !watch.stopped
+  if (!result.bundle || !watching) return watching
   const now = Date.now()
   // Still changing: a later look saves it (once it holds still, or a minute on), and the last one in any case.
   if (churning && now < watch.until && watch.savedAt !== null && now - watch.savedAt < SAVE_EVERY_MS) return true
-  await saveAccountSession({ agentSlug: watch.agentSlug, account: watch.account, browserType: watch.browserType, bundle: result.bundle })
-  watch.hash = result.hash
-  watch.savedAt = now
-  const last = lastSignIns.get(sessionKey(watch.agentSlug, watch.sessionId))
-  if (last?.account.id === watch.account.id) last.hash = result.hash
-  return true
+  await saveAccountSession({ agentSlug, account: watch.account, browserType: watch.browserType, bundle: result.bundle })
+  return noteLook(agentSlug, watch.id, { lastLook, hash: result.hash, savedAt: now })
 }
 
 /**
@@ -402,33 +447,23 @@ async function captureOnce(watch: Watch): Promise<boolean> {
  * person's account, so their being done, or declining, ends the session's
  * sign-ins.
  */
-export function watchAfterHandOver(input: { agentSlug: string; sessionId: string; viewer: string | null; site: string | null }): void {
+export async function watchAfterHandOver(input: { agentSlug: string; sessionId: string; viewer: string | null; site: string | null }): Promise<void> {
   const { agentSlug, sessionId } = input
-  const last = lastSignIns.get(sessionKey(agentSlug, sessionId))
-  const signIns: SignIn[] = [...watches.values()].filter((watch) => watch.agentSlug === agentSlug && watch.sessionId === sessionId)
-  if (last) signIns.push(last)
-  if (signIns.some((signIn) => (signIn.account.ownerId ?? null) !== (input.viewer ?? null))) {
-    endSessionSignIns(agentSlug, sessionId)
+  const current = (await appState().get(signIns.key(agentSlug)))?.value
+  const last = current?.last.find((signIn) => signIn.sessionId === sessionId)
+  const ofSession: SignIn[] = [...(current?.watches.filter((watch) => watch.sessionId === sessionId) ?? []), ...(last ? [last] : [])]
+  if (ofSession.some((signIn) => (signIn.account.ownerId ?? null) !== (input.viewer ?? null))) {
+    await endSignIns(agentSlug, (signIn) => signIn.sessionId === sessionId)
     return
   }
   if (!last || Date.now() - last.at > SIGN_IN_MEMORY_MS) return
   // Elsewhere (a CAPTCHA on another site), it finished nothing of the sign-in: a watch still running goes on.
   if (!input.site || registrableDomain(input.site) !== registrableDomain(last.scope.site)) return
-  startWatch(last, 0)
+  const { account, browserType, generation, scope, hash } = last
+  await startWatch(agentSlug, { sessionId, account, browserType, generation, scope, hash }, 0, false)
 }
 
-/** Stop saving the account's sessions (from one agent's browser, with `agentSlug`): deleted, forgotten, or revoked. */
-export function stopSessionWatches(accountId: string, agentSlug?: string): void {
-  for (const watch of [...watches.values()]) {
-    if (watch.account.id === accountId && (!agentSlug || watch.agentSlug === agentSlug)) stop(watch)
-  }
-  for (const [key, last] of lastSignIns) {
-    if (last.account.id === accountId && (!agentSlug || key.startsWith(`${agentSlug}\u0000`))) lastSignIns.delete(key)
-  }
-}
-
-/** Test seam. */
-export function resetSessionWatches(): void {
-  for (const watch of [...watches.values()]) stop(watch)
-  lastSignIns.clear()
+/** Stop saving the account's sessions from these agents' browsers: deleted, forgotten, or revoked. */
+export async function stopSessionWatches(accountId: string, agentSlugs: string[]): Promise<void> {
+  await Promise.all(agentSlugs.map((agentSlug) => endSignIns(agentSlug, (signIn) => signIn.account.id === accountId)))
 }
