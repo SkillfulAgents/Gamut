@@ -1,0 +1,23 @@
+{
+  "storyId": "browser-test",
+  "passed": true,
+  "reason": "Sent the \"Open a browser and go to https://example.com. Tell me the page title.\" prompt to agent QA-20261202-190623-on9m and confirmed the reply contains \"Example Domain\".",
+  "steps": [
+    "Step 1: Navigated to http://localhost:47891 — Gamut home page loaded with the sidebar and \"Your Agents\" list. No errors.",
+    "Step 2: Clicked the \"QA-20261202-190623-on9m\" entry in the sidebar — agent page opened at /agents/qa-20261202-190623-on9m-q67ztr77kw with an empty prompt box and status \"idle\".",
+    "Step 3: Typed the message into the prompt box. Pressing Enter (via submit) left the text in the box and did not send it. I then clicked the Send button — the message posted, a new session \"Check Example.com Page Title\" was created, and the status changed to \"Working...\".",
+    "Step 4: Waited up to 3 minutes for \"Example Domain\" to appear — it appeared within the wait. The footer showed \"Worked for 5s · 3 tool calls\". The status returned to \"idle\".",
+    "Step 5: The reply reads \"The title of https://example.com is \"Example Domain\". I closed the browser afterwards.\" This mentions \"Example Domain\", so the check passes. Screenshot taken (step5-response-example-domain.png)."
+  ],
+  "bugs": [],
+  "durationMs": 72036,
+  "sessionId": "bce6cd51-76ab-4c75-8e44-e1de07414ffe",
+  "cost": {
+    "inputTokens": 8170,
+    "outputTokens": 7284,
+    "cacheCreationTokens": 60238,
+    "cacheReadTokens": 702564,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.190144
+  }
+}
