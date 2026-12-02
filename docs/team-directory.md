@@ -146,7 +146,7 @@ Invited users are left out of: the Users tab list and count (Better Auth `list-u
 
 ## Agent apps
 
-A connected directory whose provider has `provisioning` (`AgentIdentityProvisioning`, types.ts) can give each agent its own app in its workspace, with the agent's name, @handle, colour and avatar. Setting one up is **Create → Install** instead of copying tokens. Slack is the only one so far; Linear and GitHub can't create apps through an API, and Notion has no route at all. The host side is `provisioning.ts` and is the same for every provider.
+Slack and Microsoft 365 directories can create a branded app for each agent. Once an admin enables **Agent apps**, an agent owner can create a Slack app and install it in the workspace, or create a Teams bot and app package. Teams publishes the package directly or submits it for administrator review, depending on the directory’s catalog grant. Once published, the owner can install it from Teams. Manual setup remains available. Both providers use the `AgentIdentityProvisioning` contract and the host implementation in `provisioning.ts`.
 
 ### Credentials
 
@@ -157,7 +157,7 @@ They are sealed on the directory's row, apart from its own (`provisioning_creden
   - The holder decides from what is stored once it holds the lease (the holder before it may have just rotated).
   - It confirms the lease for the request's timeout before it sends.
   - It saves the new pair before anything uses it, conditional on `provisioning_revision`. A pair an admin added meanwhile stands.
-- **A broken chain** (`ProvisioningCredentialsError`) marks the directory `needs_reconnect` with the reason. Apps already installed keep working, since their bot tokens are their own; only creating or changing apps waits for an admin to add a new token. An outage or rate limit leaves the pair as it is for the next pass.
+- **A broken chain** (`ProvisioningCredentialsError`) marks the directory `needs_reconnect` with the reason. Installed apps keep working with their own bot credentials. To resume app creation and updates, an admin replaces the Slack configuration token or signs in to renew the Microsoft catalog grant. An outage or rate limit leaves the pair as it is for the next pass.
 
 ### The setup flow
 
@@ -172,8 +172,8 @@ They are sealed on the directory's row, apart from its own (`provisioning_creden
    - The callback consumes the state, then exchanges the code (Slack's `oauth.v2.access`) and writes the result (Slack's `botToken`). The installation goes `active`, and the host resumes it.
    - A replayed callback finds no state.
    - Installing with no click at all needs Slack's partner-only `managed_apps:install`.
-4. **Rename and icon.** `POST /:integrationId/app { name?, icon? }`. For Slack, this exports the manifest, changes `display_information.name` and `bot_user.display_name`, and updates it. `apps.icon.set` sets the icon. An icon that fails at creation leaves `iconSet: false`, and the integration page offers "Set icon".
-5. **Delete.** Deleting the installation deletes its app (`cleanupIntegrationResource`).
+4. **Rename and icon.** `POST /:integrationId/app { name?, icon?, outlineIcon? }`. Slack updates `display_information.name` and `bot_user.display_name` in its manifest and sets the icon with `apps.icon.set`. If Slack cannot set the initial icon, the integration page offers **Set icon**. Teams publishes or submits a new package version. Its installed app keeps the original catalog ID while a separate revision awaits review.
+5. **Delete.** `cleanupIntegrationResource` disconnects the integration and asks the provider to remove its app. If the provider cannot confirm removal, the integration page warns the owner to check the provider’s admin settings.
 
 The client receives `directoryId`, `installed`, `name`, `iconSet` and an optional settings URL. An externally installed app also reports its publication status and whether the provider accepted a reply to an authenticated sender. The integration page's **App** card (`provisioned-app-card.tsx`) is the same for every provider.
 
