@@ -28,8 +28,8 @@ function open(input: Settings): AgentIdentityProvisioner {
     ...active,
     createApp: args => select(management(args.operation?.record ?? {}, input.mode)).createApp(args),
     updateApp: (record, args) => select(management(record, input.mode)).updateApp(record, args),
-    deleteApp: record => select(management(record, input.mode)).deleteApp(record),
-    getPublicationStatus: record => select(management(record, input.mode)).getPublicationStatus?.(record) ?? Promise.resolve('published'),
+    deleteApp: (record, lastKnown) => select(management(record, input.mode)).deleteApp(record, lastKnown),
+    getPublicationStatus: (record, lastKnown) => select(management(record, input.mode)).getPublicationStatus?.(record, lastKnown) ?? Promise.resolve('published'),
     details: active.details ?? (async () => ({ mode: input.mode })),
   }
 }
