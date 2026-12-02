@@ -6,7 +6,7 @@ import { MicrosoftHttpError, microsoftRequest } from './microsoft-api'
 const graph = 'https://graph.microsoft.com'
 const provisioning = '/beta/aiTeammateManagement'
 const code = z.string().regex(/^[\w.-]{1,120}$/)
-const failure = z.object({ error: z.object({ code }) })
+const failure = z.object({ error: z.object({ code, message: z.string().optional() }) })
 const id = z.uuid().toLowerCase()
 const graphUser = z.object({ id, userPrincipalName: z.email(), identityParentId: id })
 const graphIdentity = z.object({ id, appId: id, agentIdentityBlueprintId: id })
@@ -48,8 +48,8 @@ function nextPoll(response: Response, fallback: number) {
   return Date.now() + fallback
 }
 
-async function readCode(response: Response) {
-  return failure.safeParse(await response.json().catch(() => null)).data?.error.code ?? 'unknown_error'
+async function readFailure(response: Response) {
+  return failure.safeParse(await response.json().catch(() => null)).data?.error ?? { code: 'unknown_error' }
 }
 
 async function findAgent(token: string, record: Checkpoint): Promise<FactoryIdentity | undefined> {
@@ -91,10 +91,13 @@ export async function createFactoryAgent(setup: FactorySetup, name: string, toke
         sponsorUserIds: [record.sponsorId], usageLocation: record.usageLocation }),
     })
     if (response.status !== 202) {
-      const errorCode = await readCode(response)
+      const { code: errorCode, message } = await readFailure(response)
       // Only a definitive input/auth rejection is safe to submit again. A timeout or conflict may have created it.
       if (response.status === 429) await save({ stage: 'rejected', errorCode, nextPollAt: nextPoll(response, 1_000) })
       else if ([400, 401, 403, 404, 412, 422].includes(response.status)) await save({ stage: 'rejected', errorCode })
+      if (response.status === 403 && message === `Agent blueprint '${record.blueprintId}' configuration not found.`) {
+        throw new DirectoryConnectError('Microsoft Graph could not find the provisioning configuration for this blueprint. Open the factory in Microsoft 365 admin center and check that it is activated for the signed-in creator. If activation is recent, allow time for it to take effect, then retry this same operation. If it persists, confirm that the tenant supports in-product provisioning through Microsoft Graph.')
+      }
       throw new DirectoryConnectError('Microsoft could not accept this Agent Factory request (HTTP ' + response.status + ', ' + errorCode + '). Check preview eligibility, activation and provisioning permissions.')
     }
     const operationPath = factoryOperationPath(response.headers.get('Location'))
@@ -116,7 +119,7 @@ export async function createFactoryAgent(setup: FactorySetup, name: string, toke
       await save({ nextPollAt: nextPoll(response, 1000 * 2 ** Math.min(attempt, 3)) })
       continue
     }
-    if (!response.ok) throw new MicrosoftHttpError(response.status, await readCode(response))
+    if (!response.ok) throw new MicrosoftHttpError(response.status, (await readFailure(response)).code)
     const operation = z.object({ status: z.string().toLowerCase(), error: z.object({ code }).nullish() }).parse(await response.json())
     switch (operation.status) {
       case 'succeeded':
