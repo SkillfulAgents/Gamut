@@ -404,7 +404,7 @@ describe('connected-accounts reconnect flow', () => {
     it('updates existing record instead of inserting', async () => {
       mockGetConnection.mockResolvedValue({ id: 'new-conn', status: 'ACTIVE' })
       mockGetAccountDisplayName.mockResolvedValue('My GitHub')
-      mockDbSelectLimit.mockResolvedValue([{ providerConnectionId: 'old-conn', providerName: 'composio', toolkitSlug: 'github' }])
+      mockDbSelectLimit.mockResolvedValue([{ providerConnectionId: 'old-conn', providerName: 'composio', toolkitSlug: 'github', displayName: 'Github' }])
 
       const res = await app.request('http://localhost/api/connected-accounts/complete', {
         method: 'POST',
@@ -431,6 +431,22 @@ describe('connected-accounts reconnect flow', () => {
       )
       expect(mockCompleteReauthAccount).toHaveBeenCalledWith('existing-acc')
       expect(mockRecheckAgentDrives).toHaveBeenCalledOnce()
+    })
+
+    it('keeps a name the user gave when the account reconnects', async () => {
+      mockGetConnection.mockResolvedValue({ id: 'new-conn', status: 'ACTIVE' })
+      mockGetAccountDisplayName.mockResolvedValue('jbischoff')
+      mockDbSelectLimit.mockResolvedValue([{ providerConnectionId: 'old-conn', providerName: 'composio', toolkitSlug: 'github', displayName: 'Work GitHub' }])
+
+      const res = await app.request('http://localhost/api/connected-accounts/complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ connectionId: 'new-conn', toolkit: 'github', providerName: 'composio', reconnectAccountId: 'existing-acc' }),
+      })
+
+      expect(res.status).toBe(200)
+      expect(mockDbUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'Work GitHub' }))
+      expect(await res.json()).toMatchObject({ account: { displayName: 'Work GitHub' } })
     })
 
     it('deletes old remote connection after reconnect', async () => {
@@ -525,7 +541,7 @@ describe('connected-accounts reconnect flow', () => {
     it('resumes parked proxy requests after the web OAuth callback activates the account', async () => {
       mockGetConnection.mockResolvedValue({ id: 'new-web-conn', status: 'ACTIVE' })
       mockGetAccountDisplayName.mockResolvedValue('My GitHub')
-      mockDbSelectLimit.mockResolvedValue([{ providerConnectionId: 'old-conn', providerName: 'composio', toolkitSlug: 'github' }])
+      mockDbSelectLimit.mockResolvedValue([{ providerConnectionId: 'old-conn', providerName: 'composio', toolkitSlug: 'github', displayName: 'Work GitHub' }])
 
       const res = await app.request(
         'http://localhost/api/connected-accounts/callback' +
@@ -536,6 +552,7 @@ describe('connected-accounts reconnect flow', () => {
       expect(res.status).toBe(200)
       expect(await res.text()).toContain('Connected Successfully!')
       expect(mockCompleteReauthAccount).toHaveBeenCalledWith('existing-acc')
+      expect(mockDbUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'Work GitHub' }))
     })
 
     it('revokes the replaced connection through the provider that issued it', async () => {
