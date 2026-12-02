@@ -18,6 +18,8 @@ export interface ProxyAuditEntry {
   ruleVersionId?: string
   /** JSON RuleEvaluation[] for every rule that ran. */
   ruleOutcomes?: string
+  /** The user who approved or denied the request on its review card (auth mode). */
+  decidedByUserId?: string
 }
 
 export async function writeProxyAuditEntry(entry: ProxyAuditEntry & { durationMs?: number }, options: { analytics?: boolean } = {}): Promise<void> {
@@ -32,6 +34,7 @@ export async function writeProxyAuditEntry(entry: ProxyAuditEntry & { durationMs
       matchedScopes: entry.matchedScopes ?? null,
       ruleVersionId: entry.ruleVersionId ?? null,
       ruleOutcomes: entry.ruleOutcomes ?? null,
+      decidedByUserId: entry.decidedByUserId ?? null,
       createdAt: new Date(),
     })
     if (options.analytics !== false) {

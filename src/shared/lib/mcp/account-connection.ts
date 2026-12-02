@@ -109,9 +109,10 @@ class AccountMcpConnection implements McpConnection {
           return again.unavailable ? 'review' : again.decision
         },
       })
+      const decidedByUserId = review.decidedBy
       return review.decision === 'deny'
-        ? { ok: false, reason: 'denied', denyReason: review.reason, rules, ruleVersionId, ruleOutcomes }
-        : { ok: true, policyDecision: 'approved_by_user', ruleVersionId, ruleOutcomes }
+        ? { ok: false, reason: 'denied', denyReason: review.reason, rules, ruleVersionId, ruleOutcomes, decidedByUserId }
+        : { ok: true, policyDecision: 'approved_by_user', ruleVersionId, ruleOutcomes, decidedByUserId }
     } catch { return { ok: false, reason: 'review_timeout', rules, ruleVersionId, ruleOutcomes } }
   }
 

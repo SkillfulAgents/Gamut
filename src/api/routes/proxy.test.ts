@@ -110,6 +110,8 @@ vi.mock('@shared/lib/proxy/policy-resolver', () => ({
 // follow a recheck. The mocks are told which agent's reviews were asked.
 const mockResumeReview = vi.fn(async (..._args: unknown[]): Promise<string> => 'allow')
 const mockSettleReview = vi.fn(async (_slug: string, _id: string, decision: string): Promise<string> => decision)
+// What came with the decision: a deny's reason, who decided.
+const mockTakeDecisionDetail = vi.fn(async (..._args: unknown[]): Promise<{ reason?: string; decidedBy?: string }> => ({}))
 // "Allow for this session": whether the calling session's grants cover the request.
 const mockSessionAllows = vi.fn(async (..._args: unknown[]): Promise<boolean> => false)
 vi.mock('@shared/lib/proxy/agent-reviews', async (importOriginal) => {
@@ -119,7 +121,7 @@ vi.mock('@shared/lib/proxy/agent-reviews', async (importOriginal) => {
     withdraw: vi.fn(),
     resume: (id) => mockResumeReview(agentSlug, id),
     settle: (id, decision) => mockSettleReview(agentSlug, id, decision),
-    takeDecisionDetail: vi.fn(async () => ({})),
+    takeDecisionDetail: (id) => mockTakeDecisionDetail(agentSlug, id),
     sessionAllows: (check) => mockSessionAllows(agentSlug, check),
   }))
 })
@@ -1425,6 +1427,31 @@ describe('proxy policy enforcement', () => {
     expect(res.status).toBe(403)
     const body = await res.json()
     expect(body.error).toBe('denied_by_user')
+  })
+
+  it('review → records who approved or denied the request on its audit row', async () => {
+    setupThroughHostValidation()
+    mockMatchScopes.mockReturnValue({ matched: true, scopes: ['gmail.modify'], descriptions: {} })
+    mockResolveApiPolicy.mockResolvedValue({
+      decision: 'review',
+      matchedScopes: ['gmail.modify'],
+      scopeDescriptions: {},
+      resolvedFrom: 'scope_policy',
+    })
+    mockMakeApiCall.mockResolvedValue(new Response('{"ok":true}', { status: 200 }))
+    const audited = () => mockInsertValues.mock.calls.map(([entry]) => entry as { policyDecision?: string; decidedByUserId?: string | null })
+    const url = '/api/proxy/my-agent/acc-123/gmail.googleapis.com/gmail/v1/messages'
+    const auth = { headers: { Authorization: 'Bearer synth_valid' } }
+
+    mockRequestReview.mockResolvedValueOnce('allow')
+    mockTakeDecisionDetail.mockResolvedValueOnce({ decidedBy: 'user-approver' })
+    expect((await makeRequest(url, auth)).status).toBe(200)
+    expect(audited().at(-1)).toMatchObject({ policyDecision: 'approved_by_user', decidedByUserId: 'user-approver' })
+
+    mockRequestReview.mockResolvedValueOnce('deny')
+    mockTakeDecisionDetail.mockResolvedValueOnce({ decidedBy: 'user-denier' })
+    expect((await makeRequest(url, auth)).status).toBe(403)
+    expect(audited().at(-1)).toMatchObject({ policyDecision: 'denied_by_user', decidedByUserId: 'user-denier' })
   })
 
   it('review → timeout → returns 408, error: "review_timeout"', async () => {

@@ -59,6 +59,8 @@ vi.mock('drizzle-orm', () => ({
 // Mock policy enforcement
 const mockResolveMcpPolicy = vi.fn()
 const mockRequestReview = vi.fn()
+// What came with the decision: a deny's reason, who decided.
+const mockTakeDecisionDetail = vi.fn(async (..._args: unknown[]): Promise<{ reason?: string; decidedBy?: string }> => ({}))
 // "Allow for this session": whether the calling session's grants cover the call.
 const mockSessionAllows = vi.fn(async (..._args: unknown[]): Promise<boolean> => false)
 const mockRequestMcpReauth = vi.fn()
@@ -73,7 +75,7 @@ vi.mock('@shared/lib/proxy/agent-reviews', async (importOriginal) => {
   return agentReviewsWith(await importOriginal<typeof import('@shared/lib/proxy/agent-reviews')>(), (agentSlug) => ({
     request: (details, options) => mockRequestReview({ ...details, agentSlug }, options),
     withdraw: vi.fn(),
-    takeDecisionDetail: vi.fn(async () => ({})),
+    takeDecisionDetail: (id) => mockTakeDecisionDetail(agentSlug, id),
     sessionAllows: (check) => mockSessionAllows(agentSlug, check),
   }))
 })
@@ -2047,6 +2049,32 @@ describe('mcp-proxy route', () => {
         expect.objectContaining({ reviewType: 'mcp', accountId: 'mcp-1', targetPath: 'tools/call: search' }),
         { id: expect.any(String), recheck: true },
       )
+    })
+
+    it('records who approved or denied a reviewed call on its audit row', async () => {
+      setupSuccessPath()
+      mockResolveMcpPolicy.mockResolvedValue({
+        decision: 'review',
+        matchedScopes: ['search'],
+        scopeDescriptions: {},
+        resolvedFrom: 'scope_policy',
+      })
+      const audited = () => mockInsertValues.mock.calls.map(([entry]) => entry as { policyDecision?: string; decidedByUserId?: string | null })
+      const call = () => makeRequest('/api/mcp-proxy/my-agent/mcp-1', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer synth_valid', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'search' }, id: 1 }),
+      })
+
+      mockRequestReview.mockResolvedValueOnce('allow')
+      mockTakeDecisionDetail.mockResolvedValueOnce({ decidedBy: 'user-approver' })
+      expect((await call()).status).toBe(200)
+      expect(audited().at(-1)).toMatchObject({ policyDecision: 'approved_by_user', decidedByUserId: 'user-approver' })
+
+      mockRequestReview.mockResolvedValueOnce('deny')
+      mockTakeDecisionDetail.mockResolvedValueOnce({ decidedBy: 'user-denier' })
+      expect((await call()).status).toBe(403)
+      expect(audited().at(-1)).toMatchObject({ policyDecision: 'denied_by_user', decidedByUserId: 'user-denier' })
     })
 
     it('a non-protocol method that is not tools/call still raises an MCP-stamped review', async () => {

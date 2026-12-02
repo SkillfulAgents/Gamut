@@ -10,6 +10,11 @@ const mocks = vi.hoisted(() => ({
   offset: vi.fn(),
   viewerUserId: 'user-1' as string | null,
   ownerScope: vi.fn(),
+  getUserSummaries: vi.fn(),
+}))
+
+vi.mock('@shared/lib/services/user-profile-service', () => ({
+  getUserSummaries: (...args: unknown[]) => mocks.getUserSummaries(...args),
 }))
 
 vi.mock('../middleware/auth', () => ({
@@ -164,6 +169,30 @@ describe('connection request logs API', () => {
       targetUrl: '/tools/call',
       matchedScopes: '["search_docs"]',
     })
+  })
+
+  it('names the user who decided each reviewed request', async () => {
+    const row = (id: string, decidedByUserId: string | null) => ({
+      id, agentSlug: 'agent-1', accountId: 'connection-1', toolkit: 'github', targetHost: 'api.github.com',
+      targetPath: 'user', method: 'GET', statusCode: 200, errorMessage: null, durationMs: 1,
+      policyDecision: decidedByUserId ? 'approved_by_user' : 'allow', matchedScopes: null, decidedByUserId,
+      createdAt: new Date('2026-07-20T12:00:00.000Z'),
+    })
+    mocks.auditRows = [row('approved', 'user-9'), row('removed', 'user-gone'), row('auto', null)]
+    mocks.total = 3
+    mocks.getUserSummaries.mockResolvedValue(new Map([
+      ['user-9', { id: 'user-9', name: 'Dana Reviewer', email: 'dana@example.com', image: null }],
+    ]))
+
+    const response = await createApp().request('http://localhost/api/connection-logs/account/connection-1')
+    const { entries } = await response.json() as { entries: Array<{ id: string; decidedBy?: unknown }> }
+
+    expect(mocks.getUserSummaries).toHaveBeenCalledWith(['user-9', 'user-gone'])
+    expect(entries.map((entry) => [entry.id, entry.decidedBy])).toEqual([
+      ['approved', { id: 'user-9', name: 'Dana Reviewer', email: 'dana@example.com' }],
+      ['removed', { id: 'user-gone' }],
+      ['auto', undefined],
+    ])
   })
 
   it('falls back to safe pagination defaults for invalid query values', async () => {

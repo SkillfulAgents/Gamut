@@ -917,5 +917,14 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1795633500529,
     "hash": "e0213cd5f822f5ac3e2b49040000252c96f93fd5c5b565d2f153c9c6fc3acbff"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `mcp_audit_log` ADD `decided_by_user_id` text;",
+      "\nALTER TABLE `proxy_audit_log` ADD `decided_by_user_id` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1796236426869,
+    "hash": "59412ff69a01f325761b417bc6dd098bbe5eb2fa410156f86fae6d00fb635a4c"
   }
 ]
