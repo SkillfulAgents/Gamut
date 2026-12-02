@@ -47,7 +47,8 @@ const app = 'd7702938-cbc0-4813-b228-95cfc53fbe7f'
 const user = 'e849e257-589b-4397-9635-e4e66ae6ba3d'
 const colleague = '1883703e-15fa-4e29-b1d7-d953948453e3'
 const serviceUrl = 'https://smba.trafficmanager.net/amer/'
-const config: TeamsConfig = { tenantId: tenant, appId: app, clientSecret: 'test', deliveryMode: 'https' }
+const config: TeamsConfig = { tenantId: tenant, appId: app, clientSecret: 'test', deliveryMode: 'https',
+  relay: { scope: 'local', endpointId: 'whep_test', url: 'https://platform.test/v1/hooks/whep_test' } }
 const record = { id: 'installation', agentSlug: 'agent', provider: 'teams', config: JSON.stringify(config) } as AgentIntegrationRecord
 const chatId = teamsExternalId('personal', 'a:personal')
 const channel = '19:channel@thread.tacv2'
@@ -66,6 +67,7 @@ let connector: TeamsConnector
 let events = vi.fn()
 async function open() {
   const connector = new TeamsConnector(config, undefined, record)
+  connector.bindHost({ session: async () => undefined, relay: { attach: () => ({ detach() {}, isAttached: () => true }) } })
   connector.onEvent(events)
   await connector.connect()
   return connector

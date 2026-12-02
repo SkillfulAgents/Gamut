@@ -115,16 +115,15 @@ export class TeamsConnector extends ChatAgentIntegration {
       }
       return
     }
-    this.connected = true
     const binding = this.config.relay
-    if (!binding) return
-    if (!this.host.relay) { this.connected = false; throw new Error('Teams webhook relay is unavailable') }
+    if (!binding || !this.host.relay) throw new Error('Teams HTTPS delivery requires a connected webhook relay.')
     this.relay = this.host.relay.attach(binding, async events => {
       const results = new Map<string, RelayAcceptResult>()
       for (const event of events) {
         if (!this.connected) { results.set(event.id, 'retry'); continue }
         const envelope = webhookEnvelopeSchema.safeParse(event.payload)
-        if (event.endpointId !== binding.endpointId || !envelope.success || envelope.data.kind !== 'event' || !envelope.data.verified || !envelope.data.body) {
+        if (event.endpointId !== binding.endpointId || !envelope.success || envelope.data.kind !== 'event' || !envelope.data.verified
+          || envelope.data.verification_algorithm !== 'microsoft-teams' || !envelope.data.body) {
           results.set(event.id, 'discard'); continue
         }
         const { body, body_encoding } = envelope.data
@@ -136,6 +135,7 @@ export class TeamsConnector extends ChatAgentIntegration {
       }
       return results
     })
+    this.connected = true
   }
   async sessionsToRecover() {
     return this.references ? this.references.pendingRequestChats() : []

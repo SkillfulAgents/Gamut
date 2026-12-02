@@ -13,7 +13,7 @@ export const teamsIdentitySchema = z.object({ tenantId: microsoftId, appId: micr
 export const teamsConfigSchema = teamsIdentitySchema.extend({
   deliveryMode: z.enum(['https', 'socket']).default('https'),
   clientSecret: z.string().min(1, 'Microsoft client secret is required'),
-  /** Public endpoint provided by the host for this installation. */
+  /** Previous preview callback. Removed when the installation switches to a native relay endpoint. */
   messagingEndpoint: z.string().url().optional(),
   ...integrationRelayConfigShape,
 })

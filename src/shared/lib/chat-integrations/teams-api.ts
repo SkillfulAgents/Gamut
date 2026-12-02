@@ -1,38 +1,14 @@
-import { Client, PUBLIC } from '@microsoft/teams.api/dist/index.js'
-import { InboundActivityTokenValidator } from '@microsoft/teams.apps/dist/middleware/index.js'
-import { decodeJwt } from 'jose'
+import { Client } from '@microsoft/teams.api/dist/index.js'
 import { z } from 'zod'
 import { isTeamsInlineImageUrl, isTeamsServiceHost } from './teams-files'
-import { teamsIdentitySchema, type TeamsConfig } from './config-schema'
+import type { TeamsConfig } from './config-schema'
 
-const envelope = z.object({
-  channelId: z.literal('msteams'),
-  serviceUrl: z.string().url(),
-  channelData: z.object({ tenant: z.object({ id: z.string() }).optional() }).optional(),
-  conversation: z.object({ tenantId: z.string().optional() }),
-  recipient: z.object({ id: z.string() }),
-})
 const accessTokenResponse = z.object({
   token_type: z.literal('Bearer'),
   access_token: z.string().min(1),
   expires_in: z.number().positive(),
 })
 const outboundActivity = z.object({ type: z.enum(['message', 'typing']) }).loose()
-
-/** The untrusted routing hint is checked again against the installation and Microsoft's signature. */
-export function teamsActivityIdentity(activity: unknown) {
-  const parsed = envelope.safeParse(activity)
-  if (!parsed.success) return null
-  const { channelData, conversation, recipient } = parsed.data
-  const tenant = channelData?.tenant?.id?.toLowerCase()
-  const conversationTenant = conversation.tenantId?.toLowerCase()
-  if (tenant && conversationTenant && tenant !== conversationTenant) return null
-  const identity = teamsIdentitySchema.safeParse({
-    tenantId: tenant ?? conversationTenant,
-    appId: recipient.id.replace(/^28:/, ''),
-  })
-  return identity.success ? identity.data : null
-}
 
 /** Only Microsoft's commercial Teams connector receives the bot's service credentials. */
 function teamsServiceUrl(value: string): string {
@@ -42,28 +18,6 @@ function teamsServiceUrl(value: string): string {
     throw new Error('Unrecognized Microsoft Teams service URL')
   }
   return url.href.replace(/\/+$/, '')
-}
-
-export async function verifyTeamsActivity(
-  authorization: string, activity: unknown, installation: Pick<TeamsConfig, 'appId' | 'tenantId'>,
-  validator = new InboundActivityTokenValidator(installation.appId, installation.tenantId),
-): Promise<void> {
-  const identity = teamsActivityIdentity(activity)
-  if (!identity || identity.appId !== installation.appId || identity.tenantId !== installation.tenantId) {
-    throw new Error('Activity does not match the Teams installation')
-  }
-  const body = envelope.parse(activity)
-  teamsServiceUrl(body.serviceUrl)
-  const token = /^Bearer ([^\s]+)$/i.exec(authorization)?.[1]
-  if (!token) throw new Error('A Microsoft Bot Connector bearer token is required')
-  // The SDK supports Agent 365 callers as well. This installation is a traditional single-tenant bot.
-  const claims = decodeJwt(token)
-  if (claims.iss !== PUBLIC.tokenIssuer || claims.aud !== installation.appId || typeof claims.exp !== 'number'
-    || typeof claims.serviceurl !== 'string'
-    || teamsServiceUrl(claims.serviceurl) !== teamsServiceUrl(body.serviceUrl)) {
-    throw new Error('Invalid Microsoft Bot Connector claims')
-  }
-  await validator.check(`Bearer ${token}`, body)
 }
 
 export class TeamsRequestError extends Error {
@@ -78,17 +32,10 @@ function pathId(id: string): string {
 }
 
 export class TeamsApi {
-  private readonly validator: InboundActivityTokenValidator
   private token?: { value: string; expiresAt: number }
   private refreshing?: Promise<string>
 
-  constructor(private readonly config: TeamsConfig) {
-    this.validator = new InboundActivityTokenValidator(config.appId, config.tenantId)
-  }
-
-  authenticate(authorization: string, activity: unknown): Promise<void> {
-    return verifyTeamsActivity(authorization, activity, this.config, this.validator)
-  }
+  constructor(private readonly config: TeamsConfig) {}
 
   async fetchInlineImage(url: string): Promise<Response> {
     if (!isTeamsInlineImageUrl(url)) throw new Error('Invalid Teams inline image attachment URL')

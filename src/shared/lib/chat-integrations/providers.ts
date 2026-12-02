@@ -1,6 +1,7 @@
 import { THREAD_NAME_SEPARATOR } from '../agent-integrations/presentation'
 import { chatProviderSetup } from './setup'
 import { testTeamsCredentials } from './teams-setup'
+import { upgradeTeamsWebhook } from './teams-webhooks'
 import { chatIntegrationAccess, chatIntegrationSessions, slackThreadState, teamsCards, teamsConversationReferences } from '../db/schema'
 import { z, type ZodType } from 'zod'
 import type { IntegrationProvider } from '../agent-integrations/registry'
@@ -85,7 +86,7 @@ function chatProvider<Config, Connector extends ConnectorConstructor<Config>>(
 export const chatProviders: IntegrationProvider[] = [
   chatProvider(
     'teams', teamsConfigSchema, async () => (await import('./teams-connector')).TeamsConnector,
-    (Connector, config, appLink, record) => new Connector(config, appLink, record),
+    async (Connector, config, appLink, record) => new Connector(await upgradeTeamsWebhook(record, config), appLink, record),
     undefined,
     async (record, input) => {
       if (!input.config) return

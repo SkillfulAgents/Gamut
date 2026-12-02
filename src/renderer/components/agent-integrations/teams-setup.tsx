@@ -5,7 +5,8 @@ import { Button } from '@renderer/components/ui/button'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
 import { DetailCard } from '@renderer/components/triggers/detail-card'
 import { useAgent } from '@renderer/hooks/use-agents'
-import { useAgentIntegrationSetup, useCreateAgentIntegration, useUpdateAgentIntegration } from '@renderer/hooks/use-agent-integrations'
+import { useCreateAgentIntegration, useUpdateAgentIntegration } from '@renderer/hooks/use-agent-integrations'
+import { useWebhookRelay } from '@renderer/hooks/use-webhook-relay'
 import { saveBlob } from '@renderer/lib/download'
 import type { PublicAgentIntegration } from '@shared/lib/agent-integrations/public'
 import { teamsIdentitySchema, type TeamsConfig } from '@shared/lib/chat-integrations/config-schema'
@@ -98,7 +99,7 @@ function InstallInstructions() {
 export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }: IntegrationSetupProps) {
   const navigate = useNavigate()
   const { data: agent } = useAgent(agentSlug)
-  const setup = useAgentIntegrationSetup(agentSlug, 'teams')
+  const relay = useWebhookRelay()
   const create = useCreateAgentIntegration()
   const [saved, setSaved] = useState<PublicAgentIntegration | null>(null)
   const name = useIntegrationSetupName(agent?.name || 'Gamut agent', initial?.name, 100)
@@ -107,11 +108,11 @@ export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }
   const [appId, setAppId] = useState('')
   const [clientSecret, setSecret] = useState('')
   const [error, setError] = useState('')
-  const [mode, setMode] = useState<DeliveryMode>('https')
+  const [chosenMode, setMode] = useState<DeliveryMode>()
   const parsedAppId = appIdSchema.safeParse(appId).data
   const delivery = saved ? publicTeamsDelivery(saved) : undefined
-  const httpsUnavailable = setup.data?.teamsRelayAvailable === false && !setup.data.teamsMessagingBaseUrl
-  const endpoint = delivery?.messagingEndpoint || (setup.data?.teamsMessagingBaseUrl && parsedAppId ? `${setup.data.teamsMessagingBaseUrl}/${parsedAppId}` : undefined)
+  const mode = delivery?.deliveryMode ?? chosenMode ?? (relay.data?.available === false ? 'socket' : 'https')
+  const endpoint = delivery?.messagingEndpoint
   const locked = !!saved || create.isPending
 
   const save = async () => {
@@ -179,12 +180,12 @@ export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }
         content: <>
           <IntegrationSetupChoices<DeliveryMode> label="Delivery method" value={mode} onChange={setMode} disabled={locked}
             options={[{ value: 'https', label: 'HTTPS endpoint' }, { value: 'socket', label: 'Socket mode (preview)' }]}
-            details={mode === 'socket' ? 'For development and testing with a newly created bot. Gamut opens an outbound connection to Teams.' : 'For production, Teams sends messages to a public HTTPS URL.'} />
-          {mode === 'https' && !saved && (endpoint ? <Endpoint url={endpoint} /> :
-            httpsUnavailable ? <IntegrationSetupNote>Ask your host administrator to configure a public HTTPS URL or Teams relay for this workspace.</IntegrationSetupNote> :
-            setup.data?.teamsRelayAvailable && <IntegrationSetupNote>Save the credentials to generate this bot’s public messaging endpoint.</IntegrationSetupNote>)}
+            details={mode === 'socket' ? 'For development and testing with a newly created bot. Gamut opens an outbound connection to Teams.' : 'For production. The Gamut webhook relay receives Teams messages while your workspace is offline.'} />
+          {mode === 'https' && !saved && !relay.isPending && <IntegrationSetupNote>{relay.data?.available
+            ? 'Save the credentials to generate this bot’s public messaging endpoint.'
+            : 'Connect your Gamut account to enable the webhook relay, or choose Socket mode for development.'}</IntegrationSetupNote>}
         </>,
-        action: saved ? undefined : { label: 'Save and continue', busy: create.isPending, busyLabel: 'Saving…', onClick: () => void save() },
+        action: saved ? undefined : { label: 'Save and continue', disabled: mode === 'https' && !relay.data?.available, busy: create.isPending, busyLabel: 'Saving…', onClick: () => void save() },
       },
       {
         label: 'Configure the bot',
@@ -193,7 +194,7 @@ export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }
         content: saved && <>
           <IntegrationSetupFeedback state="success">Credentials saved for {saved.name || name.effective}.</IntegrationSetupFeedback>
           {(delivery?.deliveryMode ?? mode) === 'https' && (endpoint ? <Endpoint url={endpoint} /> :
-            <IntegrationSetupNote>This host needs a public HTTPS endpoint or a connected Teams relay to receive messages.</IntegrationSetupNote>)}
+            <IntegrationSetupNote>Connect the Gamut webhook relay to receive messages.</IntegrationSetupNote>)}
         </>,
       },
       {
@@ -221,7 +222,7 @@ export function TeamsConnectionSettings({ integration }: { integration: PublicAg
         <div><dt className="text-muted-foreground">Bot ID</dt><dd className="break-all font-mono">{teams.appId}</dd></div>
       </dl>
       {teams.deliveryMode === 'socket' ? <p className="text-xs text-muted-foreground">Delivery method · Socket mode (preview)</p> :
-        teams.messagingEndpoint ? <Endpoint url={teams.messagingEndpoint} /> : <p className="text-xs text-muted-foreground">A messaging endpoint is required to receive messages from Teams.</p>}
+        teams.messagingEndpoint ? <Endpoint url={teams.messagingEndpoint} /> : <p className="text-xs text-muted-foreground">Connect the Gamut webhook relay and reconnect this integration to get its messaging endpoint.</p>}
       <PackageDownload agent={agent} appId={teams.appId} name={integration.name || agent?.name || 'Gamut agent'} canUpdate />
       <details><summary className="cursor-pointer font-medium">Installation instructions</summary>
         <div className="space-y-3 pt-2"><p><ConfigureBot mode={teams.deliveryMode} /></p><InstallInstructions /></div>

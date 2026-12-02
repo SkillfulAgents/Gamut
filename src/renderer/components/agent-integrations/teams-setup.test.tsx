@@ -7,16 +7,16 @@ import { makeChatIntegration } from './test-factories'
 
 const APP_ID = 'aea78f5e-77a2-4b06-9694-dfaeda7d2dcd'
 const TENANT_ID = '3b984d1f-9e6d-4c6e-a0cc-35b28d001999'
-const ENDPOINT = 'https://gateway.test/hooks/teams-demo'
+const ENDPOINT = 'https://platform.test/v1/hooks/whep_teams-demo'
 const agent = { name: 'Design Agent', slug: 'design', avatar: undefined, description: 'Design reviews' }
-const state = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn(), navigate: vi.fn(), pack: vi.fn(), save: vi.fn(), base: '' }))
+const state = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn(), navigate: vi.fn(), pack: vi.fn(), save: vi.fn(), relayAvailable: true }))
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => state.navigate }))
 vi.mock('@renderer/hooks/use-agents', () => ({ useAgent: () => ({ data: agent }) }))
 vi.mock('@renderer/hooks/use-agent-integrations', () => ({
   useCreateAgentIntegration: () => ({ mutateAsync: state.create }),
   useUpdateAgentIntegration: () => ({ mutateAsync: state.update, reset: () => {} }),
-  useAgentIntegrationSetup: () => ({ data: { teamsMessagingBaseUrl: state.base, teamsRelayAvailable: !state.base } }),
 }))
+vi.mock('@renderer/hooks/use-webhook-relay', () => ({ useWebhookRelay: () => ({ data: { available: state.relayAvailable } }) }))
 vi.mock('./teams-app-package', () => ({ teamsAppPackage: state.pack }))
 vi.mock('@renderer/lib/download', () => ({ saveBlob: state.save }))
 
@@ -34,7 +34,7 @@ function enterCredentials(tenantId = TENANT_ID) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  state.base = ''
+  state.relayAvailable = true
   state.create.mockResolvedValue(row())
   state.pack.mockResolvedValue(new Blob(['zip']))
 })
@@ -81,13 +81,16 @@ it('downloads a per-agent package before saving and guides a directory-free inst
   expect(done).toHaveBeenCalledWith('i1')
 })
 
-it('shows a public HTTPS URL before saving, and switches to native socket setup without one', async () => {
-  state.base = 'https://gamut.example/api/teams/messages'
+it('requires the shared relay for HTTPS and offers native socket setup when it is unavailable', async () => {
+  state.relayAvailable = false
   wizard()
   fill('Bot ID', APP_ID)
   enterCredentials()
   click('Next')
-  expect(screen.getByTestId('teams-messaging-endpoint')).toHaveTextContent(state.base + '/' + APP_ID)
+  expect(screen.getByRole('radio', { name: /Socket mode/ })).toBeChecked()
+  fireEvent.click(screen.getByRole('radio', { name: /HTTPS endpoint/ }))
+  expect(screen.getByRole('button', { name: 'Save and continue' })).toBeDisabled()
+  expect(screen.getByText(/connect your Gamut account/i)).toBeVisible()
   const saved = row()
   state.create.mockResolvedValue({ ...saved, teams: { ...saved.teams, deliveryMode: 'socket', messagingEndpoint: undefined } })
   fireEvent.click(screen.getByRole('radio', { name: /Socket mode/ }))
