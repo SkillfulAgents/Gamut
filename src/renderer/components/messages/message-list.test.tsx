@@ -184,6 +184,7 @@ describe('MessageList', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockFetchOlder.mockReset()
+    mockFetchOlder.mockResolvedValue(true)
     mockMessagesData.data = undefined
     mockMessagesData.isLoading = false
     mockMessagesData.error = null
@@ -2899,6 +2900,113 @@ describe('MessageList', () => {
       expect(mockFetchOlder).toHaveBeenCalledOnce()
     })
 
+    // Heights on the prototype so the list has them from its first layout effect.
+    const withListHeight = async (heights: { scrollHeight: () => number; clientHeight: number }, run: () => void | Promise<void>) => {
+      const proto = HTMLElement.prototype
+      const saved = { ch: Object.getOwnPropertyDescriptor(proto, 'clientHeight'), sh: Object.getOwnPropertyDescriptor(proto, 'scrollHeight') }
+      const isList = (el: HTMLElement) => el.dataset?.testid === 'message-list'
+      Object.defineProperty(proto, 'clientHeight', { configurable: true, get(this: HTMLElement) { return isList(this) ? heights.clientHeight : 0 } })
+      Object.defineProperty(proto, 'scrollHeight', { configurable: true, get(this: HTMLElement) { return isList(this) ? heights.scrollHeight() : 0 } })
+      try {
+        await run()
+      } finally {
+        for (const [k, d] of [['clientHeight', saved.ch], ['scrollHeight', saved.sh]] as const) {
+          if (d) Object.defineProperty(proto, k, d); else delete (proto as unknown as Record<string, unknown>)[k]
+        }
+      }
+    }
+
+    const stubResizeObserver = () => {
+      const resized: ResizeObserverCallback[] = []
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(callback: ResizeObserverCallback) { resized.push(callback) }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      })
+      return resized
+    }
+
+    it('keeps fetching while a short page stays short', async () => {
+      mockMessagesData.data = manyMessages(3)
+      mockMessagesData.hasOlder = true
+      await withListHeight({ scrollHeight: () => 500, clientHeight: 500 }, async () => {
+        const { rerender } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+        await act(async () => {})
+        expect(mockFetchOlder).toHaveBeenCalledOnce()
+        mockMessagesData.isFetchingOlder = true
+        rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+        mockMessagesData.isFetchingOlder = false
+        mockMessagesData.data = [...manyMessages(2).map((m, i) => ({ ...m, id: `older${i}` })), ...manyMessages(3)]
+        rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+        expect(mockFetchOlder).toHaveBeenCalledTimes(2)
+      })
+    })
+
+    it('fetches once the content shrinks below the window, then after a failure waits for new messages or real input', async () => {
+      const resized = stubResizeObserver()
+      let scrollHeight = 10000
+      mockFetchOlder.mockResolvedValue(false)
+      mockMessagesData.data = manyMessages(3)
+      mockMessagesData.hasOlder = true
+      try {
+        await withListHeight({ scrollHeight: () => scrollHeight, clientHeight: 500 }, async () => {
+          const { rerender } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+          await act(async () => {})
+          expect(mockFetchOlder).not.toHaveBeenCalled()
+          scrollHeight = 500
+          act(() => resized.forEach((callback) => callback([], {} as ResizeObserver)))
+          expect(mockFetchOlder).toHaveBeenCalledOnce()
+          await act(async () => {})
+          mockMessagesData.isFetchingOlder = true
+          rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+          mockMessagesData.isFetchingOlder = false
+          rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+          act(() => resized.forEach((callback) => callback([], {} as ResizeObserver)))
+          expect(mockFetchOlder).toHaveBeenCalledOnce()
+          const list = screen.getByTestId('message-list')
+          fireEvent.scroll(list)
+          expect(mockFetchOlder).toHaveBeenCalledOnce()
+          fireEvent.wheel(list, { deltaY: -100 })
+          expect(mockFetchOlder).toHaveBeenCalledTimes(2)
+          await act(async () => {})
+          fireEvent.keyDown(list, { key: 'ArrowDown' })
+          expect(mockFetchOlder).toHaveBeenCalledTimes(2)
+          fireEvent.keyDown(list, { key: 'PageUp' })
+          expect(mockFetchOlder).toHaveBeenCalledTimes(3)
+          await act(async () => {})
+          mockMessagesData.data = [...manyMessages(3), createUserMessage({ content: { text: 'new' } })]
+          rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+          await act(async () => {})
+          expect(mockFetchOlder).toHaveBeenCalledTimes(4)
+        })
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('reveals every hidden row of a short page before fetching', async () => {
+      mockMessagesData.data = manyMessages(520)
+      mockMessagesData.hasOlder = true
+      await withListHeight({ scrollHeight: () => 500, clientHeight: 500 }, () => {
+        renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+        expect(screen.getByText('m0')).toBeInTheDocument()
+        expect(mockFetchOlder).toHaveBeenCalledOnce()
+      })
+    })
+
+    it('leaves paging to a message being located on a short page', async () => {
+      mockMessagesData.data = manyMessages(3)
+      mockMessagesData.hasOlder = true
+      const onSettled = vi.fn()
+      await withListHeight({ scrollHeight: () => 500, clientHeight: 500 }, async () => {
+        renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" messageTarget={{ id: 'old7', onSettled }} />)
+        await act(async () => {})
+        expect(mockFetchOlder).toHaveBeenCalledOnce()
+        expect(onSettled).not.toHaveBeenCalledWith('stopped')
+      })
+    })
+
     it('shows a loading indicator at the top while an older page is in flight', () => {
       mockMessagesData.data = manyMessages(50)
       mockMessagesData.hasOlder = true
@@ -2915,7 +3023,7 @@ describe('MessageList', () => {
       expect(screen.queryByText(/Loading older messages/)).not.toBeInTheDocument()
     })
 
-    it('retries fetchOlder after a failed older page instead of wedging scroll-up', () => {
+    it('retries fetchOlder after a failed older page when the reader scrolls again, not on a scroll echo', async () => {
       mockFetchOlder.mockResolvedValue(false)
       mockMessagesData.data = manyMessages(50)
       mockMessagesData.hasOlder = true
@@ -2924,6 +3032,10 @@ describe('MessageList', () => {
       mockScrollGeometry(el, { scrollHeight: 10000, clientHeight: 500, scrollTop: 50 })
       fireEvent.scroll(el)
       expect(mockFetchOlder).toHaveBeenCalledOnce()
+      await act(async () => {})
+      fireEvent.scroll(el)
+      expect(mockFetchOlder).toHaveBeenCalledOnce()
+      fireEvent.wheel(el, { deltaY: -100 })
       fireEvent.scroll(el)
       expect(mockFetchOlder).toHaveBeenCalledTimes(2)
     })
