@@ -94,7 +94,7 @@ export async function createFactoryAgent(setup: FactorySetup, name: string, toke
       const errorCode = await readCode(response)
       // Only a definitive input/auth rejection is safe to submit again. A timeout or conflict may have created it.
       if (response.status === 429) await save({ stage: 'rejected', errorCode, nextPollAt: nextPoll(response, 1_000) })
-      else if ([400, 401, 403, 404, 422].includes(response.status)) await save({ stage: 'rejected', errorCode })
+      else if ([400, 401, 403, 404, 412, 422].includes(response.status)) await save({ stage: 'rejected', errorCode })
       throw new DirectoryConnectError('Microsoft could not accept this Agent Factory request (HTTP ' + response.status + ', ' + errorCode + '). Check preview eligibility, activation and provisioning permissions.')
     }
     const operationPath = factoryOperationPath(response.headers.get('Location'))
