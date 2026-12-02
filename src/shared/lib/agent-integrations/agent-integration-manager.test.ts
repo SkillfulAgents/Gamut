@@ -1041,19 +1041,21 @@ it('auto-pause refreshes the MCP environment after the paused status is persiste
     projectedStatuses.push(state.rows[0].status)
     return true
   })
-  const health = manager as unknown as { runHealthChecks(): Promise<void> }
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
     await manager.start()
     expect(projectedStatuses).toEqual([])
-    await health.runHealthChecks()
+    await vi.advanceTimersByTimeAsync(30_000)
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r))
     expect(state.rows[0].status).toBe('paused')
     expect(projectedStatuses).toEqual(['paused'])
     expect(state.syncMcp).toHaveBeenCalledExactlyOnceWith(['installation-a'])
     const attempts = connecting.mock.calls.length
-    await health.runHealthChecks()
+    await vi.advanceTimersByTimeAsync(15 * 60 * 1000)
     expect(connecting).toHaveBeenCalledTimes(attempts)
     expect(projectedStatuses).toEqual(['paused'])
   } finally {
+    vi.useRealTimers()
     connecting.mockRestore()
     status.mockReset()
     state.syncMcp.mockReset().mockResolvedValue(true)
