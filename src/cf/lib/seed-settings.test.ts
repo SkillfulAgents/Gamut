@@ -84,6 +84,18 @@ describe('seedSettings', () => {
     expect(settings.auth?.trustedOrigins).toEqual(['https://old.example.com', ORIGIN])
   })
 
+  it("puts the origin the deployment names first, so sign-in uses the org's new address after it changed", () => {
+    const settings = { app: { setupCompleted: true }, auth: { trustedOrigins: ['https://acme.example.com', 'https://admin-added.example.com'] }, container: { containerRunner: 'cloudflare-container' } } as unknown as AppSettings
+
+    expect(seedSettings(settings, undefined, 'https://acme-corp.example.com', true)).toBe(true)
+    expect(settings.auth?.trustedOrigins).toEqual(['https://acme-corp.example.com', 'https://acme.example.com', 'https://admin-added.example.com'])
+
+    // A later deploy at the same address changes nothing; one back at an address already trusted moves it first.
+    expect(seedSettings(settings, undefined, 'https://acme-corp.example.com', true)).toBe(false)
+    expect(seedSettings(settings, undefined, 'https://acme.example.com', true)).toBe(true)
+    expect(settings.auth?.trustedOrigins).toEqual(['https://acme.example.com', 'https://acme-corp.example.com', 'https://admin-added.example.com'])
+  })
+
   it('trusts no origin when the deployment names none and no request has reached it yet', () => {
     const settings = {} as AppSettings
     seedSettings(settings, undefined, undefined)

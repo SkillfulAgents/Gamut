@@ -77,13 +77,15 @@ export function bootIsolate(env: Env): Promise<void> {
 
 /**
  * What a deploy does once for the org, in the task manager object: the settings a new org starts
- * from (`seed`: false once a deploy applied them), its origin as trusted for sign-in, then
- * prepareDeployment (the auth gate and the managed platform connection).
+ * from (`seed`: false once a deploy applied them), its origin as trusted for sign-in (and as the
+ * base URL when the deployment names it), then prepareDeployment (the auth gate and the managed
+ * platform connection).
  */
 export async function prepareOrg(env: Env, options: { seed: boolean; origin: string | undefined }): Promise<void> {
   // An isolate does not check the vault key when it boots (cloudflare-key-manager.ts): a deploy does, once.
   await new CloudflareKeyManager({ env, probes: appKeyProbes }).check()
-  await mutateSettings((settings) => (seedSettings(settings, options.seed ? env.SEED_SETTINGS : undefined, options.origin) ? undefined : false))
+  const named = Boolean(env.APP_ORIGIN) && env.APP_ORIGIN === options.origin
+  await mutateSettings((settings) => (seedSettings(settings, options.seed ? env.SEED_SETTINGS : undefined, options.origin, named) ? undefined : false))
   await prepareDeployment()
 }
 

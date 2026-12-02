@@ -17,8 +17,13 @@ import type { AppSettings } from '@shared/lib/config/settings'
 export const SESSION_COOKIE_CACHE_SECONDS = 60
 const CONTAINER_RUNNER = 'cloudflare-container'
 
-/** Changes `settings` in place; true when anything changed. */
-export function seedSettings(settings: AppSettings, seedJson: string | undefined, origin: string | undefined): boolean {
+/**
+ * Changes `settings` in place; true when anything changed. `origin` is where browsers reach the
+ * deploy. `named`: the deployment names that origin (APP_ORIGIN), so it is also the app's base
+ * URL, which is the first trusted origin (appBaseUrlFrom). An origin a request came on is only
+ * added after the ones already trusted.
+ */
+export function seedSettings(settings: AppSettings, seedJson: string | undefined, origin: string | undefined, named = false): boolean {
   let changed = false
   // Once: an org that finished setup keeps its settings, and the caller passes no seed once a
   // deploy has applied it (TaskManagerDurableObject.prepareOrg).
@@ -31,7 +36,12 @@ export function seedSettings(settings: AppSettings, seedJson: string | undefined
     changed = true
   }
   const trusted = settings.auth?.trustedOrigins ?? []
-  if (origin && !trusted.includes(origin)) {
+  // First when named: a deployment that moves the org to a new address names the new one, and
+  // sign-in has to send that one as its redirect, not the address the org had before.
+  if (origin && named && trusted[0] !== origin) {
+    settings.auth = { ...settings.auth, trustedOrigins: [origin, ...trusted.filter((other) => other !== origin)] }
+    changed = true
+  } else if (origin && !trusted.includes(origin)) {
     settings.auth = { ...settings.auth, trustedOrigins: [...trusted, origin] }
     changed = true
   }
