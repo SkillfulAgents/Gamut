@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { PNG } from 'pngjs'
 import jpeg from 'jpeg-js'
-import { factoryRelay, configureBlueprint } from '../../chat-integrations/teams-factory-blueprint'
+import { factoryManagementToken, factoryRelay, configureBlueprint } from '../../chat-integrations/teams-factory-blueprint'
 import { teamsFactoryPackage } from '../../chat-integrations/teams-factory-package'
 import { factoryPackageIcons } from '../../chat-integrations/teams-factory-icons'
 import { imageDimensions } from '../../utils/image-dimensions'
@@ -42,7 +42,7 @@ export const factoryMode: DirectoryProviderInfo = {
   steps: [
     'In Microsoft 365 admin center, open Agents → Overview and enroll in the Agent 365 Frontier program. Check Billing → Licenses for your Microsoft 365 E7 license and available Frontier seats.',
     'In the Microsoft Entra admin center, open Entra ID → Agents → Agent blueprints → New agent blueprint. The signed-in creator is the default owner and sponsor. Keep or edit those selections, then review and create. Copy the Blueprint Application ID. For local development, open Developer settings → Credentials and add a client secret. For a hosted deployment, configure a federated managed identity.',
-    'Grant the blueprint principal the delegated AgentData.ReadWrite permission on Microsoft’s Messaging Bot API. Configure that same scope as an enumerated inheritable permission so child agents can reply in Teams. To receive shared documents, also grant delegated Files.Read on Microsoft Graph and add it as an enumerated inheritable permission.',
+    'Grant the blueprint principal the delegated AgentData.ReadWrite permission on Microsoft’s Messaging Bot API. Configure that same scope as an enumerated inheritable permission so child agents can reply in Teams. To receive shared documents, also grant delegated Files.Read on Microsoft Graph and add it as an enumerated inheritable permission. For renaming and removal, assign Microsoft Graph AgentIdUser.ReadWrite.IdentityParentedBy as an application role on the blueprint principal itself.',
     'Register the callback URL as a Web redirect on your directory application. Sign in as an authorized factory creator. After sign-in, open the blueprint in Teams Developer Portal, select URL, and paste the messaging endpoint into Notification endpoint URL. Upload and activate the factory package in Microsoft 365.',
   ], setupLink: { label: 'Microsoft Agent Factory setup', href: docs },
 }
@@ -165,10 +165,16 @@ export function factoryProvisioner(credentials: FactoryCredentials): AgentIdenti
     async updateApp(raw, input) {
       const record = factoryCheckpointSchema.parse(raw)
       if (!record.identity || record.tenantId !== credentials.tenantId) throw new DirectoryConnectError('The Agentic User has not finished provisioning in this tenant.')
-      const token = credentials.accessToken
-      if (input.name) await microsoftRequest('graph', token, '/users/microsoft.graph.agentUser/' + record.identity.agentUserId, {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ '@odata.type': '#microsoft.graph.agentUser', displayName: input.name }),
-      })
+      if (input.name) {
+        try {
+          await microsoftRequest('graph', await factoryManagementToken(record), '/users/microsoft.graph.agentUser/' + record.identity.agentUserId, {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ '@odata.type': '#microsoft.graph.agentUser', displayName: input.name }),
+          })
+        } catch (error) {
+          if (error instanceof MicrosoftHttpError && error.status === 403) throw new DirectoryConnectError('Microsoft denied the blueprint permission to rename its Agentic User. Grant AgentIdUser.ReadWrite.IdentityParentedBy as an application role on the blueprint principal, or manage the instance in Microsoft 365 admin center.')
+          throw error
+        }
+      }
       if (input.icon && !await setAvatar(await microsoftClientToken(credentials), record.identity.agentUserId, input.icon)) {
         throw new DirectoryConnectError('Microsoft could not update the Agentic User’s photo. Check profile-photo permissions and Teams onboarding.')
       }
@@ -177,10 +183,11 @@ export function factoryProvisioner(credentials: FactoryCredentials): AgentIdenti
     async deleteApp(raw) {
       const record = factoryCheckpointSchema.parse(raw)
       if (!record.identity || record.tenantId !== credentials.tenantId) throw new DirectoryConnectError('Check the outstanding Agentic User in the Microsoft 365 admin center.')
-      // The creator grant can retire the Agentic User. An Entra administrator separately manages the underlying principal.
+      // The blueprint can retire its own Agentic User. An Entra administrator separately manages the underlying principal.
       try {
-        await microsoftRequest('graph', credentials.accessToken, '/users/microsoft.graph.agentUser/' + record.identity.agentUserId, { method: 'DELETE' })
+        await microsoftRequest('graph', await factoryManagementToken(record), '/users/microsoft.graph.agentUser/' + record.identity.agentUserId, { method: 'DELETE' })
       } catch (error) {
+        if (error instanceof MicrosoftHttpError && error.status === 403) throw new DirectoryConnectError('Microsoft denied the blueprint permission to remove its Agentic User. Grant AgentIdUser.ReadWrite.IdentityParentedBy as an application role on the blueprint principal, or retire the instance in Microsoft 365 admin center.')
         if (!(error instanceof MicrosoftHttpError) || error.status !== 404) throw error
       }
     },

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { strFromU8, unzipSync } from 'fflate'
 import { availableFactorySeats, factoryAuthorization, factoryProvisioner, renewFactory } from './microsoft-factory'
 import * as blueprints from '../../chat-integrations/teams-factory-blueprint'
+import { microsoftAppProvisioning } from './microsoft-provisioning'
 import { microsoftAgentApps } from './microsoft-agent-apps'
 import { createFactoryAgent, factoryOperationPath } from './microsoft-factory-create'
 import { teamsFactoryPackage } from '../../chat-integrations/teams-factory-package'
@@ -22,11 +23,11 @@ function journal() {
   return { id: '24a8fe95-4a76-4f63-b91f-3927109bdefd', record: {} as Record<string, unknown>,
     async save(record: Record<string, unknown>) { this.record = record } }
 }
-afterEach(() => vi.unstubAllGlobals())
+const directory = { id: 'd', tenantId, credentials: { tenantId, clientId: blueprintId, clientSecret: 'directory' } }
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('Microsoft Agent Factory provisioning', () => {
   it('authorizes a delegated creator in the directory tenant and refreshes that grant separately from catalog publication', async () => {
-    const directory = { id: 'd', tenantId, credentials: { tenantId, clientId: blueprintId, clientSecret: 'directory' } }
     const redirect = 'https://gamut.example/callback'
     const start = await factoryAuthorization.authorize({ ...setup, mode: 'factory', blueprintSecret: 'blueprint' }, directory, redirect)
     const url = new URL(start.url)
@@ -48,7 +49,23 @@ describe('Microsoft Agent Factory provisioning', () => {
     expect(result.factory?.refreshToken).toBe('creator-refresh')
     expect(result.traditional?.refreshToken).toBe('catalog-refresh')
   })
-  it('soft-deletes the bound Agentic User with the scoped grant', async () => {
+  it('forwards a catalog app’s publication receipt after switching to Agent Factory', async () => {
+    const traditional = { ...directory.credentials, subscriptionId: tenantId, resourceGroup: 'test', publicationMode: 'direct' as const,
+      accessToken: 'catalog', refreshToken: 'catalog-refresh', expiresAt: Date.now() + 3600_000 }
+    const factory = { ...directory.credentials, ...setup, mode: 'factory' as const, accessToken: 'creator', refreshToken: 'creator-refresh', expiresAt: Date.now() + 3600_000 }
+    const getPublicationStatus = vi.fn().mockResolvedValue('submitted')
+    const deleteApp = vi.fn().mockResolvedValue(undefined)
+    const original = microsoftAppProvisioning.open(traditional)
+    vi.spyOn(microsoftAppProvisioning, 'open').mockReturnValue({ ...original, getPublicationStatus, deleteApp })
+    const provisioner = microsoftAgentApps.open({ mode: 'factory', traditional, factory })
+    const app = { kind: 'traditional' }
+    await expect(provisioner.getPublicationStatus!(app, 'submitted')).resolves.toBe('submitted')
+    await provisioner.deleteApp(app, 'submitted')
+    expect(getPublicationStatus).toHaveBeenCalledWith(app, 'submitted')
+    expect(deleteApp).toHaveBeenCalledWith(app, 'submitted')
+  })
+  it('soft-deletes the bound Agentic User as its parent blueprint', async () => {
+    vi.spyOn(blueprints, 'factoryManagementToken').mockResolvedValue('parent-blueprint')
     const credentials = { ...setup, clientId: blueprintId, clientSecret: 'directory', mode: 'factory' as const,
       accessToken: 'creator', refreshToken: 'refresh', expiresAt: Date.now() + 3600_000 }
     const record = { ...setup, kind: 'factory', upn: 'one@gamut.example', displayName: 'Agent', stage: 'created',

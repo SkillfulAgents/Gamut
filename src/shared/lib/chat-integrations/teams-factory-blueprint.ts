@@ -51,6 +51,23 @@ export async function factoryRelay(key: BlueprintKey) {
   return record.value.relay
 }
 
+async function blueprintApp(key: BlueprintKey, sealed: string) {
+  const credential = blueprintCredentialSchema.parse(await openDirectoryCredentials(keyFor(key), key.tenantId, sealed))
+  return new App({ ...credential, clientId: key.blueprintId, tenantId: key.tenantId,
+    cloud: PUBLIC, logger: teamsSdkLogger, client: { logger: teamsSdkLogger },
+  })
+}
+
+/** Profile management is the blueprint's own app-only authority over its children, never an inherited agent permission. */
+export async function factoryManagementToken(key: BlueprintKey) {
+  const row = await readRecord(keyFor(keySchema.parse(key)), recordSchema)
+  if (!row) throw new Error('The Agent Factory blueprint is no longer connected.')
+  const app = await blueprintApp(key, row.value.credential)
+  const token = await app.tokenProvider.getAppToken(PUBLIC.graphScope, key.tenantId)
+  if (!token) throw new Error('Microsoft did not issue a management token for this blueprint.')
+  return token.toString()
+}
+
 /** The SDK caches its grants. Bind a provider to one agent so concurrent calls cannot reuse a sibling's sender. */
 export class TeamsFactorySender {
   private active?: { revision: number; app: App }
@@ -62,10 +79,7 @@ export class TeamsFactorySender {
     const row = await readRecord(recordKey, recordSchema)
     if (!row) throw new Error('The Agent Factory credentials for this blueprint are unavailable.')
     if (!this.active || this.active.revision !== row.revision) {
-      const credential = blueprintCredentialSchema.parse(await openDirectoryCredentials(recordKey, id.tenantId, row.value.credential))
-      this.active = { revision: row.revision, app: new App({ ...credential,
-        clientId: id.blueprintId, tenantId: id.tenantId, cloud: PUBLIC, logger: teamsSdkLogger, client: { logger: teamsSdkLogger },
-      }) }
+      this.active = { revision: row.revision, app: await blueprintApp(id, row.value.credential) }
     }
     const token = await this.active.app.tokenProvider.getAgenticUserToken(scope, id.agentClientId, id.agentUserId, id.tenantId)
     if (!token) throw new Error('Microsoft did not return an Agentic User token.')
