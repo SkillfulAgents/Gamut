@@ -80,10 +80,14 @@ function InstallInstructions() {
     <IntegrationSetupList items={[
       <>In <IntegrationSetupWizardLink href={TEAMS_URL}>Teams</IntegrationSetupWizardLink>, click the <strong>square +</strong> in the far-left sidebar to open Apps.</>,
       <>Click the <strong>gear on the right</strong> of the apps panel to open <strong>Manage your apps</strong>.</>,
-      <>Select <strong>Upload an app</strong> (under <strong>More options (…)</strong> if needed), then <strong>Upload a custom app</strong>. Choose the ZIP from Gamut and select <strong>Add</strong>.</>,
-      <>Select <strong>Open</strong> for a personal chat, or choose a chat or channel. In channels and group chats, @mention the agent on each message, including replies.</>,
+      <>Select <strong>Upload an app</strong> (under <strong>More options (…)</strong> if needed), then <strong>Upload a custom app</strong>. Choose the ZIP from Gamut.</>,
+      <>On the app details screen, click <strong>Add</strong> below your agent’s name and the publisher <strong>Gamut</strong> to install the app.</>,
+      <>Select <strong>Open</strong> for a personal chat. For a group chat or channel, choose it from the list and select <strong>Go</strong>. @mention the agent in each shared message or reply.</>,
     ]} />
-    <p className="text-xs text-muted-foreground">If custom uploads are unavailable, an admin can upload the ZIP under <strong>Teams apps → Manage apps → Upload new app</strong> in the <IntegrationSetupWizardLink href={TEAMS_ADMIN_URL}>Teams admin center</IntegrationSetupWizardLink>.</p>
+    <details className="text-xs text-muted-foreground">
+      <summary className="cursor-pointer">Installing through a Teams admin</summary>
+      <p className="pt-2">If custom uploads are unavailable, an admin can upload the ZIP in the <IntegrationSetupWizardLink href={TEAMS_ADMIN_URL}>Teams admin center</IntegrationSetupWizardLink> under <strong>Teams apps → Manage apps → Upload new app</strong>. Once published, open <strong>Apps → Built for your org</strong> in Teams, choose your agent, and click <strong>Add</strong>.</p>
+    </details>
     <details className="text-xs text-muted-foreground">
       <summary className="cursor-pointer">Private channels, shared channels, and files</summary>
       <p className="pt-2">Add the app to the host team and then to the channel. Channel members can @mention the agent there. Channel file links require access in Gamut. Use personal chat in the registered tenant for file transfers.</p>
