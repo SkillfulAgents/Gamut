@@ -29,6 +29,7 @@ import {
   agents,
   joinWorkspacePath,
   WorkspaceFileError,
+  type FileEntry,
   type FileOps,
 } from '@shared/lib/agent-actor'
 import { copyHostDirIntoWorkspace } from '@shared/lib/agent-actor/copy-into-workspace'
@@ -131,6 +132,16 @@ async function readWorkspaceText(files: FileOps, workspacePath: string): Promise
 
 async function workspaceDirExists(files: FileOps, workspacePath: string): Promise<boolean> {
   return (await files.stat(workspacePath))?.kind === 'directory'
+}
+
+/** A workspace directory's entries, or null when there is no directory at the path: one call where a check and then a list would be two. */
+async function listWorkspaceDir(files: FileOps, workspacePath: string): Promise<FileEntry[] | null> {
+  try {
+    return await files.list(workspacePath)
+  } catch (error) {
+    if (error instanceof WorkspaceFileError && (error.code === 'not-found' || error.code === 'not-a-directory')) return null
+    throw error
+  }
 }
 
 async function writeWorkspaceJson(files: FileOps, workspacePath: string, data: unknown): Promise<void> {
@@ -275,17 +286,20 @@ async function readSkillPackageFiles(skillDir: string): Promise<SkillPackageFile
 /**
  * The files of a skill package in an agent's workspace, read through the
  * actor. Same exclusions, same relative paths and same decoding as the host
- * variant, so the two hash alike.
+ * variant, so the two hash alike. `skillMd`: the package's own SKILL.md when
+ * the caller has just read it, so it is not read a second time.
  */
-async function readWorkspaceSkillPackageFiles(files: FileOps, skillDir: string): Promise<SkillPackageFile[]> {
-  return readWorkspaceSkillPackage(files, skillDir, (entryPath) => readWorkspaceText(files, entryPath))
+async function readWorkspaceSkillPackageFiles(files: FileOps, skillDir: string, skillMd?: string): Promise<SkillPackageFile[]> {
+  return readWorkspaceSkillPackage(files, skillDir, async (entryPath, relativePath) => (
+    skillMd !== undefined && relativePath === 'SKILL.md' ? skillMd : readWorkspaceText(files, entryPath)
+  ))
 }
 
 /** Share traversal/exclusions while letting exports keep bytes and other callers decode text. */
 async function readWorkspaceSkillPackage<T>(
   files: FileOps,
   skillDir: string,
-  readContent: (entryPath: string) => Promise<T | null>,
+  readContent: (entryPath: string, relativePath: string) => Promise<T | null>,
 ): Promise<Array<{ relativePath: string; content: T }>> {
   const packageFiles: Array<{ relativePath: string; content: T }> = []
   // Each read is a round trip through the actor (the path check, then the
@@ -307,7 +321,7 @@ async function readWorkspaceSkillPackage<T>(
       }
 
       reads.push(limit(async () => {
-        const content = await readContent(entry.path)
+        const content = await readContent(entry.path, relativePath)
         if (content !== null) packageFiles.push({ relativePath, content })
       }))
     }
@@ -1152,19 +1166,17 @@ export async function installSkillFromSkillset(
     throw new Error(`Skill directory not found in skillset: ${path.dirname(skillPath)}`)
   }
 
-  // Create destination directory
-  await files.mkdir(destDir)
-
-  // Copy all files from the skill directory
+  // Copy all files from the skill directory; the copy creates the destination.
   await copyHostDirIntoWorkspace(files, skillDirInRepo, destDir, { followSymlinks: true })
 
-  // Read the installed SKILL.md to compute hash and parse metadata
-  const skillContent = await readWorkspaceText(files, joinWorkspacePath(destDir, 'SKILL.md'))
+  // One read of the installed package gives both its hash and its SKILL.md.
+  const packageFiles = await readWorkspaceSkillPackageFiles(files, destDir)
+  const skillContent = packageFiles.find((file) => file.relativePath === 'SKILL.md')?.content
   if (!skillContent) {
     throw new Error('SKILL.md not found after installation')
   }
 
-  const hash = await getWorkspaceSkillPackageHash(files, destDir)
+  const hash = hashSkillPackageFiles(packageFiles)
 
   // Write metadata file
   const metadata: InstalledSkillMetadata = {
@@ -1180,10 +1192,11 @@ export async function installSkillFromSkillset(
     skillsetName: skillsetRef.skillsetName,
   }
 
-  await writeWorkspaceJson(files, joinWorkspacePath(destDir, '.skillset-metadata.json'), metadata)
-
-  // Store original content for diff generation (used by PR suggestions)
-  await files.putDoc(joinWorkspacePath(destDir, '.skillset-original.md'), skillContent)
+  await Promise.all([
+    writeWorkspaceJson(files, joinWorkspacePath(destDir, '.skillset-metadata.json'), metadata),
+    // Store original content for diff generation (used by PR suggestions)
+    files.putDoc(joinWorkspacePath(destDir, '.skillset-original.md'), skillContent),
+  ])
 }
 
 /**
@@ -1281,7 +1294,8 @@ export async function getAgentSkillsWithStatus(
   const files = await agentFiles(agentSlug)
   const skillsDir = skillWorkspacePath()
 
-  if (!(await workspaceDirExists(files, skillsDir))) {
+  const entries = await listWorkspaceDir(files, skillsDir)
+  if (!entries) {
     return []
   }
 
@@ -1298,7 +1312,6 @@ export async function getAgentSkillsWithStatus(
     skillsetConfigMap.set(ss.id, ss)
   }
 
-  const entries = await files.list(skillsDir)
   // One settings read screens every installed skill's metadata.
   const screen = await readSkillsetAuthScreen()
 
@@ -1365,7 +1378,7 @@ export async function getAgentSkillsWithStatus(
         const sourceLabel = info.sourceLabel
 
         // Compute current package hash, with legacy single-file detection.
-        const currentPackageFiles = await readWorkspaceSkillPackageFiles(files, skillPath)
+        const currentPackageFiles = await readWorkspaceSkillPackageFiles(files, skillPath, skillMdContent!)
         const currentHash = hashSkillPackageFiles(currentPackageFiles)
         const currentSkillMdHash = contentHash(skillMdContent!)
         const isSingleFileLegacySkill = currentPackageFiles.length === 1
@@ -1454,9 +1467,8 @@ export async function refreshAgentSkills(
 
   const files = await agentFiles(agentSlug)
   const skillsDir = skillWorkspacePath()
-  if (!(await workspaceDirExists(files, skillsDir))) return
-
-  const entries = await files.list(skillsDir)
+  const entries = await listWorkspaceDir(files, skillsDir)
+  if (!entries) return
 
   // Coalesce queue lookups by provider.
   type PendingCheck = { entryName: string; meta: InstalledSkillMetadata }
@@ -1586,10 +1598,8 @@ export async function getDiscoverableSkills(
   const skillsDir = skillWorkspacePath()
   const installedDirs = new Set<string>()
 
-  if (await workspaceDirExists(files, skillsDir)) {
-    for (const entry of await files.list(skillsDir)) {
-      if (entry.kind === 'directory') installedDirs.add(entry.name)
-    }
+  for (const entry of (await listWorkspaceDir(files, skillsDir)) ?? []) {
+    if (entry.kind === 'directory') installedDirs.add(entry.name)
   }
 
   const discoverable: DiscoverableSkill[] = []
