@@ -112,9 +112,6 @@ const LIVE_CONNECTION_ROUTES = [
   // receive webhooks are offered only while the relay is available.
   /^\/api\/x-agent\/connections(\/|$)/,
   /^\/api\/x-agent\/(chat|meetings)(\/|$)/,
-  // A sign-in the user makes from a login card: its session is then watched for minutes, on
-  // timers that a request's isolate does not keep after the answer.
-  /^\/api\/agents\/[^/]+\/sessions\/[^/]+\/(fill-login|login-via)$/,
   // A platform sign-in or sign-out: it tells the relay, the notifications and the triggers that
   // the account changed, and only the copies in this object are running.
   /^\/api\/platform-auth\/(complete|revoke)$/,
