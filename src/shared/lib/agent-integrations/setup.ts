@@ -1,3 +1,7 @@
+import { randomBytes } from 'node:crypto'
+import type { AgentAppCreation } from '../team-directory/app-creation'
+import { provisionRequestSchema, type ProvisionRequest } from './setup-schema'
+export { provisionRequestSchema, type ProvisionRequest } from './setup-schema'
 import { z } from 'zod'
 import { resolvePublicAppBaseUrl } from './app-link'
 import { agentIntegrationRegistry } from './registry'
@@ -33,16 +37,6 @@ export interface PreparedIntegrationSetup {
  * installation's app (team-directory/provisioning.ts): the host takes it out
  * of what the provider sees, and creates the app once the webhook URL exists.
  */
-export const provisionRequestSchema = z.object({
-  directoryId: z.string().min(1),
-  /** What the app shows of its agent. */
-  name: z.string().trim().min(1).max(80),
-  description: z.string().max(500).optional(),
-  backgroundColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
-  /** The agent's avatar as a square PNG, base64. */
-  icon: z.string().max(4_000_000).optional(),
-})
-export type ProvisionRequest = z.infer<typeof provisionRequestSchema>
 
 export function decodeIcon(icon: string | undefined): Uint8Array | undefined {
   if (!icon) return undefined
@@ -52,31 +46,42 @@ export function decodeIcon(icon: string | undefined): Uint8Array | undefined {
   return new Uint8Array(bytes)
 }
 
-function takeProvision(input: unknown): { input: unknown; provision?: ProvisionRequest } {
+export function takeProvision(input: unknown): { input: unknown; provision?: ProvisionRequest } {
   if (!input || typeof input !== 'object' || !('provision' in input)) return { input }
   const { provision, ...rest } = input as Record<string, unknown>
   return { input: rest, provision: provisionRequestSchema.parse(provision) }
 }
 
-export async function prepareIntegrationSetup(provider: string, rawInput: unknown, context: IntegrationSetupContext, fromAgent = false): Promise<PreparedIntegrationSetup> {
+export async function prepareIntegrationSetup(provider: string, rawInput: unknown, context: IntegrationSetupContext, fromAgent = false, creation?: AgentAppCreation): Promise<PreparedIntegrationSetup> {
   await assertIntegrationAvailable(provider)
   const setup = getIntegrationSetup(provider)
-  const { input, provision } = takeProvision(rawInput)
+  const { input, provision: requested } = takeProvision(rawInput)
+  const provision = creation?.request ?? requested
   if (provision && fromAgent) throw new IntegrationSetupError('An agent can’t create apps; its owner sets them up in the agent integration page.', 403)
-  const { relay: wantsRelay, verification, ...prepared } = await setup.prepare(input, fromAgent ? { ...context, fromAgent } : context)
+  const { relay: wantsRelay, verification, ...prepared } = await setup.prepare(input, {
+    ...context, ...(fromAgent && { fromAgent }), ...(creation && { provisioning: true }),
+  })
   const definition = agentIntegrationRegistry.getDefinition(provider)!
   const transports = supportedTransports(definition)
   if (wantsRelay && !transports.includes('relay')) throw new IntegrationSetupError(`${definition.name} can't receive webhooks`)
   if (provision && !wantsRelay) throw new IntegrationSetupError('A created app receives its events through webhooks; set it up with webhooks.')
   if (!wantsRelay && !requiresRelay(transports)) return { ...prepared, release: async () => {} }
   // The URL exists before the installation, so provider setup can hand it out.
-  const relay = await provisionIntegrationRelay(integrationRelayName(definition.name, context.agentSlug), context.userId, verification)
+  const initialVerification = verification ?? (creation ? {
+    algorithm: 'hmac-sha256' as const, encoding: 'hex' as const, header: 'x-gamut-pending-signature',
+    template: '{body}', secret: randomBytes(32).toString('hex'),
+  } : undefined)
+  const relay = creation?.relay ?? await provisionIntegrationRelay(integrationRelayName(definition.name, context.agentSlug), context.userId, initialVerification)
   const releaseRelay = async () => {
     try {
       await disableIntegrationRelay(relay)
     } catch (error) {
       captureException(error, { tags: { component: 'agent-integration', operation: 'release-relay-endpoint' }, extra: { provider, endpointId: relay.endpointId } })
     }
+  }
+  if (creation && !creation.relay) {
+    try { await creation.saveRelay(relay) }
+    catch (error) { await releaseRelay(); throw error }
   }
   if (!provision) return { ...prepared, config: { ...prepared.config, relay }, release: releaseRelay }
 
@@ -91,19 +96,23 @@ export async function prepareIntegrationSetup(provider: string, rawInput: unknow
         ...(provision.description ? { description: provision.description } : {}),
         ...(provision.backgroundColor ? { backgroundColor: provision.backgroundColor } : {}),
         ...(provision.icon ? { icon: decodeIcon(provision.icon) } : {}),
+        ...(provision.outlineIcon ? { outlineIcon: decodeIcon(provision.outlineIcon) } : {}),
       },
+      operation: creation?.operation,
       webhookUrl: relay.url,
       redirectUrl: context.callbackUrl,
     })
+    if (creation && !app.verification) throw new IntegrationSetupError('The app did not provide a webhook verification profile.')
     if (app.verification) await updateIntegrationRelayVerification(relay, app.verification)
   } catch (error) {
-    await releaseRelay()
+    if (!creation) await releaseRelay()
     throw error
   }
   return {
     ...prepared,
     config: { ...prepared.config, ...app.config, relay },
     release: async () => {
+      if (creation) return // A retry continues the same identity and endpoint.
       await app.release()
       await releaseRelay()
     },

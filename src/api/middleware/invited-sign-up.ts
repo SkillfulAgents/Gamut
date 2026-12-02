@@ -7,6 +7,9 @@
  */
 import type { Context } from 'hono'
 import { claimInvitedUserWithPassword } from '@shared/lib/auth/claim-invited-user'
+import { canLinkInvitedIdentity } from '@shared/lib/team-directory/invite-identity'
+import { directoryInvitePath } from '@shared/lib/team-directory/invite-schema'
+import { resolvePublicAppBaseUrl } from '@shared/lib/agent-integrations/app-link'
 
 export async function signUpInvitedUser(
   c: Context,
@@ -17,6 +20,11 @@ export async function signUpInvitedUser(
   const name = typeof body.name === 'string' ? body.name.trim() : ''
   const password = typeof body.password === 'string' ? body.password : ''
   if (!name || !password) return c.json({ code: 'INVALID_REQUEST', message: 'Name and password are required' }, 400)
+  if (!(await canLinkInvitedIdentity(invited.id, c.req.raw.headers))) {
+    const base = await resolvePublicAppBaseUrl()
+    return c.json({ code: 'VERIFY_DIRECTORY_INVITATION', message: 'Verify your work account to accept this invitation.',
+      ...(base ? { verificationUrl: base + directoryInvitePath(invited.id) } : {}) }, 403)
+  }
   if (password.length > limits.passwordMaxLength) {
     return c.json({ code: 'WEAK_PASSWORD', message: `Password must be at most ${limits.passwordMaxLength} characters` }, 400)
   }

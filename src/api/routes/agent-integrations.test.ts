@@ -52,6 +52,14 @@ import { createAgentIntegration, getAgentIntegration } from '@shared/lib/service
 import { createAgentIntegrationSession, listAgentIntegrationSessions } from '@shared/lib/services/agent-integration-session-service'
 import { getLinearConfig, updateLinearConfig } from '@shared/lib/task-manager-integrations/linear/store'
 
+import { createFakeDirectoryProvider } from '@shared/lib/team-directory/testing/fake-directory-provider'
+import { registerDirectoryProvider } from '@shared/lib/team-directory/registry'
+import { saveDirectoryConnection } from '@shared/lib/team-directory/store'
+import { connectProvisioning } from '@shared/lib/team-directory/provisioning'
+import { DirectoryConnectError, ProvisioningCredentialsError } from '@shared/lib/team-directory/types'
+import * as relayTransport from '@shared/lib/agent-integrations/relay-transport'
+import { listStoredRecords } from '@shared/lib/app-records/records'
+
 const app = new Hono().route('/api/agent-integrations', router)
 let id: string
 let files: InMemoryFileOps
@@ -138,6 +146,86 @@ describe('shared integration API', () => {
     await files.putDoc('finish-setup.json', malformed)
     expect((await save('slack')).status).toBe(500)
     expect(await stored()).toBe(malformed)
+  })
+
+  it('resumes a Teams app after a revoked catalog grant, starts its verified relay and replays the committed result', async () => {
+    const tenantId = crypto.randomUUID(), appId = crypto.randomUUID(), requestId = crypto.randomUUID()
+    const directory = createFakeDirectoryProvider('test-ms', 'Test Microsoft', { provisionFor: 'teams' })
+    const definition = directory.provider.provisioning!
+    definition.managementAccess = 'owner'
+    const open = definition.open
+    let creates = 0
+    let published = false
+    definition.open = creds => ({
+      ...open(creds),
+      async createApp({ operation, name }) {
+        if (!operation) throw new DirectoryConnectError('Missing operation')
+        creates++
+        if (!operation.record.appId) {
+          await operation.save({ appId, secret: 'unfinished-private-key' })
+          throw new ProvisioningCredentialsError('Reconnect catalog authorization, then retry.')
+        }
+        expect(operation.record).toEqual({ appId, secret: 'unfinished-private-key' })
+        expect(name).toBe('Original name')
+        return { app: { appId }, config: { appId, tenantId, clientSecret: 'private-key', deliveryMode: 'https' },
+          verification: { algorithm: 'microsoft-teams', app_id: appId, tenant_id: tenantId },
+          iconSet: true, installUrl: 'https://teams.microsoft.com/l/app/catalog-id', installMode: 'external', publicationStatus: 'submitted' }
+      },
+      getPublicationStatus: async () => published ? 'published' : 'submitted',
+    })
+    const unregister = registerDirectoryProvider(directory.provider)
+    const relay = { endpointId: 'whep_test', url: 'https://relay.test/webhook', scope: 'test' }
+    const mint = vi.spyOn(relayTransport, 'provisionIntegrationRelay').mockResolvedValue(relay)
+    const activate = vi.spyOn(relayTransport, 'updateIntegrationRelayVerification').mockResolvedValue()
+    const disable = vi.spyOn(relayTransport, 'disableIntegrationRelay').mockResolvedValue()
+    const path = '/api/agent-integrations/agents/agent'
+    const setup = async () => (await app.request(path + '/providers/teams/setup')).json()
+    try {
+      const { id: directoryId } = await saveDirectoryConnection({ provider: 'test-ms', tenant: { tenantId, tenantName: 'Test' },
+        credentials: { token: 'roster' }, createdByUserId: null })
+      await connectProvisioning(directoryId, { key: 'admin' })
+      const create = (name: string) => app.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'teams', config: { provision: { requestId, directoryId, name } } }) })
+      auth.role = 'user'
+      expect((await setup()).provisioning).toBeUndefined()
+      expect((await create('Unauthorized')).status).toBe(403)
+      expect(mint).not.toHaveBeenCalled()
+      auth.role = 'owner'
+      const broken = await create('Original name')
+      expect(broken.status).toBe(400)
+      expect(await broken.json()).toEqual({ error: 'Reconnect catalog authorization, then retry.' })
+      expect((await setup()).provisioning).toMatchObject({ pendingRequestId: requestId, needsReconnect: true })
+      const checkpoints = await listStoredRecords('agent-app-creation:')
+      expect(checkpoints).toHaveLength(1)
+      expect(checkpoints[0].value).not.toContain('unfinished-private-key')
+      expect(mint.mock.calls[0]?.[2]).toMatchObject({ algorithm: 'hmac-sha256', secret: expect.any(String) })
+      expect(activate).not.toHaveBeenCalled()
+      expect(disable).not.toHaveBeenCalled()
+
+      await connectProvisioning(directoryId, { key: 'replacement' })
+      expect((await setup()).provisioning).toMatchObject({ pendingRequestId: requestId })
+      const created = await create('Ignored on retry')
+      expect(created.status).toBe(201)
+      const result = await created.json()
+      expect(result.provisionedApp).toMatchObject({ installMode: 'external', publicationStatus: 'submitted', installed: false, roundTripVerified: false })
+      expect(JSON.stringify(result)).not.toContain('private-key')
+      expect(result.status).toBe('active')
+      expect(result.managementAccess).toBe('owner')
+      expect(activate).toHaveBeenCalledWith(relay, { algorithm: 'microsoft-teams', app_id: appId, tenant_id: tenantId })
+      expect(manager.addIntegration).toHaveBeenCalledWith(result.id)
+      expect(mint).toHaveBeenCalledTimes(1)
+      expect(await listStoredRecords('agent-app-creation:')).toEqual([])
+
+      const replay = await create('Replay')
+      expect(replay.status).toBe(200)
+      expect((await replay.json()).id).toBe(result.id)
+      expect(creates).toBe(2)
+      const post = (action: string) => app.request('/api/agent-integrations/' + result.id + '/' + action, { method: 'POST' })
+      expect((await post('authorize')).status).toBe(400)
+      published = true
+      expect((await (await post('app/status')).json()).data.publicationStatus).toBe('published')
+      expect(await (await post('authorize')).json()).toEqual({ url: 'https://teams.microsoft.com/l/app/catalog-id' })
+    } finally { unregister() }
   })
 
   it('creates Linear through the shared provider setup contract and requires ownership', async () => {

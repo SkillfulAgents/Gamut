@@ -4,11 +4,13 @@
  * real provider does.
  */
 import { slackDirectoryProvider } from './providers/slack'
+import { microsoftDirectoryProvider } from './providers/microsoft'
 import { e2eDirectoryProvider } from './testing/e2e-directory'
 import type { TeamDirectoryProvider } from './types'
 
 const providers = new Map<string, TeamDirectoryProvider<any>>([
   [slackDirectoryProvider.info.id, slackDirectoryProvider],
+  [microsoftDirectoryProvider.info.id, microsoftDirectoryProvider],
 ])
 
 // A mock server's end-to-end suites and screenshots get a directory with no workspace behind it.

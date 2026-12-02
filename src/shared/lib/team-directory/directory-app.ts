@@ -24,7 +24,7 @@ import { listDirectoryNow } from './cache'
 import { openDirectoryCredentials, sealDirectoryCredentials } from './credentials'
 import { loadProvisioning, provisioningOf, saveProvisioningCredentials } from './provisioning'
 import { getDirectoryProvider } from './registry'
-import { saveDirectoryConnection, type DirectoryConnection } from './store'
+import { getDirectoryConnection, readDirectoryCredentials, saveDirectoryConnection, type DirectoryConnection } from './store'
 import { DirectoryConnectError, type AgentIdentityProvisioner, type ProvisionedAppRecord, type TeamDirectoryProvider } from './types'
 import { directoryInstallOutcomeSchema, type DirectoryInstallStatus } from './view-schema'
 
@@ -48,6 +48,8 @@ const installs = defineNamespace({
     sealed: z.string(),
     redirectUrl: z.string().url(),
     userId: z.string().nullable(),
+    /** When adding delegated app management to an already connected directory. */
+    directory: z.object({ id: z.string(), revision: z.number(), provisioningRevision: z.number() }).optional(),
   }),
   expiry: { ttlMs: DIRECTORY_INSTALL_TTL_MS, onUpdate: 'keep' },
 })
@@ -117,18 +119,34 @@ export async function startDirectoryAppConnect(input: {
     captureException(error, { tags: { component: 'team-directory', operation: 'create-directory-app' } })
     throw new DirectoryConnectError(`${label} did not create the app. Generate a new token and try again.`)
   }
-  const installId = randomBytes(18).toString('base64url')
-  const secret = randomBytes(24).toString('base64url')
-  await appState().insertIfAbsent(installs.key(installId), {
-    secretDigest: digest(secret).toString('base64url'),
+  return startInstallState(url, {
     provider: input.provider,
     sealed: await sealDirectoryCredentials(sealedPendingAs(input.provider), PENDING_TENANT, { credentials, app: created.app }),
     redirectUrl: input.redirectUrl,
     userId: input.userId,
   })
+}
+
+/** Authorize app management independently of the directory's people-listing credentials. */
+export async function startProvisioningAuthorization(connection: DirectoryConnection, options: unknown, redirectUrl: string, userId: string | null) {
+  const authorization = provisioningOf(connection)?.authorization
+  if (!authorization) throw new DirectoryConnectError('This directory does not support browser authorization for agent apps.')
+  const { url, context } = await authorization.authorize(options, await readDirectoryCredentials(connection), redirectUrl)
+  return startInstallState(new URL(url), {
+    provider: connection.provider,
+    directory: { id: connection.id, revision: connection.revision, provisioningRevision: connection.provisioningRevision },
+    sealed: await sealDirectoryCredentials(sealedPendingAs(connection.provider), connection.id, context),
+    redirectUrl, userId,
+  })
+}
+
+async function startInstallState(url: URL, pending: Omit<PendingInstall, 'secretDigest'>) {
+  const installId = randomBytes(18).toString('base64url')
+  const secret = randomBytes(24).toString('base64url')
+  await appState().insertIfAbsent(installs.key(installId), { ...pending, secretDigest: digest(secret).toString('base64url') })
   await appState().set(outcomes.key(installId), { status: 'pending' })
   url.searchParams.set('state', `${installId}.${secret}`)
-  url.searchParams.set('redirect_uri', input.redirectUrl)
+  url.searchParams.set('redirect_uri', pending.redirectUrl)
   return { installId, url: url.toString() }
 }
 
@@ -190,6 +208,23 @@ async function openPending(pending: PendingInstall) {
 async function finishInstall(pending: PendingInstall, code: string): Promise<DirectoryInstallStatus> {
   const provider = getDirectoryProvider(pending.provider)
   if (!provider) throw new DirectoryConnectError('This version of the app can’t connect this directory.')
+  if (pending.directory) {
+    const expected = pending.directory
+    const connection = await getDirectoryConnection(expected.id)
+    const provisioning = provider.provisioning
+    if (!connection || connection.provider !== pending.provider || connection.revision !== expected.revision ||
+        connection.provisioningRevision !== expected.provisioningRevision || !provisioning?.authorization) {
+      throw new DirectoryConnectError('The directory changed while you were signing in. Start again.')
+    }
+    const context = await openDirectoryCredentials(sealedPendingAs(pending.provider), connection.id, pending.sealed)
+    const credentials = provisioning.credentialsSchema.parse(await provisioning.authorization.complete(context, code, pending.redirectUrl))
+    const verified = await provisioning.verify(credentials, connection)
+    if (!await saveProvisioningCredentials(connection, verified, undefined, expected)) {
+      throw new DirectoryConnectError('The directory changed while you were signing in. Start again.')
+    }
+    await logAuditEvent({ userId: pending.userId, object: 'team_directory', objectId: connection.id, action: 'connected', details: { provisioning: true } })
+    return { status: 'connected', directoryId: connection.id, tenantName: connection.tenantName, notices: [] }
+  }
   const { credentials, app, provisioning, provisioner } = await openPending(pending)
   if (!provisioning.directoryApp) throw new DirectoryConnectError('This version of the app can’t connect this directory.')
   let connection: DirectoryConnection
@@ -240,6 +275,7 @@ export async function abandonDirectoryInstall(installId: string): Promise<boolea
   const consumed = await appState().consume(installs.key(installId))
   if (!consumed.consumed) return false
   await appState().delete(outcomes.key(installId))
+  if (consumed.entry.value.directory) return true
   try {
     const { provisioner, app } = await openPending(consumed.entry.value)
     await deleteQuietly(provisioner, app, 'delete-abandoned-directory-app')

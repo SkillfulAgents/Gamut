@@ -33,8 +33,9 @@ import { listAgentIntegrationSessions, archiveAgentIntegrationSession, getAgentI
 import { agentIntegrationManager } from '@shared/lib/agent-integrations/agent-integration-manager'
 import { cleanupIntegrationResource } from '@shared/lib/agent-integrations/cleanup'
 import { listAgentIntegrationsHandler } from './agent-integration-list'
-import { assertIntegrationAvailable, decodeIcon, getIntegrationSetup, integrationSetupContext, prepareIntegrationSetup, testIntegrationCredentials, setupError } from '@shared/lib/agent-integrations/setup'
-import { completeAgentAppInstall, findProvisioner, provisionedAppOf, startAgentAppInstall, updateAgentApp } from '@shared/lib/team-directory/provisioning'
+import { assertIntegrationAvailable, decodeIcon, getIntegrationSetup, integrationSetupContext, prepareIntegrationSetup, takeProvision, testIntegrationCredentials, setupError } from '@shared/lib/agent-integrations/setup'
+import { withAgentAppCreation } from '@shared/lib/team-directory/app-creation'
+import { completeAgentAppInstall, directoryAppRequiresOwner, findProvisioner, provisionedAppOf, refreshAgentAppPublication, startAgentAppInstall, updateAgentApp } from '@shared/lib/team-directory/provisioning'
 import { integrationSetupQuerySchema, integrationSetupMetadataSchema } from '@shared/lib/agent-integrations/setup-schema'
 import { supportedTransports } from '@shared/lib/agent-integrations/transport'
 import { toPublicAgentIntegration, publicIntegrationStatus } from '@shared/lib/agent-integrations/serialization'
@@ -140,7 +141,7 @@ const IntegrationAgentRole = EntityAgentRole({
 // Run after the entity authorization so the common case uses its already-loaded row.
 const RequireProviderManagement: MiddlewareHandler = async (c, next) => {
   const row = c.get('agentIntegration' as never) as NonNullable<Awaited<ReturnType<typeof getAgentIntegration>>>
-  const role = agentIntegrationRegistry.getDefinition(row.provider)?.managementAccess ?? 'owner'
+  const role = provisionedAppOf(row.config)?.managementAccess === 'owner' ? 'owner' : agentIntegrationRegistry.getDefinition(row.provider)?.managementAccess ?? 'owner'
   const authorizedRole = getAuthorizedAgentRole(c)
   if (!authorizedRole || !hasMinRole(authorizedRole, role)) return c.json({ error: 'Forbidden' }, 403)
   return next()
@@ -212,8 +213,8 @@ agentIntegrationsRouter.get('/agents/:id/providers/:provider/setup', ResolveAgen
     const metadata = await getIntegrationSetup(provider).describe?.(context, name) ?? {}
     const transports = supportedTransports(agentIntegrationRegistry.getDefinition(provider)!)
     // A connected team directory that can create this provider's apps; they receive through webhooks.
-    const provisioning = transports.includes('relay') ? await findProvisioner(provider) : null
-    return c.json(integrationSetupMetadataSchema.parse({ ...metadata, transports, ...(provisioning ? { provisioning } : {}) }))
+    const provisioning = transports.includes('relay') ? await findProvisioner(provider, context.agentSlug, getAuthorizedAgentRole(c) === 'owner') : null
+    return c.json(integrationSetupMetadataSchema.parse({ ...metadata, transports, ...(provisioning && { provisioning }) }))
   } catch (error) {
     const failure = setupError(error)
     if (failure) return c.json({ error: failure.error }, failure.status)
@@ -242,71 +243,79 @@ async function createIntegration(c: Parameters<MiddlewareHandler>[0]) {
       return c.json({ error: 'Missing required fields: provider, config' }, 400)
     }
     await assertConnectionSelectionAccess(llmProviderId)
-    const prepared = await prepareIntegrationSetup(provider, config, await integrationSetupContext(provider, c.req.raw, agentSlug, getCurrentUserId(c)))
+    const context = await integrationSetupContext(provider, c.req.raw, agentSlug, getCurrentUserId(c))
+    const { provision } = takeProvision(config)
+    if (provision && getAuthorizedAgentRole(c) !== 'owner' && await directoryAppRequiresOwner(provision.directoryId)) {
+      return c.json({ error: 'Only an agent owner can use this directory to create an app.' }, 403)
+    }
+    return await withAgentAppCreation<Response>(agentSlug, provider, provision, async creation => {
+      const prepared = await prepareIntegrationSetup(provider, config, context, false, creation)
 
-    // Get the authenticated user ID if available
-    const user = c.get('user' as never) as { id: string } | undefined
-    const createdByUserId = user?.id
+      // Get the authenticated user ID if available
+      const user = c.get('user' as never) as { id: string } | undefined
+      const createdByUserId = user?.id
 
-    let id: string
-    try {
-      id = await createAgentIntegration({
-        agentSlug,
-        provider,
-        name,
-        config: prepared.config,
-        status: prepared.status,
-        showToolCalls: showToolCalls ?? false,
-        sessionTimeout,
-        ...parsedRuntime.data,
-        model: parsedRuntime.data.model ?? null,
-        effort: parsedRuntime.data.effort ?? null,
-        speed: parsedSpeed.data ?? null,
-        createdByUserId,
-      })
-    } catch (err) {
-      await prepared.release()
-      if (err instanceof DuplicateIntegrationIdentityError) {
-        // User-facing conflict — capture at `warning` level so we can track frequency
-        // but it doesn't page anyone as an error.
-        captureException(err, {
-          tags: { ...SENTRY_TAGS, operation: 'create-integration-duplicate' },
-          level: 'warning',
-          extra: { agentSlug, provider, existingIntegrationId: err.existingIntegrationId },
+      let id: string
+      try {
+        id = await createAgentIntegration({
+          id: creation?.id,
+          agentSlug,
+          provider,
+          name,
+          config: prepared.config,
+          status: prepared.status,
+          showToolCalls: showToolCalls ?? false,
+          sessionTimeout,
+          ...parsedRuntime.data,
+          model: parsedRuntime.data.model ?? null,
+          effort: parsedRuntime.data.effort ?? null,
+          speed: parsedSpeed.data ?? null,
+          createdByUserId,
         })
-        return c.json(
-          { error: err.message, code: 'duplicate_bot_token', existingIntegrationId: err.existingIntegrationId },
-          409,
-        )
+      } catch (err) {
+        await prepared.release()
+        if (err instanceof DuplicateIntegrationIdentityError) {
+          // User-facing conflict — capture at `warning` level so we can track frequency
+          // but it doesn't page anyone as an error.
+          captureException(err, {
+            tags: { ...SENTRY_TAGS, operation: 'create-integration-duplicate' },
+            level: 'warning',
+            extra: { agentSlug, provider, existingIntegrationId: err.existingIntegrationId },
+          })
+          return c.json(
+            { error: err.message, code: 'duplicate_bot_token', existingIntegrationId: err.existingIntegrationId },
+            409,
+          )
+        }
+        throw err
       }
-      throw err
-    }
 
-    // Providers may require authorization before their runtime can connect.
-    try {
-      if (!prepared.status || prepared.status === 'active') await agentIntegrationManager.addIntegration(id)
-    } catch (err) {
-      // Integration was created but failed to connect — update status to error
-      const errMsg = err instanceof Error ? err.message : String(err)
-      console.error('Failed to connect new agent integration:', err)
-      captureException(err, {
-        tags: { ...SENTRY_TAGS, operation: 'create-integration-connect' },
-        extra: { integrationId: id, agentSlug, provider },
-      })
-      await updateAgentIntegrationStatus(id, 'error', errMsg)
-    }
+      // Providers may require authorization before their runtime can connect.
+      try {
+        if (!prepared.status || prepared.status === 'active') await agentIntegrationManager.addIntegration(id)
+      } catch (err) {
+        // Integration was created but failed to connect — update status to error
+        const errMsg = err instanceof Error ? err.message : String(err)
+        console.error('Failed to connect new agent integration:', err)
+        captureException(err, {
+          tags: { ...SENTRY_TAGS, operation: 'create-integration-connect' },
+          extra: { integrationId: id, agentSlug, provider },
+        })
+        await updateAgentIntegrationStatus(id, 'error', errMsg)
+      }
 
-    // Outside the connect try/catch: a contact-card failure is cosmetic and must
-    // never surface as a connect error. Not awaited either — the upload has its
-    // own 30s timeout and setup must not block on it.
-    background(agentIntegrationManager.integrationCreated(id), { name: 'agent-integrations-route.integration-created' })
+      // Outside the connect try/catch: a contact-card failure is cosmetic and must
+      // never surface as a connect error. Not awaited either — the upload has its
+      // own 30s timeout and setup must not block on it.
+      background(agentIntegrationManager.integrationCreated(id), { name: 'agent-integrations-route.integration-created' })
 
-    const integration = await getAgentIntegration(id)
-    if (!integration) throw new Error('Agent integration disappeared after creation')
-    await logAuditEvent({ userId: getCurrentUserId(c), object: 'chat_integration', objectId: id, action: 'created', details: { provider, agentSlug } })
-    const result = toPublicAgentIntegration(integration)
-    clearCompletedChannel(result)
-    return c.json(result, 201)
+      const integration = await getAgentIntegration(id)
+      if (!integration) throw new Error('Agent integration disappeared after creation')
+      await logAuditEvent({ userId: getCurrentUserId(c), object: 'chat_integration', objectId: id, action: 'created', details: { provider, agentSlug } })
+      const result = toPublicAgentIntegration(integration)
+      clearCompletedChannel(result)
+      return c.json(result, 201)
+    }, existing => c.json(toPublicAgentIntegration(existing), 200))
   } catch (error) {
     const runtimeError = findAgentRuntimeError(error)
     if (runtimeError) return runtimeError.toHttpResponse()
@@ -326,7 +335,7 @@ agentIntegrationsRouter.post('/:integrationId/authorize', IntegrationAgentRole('
     // An app a team directory created installs through the host, whatever the provider.
     const provisioned = provisionedAppOf(row.config)
     if (provisioned) {
-      if (provisioned.installed) return c.json({ error: 'This app is already installed' }, 409)
+      if (provisioned.installed && provisioned.installMode !== 'external') return c.json({ error: 'This app is already installed' }, 409)
       return c.json(await startAgentAppInstall(row, context.callbackUrl))
     }
     const authorization = getIntegrationSetup(row.provider).authorize
@@ -345,18 +354,31 @@ agentIntegrationsRouter.post('/:integrationId/authorize', IntegrationAgentRole('
   }
 })
 
+agentIntegrationsRouter.post('/:integrationId/app/status', IntegrationAgentRole('user'), RequireProviderManagement, async c => {
+  const row = c.get('agentIntegration' as never) as NonNullable<Awaited<ReturnType<typeof getAgentIntegration>>>
+  try {
+    return c.json({ data: await refreshAgentAppPublication(row) })
+  } catch (error) {
+    const failure = setupError(error)
+    if (failure) return c.json({ error: failure.error }, failure.status)
+    captureException(error, { tags: { ...SENTRY_TAGS, operation: 'app-publication' } })
+    return c.json({ error: 'Could not refresh app publication.' }, 502)
+  }
+})
+
 // POST /api/agent-integrations/:integrationId/app - Rename the app a team
 // directory created for this installation (name and handle) and/or give it a
 // new icon (`icon`: the agent's avatar as a square PNG, base64).
 const appUpdateSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
   icon: z.string().max(4_000_000).optional(),
+  outlineIcon: z.string().max(4_000_000).optional(),
 }).refine((input) => input.name || input.icon, 'Give a name or an icon')
 agentIntegrationsRouter.post('/:integrationId/app', IntegrationAgentRole('user'), RequireProviderManagement, async c => {
   const row = c.get('agentIntegration' as never) as NonNullable<Awaited<ReturnType<typeof getAgentIntegration>>>
   try {
     const input = appUpdateSchema.parse(await c.req.json())
-    await updateAgentApp(row.id, row.config, { ...(input.name ? { name: input.name } : {}), ...(input.icon ? { icon: decodeIcon(input.icon) } : {}) })
+    await updateAgentApp(row.id, row.config, { ...(input.name ? { name: input.name } : {}), ...(input.icon ? { icon: decodeIcon(input.icon) } : {}), ...(input.outlineIcon ? { outlineIcon: decodeIcon(input.outlineIcon) } : {}) })
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'chat_integration', objectId: row.id, action: 'updated', details: { app: { renamed: !!input.name, icon: !!input.icon } } })
     const updated = await getAgentIntegration(row.id)
     return c.json(updated ? toPublicAgentIntegration(updated) : { ok: true })

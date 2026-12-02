@@ -15,6 +15,11 @@ export const provisionedAppConfigSchema = z.object({
   /** Installs it; the host adds its own `state` each time. */
   installUrl: z.string().url(),
   installed: z.boolean(),
+  installMode: z.literal('external').optional(),
+  managementAccess: z.enum(['owner', 'user']).optional(),
+  publicationStatus: z.enum(['submitted', 'published', 'rejected']).optional(),
+  /** The provider accepted a reply to an address learned from an authenticated inbound message. */
+  roundTripVerified: z.boolean().optional(),
   /** The app's name as last set. */
   name: z.string(),
   /** Whether the agent's avatar is its icon. */
@@ -30,6 +35,10 @@ export const provisionedAppConfigShape = { provisionedApp: provisionedAppConfigS
 export interface PublicProvisionedApp {
   directoryId: string
   installed: boolean
+  managementAccess?: 'owner' | 'user'
+  installMode?: 'external'
+  publicationStatus?: 'submitted' | 'published' | 'rejected'
+  roundTripVerified?: boolean
   name: string
   iconSet: boolean
   settingsUrl?: string
@@ -44,6 +53,7 @@ export function publicProvisionedApp(config: string | Record<string, unknown>): 
   }
   const parsed = provisionedAppConfigSchema.safeParse((raw as { provisionedApp?: unknown } | null)?.provisionedApp)
   if (!parsed.success) return undefined
-  const { directoryId, installed, name, iconSet, settingsUrl } = parsed.data
-  return { directoryId, installed, name, iconSet, ...(settingsUrl ? { settingsUrl } : {}) }
+  const { directoryId, installed, name, iconSet, settingsUrl, installMode, publicationStatus, roundTripVerified, managementAccess } = parsed.data
+  return { directoryId, installed, name, iconSet, ...(settingsUrl ? { settingsUrl } : {}),
+    ...(managementAccess && { managementAccess }), ...(installMode && { installMode, publicationStatus, roundTripVerified: !!roundTripVerified }) }
 }

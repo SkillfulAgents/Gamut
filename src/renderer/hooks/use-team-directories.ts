@@ -106,6 +106,14 @@ export function useConnectProvisioning() {
   })
 }
 
+export function useAuthorizeProvisioning() {
+  return useMutation({
+    meta: { skipGlobalErrorToast: true },
+    mutationFn: async ({ id, credentials }: { id: string; credentials: Record<string, string> }) =>
+      json<StartDirectoryInstallResponse>(await post(`/${encodeURIComponent(id)}/provisioning/authorize`, { credentials }), 'Could not start authorization'),
+  })
+}
+
 export function useDisconnectProvisioning() {
   const client = useQueryClient()
   return useMutation({

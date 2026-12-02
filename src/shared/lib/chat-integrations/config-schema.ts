@@ -14,6 +14,7 @@ export const teamsConfigSchema = teamsIdentitySchema.extend({
   deliveryMode: z.enum(['https', 'socket']).default('https'),
   clientSecret: z.string().min(1, 'Microsoft client secret is required'),
   ...integrationRelayConfigShape,
+  ...provisionedAppConfigShape,
 })
 export type TeamsConfig = z.infer<typeof teamsConfigSchema>
 
@@ -99,7 +100,7 @@ export const imessageConfigSchema = z.object({
 
 /** Config the host writes itself; a settings patch or setup input can't supply it. */
 const HOST_OWNED_FIELDS: Partial<Record<string, readonly string[]>> = {
-  teams: ['relay'],
+  teams: ['relay', 'provisionedApp'],
   telegram: ['relay', 'webhookSecret'],
   slack: ['relay', 'webhookStatus', 'appId', 'provisionedApp'],
   imessage: ['relay', 'webhookSecret'],

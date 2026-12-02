@@ -10,6 +10,8 @@ export interface IntegrationSetupContext {
   callbackUrl: string
   /** The agent is setting this up itself, through its tools. */
   fromAgent?: boolean
+  /** The host is creating this app from a durable directory provisioning request. */
+  provisioning?: boolean
 }
 export interface IntegrationProviderSetup {
   /** Read-only setup links; must not create an installation or persist credentials. */

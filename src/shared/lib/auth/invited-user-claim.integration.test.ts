@@ -31,6 +31,10 @@ vi.mock('@shared/lib/config/settings', async (importOriginal) => ({
 import { resetAuth } from './index'
 import { handleAuthRequest } from './handler'
 import { authEnforcementMiddleware } from '../../../api/middleware/auth-enforcement'
+import directoryInvites from '../../../api/routes/directory-invites'
+import { createFakeDirectoryProvider } from '../team-directory/testing/fake-directory-provider'
+import { registerDirectoryProvider } from '../team-directory/registry'
+import { saveDirectoryConnection } from '../team-directory/store'
 
 const BASE = 'http://localhost:47892'
 const ORG = 'org_invited_test'
@@ -38,6 +42,7 @@ const ROLE_CLAIM = 'https://platform.skillfulagents.dev/claims/role'
 const INVITED_ID = 'invited-ada'
 // The sign-up route as the app mounts it: enforcement, then Better Auth.
 const app = new Hono()
+app.route('/api/team-directories/invites', directoryInvites)
 app.use('/api/auth/*', authEnforcementMiddleware)
 app.on(['POST', 'GET'], '/api/auth/*', (c) => handleAuthRequest(c.req.raw))
 
@@ -155,6 +160,75 @@ describe('claiming through single sign-on with admin approval on', () => {
     const finish = await completeOidcLogin(handleAuthRequest, BASE)
     expect(finish.headers.get('location')).not.toBe(`${BASE}/`)
     expect(await invitedRow()).toMatchObject({ status: 'active', banned: true, banReason: 'Pending admin approval' })
+  })
+})
+
+describe('an invitation bound to a directory member', () => {
+  let unregister: () => void
+  const root = `${BASE}/api/team-directories/invites`
+  const signup = { name: 'Ada', email: 'ada@example.com', password: 'Password123!' }
+  beforeEach(async () => {
+    const fake = createFakeDirectoryProvider('bound', 'Bound directory').provider
+    unregister = registerDirectoryProvider({ ...fake, requiresInviteIdentity: true,
+      open(connection) {
+        return { ...fake.open(connection), inviteIdentity: {
+          authorizationUrl: ({ state }) => `https://directory.test/login?state=${state}`,
+          verify: async ({ code }) => code === 'intended' ? { tenantId: 'acme', remoteId: 'Ada' }
+            : { tenantId: code === 'other-tenant' ? 'elsewhere' : 'acme', remoteId: code === 'other-tenant' ? 'Ada' : 'Other' },
+        } }
+      },
+    })
+    await saveDirectoryConnection({ provider: 'bound', tenant: { tenantId: 'acme', tenantName: 'Acme' },
+      credentials: { token: 'acme-token' }, createdByUserId: null })
+    await testDb.update(user).set({ directoryProvider: 'bound', directoryTenantId: 'acme', directoryRemoteId: 'Ada' })
+      .where(eq(user.id, INVITED_ID)).run()
+  })
+  afterEach(() => unregister())
+
+  async function start() {
+    const result = await app.request(`${root}/${INVITED_ID}`)
+    expect(result.status).toBe(302)
+    return { state: new URL(result.headers.get('location')!).searchParams.get('state')!, cookie: responseCookies(result) }
+  }
+  const finish = (state: string, code: string, cookie: string) =>
+    app.request(`${root}/callback?state=${state}&code=${code}`, { headers: { cookie } })
+
+  it('keeps the user invited after an email-only signup, wrong member, wrong tenant, or replay', async () => {
+    const waiting = await signUp(signup)
+    expect(waiting.status).toBe(403)
+    expect(await waiting.json()).toMatchObject({ code: 'VERIFY_DIRECTORY_INVITATION', verificationUrl: `${root}/${INVITED_ID}` })
+    for (const code of ['other-person', 'other-tenant']) {
+      const initial = await start()
+      expect((await finish(initial.state, 'intended', 'wrong-cookie=1')).status).toBe(400)
+      expect((await finish(initial.state, code, initial.cookie)).status).toBe(400)
+      expect((await finish(initial.state, 'intended', initial.cookie)).status).toBe(400)
+    }
+    expect((await invitedRow())?.status).toBe('invited')
+    expect(await testDb.select().from(authAccount).all()).toEqual([])
+    const initial = await start()
+    const callback = await finish(initial.state, 'intended', initial.cookie)
+    expect(callback.headers.get('location')).toBe('/?join=ada%40example.com')
+    const joined = await app.request(`${BASE}/api/auth/sign-up/email`, { method: 'POST',
+      headers: { 'content-type': 'application/json', origin: BASE, cookie: responseCookies(callback) }, body: JSON.stringify(signup) })
+    expect(joined.status).toBe(200)
+    expect((await invitedRow())?.status).toBe('active')
+  })
+
+  it('checks before Better Auth writes an SSO link, then preserves the original grant after verification', async () => {
+    const refused = await completeOidcLogin(handleAuthRequest, BASE)
+    expect(refused.headers.get('location')).not.toBe(`${BASE}/`)
+    expect(await testDb.select().from(authAccount).all()).toEqual([])
+    const initial = await start()
+    const callback = await finish(initial.state, 'intended', initial.cookie)
+    const proof = responseCookies(callback)
+    const joined = await completeOidcLogin((request) => {
+      const headers = new Headers(request.headers)
+      headers.set('cookie', [headers.get('cookie'), proof].filter(Boolean).join('; '))
+      return handleAuthRequest(new Request(request, { headers }))
+    }, BASE)
+    expect(joined.headers.get('location')).toBe(`${BASE}/`)
+    expect((await invitedRow())?.status).toBe('active')
+    expect(await agentsOf(INVITED_ID)).toEqual(['support', 'team-brain'])
   })
 })
 

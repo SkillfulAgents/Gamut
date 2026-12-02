@@ -37,6 +37,8 @@ export class DuplicateIntegrationIdentityError extends Error {
 // ── Types ───────────────────────────────────────────────────────────────
 
 export interface CreateAgentIntegrationParams extends Partial<StoredRuntimeOptions> {
+  /** A host-assigned id when resuming directory app creation. */
+  id?: string
   agentSlug: string
   provider: string
   name?: string
@@ -64,7 +66,7 @@ const MAX_UNIQUE_KEY_ATTEMPTS = 3
 export async function createAgentIntegration(params: CreateAgentIntegrationParams): Promise<string> {
   const config = integrationConfigSchema.parse(params.config)
   const newToken = extractUniqueKey(params.provider, config)
-  const id = crypto.randomUUID()
+  const id = params.id ?? crypto.randomUUID()
   const now = new Date()
 
   const newRecord: NewChatIntegration = {
