@@ -347,7 +347,7 @@ export async function refreshAgentAppPublication(integration: { id: string; conf
   if (!app || app.installMode !== 'external') throw new IntegrationSetupError('This app does not use a catalog installation.')
   const status = await withProvisioner(app.directoryId, async provisioner => {
     if (!provisioner.getPublicationStatus) throw new IntegrationSetupError('This directory cannot check app publication.')
-    return provisioner.getPublicationStatus(app.app)
+    return provisioner.getPublicationStatus(app.app, app.publicationStatus)
   })
   let result: PublicProvisionedApp | undefined
   await rewriteIntegrationConfig(integration.id, config => {

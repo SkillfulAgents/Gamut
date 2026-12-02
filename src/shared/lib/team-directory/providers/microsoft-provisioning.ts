@@ -103,9 +103,11 @@ function provisioner(credentials: MicrosoftProvisioningCredentials): AgentIdenti
       return createdApp(app, clientSecret, status)
     },
 
-    async getPublicationStatus(record) {
+    async getPublicationStatus(record, lastKnown) {
       const app = microsoftAppRecordSchema.parse(record)
       const entry = await findCatalogApp(accessToken, app.appId)
+      // Graph returns a receipt immediately but can hide this version from the catalog until an admin publishes it.
+      if (lastKnown === 'submitted' && !entry?.appDefinitions?.some(item => item.version === app.version)) return lastKnown
       if (!entry) throw new DirectoryConnectError('The Teams catalog has not returned this app. Check again shortly or look for it in Teams admin center.')
       return publicationState(entry, app.version)
     },
