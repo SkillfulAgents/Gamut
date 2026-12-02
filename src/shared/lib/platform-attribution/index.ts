@@ -20,7 +20,7 @@ import { requestScopedAttribution, runOutsideRequestUser } from './request-conte
 export { decodeOrgIdFromToken }
 export { runWithOptionalUser, runWithRequestUser } from './request-context'
 
-const PLATFORM_PROVIDER_ID = 'platform'
+export const PLATFORM_PROVIDER_ID = 'platform'
 
 /**
  * Settings an operation already read, for building attributions from that one

@@ -52,6 +52,14 @@ export abstract class BaseAccountProvider {
 
   abstract listConnections(userId?: string): Promise<ProviderConnectionListItem[]>
 
+  /**
+   * Whether {@link listConnections} returns only the acting platform member's
+   * connections. False lists one shared set for every member.
+   */
+  async listsPerMember(): Promise<boolean> {
+    return false
+  }
+
   abstract initiateConnection(
     toolkitSlug: string,
     callbackUrl: string,

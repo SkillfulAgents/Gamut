@@ -36,6 +36,7 @@ const mockListConnections = vi.fn()
 const mockGetAccountDisplayName = vi.fn()
 const mockProvider = {
   name: 'composio',
+  listsPerMember: async () => false,
   listConnections: (...args: unknown[]) => mockListConnections(...args),
   getAccountDisplayName: (...args: unknown[]) => mockGetAccountDisplayName(...args),
 }
