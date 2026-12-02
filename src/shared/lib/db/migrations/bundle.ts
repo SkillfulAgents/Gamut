@@ -913,15 +913,8 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "sql": [
       "-- A database from the Teams preview already has these tables and their data.\nCREATE TABLE IF NOT EXISTS `teams_cards` (\n\t`token` text PRIMARY KEY NOT NULL,\n\t`integration_id` text NOT NULL,\n\t`external_id` text NOT NULL,\n\t`request_id` text,\n\t`respondent_id` text NOT NULL,\n\t`activity_id` text,\n\t`payload` text NOT NULL,\n\t`created_at` integer NOT NULL,\n\tFOREIGN KEY (`integration_id`) REFERENCES `chat_integrations`(`id`) ON UPDATE no action ON DELETE cascade\n);\n",
       "\nCREATE INDEX IF NOT EXISTS `teams_cards_request_idx` ON `teams_cards` (`integration_id`,`request_id`);",
-      "\nCREATE TABLE IF NOT EXISTS `teams_conversation_references` (\n\t`integration_id` text NOT NULL,\n\t`external_id` text NOT NULL,\n\t`tenant_id` text NOT NULL,\n\t`app_id` text NOT NULL,\n\t`service_url` text NOT NULL,\n\t`conversation_id` text NOT NULL,\n\t`team_id` text,\n\t`scope_id` text NOT NULL,\n\t`scope_type` text NOT NULL,\n\t`thread_root` text,\n\t`originator_id` text NOT NULL,\n\tPRIMARY KEY(`integration_id`, `external_id`),\n\tFOREIGN KEY (`integration_id`) REFERENCES `chat_integrations`(`id`) ON UPDATE no action ON DELETE cascade\n);\n"
-    ],
-    "bps": true,
-    "folderMillis": 1795633431180,
-    "hash": "678b2eaec9f9de658b16759b803903cf83d7a1273307c809e716d97e77767ed6"
-  },
-  {
-    "sql": [
-      "-- The preview already added display_name on some installations. Rebuild once\n-- so either table shape can upgrade without losing its conversation references.\nCREATE TABLE `__new_teams_conversation_references` (\n\t`integration_id` text NOT NULL,\n\t`external_id` text NOT NULL,\n\t`tenant_id` text NOT NULL,\n\t`app_id` text NOT NULL,\n\t`service_url` text NOT NULL,\n\t`conversation_id` text NOT NULL,\n\t`team_id` text,\n\t`scope_id` text NOT NULL,\n\t`scope_type` text NOT NULL,\n\t`thread_root` text,\n\t`originator_id` text NOT NULL,\n\t`display_name` text,\n\tPRIMARY KEY(`integration_id`, `external_id`),\n\tFOREIGN KEY (`integration_id`) REFERENCES `chat_integrations`(`id`) ON UPDATE no action ON DELETE cascade\n);\n",
+      "\nCREATE TABLE `__new_teams_conversation_references` (\n\t`integration_id` text NOT NULL,\n\t`external_id` text NOT NULL,\n\t`tenant_id` text NOT NULL,\n\t`app_id` text NOT NULL,\n\t`service_url` text NOT NULL,\n\t`conversation_id` text NOT NULL,\n\t`team_id` text,\n\t`scope_id` text NOT NULL,\n\t`scope_type` text NOT NULL,\n\t`thread_root` text,\n\t`originator_id` text NOT NULL,\n\t`display_name` text,\n\tPRIMARY KEY(`integration_id`, `external_id`),\n\tFOREIGN KEY (`integration_id`) REFERENCES `chat_integrations`(`id`) ON UPDATE no action ON DELETE cascade\n);\n",
+      "\n-- Fresh databases copy from an empty table. Preview databases keep their existing rows.\nCREATE TABLE IF NOT EXISTS teams_conversation_references AS\nSELECT * FROM __new_teams_conversation_references WHERE 0;\n",
       "\nINSERT INTO __new_teams_conversation_references (\n  integration_id, external_id, tenant_id, app_id, service_url, conversation_id,\n  team_id, scope_id, scope_type, thread_root, originator_id, display_name\n)\nSELECT integration_id, external_id, tenant_id, app_id, service_url, conversation_id,\n       team_id, scope_id, scope_type, thread_root, originator_id, display_name\nFROM teams_conversation_references\n-- A natural left join keeps the existing display_name if the column is present\n-- and supplies the NULL column from the right if it is missing.\nNATURAL LEFT JOIN (SELECT NULL AS display_name);\n",
       "\nDROP TABLE teams_conversation_references;\n",
       "\nALTER TABLE __new_teams_conversation_references RENAME TO teams_conversation_references;\n",
@@ -930,6 +923,6 @@ export const migrationBundle: readonly MigrationMeta[] = [
     ],
     "bps": true,
     "folderMillis": 1795633500528,
-    "hash": "af832116009d627823c324cfb01cb41bbadba58439cb4084cd91a006aa9e379b"
+    "hash": "5584573d92e22da8ce8103ab84638553c506c3dd6fe40955ebbc1e424763e158"
   }
 ]

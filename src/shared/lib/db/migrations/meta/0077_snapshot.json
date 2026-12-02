@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "1d8216e6-4e40-4a4c-9df3-48743a343251",
+  "id": "162bff98-3548-42c7-95b7-3fdf1026d392",
   "prevId": "31b6ce15-265e-4197-9570-fb636aa3b686",
   "tables": {
     "agent_acl": {
@@ -5567,6 +5567,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true,
+          "autoincrement": false
+        },
+        "display_name": {
+          "name": "display_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
           "autoincrement": false
         }
       },
