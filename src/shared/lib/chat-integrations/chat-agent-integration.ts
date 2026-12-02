@@ -376,6 +376,7 @@ export abstract class ChatAgentIntegration extends AgentIntegration {
     return isDisplayNameFallback(current)
   }
 
+  protected get attachmentFailureHint(): string { return '' }
   protected fetchAttachment(url: string): Promise<Response> { return fetch(url) }
 
   async prepareInput(event: IntegrationInputEvent, context: IntegrationInputContext): Promise<PreparedIntegrationInput> {
@@ -385,7 +386,7 @@ export abstract class ChatAgentIntegration extends AgentIntegration {
     if (skip) this.releaseAcknowledgements(context.externalId, [message.externalMessageId])
     else if (context.deliveryId) this.quoteStates.get(context.externalId)?.deliveries.set(context.deliveryId, message.externalMessageId)
     if (failedFiles.length && (await this.isAllowed(context))) {
-      await this.sendMessage(context.externalId, { text: `Could not download file(s): ${failedFiles.join(', ')}. ${skip ? 'Message was not sent to the agent.' : 'Your text message will still be sent.'}${this.provider === 'slack' ? '\n\nEnsure the `files:read` scope is added and the Slack app is reinstalled.' : ''}` })
+      await this.sendMessage(context.externalId, { text: `Could not download file(s): ${failedFiles.join(', ')}. ${skip ? 'Message was not sent to the agent.' : 'Your text message will still be sent.'}${this.attachmentFailureHint ? '\n\n' + this.attachmentFailureHint : ''}` })
     }
     return { text, skip, systemPrompt: (this.constructor as ChatConnectorClass).generateSystemPrompt?.(message), display: this.describeMessage(message, request) }
   }

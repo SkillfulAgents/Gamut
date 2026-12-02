@@ -91,7 +91,11 @@ export class TeamsConnector extends ChatAgentIntegration {
   }
   static discoveryCapabilities = CHAT_DIRECTORY_CAPABILITIES
   protected fetchAttachment(url: string): Promise<Response> {
-    return isTeamsInlineImageUrl(url) ? this.api.fetchInlineImage(url) : fetchTeamsFile(url)
+    if (isTeamsInlineImageUrl(url)) return this.api.fetchInlineImage(url)
+    return this.factory ? this.api.fetchSharedFile(url) : fetchTeamsFile(url)
+  }
+  protected get attachmentFailureHint() {
+    return this.factory ? 'For documents, share the file with this agent and check that its blueprint has delegated Microsoft Graph Files.Read permission.' : ''
   }
   async listChatUsers() {
     const rows = await this.store.destinations(true)
@@ -254,7 +258,7 @@ export class TeamsConnector extends ChatAgentIntegration {
       if (response.status >= 500) return 'retry'
       return response.body.statusCode === 200 ? 'accepted' : 'rejected'
     }
-    const message = teamsIncomingMessage(activity)
+    const message = teamsIncomingMessage(activity, !!this.factory)
     if (!message) return 'accepted'
     if (teamId) await this.store.updateTeam(teamId, { id: teamId, serviceUrl: activity.serviceUrl, name: activity.channelData?.team?.name })
     const reference = await this.store.remember(activity, message.userId, message.chatName)

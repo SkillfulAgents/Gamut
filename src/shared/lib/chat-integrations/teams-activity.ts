@@ -49,7 +49,7 @@ export function matchesTeamsInstallation(a: TeamsActivity, tenantId: string, app
   return tenants.length > 0 && tenants.every(t => t.toLowerCase() === tenantId.toLowerCase()) && sameTeamsApp(a.recipient.id, appId)
 }
 
-export function teamsIncomingMessage(a: TeamsActivity): IncomingMessage | undefined {
+export function teamsIncomingMessage(a: TeamsActivity, agenticUser = false): IncomingMessage | undefined {
   if (a.type !== 'message' || !a.id || !a.from.aadObjectId || sameTeamsApp(a.from.id, a.recipient.id)) return
   const scopeType = a.conversation.conversationType
   const ownMentions = a.entities?.filter(e => e.type.toLowerCase() === 'mention' && e.mentioned && sameTeamsApp(e.mentioned.id, a.recipient.id)) ?? []
@@ -63,9 +63,13 @@ export function teamsIncomingMessage(a: TeamsActivity): IncomingMessage | undefi
       const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }[attachment.contentType]
       if (ext) files.push({ name: attachment.name || `image-${files.length + 1}.${ext}`, url: attachment.contentUrl, mimeType: attachment.contentType })
     }
-    if (scopeType !== 'personal' || attachment.contentType !== 'application/vnd.microsoft.teams.file.download.info' || !attachment.name) continue
-    const content = z.object({ downloadUrl: z.string() }).safeParse(attachment.content)
-    if (content.success && isTeamsFileUrl(content.data.downloadUrl)) files.push({ name: attachment.name, url: content.data.downloadUrl })
+    if (attachment.contentType !== 'application/vnd.microsoft.teams.file.download.info' || !attachment.name) continue
+    if (!agenticUser && scopeType !== 'personal') continue
+    // Agentic Users get a sharing URL, while a conventional personal bot gets a pre-authorized download URL.
+    const content = z.object({ downloadUrl: z.string().optional() }).safeParse(attachment.content)
+    if (!content.success) continue
+    const url = agenticUser ? attachment.contentUrl : content.data.downloadUrl
+    if (url && isTeamsFileUrl(url)) files.push({ name: attachment.name, url })
   }
   if (!text && !files.length) return
   const scopeId = teamsScopeId(a)

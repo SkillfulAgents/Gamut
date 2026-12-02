@@ -1,6 +1,6 @@
-import { Client } from '@microsoft/teams.api/dist/index.js'
+import { Client, PUBLIC } from '@microsoft/teams.api/dist/index.js'
 import { z } from 'zod'
-import { isTeamsInlineImageUrl, isTeamsServiceHost } from './teams-files'
+import { fetchTeamsFile, isTeamsFileUrl, isTeamsInlineImageUrl, isTeamsServiceHost } from './teams-files'
 import type { TeamsConfig } from './config-schema'
 import { TeamsFactorySender } from './teams-factory-blueprint'
 import type { TeamsFactoryInstance } from './teams-factory-lifecycle'
@@ -48,6 +48,24 @@ export class TeamsApi {
       headers: { Authorization: `Bearer ${await this.getToken()}` },
       redirect: 'error', signal: AbortSignal.timeout(30_000),
     })
+  }
+
+  /** Graph resolves the sharing URL as this Agentic User. OneDrive receives only its own pre-authorized URL. */
+  async fetchSharedFile(url: string): Promise<Response> {
+    if (!this.sender || !this.instance || !isTeamsFileUrl(url)) throw new Error('Invalid Agent Factory file attachment.')
+    await this.instance.assertCanSend()
+    const token = await this.sender.token(PUBLIC.graphScope).catch(() => {
+      throw new Error('Microsoft did not issue a Graph file token for this Agentic User.')
+    })
+    const share = 'u!' + Buffer.from(url).toString('base64url')
+    const response = await fetch(`https://graph.microsoft.com/v1.0/shares/${share}/driveItem/content`, {
+      headers: { Authorization: `Bearer ${token}` }, redirect: 'manual', signal: AbortSignal.timeout(30_000),
+    })
+    if (response.status !== 302) return response
+    const location = response.headers.get('location')
+    await response.body?.cancel()
+    if (!location) throw new Error('Microsoft Graph returned no file download location.')
+    return fetchTeamsFile(location)
   }
 
   async checkCredentials(): Promise<void> {

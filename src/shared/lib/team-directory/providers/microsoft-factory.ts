@@ -42,7 +42,7 @@ export const factoryMode: DirectoryProviderInfo = {
   steps: [
     'In Microsoft 365 admin center, open Agents → Overview and enroll in the Agent 365 Frontier program. Check Billing → Licenses for your Microsoft 365 E7 license and available Frontier seats.',
     'In the Microsoft Entra admin center, open Entra ID → Agents → Agent blueprints → New agent blueprint. The signed-in creator is the default owner and sponsor. Keep or edit those selections, then review and create. Copy the Blueprint Application ID. For local development, open Developer settings → Credentials and add a client secret. For a hosted deployment, configure a federated managed identity.',
-    'Grant the blueprint principal the delegated AgentData.ReadWrite permission on Microsoft’s Messaging Bot API. Configure that same scope as an enumerated inheritable permission so child agents can reply in Teams.',
+    'Grant the blueprint principal the delegated AgentData.ReadWrite permission on Microsoft’s Messaging Bot API. Configure that same scope as an enumerated inheritable permission so child agents can reply in Teams. To receive shared documents, also grant delegated Files.Read on Microsoft Graph and add it as an enumerated inheritable permission.',
     'Register the callback URL as a Web redirect on your directory application. Sign in as an authorized factory creator. After sign-in, open the blueprint in Teams Developer Portal, select URL, and paste the messaging endpoint into Notification endpoint URL. Upload and activate the factory package in Microsoft 365.',
   ], setupLink: { label: 'Microsoft Agent Factory setup', href: docs },
 }
