@@ -3,7 +3,7 @@ import { parseRuleOutcomes, parseRuleProposal, type ReviewRuleOutcomeView, type 
 import type { PendingRequestDescriptor, Question } from './types'
 export type { PendingRequestDescriptor } from './types'
 import { xAgentFileTransferSchema, xAgentRuntimeSchema, type XAgentReview } from '@shared/lib/proxy/x-agent-review'
-import type { ProxyReviewType } from '@shared/lib/proxy/review-display'
+import { reviewRepeatSchema, type ProxyReviewType, type ReviewRepeat } from '@shared/lib/proxy/review-display'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useMessageStream } from '@renderer/hooks/use-message-stream'
@@ -272,6 +272,7 @@ export interface PendingReview {
   ruleProposal?: RuleProposalReview
   /** The review is one session's, not the whole agent's. */
   sessionScoped?: boolean
+  repeat?: ReviewRepeat
 }
 
 export interface PendingAccountReauth {
@@ -402,6 +403,7 @@ export function reviewFromEnvelope(
     ...(parseRuleOutcomes(payload.ruleOutcomes) ? { ruleOutcomes: parseRuleOutcomes(payload.ruleOutcomes) } : {}),
     ...(parseRuleProposal(payload.ruleProposal) ? { ruleProposal: parseRuleProposal(payload.ruleProposal) } : {}),
     ...(request.scope.sessionId ? { sessionScoped: true } : {}),
+    ...(reviewRepeatSchema.safeParse(payload.repeat).data ? { repeat: reviewRepeatSchema.safeParse(payload.repeat).data } : {}),
   }
 }
 
@@ -1019,6 +1021,7 @@ export function usePendingRequests({
           ruleOutcomes: review.ruleOutcomes,
           ruleProposal: review.ruleProposal,
           sessionScoped: review.sessionScoped,
+          repeat: review.repeat,
           onComplete: handleProxyReviewComplete,
         })
       }

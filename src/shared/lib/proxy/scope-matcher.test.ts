@@ -347,6 +347,17 @@ describe('matchScopes', () => {
     const result = matchScopes('gmail', 'GET', '/gmail/v1/unknown/path')
     expect(result.endpointDescription).toBeUndefined()
   })
+
+  it('endpoint: names the one winning catalog entry', () => {
+    expect(matchScopes('gmail', 'POST', '/gmail/v1/users/me/messages/m1/modify').endpoint).toBe('POST /gmail/v1/users/*/messages/*/modify')
+  })
+
+  it('endpoint: none for a GraphQL tie the body narrows, as past approvals carry no body', () => {
+    const body = new TextEncoder().encode(JSON.stringify({ query: 'mutation { issueDelete(id: "1") { success } }' })).buffer as ArrayBuffer
+    const result = matchScopes('linear', 'POST', '/graphql', undefined, body)
+    expect(result.endpointDescription).toBe('Mutation: issueDelete - Delete an issue')
+    expect(result.endpoint).toBeUndefined()
+  })
 })
 
 describe('isValidApiScope', () => {
