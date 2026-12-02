@@ -45,6 +45,7 @@ vi.mock('./teams-api', async importOriginal => {
 vi.mock('../agent-actor', async importOriginal => ({
   ...await importOriginal<typeof import('../agent-actor')>(),
   agents: { require: async () => ({
+    config: { read: async () => ({ doc: null, revision: 0 }) },
     files: { getDoc: microsoft.getDoc, putDoc: microsoft.putDoc, readSized: microsoft.readSized },
     container: { fetch: microsoft.containerFetch, status: microsoft.containerStatus },
     sessions: { register: vi.fn(), updateMetadata: vi.fn() },
@@ -127,6 +128,29 @@ async function savedCards(id = chatId) {
     .where(eq(chatIntegrationSessions.externalChatId, id)).get()
   return teamsSessionCards.parse(JSON.parse(session?.raw ?? '{}').cards ?? {})
 }
+
+it('separately confirms an external installation and its first successful reply to an authenticated sender', async () => {
+  const provisionedApp = { app: { id: app }, directoryId: 'directory', name: 'Gamut', iconSet: true,
+    installMode: 'external' as const, publicationStatus: 'published' as const, installed: false, roundTripVerified: false,
+    installUrl: 'https://teams.microsoft.com/l/app/catalog-id' }
+  const saved = { ...config, provisionedApp }
+  await db.update(chatIntegrations).set({ config: JSON.stringify(saved) }).where(eq(chatIntegrations.id, record.id)).run()
+  connector = await open(saved)
+  const status = async () => {
+    const row = await db.select({ config: chatIntegrations.config }).from(chatIntegrations).where(eq(chatIntegrations.id, record.id)).get()
+    return JSON.parse(row!.config).provisionedApp
+  }
+  await connector.acceptActivity({ ...activity, recipient: { id: '28:' + crypto.randomUUID() } })
+  expect(await status()).toMatchObject({ installed: false, roundTripVerified: false })
+  await connector.acceptActivity({ ...activity, type: 'installationUpdate', action: 'add' })
+  expect(await status()).toMatchObject({ installed: true, roundTripVerified: false })
+  await connector.acceptActivity(activity)
+  microsoft.send.mockRejectedValueOnce(new Error('offline'))
+  await expect(connector.sendMessage(chatId, { text: 'reply' })).rejects.toThrow('offline')
+  expect((await status()).roundTripVerified).toBe(false)
+  await connector.sendMessage(chatId, { text: 'reply' })
+  expect(await status()).toMatchObject({ installed: true, roundTripVerified: true })
+})
 
 describe('Teams visuals in agent replies', () => {
   const png = (width: number, height: number) => PNG.sync.write(new PNG({ width, height }))

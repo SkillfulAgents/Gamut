@@ -10,7 +10,7 @@ const teamsPackageInput = z.object({
   version: teamsPackageVersionSchema,
 })
 
-/** Both IDs come from the same manual bot registration so downloading the ZIP again updates the same app. */
+/** The bot and manifest share a stable ID for both manual setup and directory provisioning. */
 export function teamsManifest(input: z.input<typeof teamsPackageInput>) {
   const { appId, name, description, version } = teamsPackageInput.parse(input)
   const summary = description?.trim() || `Work with ${name} in Microsoft Teams.`
@@ -32,5 +32,19 @@ export function teamsManifest(input: z.input<typeof teamsPackageInput>) {
     icons: { color: 'color.png', outline: 'outline.png' },
     accentColor: '#5455A8',
     bots: [{ botId: appId, scopes: ['personal', 'team', 'groupChat'], supportsFiles: true }],
+  }
+}
+
+export interface TeamsAppIcons {
+  color: Uint8Array
+  outline: Uint8Array
+}
+
+/** The exact same package entries go to a manual download and to the tenant app catalog. */
+export function teamsPackageFiles(input: z.input<typeof teamsPackageInput>, icons: TeamsAppIcons) {
+  return {
+    'manifest.json': new TextEncoder().encode(JSON.stringify(teamsManifest(input), null, 2)),
+    'color.png': icons.color,
+    'outline.png': icons.outline,
   }
 }

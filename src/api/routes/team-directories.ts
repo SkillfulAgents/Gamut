@@ -6,7 +6,7 @@
 import { Hono, type Context } from 'hono'
 import { html } from 'hono/html'
 import { z } from 'zod'
-import { inArray } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { Authenticated, IsAdmin } from '../middleware/auth'
 import { db } from '@shared/lib/db'
 import { user } from '@shared/lib/db/schema'
@@ -20,6 +20,7 @@ import {
   deleteDirectoryConnection,
   getDirectoryConnection,
   listDirectoryConnections,
+  readDirectoryCredentials,
   saveDirectoryConnection,
   type DirectoryConnection,
 } from '@shared/lib/team-directory/store'
@@ -35,12 +36,16 @@ import {
   directoryAppCleanup,
   directoryInstallOutcome,
   startDirectoryAppConnect,
+  startProvisioningAuthorization,
 } from '@shared/lib/team-directory/directory-app'
 import { resolvePublicAppBaseUrl } from '@shared/lib/agent-integrations/app-link'
 import { captureException } from '@shared/lib/error-reporting'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
+import directoryInvites from './directory-invites'
+import { directoryInvitePath } from '@shared/lib/team-directory/invite-schema'
 
 const router = new Hono()
+router.route('/invites', directoryInvites)
 
 const CALLBACK_PATH = '/api/team-directories/install/callback'
 
@@ -82,6 +87,15 @@ router.get('/install/callback', async (c) => {
 
 router.use('*', Authenticated(), IsAdmin())
 
+router.get('/invite-link/:userId', async (c) => {
+  const invited = await db.select({ id: user.id }).from(user)
+    .where(and(eq(user.id, c.req.param('userId')), eq(user.status, 'invited'))).get()
+  if (!invited) return c.json({ error: 'This invitation has already been claimed or removed.' }, 404)
+  const base = await resolvePublicAppBaseUrl()
+  if (!base) return c.json({ error: 'Configure the public Gamut URL to share invitation links.' }, 400)
+  return c.json({ url: base + directoryInvitePath(invited.id) })
+})
+
 const connectBodySchema = z.object({
   provider: z.string().min(1),
   credentials: z.record(z.string(), z.unknown()),
@@ -101,8 +115,12 @@ async function views(connections: DirectoryConnection[]): Promise<TeamDirectoryV
   const creators = creatorIds.length
     ? new Map((await db.select({ id: user.id, name: user.name }).from(user).where(inArray(user.id, creatorIds)).all()).map((row) => [row.id, row.name]))
     : new Map<string, string>()
-  return connections.map((connection) => {
+  return Promise.all(connections.map(async (connection): Promise<TeamDirectoryView> => {
     const provider = getDirectoryProvider(connection.provider)
+    const describe = provider?.invitationMessages
+    const invitationMessages = describe
+      ? await readDirectoryCredentials(connection).then(({ credentials }) => describe(credentials))
+        .catch(() => ({ enabled: false, description: 'Reconnect the directory to restore invitation messages.' })) : undefined
     return {
       id: connection.id,
       provider: connection.provider,
@@ -112,9 +130,10 @@ async function views(connections: DirectoryConnection[]): Promise<TeamDirectoryV
       errorMessage: provider ? connection.errorMessage : 'This version of the app cannot read this directory.',
       connectedBy: connection.createdByUserId ? creators.get(connection.createdByUserId) ?? null : null,
       connectedAt: connection.createdAt.getTime(),
+      ...(invitationMessages ? { invitationMessages } : {}),
       ...(provider?.provisioning ? { provisioning: { status: connection.provisioningStatus, error: connection.provisioningError } } : {}),
     }
-  })
+  }))
 }
 
 /** Parses a connect form against its provider and verifies it with the provider. */
@@ -134,7 +153,7 @@ router.get('/', async (c) => {
     providers: listDirectoryProviders().map((provider): DirectoryProviderView => ({
       ...provider.info,
       ...(provider.provisioning
-        ? { provisioning: { ...provider.provisioning.info, ...(connectsWithProvisioning(provider, callback) ? { connectsDirectory: true } : {}) } }
+        ? { provisioning: { ...provider.provisioning.info, ...(provider.provisioning.authorization && callback ? { authorizationCallbackUrl: callback } : {}), ...(connectsWithProvisioning(provider, callback) ? { connectsDirectory: true } : {}) } }
         : {}),
     })),
     directories: await views(await listDirectoryConnections()),
@@ -205,6 +224,15 @@ router.post('/:id/refresh', async (c) => {
   const result = await listDirectoryNow(connection)
   const [view] = await views([(await getDirectoryConnection(connection.id)) ?? connection])
   return c.json(result.ok ? { ok: true, userCount: result.users.length, directory: view } : { ok: false, error: result.error, directory: view })
+})
+
+router.post('/:id/provisioning/authorize', async (c) => {
+  const input = z.object({ credentials: z.record(z.string(), z.unknown()) }).parse(await c.req.json())
+  const directory = await getDirectoryConnection(c.req.param('id'))
+  if (!directory) return c.json({ error: 'Directory not found' }, 404)
+  const redirectUrl = await callbackUrl(c)
+  if (!redirectUrl) throw new DirectoryConnectError('Configure a public app URL for the authorization callback.')
+  return c.json(await startProvisioningAuthorization(directory, input.credentials, redirectUrl, isAuthMode() ? getCurrentUserId(c) : null))
 })
 
 // POST /api/team-directories/:id/provisioning - Adds (or replaces) the credentials

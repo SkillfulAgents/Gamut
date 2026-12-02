@@ -41,6 +41,11 @@ export interface TeamDirectory {
   listUsers(): Promise<DirectoryUser[]>
   /** Sends a person a message outside Gamut (a Slack DM). Absent when the provider cannot. */
   notifyUser?(user: DirectoryUser, message: DirectoryMessage): Promise<void>
+  /** Verifies which directory member is claiming an invitation in the browser. */
+  inviteIdentity?: {
+    authorizationUrl(input: { redirectUrl: string; state: string; challenge: string; email: string }): string
+    verify(input: { redirectUrl: string; state: string; verifier: string; code: string }): Promise<{ tenantId: string; remoteId: string }>
+  }
 }
 
 /** A field of a provider's connect form. */
@@ -49,6 +54,8 @@ export interface DirectoryCredentialField {
   label: string
   placeholder?: string
   /** Rendered as a password input. */
+  optional?: boolean
+  choices?: { value: string; label: string }[]
   secret?: boolean
 }
 
@@ -84,6 +91,10 @@ export interface StoredDirectoryConnection<C> {
  */
 export interface TeamDirectoryProvider<C = unknown> {
   info: DirectoryProviderInfo
+  /** An invitation from this provider requires its verified identity before an account is linked. */
+  requiresInviteIdentity?: true
+  /** Optional notification setup advertised separately from search and agent creation. No network request. */
+  invitationMessages?(credentials: C): { enabled: boolean; description: string }
   /** What the connect form posts; stored sealed. */
   credentialsSchema: z.ZodType<C>
   /**
@@ -105,6 +116,8 @@ export interface TeamDirectoryProvider<C = unknown> {
 export interface AgentIdentityProvisioning<P> {
   /** The agent integration provider whose apps this creates: 'slack'. */
   integrationProvider: string
+  /** Required agent role to create or manage resources with this directory's credentials. Defaults to the integration's management role. */
+  managementAccess?: 'owner' | 'user'
   /** The form for its credentials, drawn as the directory's own is. */
   info: Omit<DirectoryProviderInfo, 'id' | 'label'>
   credentialsSchema: z.ZodType<P>
@@ -128,6 +141,11 @@ export interface AgentIdentityProvisioning<P> {
    * agents' apps are (`AgentIdentityProvisioner.deleteApp`).
    */
   directoryApp?: DirectoryAppProvisioning<P>
+  /** An existing directory authorizes app management in the provider's browser. */
+  authorization?: {
+    authorize(input: unknown, directory: StoredDirectoryConnection<unknown>, redirectUrl: string): Promise<{ url: string; context: unknown }>
+    complete(context: unknown, code: string, redirectUrl: string): Promise<P>
+  }
   /**
    * The provider's install page returns only to HTTPS addresses (Slack). The
    * host then offers `directoryApp` only on an HTTPS public URL, and checks
@@ -159,6 +177,7 @@ export interface AgentAppIdentity {
   backgroundColor?: string
   /** A square PNG of at least 512px: the agent's avatar. */
   icon?: Uint8Array
+  outlineIcon?: Uint8Array
 }
 
 /**
@@ -167,7 +186,17 @@ export interface AgentAppIdentity {
  */
 export type ProvisionedAppRecord = Record<string, unknown>
 
+export type AppPublicationStatus = 'submitted' | 'published' | 'rejected'
+export interface ProvisioningOperation {
+  id: string
+  record: ProvisionedAppRecord
+  save(record: ProvisionedAppRecord): Promise<void>
+}
+
 export interface CreatedAgentApp {
+  /** External installs are confirmed by the provider's installation events. */
+  installMode?: 'external'
+  publicationStatus?: AppPublicationStatus
   app: ProvisionedAppRecord
   /** Config fields the integration's runtime needs from the app (Slack's signing secret). */
   config: Record<string, unknown>
@@ -182,12 +211,13 @@ export interface CreatedAgentApp {
 }
 
 export interface AgentIdentityProvisioner {
-  createApp(input: AgentAppIdentity & { webhookUrl: string; redirectUrl: string }): Promise<CreatedAgentApp>
+  createApp(input: AgentAppIdentity & { webhookUrl: string; redirectUrl: string; operation?: ProvisioningOperation }): Promise<CreatedAgentApp>
+  getPublicationStatus?(app: ProvisionedAppRecord): Promise<AppPublicationStatus>
   /** Finishes the install the person approved; returns the config fields that connect the integration (Slack's bot token). */
   completeInstall(app: ProvisionedAppRecord, code: string, redirectUrl: string): Promise<Record<string, unknown>>
   deleteApp(app: ProvisionedAppRecord): Promise<void>
   /** Renames the app (name and handle) and sets a new icon; what is absent stays. */
-  updateApp(app: ProvisionedAppRecord, input: Partial<AgentAppIdentity>): Promise<{ iconSet?: boolean }>
+  updateApp(app: ProvisionedAppRecord, input: Partial<AgentAppIdentity>): Promise<{ iconSet?: boolean; app?: ProvisionedAppRecord; publicationStatus?: AppPublicationStatus }>
 }
 
 /** Provisioning credentials that can't be renewed: an admin must add new ones. */

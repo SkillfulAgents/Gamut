@@ -27,7 +27,10 @@ export async function agentAppIcon(agent: AppIconAgent): Promise<Blob> {
 
 /** The agent's app icon as a base64 PNG, to send to the host (which uploads it to an app a directory created). */
 export async function agentAppIconBase64(agent: AppIconAgent): Promise<string> {
-  const bytes = new Uint8Array(await (await agentAppIcon(agent)).arrayBuffer())
+  return pngBase64(new Uint8Array(await (await agentAppIcon(agent)).arrayBuffer()))
+}
+
+export function pngBase64(bytes: Uint8Array): string {
   let binary = ''
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   return btoa(binary)

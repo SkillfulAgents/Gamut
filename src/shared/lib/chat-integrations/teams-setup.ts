@@ -18,7 +18,9 @@ export const teamsSetup: IntegrationProviderSetup = {
     await testTeamsCredentials(teamsConfigSchema.parse(input))
     return { valid: true }
   },
-  async prepare(input) {
+  async prepare(input, context) {
+    // The directory creates the bot credentials. Never accept a client-supplied identity or relay here.
+    if (context.provisioning) return { config: {}, relay: true, status: 'active' }
     const config = teamsConfigSchema.parse(withoutHostOwnedConfig('teams', inputSchema.parse(input)))
     await testTeamsCredentials(config)
     if (config.deliveryMode === 'socket') return { config }

@@ -22,7 +22,15 @@ export function toPublicAgentIntegration(row: AgentIntegrationRecord): PublicAge
     const serialized = provider.serialize(row)
     // The manager pauses with a reason only when a person must reconnect; a person's own pause has none.
     const reconnectRequired = serialized.reconnectRequired || (row.status === 'paused' && !!row.errorMessage)
-    return { ...serialized, reconnectRequired, capabilities, managementAccess, ...(provisionedApp ? { provisionedApp } : {}) }
+    return {
+      ...serialized,
+      reconnectRequired,
+      capabilities,
+      managementAccess: provisionedApp?.managementAccess === 'owner' ? 'owner' : managementAccess,
+      ...(provisionedApp ? { provisionedApp } : {}),
+      ...(provisionedApp?.installMode === 'external' && provisionedApp.publicationStatus === 'published'
+        && !provisionedApp.roundTripVerified && { refreshIntervalMs: 5000 }),
+    }
   } catch {
     return { id: row.id, agentSlug: row.agentSlug, provider: row.provider, name: row.name,
       status: publicIntegrationStatus(row), llmProviderId: row.llmProviderId, model: row.model, effort: row.effort, speed: row.speed,

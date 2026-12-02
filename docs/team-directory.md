@@ -1,6 +1,6 @@
 # Team directories
 
-An admin connects a workspace directory (Slack first) in **Settings → Team Directory**. Its people who aren't on Gamut can then be found wherever an agent is shared or a teammate is mentioned, both of which read `GET /api/agents/:id/access/search-users`. The code is in `src/shared/lib/team-directory/`. The ticket is SUP-1563.
+An admin connects a Slack or Microsoft 365 directory in **Settings → Team Directory**. Its people who aren't on Gamut can then be found wherever an agent is shared or a teammate is mentioned, both of which read `GET /api/agents/:id/access/search-users`. The code is in `src/shared/lib/team-directory/`. The original Slack implementation is SUP-1563. The Microsoft 365 directory is SUP-1770.
 
 ## Providers
 
@@ -33,6 +33,16 @@ The rest is the same either way:
   - A user's email counts as verified only when Slack sets `is_email_confirmed`.
 - A 429 is waited out (Retry-After) up to three times.
 - `notifyUser` opens a DM (`conversations.open`) and posts the message there (`chat.postMessage`), escaping `&`, `<` and `>`.
+
+### Microsoft 365
+
+Register a single-tenant Microsoft Entra application. Add the workspace’s public URL followed by `/api/team-directories/invites/callback` to its **Web** redirect URIs. Grant admin consent to the Microsoft Graph **application** permission `User.Read.All`. Enter the tenant ID, client ID and client secret value in **Settings → Team Directory → Microsoft 365**.
+
+People search reads Graph’s paginated users collection and includes enabled human members with a tenant-assigned user principal name. The provider uses the tenant ID and Microsoft user object ID to address the person. Search alone lets owners share agents and mention colleagues.
+
+To deliver invitations in Teams, register a single-tenant Azure Bot with that application's client ID and enable its Microsoft Teams channel. Publish a personal, notification-only Teams app in the organization's app catalog. Set `bots[].botId` and `webApplicationInfo.id` to the Entra client ID and `webApplicationInfo.resource` to the application's resource URI. Enter the published **catalog ID** in the directory connection. Graph returns that ID on publication, or a catalog reader can find it with `GET /v1.0/appCatalogs/teamsApps?$filter=externalId eq '<manifest-id>'`. [Microsoft Graph catalog lookup](https://learn.microsoft.com/en-us/graph/api/appcatalogs-list-teamsapps?view=graph-rest-1.0)
+
+Install the notifier in recipients' personal Teams apps through an installation policy, or grant its Entra application `TeamsAppInstallation.ReadWriteSelfForUser.All` with admin consent. Gamut first opens a personal conversation using the recipient's Entra object ID. When Teams reports a forbidden conversation, Gamut requests installation of that specific notifier for that person and retries opening the conversation before sending. An admin can copy the link from **Settings → Users** if the recipient's Teams policy blocks delivery. [Microsoft’s proactive installation guide](https://learn.microsoft.com/en-us/microsoftteams/platform/graph-api/proactive-bots-and-messages/graph-proactive-bots-and-messages)
 
 ## Storage
 
@@ -116,17 +126,18 @@ Other cases:
 
 Someone who isn't on Gamut yet becomes a real `user` row with `status: 'invited'` the first time someone shares an agent with, or mentions, them (`invited-users.ts`). Browsing a directory writes nothing.
 
-- **The row.** It is named by a verified, lowercased email, has no account (so nobody can sign in as it), `emailVerified: false` until they join, and records `invitedByUserId` and the directory person (`directory_provider`, `directory_tenant_id`, `directory_remote_id`). If the email already has a row of any status, that row is used. Two concurrent invites land on one row (`insert … on conflict do nothing`, then read by email).
+- **The row.** It is named by a verified, lowercased email, has no account (so nobody can sign in as it), `emailVerified: false` until they join, and records `invitedByUserId` and the directory person (`directory_provider`, `directory_tenant_id`, `directory_remote_id`). An existing user row is reused. An identity-bound invitation may reuse a pending row only when provider, tenant and remote user ID all match. Two concurrent invites land on one row (`insert … on conflict do nothing`, then read by email).
 - **Everything else is unchanged.** `agent_acl`, mention chips and `notifications` key on `user.id`, so access granted and mentions made before they join are simply there when they do.
 - **Sharing.** `POST /agents/:id/access` takes `{ directoryRef, role }` as well as `{ userId, role }`. The mention menu calls `POST /agents/:id/access/invitees { directoryRef }` when a directory person is picked, so the chip names a user id like any other; the share dialog that follows passes `notify: false`, because the mention tells them itself.
-- **Telling them.** A share or a mention of an invited user sends a DM through the directory they came from (`notifyInvitedUser`), when it has `notifyUser`, with a link that opens sign-up with their email filled in (`/?join=<email>`). With no channel nothing is sent; the notification still waits in Gamut. There is no email sender (self-hosted has no SMTP), so email is not a channel yet.
+- **Telling them.** A share or a mention of an invited user sends a DM through the directory they came from (`notifyInvitedUser`), when it has `notifyUser`, with a link to join. An identity-bound invite opens the directory verification below. Other invitations open sign-up with the email filled in (`/?join=<email>`). With no channel nothing is sent; the notification still waits in Gamut. There is no email sender (self-hosted has no SMTP), so email is not a channel yet.
 
 ### Claiming
 
 `auth/claim-invited-user.ts`. The status flip is the claim (`update … where status = 'invited'`), so of two racing sign-ins one claims. A claim sets the role (the Platform role on a platform-controlled deployment, else the default role), applies admin approval when it is on (banned, pending approval, as a new member would be), sets `emailVerified` when they signed in with SSO (the provider vouched for the address), adds them to the Team Brain, and refreshes their agents' rosters.
 
+- **Directory identity.** A provider can require verification before an invited user can link an account. For Microsoft 365, the invite link opens tenant-specific Entra authorization with PKCE and a nonce. The signed ID token must match the client ID, tenant and invited user object ID. A short-lived, HTTP-only browser cookie then authorizes a normal Gamut signup or SSO account link for that single invitation. Both account-creation paths check the proof before writing. The workspace's usual signup and approval policies still apply.
 - **SSO (OIDC, Google, Platform).** Better Auth links the login to the row by email (implicit linking). Linking fires no `user.create`, so the claim runs in `databaseHooks.account.create.after`. On a Platform sign-in that hook still runs inside the request's role context (`platform-role.ts`), which is how the Platform role reaches a linked row. An existing *active* user who links Platform keeps their role, as before.
-- **Sign-up.** An email sign-up with an invited address claims the row instead of making a user. The enforcement middleware (`api/middleware/auth-enforcement.ts`) finds the invited row by email. It lets the sign-up through while sign-ups are invitation-only or limited to domains (the share was their invitation), but not while they are closed, which a platform-controlled deployment always is. `invited-sign-up.ts` then adds the credential account in one conditional statement (only while the row is invited and has none), claims, and signs in as Better Auth's sign-up would have. Owning the address isn't checked, as for any sign-up here: email verification is a separate, app-wide matter. The sign-in page opens on sign-up from the DM's link, even where sign-up is otherwise invitation-only.
+- **Sign-up.** An email sign-up with an invited address claims the row instead of making a user. The enforcement middleware (`api/middleware/auth-enforcement.ts`) finds the invited row by email. It lets the sign-up through while sign-ups are invitation-only or limited to domains (the share was their invitation), but not while they are closed, which a platform-controlled deployment always is. `invited-sign-up.ts` then adds the credential account in one conditional statement (only while the row is invited and has none), claims, and signs in as Better Auth's sign-up would have. For providers with ordinary email invitations, email verification follows the app-wide signup policy. The sign-in page opens on sign-up from the DM's link, even where sign-up is otherwise invitation-only.
 - The user-create hooks skip invited rows; invited rows are made outside Better Auth anyway.
 
 ### Not members yet
@@ -154,17 +165,17 @@ They are sealed on the directory's row, apart from its own (`provisioning_creden
 2. **Create.** The setup form posts the usual input with `provision: { directoryId, name, description?, backgroundColor?, icon? }`. `icon` is the agent's avatar as a base64 PNG, rendered by the browser as for the manual "Download icon".
    - `prepareIntegrationSetup` takes `provision` out of what the provider sees. It requires webhooks.
    - It mints the relay endpoint, then has the provisioner create the app with that webhook URL and the host's OAuth callback.
-   - It updates the endpoint's signature check with the app's secret.
-   - It stores the provider's fields (Slack's `signingSecret`) and `provisionedApp` (`agent-integrations/provisioned-app.ts`, host-owned). The installation waits, `disconnected`.
-   - If anything fails, the app and the endpoint are undone.
-3. **Install.** `POST /:integrationId/authorize` on an installation with an uninstalled `provisionedApp` returns the provider's install URL with a one-time `state`, held in the strong AppState namespace `oauth:agent-app-install` for 30 minutes.
+   - It configures the relay to verify the app’s incoming requests.
+   - It stores the provider's fields (Slack's `signingSecret`) and `provisionedApp` (`agent-integrations/provisioned-app.ts`, host-owned). A Slack installation waits for authorization in the `disconnected` state. A Teams installation starts listening for authenticated installation and message events.
+   - An interrupted Teams request retains its endpoint and app so the owner can resume setup. The Slack flow releases the resources if creating the integration fails.
+3. **Install.** `POST /:integrationId/authorize` opens the published catalog app for a Teams installation. For Slack it returns the install URL with a one-time `state`, held in the strong AppState namespace `oauth:agent-app-install` for 30 minutes.
    - The callback consumes the state, then exchanges the code (Slack's `oauth.v2.access`) and writes the result (Slack's `botToken`). The installation goes `active`, and the host resumes it.
    - A replayed callback finds no state.
    - Installing with no click at all needs Slack's partner-only `managed_apps:install`.
 4. **Rename and icon.** `POST /:integrationId/app { name?, icon? }`. For Slack, this exports the manifest, changes `display_information.name` and `bot_user.display_name`, and updates it. `apps.icon.set` sets the icon. An icon that fails at creation leaves `iconSet: false`, and the integration page offers "Set icon".
 5. **Delete.** Deleting the installation deletes its app (`cleanupIntegrationResource`).
 
-The client sees `provisionedApp` as `{ directoryId, installed, name, iconSet, settingsUrl? }`, never the app's secrets. The integration page's **App** card (`provisioned-app-card.tsx`) is the same for every provider.
+The client receives `directoryId`, `installed`, `name`, `iconSet` and an optional settings URL. An externally installed app also reports its publication status and whether the provider accepted a reply to an authenticated sender. The integration page's **App** card (`provisioned-app-card.tsx`) is the same for every provider.
 
 ### Slack specifics
 
@@ -175,3 +186,14 @@ The client sees `provisionedApp` as `{ directoryId, installed, name, iconSet, se
 - **Limits.** The Manifest API is marked beta. `apps.manifest.create` and `apps.icon.set` are Tier 1 (about one a minute); apps are made one at a time from the setup form, so there is no queue yet.
 - **Apps made by hand** have only a bot token, and Slack has no API for a bot to rename itself. The connector records the app's id (`auth.test` → `bots.info`, host-owned `appId`), and the integration page links to the app's settings in Slack instead.
 
+
+
+### Microsoft Teams traditional apps
+
+For app creation, grant the Microsoft 365 directory application the Graph application permission `Application.ReadWrite.OwnedBy` with tenant admin consent. Register `Microsoft.BotService` in the chosen Azure subscription and give the directory application permissions to manage Azure Bot resources in the designated resource group. Enter that group and subscription under **Settings → Team Directory → Agent apps**. Register the Web redirect URI shown there on the same Entra application. [Entra application upsert](https://learn.microsoft.com/en-us/graph/api/application-upsert?view=graph-rest-1.0)
+
+The publishing account signs in once with delegated catalog access. Direct publication uses `AppCatalog.ReadWrite.All` and a Teams administrator. Submission uses `AppCatalog.Submit` and leaves the package pending administrator review. Gamut requests `offline_access` to renew the grant. A directory configured for people search alone offers the manual Teams wizard. [Microsoft Graph catalog publication](https://learn.microsoft.com/en-us/graph/api/teamsapp-publish?view=graph-rest-1.0)
+
+A directory-created Teams app uses a single-tenant Entra application and service principal, an Azure Bot with the Teams channel enabled, and the same branded package as a manually configured agent. Each creation has a request ID bound to the agent and directory. The host keeps the original request, relay binding and provider checkpoints sealed in an `app_records` row while creation is in progress. An AppState lease coordinates attempts. The relay starts with a private verification key and switches to Microsoft verification for the assigned app and tenant before the runtime listens. Committing the integration retires the checkpoint.
+
+Pending setups return their original request ID when the wizard reopens. Editing or reconnecting the directory resumes the same app. After catalog approval, the native install link uses the organization catalog ID. A verified installation event or inbound message confirms installation. A successful outgoing message to a conversation learned from an authenticated inbound message confirms a round trip.

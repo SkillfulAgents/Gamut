@@ -22,7 +22,8 @@ import { chatIntegrations, teamDirectories } from '@shared/lib/db/schema'
 import { appState, defineLease, defineNamespace, digestKeyPart } from '@shared/lib/app-state'
 import { captureException } from '@shared/lib/error-reporting'
 import { IntegrationSetupError } from '@shared/lib/agent-integrations/setup-types'
-import { provisionedAppConfigSchema, type ProvisionedAppConfig } from '@shared/lib/agent-integrations/provisioned-app'
+import { provisionedAppConfigSchema, publicProvisionedApp, type PublicProvisionedApp, type ProvisionedAppConfig } from '@shared/lib/agent-integrations/provisioned-app'
+import { pendingAppRequest } from './app-creation'
 import { openDirectoryCredentials, sealDirectoryCredentials } from './credentials'
 import { getDirectoryProvider } from './registry'
 import { getDirectoryConnection, listDirectoryConnections, type DirectoryConnection } from './store'
@@ -30,6 +31,7 @@ import {
   DirectoryConnectError,
   ProvisioningCredentialsError,
   type AgentAppIdentity,
+  type ProvisioningOperation,
   type AgentIdentityProvisioner,
   type AgentIdentityProvisioning,
 } from './types'
@@ -60,6 +62,7 @@ export async function saveProvisioningCredentials(
   connection: Pick<DirectoryConnection, 'id' | 'provider' | 'tenantId'>,
   credentials: unknown,
   app?: { directoryApp: string; replacing: string | null },
+  expected?: { revision: number; provisioningRevision: number },
 ): Promise<boolean> {
   return changesOf(await db.update(teamDirectories).set({
     provisioningCredentials: await sealDirectoryCredentials(sealedAs(connection), connection.tenantId, credentials),
@@ -70,6 +73,7 @@ export async function saveProvisioningCredentials(
     updatedAt: new Date(),
   }).where(and(
     eq(teamDirectories.id, connection.id),
+    ...(expected ? [eq(teamDirectories.revision, expected.revision), eq(teamDirectories.provisioningRevision, expected.provisioningRevision)] : []),
     ...(app ? [app.replacing === null ? isNull(teamDirectories.directoryApp) : eq(teamDirectories.directoryApp, app.replacing)] : []),
   )).run()) > 0
 }
@@ -80,6 +84,7 @@ export async function connectProvisioning(directoryId: string, input: unknown): 
   if (!connection) throw new DirectoryConnectError('Directory not found')
   const provisioning = provisioningOf(connection)
   if (!provisioning) throw new DirectoryConnectError('This directory can’t create agents’ apps.')
+  if (provisioning.authorization) throw new DirectoryConnectError('Sign in to authorize agent apps for this directory.')
   await saveProvisioningCredentials(connection, await provisioning.verify(provisioning.credentialsSchema.parse(input), connection))
   return (await getDirectoryConnection(directoryId))!
 }
@@ -123,7 +128,7 @@ async function saveRotated(loaded: LoadedProvisioning, credentials: unknown): Pr
   }).where(and(eq(teamDirectories.id, loaded.connection.id), eq(teamDirectories.provisioningRevision, loaded.revision))).run()) > 0
 }
 
-async function markNeedsReconnect(loaded: LoadedProvisioning, message: string): Promise<void> {
+async function markNeedsReconnect(loaded: Pick<LoadedProvisioning, 'connection' | 'revision'>, message: string): Promise<void> {
   await db.update(teamDirectories).set({ provisioningStatus: 'needs_reconnect', provisioningError: message, updatedAt: new Date() })
     .where(and(eq(teamDirectories.id, loaded.connection.id), eq(teamDirectories.provisioningRevision, loaded.revision))).run()
 }
@@ -183,17 +188,18 @@ export async function rotateAllProvisioning(): Promise<void> {
 }
 
 /** The provisioner of a directory, with credentials rotated first when they are due. */
-export async function provisionerFor(directoryId: string): Promise<{ provisioner: AgentIdentityProvisioner; connection: DirectoryConnection }> {
+export async function provisionerFor(directoryId: string): Promise<{ provisioner: AgentIdentityProvisioner; connection: DirectoryConnection; revision: number }> {
   let loaded = await loadProvisioning(directoryId)
   if (loaded?.provisioning.needsRotation?.(loaded.credentials, Date.now())) {
-    await rotateProvisioning(directoryId)
+    const outcome = await rotateProvisioning(directoryId)
+    if (outcome === 'failed') throw new IntegrationSetupError('The directory could not renew its app credentials. Retry in a moment.')
     loaded = await loadProvisioning(directoryId)
   }
   if (!loaded) throw new IntegrationSetupError('The team directory that created this app can’t manage it any more. Ask an admin to check Settings → Team Directory.')
   if (loaded.connection.provisioningStatus !== 'active') {
     throw new IntegrationSetupError(`The ${loaded.connection.tenantName} directory can’t create or change apps until an admin adds a new token for it under Settings → Team Directory → Agent apps.`)
   }
-  return { provisioner: loaded.provisioning.open(loaded.credentials), connection: loaded.connection }
+  return { provisioner: loaded.provisioning.open(loaded.credentials), connection: loaded.connection, revision: loaded.revision }
 }
 
 // ── Finding a provisioner ───────────────────────────────────────────
@@ -202,19 +208,45 @@ export interface ProvisioningOffer {
   directoryId: string
   /** The workspace the app is created in. */
   workspace: string
+  pendingRequestId?: string
+  needsReconnect?: boolean
+}
+
+export async function directoryAppRequiresOwner(directoryId: string): Promise<boolean> {
+  const connection = await getDirectoryConnection(directoryId)
+  return !!connection && provisioningOf(connection)?.managementAccess === 'owner'
 }
 
 /** A connected directory that can create apps for `integrationProvider` now. Any agent owner may use it. */
-export async function findProvisioner(integrationProvider: string): Promise<ProvisioningOffer | null> {
+export async function findProvisioner(integrationProvider: string, agentSlug?: string, isAgentOwner = true): Promise<ProvisioningOffer | null> {
+  let active: ProvisioningOffer | null = null
   for (const connection of await listDirectoryConnections()) {
-    if (connection.provisioningStatus !== 'active') continue
-    if (provisioningOf(connection)?.integrationProvider !== integrationProvider) continue
-    return { directoryId: connection.id, workspace: connection.tenantName }
+    const provisioning = provisioningOf(connection)
+    if (provisioning?.integrationProvider !== integrationProvider || (provisioning.managementAccess === 'owner' && !isAgentOwner)) continue
+    const offer = { directoryId: connection.id, workspace: connection.tenantName }
+    const pendingRequestId = agentSlug && await pendingAppRequest(agentSlug, integrationProvider, connection.id)
+    if (pendingRequestId) return { ...offer, pendingRequestId, ...(connection.provisioningStatus !== 'active' && { needsReconnect: true }) }
+    if (!active && connection.provisioningStatus === 'active') active = offer
   }
-  return null
+  return active
 }
 
 // ── Apps ────────────────────────────────────────────────────────────
+
+/** Provider grant failures affect only the revision that failed. A concurrent reconnect wins. */
+async function withProvisioner<T>(directoryId: string, run: (provisioner: AgentIdentityProvisioner, connection: DirectoryConnection) => Promise<T>): Promise<T> {
+  const loaded = await provisionerFor(directoryId)
+  try {
+    return await run(loaded.provisioner, loaded.connection)
+  } catch (error) {
+    if (error instanceof ProvisioningCredentialsError) {
+      await markNeedsReconnect(loaded, error.message)
+      throw new IntegrationSetupError(error.message)
+    }
+    if (error instanceof DirectoryConnectError) throw new IntegrationSetupError(error.message)
+    throw error
+  }
+}
 
 /**
  * Creates an installation's app, once its webhook URL exists. Returns the
@@ -224,20 +256,27 @@ export async function findProvisioner(integrationProvider: string): Promise<Prov
 export async function createAgentApp(input: {
   directoryId: string
   integrationProvider: string
+  operation?: ProvisioningOperation
   identity: AgentAppIdentity
   webhookUrl: string
   redirectUrl: string
 }): Promise<{ config: Record<string, unknown>; verification?: VerificationProfile; release(): Promise<void> }> {
-  const { provisioner, connection } = await provisionerFor(input.directoryId)
-  if (provisioningOf(connection)?.integrationProvider !== input.integrationProvider) {
-    throw new IntegrationSetupError('This directory can’t create apps for this integration.')
-  }
-  const created = await provisioner.createApp({ ...input.identity, webhookUrl: input.webhookUrl, redirectUrl: input.redirectUrl })
+  const { created, managementAccess } = await withProvisioner(input.directoryId, async (provisioner, connection) => {
+    if (provisioningOf(connection)?.integrationProvider !== input.integrationProvider) {
+      throw new IntegrationSetupError('This directory can’t create apps for this integration.')
+    }
+    const created = await provisioner.createApp({ ...input.identity, webhookUrl: input.webhookUrl, redirectUrl: input.redirectUrl,
+      ...(input.operation && { operation: input.operation }) })
+    return { created, managementAccess: provisioningOf(connection)?.managementAccess }
+  })
   const provisionedApp: ProvisionedAppConfig = provisionedAppConfigSchema.parse({
     directoryId: input.directoryId,
+    ...(managementAccess && { managementAccess }),
     app: created.app,
     installUrl: created.installUrl,
     installed: false,
+    ...(created.installMode && { installMode: created.installMode, roundTripVerified: false }),
+    ...(created.publicationStatus && { publicationStatus: created.publicationStatus }),
     name: input.identity.name,
     iconSet: created.iconSet,
     ...(created.settingsUrl ? { settingsUrl: created.settingsUrl } : {}),
@@ -283,13 +322,43 @@ async function rewriteIntegrationConfig(
   for (let attempt = 0; attempt < 8; attempt++) {
     const row = await db.select({ config: chatIntegrations.config }).from(chatIntegrations).where(eq(chatIntegrations.id, integrationId)).get()
     if (!row) throw new IntegrationSetupError('This integration was deleted.', 404)
-    const next = change(z.record(z.string(), z.unknown()).parse(JSON.parse(row.config)))
+    const current = z.record(z.string(), z.unknown()).parse(JSON.parse(row.config))
+    const next = change(current)
+    if (next === current && Object.keys(columns).length === 0) return
     const written = changesOf(await db.update(chatIntegrations)
       .set({ config: JSON.stringify(next), ...columns, updatedAt: new Date() })
       .where(and(eq(chatIntegrations.id, integrationId), eq(chatIntegrations.config, row.config))).run())
     if (written) return
   }
   throw new Error('The integration changed concurrently; try again')
+}
+
+/** Installation and a successful reply are separate milestones from a published catalog entry. */
+export async function confirmExternalAgentApp(integrationId: string, roundTrip: boolean): Promise<void> {
+  await rewriteIntegrationConfig(integrationId, config => {
+    const app = provisionedAppConfigSchema.parse(config.provisionedApp)
+    if (app.installMode !== 'external' || (app.installed && (!roundTrip || app.roundTripVerified))) return config
+    return { ...config, provisionedApp: { ...app, installed: true, ...(roundTrip && { roundTripVerified: true }) } }
+  })
+}
+
+export async function refreshAgentAppPublication(integration: { id: string; config: string }): Promise<PublicProvisionedApp> {
+  const app = provisionedAppOf(integration.config)
+  if (!app || app.installMode !== 'external') throw new IntegrationSetupError('This app does not use a catalog installation.')
+  const status = await withProvisioner(app.directoryId, async provisioner => {
+    if (!provisioner.getPublicationStatus) throw new IntegrationSetupError('This directory cannot check app publication.')
+    return provisioner.getPublicationStatus(app.app)
+  })
+  let result: PublicProvisionedApp | undefined
+  await rewriteIntegrationConfig(integration.id, config => {
+    const current = provisionedAppConfigSchema.parse(config.provisionedApp)
+    // A rename can publish a newer version while the catalog lookup is in flight.
+    const next = current.publicationStatus === status || JSON.stringify(current.app) !== JSON.stringify(app.app) ? config
+      : { ...config, provisionedApp: { ...current, publicationStatus: status } }
+    result = publicProvisionedApp(next)
+    return next
+  })
+  return result!
 }
 
 const installStates = defineNamespace({
@@ -303,6 +372,12 @@ const installStates = defineNamespace({
 export async function startAgentAppInstall(integration: { id: string; provider: string; config: string }, redirectUrl: string): Promise<{ url: string }> {
   const provisioned = provisionedAppOf(integration.config)
   if (!provisioned) throw new IntegrationSetupError('This integration’s app wasn’t created by Gamut.')
+  if (provisioned.installMode === 'external') {
+    const refreshed = provisioned.publicationStatus === 'published' ? provisioned : await refreshAgentAppPublication(integration)
+    if (refreshed.publicationStatus !== 'published') throw new IntegrationSetupError(refreshed.publicationStatus === 'rejected'
+      ? 'The administrator rejected publication of this app.' : 'The app is waiting for catalog approval.')
+    return { url: provisioned.installUrl }
+  }
   const state = randomBytes(24).toString('base64url')
   await appState().insertIfAbsent(installStates.key(digestKeyPart(state)), { integrationId: integration.id, provider: integration.provider, redirectUrl })
   const url = new URL(provisioned.installUrl)
@@ -339,15 +414,15 @@ export async function completeAgentAppInstall(provider: string, input: { state: 
 }
 
 /** Renames an installation's app and gives it a new icon; what is absent stays. */
-export async function updateAgentApp(integrationId: string, configJson: string, input: Partial<Pick<AgentAppIdentity, 'name' | 'icon'>>): Promise<void> {
+export async function updateAgentApp(integrationId: string, configJson: string, input: Partial<Pick<AgentAppIdentity, 'name' | 'icon' | 'outlineIcon'>>): Promise<void> {
   const provisioned = provisionedAppOf(configJson)
   if (!provisioned) throw new IntegrationSetupError('This app wasn’t created by Gamut, so it can only be renamed in its provider’s settings.')
-  const { provisioner } = await provisionerFor(provisioned.directoryId)
   const name = input.name?.trim()
-  const { iconSet } = await provisioner.updateApp(provisioned.app, { ...(name ? { name } : {}), ...(input.icon ? { icon: input.icon } : {}) })
+  const { iconSet, app, publicationStatus } = await withProvisioner(provisioned.directoryId, provisioner =>
+    provisioner.updateApp(provisioned.app, { ...(name ? { name } : {}), ...(input.icon && { icon: input.icon }), ...(input.outlineIcon && { outlineIcon: input.outlineIcon }) }))
   if (input.icon && iconSet === false) throw new IntegrationSetupError('The icon was not set. Try again in a minute.')
   await rewriteIntegrationConfig(integrationId, (config) => {
     const current = provisionedAppConfigSchema.parse(config.provisionedApp)
-    return { ...config, provisionedApp: { ...current, ...(name ? { name } : {}), ...(iconSet ? { iconSet: true } : {}) } }
+    return { ...config, provisionedApp: { ...current, ...(name ? { name } : {}), ...(iconSet ? { iconSet: true } : {}), ...(app && { app }), ...(publicationStatus && { publicationStatus }) } }
   })
 }

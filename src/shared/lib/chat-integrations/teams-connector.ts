@@ -19,6 +19,9 @@ import type { TeamsConfig } from './config-schema'
 import { describeUnsupportedRequest, splitChatMessage } from './utils'
 import { incomingMessageSchema } from './message-schema'
 import { TeamsApi, TeamsRequestError } from './teams-api'
+import { confirmExternalAgentApp } from '../team-directory/provisioning'
+import { clearCompletedChannel } from '../agent-integrations/finished-setup'
+import { toPublicAgentIntegration } from '../agent-integrations/serialization'
 import { createTeamsSocket } from './teams-socket'
 import { teamsInlineImage } from './teams-inline-image'
 import { NoImageError } from './chat-visuals'
@@ -178,6 +181,21 @@ export class TeamsConnector extends ChatAgentIntegration {
   }
   activeTransport() { return this.isConnected() ? this.relay ? 'relay' as const : 'direct' as const : null }
 
+  private async confirmInstallation(roundTrip = false) {
+    const app = this.config.provisionedApp
+    if (!this.record || app?.installMode !== 'external' || (app.installed && (!roundTrip || app.roundTripVerified))) return
+    try {
+      await confirmExternalAgentApp(this.record.id, roundTrip)
+      const firstInstall = !app.installed
+      app.installed = true
+      if (roundTrip) app.roundTripVerified = true
+      if (firstInstall) clearCompletedChannel(toPublicAgentIntegration({ ...this.record, config: JSON.stringify(this.config) }))
+    } catch (error) {
+      // The provider already accepted the reply. A failed status write must never resend it.
+      captureException(error, { tags: { component: 'teams', operation: 'confirm-app-installation' } })
+    }
+  }
+
   async acceptActivity(raw: unknown): Promise<IntegrationInputResult | InvokeResponse> {
     if (!this.connected) return 'retry'
     const parsed = teamsActivitySchema.safeParse(raw)
@@ -197,6 +215,7 @@ export class TeamsConnector extends ChatAgentIntegration {
       || activity.type === 'conversationUpdate' && activity.membersAdded?.some(member => sameTeamsApp(member.id, activity.recipient.id))
     if (install) {
       if (teamId) await this.store.updateTeam(teamId, { id: teamId, serviceUrl: activity.serviceUrl, name: activity.channelData?.team?.name })
+      await this.confirmInstallation()
       return 'accepted'
     }
     if (!activity.from.aadObjectId || sameTeamsApp(activity.from.id, activity.recipient.id)) return 'rejected'
@@ -213,6 +232,7 @@ export class TeamsConnector extends ChatAgentIntegration {
     if (!message) return 'accepted'
     if (teamId) await this.store.updateTeam(teamId, { id: teamId, serviceUrl: activity.serviceUrl, name: activity.channelData?.team?.name })
     const reference = await this.store.remember(activity, message.userId, message.chatName)
+    await this.confirmInstallation()
     const routed = { ...message, reference }
     return this.emitMessage(routed)
   }
@@ -220,9 +240,12 @@ export class TeamsConnector extends ChatAgentIntegration {
   private async post(chatId: string, activity: Record<string, unknown>, replyTo?: string) {
     this.cancelTyping(chatId)
     const ref = await this.store.reference(chatId)
-    if (ref.threadRoot) return this.api.sendThreadActivity(ref.serviceUrl, ref.scopeId, ref.threadRoot, ref.conversationId, ref.scopeType, activity)
-    if (ref.scopeType === 'channel' && !replyTo) return this.api.startChannelPost(ref.serviceUrl, ref.scopeId, activity)
-    return this.api.sendActivity(ref.serviceUrl, ref.conversationId, activity, replyTo)
+    let id: string
+    if (ref.threadRoot) id = await this.api.sendThreadActivity(ref.serviceUrl, ref.scopeId, ref.threadRoot, ref.conversationId, ref.scopeType, activity)
+    else if (ref.scopeType === 'channel' && !replyTo) id = await this.api.startChannelPost(ref.serviceUrl, ref.scopeId, activity)
+    else id = await this.api.sendActivity(ref.serviceUrl, ref.conversationId, activity, replyTo)
+    if (id && ref.originatorId && activity.type === 'message') await this.confirmInstallation(true)
+    return id
   }
   private async edit(chatId: string, activityId: string, activity: Record<string, unknown>) {
     this.cancelTyping(chatId)

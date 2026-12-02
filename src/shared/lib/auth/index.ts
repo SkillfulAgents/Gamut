@@ -295,6 +295,12 @@ function createAuthInstance({ authSettings, trustedOrigins, baseURL, oauthProvid
       },
       account: {
         create: {
+          before: async (account, ctx) => {
+            const { canLinkInvitedIdentity } = await import('@shared/lib/team-directory/invite-identity')
+            if (!(await canLinkInvitedIdentity(account.userId, ctx?.request?.headers ?? ctx?.headers))) {
+              throw new APIError('FORBIDDEN', { code: 'VERIFY_DIRECTORY_INVITATION', message: 'Open your directory invitation link to verify your work account before signing in.' })
+            }
+          },
           // An invited user's first account is them joining. Linking a login to
           // an existing row fires no user.create, so their claim runs here; on
           // a Platform sign-in it is still inside the request's role context.

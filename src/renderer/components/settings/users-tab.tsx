@@ -20,6 +20,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { authClient } from '@renderer/lib/auth-client'
+import { apiFetch } from '@renderer/lib/api'
 import { useUser } from '@renderer/context/user-context'
 import { usePublicAuthConfig } from '@renderer/hooks/use-public-auth-config'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -39,6 +40,7 @@ import {
   ChevronsUpDown,
   KeyRound,
   ExternalLink,
+  Link as LinkIcon,
 } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -504,6 +506,22 @@ export function UsersTab({ platformControlled = false, platformInviteHref }: Use
               <span className="text-2xs text-muted-foreground">Not on Gamut</span>
               <span className="text-xs text-muted-foreground">{new Date(user.createdAt).toLocaleDateString()}</span>
               <div className="flex justify-end">
+                <Button
+                  variant="ghost" size="sm" className="h-6 w-6 p-0" title="Copy invitation link" aria-label={`Copy invitation link for ${user.name}`}
+                  onClick={async () => {
+                    try {
+                      const response = await apiFetch(`/api/team-directories/invite-link/${encodeURIComponent(user.id)}`)
+                      const body = await response.json()
+                      if (!response.ok) throw new Error(body.error ?? 'Could not get the invitation link.')
+                      await navigator.clipboard.writeText(body.url)
+                      toast.success('Invitation link copied')
+                    } catch (error) {
+                      toast.error(error instanceof Error ? error.message : 'Could not copy the invitation link.')
+                    }
+                  }}
+                >
+                  <LinkIcon className="h-3.5 w-3.5" />
+                </Button>
                 <Button
                   variant="ghost"
                   size="sm"

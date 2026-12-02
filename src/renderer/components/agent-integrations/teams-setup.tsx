@@ -5,7 +5,7 @@ import { Button } from '@renderer/components/ui/button'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
 import { DetailCard } from '@renderer/components/triggers/detail-card'
 import { useAgent } from '@renderer/hooks/use-agents'
-import { useCreateAgentIntegration, useUpdateAgentIntegration } from '@renderer/hooks/use-agent-integrations'
+import { useAgentIntegrationSetup, useCreateAgentIntegration, useUpdateAgentIntegration } from '@renderer/hooks/use-agent-integrations'
 import { useWebhookRelay } from '@renderer/hooks/use-webhook-relay'
 import { saveBlob } from '@renderer/lib/download'
 import type { PublicAgentIntegration } from '@shared/lib/agent-integrations/public'
@@ -16,7 +16,7 @@ import { IntegrationSetupChoices, IntegrationSetupFeedback, IntegrationSetupFiel
 import { IntegrationSetupWizard, IntegrationSetupWizardLink } from './integration-setup-wizard'
 import { useIntegrationSetupName } from './use-integration-setup-name'
 import { CopyTextButton } from './slack-delivery-card'
-import { teamsAppPackage, type TeamsPackageAgent } from './teams-app-package'
+import { teamsAppIconFields, teamsAppPackage, type TeamsPackageAgent } from './teams-app-package'
 import type { IntegrationSetupProps } from './setup-types'
 
 const appIdSchema = teamsIdentitySchema.shape.appId
@@ -96,7 +96,62 @@ function InstallInstructions() {
   </div>
 }
 
-export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }: IntegrationSetupProps) {
+export function TeamsSetup(props: IntegrationSetupProps) {
+  const relay = useWebhookRelay()
+  const setup = useAgentIntegrationSetup(props.agentSlug, 'teams')
+  const [manual, setManual] = useState(false)
+  const offer = setup.data?.provisioning
+  if (!manual && !props.initial && relay.data?.available && !relay.isError) {
+    if (setup.isPending) return <div role="status" className="p-8 text-sm">Checking Teams setup options…</div>
+    if (offer) return <TeamsProvisionedSetup {...props} offer={offer} onManual={() => setManual(true)} />
+  }
+  return <TeamsManualSetup {...props} />
+}
+
+function TeamsProvisionedSetup({ agentSlug, offer, onManual, onIntegrationCreated, onClose }: IntegrationSetupProps & {
+  offer: { directoryId: string; workspace: string; pendingRequestId?: string; needsReconnect?: boolean }
+  onManual: () => void
+}) {
+  const navigate = useNavigate()
+  const { data: agent } = useAgent(agentSlug)
+  const create = useCreateAgentIntegration()
+  const name = useIntegrationSetupName(agent?.name || 'Gamut agent', undefined, 30)
+  const [requestId] = useState(() => crypto.randomUUID())
+  const [error, setError] = useState('')
+  const submit = async () => {
+    if (!agent || create.isPending) return
+    setError('')
+    try {
+      const icons = await teamsAppIconFields(agent)
+      const row = await create.mutateAsync({
+        provider: 'teams', agentSlug, name: name.override,
+        config: { deliveryMode: 'https', provision: {
+          directoryId: offer.directoryId, requestId: offer.pendingRequestId ?? requestId,
+          name: name.effective, description: agent.description?.slice(0, 4000) || undefined, ...icons,
+        } },
+      })
+      onClose()
+      if (onIntegrationCreated) onIntegrationCreated(row.id)
+      else void navigate({ to: '/agents/$slug/chat/$integrationId', params: { slug: agentSlug, integrationId: row.id } })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create the Teams app.')
+    }
+  }
+  return <IntegrationSetupWizard provider="teams" label="Microsoft Teams" testId="teams-provisioned-setup"
+    description={`Create this agent’s Teams app in ${offer.workspace}.`}
+    step={0} onStepChange={() => {}} steps={[{
+      label: 'Create in Teams',
+      subtitle: offer.needsReconnect ? 'Ask a workspace admin to reconnect Agent apps in Settings → Team Directory. Then resume this app.'
+        : offer.pendingRequestId ? 'Resume the app that Gamut started creating in this directory.'
+        : `Gamut creates a Teams app with this agent’s name and avatar in ${offer.workspace}.`,
+      content: <IntegrationSetupField id="teams-app-name" label="App name in Teams" {...name.input} disabled={create.isPending || !!offer.pendingRequestId} />,
+      secondary: { label: 'Set up manually', onClick: onManual, disabled: create.isPending },
+      action: { label: offer.pendingRequestId ? 'Resume setup' : 'Create in Teams', busy: create.isPending,
+        disabled: !agent || !!offer.needsReconnect, onClick: () => void submit() },
+    }]} feedback={error && <IntegrationSetupFeedback state="error">{error}</IntegrationSetupFeedback>} />
+}
+
+function TeamsManualSetup({ agentSlug, initial, onClose, onIntegrationCreated }: IntegrationSetupProps) {
   const navigate = useNavigate()
   const { data: agent } = useAgent(agentSlug)
   const relay = useWebhookRelay()
@@ -216,7 +271,7 @@ export function TeamsConnectionSettings({ integration }: { integration: PublicAg
   const teams = publicTeamsDelivery(integration)
   const [secret, setSecret] = useState('')
   const update = useUpdateAgentIntegration()
-  if (!teams) return null
+  if (!teams || integration.provisionedApp) return null
 
   return <DetailCard label="Teams app connection">
     <div className="space-y-4 text-sm">

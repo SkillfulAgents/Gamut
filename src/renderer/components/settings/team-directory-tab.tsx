@@ -14,7 +14,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import {
-  useCancelDirectoryInstall, useConnectProvisioning, useConnectTeamDirectory, useDirectoryInstallStatus, useDisconnectProvisioning, useDisconnectTeamDirectory,
+  useAuthorizeProvisioning, useCancelDirectoryInstall, useConnectProvisioning, useConnectTeamDirectory, useDirectoryInstallStatus, useDisconnectProvisioning, useDisconnectTeamDirectory,
   useRefreshTeamDirectory, useStartDirectoryInstall, useTeamDirectories, useTestDirectoryCredentials,
 } from '@renderer/hooks/use-team-directories'
 import type {
@@ -60,6 +60,7 @@ function DirectoryRow({ directory, onDisconnect }: { directory: TeamDirectoryVie
             {directory.connectedBy ? ` · Connected by ${directory.connectedBy}` : ''}
             {` · ${new Date(directory.connectedAt).toLocaleDateString()}`}
           </span>
+          {directory.invitationMessages && <span>{directory.invitationMessages.description}</span>}
           {directory.status === 'error' && directory.errorMessage && (
             <span className="text-destructive" role="status">{directory.errorMessage}</span>
           )}
@@ -131,7 +132,7 @@ function AppConnectForm({ provider, onManual }: { provider: DirectoryProviderVie
   const [polling, setPolling] = useState(false)
   const [seenCancel, setSeenCancel] = useState<number | null>(null)
   const status = useDirectoryInstallStatus(install?.installId ?? null, polling)
-  const complete = info.fields.every((field) => values[field.key]?.trim())
+  const complete = info.fields.every((field) => field.optional || values[field.key]?.trim())
   const outcome = status.data
 
   const closeLogin = login.close
@@ -240,7 +241,7 @@ function ConnectForm({ provider, onBack }: { provider: DirectoryProviderInfo; on
   const test = useTestDirectoryCredentials()
   const connect = useConnectTeamDirectory()
   const input = { provider: provider.id, credentials: values }
-  const complete = provider.fields.every((field) => values[field.key]?.trim())
+  const complete = provider.fields.every((field) => field.optional || values[field.key]?.trim())
   const busy = test.isPending || connect.isPending
 
   const update = (key: string, value: string) => {
@@ -277,23 +278,7 @@ function ConnectForm({ provider, onBack }: { provider: DirectoryProviderInfo; on
         className="space-y-3"
         onSubmit={(event) => { event.preventDefault(); if (complete && !busy) void runConnect() }}
       >
-        {provider.fields.map((field) => {
-          const id = `team-directory-${provider.id}-${field.key}`
-          const props = {
-            id,
-            value: values[field.key] ?? '',
-            placeholder: field.placeholder,
-            autoComplete: 'off',
-            onChange: (event: React.ChangeEvent<HTMLInputElement>) => update(field.key, event.target.value),
-            className: 'bg-background font-mono text-xs',
-          }
-          return (
-            <div key={field.key} className="grid gap-1.5">
-              <Label htmlFor={id} className="text-xs">{field.label}</Label>
-              {field.secret ? <PasswordInput {...props} /> : <Input {...props} />}
-            </div>
-          )
-        })}
+        <CredentialFields idPrefix={`team-directory-${provider.id}`} fields={provider.fields} values={values} onChange={update} />
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
         {checked && !error && (
           <div role="status" className="space-y-1 text-xs">
@@ -349,7 +334,11 @@ function CredentialFields({ idPrefix, fields, values, onChange }: {
     return (
       <div key={field.key} className="grid gap-1.5">
         <Label htmlFor={id} className="text-xs">{field.label}</Label>
-        {field.secret ? <PasswordInput {...props} /> : <Input {...props} />}
+        {field.choices ? <select id={id} className="h-9 rounded-md border bg-background px-2 text-sm"
+          value={values[field.key] ?? ''} onChange={event => onChange(field.key, event.target.value)}>
+          <option value="">Choose an option</option>
+          {field.choices.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+        </select> : field.secret ? <PasswordInput {...props} /> : <Input {...props} />}
       </div>
     )
   })}</>
@@ -371,17 +360,46 @@ function ProvisioningPanel({ directory, provider }: { directory: TeamDirectoryVi
   const info = provider.provisioning
   const { data: relay } = useWebhookRelay()
   const connect = useConnectProvisioning()
+  const authorize = useAuthorizeProvisioning()
+  const login = useLoginWindow()
+  const cancel = useCancelDirectoryInstall()
+  const client = useQueryClient()
+  const [authorizationId, setAuthorizationId] = useState<string | null>(null)
+  const outcome = useDirectoryInstallStatus(authorizationId, login.waiting).data
+  const busy = connect.isPending || authorize.isPending || login.pending
   const disconnect = useDisconnectProvisioning()
   const [values, setValues] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | null>(null)
   const status = directory.provisioning?.status ?? null
   const [editing, setEditing] = useState(status !== 'active')
+  const close = login.close
+  useEffect(() => {
+    if (!authorizationId || !outcome || outcome.status === 'pending') return
+    close()
+    setAuthorizationId(null)
+    if (outcome.status === 'connected') {
+      setEditing(false)
+      setValues({})
+      void client.invalidateQueries({ queryKey: ['team-directories'] })
+      toast.success(`${directory.tenantName} can create agents’ apps now`)
+    } else {
+      setError(outcome.status === 'failed' ? outcome.error : 'Authorization ended. Sign in again to connect agent apps.')
+    }
+  }, [authorizationId, outcome, client, close, directory.tenantName])
   if (!info) return null
-  const complete = info.fields.every((field) => values[field.key]?.trim())
+  const complete = info.fields.every((field) => field.optional || values[field.key]?.trim())
 
   const save = async () => {
     setError(null)
     try {
+      if (info.authorizationCallbackUrl) {
+        await login.open(async () => {
+          const attempt = await authorize.mutateAsync({ id: directory.id, credentials: values })
+          setAuthorizationId(attempt.installId)
+          return attempt.url
+        })
+        return
+      }
       await connect.mutateAsync({ id: directory.id, credentials: values })
       setValues({})
       setEditing(false)
@@ -416,24 +434,33 @@ function ProvisioningPanel({ directory, provider }: { directory: TeamDirectoryVi
       )}
       {status === 'active' && !editing ? (
         <div className="flex gap-2">
-          <Button type="button" variant="soft" size="sm" onClick={() => setEditing(true)}>Replace token</Button>
+          <Button type="button" variant="soft" size="sm" onClick={() => setEditing(true)}>{info.authorizationCallbackUrl ? 'Reconnect' : 'Replace token'}</Button>
           <Button type="button" variant="ghost" size="sm" disabled={disconnect.isPending} onClick={() => void stop()}>Stop creating apps</Button>
         </div>
       ) : (
         <>
           <Steps steps={info.steps} link={info.setupLink} />
-          <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); if (complete && !connect.isPending) void save() }}>
+          {info.authorizationCallbackUrl && <div className="grid gap-1">
+            <Label htmlFor={`redirect-${directory.id}`}>Web redirect URI</Label>
+            <Input id={`redirect-${directory.id}`} value={info.authorizationCallbackUrl} readOnly onFocus={event => event.target.select()} />
+          </div>}
+          <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); if (complete && !busy) void save() }}>
             <CredentialFields idPrefix={`provisioning-${directory.id}`} fields={info.fields} values={values}
               onChange={(key, value) => { setValues((previous) => ({ ...previous, [key]: value })); setError(null) }} />
             {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
             <div className="flex gap-2">
-              <Button type="submit" size="sm" disabled={!complete || connect.isPending}>
-                {connect.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Save
+              <Button type="submit" size="sm" disabled={!complete || busy}>
+                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {info.authorizationCallbackUrl ? `Authorize with ${provider.label}` : 'Save'}
               </Button>
               {status === 'active' && <Button type="button" variant="ghost" size="sm" onClick={() => { setEditing(false); setValues({}) }}>Cancel</Button>}
             </div>
           </form>
+          {login.waiting && <p role="status">Complete authorization in the window that opened. <Button variant="link" size="sm" onClick={() => {
+            if (authorizationId) cancel.mutate(authorizationId)
+            close()
+            setAuthorizationId(null)
+          }}>Cancel</Button></p>}
         </>
       )}
     </SetupPanel>

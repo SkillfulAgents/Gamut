@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => state.navigate }))
 vi.mock('@renderer/hooks/use-agents', () => ({ useAgent: () => ({ data: agent }) }))
 vi.mock('@renderer/hooks/use-agent-integrations', () => ({
+  useAgentIntegrationSetup: () => ({ data: {}, isPending: false }),
   useCreateAgentIntegration: () => ({ mutateAsync: state.create }),
   useUpdateAgentIntegration: () => ({ mutateAsync: state.update, reset: () => {} }),
 }))
@@ -176,6 +177,14 @@ it('keeps invalid or rejected credentials editable', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not verify the client secret')
   click('Enter credentials')
   expect(screen.getByLabelText('Client secret value')).toHaveValue('secret-value')
+})
+
+it('leaves package and credential management to the directory for a provisioned agent', () => {
+  render(<TeamsConnectionSettings integration={{ ...row(), provisionedApp: {
+    directoryId: 'directory', name: 'Test agent', iconSet: true, installed: true, installMode: 'external', publicationStatus: 'published',
+  } }} />)
+  expect(screen.queryByRole('button', { name: 'Download app package' })).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('New client secret value')).not.toBeInTheDocument()
 })
 
 it('can resume installation, update a ZIP version and rotate a secret from connection settings', async () => {

@@ -57,7 +57,7 @@ afterEach(async () => {
 describe('team directory routes', () => {
   it('describes every registered provider, real and fake, the same way', async () => {
     const body = await (await call('/')).json() as TeamDirectoriesResponse
-    expect(body.providers.map((p) => p.id)).toEqual(['slack', 'fake'])
+    expect(body.providers.map((p) => p.id)).toEqual(['slack', 'microsoft', 'fake'])
     expect(body.providers[0]).toMatchObject({ label: 'Slack', fields: [{ key: 'botToken', secret: true }] })
     expect(body.providers[0].setupLink?.href).toContain('users%3Aread.email')
     expect(body.directories).toEqual([])

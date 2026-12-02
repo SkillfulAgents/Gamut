@@ -204,6 +204,7 @@ function SignInForm({ onSwitchToSignUp, showSignupLink }: { onSwitchToSignUp: ()
 
 function SignUpForm({ onSwitchToSignIn, config, onPendingApproval, email }: { onSwitchToSignIn: () => void; config: AuthConfig; onPendingApproval?: (pending?: boolean) => void; email?: string }) {
   const [serverError, setServerError] = useState<string | null>(null)
+  const [verificationUrl, setVerificationUrl] = useState<string | null>(null)
   const [pendingApproval, setPendingApproval] = useState(false)
 
   const schema = useMemo(
@@ -222,6 +223,7 @@ function SignUpForm({ onSwitchToSignIn, config, onPendingApproval, email }: { on
 
   async function onSubmit(data: SignUpValues) {
     setServerError(null)
+    setVerificationUrl(null)
     setPendingApproval(false)
 
     const needsApproval = config.requireAdminApproval && config.hasUsers
@@ -241,6 +243,14 @@ function SignUpForm({ onSwitchToSignIn, config, onPendingApproval, email }: { on
         email: data.email,
         password: data.password,
       })
+      if ((res.error?.code as string) === 'VERIFY_DIRECTORY_INVITATION') {
+        onPendingApproval?.(false)
+        setPendingApproval(false)
+        setServerError(res.error?.message || 'Verify your work account before accepting the invitation.')
+        const error = z.object({ verificationUrl: z.httpUrl() }).safeParse(res.error)
+        setVerificationUrl(error.success ? error.data.verificationUrl : null)
+        return
+      }
       if (needsApproval) {
         signOut().catch(() => {}) // clean up any session (fire-and-forget)
         // If signup failed for a real reason (not the expected ban), revert
@@ -348,6 +358,7 @@ function SignUpForm({ onSwitchToSignIn, config, onPendingApproval, email }: { on
       {serverError && (
         <Alert variant="destructive" data-testid="signup-error">
           <AlertDescription>{serverError}</AlertDescription>
+          {verificationUrl && <a className="underline" href={verificationUrl}>Verify work account</a>}
         </Alert>
       )}
 

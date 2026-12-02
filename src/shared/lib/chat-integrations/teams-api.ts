@@ -35,7 +35,7 @@ export class TeamsApi {
   private token?: { value: string; expiresAt: number }
   private refreshing?: Promise<string>
 
-  constructor(private readonly config: TeamsConfig) {}
+  constructor(private readonly config: Pick<TeamsConfig, 'tenantId' | 'appId' | 'clientSecret'>) {}
 
   async fetchInlineImage(url: string): Promise<Response> {
     if (!isTeamsInlineImageUrl(url)) throw new Error('Invalid Teams inline image attachment URL')
@@ -94,6 +94,18 @@ export class TeamsApi {
   async listChannels(serviceUrl: string, teamId: string) {
     const channels = await this.client(serviceUrl).teams.getConversations(pathId(teamId))
     return z.array(z.object({ id: z.string().min(1), name: z.string().nullish() })).parse(channels)
+  }
+
+  /** No incoming activity exists for a directory invitation. Teams' public proactive endpoint resolves the personal chat. */
+  async openPersonalChat(remoteId: string): Promise<{ serviceUrl: string; conversationId: string }> {
+    const fallback = 'https://smba.trafficmanager.net/teams'
+    const conversation = await this.client(fallback).conversations.create({
+      isGroup: false, tenantId: this.config.tenantId,
+      bot: { id: `28:${this.config.appId}` }, members: [{ id: remoteId, role: 'user' }],
+      channelData: { tenant: { id: this.config.tenantId } },
+    })
+    if (!conversation?.id) throw new Error('Teams returned no personal chat ID.')
+    return { serviceUrl: teamsServiceUrl(conversation.serviceUrl || fallback), conversationId: conversation.id }
   }
 
   private activity(conversationId: string, activity: Record<string, unknown>) {

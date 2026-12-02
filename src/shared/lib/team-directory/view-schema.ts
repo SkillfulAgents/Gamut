@@ -16,6 +16,7 @@ export interface TeamDirectoryView {
   /** Who connected it (auth mode); null once they are removed, and in local mode. */
   connectedBy: string | null
   connectedAt: number
+  invitationMessages?: { enabled: boolean; description: string }
   /** Creating agents' own apps through it; absent when its provider can't. */
   provisioning?: {
     /** null: no credentials added yet. */
@@ -29,6 +30,7 @@ export type DirectoryProviderView = DirectoryProviderInfo & {
   provisioning?: Omit<DirectoryProviderInfo, 'id' | 'label'> & {
     /** Those credentials alone connect the directory: Gamut creates its app, a person installs it. */
     connectsDirectory?: boolean
+    authorizationCallbackUrl?: string
   }
 }
 

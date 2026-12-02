@@ -412,13 +412,28 @@ export function useAgentIntegrationSetup(agentSlug: string, provider: string, na
 }
 
 /** Renames the app a team directory created for an installation, and/or sets its icon (base64 PNG). */
+export function useRefreshAppPublication() {
+  const client = useQueryClient()
+  return useMutation({
+    meta: { skipGlobalErrorToast: true },
+    mutationFn: async (id: string) => {
+      const response = await apiFetch(`/api/agent-integrations/${id}/app/status`, { method: 'POST' })
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        throw new Error(body?.error ?? 'Could not check publication status.')
+      }
+      await client.invalidateQueries({ queryKey: agentIntegrationKeys.detail(id) })
+    },
+  })
+}
+
 export function useUpdateProvisionedApp() {
   const queryClient = useQueryClient()
   return useMutation({
     meta: { skipGlobalErrorToast: true },
-    mutationFn: async ({ id, name, icon }: { id: string; agentSlug: string; name?: string; icon?: string }) => {
+    mutationFn: async ({ id, name, icon, outlineIcon }: { id: string; agentSlug: string; name?: string; icon?: string; outlineIcon?: string }) => {
       const response = await apiFetch(`/api/agent-integrations/${id}/app`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(name ? { name } : {}), ...(icon ? { icon } : {}) }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(name ? { name } : {}), ...(icon ? { icon } : {}), ...(outlineIcon ? { outlineIcon } : {}) }),
       })
       const result = await response.json().catch(() => null)
       if (!response.ok) throw new Error(typeof result?.error === 'string' && result.error ? result.error : 'Could not update the app')

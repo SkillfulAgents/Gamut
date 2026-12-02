@@ -81,14 +81,20 @@ export async function deleteDirectoryConnection(id: string): Promise<DirectoryCo
 }
 
 /** The provider's client for a stored connection. Throws when its provider is gone from this build or its credentials no longer open. */
-export async function openDirectory(connection: DirectoryConnection): Promise<TeamDirectory> {
+export async function readDirectoryCredentials(connection: DirectoryConnection) {
   const provider = getDirectoryProvider(connection.provider)
   if (!provider) throw new Error(`This version of the app has no ${connection.provider} directory`)
   const row = await db.select({ credentials: teamDirectories.credentials }).from(teamDirectories)
     .where(and(eq(teamDirectories.id, connection.id), eq(teamDirectories.revision, connection.revision))).get()
   if (!row) throw new Error('The directory changed while it was being read')
   const credentials = provider.credentialsSchema.parse(await openDirectoryCredentials(connection.provider, connection.tenantId, row.credentials))
-  return provider.open({ id: connection.id, tenantId: connection.tenantId, credentials })
+  return { id: connection.id, tenantId: connection.tenantId, credentials }
+}
+
+export async function openDirectory(connection: DirectoryConnection): Promise<TeamDirectory> {
+  const provider = getDirectoryProvider(connection.provider)
+  if (!provider) throw new Error(`This version of the app has no ${connection.provider} directory`)
+  return provider.open(await readDirectoryCredentials(connection))
 }
 
 /**

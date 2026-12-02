@@ -1,0 +1,150 @@
+import { createHash } from 'node:crypto'
+import { unzipSync } from 'fflate'
+import { PNG } from 'pngjs'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { integrationConfigSchema } from '@shared/lib/agent-integrations/config-schema'
+import { microsoftAppProvisioning } from './microsoft-provisioning'
+import { microsoftCatalogAuthorization, rotateMicrosoftCatalogGrant } from './microsoft-catalog-grant'
+import { ProvisioningCredentialsError, type ProvisionedAppRecord } from '../types'
+
+const tenantId = '11111111-1111-4111-8111-111111111111'
+const clientId = '22222222-2222-4222-8222-222222222222'
+const subscriptionId = '33333333-3333-4333-8333-333333333333'
+const appId = '44444444-4444-4444-8444-444444444444'
+const objectId = '55555555-5555-4555-8555-555555555555'
+const catalogId = '66666666-6666-4666-8666-666666666666'
+const credentials = {
+  tenantId, clientId, subscriptionId, clientSecret: 'directory-secret', resourceGroup: 'gamut-tests',
+  accessToken: 'delegated-catalog', refreshToken: 'catalog-refresh', expiresAt: Date.now() + 3600_000, publicationMode: 'direct' as const,
+}
+const redirectUrl = 'https://workspace.example/callback'
+const webhookUrl = 'https://relay.example/hook'
+const icon = PNG.sync.write(new PNG({ width: 192, height: 192 }))
+const outlineIcon = PNG.sync.write(new PNG({ width: 32, height: 32 }))
+const json = (data: unknown, status = 200) => Response.json(data, { status })
+const empty = () => new Response(null, { status: 204 })
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('Microsoft catalog authorization', () => {
+  it('binds a PKCE web grant to the directory tenant and requests only review rights for submit-only publication', async () => {
+    const handoff = await microsoftCatalogAuthorization.authorize(
+      { subscriptionId, resourceGroup: 'test', publicationMode: 'review' },
+      { id: 'test', tenantId, credentials }, redirectUrl,
+    )
+    const auth = new URL(handoff.url)
+    expect(auth.pathname).toBe('/' + tenantId + '/oauth2/v2.0/authorize')
+    expect(auth.searchParams.get('scope')).toBe('offline_access https://graph.microsoft.com/AppCatalog.Submit')
+    expect(auth.searchParams.get('redirect_uri')).toBe(redirectUrl)
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      expect(url).toContain(tenantId + '/oauth2/v2.0/token')
+      const params = init.body as URLSearchParams
+      expect(params.get('code')).toBe('code')
+      expect(params.get('client_secret')).toBe(credentials.clientSecret)
+      expect(createHash('sha256').update(params.get('code_verifier')!).digest('base64url')).toBe(auth.searchParams.get('code_challenge'))
+      return json({ access_token: 'delegated', refresh_token: 'renew-me', scope: 'AppCatalog.Submit', expires_in: 3600 })
+    }))
+    const result = await microsoftCatalogAuthorization.complete(handoff.context, 'code', redirectUrl)
+    expect(result).toMatchObject({ publicationMode: 'review', tenantId, accessToken: 'delegated', refreshToken: 'renew-me' })
+    expect(result).not.toHaveProperty('verifier')
+    await expect(microsoftCatalogAuthorization.authorize({}, { id: 'other', tenantId: subscriptionId, credentials }, redirectUrl)).rejects.toThrow(/different tenants/)
+  })
+
+  it('preserves the last refresh token when Microsoft returns only an access token, and identifies revoked grants', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(json({ access_token: 'renewed', expires_in: 3600, scope: 'AppCatalog.ReadWrite.All' }))
+      .mockResolvedValueOnce(json({ error: 'invalid_grant' }, 400))
+    vi.stubGlobal('fetch', fetch)
+    expect(await rotateMicrosoftCatalogGrant(credentials)).toMatchObject({ accessToken: 'renewed', refreshToken: credentials.refreshToken })
+    await expect(rotateMicrosoftCatalogGrant(credentials)).rejects.toBeInstanceOf(ProvisioningCredentialsError)
+  })
+})
+
+describe('Traditional Microsoft app provisioning', () => {
+  it.each(['direct', 'review'] as const)('resumes %s publication after losing the upload response, with one bot identity and one password', async publicationMode => {
+    const publication = publicationMode === 'review' ? 'submitted' : 'published'
+    const calls: string[] = []
+    let authKeyIssued = false
+    let uploaded = false
+    let checkpoint: ProvisionedAppRecord = {}
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
+      const url = new URL(input)
+      const method = init.method ?? 'GET'
+      const route = method + ' ' + url.pathname
+      calls.push(route)
+      const token = new Headers(init.headers).get('Authorization')
+      if (url.hostname === 'login.microsoftonline.com') {
+        const scope = (init.body as URLSearchParams).get('scope')
+        return json({ access_token: scope!.includes('azure.com') ? 'arm-app' : 'graph-app' })
+      }
+      if (url.hostname === 'management.azure.com') {
+        expect(token).toBe('Bearer arm-app')
+        const payload = JSON.parse(String(init.body))
+        if (route.includes('/channels/')) {
+          expect(payload.properties).toMatchObject({ channelName: 'MsTeamsChannel', properties: { isEnabled: true } })
+        } else {
+          expect(payload).toMatchObject({ sku: { name: 'F0' }, properties: { msaAppType: 'SingleTenant', msaAppId: appId, msaAppTenantId: tenantId, endpoint: webhookUrl } })
+        }
+        return json({})
+      }
+      if (url.pathname.includes('appCatalogs')) {
+        expect(token).toBe('Bearer delegated-catalog')
+        if (method === 'GET') {
+          expect(url.searchParams.get('$filter')).toBe("externalId eq '" + appId + "'")
+          return json({ value: uploaded ? [{ id: catalogId, appDefinitions: [{ id: 'definition', version: '1.0.0', publishingState: publication }] }] : [] })
+        }
+        expect(url.searchParams.get('requiresReview')).toBe(publicationMode === 'review' ? 'true' : null)
+        const zip = unzipSync(new Uint8Array(await (init.body as Blob).arrayBuffer()))
+        const manifest = JSON.parse(new TextDecoder().decode(zip['manifest.json']))
+        expect(manifest).toMatchObject({ id: appId, name: { short: 'Test Agent' }, bots: [{ botId: appId, scopes: ['personal', 'team', 'groupChat'], supportsFiles: true }] })
+        expect(zip['color.png']).toEqual(new Uint8Array(icon))
+        expect(zip['outline.png']).toEqual(new Uint8Array(outlineIcon))
+        uploaded = true
+        throw new TypeError('response was lost')
+      }
+      expect(token).toBe('Bearer graph-app')
+      if (route.includes('/applications(uniqueName=')) return json({ id: objectId, appId })
+      if (route.includes('/servicePrincipals(')) return empty()
+      if (route.endsWith('/addPassword')) {
+        expect(authKeyIssued).toBe(false)
+        authKeyIssued = true
+        return json({ secretText: 'one-bot-secret' })
+      }
+      if (url.searchParams.get('$select') === 'passwordCredentials') return json({ passwordCredentials: [] })
+      throw new Error('Unexpected request: ' + route)
+    }))
+    const provider = microsoftAppProvisioning.open({ ...credentials, publicationMode })
+    const create = () => provider.createApp({
+      name: 'Test Agent', icon, outlineIcon, redirectUrl, webhookUrl,
+      operation: { id: 'stable-operation', record: checkpoint, async save(record: ProvisionedAppRecord) { checkpoint = record } },
+    })
+    await expect(create()).rejects.toThrow('response was lost')
+    expect(checkpoint).toMatchObject({ appId, objectId, publicationMode, clientSecret: 'one-bot-secret' })
+    const created = await create()
+    expect(created).toMatchObject({
+      config: { appId, tenantId, clientSecret: 'one-bot-secret', deliveryMode: 'https' },
+      app: { appId, objectId, catalogId }, installMode: 'external', publicationStatus: publication,
+      verification: { algorithm: 'microsoft-teams', app_id: appId, tenant_id: tenantId },
+      installUrl: 'https://teams.microsoft.com/l/app/' + catalogId + '?tenantId=' + tenantId,
+    })
+    expect(created.app).not.toHaveProperty('clientSecret')
+    expect(integrationConfigSchema.safeParse({ provisionedApp: { app: created.app } }).success).toBe(true)
+    const callsAfterUpload = calls.length
+    await expect(create()).resolves.toEqual(created)
+    expect(calls).toHaveLength(callsAfterUpload)
+    expect(calls.filter(call => call.endsWith('/addPassword'))).toHaveLength(1)
+    expect(calls.filter(call => call === 'POST /v1.0/appCatalogs/teamsApps')).toHaveLength(1)
+    expect(new Set(calls.filter(call => call.includes('/botServices/') && !call.includes('/channels'))).size).toBe(1)
+    expect(await provider.getPublicationStatus!(created.app)).toBe(publication)
+  })
+
+  it('will only resume in the original tenant', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const provider = microsoftAppProvisioning.open(credentials)
+    await expect(provider.createApp({
+      name: 'Test Agent', icon, outlineIcon, redirectUrl, webhookUrl,
+      operation: { id: 'one-app', record: { tenantId: subscriptionId }, save: vi.fn() },
+    })).rejects.toThrow('original Microsoft tenant')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})

@@ -20,7 +20,7 @@ import { getDirectoryProvider } from './registry'
 import { normalizeEmail } from './search'
 import { listDirectoryConnections, openDirectory } from './store'
 import type { DirectoryMessage, DirectoryUser } from './types'
-import { JOIN_LINK_PARAM } from './invite-schema'
+import { directoryInvitePath, JOIN_LINK_PARAM } from './invite-schema'
 
 /** How long picking someone waits for their directory, when nothing is cached for it. */
 const PICK_WAIT_MS = 10_000
@@ -48,8 +48,17 @@ async function findDirectoryUser(ref: DirectoryRef): Promise<DirectoryUser | nul
 }
 
 async function userByEmail(email: string) {
-  return db.select({ id: user.id, status: user.status }).from(user)
+  return db.select({ id: user.id, status: user.status, directoryProvider: user.directoryProvider,
+    directoryTenantId: user.directoryTenantId, directoryRemoteId: user.directoryRemoteId }).from(user)
     .where(sql`lower(${user.email}) = ${email}`).get()
+}
+
+function inviteResult(row: NonNullable<Awaited<ReturnType<typeof userByEmail>>>, person: DirectoryUser) {
+  if (row.status === 'invited' && getDirectoryProvider(person.provider)?.requiresInviteIdentity &&
+      (row.directoryProvider !== person.provider || row.directoryTenantId !== person.tenantId || row.directoryRemoteId !== person.remoteId)) {
+    throw new DirectoryInviteError('That address already has an invitation for a different directory identity. Ask a workspace admin to review it.', 400)
+  }
+  return { userId: row.id, invited: row.status === 'invited' }
 }
 
 /**
@@ -70,7 +79,7 @@ export async function inviteDirectoryPerson(ref: DirectoryRef, invitedByUserId: 
   const email = normalizeEmail(person.email)
 
   const existing = await userByEmail(email)
-  if (existing) return { userId: existing.id, invited: existing.status === 'invited' }
+  if (existing) return inviteResult(existing, person)
 
   const now = new Date()
   // Two people inviting the same person at once both land on the one row.
@@ -94,7 +103,7 @@ export async function inviteDirectoryPerson(ref: DirectoryRef, invitedByUserId: 
   if (!created) throw new Error('The invited user was not saved')
   // Once per person: only the call whose insert made the row. No name or email.
   if (changesOf(inserted) > 0) trackServerEvent('directory_person_invited', { directory_provider: person.provider })
-  return { userId: created.id, invited: created.status === 'invited' }
+  return inviteResult(created, person)
 }
 
 /** Why someone is being told about Gamut. */
@@ -141,7 +150,8 @@ export async function notifyInvitedUser(userId: string, notice: InviteNotice): P
   if (!base) return 'no-channel'
 
   // Signing up with this email (or signing in with SSO) claims their account.
-  const url = `${base}/?${JOIN_LINK_PARAM}=${encodeURIComponent(row.email)}`
+  const url = getDirectoryProvider(row.provider)?.requiresInviteIdentity
+    ? `${base}${directoryInvitePath(userId)}` : `${base}/?${JOIN_LINK_PARAM}=${encodeURIComponent(row.email)}`
   await directory.notifyUser(
     { provider: row.provider, tenantId: row.tenantId, remoteId: row.remoteId, name: row.name, email: row.email, emailVerified: true },
     messageFor(notice, url),

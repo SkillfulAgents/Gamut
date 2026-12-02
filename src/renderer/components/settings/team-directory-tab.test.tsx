@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   refresh: vi.fn(),
   disconnect: vi.fn(),
   connectProvisioning: vi.fn(),
+  authorizeProvisioning: vi.fn(),
   disconnectProvisioning: vi.fn(),
   startInstall: vi.fn(),
   cancelInstall: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock('@renderer/hooks/use-team-directories', () => ({
   useRefreshTeamDirectory: () => ({ mutateAsync: state.refresh, isPending: false }),
   useDisconnectTeamDirectory: () => ({ mutateAsync: state.disconnect, isPending: false }),
   useConnectProvisioning: () => ({ mutateAsync: state.connectProvisioning, isPending: false }),
+  useAuthorizeProvisioning: () => ({ mutateAsync: state.authorizeProvisioning, isPending: false }),
   useDisconnectProvisioning: () => ({ mutateAsync: state.disconnectProvisioning, isPending: false }),
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
@@ -240,6 +242,33 @@ describe('Team Directory settings', () => {
     const panel = screen.getByTestId('team-directory-provisioning-d1')
     expect(panel).toHaveTextContent('Needs a new token')
     expect(panel).toHaveTextContent('Apps already installed keep working.')
+  })
+
+  it('opens the provider’s catalog authorization and refreshes the directory after the callback', async () => {
+    const callback = 'https://workspace.example/api/team-directories/install/callback'
+    const authorize = 'https://login.microsoftonline.com/test/oauth2/v2.0/authorize'
+    state.data = {
+      providers: [{ ...other, provisioning: {
+        description: 'Publish agent apps.', fields: [{ key: 'resourceGroup', label: 'Resource group' }], steps: [],
+        authorizationCallbackUrl: callback,
+      } }],
+      directories: [{ ...acme, provider: 'other', providerLabel: 'Other', provisioning: { status: null, error: null } }],
+    }
+    state.authorizeProvisioning.mockResolvedValue({ installId: 'i1', url: authorize })
+    state.loginOpen.mockImplementationOnce(async (getUrl: () => Promise<string>) => {
+      await expect(getUrl()).resolves.toBe(authorize)
+      return 'waiting'
+    })
+    const { rerender } = render(<TeamDirectoryTab />)
+    expect(screen.getByLabelText('Web redirect URI')).toHaveValue(callback)
+    await userEvent.type(screen.getByLabelText('Resource group'), 'lab')
+    await userEvent.click(screen.getByRole('button', { name: 'Authorize with Other' }))
+    expect(state.authorizeProvisioning).toHaveBeenCalledWith({ id: 'd1', credentials: { resourceGroup: 'lab' } })
+    expect(state.connectProvisioning).not.toHaveBeenCalled()
+    state.installStatus = { status: 'connected', directoryId: 'd1', tenantName: 'Acme', notices: [] }
+    rerender(<TeamDirectoryTab />)
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Acme can create agents’ apps now'))
+    expect(state.invalidate).toHaveBeenCalled()
   })
 
   it('warns when the app Gamut made for a directory couldn’t be deleted with it', async () => {
