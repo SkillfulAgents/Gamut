@@ -17,6 +17,16 @@ export const teamsConfigSchema = teamsIdentitySchema.extend({
 })
 export type TeamsConfig = z.infer<typeof teamsConfigSchema>
 
+/** Settings edits keep the app, tenant and transport chosen during setup. */
+function teamsConfigUpdateSchema(installed: TeamsConfig) {
+  const sameIdentity = 'Create a new installation to use a different Teams app or tenant'
+  return teamsConfigSchema.extend({
+    appId: microsoftId.pipe(z.literal(installed.appId, { error: sameIdentity })),
+    tenantId: microsoftId.pipe(z.literal(installed.tenantId, { error: sameIdentity })),
+    deliveryMode: z.literal(installed.deliveryMode, { error: 'Create a new Teams installation to change how it receives activities' }),
+  })
+}
+
 export const telegramConfigSchema = z.object({
   botToken: z.string().min(1, 'Bot token is required'),
   chatId: z.string().optional(),
@@ -193,14 +203,7 @@ export function mergeChatIntegrationConfig(
 
   const merged: Record<string, unknown> = { ...stored, ...unmaskedPatch }
   if (provider === 'teams') {
-    const previous = teamsConfigSchema.parse(stored)
-    if ('deliveryMode' in unmaskedPatch && unmaskedPatch.deliveryMode !== previous.deliveryMode) {
-      throw new z.ZodError([{ code: 'custom', path: ['deliveryMode'], message: 'Create a new Teams installation to change how it receives activities' }])
-    }
-    const updated = teamsIdentitySchema.parse(merged)
-    if (updated.appId !== previous.appId || updated.tenantId !== previous.tenantId) {
-      throw new z.ZodError([{ code: 'custom', path: ['appId'], message: 'Create a new installation to use a different Teams app or tenant' }])
-    }
+    return teamsConfigUpdateSchema(teamsConfigSchema.parse(stored)).parse(merged)
   }
   // A signing secret saved again (even the same one) hasn't been seen to verify yet.
   if (provider === 'slack' && 'signingSecret' in unmaskedPatch) delete merged.webhookStatus
