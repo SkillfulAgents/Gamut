@@ -1488,7 +1488,7 @@ describe('workspace images in a reply', () => {
 
     await deliverMarkdown(mock, managed.integration.agentSlug, managed.chatId, `Before.\n\n${IMAGE}\n\nAfter.`, { alsoSendToChannel: true })
 
-    expect(mock.sentFiles.map((f) => f.options)).toEqual([{ asImage: true, alsoSendToChannel: true, altText: 'chart' }])
+    expect(mock.sentFiles.map((f) => f.options)).toEqual([{ asImage: true, alsoSendToChannel: true, altText: 'chart', workspacePath: '/workspace/chart.png' }])
     expect(mock.sentMessages.map((m) => m.message.alsoSendToChannel)).toEqual([true, true])
   })
 

@@ -5,6 +5,7 @@ import type { Hono } from 'hono'
 import katex from 'katex'
 import { z } from 'zod'
 import { rasterizeHtml } from './rasterize-html'
+import { registerChatImagePreview } from './chat-image-preview'
 
 let katexCss: string | undefined
 
@@ -51,6 +52,7 @@ const renderRequestSchema = z.object({
 
 /** POST /render - the host's page as PNG bytes, with a library's output put in at the marker the host names. */
 export function registerRenderRoute(app: Hono): void {
+  registerChatImagePreview(app)
   app.post('/render', async (c) => {
     const parsed = renderRequestSchema.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success) return c.json({ error: parsed.error.message }, 400)

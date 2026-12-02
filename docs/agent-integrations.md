@@ -259,6 +259,30 @@ down. Relayed events go through the same `emitEvent` handoff as direct input;
 `relayAcceptResult()` maps its result to what the relay acknowledges (`rejected`
 becomes `discard`; `retry` is never acknowledged).
 
+Microsoft Teams HTTPS delivery uses the shared relay. When the owner saves the
+bot credentials, Gamut creates an endpoint with the bot’s application and tenant
+IDs and shows its URL in the setup wizard. Paste it into **Bot management →
+Configure → HTTPS endpoint**. The relay verifies Microsoft’s Bot Connector token
+before queueing the activity. An Adaptive Card action gets a receipt when the
+relay has queued it. The workspace checks the tenant, bot and respondent before
+applying the action, and replies to Teams using the bot’s own credentials.
+For development, select Socket mode in both Gamut and Teams to receive activities
+over the bot's authenticated outbound connection.
+
+Teams Allow and Deny buttons carry the pending review ID, chat and intended
+respondent in signed action data. The agent's existing review decides whether
+the click applies. Gamut uses the message ID from the click to update the card.
+If someone already settled the review elsewhere, clicking it shows that it was
+handled. A question form or OneDrive file offer stores its pending action on the
+chat session until it is answered or expires. A file offer includes the size and
+SHA-256 of the bytes the recipient agreed to upload.
+
+When a team installs the bot, Gamut remembers its team ID and service URL on
+the integration. Channel discovery asks Teams for the current channels in each
+installed team. The bot can start a top-level post before anyone mentions it
+there. To continue a thread, Gamut uses the reply address on the corresponding
+chat session. Each new channel turn starts with an @mention.
+
 iMessage sets its webhooks up itself, and with a relay it opens no socket. The
 first connect offered a relay mints the endpoint, with a verification profile
 for the gateway's signature and a secret the host generates. Every such connect

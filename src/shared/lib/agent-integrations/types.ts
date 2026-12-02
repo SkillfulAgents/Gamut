@@ -51,6 +51,8 @@ export interface IntegrationResponseEvent {
   externalId: string
   requestId: string
   onAnswered?: () => void
+  /** A provider can use the click's message ID to update its card with the authoritative review result. */
+  onReviewResult?: (applied: boolean) => void
   requestKind: 'input' | 'review'
   value: unknown
 }
@@ -68,6 +70,8 @@ export interface IntegrationRoute {
   interactionId?: string
   /** Reply destination is distinct from the logical session key. */
   replyTarget?: Readonly<Record<string, string>>
+  /** External conversation's reply address. The host keeps it on the chat mapping so it can send across agent session changes. */
+  sessionReference?: Record<string, string>
   action: 'run' | 'reset' | 'ignore'
   notice?: string
 }
@@ -76,6 +80,8 @@ export interface IntegrationRoute {
 export interface IntegrationHost {
   /** Attach/recover the mapped runtime stream before returning live session activity. */
   session(externalId: string): Promise<IntegrationSessionContext | undefined>
+  /** Create or reuse a lightweight mapping for an outbound provider operation, without starting a turn. */
+  ensureSession?(externalId: string): Promise<string>
   /**
    * The webhook relay, if the host had one when this connection started;
    * absent otherwise. A provider that can use it (its webhooks are set up)
@@ -144,7 +150,7 @@ export type IntegrationOutput =
   | { type: 'turn-started' }
   | { type: 'session-reset' }
   | { type: 'access-approved' }
-  | { type: 'request-settled' }
+  | { type: 'request-settled'; requestId?: string }
 
 /** Who is calling an integration tool: the agent through its runtime, or a person managing the installation. */
 export interface IntegrationToolInvocation {

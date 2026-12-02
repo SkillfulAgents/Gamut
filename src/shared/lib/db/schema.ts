@@ -1128,6 +1128,8 @@ export const chatIntegrations = sqliteTable('chat_integrations', {
 
   // Provider credentials (JSON: { botToken, chatId } | { botToken, appToken, channelId } | { gatewayUrl, phoneNumber, token })
   config: text('config').notNull(),
+  /** Installation context learned from the provider, independent of editable credentials. */
+  providerData: text('provider_data'),
 
   // Behavior settings
   showToolCalls: integer('show_tool_calls', { mode: 'boolean' }).notNull().default(false),
@@ -1189,6 +1191,8 @@ export const chatIntegrationSessions = sqliteTable('chat_integration_sessions', 
   externalChatId: text('external_chat_id').notNull(), // Telegram chat_id or Slack channel_id
   sessionId: text('session_id').notNull(),
   displayName: text('display_name'), // e.g. "John's DM", "#general"
+  /** Provider-specific address needed to resume sending to this conversation. */
+  providerData: text('provider_data'),
   archivedAt: integer('archived_at', { mode: 'timestamp_ms' }), // Set when session is cleared; null = active
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),

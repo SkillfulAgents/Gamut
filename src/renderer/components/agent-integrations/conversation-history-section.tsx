@@ -5,7 +5,7 @@ import { useAgentIntegrationAccess } from '@renderer/hooks/use-agent-integration
 import { buildChatRows, activeWindow, type ChatRow } from './chat-inbox-model'
 import { ChatListRow } from './chat-list-row'
 import { ConversationDetail } from './conversation-detail'
-import type { AgentIntegrationSession } from '@shared/lib/db/schema'
+import type { PublicIntegrationSession as AgentIntegrationSession } from '@shared/lib/agent-integrations/public'
 import type { PublicAgentIntegration } from '@shared/lib/agent-integrations/public'
 
 interface ConversationHistorySectionProps {

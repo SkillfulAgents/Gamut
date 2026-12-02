@@ -366,6 +366,23 @@ describe('chat-integration callback access gate', () => {
     expect(mockSubmitReview).toHaveBeenCalledWith('test-agent', 'test-review', 'allow', undefined)
   })
 
+  it('reports the pending review decision to its card, including a second click after settlement', async () => {
+    const id = insertAccess('c1', 'pending')
+    await approveChatAccess(id, 'owner')
+    const onReviewResult = vi.fn()
+    const response: IntegrationResponseEvent = {
+      type: 'response', externalId: 'c1', requestId: 'test-review', requestKind: 'review', value: 'allow', onReviewResult,
+    }
+    mockSubmitReview.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    await mgr.handleInteractiveResponse(INT, response)
+    await mgr.handleInteractiveResponse(INT, { ...response, value: 'deny' })
+    expect(mockSubmitReview.mock.calls).toEqual([
+      ['test-agent', 'test-review', 'allow', undefined],
+      ['test-agent', 'test-review', 'deny', undefined],
+    ])
+    expect(onReviewResult.mock.calls).toEqual([[true], [false]])
+  })
+
   it('revoked chat → silently dropped before review/resolve', async () => {
     const id = insertAccess('c1', 'pending')
     await approveChatAccess(id, 'owner')

@@ -1,3 +1,4 @@
+import { TEAMS_SCOPE_LABEL, teamsChatScope } from './teams-chat-scope'
 import type { ChatAgentIntegration, IncomingMessage, ToolOutcome } from './chat-agent-integration'
 import type { AgentIntegrationRecord } from '../agent-integrations/types'
 import type { SessionActivity } from '../types/agent'
@@ -277,6 +278,7 @@ export async function processSSEEvent(
   event: unknown,
   showToolCalls = false,
   sessionId?: string,
+  respondentId?: string,
 ): Promise<void> {
   const data = event as Record<string, unknown>
   const eventType = data.type as string
@@ -442,7 +444,7 @@ export async function processSSEEvent(
       clearIndicator(managed)
       const marks = managed.connector.acknowledgedMessages(managed.chatId)
       try {
-        await managed.connector.sendUserRequestCard(managed.chatId, card, sessionId)
+        await managed.connector.sendUserRequestCard(managed.chatId, card, sessionId, respondentId)
         managed.connector.releaseAcknowledgements(managed.chatId, marks)
       } catch (err) {
         console.error(`[ChatAgentIntegration] Failed to send user request card (${request.kind}):`, err)
@@ -581,7 +583,7 @@ export async function deliverMarkdown(
   agentSlug: string,
   chatId: string,
   text: string,
-  options: { draftId?: string | null; alsoSendToChannel?: boolean; deadline?: number; turn?: Turn },
+  options: { draftId?: string | null; alsoSendToChannel?: boolean; deadline?: number; turn?: Turn; proactive?: boolean },
 ): Promise<{ messageId: string; undelivered: ChatSegment[]; error?: unknown; draftId?: string | null }> {
   const all = segments(text, { settledOnly: false }).segments
   const { deadline = Infinity } = options
@@ -597,7 +599,7 @@ export async function deliverMarkdown(
         return { messageId, undelivered: [] }
       }
       if (segment.kind === 'visual') {
-        messageId = await sendVisual(connector, agentSlug, chatId, segment, draftId, { alsoSendToChannel, deadline: options.deadline, turn })
+        messageId = await sendVisual(connector, agentSlug, chatId, segment, draftId, { alsoSendToChannel, deadline: options.deadline, turn, proactive: options.proactive })
         draftId = null
       } else if (segment.source.trim() || all.length === 1) {
         // A reply of only whitespace still goes out, as before: the connector words it.
@@ -644,11 +646,11 @@ async function sendVisual(
   chatId: string,
   segment: VisualSegment,
   draftId: string | null | undefined,
-  { alsoSendToChannel, deadline, turn }: { alsoSendToChannel?: boolean; deadline?: number; turn?: Turn },
+  { alsoSendToChannel, deadline, turn, proactive }: { alsoSendToChannel?: boolean; deadline?: number; turn?: Turn; proactive?: boolean },
 ): Promise<string> {
   try {
-    const { data, filename, alt } = await segment.draw(agentSlug, deadline)
-    const messageId = await connector.sendFile(chatId, data, filename, undefined, { asImage: true, alsoSendToChannel, altText: alt, deadline })
+    const { data, filename, alt, workspacePath } = await segment.draw(agentSlug, deadline)
+    const messageId = await connector.sendFile(chatId, data, filename, undefined, { asImage: true, alsoSendToChannel, altText: alt, deadline, workspacePath, ...(proactive && { proactive }) })
     connector.messagePosted(chatId)
     if (draftId) await connector.retireStreamingMessage(chatId, draftId).catch((err) => console.error('[ChatAgentIntegration] Failed to retire draft:', err))
     return messageId
@@ -675,7 +677,7 @@ async function sendDeliveredFile(
       // don't page Sentry.
       console.error('[ChatAgentIntegration] Delivered file not found:', filePath)
     } else {
-      await managed.connector.sendFile(managed.chatId, Buffer.from(fileData), workspaceBasename(filePath), description)
+      await managed.connector.sendFile(managed.chatId, Buffer.from(fileData), workspaceBasename(filePath), description, { workspacePath: filePath })
       managed.connector.messagePosted(managed.chatId)
       return
     }
@@ -704,7 +706,9 @@ export function shouldHideToolStatusInChat(toolName: string): boolean {
  * Derive a human-readable display name from an incoming chat message.
  * Priority: chatName (group/channel title) → userName (DM sender) → userId fallback.
  */
-export function deriveDisplayName(message: Pick<IncomingMessage, 'chatName' | 'userName' | 'userId'>): string | undefined {
+export function deriveDisplayName(message: Pick<IncomingMessage, 'chatName' | 'userName' | 'userId'> & Partial<Pick<IncomingMessage, 'chatId'>>): string | undefined {
+  const scope = message.chatId && teamsChatScope(message.chatId)
+  if (scope) return message.chatName || (scope === 'personal' ? message.userName : undefined) || TEAMS_SCOPE_LABEL[scope]
   return message.chatName || message.userName || (message.userId ? `User ${message.userId}` : undefined)
 }
 

@@ -10,6 +10,7 @@ function integration(provider: ChatIntegration['provider'], config: Record<strin
     provider,
     name: 'Bot',
     config: JSON.stringify(config),
+    providerData: JSON.stringify({ private: true }),
     showToolCalls: false,
     requireApproval: true,
     sessionTimeout: null,
@@ -36,6 +37,7 @@ describe.each([toPublicChatIntegration, toPublicAgentIntegration])('%s', (serial
     const serialized = JSON.stringify(result)
 
     expect(result).not.toHaveProperty('config')
+    expect(result).not.toHaveProperty('providerData')
     expect(result.hasCredentials).toBe(true)
     expect(result.settings).toEqual(settings)
     for (const value of Object.values(config)) {

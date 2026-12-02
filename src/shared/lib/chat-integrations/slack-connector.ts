@@ -38,7 +38,7 @@ import {
 } from './chat-agent-integration'
 import { NoImageError } from './chat-visuals'
 import { buildSessionContextPrompt } from './chat-session-context'
-import { SLACK_AGENT_INSTRUCTIONS } from './definitions'
+import { CHAT_DIRECTORY_CAPABILITIES, SLACK_AGENT_INSTRUCTIONS } from './definitions'
 import { describeUnsupportedRequest, isUnsupportedInChat, splitChatMessage } from './utils'
 import { withSessionUrl, type AppLinkContext } from '@shared/lib/agent-integrations/app-link'
 import { isSlackBlocksRejection, isSlackFileNotReady, isUnrecoverableSlackError } from './slack-error'
@@ -560,7 +560,7 @@ export class SlackConnector extends ChatAgentIntegration {
   readonly provider = 'slack' as const
 
   static generateSystemPrompt = buildSlackSystemPrompt
-  static discoveryCapabilities = ['list_users', 'list_channels', 'dm_by_user_id'] as const
+  static discoveryCapabilities = CHAT_DIRECTORY_CAPABILITIES
   static classifyChatId = classifySlackChat
   static parentChatId = (chatId: string) => classifySlackChatId(chatId) === 'thread' ? chatId.slice(0, chatId.indexOf('|')) : undefined
 

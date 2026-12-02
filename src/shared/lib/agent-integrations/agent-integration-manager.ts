@@ -1,6 +1,6 @@
 import { auditRuleDecision } from '@shared/lib/proxy/rules/audit-events'
 import { IntegrationDeliveryQueue, DeliveryCancelled, PermanentDeliveryError, type DeliveryAttempt } from './delivery-queue'
-import { parseDeliveryEnvelope } from './delivery-schema'
+import { hasOutboundSessionState, parseDeliveryEnvelope } from './delivery-schema'
 import type { DeliveryRecord } from './delivery-store'
 import { syncRemoteMcpAgents } from '../services/connection-sync-service'
 /**
@@ -715,8 +715,15 @@ export class AgentIntegrationManager implements Service {
     if (this.generationOf(id) !== generation) return false
 
     // The relay is offered once per connection; a provider that can use it does.
-    connector.bindHost({ session: async externalId => this.connections.get(id)?.connector === connector
-      ? this.recoverSessionContext(id, externalId, generation) : undefined, relay: this.relayHost(id) })
+    connector.bindHost({
+      session: async externalId => this.connections.get(id)?.connector === connector
+        ? this.recoverSessionContext(id, externalId, generation) : undefined,
+      ensureSession: async externalId => {
+        if (this.connections.get(id)?.connector !== connector || this.generationOf(id) !== generation) throw new DeliveryCancelled()
+        return this.ensureSession(id, externalId)
+      },
+      relay: this.relayHost(id),
+    })
 
     const conn: IntegrationConnection = {
       connector,
@@ -1301,6 +1308,10 @@ export class AgentIntegrationManager implements Service {
     if (!await conn.connector.authorize(context, message)) return
     if (!(await this.isAllowed(integrationId, chatId))) return
     check()
+    if (conn.connector.handleProviderInput) {
+      if (await conn.connector.handleProviderInput(message, context, check)) return
+      check()
+    }
     const notice = route.notice
     if (notice) await attempt.notifyRoute(() => this.deliver(integrationId, chatId, { type: 'message', text: notice }))
     if (route.action === 'ignore') return
@@ -1329,6 +1340,7 @@ export class AgentIntegrationManager implements Service {
     // self-heal. Explicit user resets cancel its row, not other chats' attempts.
     sessionRowId = chatSession?.id
     let sessionId = chatSession?.sessionId
+    let replacesOutboundSession: string | undefined
     await attempt.bind(sessionId ?? null)
     if (sessionId) {
       // A failed attachment is still before handoff and is safe to retry. Only
@@ -1338,10 +1350,11 @@ export class AgentIntegrationManager implements Service {
         await actor.sessions.attach(sessionId)
       } catch (error) {
         if (!this.isSessionGoneError(error)) throw error
-        await this.teardownManagedSession(integrationId, chatId, { archive: chatSession!.id })
+        if (hasOutboundSessionState(chatSession!.providerData)) replacesOutboundSession = chatSession!.id
+        await this.teardownManagedSession(integrationId, chatId, replacesOutboundSession ? undefined : { archive: chatSession!.id })
         this.replacedSessions.set(chatKey, sessionId)
         sessionId = undefined
-        sessionRowId = undefined
+        sessionRowId = replacesOutboundSession
         await attempt.bind(null)
       }
     }
@@ -1353,7 +1366,7 @@ export class AgentIntegrationManager implements Service {
     if (this.connections.get(integrationId) !== conn || this.generationOf(integrationId) !== generation) throw new DeliveryCancelled()
     check()
     if (!sessionId) {
-      await this.startNewChatSession(integration, actor, route, input, attempt, check)
+      await this.startNewChatSession(integration, actor, route, input, attempt, check, replacesOutboundSession)
       return // createSession sends the first input; never send it a second time.
     } else {
       check()
@@ -1387,13 +1400,14 @@ export class AgentIntegrationManager implements Service {
       if (deliveryFailure(error)?.code !== 'session-gone') throw error
       const missing = await getIntegrationSession(integrationId, chatId)
       if (missing?.sessionId !== sessionId) throw new DeliveryCancelled()
-      await this.teardownManagedSession(integrationId, chatId, { archive: missing.id })
+      if (hasOutboundSessionState(missing.providerData)) replacesOutboundSession = missing.id
+      await this.teardownManagedSession(integrationId, chatId, replacesOutboundSession ? undefined : { archive: missing.id })
       this.replacedSessions.set(chatKey, sessionId)
-      sessionRowId = undefined
+      sessionRowId = replacesOutboundSession
       await attempt.bind(null)
       if (!(await this.isAllowed(integrationId, chatId))) return
       check()
-      await this.startNewChatSession(integration, actor, route, input, attempt, check)
+      await this.startNewChatSession(integration, actor, route, input, attempt, check, replacesOutboundSession)
       return
     }
     if (chatSession) {
@@ -1437,6 +1451,7 @@ export class AgentIntegrationManager implements Service {
     input: PreparedIntegrationInput,
     attempt: DeliveryAttempt,
     check: () => void,
+    replacesOutboundSession?: string,
   ): Promise<void> {
     const { getSettings } = await import('@shared/lib/config/settings')
     const { getSecretEnvVars } = await import('@shared/lib/services/secrets-service')
@@ -1503,6 +1518,8 @@ export class AgentIntegrationManager implements Service {
       externalId: chatId,
       sessionId,
       displayName,
+      sessionReference: route.sessionReference,
+      ...(replacesOutboundSession && { replacesOutboundSession }),
     })
     if (this.replacedSessions.get(chatKey) === continuesFrom) this.replacedSessions.delete(chatKey)
 
@@ -1716,8 +1733,9 @@ export class AgentIntegrationManager implements Service {
           proposal = undefined
         }
         const settled = await reviews.submit(reviewId, decision as 'allow' | 'deny')
-        if (!settled) await this.replyAlreadyHandled(integrationId, chatId)
-        else if (proposal) {
+        event.onReviewResult?.(settled)
+        if (!settled && !event.onReviewResult) await this.replyAlreadyHandled(integrationId, chatId, toolUseId)
+        if (settled && proposal) {
           await auditRuleDecision({
             proposal, approved: decision === 'allow', agentSlug: integration.agentSlug, via: 'chat', extra: { integrationId },
           })
@@ -1742,7 +1760,7 @@ export class AgentIntegrationManager implements Service {
     // starting the container, so a decision on another surface meanwhile is
     // not answered again into a container that has nothing parked.
     if (!(await this.isAllowed(integrationId, chatId))) {
-      await this.replyAlreadyHandled(integrationId, chatId)
+      await this.replyAlreadyHandled(integrationId, chatId, toolUseId)
       return
     }
     const actor = await agents.require(integration.agentSlug)
@@ -1757,7 +1775,7 @@ export class AgentIntegrationManager implements Service {
           })
         : null
       if (picked?.ok) event.onAnswered?.()
-      else await this.replyAlreadyHandled(integrationId, chatId)
+      else await this.replyAlreadyHandled(integrationId, chatId, toolUseId)
       return
     }
     let answer = await actor.inputs.answer(toolUseId, response)
@@ -1766,7 +1784,7 @@ export class AgentIntegrationManager implements Service {
     }
     if (answer === 'answered') event.onAnswered?.()
     else if (answer === 'undeliverable') reportError(new Error('Resolve input failed'), 'resolve-input', { integrationId, toolUseId })
-    else await this.replyAlreadyHandled(integrationId, chatId)
+    else await this.replyAlreadyHandled(integrationId, chatId, toolUseId)
   }
 
   /**
@@ -1809,12 +1827,12 @@ export class AgentIntegrationManager implements Service {
    * a user who pressed Allow and got nothing back has no way to know whether
    * the agent is thinking or the press was swallowed.
    */
-  private async replyAlreadyHandled(integrationId: string, chatId?: string): Promise<void> {
+  private async replyAlreadyHandled(integrationId: string, chatId: string | undefined, requestId: string): Promise<void> {
     if (!chatId) return
     const connector = this.connections.get(integrationId)?.connector
     if (!connector) return
     try {
-      await this.deliver(integrationId, chatId, { type: 'request-settled' })
+      await this.deliver(integrationId, chatId, { type: 'request-settled', requestId })
     } catch (err) {
       console.error('[AgentIntegrationManager] Failed to send already-handled notice:', err)
     }

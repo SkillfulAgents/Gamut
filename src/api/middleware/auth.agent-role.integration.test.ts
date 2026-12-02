@@ -20,6 +20,7 @@ vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: () => authMode }))
 
 // The session is whoever the `x-test-user` header names: this file is about what follows it.
 const users: Record<string, { id: string; role?: string }> = {
+  owner: { id: 'owner' },
   member: { id: 'member' },
   viewer: { id: 'viewer' },
   outsider: { id: 'outsider' },
@@ -42,6 +43,7 @@ vi.mock('@shared/lib/meeting-integrations/participant-credential', () => ({
 }))
 
 import { Authenticated, AgentAdmin, AgentRead, AgentUser, ResolveAgent, getAgentId, getAuthorizedAgentRole, getResolvedAgent } from './auth'
+import agentIntegrationsRouter from '../routes/agent-integrations'
 
 const AGENT = 'a1b2c3d4e5'
 const OTHER_AGENT = 'f6g7h8i9j0'
@@ -73,6 +75,7 @@ beforeEach(async () => {
   ]).run()
   await testDb.insert(schema.user).values(Object.values(users).map(({ id }) => ({ id, name: id, email: `${id}@example.test` }))).run()
   await testDb.insert(schema.agentAcl).values([
+    { id: 'acl-owner', userId: 'owner', agentSlug: AGENT, role: 'owner', createdAt: new Date(0) },
     { id: 'acl-1', userId: 'member', agentSlug: AGENT, role: 'user', createdAt: new Date(0) },
     { id: 'acl-2', userId: 'viewer', agentSlug: AGENT, role: 'viewer', createdAt: new Date(0) },
     { id: 'acl-3', userId: 'outsider', agentSlug: OTHER_AGENT, role: 'owner', createdAt: new Date(0) },
@@ -85,6 +88,38 @@ afterEach(async () => {
 })
 
 describe('a member on an agent route', () => {
+  it.each(['slack', 'teams'] as const)('uses the agent ACL for saved %s apps and keeps credentials private', async provider => {
+    const api = new Hono().route('/integrations', agentIntegrationsRouter)
+    const secret = 'private-test-value'
+    const config = provider === 'slack' ? { appId: 'A123', botToken: secret, appToken: 'xapp-test' } : {
+      appId: '11111111-1111-4111-8111-111111111111',
+      tenantId: '22222222-2222-4222-8222-222222222222',
+      clientSecret: secret,
+      deliveryMode: 'https',
+    }
+    const path = '/integrations/installation'
+    await testDb.insert(schema.chatIntegrations).values({
+      id: 'installation', provider, agentSlug: AGENT, config: JSON.stringify(config),
+      createdAt: new Date(), updatedAt: new Date(),
+    }).run()
+    for (const [user, canRead, canManage] of [
+      ['admin', 403, 403], ['owner', 200, 200], ['member', 200, 200], ['viewer', 200, 403], ['outsider', 403, 403],
+    ] as const) {
+      const headers = { 'x-test-user': user }
+      const row = await api.request(path, { headers })
+      expect(row.status).toBe(canRead)
+      if (canRead === 200) {
+        const body = await row.json()
+        expect(body[provider].appId).toBe(config.appId)
+        expect(body.managementAccess).toBe('user')
+        expect(body).not.toHaveProperty('config')
+        expect(JSON.stringify(body)).not.toContain(secret)
+      }
+      expect((await api.request(path + '/test', { method: 'POST', headers })).status).toBe(canManage)
+    }
+    expect((await api.request(path)).status).toBe(401)
+  })
+
   it('reads the agent and their role in one statement', async () => {
     const select = vi.spyOn(testDb, 'select')
 

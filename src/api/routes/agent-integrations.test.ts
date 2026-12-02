@@ -165,6 +165,18 @@ describe('shared integration API', () => {
     expect(await lookup('agent', 'user-session')).toEqual({ integrationId: null })
     expect(await lookup('other-agent', 'sdk-session')).toEqual({ integrationId: null })
   })
+  it('keeps the provider reply address and pending card data out of the session list', async () => {
+    const rowId = await createAgentIntegrationSession({ integrationId: id, externalChatId: 'chat', sessionId: 'test-session' })
+    await testDb.run(sql`UPDATE chat_integration_sessions SET provider_data = ${JSON.stringify({
+      reference: { serviceUrl: 'https://service.test' }, cards: { pending: { path: '/private-file' } },
+    })} WHERE id = ${rowId}`)
+    auth.role = 'viewer'
+    const res = await app.request(`/api/agent-integrations/${id}/sessions`)
+    expect(res.status).toBe(200)
+    const [row] = await res.json()
+    expect(row).toMatchObject({ id: rowId, externalChatId: 'chat', sessionId: 'test-session' })
+    expect(row).not.toHaveProperty('providerData')
+  })
   it('lists all providers and serves a credential-free common detail contract', async () => {
     await createAgentIntegration({ agentSlug: 'agent', provider: 'telegram', config: { botToken: 'telegram-secret' } })
     const response = await app.request('/api/agent-integrations/agents/agent')
