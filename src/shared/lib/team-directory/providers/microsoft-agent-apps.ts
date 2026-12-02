@@ -38,7 +38,7 @@ export const microsoftAgentApps: AgentIdentityProvisioning<Settings> = {
   integrationProvider: 'teams',
   managementAccess: 'owner',
   info: { ...conventional.info, modes: [
-    { ...conventional.info, id: 'traditional', label: 'Teams app catalog', usesBrowser: true }, factoryMode,
+    { ...conventional.info, id: 'traditional', label: 'Teams app catalog' }, factoryMode,
   ] },
   credentialsSchema: credentials,
   authorization: {

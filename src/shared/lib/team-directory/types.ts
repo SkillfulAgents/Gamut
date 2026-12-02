@@ -72,10 +72,6 @@ export interface DirectoryProviderInfo {
   setupLink?: { label: string; href: string }
 }
 
-export interface ProvisioningMode extends DirectoryProviderInfo {
-  usesBrowser: boolean
-}
-
 /** Public setup details for an already configured directory. */
 export interface ProvisioningDetails {
   mode: string
@@ -132,9 +128,7 @@ export interface AgentIdentityProvisioning<P> {
   /** Required agent role to create or manage resources with this directory's credentials. Defaults to the integration's management role. */
   managementAccess?: 'owner' | 'user'
   /** The form for its credentials, drawn as the directory's own is. */
-  info: Omit<DirectoryProviderInfo, 'id' | 'label'> & { modes?: ProvisioningMode[] }
-  /** A provisioning mode can reuse the directory grant. Only the provider can construct those credentials. */
-  fromDirectory?(input: unknown, directory: StoredDirectoryConnection<unknown>): Promise<P>
+  info: Omit<DirectoryProviderInfo, 'id' | 'label'> & { modes?: DirectoryProviderInfo[] }
   /** Retains authorization needed to manage apps created in another provisioning mode. */
   retainPrevious?(incoming: P, previous: P): P
   credentialsSchema: z.ZodType<P>

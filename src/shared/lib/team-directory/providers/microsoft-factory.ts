@@ -5,7 +5,7 @@ import { factoryRelay, configureBlueprint } from '../../chat-integrations/teams-
 import { teamsFactoryPackage } from '../../chat-integrations/teams-factory-package'
 import { factoryPackageIcons } from '../../chat-integrations/teams-factory-icons'
 import { imageDimensions } from '../../utils/image-dimensions'
-import { DirectoryConnectError, type AgentIdentityProvisioner, type AgentIdentityProvisioning, type ProvisioningMode } from '../types'
+import { DirectoryConnectError, type AgentIdentityProvisioner, type AgentIdentityProvisioning, type DirectoryProviderInfo } from '../types'
 import { microsoftClientToken, microsoftCredentialsSchema, MicrosoftHttpError, microsoftRequest } from './microsoft-api'
 import { authorizeMicrosoftGraph, microsoftDelegatedGrant, microsoftDelegatedGrantSchema } from './microsoft-delegated-grant'
 import { createFactoryAgent, factorySetupSchema, factoryCheckpointSchema } from './microsoft-factory-create'
@@ -29,8 +29,8 @@ const factoryInput = factorySetupSchema.omit({ tenantId: true }).extend({
   mode: z.literal('factory'), managedIdentityClientId: z.uuid().optional(), blueprintSecret: z.string().min(1).optional(),
 }).refine(input => !!input.managedIdentityClientId !== !!input.blueprintSecret, 'Enter a managed identity client ID or a development blueprint secret.')
 
-export const factoryMode: ProvisioningMode = {
-  id: 'factory', label: 'Agent Factory (Frontier)', usesBrowser: true,
+export const factoryMode: DirectoryProviderInfo = {
+  id: 'factory', label: 'Agent Factory (Frontier)',
   description: 'Create searchable Agentic Users with one Microsoft 365 blueprint.',
   fields: [
     { key: 'blueprintId', label: 'Blueprint application (client) ID' },

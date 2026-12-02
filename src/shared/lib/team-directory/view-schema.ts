@@ -1,6 +1,6 @@
 /** What the Team directory settings tab reads and sends. Shared with the renderer. */
 import { z } from 'zod'
-import type { DirectoryProviderInfo, ProvisioningDetails, ProvisioningMode } from './types'
+import type { DirectoryProviderInfo, ProvisioningDetails } from './types'
 
 export type { DirectoryCredentialField, DirectoryProviderInfo } from './types'
 
@@ -32,7 +32,7 @@ export type DirectoryProviderView = DirectoryProviderInfo & {
     /** Those credentials alone connect the directory: Gamut creates its app, a person installs it. */
     connectsDirectory?: boolean
     authorizationCallbackUrl?: string
-    modes?: ProvisioningMode[]
+    modes?: DirectoryProviderInfo[]
   }
 }
 
