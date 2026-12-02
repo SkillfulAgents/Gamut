@@ -38,16 +38,33 @@ beforeEach(() => {
 describe('the app a team directory created', () => {
   it('finishes an install that was left halfway', async () => {
     const integration = makeChatIntegration({ id: 'int-1', provider: 'slack', provisionedApp: { directoryId: 'd', installed: false, name: 'Infra Agent', iconSet: true } })
-    render(<ProvisionedAppCard integration={integration} />, { wrapper })
+    render(<ProvisionedAppCard integration={integration} provider={{ label: 'Slack' }} />, { wrapper })
     fireEvent.click(screen.getByTestId('provisioned-app-finish-install'))
     await waitFor(() => expect(fakeLoginWindow.navigate).toHaveBeenCalledWith('https://provider.test/install?state=s'))
     expect(state.requests).toEqual([{ url: '/api/agent-integrations/int-1/authorize', method: 'POST', body: {} }])
   })
 
+  it('waits for catalog approval and uses the provider artwork for an installed app', async () => {
+    const app = { directoryId: 'd', installed: false, name: 'Infra Agent', iconSet: false, installMode: 'external' as const }
+    const provider = { label: 'Microsoft Teams', appIconFields: vi.fn().mockResolvedValue({ icon: 'color', outlineIcon: 'outline' }) }
+    const view = render(<ProvisionedAppCard provider={provider} integration={makeChatIntegration({
+      id: 'int-1', provider: 'teams', provisionedApp: { ...app, publicationStatus: 'submitted' },
+    })} />, { wrapper })
+    expect(screen.getByText('Pending admin approval in the Microsoft Teams app catalog.')).toBeInTheDocument()
+    expect(screen.queryByTestId('provisioned-app-finish-install')).not.toBeInTheDocument()
+
+    view.rerender(<ProvisionedAppCard provider={provider} integration={makeChatIntegration({
+      id: 'int-1', provider: 'teams', provisionedApp: { ...app, installed: true, publicationStatus: 'published', roundTripVerified: true },
+    })} />)
+    expect(screen.getByText('Installed · Reply verified in Microsoft Teams')).toBeInTheDocument()
+    fireEvent.click(await screen.findByTestId('provisioned-app-icon'))
+    await waitFor(() => expect(state.requests[0]?.body).toEqual({ icon: 'color', outlineIcon: 'outline' }))
+  })
+
   it('renames it and gives it the agent’s avatar as its icon', async () => {
     const integration = makeChatIntegration({ id: 'int-1', provider: 'slack', slack,
       provisionedApp: { directoryId: 'd', installed: true, name: 'Infra Agent', iconSet: false, settingsUrl: 'https://api.slack.com/apps/A1' } })
-    render(<ProvisionedAppCard integration={integration} />, { wrapper })
+    render(<ProvisionedAppCard integration={integration} provider={{ label: 'Slack' }} />, { wrapper })
     expect(screen.getByRole('link', { name: /App settings/ })).toHaveAttribute('href', 'https://api.slack.com/apps/A1')
     expect(screen.getByTestId('provisioned-app-rename')).toBeDisabled()
 

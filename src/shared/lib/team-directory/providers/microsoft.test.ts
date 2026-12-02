@@ -83,6 +83,13 @@ describe('Microsoft 365 directory', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('preserves the invitation when Teams rejects a recipient removed since directory search', async () => {
+    vi.spyOn(TeamsApi.prototype, 'openPersonalChat').mockRejectedValue(new TeamsRequestError(400))
+    const send = vi.spyOn(TeamsApi.prototype, 'sendActivity')
+    await expect(open(true).notifyUser!(expected, message)).rejects.toThrow('copy their invitation link from Settings')
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('verifies Microsoft signature, issuer, tenant, audience and nonce before identifying the invitee, and sends PKCE', async () => {
     const sign = await generateKeyPair('RS256')
     const jwk = { ...await exportJWK(sign.publicKey), kid: 'test-key', alg: 'RS256' }

@@ -39,7 +39,7 @@ export function ChannelSetupDialog({ agentSlug, target, integrations, onClose }:
     <DialogContent className="max-h-[85vh] overflow-y-auto">
       <DialogTitle>Finish {provider.label} setup</DialogTitle>
       {integration.provisionedApp
-        ? <ProvisionedAppCard integration={integration} />
+        ? <ProvisionedAppCard integration={integration} provider={provider} />
         : provider.ConnectionSettings && <provider.ConnectionSettings integration={integration} />}
       {allowDefer && <DeferChannelButton agentSlug={agentSlug} provider={provider.slug} onClose={onClose} />}
     </DialogContent>

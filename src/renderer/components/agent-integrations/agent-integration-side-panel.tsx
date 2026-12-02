@@ -16,11 +16,12 @@ export interface AgentIntegrationSidePanelProps {
 }
 
 export function AgentIntegrationSidePanel({ integration, canManage, canManageAccess, connected }: AgentIntegrationSidePanelProps) {
-  const ConnectionSettings = integrationSetupProviders.find(provider => provider.slug === integration.provider)?.ConnectionSettings
+  const provider = integrationSetupProviders.find(provider => provider.slug === integration.provider)
+  const ConnectionSettings = provider?.ConnectionSettings
   return (
     <div className="space-y-3">
       {canManage && ConnectionSettings && <ConnectionSettings integration={integration} />}
-      {canManage && integration.provisionedApp && <ProvisionedAppCard integration={integration} />}
+      {canManage && integration.provisionedApp && provider && <ProvisionedAppCard integration={integration} provider={provider} />}
       {canManage && <IntegrationStatusCard integration={integration} connected={connected} />}
       {canManage && <IntegrationSettingsCard integration={integration} canManageAccess={canManageAccess} />}
       {canManage && (

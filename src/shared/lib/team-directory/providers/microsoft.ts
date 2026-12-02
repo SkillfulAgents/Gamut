@@ -89,8 +89,13 @@ async function notifyUser(api: TeamsApi, credentials: Credentials, user: Directo
       `<a href="${escape(message.link.url)}">${escape(message.link.label)}</a>`].join('<br>')
     await api.sendActivity(serviceUrl, conversationId, { type: 'message', textFormat: 'xml', text })
   } catch (error) {
-    if ((error instanceof MicrosoftHttpError || error instanceof TeamsRequestError) && [403, 404].includes(error.status ?? 0)) {
-      throw new DirectoryConnectError('The invitation is pending. Install or unblock the directory app in the recipient’s personal Teams apps, then share the invitation link.')
+    if (error instanceof MicrosoftHttpError || error instanceof TeamsRequestError) {
+      if (error.status === 403) {
+        throw new DirectoryConnectError('The invitation is pending. Install or unblock the directory app in the recipient’s personal Teams apps, or copy their invitation link from Settings → Users.')
+      }
+      if (error.status === 400 || error.status === 404) {
+        throw new DirectoryConnectError('The invitation is pending. Check that the recipient still has a Teams account and that the directory app is published. You can copy their invitation link from Settings → Users.')
+      }
     }
     throw error
   }

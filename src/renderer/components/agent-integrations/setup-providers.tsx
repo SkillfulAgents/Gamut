@@ -13,6 +13,7 @@ import type { IntegrationMessageProps } from './messages/types'
 import { SlackIntegrationMessage } from './messages/slack-message'
 import { TeamsIntegrationMessage } from './messages/teams-message'
 import { TeamsConnectionSettings, TeamsSetup } from './teams-setup'
+import { teamsAppIconFields } from './teams-app-package'
 import { TelegramIntegrationMessage } from './messages/telegram-message'
 import { IMessageIntegrationMessage } from './messages/imessage-message'
 import { IMessageDeliveryCard } from './imessage-delivery-card'
@@ -47,7 +48,8 @@ export const integrationSetupProviders: readonly IntegrationSetupProvider[] = [
     <SlackAppAppearanceCard integration={props.integration} />
   </>), Setup: SlackSetup, ConnectionSettings: SlackConnectionSettings },
   { slug: 'teams', label: 'Microsoft Teams', description: 'Talk to this agent in personal chats, group chats, and team channels.',
-    Setup: TeamsSetup, Settings: ChatIntegrationSettingsCard, ConnectionSettings: TeamsConnectionSettings, Message: TeamsIntegrationMessage },
+    Setup: TeamsSetup, Settings: ChatIntegrationSettingsCard, ConnectionSettings: TeamsConnectionSettings, Message: TeamsIntegrationMessage,
+    appIconFields: teamsAppIconFields },
   chatProvider('imessage', 'iMessage', IMessageIntegrationMessage, props => <>
     <ChatIntegrationSettingsCard {...props} />
     <IMessageDeliveryCard integration={props.integration} />
