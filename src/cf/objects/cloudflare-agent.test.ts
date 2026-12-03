@@ -3,7 +3,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, coldFiles, serveWorkspaceRequest } from './cloudflare-agent'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { heldObjectActor, objectActor } from './object-actors'
-import { SavedWorkspace, linkTarget, workspaceBlobKey } from '../lib/saved-workspace'
+import { SavedWorkspace, linkTarget, workspaceBlobKey, workspaceListKey, type WorkspaceFile } from '../lib/saved-workspace'
+import { memoryR2Bucket } from '../testing/memory-r2-bucket'
 import { createObjectSessionIndexStorage } from '../lib/object-session-index-storage'
 import type { Env } from '../index'
 import { captureException } from '@shared/lib/error-reporting'
@@ -293,7 +294,7 @@ describe('AgentDurableObject with no container', () => {
   })
 })
 
-/** The object's SQLite in memory, with the tables its constructor makes. */
+/** The object's SQLite in memory, where its session index is kept. */
 function storage() {
   const db = new Database(':memory:')
   const sql = {
@@ -310,34 +311,59 @@ function storage() {
   return { sql, transactionSync: <T>(run: () => T) => db.transaction(run)() }
 }
 
-/** A running agent's object with real save code over in-memory SQLite and R2. */
+/** A running agent's object with real save code over R2 in memory. */
 function runningAgent(running = true) {
   const r2 = new Map<string, string>()
   /** R2 writes wait for this, so a test can look before they land. */
-  const puts = { gate: Promise.resolve() }
+  const puts = { gate: Promise.resolve(), failList: 0 }
   const object = Object.create(AgentDurableObject.prototype) as AgentDurableObject & Record<string, unknown>
-  const ctx = { id: { name: 'sales agent', toString: () => OBJECT }, storage: storage() }
+  const ctx = { id: { name: 'sales agent', toString: () => OBJECT }, storage: storage(), container: { running } }
+  // Each write of a key gets a new etag, and a write that names another etag is refused, as in R2.
+  const etags = new Map<string, number>()
+  // The exact bytes of what was put: `r2` shows them as text, which does not hold every byte.
+  const raw = new Map<string, Uint8Array>()
   const bucket = {
     head: async (key: string) => (r2.has(key) ? {} : null),
-    delete: async (keys: string[]) => keys.forEach((key) => r2.delete(key)),
-    put: async (key: string, bytes: ArrayBuffer | Uint8Array) => {
+    delete: async (keys: string | string[]) => [keys].flat().forEach((key) => void (r2.delete(key), raw.delete(key))),
+    put: async (key: string, value: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string, options?: { onlyIf?: { etagMatches?: string } }) => {
       await puts.gate
+      // `failList`: that many writes of the file list fail, as when R2 is away.
+      if (key === workspaceListKey(OBJECT) && puts.failList > 0) {
+        puts.failList--
+        throw new Error('R2 is away')
+      }
+      if (options?.onlyIf?.etagMatches !== undefined && options.onlyIf.etagMatches !== String(etags.get(key))) return null
+      const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : value instanceof ReadableStream ? new Uint8Array(await new Response(value).arrayBuffer()) : new Uint8Array(value instanceof ArrayBuffer ? value.slice(0) : value.slice())
+      raw.set(key, bytes)
       r2.set(key, new TextDecoder().decode(bytes))
+      etags.set(key, (etags.get(key) ?? 0) + 1)
+      return { etag: String(etags.get(key)) }
     },
-    get: async (key: string) => (r2.has(key) ? { body: new Response(r2.get(key)).body } : null),
+    get: async (key: string, options?: { range?: { offset?: number; length?: number } }) => {
+      if (!r2.has(key)) return null
+      const bytes = raw.get(key) ?? new TextEncoder().encode(r2.get(key))
+      const { offset = 0, length } = options?.range ?? {}
+      return { etag: String(etags.get(key)), body: new Response(bytes.slice(offset, length === undefined ? undefined : offset + length)).body }
+    },
     // Everything under a prefix in one page, which is all a purge here needs.
     list: async ({ prefix }: { prefix: string }) => ({ objects: [...r2.keys()].filter((key) => key.startsWith(prefix)).map((key) => ({ key })), truncated: false }),
   }
   Object.assign(object, {
     ctx,
     env: { WORKSPACES: bucket },
-    // The real saved workspace, which makes its own tables, over the in-memory SQLite and R2.
-    workspace: new SavedWorkspace(ctx.storage as never, bucket as never, OBJECT),
+    // The real saved workspace, over R2 in memory.
+    workspace: new SavedWorkspace(bucket as never, OBJECT),
     storeLock: Promise.resolve(),
     agentUp: async () => running,
   })
-  const saved = () => ctx.storage.sql.exec('SELECT path, hash, kind FROM workspace_file ORDER BY path').toArray()
-  const pending = () => ctx.storage.sql.exec('SELECT hash FROM workspace_pending ORDER BY hash').toArray().map((row) => (row as { hash: string }).hash)
+  /** The file list as R2 holds it. */
+  const list = () => JSON.parse(r2.get(workspaceListKey(OBJECT)) ?? '{"files":[],"pending":[]}') as { files: WorkspaceFile[]; pending: string[] }
+  const entries = () => list().files.sort((a, b) => (a.path < b.path ? -1 : 1))
+  const saved = () => entries().map(({ path, hash, kind }) => ({ path, hash, kind }))
+  const pending = () => list().pending.sort()
+  /** The file bytes R2 holds, without the list. */
+  const blobs = () => [...r2].filter(([key]) => key.includes('/blobs/')).map(([, bytes]) => bytes)
+  const workspace = (object as unknown as { workspace: SavedWorkspace }).workspace
   const send = (entries: unknown[], removed: string[] = [], uploaded: string[] = []) =>
     object.workspaceRequest(new Request('http://workspace.internal/changes', { method: 'POST', body: JSON.stringify({ entries, removed, uploaded }) }))
   /** What the container does: send, upload what the object asks for, send again naming the uploads. */
@@ -348,10 +374,27 @@ function runningAgent(running = true) {
     for (const hash of missing) r2.set(workspaceBlobKey(OBJECT, hash), `bytes of ${hash.slice(0, 4)}`)
     return send(entries, removed, missing)
   }
-  return { object, ctx, r2, puts, saved, pending, send, save }
+  /** What the next start sends the container to restore. */
+  const restored = async () => {
+    let files: Array<{ path: string }> = []
+    Object.assign(object, {
+      containerFetch: async (request: Request) => {
+        files = ((await request.json()) as { files: typeof files }).files
+        return new Response('restored')
+      },
+    })
+    await (object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
+    return files.map((entry) => entry.path).sort()
+  }
+  /** The container has exited: no agent runs, and nothing is up. */
+  const asleep = () => {
+    ctx.container.running = false
+    Object.assign(object, { agentUp: async () => false })
+  }
+  return { object, ctx, bucket, r2, puts, saved, entries, pending, blobs, workspace, send, save, restored, asleep }
 }
 
-const file = (path: string, hash: string) => ({ path, hash, size: 4, mode: 0o644, mtimeMs: 1, kind: 'file' })
+const file = (path: string, hash: string) => ({ path, hash, size: 4, mode: 0o644, mtimeMs: 1, kind: 'file' as const })
 const H1 = '1'.repeat(64)
 const H2 = '2'.repeat(64)
 
@@ -388,7 +431,7 @@ describe("AgentDurableObject saving the container's changes", () => {
     const agent = runningAgent()
     await agent.send([file('notes/leads.md', H1)])
     // A full save settles pending bytes no file uses, between the ask and the upload.
-    agent.ctx.storage.sql.exec('DELETE FROM workspace_pending')
+    await agent.workspace.settlePending()
 
     const response = await agent.send([file('notes/leads.md', H1)], [], [H1])
 
@@ -465,7 +508,7 @@ describe("AgentDurableObject saving the container's changes", () => {
     const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace
     await agent.save([file('media/launch.mp4', H1)])
     // The container left this file in R2; it has no local copy to re-upload.
-    workspace.setColdHashes([H1])
+    await workspace.setColdHashes([H1])
 
     // One batch removes the old path with no entry carrying its hash (the rename's new path lands later).
     expect((await agent.send([], ['media/launch.mp4'])).status).toBe(204)
@@ -481,7 +524,7 @@ describe("AgentDurableObject saving the container's changes", () => {
     const agent = runningAgent()
     const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace
     await agent.save([file('media/raw.mp4', H1)])
-    workspace.setColdHashes([H1])
+    await workspace.setColdHashes([H1])
     // The agent moved the file during the stop's scan: listed before the move and looked at after it, it is in neither place.
     Object.assign(agent.object, { containerFetch: async () => Response.json({ files: [] }) })
 
@@ -497,7 +540,7 @@ describe("AgentDurableObject saving the container's changes", () => {
     const agent = runningAgent()
     const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace
     await agent.save([file('media/raw.mp4', H1)])
-    workspace.setColdHashes([H1])
+    await workspace.setColdHashes([H1])
     // A save of changes records that the old path is gone before any save has the new path.
     expect((await agent.send([], ['media/raw.mp4'])).status).toBe(204)
     // The stop's scan finds the file at its new path. The container has no local copy to upload.
@@ -524,7 +567,7 @@ describe("AgentDurableObject saving the container's changes", () => {
     const agent = runningAgent()
     const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace
     await agent.save([file('media/old-cut.mp4', H1), file('media/final-cut.mp4', H2)])
-    workspace.setColdHashes([H1, H2])
+    await workspace.setColdHashes([H1, H2])
     await agent.send([], ['media/old-cut.mp4'])
     expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
 
@@ -705,27 +748,15 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
   beforeEach(() => void vi.useFakeTimers())
   afterEach(() => void vi.useRealTimers())
 
-  it('answers a small write before R2 has it, reads it back at once, and then moves it to R2', async () => {
+  it('writes a file to R2 before it answers, and reads it back whole or in part', async () => {
     const agent = runningAgent(false)
-    let open = () => {}
-    agent.puts.gate = new Promise<void>((resolve) => { open = resolve })
 
     expect(await agent.object.storedWrite('AGENTS.md', new TextEncoder().encode('first'))).toBe(true)
 
-    expect(agent.r2.size).toBe(0)
+    expect(agent.blobs()).toEqual(['first'])
+    expect(agent.saved()).toEqual([expect.objectContaining({ path: 'AGENTS.md', kind: 'file' })])
     expect(await text(await agent.object.storedRead('AGENTS.md'))).toBe('first')
     expect(await text(await agent.object.storedRead('AGENTS.md', { start: 1, end: 2 }))).toBe('ir')
-
-    // Nothing goes to R2 while changes may still be coming.
-    await vi.advanceTimersByTimeAsync(1_000)
-    expect(agent.r2.size).toBe(0)
-
-    open()
-    await settled(agent)
-    expect([...agent.r2.values()]).toEqual(['first'])
-    expect(agent.ctx.storage.sql.exec('SELECT hash FROM workspace_held').toArray()).toEqual([])
-    expect(agent.pending()).toEqual([])
-    expect(await text(await agent.object.storedRead('AGENTS.md'))).toBe('first')
   })
 
   it('leaves only the newest bytes in R2 after the file is written again', async () => {
@@ -733,7 +764,7 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     await agent.object.storedWrite('AGENTS.md', new TextEncoder().encode('first'))
     await agent.object.storedWrite('AGENTS.md', new TextEncoder().encode('second'))
     await settled(agent)
-    expect([...agent.r2.values()]).toEqual(['second'])
+    expect(agent.blobs()).toEqual(['second'])
     expect(await text(await agent.object.storedRead('AGENTS.md'))).toBe('second')
   })
 
@@ -741,8 +772,7 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     const agent = runningAgent(false)
     const large = new Uint8Array(300 * 1024).fill(97)
     expect(await agent.object.storedWrite('data.bin', large)).toBe(true)
-    expect(agent.r2.size).toBe(1)
-    expect(agent.ctx.storage.sql.exec('SELECT hash FROM workspace_held').toArray()).toEqual([])
+    expect(agent.blobs()).toHaveLength(1)
   })
 
   it('does not write while the agent runs: the write belongs to its container', async () => {
@@ -822,7 +852,7 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
   it("restores each file with the time it was last changed", async () => {
     const agent = runningAgent(false)
     await agent.object.storedWrite('AGENTS.md', new TextEncoder().encode('first'))
-    agent.ctx.storage.sql.exec('UPDATE workspace_file SET mtime = ?', Date.UTC(2026, 9, 22, 12))
+    await agent.workspace.record([{ ...agent.entries()[0], mtimeMs: Date.UTC(2026, 9, 22, 12) }])
     let restored: Array<{ path: string; mtimeMs: number }> = []
     Object.assign(agent.object, {
       containerFetch: async (request: Request) => {
@@ -841,7 +871,7 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     await agent.object.storedWrite('AGENTS.md', new TextEncoder().encode('Answer in one sentence.'))
     await agent.object.storedWrite('media/launch.mp4', new TextEncoder().encode('the bytes of a launch video'))
     // Larger than the container's disk budget.
-    agent.ctx.storage.sql.exec("UPDATE workspace_file SET size = ? WHERE path = 'media/launch.mp4'", 7 * 1024 ** 3)
+    await agent.workspace.record([{ ...agent.entries().find((entry) => entry.path === 'media/launch.mp4')!, size: 7 * 1024 ** 3 }])
     let restore: { files: Array<{ path: string }>; cold: string[] } = { files: [], cold: [] }
     Object.assign(agent.object, {
       containerFetch: async (request: Request) => {
@@ -859,7 +889,7 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
 
 describe('AgentDurableObject listing its agent', () => {
   /** A sleeping agent with one dashboard in its saved workspace and one session in the index. */
-  function sleepingAgent() {
+  async function sleepingAgent() {
     const agent = runningAgent(false)
     Object.assign(agent.ctx, { container: { running: false } })
     const files = {
@@ -868,7 +898,7 @@ describe('AgentDurableObject listing its agent', () => {
     }
     for (const [path, bytes] of Object.entries(files)) {
       const hash = path.endsWith('package.json') ? H1 : H2
-      agent.ctx.storage.sql.exec("INSERT INTO workspace_file (path, hash, size, mode, mtime, kind) VALUES (?, ?, ?, 420, 1, 'file')", path, hash, bytes.length)
+      await agent.workspace.record([{ path, hash, size: bytes.length, mode: 0o644, mtimeMs: 1, kind: 'file' }])
       agent.r2.set(workspaceBlobKey(OBJECT, hash), bytes)
     }
     boot.mockReset()
@@ -876,7 +906,7 @@ describe('AgentDurableObject listing its agent', () => {
   }
 
   it('answers for a sleeping agent from its saved files and its session index, without booting the app', async () => {
-    const { object, ctx } = sleepingAgent()
+    const { object, ctx } = await sleepingAgent()
     await createObjectSessionIndexStorage(() => ctx.storage.sql as never).fill([
       { sessionId: 'weekly-report', meta: null, transcript: { mtimeMs: Date.parse('2026-11-12T09:30:00Z'), birthtimeMs: 1, size: 200 } },
     ])
@@ -895,11 +925,11 @@ describe('AgentDurableObject listing its agent', () => {
   })
 
   it("asks the agent's actor once this object has run it, or while a container runs: it may hold live state", async () => {
-    const booted = sleepingAgent()
+    const booted = await sleepingAgent()
     await booted.object.actorCall('live', [])
     expect(await booted.object.actorCall('listing', [])).toEqual({ value: 'from the actor' })
 
-    const running = sleepingAgent()
+    const running = await sleepingAgent()
     Object.assign(running.ctx, { container: { running: true } })
     expect(await running.object.actorCall('listing', [])).toEqual({ value: 'from the actor' })
     expect(boot).toHaveBeenCalled()
@@ -909,13 +939,13 @@ describe('AgentDurableObject listing its agent', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     const exit = (object: unknown) => (object as { onContainerExit(outcome: string): void }).onContainerExit('code 137')
 
-    const asleep = sleepingAgent()
+    const asleep = await sleepingAgent()
     syncContainerStatus.mockClear()
     exit(asleep.object)
     await vi.waitFor(() => expect(log).toHaveBeenCalled())
     expect(syncContainerStatus).not.toHaveBeenCalled()
 
-    const booted = sleepingAgent()
+    const booted = await sleepingAgent()
     await booted.object.actorCall('live', [])
     expect(syncContainerStatus).toHaveBeenCalledTimes(1)
     exit(booted.object)
@@ -924,7 +954,7 @@ describe('AgentDurableObject listing its agent', () => {
   })
 
   it("reads the container's status once for each actor: a new actor of the same object reads it again", async () => {
-    const { object } = sleepingAgent()
+    const { object } = await sleepingAgent()
     syncContainerStatus.mockClear()
 
     await object.actorCall('live', [])
@@ -938,7 +968,7 @@ describe('AgentDurableObject listing its agent', () => {
   })
 
   it('lets its actor go when its agent is deleted, with its saved files and its session index', async () => {
-    const { object, ctx, r2 } = sleepingAgent()
+    const { object, ctx, r2 } = await sleepingAgent()
     const slug = (object as unknown as { agentSlug(): string }).agentSlug()
     const dispose = vi.fn(async () => {})
     // The object runs the agent here: its actor may hold live sessions and parked reviews.
@@ -948,12 +978,11 @@ describe('AgentDurableObject listing its agent', () => {
 
     expect(dispose).toHaveBeenCalledOnce()
     expect(heldObjectActor(slug)).toBeUndefined()
-    expect(ctx.storage.sql.exec('SELECT COUNT(*) AS files FROM workspace_file').toArray()).toEqual([{ files: 0 }])
     expect(r2.size).toBe(0)
   })
 
   it('asks the actor when the reading without it fails', async () => {
-    const { object, ctx } = sleepingAgent()
+    const { object, ctx } = await sleepingAgent()
     // The object's SQLite refuses the index's statements.
     const exec = ctx.storage.sql.exec
     ctx.storage.sql.exec = (query: string, ...bindings: unknown[]) => {
@@ -999,30 +1028,23 @@ describe('AgentDurableObject agent name', () => {
 
 describe('SavedWorkspace reading a link while its agent sleeps', () => {
   const linked = async () => {
-    const store = storage()
-    const bucket = { put: async () => {}, get: async () => null, head: async () => null, delete: async () => {} }
-    const workspace = new SavedWorkspace(store as never, bucket as never, OBJECT)
+    const workspace = new SavedWorkspace(memoryR2Bucket(), OBJECT)
     await workspace.write('reports/q3.csv', new TextEncoder().encode('region,revenue\nwest,120\n'))
-    const link = (path: string, target: string) =>
-      store.sql.exec("INSERT INTO workspace_file (path, hash, size, mode, mtime, kind, target) VALUES (?, '', 0, 511, 0, 'symlink', ?)", path, target)
-    link('latest.csv', 'reports/q3.csv')
-    link('reports/again.csv', '../latest.csv')
-    link('outside.csv', '../../etc/passwd')
-    link('loop-a', 'loop-b')
-    link('loop-b', 'loop-a')
+    const link = (path: string, target: string) => ({ path, hash: '', size: 0, mode: 0o777, mtimeMs: 0, kind: 'symlink' as const, target })
+    await workspace.record([link('latest.csv', 'reports/q3.csv'), link('reports/again.csv', '../latest.csv'), link('outside.csv', '../../etc/passwd'), link('loop-a', 'loop-b'), link('loop-b', 'loop-a')])
     return workspace
   }
 
   it('reads a relative link to a file, and a link to that link, as the file at the link path', async () => {
     const workspace = await linked()
-    expect(workspace.entry('latest.csv')).toMatchObject({ name: 'latest.csv', path: 'latest.csv', type: 'file', size: 24 })
+    expect(await workspace.entry('latest.csv')).toMatchObject({ name: 'latest.csv', path: 'latest.csv', type: 'file', size: 24 })
     const read = await workspace.read('reports/again.csv')
     expect(await new Response(read!.stream).text()).toBe('region,revenue\nwest,120\n')
   })
 
   it('finds nothing at a link out of the workspace or in a loop', async () => {
     const workspace = await linked()
-    expect(workspace.entry('outside.csv')).toBeNull()
+    expect(await workspace.entry('outside.csv')).toBeNull()
     expect(await workspace.read('loop-a')).toBeNull()
   })
 
@@ -1106,9 +1128,10 @@ describe('SavedWorkspace writing a large file from a stream', () => {
           abort: async () => {},
         }
       },
-      get: async (key: string) => (objects.has(key) ? { body: new Response(objects.get(key)! as Uint8Array<ArrayBuffer>).body! } : null),
-      put: async (key: string, body: ReadableStream<Uint8Array> | Uint8Array) => {
+      get: async (key: string) => (objects.has(key) ? { etag: 'etag', body: new Response(objects.get(key)! as Uint8Array<ArrayBuffer>).body! } : null),
+      put: async (key: string, body: ReadableStream<Uint8Array> | Uint8Array | string) => {
         objects.set(key, body instanceof Uint8Array ? body : new Uint8Array(await new Response(body).arrayBuffer()))
+        return { etag: 'etag' }
       },
       delete: async (keys: string | string[]) => {
         for (const key of [keys].flat()) objects.delete(key)
@@ -1139,9 +1162,8 @@ describe('SavedWorkspace writing a large file from a stream', () => {
   })
 
   it('stores the file under its hash, in parts of one size, and leaves nothing else in R2', async () => {
-    const store = storage()
     const bucket = multipartBucket()
-    const workspace = new SavedWorkspace(store as never, bucket as never, OBJECT)
+    const workspace = new SavedWorkspace(bucket as never, OBJECT)
     const bytes = new Uint8Array(20 * 1024 * 1024 + 123)
     for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251
     let at = 0
@@ -1157,19 +1179,165 @@ describe('SavedWorkspace writing a large file from a stream', () => {
     await workspace.writeStream('data/export.bin', body, 0o600)
 
     const hash = Buffer.from(await nodeCrypto.subtle.digest('SHA-256', bytes)).toString('hex')
-    expect([...bucket.objects.keys()]).toEqual([workspaceBlobKey(OBJECT, hash)])
+    expect([...bucket.objects.keys()].sort()).toEqual([workspaceBlobKey(OBJECT, hash), workspaceListKey(OBJECT)])
     expect(Buffer.compare(Buffer.from(bucket.objects.get(workspaceBlobKey(OBJECT, hash))!), Buffer.from(bytes))).toBe(0)
-    expect(store.sql.exec('SELECT path, hash, size, mode FROM workspace_file').toArray()).toEqual([{ path: 'data/export.bin', hash, size: bytes.length, mode: 0o600 }])
+    expect(await workspace.files()).toEqual([expect.objectContaining({ path: 'data/export.bin', hash, size: bytes.length, mode: 0o600 })])
   })
 
   it('refuses a stream over a folder before it reads it', async () => {
-    const store = storage()
-    const workspace = new SavedWorkspace(store as never, multipartBucket() as never, OBJECT)
-    workspace.mkdir('data')
+    const workspace = new SavedWorkspace(multipartBucket() as never, OBJECT)
+    await workspace.mkdir('data')
     let pulled = false
     // No buffer: the stream is pulled only when something reads it.
     const body = new ReadableStream<Uint8Array>({ pull: () => void (pulled = true) }, { highWaterMark: 0 })
     await expect(workspace.writeStream('data', body)).rejects.toMatchObject({ code: 'not-a-file' })
     expect(pulled).toBe(false)
+  })
+})
+
+describe('SavedWorkspace changing its file list in one write', () => {
+  const paths = async (workspace: SavedWorkspace) => (await workspace.files()).map((entry) => entry.path).sort()
+
+  it('leaves the previous workspace complete when the write of the list fails, and makes the change whole once it works', async () => {
+    const bucket = memoryR2Bucket()
+    const workspace = new SavedWorkspace(bucket, OBJECT)
+    await workspace.record([file('notes/monday.md', H1), file('notes/2026/plan.md', H2)])
+    vi.spyOn(bucket, 'put').mockRejectedValueOnce(new Error('R2 is away'))
+
+    // The folder notes became one file.
+    await expect(workspace.change(['notes'], [file('notes', H2)])).rejects.toThrow('R2 is away')
+
+    expect(await paths(workspace)).toEqual(['notes/2026/plan.md', 'notes/monday.md'])
+    // Another object reads the same list from R2: nothing of the failed change is there.
+    expect(await paths(new SavedWorkspace(bucket, OBJECT))).toEqual(['notes/2026/plan.md', 'notes/monday.md'])
+
+    await workspace.change(['notes'], [file('notes', H2)])
+    expect(await paths(new SavedWorkspace(bucket, OBJECT))).toEqual(['notes'])
+  })
+
+  it('does not write over a list that changed in R2 since it was read, and reads it again', async () => {
+    const bucket = memoryR2Bucket()
+    const first = new SavedWorkspace(bucket, OBJECT)
+    const second = new SavedWorkspace(bucket, OBJECT)
+    await first.record([file('a.md', H1)])
+    // Something else (an import) writes the list.
+    await second.record([file('b.md', H2)])
+
+    await expect(first.record([file('c.md', H1)])).rejects.toThrow('changed in R2')
+    expect(await paths(new SavedWorkspace(bucket, OBJECT))).toEqual(['a.md', 'b.md'])
+
+    await first.record([file('c.md', H1)])
+    expect(await paths(new SavedWorkspace(bucket, OBJECT))).toEqual(['a.md', 'b.md', 'c.md'])
+  })
+
+  it('keeps a path longer than an R2 key: a path is in the list, not in a key', async () => {
+    const bucket = memoryR2Bucket()
+    const workspace = new SavedWorkspace(bucket, OBJECT)
+    const long = `${'deep/'.repeat(300)}notes.md`
+
+    await workspace.change(['notes.md'], [file(long, H1)])
+
+    expect(await paths(new SavedWorkspace(bucket, OBJECT))).toEqual([long])
+    expect(bucket.keys()).toEqual([workspaceListKey(OBJECT)])
+  })
+
+  it('fails on a list in R2 that no save could have written', async () => {
+    const bucket = memoryR2Bucket()
+    await bucket.put(workspaceListKey(OBJECT), '{"version":1,"files":[{"path":"../outside"}],"pending":[],"cold":[]}')
+
+    await expect(new SavedWorkspace(bucket, OBJECT).files()).rejects.toThrow('malformed')
+  })
+})
+
+describe('AgentDurableObject keeping the previous workspace through a save that fails', () => {
+  const bytes = (text: string) => new TextEncoder().encode(text)
+  const folder = (path: string) => ({ path, hash: '', size: 0, mode: 0o755, mtimeMs: 1, kind: 'dir' as const })
+
+  it('keeps a folder whole when the file that replaces it has no bytes in R2 yet, or the list cannot be written', async () => {
+    const agent = runningAgent()
+    await agent.save([file('notes/monday.md', H1), file('notes/2026/plan.md', H1)])
+    const before = agent.saved()
+
+    // The container names the new file, but its bytes never arrive.
+    expect((await agent.send([file('notes', H2)], ['notes'])).status).toBe(409)
+    expect(agent.saved()).toEqual(before)
+
+    // The bytes arrive, and R2 fails the write of the list.
+    agent.r2.set(workspaceBlobKey(OBJECT, H2), 'one file now')
+    agent.puts.failList = 1
+    await expect(agent.send([file('notes', H2)], ['notes'], [H2])).rejects.toThrow('R2 is away')
+    expect(agent.saved()).toEqual(before)
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+
+    // The container ends there: the next start restores the folder as it was.
+    expect(await agent.restored()).toEqual(['notes/2026/plan.md', 'notes/monday.md'])
+  })
+
+  it('keeps a file when the folder that replaces it is saved without the bytes of what is in it', async () => {
+    const agent = runningAgent()
+    await agent.save([file('report', H1)])
+
+    expect((await agent.send([folder('report'), file('report/result.md', H2)])).status).toBe(409)
+
+    expect(agent.saved()).toEqual([{ path: 'report', hash: H1, kind: 'file' }])
+    expect(await agent.restored()).toEqual(['report'])
+  })
+
+  it('saves a file moved to a path longer than an R2 key, and keeps its bytes', async () => {
+    const agent = runningAgent()
+    await agent.save([file('draft.md', H1)])
+    const long = `${'archive/'.repeat(200)}q3.md`
+
+    expect((await agent.send([file(long, H1)], ['draft.md'])).status).toBe(204)
+
+    expect(agent.saved()).toEqual([{ path: long, hash: H1, kind: 'file' }])
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+  })
+
+  it('keeps the newer bytes of a file when an upload of an earlier save arrives late', async () => {
+    const agent = runningAgent()
+    await agent.save([file('report.md', H1)])
+    await agent.save([file('report.md', H2)])
+
+    // The earlier save's upload was still on its way: it lands under its own hash.
+    const late = new Request(`http://workspace.internal/blobs/${H1}`, { method: 'PUT', headers: { 'x-content-length': '13' }, body: 'earlier bytes' })
+    expect((await serveWorkspaceRequest(late, { WORKSPACES: agent.bucket } as unknown as Env, OBJECT)).status).toBe(204)
+
+    expect(agent.saved()).toEqual([{ path: 'report.md', hash: H2, kind: 'file' }])
+    expect(agent.r2.get(workspaceBlobKey(OBJECT, H2))).toBe(`bytes of ${H2.slice(0, 4)}`)
+  })
+
+  it('keeps a file written while the agent sleeps at the path of a cold file the last session removed', async () => {
+    const agent = runningAgent()
+    await agent.save([file('media/launch.mp4', H1)])
+    // The container left this file in R2, and the agent removed it during the session.
+    await agent.workspace.setColdHashes([H1])
+    expect((await agent.send([], ['media/launch.mp4'])).status).toBe(204)
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+
+    agent.asleep()
+    expect(await agent.object.storedWrite('media/launch.mp4', bytes('the new cut'))).toBe(true)
+
+    expect(await agent.restored()).toEqual(['media/launch.mp4'])
+    const read = await agent.object.storedRead('media/launch.mp4')
+    expect(await new Response(read!.stream).text()).toBe('the new cut')
+    // The start drops the cold bytes no file uses, and nothing else.
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(false)
+    expect(agent.blobs()).toEqual(['the new cut'])
+  })
+
+  it('does not change the saved files while a container is up and does not say whether it runs the agent', async () => {
+    const agent = runningAgent(false)
+    await agent.object.storedWrite('notes.md', bytes('call Dana'))
+    const before = agent.saved()
+    // Cloudflare reports the container running, and it gives no answer: its agent may hold work not yet saved.
+    agent.ctx.container.running = true
+
+    await expect(agent.object.storedWrite('notes.md', bytes('call Lee'))).rejects.toThrow('does not answer')
+    await expect(agent.object.storedRemove('notes.md')).rejects.toThrow('does not answer')
+    expect(agent.saved()).toEqual(before)
+
+    agent.asleep()
+    expect(await agent.object.storedWrite('notes.md', bytes('call Lee'))).toBe(true)
   })
 })

@@ -97,7 +97,8 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     })
   }
 
-  // 'ok', or 'changed' when the store found the bytes no longer match the hash.
+  // 'ok', or 'changed' when the store found the bytes no longer match the hash. Fails when the
+  // store did not keep bytes that still match it: the file did not change, the store failed.
   async function put(rel, hash) {
     const abs = path.join(WORKSPACE, rel)
     const { size } = await fs.promises.stat(abs)
@@ -108,7 +109,11 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       duplex: 'half',
       headers: { 'x-content-length': String(size) },
     })
-    if (response.status === 409) return 'changed'
+    if (response.status === 409) {
+      // The store answers this for every upload it did not keep, so the file is hashed again to tell the two apart.
+      if ((await hashFile(abs).catch(() => null)) === hash) throw new Error(`upload ${rel}: the store did not keep it`)
+      return 'changed'
+    }
     if (!response.ok) throw new Error(`upload ${rel}: ${response.status}`)
     return 'ok'
   }
@@ -136,7 +141,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
           return
         }
         const hash = await hashFile(abs).catch(() => null)
-        if (hash && (await put(rel, hash).catch(() => 'changed')) === 'ok') {
+        if (hash && (await put(rel, hash).catch((error) => (error.code === 'ENOENT' ? 'changed' : Promise.reject(error)))) === 'ok') {
           scanned.set(rel, seen(stat, hash))
           result.changed.push({ path: rel, hash, size: stat.size, mode: stat.mode & 0o777, mtimeMs: Math.round(stat.mtimeMs), kind: 'file' })
           return

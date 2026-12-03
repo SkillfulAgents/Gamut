@@ -3,8 +3,8 @@
  * cloudflare-container runner starts and stops through the contract in cloudflare-container-control.ts.
  *
  * The container's disk is empty on every start, so the workspace lives here between runs: each
- * file's bytes in R2 under its content hash, and the list of files (path, hash, size, mode) in this
- * object's SQLite. It is restored before the agent launches; each change is saved a moment after it
+ * file's bytes in R2 under its content hash, and the list of files (path, hash, size, mode) in one
+ * more R2 object. It is restored before the agent launches; each change is saved a moment after it
  * happens, and the whole workspace again before the container stops. While the agent sleeps, its files are
  * read and written here (the stored* methods). The saved record itself is lib/saved-workspace.ts; this
  * object decides when it may change.
@@ -74,8 +74,6 @@ const ASLEEP_LIVE: AgentLiveSummary = {
   openRequests: [],
   pendingReviews: [],
 }
-/** How long after the last change to a sleeping agent's files their work in R2 starts. */
-const SETTLE_AFTER_MS = 2_000
 // 2 vCPU: on standard-1 (1/2 vCPU) creating a session in the container took about 5.7 s, here about 2.5 s.
 // A deployment picks another size with AGENT_INSTANCE_TYPE.
 const INSTANCE = 'standard-3'
@@ -215,7 +213,6 @@ export class AgentDurableObject extends DurableObject<Env> {
   private saving: Promise<boolean> | undefined
   // A save asked for while one runs: the running one may have scanned before the newer writes.
   private saveQueued = false
-  private settleTimer?: ReturnType<typeof setTimeout>
   // Restoring on wake and changing the saved workspace take turns, so a change can't land after a restore read the list.
   private storeLock: Promise<unknown> = Promise.resolve()
   private readonly workspace: SavedWorkspace
@@ -231,10 +228,8 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, nearStorage(env))
-    this.workspace = new SavedWorkspace(ctx.storage, env.WORKSPACES, ctx.id.toString())
+    this.workspace = new SavedWorkspace(env.WORKSPACES, ctx.id.toString())
     if (ctx.id.name && ctx.storage.kv.get(AGENT_NAME_KEY) !== ctx.id.name) ctx.storage.kv.put(AGENT_NAME_KEY, ctx.id.name)
-    // Held bytes a stopped object left behind go to R2 now.
-    if (this.workspace.hasHeldBytes()) this.settleLater([])
     // The container outlives this object's memory: a restarted object routes its calls and watches it again.
     if (ctx.container?.running) void ctx.blockConcurrencyWhile(() => this.adoptContainer())
   }
@@ -492,12 +487,11 @@ export class AgentDurableObject extends DurableObject<Env> {
   private saveChanges(entries: WorkspaceFile[], removed: string[], uploaded: string[]): Promise<Response> {
     return this.withStore(async () => {
       if (!(await this.agentUp())) return new Response('the agent is not running', { status: 409 })
-      const missing = this.workspace.missingBlobs(entries, uploaded)
+      const missing = await this.workspace.missingBlobs(entries, uploaded)
       if (missing.length > 0) return Response.json({ missing }, { status: 409 })
-      // Bytes are dropped after both: a rename removes a path and adds one with the same bytes.
-      const released = removed.flatMap((rel) => this.workspace.remove(rel))
-      if (entries.length > 0) released.push(...this.workspace.record(entries))
-      await this.workspace.dropUnreferenced(released)
+      // One write of the file list for the whole batch. Bytes are dropped after it: a rename
+      // removes a path and adds one with the same bytes.
+      await this.workspace.dropUnreferenced(await this.workspace.change(removed, entries))
       return new Response(null, { status: 204 })
     })
   }
@@ -532,12 +526,12 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   /** False when the agent is running: the write has to go to its container. */
   storedWrite(rel: string, bytes: Uint8Array, mode?: number): Promise<boolean | StoredRefusal> {
-    return refusedAs(this.storeChange(async () => this.settleLater(await this.workspace.write(rel, bytes, mode))))
+    return refusedAs(this.storeChange(async () => this.dropReplaced(await this.workspace.write(rel, bytes, mode))))
   }
 
   /** As storedWrite, for a file too large to hold whole: its bytes stream into R2. False leaves the stream unread. */
   storedWriteStream(rel: string, body: ReadableStream<Uint8Array>, mode?: number): Promise<boolean | StoredRefusal> {
-    return refusedAs(this.storeChange(async () => this.settleLater(await this.workspace.writeStream(rel, body, mode))))
+    return refusedAs(this.storeChange(async () => this.dropReplaced(await this.workspace.writeStream(rel, body, mode))))
   }
 
   /**
@@ -556,9 +550,9 @@ export class AgentDurableObject extends DurableObject<Env> {
         await response.body?.cancel()
         return 'done'
       }
-      if (Array.isArray(this.workspace.entry(rel))) return 'not-a-file'
+      if (Array.isArray(await this.workspace.entry(rel))) return 'not-a-file'
       // False: the agent started meanwhile, so the bytes go to its container.
-      const appended = await refusedAs(this.storeChange(async () => this.settleLater(await this.workspace.append(rel, bytes))))
+      const appended = await refusedAs(this.storeChange(async () => this.dropReplaced(await this.workspace.append(rel, bytes))))
       if (appended === true) return 'done'
       if (appended) return appended
     }
@@ -572,29 +566,22 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   /** Removes a file, or a folder with everything under it. False when the agent is running. */
   storedRemove(rel: string): Promise<boolean> {
-    return this.storeChange(async () => this.settleLater(this.workspace.remove(rel)))
+    return this.storeChange(async () => this.dropReplaced(await this.workspace.remove(rel)))
   }
 
   /**
-   * What a change leaves to do in R2: held bytes are written there, and bytes no file uses any
-   * more are deleted (their hashes are marked pending first, so a later change or save drops them
-   * if this object stops before). It waits until changes have stopped coming, so a caller that
-   * writes several files does not wait on R2 between them, then takes a turn of the store.
+   * Deletes the bytes a change made while the agent sleeps let go of. The change itself is saved
+   * by then, so a delete that fails only leaves bytes no file uses: it is logged, not thrown.
    */
-  private settleLater(replaced: string[]): void {
-    this.workspace.markPending(replaced)
-    clearTimeout(this.settleTimer)
-    this.settleTimer = setTimeout(() => {
-      void this.withStore(async () => {
-        await this.workspace.uploadHeld()
-        await this.workspace.settlePending()
-      }).catch((error: unknown) => {
-        console.error(`[AgentDurableObject ${this.agentName()}] settling the saved workspace in R2 failed:`, error)
-      })
-    }, SETTLE_AFTER_MS)
+  private async dropReplaced(replaced: string[]): Promise<void> {
+    try {
+      await this.workspace.dropUnreferenced(replaced)
+    } catch (error) {
+      console.error(`[AgentDurableObject ${this.agentName()}] dropping replaced bytes from R2 failed:`, error)
+    }
   }
 
-  /** Deletes the agent's saved workspace, its files in R2 and its file list, after the agent is deleted. */
+  /** Deletes the agent's saved workspace, its files and its file list in R2, after the agent is deleted. */
   purgeWorkspace(): Promise<void> {
     return this.withStore(async () => {
       if (await this.containerUp()) await this.destroy()
@@ -775,19 +762,19 @@ export class AgentDurableObject extends DurableObject<Env> {
       if (!scan.ok) throw new Error(`scan returned ${scan.status}: ${await scan.text()}`)
       let { files } = (await scan.json()) as { files: WorkspaceFile[] }
       if (!isList(files, isWorkspaceFile)) throw new Error('scan returned an entry that is malformed or outside the workspace')
-      const stored = new Set(workspace.storedHashes())
+      const stored = new Set(await workspace.storedHashes())
       // The same check as a save of changes: a cold file's bytes are in R2 also while no saved path
       // uses them (its old path's removal is saved, its new path is first seen by this scan).
-      const missing = workspace.missingBlobs(files, [])
+      const missing = await workspace.missingBlobs(files, [])
       if (missing.length > 0) {
         const upload = await this.containerFetch(new Request('http://container/upload', { method: 'POST', body: JSON.stringify({ hashes: missing }) }), WORKSPACE_SERVER_PORT)
         if (!upload.ok) throw new Error(`upload returned ${upload.status}: ${await upload.text()}`)
         const uploaded = (await upload.json()) as UploadResult
         // Files that changed during the upload went up under new hashes.
-        workspace.markPending(uploaded.changed.map((file) => file.hash).filter(Boolean))
-        files = workspace.applyUpload(files, uploaded)
+        await workspace.markPending(uploaded.changed.map((file) => file.hash).filter(Boolean))
+        files = await workspace.applyUpload(files, uploaded)
       }
-      const version = workspace.replaceAll(files)
+      const version = await workspace.replaceAll(files)
       const dropped = await workspace.dropUnreferenced([...stored])
       await workspace.settlePending()
       console.log(`[AgentDurableObject ${this.agentName()}] saved workspace version ${version}: ${files.length} entries, ${missing.length} uploaded, ${dropped} removed`)
@@ -800,14 +787,12 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   private async restoreWorkspace(): Promise<void> {
-    // The container reads from R2 every file it copies, and later the ones it leaves there.
-    await this.workspace.uploadHeld()
     // No container can send changes now, so the last start's cold bytes that no file uses go.
     await this.workspace.settleCold()
-    const files = this.workspace.files()
+    const files = await this.workspace.files()
     // The files the container will keep only in R2. Their hashes are recorded, so a save of a rename does not drop their one copy.
     const cold = coldFiles(files)
-    this.workspace.setColdHashes(cold.map((file) => file.hash))
+    await this.workspace.setColdHashes(cold.map((file) => file.hash))
     if (files.length === 0) return
     const response = await this.containerFetch(new Request('http://container/restore', { method: 'POST', body: JSON.stringify({ files, cold: cold.map((file) => file.path) }) }), WORKSPACE_SERVER_PORT)
     if (!response.ok) throw new Error(`Workspace restore failed: ${await response.text()}`)
@@ -820,6 +805,9 @@ export class AgentDurableObject extends DurableObject<Env> {
       const outcome = await this.withStore(async () => {
         if (this.starting || this.stopping) return 'retry'
         if (await this.agentRunning()) return 'running'
+        // Up, and it did not say whether it runs the agent: it may hold work it has not saved, and
+        // its next save would replace this change. The caller tries again.
+        if (await this.containerUp()) throw new Error(`The container of agent ${this.agentName()} is up but does not answer, so its saved files are not changed`)
         await change()
         return 'done'
       })

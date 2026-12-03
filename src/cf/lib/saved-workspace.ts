@@ -1,30 +1,30 @@
 /**
  * One agent's saved workspace: its files while no container holds them. Each file's bytes are in
- * R2 under their content hash, and the list of files (path, hash, size, mode) is in the agent
- * object's SQLite. A small file written while the agent sleeps is held in that SQLite until it is
- * in R2 (`workspace_held`). Bytes stored in R2 before a file uses them are marked pending
- * (`workspace_pending`), so a save or write that fails leaves nothing behind.
+ * R2 under their content hash, and never change once they are stored. The list of files (path,
+ * hash, size, mode, time) is one more R2 object. A change stores the new bytes first and then
+ * writes the list in one put, which R2 does whole or not at all: a change that fails leaves the
+ * previous list, and with it the previous workspace, complete.
+ *
+ * The list object also names the bytes stored before a file uses them (`pending`), so a save or
+ * write that fails leaves nothing behind, and the bytes a running container reads in R2 (`cold`).
  *
  * This class reads and changes that record. Its owner, AgentDurableObject, decides when a change
  * may happen: one at a time, and only while the agent's container does not hold the files.
  */
-import type { DurableObjectStorage, R2Bucket } from 'cloudflare:workers'
+import type { R2Bucket } from 'cloudflare:workers'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import type { ByteRange, StoredEntry } from '../cloudflare-container-control'
 
-/** A file up to this size written while the agent sleeps is answered from the object's storage before it is in R2. */
-const HELD_MAX_BYTES = 256 * 1024
 // Modes of a file and of a folder first made while the agent sleeps.
 const NEW_FILE_MODE = 0o644
 const NEW_FOLDER_MODE = 0o755
-// R2 deletes at most 1,000 keys per call.
 // The part size of a streamed write: R2 takes parts of one size, at least 5 MiB, but the last.
 const STREAM_PART_BYTES = 8 * 1024 * 1024
+// R2 deletes at most 1,000 keys per call.
 const DELETE_BATCH = 1000
 // Links followed in a row before a path counts as not found, as a filesystem gives up on a loop.
 const MAX_LINK_HOPS = 8
 
-// A type, not an interface: SQL row types must be assignable to Record<string, SqlStorageValue>.
 export type WorkspaceFile = {
   path: string
   /** Empty for a symlink or a folder. */
@@ -32,7 +32,7 @@ export type WorkspaceFile = {
   size: number
   mode: number
   mtimeMs?: number
-  /** A 'dir' row is a folder with nothing in it. */
+  /** A 'dir' entry is a folder with nothing in it. */
   kind?: 'file' | 'symlink' | 'dir'
   /** A symlink's target. */
   target?: string | null
@@ -41,133 +41,131 @@ export type WorkspaceFile = {
 /** What the container answers once it uploaded the bytes a save asked for. */
 export type UploadResult = { changed: WorkspaceFile[]; skipped: string[]; removed: string[] }
 
-/** The bounds of the paths under a folder: `/` sorts right before `0`, so they are the keys from `rel/` up to `rel0`. */
-const under = (rel: string): [string, string] => [`${rel}/`, `${rel}0`]
+/** The saved file list, as this object holds it between changes. */
+type FileList = {
+  /** Goes up by one with every change. */
+  version: number
+  files: Map<string, WorkspaceFile>
+  /** Hashes whose bytes are, or are about to be, in R2 before a file uses them. */
+  pending: Set<string>
+  /** Hashes a start keeps only in R2 (its cold files): never dropped while the container runs. */
+  cold: Set<string>
+}
 
 const hex = (digest: ArrayBuffer) => [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+const kindOf = (file: WorkspaceFile) => file.kind ?? 'file'
+const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
 /** Where one agent's file bytes are kept: one object per content hash. */
 export function workspaceBlobKey(objectId: string, hash: string): string {
   return `agents/${objectId}/blobs/${hash}`
 }
 
+/** Where one agent's file list is kept. */
+export function workspaceListKey(objectId: string): string {
+  return `agents/${objectId}/files.json`
+}
+
 export class SavedWorkspace {
-  private readonly sql: DurableObjectStorage['sql']
+  // The list as R2 holds it, read once: only this object changes it (commit), and R2 refuses a
+  // write over a list that is not the one read (`etag`).
+  private list: FileList | undefined
+  private etag: string | undefined
 
   constructor(
-    private readonly storage: DurableObjectStorage,
     private readonly bucket: R2Bucket,
     private readonly objectId: string,
-  ) {
-    const sql = (this.sql = storage.sql)
-    sql.exec("CREATE TABLE IF NOT EXISTS workspace_file (path TEXT PRIMARY KEY, hash TEXT NOT NULL, size INTEGER NOT NULL, mode INTEGER NOT NULL, mtime INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'file', target TEXT)")
-    sql.exec('CREATE TABLE IF NOT EXISTS workspace_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL)')
-    // File bytes stored in R2 but not yet in the file list: a save or write that fails leaves them behind.
-    sql.exec('CREATE TABLE IF NOT EXISTS workspace_pending (hash TEXT PRIMARY KEY)')
-    // Bytes of a small file written while the agent sleeps, kept here until they are in R2 (write).
-    sql.exec('CREATE TABLE IF NOT EXISTS workspace_held (hash TEXT PRIMARY KEY, bytes BLOB NOT NULL)')
-    // Hashes a start keeps only in R2 (its cold files): never dropped while the container runs, and
-    // counted as present, since the container cannot re-upload a file it did not copy to local disk.
-    sql.exec('CREATE TABLE IF NOT EXISTS workspace_cold (hash TEXT PRIMARY KEY)')
+  ) {}
+
+  private async load(): Promise<FileList> {
+    if (this.list) return this.list
+    const object = await this.bucket.get(workspaceListKey(this.objectId))
+    if (!object) {
+      this.etag = undefined
+      return (this.list = { version: 0, files: new Map(), pending: new Set(), cold: new Set() })
+    }
+    const stored = parseList(await new Response(object.body).text())
+    this.etag = object.etag
+    return (this.list = { version: stored.version, files: new Map(stored.files.map((file) => [file.path, file])), pending: new Set(stored.pending), cold: new Set(stored.cold) })
   }
 
-  /** True while bytes are held here that are not in R2 yet. */
-  hasHeldBytes(): boolean {
-    return this.sql.exec('SELECT 1 FROM workspace_held LIMIT 1').toArray().length > 0
+  /**
+   * Makes one change to the list: `change` edits a copy, and the copy replaces the list in R2 in
+   * one put. When `change` or the put fails, the list stays as it was, here and in R2.
+   */
+  private async commit<T>(change: (list: FileList) => T): Promise<T> {
+    const current = await this.load()
+    const next: FileList = { version: current.version + 1, files: new Map(current.files), pending: new Set(current.pending), cold: new Set(current.cold) }
+    const result = change(next)
+    const body = JSON.stringify({ version: next.version, files: [...next.files.values()], pending: [...next.pending], cold: [...next.cold] })
+    const written = await this.bucket.put(workspaceListKey(this.objectId), body, this.etag === undefined ? undefined : { onlyIf: { etagMatches: this.etag } })
+    if (!written) {
+      // Something else wrote the list (an import): the next call reads it again.
+      this.list = undefined
+      throw new Error(`The saved file list of ${this.objectId.slice(0, 12)} changed in R2 since it was read`)
+    }
+    this.etag = written.etag
+    this.list = next
+    return result
   }
 
   /** A file, a folder's children, or null when neither exists. A link to a file reads as that file, at the link's path. */
-  entry(rel: string): StoredEntry | StoredEntry[] | null {
-    const linked = this.linkedFile(rel)
-    if (linked) return { ...linked.entry, name: rel.slice(rel.lastIndexOf('/') + 1), path: rel }
-    const sql = this.sql
+  async entry(rel: string): Promise<StoredEntry | StoredEntry[] | null> {
+    const { files } = await this.load()
+    const linked = linkedFile(files, rel)
+    if (linked) return { ...fileEntry(linked.file), name: basename(rel), path: rel }
     // Links are not listed while asleep; one is read through to its file (linkedFile).
-    type Row = { path: string; size: number; mtime: number; mode: number; kind: string }
-    const file = sql.exec<Row>("SELECT path, size, mtime, mode, kind FROM workspace_file WHERE path = ? AND kind != 'symlink'", rel).toArray()[0]
-    if (file?.kind === 'file') return fileEntry(file)
+    const file = files.get(rel)
+    if (file && kindOf(file) === 'file') return fileEntry(file)
     const prefix = rel ? `${rel}/` : ''
-    // By key range, so a folder's listing reads its own rows and not the whole file list.
-    const rows = rel
-      ? sql.exec<Row>("SELECT path, size, mtime, mode, kind FROM workspace_file WHERE path >= ? AND path < ? AND kind != 'symlink'", ...under(rel)).toArray()
-      : sql.exec<Row>("SELECT path, size, mtime, mode, kind FROM workspace_file WHERE kind != 'symlink'").toArray()
-    if (rows.length === 0 && rel && !file) return null
     const children = new Map<string, StoredEntry>()
-    for (const row of rows) {
+    let found = false
+    for (const row of files.values()) {
+      if (kindOf(row) === 'symlink' || !row.path.startsWith(prefix)) continue
+      found = true
       const rest = row.path.slice(prefix.length)
       const slash = rest.indexOf('/')
-      if (slash === -1) children.set(row.path, row.kind === 'dir' ? { name: rest, path: row.path, type: 'directory' } : fileEntry(row))
+      if (slash === -1) children.set(row.path, kindOf(row) === 'dir' ? { name: rest, path: row.path, type: 'directory' } : fileEntry(row))
       else children.set(prefix + rest.slice(0, slash), { name: rest.slice(0, slash), path: prefix + rest.slice(0, slash), type: 'directory' })
     }
-    return [...children.values()]
+    if (!found && rel && !(file && kindOf(file) === 'dir')) return null
+    return [...children.values()].sort((a, b) => (a.path < b.path ? -1 : 1))
   }
 
   // Streamed, not read whole: a large file would not fit in the object's memory.
   async read(rel: string, range?: ByteRange): Promise<{ size: number; stream: ReadableStream<Uint8Array> } | null> {
-    const path = this.linkedFile(rel)?.path ?? rel
-    const row = this.sql.exec<{ hash: string; size: number }>("SELECT hash, size FROM workspace_file WHERE path = ? AND kind = 'file'", path).toArray()[0]
-    if (!row) return null
+    const { files } = await this.load()
+    const row = files.get(linkedFile(files, rel)?.file.path ?? rel)
+    if (!row || kindOf(row) !== 'file') return null
     // A range that starts at or past the end reads nothing, and one that ends past it stops at the end, as a file read does.
     if (range && range.start >= row.size) return { size: row.size, stream: new ReadableStream({ start: (controller) => controller.close() }) }
     const r2Range = range && { offset: range.start, ...(range.end === undefined ? {} : { length: Math.min(range.end, row.size - 1) - range.start + 1 }) }
-    const held = this.sql.exec<{ bytes: ArrayBuffer }>('SELECT bytes FROM workspace_held WHERE hash = ?', row.hash).toArray()[0]
-    if (held) {
-      const bytes = new Uint8Array(held.bytes)
-      const part = range ? bytes.subarray(range.start, range.end === undefined ? undefined : range.end + 1) : bytes
-      return { size: row.size, stream: new Response(part).body! }
-    }
     const object = await this.bucket.get(this.blobKey(row.hash), r2Range ? { range: r2Range } : undefined)
     return object ? { size: row.size, stream: object.body } : null
   }
 
-  /**
-   * The file a link at `rel` leads to, following links in a row, when it ends at a file inside the
-   * workspace. Null for anything else: no link there, a link out of the workspace, to a folder, or a loop.
-   */
-  private linkedFile(rel: string): { path: string; entry: StoredEntry } | null {
-    let path = rel
-    for (let hop = 0; hop < MAX_LINK_HOPS; hop++) {
-      type Row = { path: string; size: number; mtime: number; mode: number; kind: string; target: string | null }
-      const row = this.sql.exec<Row>('SELECT path, size, mtime, mode, kind, target FROM workspace_file WHERE path = ?', path).toArray()[0]
-      if (!row) return null
-      if (row.kind === 'file') return path === rel ? null : { path, entry: fileEntry(row) }
-      if (row.kind !== 'symlink' || !row.target) return null
-      const next = linkTarget(path, row.target)
-      if (next === null) return null
-      path = next
-    }
-    return null
-  }
-
-  /** Writes one file, with `mode` or else the mode it had. Returns the hashes it replaced, for the caller to settle. */
+  /** Writes one file, with `mode` or else the mode it had. Returns the hashes it replaced, for the caller to drop. */
   async write(rel: string, bytes: Uint8Array, mode?: number): Promise<string[]> {
-    this.refuseWrite(rel)
-    const sql = this.sql
+    refuseWrite((await this.load()).files, rel)
     const hash = hex(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
-    this.markPending([hash])
-    // An R2 write takes about half a second. A small file is kept in the object's own storage,
-    // which is as durable and takes a millisecond, and goes to R2 after the caller has its answer.
-    if (bytes.byteLength <= HELD_MAX_BYTES) sql.exec('INSERT OR REPLACE INTO workspace_held (hash, bytes) VALUES (?, ?)', hash, bytes.slice().buffer)
-    else await this.bucket.put(this.blobKey(hash), bytes)
-    const previous = sql.exec<{ mode: number }>('SELECT mode FROM workspace_file WHERE path = ?', rel).toArray()[0]
-    return this.record([{ path: rel, hash, size: bytes.byteLength, mode: mode ?? previous?.mode ?? NEW_FILE_MODE, mtimeMs: Date.now(), kind: 'file' }])
+    await this.bucket.put(this.blobKey(hash), bytes)
+    return this.commit((list) => record(list, [{ path: rel, hash, size: bytes.byteLength, mode: mode ?? list.files.get(rel)?.mode ?? NEW_FILE_MODE, mtimeMs: Date.now(), kind: 'file' }]))
   }
 
   /**
    * Writes one file from a stream, never holding it whole: into R2 under a key of its own while
    * it is hashed, then under its hash. The bytes go through this isolate twice. Returns the
-   * hashes it replaced, for the caller to settle.
+   * hashes it replaced, for the caller to drop.
    */
   async writeStream(rel: string, body: ReadableStream<Uint8Array>, mode?: number): Promise<string[]> {
-    this.refuseWrite(rel)
+    refuseWrite((await this.load()).files, rel)
     const incoming = `agents/${this.objectId}/incoming/${crypto.randomUUID()}`
     const { hash, size } = await this.uploadHashed(incoming, body)
     try {
-      this.markPending([hash])
       const stored = await this.bucket.get(incoming)
       if (!stored) throw new Error(`The bytes of ${rel} are missing from R2`)
       await this.bucket.put(this.blobKey(hash), stored.body.pipeThrough(new FixedLengthStream(size)))
-      const previous = this.sql.exec<{ mode: number }>('SELECT mode FROM workspace_file WHERE path = ?', rel).toArray()[0]
-      return this.record([{ path: rel, hash, size, mode: mode ?? previous?.mode ?? NEW_FILE_MODE, mtimeMs: Date.now(), kind: 'file' }])
+      return await this.commit((list) => record(list, [{ path: rel, hash, size, mode: mode ?? list.files.get(rel)?.mode ?? NEW_FILE_MODE, mtimeMs: Date.now(), kind: 'file' }]))
     } finally {
       await this.bucket.delete(incoming)
     }
@@ -214,7 +212,7 @@ export class SavedWorkspace {
     return { hash: hex(await digest.digest), size }
   }
 
-  /** Adds bytes to the end of a file, or makes it. Returns the hashes it replaced, for the caller to settle. */
+  /** Adds bytes to the end of a file, or makes it. Returns the hashes it replaced, for the caller to drop. */
   async append(rel: string, bytes: Uint8Array): Promise<string[]> {
     const current = await this.read(rel)
     const before = current ? new Uint8Array(await new Response(current.stream).arrayBuffer()) : new Uint8Array()
@@ -225,75 +223,71 @@ export class SavedWorkspace {
   }
 
   /** Keeps an empty folder, unless something is already at the path or under it. */
-  mkdir(rel: string): void {
-    const parent = this.nonFolderParent(rel)
+  async mkdir(rel: string): Promise<void> {
+    const { files } = await this.load()
+    const parent = nonFolderParent(files, rel)
     if (parent) throw new WorkspaceFileError('not-a-directory', `Cannot make the folder ${rel}: ${parent} is not a folder`)
-    const taken = this.sql.exec('SELECT 1 FROM workspace_file WHERE path = ? OR (path >= ? AND path < ?) LIMIT 1', rel, ...under(rel)).toArray().length > 0
-    if (!taken) this.record([{ path: rel, hash: '', size: 0, mode: NEW_FOLDER_MODE, mtimeMs: Date.now(), kind: 'dir' }])
+    if (files.has(rel) || under(files, rel).length > 0) return
+    await this.commit((list) => record(list, [{ path: rel, hash: '', size: 0, mode: NEW_FOLDER_MODE, mtimeMs: Date.now(), kind: 'dir' }]))
   }
 
   /** Removes a file, or a folder with everything under it, from the file list. Returns their hashes, for the caller to drop. */
-  remove(rel: string): string[] {
-    const sql = this.sql
-    const match = 'path = ? OR (path >= ? AND path < ?)'
-    const hashes = sql.exec<{ hash: string }>(`SELECT DISTINCT hash FROM workspace_file WHERE ${match}`, rel, ...under(rel)).toArray().map((row) => row.hash)
-    if (hashes.length === 0) return []
-    this.storage.transactionSync(() => {
-      sql.exec(`DELETE FROM workspace_file WHERE ${match}`, rel, ...under(rel))
-      this.bumpVersion()
+  async remove(rel: string): Promise<string[]> {
+    return this.change([rel], [])
+  }
+
+  /**
+   * One change of the file list: these paths go (each with everything under it), then these
+   * entries are set. Returns the hashes the change let go of, for the caller to drop.
+   */
+  async change(removed: string[], files: WorkspaceFile[]): Promise<string[]> {
+    const { files: saved } = await this.load()
+    if (files.length === 0 && removed.every((rel) => !saved.has(rel) && under(saved, rel).length === 0)) return []
+    return this.commit((list) => {
+      const released: string[] = []
+      for (const rel of removed) {
+        for (const path of [rel, ...under(list.files, rel)]) {
+          const file = list.files.get(path)
+          if (!file) continue
+          released.push(file.hash)
+          list.files.delete(path)
+        }
+      }
+      released.push(...record(list, files))
+      return [...new Set(released.filter((hash) => hash !== ''))]
     })
-    return hashes
   }
 
   /** Sets these entries in the file list. Returns the hashes they replaced, for the caller to drop. */
-  record(files: WorkspaceFile[]): string[] {
-    const sql = this.sql
-    const replaced: string[] = []
-    this.storage.transactionSync(() => {
-      for (const file of files) {
-        replaced.push(...this.clearConflicts(file))
-        const previous = sql.exec<{ hash: string }>('SELECT hash FROM workspace_file WHERE path = ?', file.path).toArray()[0]
-        if (previous?.hash && previous.hash !== file.hash) replaced.push(previous.hash)
-        sql.exec(
-          'INSERT INTO workspace_file (path, hash, size, mode, mtime, kind, target) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (path) DO UPDATE SET hash = excluded.hash, size = excluded.size, mode = excluded.mode, mtime = excluded.mtime, kind = excluded.kind, target = excluded.target',
-          file.path, file.hash, file.size, file.mode, Math.round(file.mtimeMs ?? 0), file.kind ?? 'file', file.target ?? null,
-        )
-      }
-      this.bumpVersion()
-    })
-    return replaced
+  async record(files: WorkspaceFile[]): Promise<string[]> {
+    return this.change([], files)
   }
 
   /** Replaces the whole file list with what a full save found. Returns the new version. */
-  replaceAll(files: WorkspaceFile[]): number {
-    const sql = this.sql
-    const version = this.version() + 1
-    this.storage.transactionSync(() => {
-      sql.exec('DELETE FROM workspace_file')
-      for (const file of files) {
-        sql.exec(
-          'INSERT INTO workspace_file (path, hash, size, mode, mtime, kind, target) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          file.path, file.hash, file.size, file.mode, Math.round(file.mtimeMs ?? 0), file.kind ?? 'file', file.target ?? null,
-        )
-      }
-      sql.exec('INSERT INTO workspace_meta (id, version) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET version = excluded.version', version)
+  async replaceAll(files: WorkspaceFile[]): Promise<number> {
+    return this.commit((list) => {
+      list.files = new Map(files.map((file) => [file.path, listed(file)]))
+      return list.version
     })
-    return version
   }
 
   /** The whole file list, as a restore sends it to the container. */
-  files(): WorkspaceFile[] {
-    return this.sql.exec<WorkspaceFile>('SELECT path, hash, size, mode, mtime AS mtimeMs, kind, target FROM workspace_file').toArray()
+  async files(): Promise<WorkspaceFile[]> {
+    return [...(await this.load()).files.values()]
   }
 
   /** The hashes the saved files use. */
-  storedHashes(): string[] {
-    return this.sql.exec<{ hash: string }>("SELECT DISTINCT hash FROM workspace_file WHERE kind = 'file'").toArray().map((row) => row.hash)
+  async storedHashes(): Promise<string[]> {
+    return [...usedHashes((await this.load()).files)]
   }
 
   /** Marks bytes that are, or are about to be, in R2 before a file uses them. */
-  markPending(hashes: string[]): void {
-    for (const hash of hashes) this.sql.exec('INSERT OR IGNORE INTO workspace_pending (hash) VALUES (?)', hash)
+  async markPending(hashes: string[]): Promise<void> {
+    const { pending } = await this.load()
+    if (hashes.every((hash) => pending.has(hash))) return
+    await this.commit((list) => {
+      for (const hash of hashes) list.pending.add(hash)
+    })
   }
 
   /**
@@ -301,17 +295,13 @@ export class SavedWorkspace {
    * dropped and count as present, since it cannot re-upload a file it did not copy to local disk: so
    * a cold file renamed across saves keeps its one copy. Set at each start, after settleCold.
    */
-  setColdHashes(hashes: string[]): void {
-    const sql = this.sql
-    this.storage.transactionSync(() => {
-      sql.exec('DELETE FROM workspace_cold')
-      for (const hash of hashes) if (hash) sql.exec('INSERT OR IGNORE INTO workspace_cold (hash) VALUES (?)', hash)
+  async setColdHashes(hashes: string[]): Promise<void> {
+    const cold = new Set(hashes.filter((hash) => hash))
+    const current = (await this.load()).cold
+    if (cold.size === current.size && [...cold].every((hash) => current.has(hash))) return
+    await this.commit((list) => {
+      list.cold = cold
     })
-  }
-
-  /** True when a hash is a cold file's: its bytes are in R2 only, so the container cannot re-upload them. */
-  private isCold(hash: string): boolean {
-    return this.sql.exec('SELECT 1 FROM workspace_cold WHERE hash = ?', hash).toArray().length > 0
   }
 
   /**
@@ -321,25 +311,27 @@ export class SavedWorkspace {
    * counts only while its hash is still pending: a save may have dropped the bytes meanwhile.
    * Checked here, not in R2: one R2 request per new file made a save of many files take tens of seconds.
    */
-  missingBlobs(files: WorkspaceFile[], uploaded: string[]): string[] {
-    const sql = this.sql
+  async missingBlobs(files: WorkspaceFile[], uploaded: string[]): Promise<string[]> {
+    const list = await this.load()
     const sent = new Set(uploaded)
-    const used = (hash: string) => sql.exec('SELECT 1 FROM workspace_file WHERE hash = ? LIMIT 1', hash).toArray().length > 0
-    const pending = (hash: string) => sql.exec('SELECT 1 FROM workspace_pending WHERE hash = ?', hash).toArray().length > 0
-    const hashes = [...new Set(files.filter((file) => (file.kind ?? 'file') === 'file').map((file) => file.hash))]
+    const used = usedHashes(list.files)
+    const hashes = [...new Set(files.filter((file) => kindOf(file) === 'file').map((file) => file.hash))]
     // A cold hash's bytes are in R2 already, so it is not missing even though no saved file uses it yet.
-    const missing = hashes.filter((hash) => !used(hash) && !this.isCold(hash) && !(sent.has(hash) && pending(hash)))
-    this.markPending(missing)
+    const missing = hashes.filter((hash) => !used.has(hash) && !list.cold.has(hash) && !(sent.has(hash) && list.pending.has(hash)))
+    await this.markPending(missing)
     return missing
   }
 
   /** A file that changed during upload gets its new hash; one that kept changing keeps its previous saved version. */
-  applyUpload(files: WorkspaceFile[], uploaded: UploadResult): WorkspaceFile[] {
+  async applyUpload(files: WorkspaceFile[], uploaded: UploadResult): Promise<WorkspaceFile[]> {
+    const saved = (await this.load()).files
     const changed = new Map(uploaded.changed.map((file) => [file.path, file]))
     const removed = new Set(uploaded.removed)
     const skipped = new Set(uploaded.skipped)
-    const previous = (path: string) =>
-      this.sql.exec<WorkspaceFile>("SELECT path, hash, size, mode, mtime AS mtimeMs, kind, target FROM workspace_file WHERE path = ? AND kind = 'file'", path).toArray()[0]
+    const previous = (path: string) => {
+      const file = saved.get(path)
+      return file && kindOf(file) === 'file' ? file : undefined
+    }
     return files.flatMap((file) => {
       if (removed.has(file.path)) return []
       if (skipped.has(file.path)) return previous(file.path) ?? []
@@ -347,35 +339,24 @@ export class SavedWorkspace {
     })
   }
 
-  /** Writes held bytes to R2, then lets go of them. Bytes no file uses any more are only let go of. */
-  async uploadHeld(): Promise<void> {
-    const sql = this.sql
-    const held = sql.exec<{ hash: string }>('SELECT hash FROM workspace_held').toArray().map((row) => row.hash)
-    await Promise.all(held.map(async (hash) => {
-      if (sql.exec('SELECT 1 FROM workspace_file WHERE hash = ? LIMIT 1', hash).toArray().length > 0) {
-        const { bytes } = sql.exec<{ bytes: ArrayBuffer }>('SELECT bytes FROM workspace_held WHERE hash = ?', hash).toArray()[0]
-        await this.bucket.put(this.blobKey(hash), bytes)
-      }
-      sql.exec('DELETE FROM workspace_held WHERE hash = ?', hash)
-    }))
-  }
-
   /** Deletes the bytes of the given hashes that no file uses any more; returns how many. A cold hash
    *  is kept: its bytes are the only copy, so a rename that has not been saved yet can still need them. */
   async dropUnreferenced(hashes: string[]): Promise<number> {
-    const sql = this.sql
-    const unused = hashes.filter((hash) => hash && !this.isCold(hash) && sql.exec('SELECT 1 FROM workspace_file WHERE hash = ? LIMIT 1', hash).toArray().length === 0)
+    const list = await this.load()
+    const used = usedHashes(list.files)
+    const unused = [...new Set(hashes)].filter((hash) => hash && !list.cold.has(hash) && !used.has(hash))
     for (let i = 0; i < unused.length; i += DELETE_BATCH) await this.bucket.delete(unused.slice(i, i + DELETE_BATCH).map((hash) => this.blobKey(hash)))
     return unused.length
   }
 
   /** Ends the wait of every pending hash: bytes a file now uses are kept, and the rest are deleted from R2. */
   async settlePending(): Promise<void> {
-    const sql = this.sql
-    const pending = sql.exec<{ hash: string }>('SELECT hash FROM workspace_pending').toArray().map((row) => row.hash)
+    const pending = [...(await this.load()).pending]
     if (pending.length === 0) return
     await this.dropUnreferenced(pending)
-    for (const hash of pending) sql.exec('DELETE FROM workspace_pending WHERE hash = ?', hash)
+    await this.commit((list) => {
+      for (const hash of pending) list.pending.delete(hash)
+    })
   }
 
   /**
@@ -384,10 +365,11 @@ export class SavedWorkspace {
    * a move it saves then still needs the bytes.
    */
   async settleCold(): Promise<void> {
-    const sql = this.sql
-    const cold = sql.exec<{ hash: string }>('SELECT hash FROM workspace_cold').toArray().map((row) => row.hash)
+    const cold = [...(await this.load()).cold]
     if (cold.length === 0) return
-    sql.exec('DELETE FROM workspace_cold')
+    await this.commit((list) => {
+      list.cold.clear()
+    })
     await this.dropUnreferenced(cold)
   }
 
@@ -400,61 +382,115 @@ export class SavedWorkspace {
       if (page.objects.length > 0) await this.bucket.delete(page.objects.map((object) => object.key))
       cursor = page.truncated ? page.cursor : undefined
     } while (cursor)
-    const sql = this.sql
-    this.storage.transactionSync(() => {
-      for (const table of ['workspace_file', 'workspace_meta', 'workspace_pending', 'workspace_held', 'workspace_cold']) sql.exec(`DELETE FROM ${table}`)
-    })
-  }
-
-  /** As the agent's disk would refuse it: the saved workspace cannot hold a file and a folder at one path. */
-  private refuseWrite(rel: string): void {
-    const parent = this.nonFolderParent(rel)
-    if (parent) throw new WorkspaceFileError('not-a-directory', `Cannot write ${rel}: ${parent} is not a folder`)
-    const isFolder = this.sql.exec("SELECT 1 FROM workspace_file WHERE (path = ? AND kind = 'dir') OR (path >= ? AND path < ?) LIMIT 1", rel, ...under(rel)).toArray().length > 0
-    if (isFolder) throw new WorkspaceFileError('not-a-file', `Cannot write ${rel}: it is a folder`)
-  }
-
-  /** The nearest folder above `rel` that the saved workspace holds as a file or a link; null when there is none. */
-  private nonFolderParent(rel: string): string | null {
-    const parts = rel.split('/')
-    for (let depth = parts.length - 1; depth > 0; depth--) {
-      const parent = parts.slice(0, depth).join('/')
-      if (this.sql.exec("SELECT 1 FROM workspace_file WHERE path = ? AND kind != 'dir'", parent).toArray().length > 0) return parent
-    }
-    return null
-  }
-
-  /**
-   * Removes the saved entries a new entry cannot share a workspace with: a file or link where one
-   * of its folders is, and everything under a path that is now a file or a link. A path can change
-   * between a file and a folder inside one batch of changes, and a list that kept both would fail
-   * every later restore. Returns the hashes of what it removed, for the caller to drop.
-   */
-  private clearConflicts(file: WorkspaceFile): string[] {
-    const sql = this.sql
-    const hashes: string[] = []
-    for (let parent = this.nonFolderParent(file.path); parent; parent = this.nonFolderParent(file.path)) {
-      hashes.push(...sql.exec<{ hash: string }>('SELECT hash FROM workspace_file WHERE path = ?', parent).toArray().map((row) => row.hash))
-      sql.exec('DELETE FROM workspace_file WHERE path = ?', parent)
-    }
-    if ((file.kind ?? 'file') !== 'dir') {
-      hashes.push(...sql.exec<{ hash: string }>('SELECT DISTINCT hash FROM workspace_file WHERE path >= ? AND path < ?', ...under(file.path)).toArray().map((row) => row.hash))
-      sql.exec('DELETE FROM workspace_file WHERE path >= ? AND path < ?', ...under(file.path))
-    }
-    return hashes.filter((hash) => hash !== '')
-  }
-
-  private version(): number {
-    return this.sql.exec<{ version: number }>('SELECT version FROM workspace_meta WHERE id = 1').toArray()[0]?.version ?? 0
-  }
-
-  private bumpVersion(): void {
-    this.sql.exec('INSERT INTO workspace_meta (id, version) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET version = excluded.version', this.version() + 1)
+    this.list = undefined
+    this.etag = undefined
   }
 
   private blobKey(hash: string): string {
     return workspaceBlobKey(this.objectId, hash)
   }
+}
+
+/** The list object's text as a file list; fails on anything a save could not have written. */
+function parseList(text: string): { version: number; files: WorkspaceFile[]; pending: string[]; cold: string[] } {
+  let stored: unknown
+  try {
+    stored = JSON.parse(text)
+  } catch {
+    stored = null
+  }
+  const { version, files, pending, cold } = (stored ?? {}) as Record<string, unknown>
+  if (!isCount(version) || !isList(files, isWorkspaceFile) || !isList(pending, isHash) || !isList(cold, isHash)) throw new Error('The saved file list in R2 is malformed')
+  return { version, files, pending, cold }
+}
+
+/** The paths under a folder. */
+function under(files: Map<string, WorkspaceFile>, rel: string): string[] {
+  const prefix = `${rel}/`
+  const paths: string[] = []
+  for (const path of files.keys()) if (path.startsWith(prefix)) paths.push(path)
+  return paths
+}
+
+function usedHashes(files: Map<string, WorkspaceFile>): Set<string> {
+  const used = new Set<string>()
+  for (const file of files.values()) if (kindOf(file) === 'file') used.add(file.hash)
+  return used
+}
+
+/** An entry as the list keeps it. */
+function listed(file: WorkspaceFile): WorkspaceFile {
+  return { path: file.path, hash: file.hash, size: file.size, mode: file.mode, mtimeMs: Math.round(file.mtimeMs ?? 0), kind: kindOf(file), ...(file.target ? { target: file.target } : {}) }
+}
+
+/** Sets these entries in a list being changed. Returns the hashes they replaced. */
+function record(list: FileList, files: WorkspaceFile[]): string[] {
+  const replaced: string[] = []
+  for (const file of files) {
+    replaced.push(...clearConflicts(list.files, file))
+    const previous = list.files.get(file.path)
+    if (previous?.hash && previous.hash !== file.hash) replaced.push(previous.hash)
+    list.files.set(file.path, listed(file))
+  }
+  return replaced
+}
+
+/**
+ * The file a link at `rel` leads to, following links in a row, when it ends at a file inside the
+ * workspace. Null for anything else: no link there, a link out of the workspace, to a folder, or a loop.
+ */
+function linkedFile(files: Map<string, WorkspaceFile>, rel: string): { file: WorkspaceFile } | null {
+  let path = rel
+  for (let hop = 0; hop < MAX_LINK_HOPS; hop++) {
+    const row = files.get(path)
+    if (!row) return null
+    if (kindOf(row) === 'file') return path === rel ? null : { file: row }
+    if (kindOf(row) !== 'symlink' || !row.target) return null
+    const next = linkTarget(path, row.target)
+    if (next === null) return null
+    path = next
+  }
+  return null
+}
+
+/** As the agent's disk would refuse it: the saved workspace cannot hold a file and a folder at one path. */
+function refuseWrite(files: Map<string, WorkspaceFile>, rel: string): void {
+  const parent = nonFolderParent(files, rel)
+  if (parent) throw new WorkspaceFileError('not-a-directory', `Cannot write ${rel}: ${parent} is not a folder`)
+  const here = files.get(rel)
+  if ((here && kindOf(here) === 'dir') || under(files, rel).length > 0) throw new WorkspaceFileError('not-a-file', `Cannot write ${rel}: it is a folder`)
+}
+
+/** The nearest folder above `rel` that the saved workspace holds as a file or a link; null when there is none. */
+function nonFolderParent(files: Map<string, WorkspaceFile>, rel: string): string | null {
+  const parts = rel.split('/')
+  for (let depth = parts.length - 1; depth > 0; depth--) {
+    const parent = parts.slice(0, depth).join('/')
+    const file = files.get(parent)
+    if (file && kindOf(file) !== 'dir') return parent
+  }
+  return null
+}
+
+/**
+ * Removes the saved entries a new entry cannot share a workspace with: a file or link where one
+ * of its folders is, and everything under a path that is now a file or a link. A path can change
+ * between a file and a folder inside one batch of changes, and a list that kept both would fail
+ * every later restore. Returns the hashes of what it removed.
+ */
+function clearConflicts(files: Map<string, WorkspaceFile>, file: WorkspaceFile): string[] {
+  const hashes: string[] = []
+  for (let parent = nonFolderParent(files, file.path); parent; parent = nonFolderParent(files, file.path)) {
+    hashes.push(files.get(parent)!.hash)
+    files.delete(parent)
+  }
+  if (kindOf(file) !== 'dir') {
+    for (const path of under(files, file.path)) {
+      hashes.push(files.get(path)!.hash)
+      files.delete(path)
+    }
+  }
+  return hashes.filter((hash) => hash !== '')
 }
 
 const HASH = /^[0-9a-f]{64}$/
@@ -500,13 +536,13 @@ export function linkTarget(rel: string, target: string): string | null {
   return parts.length ? parts.join('/') : null
 }
 
-function fileEntry(row: { path: string; size: number; mtime: number; mode: number }): StoredEntry {
+function fileEntry(file: WorkspaceFile): StoredEntry {
   return {
-    name: row.path.slice(row.path.lastIndexOf('/') + 1),
-    path: row.path,
+    name: basename(file.path),
+    path: file.path,
     type: 'file',
-    size: row.size,
-    mode: row.mode,
-    ...(row.mtime ? { modifiedAt: new Date(row.mtime).toISOString() } : {}),
+    size: file.size,
+    mode: file.mode,
+    ...(file.mtimeMs ? { modifiedAt: new Date(file.mtimeMs).toISOString() } : {}),
   }
 }

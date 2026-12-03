@@ -245,6 +245,66 @@ describe('the cf-workspace-server', () => {
     expect(store.files.get('last-words.md')?.hash).toBe(sha256('written right before the crash'))
   })
 
+  it('fails the upload of a full save when the store does not keep a file that has not changed', async () => {
+    const store = fakeStore()
+    // R2 refuses every upload: the store answers as it does for bytes that do not match their hash.
+    const refusing = { ...store, fetch: async (input: string, init: { method?: string; body?: unknown } = {}) => {
+      if (init.method !== 'PUT') return store.fetch(input, init)
+      await new Response(init.body as ReadableStream).text()
+      return new Response('the file changed since it was scanned', { status: 409 })
+    } }
+    const { post } = await running(refusing)
+    await post('/launch')
+    await writeFile(join(root, 'notes.md'), 'call Dana')
+    const { files } = (await (await post('/scan')).json()) as { files: Saved[] }
+
+    const response = await post('/upload', { hashes: files.map((entry) => entry.hash) })
+
+    expect(response.status).toBe(500)
+    expect(await response.text()).toContain('notes.md')
+  })
+
+  it('fails the upload of a full save when a file changed once and the store then does not keep its new bytes', async () => {
+    const store = fakeStore()
+    let uploads = 0
+    const refusing = { ...store, fetch: async (input: string, init: { method?: string; body?: unknown } = {}) => {
+      if (init.method !== 'PUT') return store.fetch(input, init)
+      await new Response(init.body as ReadableStream).text()
+      // The file changes during its first upload; after that it stays as it is, and R2 refuses it.
+      if (uploads++ === 0) await writeFile(join(root, 'notes.md'), 'call Dana and Lee')
+      return new Response('the file changed since it was scanned', { status: 409 })
+    } }
+    const { post } = await running(refusing)
+    await post('/launch')
+    await writeFile(join(root, 'notes.md'), 'call Dana')
+    const { files } = (await (await post('/scan')).json()) as { files: Saved[] }
+
+    const response = await post('/upload', { hashes: files.map((entry) => entry.hash) })
+
+    // Not answered as a file that kept changing, which the save would skip.
+    expect(response.status).toBe(500)
+  })
+
+  it('still skips a file that keeps changing while it is uploaded', async () => {
+    const store = fakeStore()
+    let uploads = 0
+    const changing = { ...store, fetch: async (input: string, init: { method?: string; body?: unknown } = {}) => {
+      if (init.method !== 'PUT') return store.fetch(input, init)
+      await new Response(init.body as ReadableStream).text()
+      await writeFile(join(root, 'notes.md'), `call Dana, try ${++uploads}`)
+      return new Response('the file changed since it was scanned', { status: 409 })
+    } }
+    const { post } = await running(changing)
+    await post('/launch')
+    await writeFile(join(root, 'notes.md'), 'call Dana')
+    const { files } = (await (await post('/scan')).json()) as { files: Saved[] }
+
+    const response = await post('/upload', { hashes: files.map((entry) => entry.hash) })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ changed: [], skipped: ['notes.md'], removed: [] })
+  })
+
   it('exits at once on a stop before the agent was launched', async () => {
     const { exits } = await running()
     service!.stop('SIGTERM')

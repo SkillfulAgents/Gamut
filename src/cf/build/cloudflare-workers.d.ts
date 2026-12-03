@@ -130,7 +130,12 @@ declare module 'cloudflare:workers' {
     constructor(ctx: ExecutionContext, env: Env)
   }
 
-  export interface R2ObjectBody {
+  /** What R2 tells about an object it stored; `etag` changes with every write of the key. */
+  export interface R2Object {
+    readonly etag: string
+  }
+
+  export interface R2ObjectBody extends R2Object {
     readonly body: ReadableStream<Uint8Array>
     arrayBuffer(): Promise<ArrayBuffer>
   }
@@ -156,7 +161,8 @@ declare module 'cloudflare:workers' {
     createMultipartUpload(key: string): Promise<R2MultipartUpload>
     get(key: string, options?: { range?: { offset?: number; length?: number } }): Promise<R2ObjectBody | null>
     head(key: string): Promise<unknown | null>
-    put(key: string, value: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string, options?: { sha256?: string }): Promise<unknown>
+    /** Null when `onlyIf` did not hold: the object was not written. */
+    put(key: string, value: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string, options?: { sha256?: string; onlyIf?: { etagMatches?: string } }): Promise<R2Object | null>
     delete(keys: string | string[]): Promise<void>
     list(options?: { prefix?: string; cursor?: string }): Promise<R2Objects>
   }

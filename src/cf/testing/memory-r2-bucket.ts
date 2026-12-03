@@ -3,6 +3,14 @@ import type { R2Bucket } from 'cloudflare:workers'
 /** An R2 bucket in memory, for tests: whole objects, and lists in pages of `pageSize`. */
 export function memoryR2Bucket(pageSize = 1000): R2Bucket & { keys(): string[] } {
   const objects = new Map<string, Uint8Array>()
+  // Each write of a key gets a new etag, as in R2.
+  const etags = new Map<string, string>()
+  let writes = 0
+  const store = (key: string, bytes: Uint8Array) => {
+    objects.set(key, bytes)
+    etags.set(key, `etag-${++writes}`)
+    return { etag: etags.get(key)! }
+  }
   const bytesOf = async (value: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string): Promise<Uint8Array> => {
     if (typeof value === 'string') return new TextEncoder().encode(value)
     if (value instanceof Uint8Array) return value.slice()
@@ -14,14 +22,15 @@ export function memoryR2Bucket(pageSize = 1000): R2Bucket & { keys(): string[] }
     async get(key) {
       const bytes = objects.get(key)
       if (!bytes) return null
-      return { body: new Response(bytes.slice()).body!, arrayBuffer: async () => bytes.slice().buffer }
+      return { etag: etags.get(key)!, body: new Response(bytes.slice()).body!, arrayBuffer: async () => bytes.slice().buffer }
     },
     async head(key) {
       return objects.has(key) ? {} : null
     },
-    async put(key, value) {
-      objects.set(key, await bytesOf(value))
-      return {}
+    async put(key, value, options) {
+      const bytes = await bytesOf(value)
+      if (options?.onlyIf?.etagMatches !== undefined && etags.get(key) !== options.onlyIf.etagMatches) return null
+      return store(key, bytes)
     },
     async createMultipartUpload(key) {
       const parts = new Map<number, Uint8Array>()
@@ -31,7 +40,7 @@ export function memoryR2Bucket(pageSize = 1000): R2Bucket & { keys(): string[] }
           return { partNumber, etag: `part-${partNumber}` }
         },
         async complete(done) {
-          objects.set(key, await bytesOf(new Blob(done.map((part) => parts.get(part.partNumber)! as Uint8Array<ArrayBuffer>)).stream()))
+          store(key, await bytesOf(new Blob(done.map((part) => parts.get(part.partNumber)! as Uint8Array<ArrayBuffer>)).stream()))
           return {}
         },
         async abort() {
