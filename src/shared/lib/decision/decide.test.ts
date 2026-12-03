@@ -121,7 +121,7 @@ describe('summarizer fallback', () => {
   it('normalizes the probabilities and picks the most likely choice and the expected score', async () => {
     summarizer.createSummarizerText.mockResolvedValue(JSON.stringify({
       should_run: { probability: 0.1 },
-      folder: { probabilities: { inbox: 0.1, archive: 0.3 } },
+      folder: { probabilities: { inbox: 0.125, archive: 0.375 } },
       priority: { probabilities: [0.5, 0.25, 0.25] },
     }))
 
