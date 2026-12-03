@@ -186,7 +186,7 @@ describe('serveWorkspaceRequest', () => {
 
     expect(await response.json()).toEqual({ moved: [{ version: r2.version('reports/q3.md') }, { refused: true }] })
     expect(r2.saved()).toEqual(['reports/q3.md'])
-    expect(r2.metadata('reports/q3.md')).toEqual({ mode: '600', mtime: '1792670400000' })
+    expect(r2.metadata('reports/q3.md')).toEqual({ mode: '600', mtime: '1792670400000', 'move-source-version': 'v-draft' })
     expect((await serve(request('/move', { method: 'POST', body: JSON.stringify({ moves: [{ ...moves[0], to: '../out.md' }] }) }))).status).toBe(400)
   })
 
@@ -570,21 +570,38 @@ describe('AgentDurableObject with pending jobs on its saved files', () => {
     expect(agent.r2.text('reports')).toBe('the report')
   })
 
-  it('runs them when the saved files are read, and not while a container is up', async () => {
+  it('waits for them on the first sleeping listing, and leaves them while the container is up', async () => {
     const agent = await pending()
-    const internals = internalsOf(agent.object)
     const container = { running: true }
     Object.assign(agent.ctx, { container })
 
-    await agent.object.storedEntry('data')
-    await internals.storeLock
+    expect(await agent.object.storedEntry('media')).toHaveLength(2)
     expect(jobsOf(agent.object)).toHaveLength(2)
 
     container.running = false
-    await agent.object.storedEntry('data')
-    await internals.storeLock
+    expect(await agent.object.storedEntry('media')).toEqual([expect.objectContaining({ path: 'media/first-cut.mp4' })])
     expect(jobsOf(agent.object)).toEqual([])
-    expect(agent.r2.text('data/leads.csv')).toBe('name\nDana\nLee\n')
+  })
+
+  it('returns the staged bytes and metadata on the first sleeping read', async () => {
+    const agent = await pending()
+    const [part, stat] = await Promise.all([
+      agent.object.storedRead('data/leads.csv', { start: 10 }),
+      agent.object.storedEntry('data/leads.csv'),
+    ])
+    expect(part?.size).toBe(14)
+    expect(await new Response(part?.stream).text()).toBe('Lee\n')
+    expect(stat).toMatchObject({ size: 14, mode: 0o600 })
+    expect(jobsOf(agent.object)).toEqual([])
+  })
+
+  it('retries a failed replay on the next read', async () => {
+    const agent = await pending()
+    vi.spyOn(agent.r2.bucket, 'delete').mockRejectedValueOnce(new Error('R2 is away'))
+    await expect(agent.object.storedRead('data/leads.csv')).rejects.toThrow('R2 is away')
+    expect(jobsOf(agent.object)).toHaveLength(2)
+    const read = await agent.object.storedRead('data/leads.csv')
+    expect(await new Response(read?.stream).text()).toBe('name\nDana\nLee\n')
   })
 
   it('completes a removal that ended part way only for the version it named, so a newer copy stored since stays', async () => {
@@ -635,6 +652,45 @@ describe('AgentDurableObject with pending jobs on its saved files', () => {
     internalsOf(agent.object).onContainerExit('code 0')
     await internalsOf(agent.object).storeLock
     expect(agent.r2.saved()).toEqual(['media/first-cut.mp4'])
+    expect(jobsOf(agent.object)).toEqual([])
+  })
+
+  it.each([false, true])('keeps the source on a conflicting destination (cold source: %s)', async (keepSource) => {
+    const agent = runningAgent(false)
+    Object.assign(agent.ctx, { container: { running: true } })
+    agent.r2.seed('draft', 'important', {}, { version: 'v-draft' })
+    agent.r2.seed('dest', 'temporary', {}, { version: 'unseen' })
+    const result = await agent.object.moveSaved([{ from: 'draft', fromVersion: 'v-draft', to: 'dest', toVersion: null, keepSource }])
+    expect(result).toEqual([null])
+    expect(jobsOf(agent.object)).toEqual([])
+    expect(agent.r2.text('draft')).toBe('important')
+    expect(agent.r2.text('dest')).toBe('temporary')
+  })
+
+  it.each([false, true])('replays a move whose copy reply was lost (destination overwritten: %s)', async (overwritten) => {
+    const agent = runningAgent(false)
+    const container = { running: true }
+    Object.assign(agent.ctx, { container })
+    agent.r2.seed('draft', 'important', { mode: '600' }, { version: 'v-draft' })
+    const workspace = new SavedWorkspace(agent.r2.bucket, OBJECT)
+    Object.assign(agent.object, { workspace })
+    const copy = workspace.copy.bind(workspace)
+    vi.spyOn(workspace, 'copy').mockImplementationOnce(async (move) => {
+      await copy(move)
+      throw new Error('lost copy reply')
+    })
+    const move = { from: 'draft', fromVersion: 'v-draft', to: 'dest', toVersion: null, keepSource: false }
+    await expect(agent.object.moveSaved([move])).rejects.toThrow('lost copy reply')
+    const copiedVersion = agent.r2.version('dest')
+    expect(agent.r2.text('draft')).toBe('important')
+    expect(jobsOf(agent.object)).toHaveLength(1)
+    if (overwritten) agent.r2.seed('dest', 'different bytes', {}, { version: 'later' })
+
+    container.running = false
+    await agent.object.storedEntry('')
+    expect(agent.r2.text('draft')).toBe(overwritten ? 'important' : undefined)
+    expect(agent.r2.text('dest')).toBe(overwritten ? 'different bytes' : 'important')
+    expect(agent.r2.version('dest')).toBe(overwritten ? 'later' : copiedVersion)
     expect(jobsOf(agent.object)).toEqual([])
   })
 

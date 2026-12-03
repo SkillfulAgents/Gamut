@@ -437,7 +437,9 @@ export class AgentDurableObject extends DurableObject<Env> {
     this.statusSynced = undefined
     if (this.actorBooted) void this.syncStatusNow()
     // The files show what the container held as soon as it is gone, not only at the next start.
-    this.runJobsSoon()
+    void this.settlePendingJobs().catch((error: unknown) => {
+      console.error(`[AgentDurableObject ${this.agentName()}] running the pending jobs failed:`, error)
+    })
   }
 
   private async syncStatusNow(): Promise<void> {
@@ -550,12 +552,12 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   async storedEntry(rel: string): Promise<StoredEntry | StoredEntry[] | null> {
-    this.runJobsSoon()
+    await this.settlePendingJobs()
     return this.workspace.entry(rel)
   }
 
   async storedRead(rel: string, range?: ByteRange): Promise<{ size: number; stream: ReadableStream<Uint8Array> } | null> {
-    this.runJobsSoon()
+    await this.settlePendingJobs()
     return this.workspace.read(rel, range)
   }
 
@@ -839,11 +841,12 @@ export class AgentDurableObject extends DurableObject<Env> {
     return inPool(moves, async (move) => {
       const [{ id }] = sql.exec<{ id: number }>(`INSERT INTO ${JOBS_TABLE} (key, version, target, target_version) VALUES (?, ?, ?, ?) RETURNING id`, move.from, move.fromVersion, move.to, move.toVersion).toArray()
       const version = await this.workspace.copy(move)
-      if (move.keepSource) {
+      if (version !== null) {
+        // The destination is confirmed. A retry now only has to remove the observed source.
         sql.exec(`UPDATE ${JOBS_TABLE} SET target = NULL, target_version = NULL WHERE id = ?`, id)
-        return version
+        if (move.keepSource) return version
+        await this.workspace.runJob({ key: move.from, version: move.fromVersion, staged: null, target: null, targetVersion: null })
       }
-      await this.workspace.runJob({ key: move.from, version: move.fromVersion, staged: null, target: null, targetVersion: null })
       sql.exec(`DELETE FROM ${JOBS_TABLE} WHERE id = ?`, id)
       return version
     })
@@ -926,12 +929,10 @@ export class AgentDurableObject extends DurableObject<Env> {
     this.jobsDone = !this.ctx.container?.running
   }
 
-  /** As finishJobs, without waiting for it: after the container exits, and when the saved files are read. */
-  private runJobsSoon(): void {
-    if (this.jobsDone || this.ctx.container?.running) return
-    void this.withStore(() => this.finishJobs()).catch((error: unknown) => {
-      console.error(`[AgentDurableObject ${this.agentName()}] running the pending jobs failed:`, error)
-    })
+  /** On exit and before a sleeping read: share the store lock with replay and sleeping writes. */
+  private settlePendingJobs(): Promise<void> {
+    if (this.jobsDone || this.ctx.container?.running) return Promise.resolve()
+    return this.withStore(() => this.finishJobs())
   }
 
   /** Runs the pending jobs in the order they were made, each removed once done. For when no container reads the saved files. */

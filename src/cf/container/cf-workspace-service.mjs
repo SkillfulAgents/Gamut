@@ -177,7 +177,12 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       return 'refused'
     }
     if (!response.ok) throw new Error(`saving ${rel}: ${response.status}`)
+    const version = response.headers.get('x-version') ?? undefined
     if (entry.kind === 'file') {
+      // R2 has accepted these bytes. Until the local checks pass, keep this version as the
+      // previous copy: a retry can overwrite it, or remove it after a folder takes its place.
+      saved.delete(rel)
+      replaced.set(rel, { rel, entry: { ...entry, version }, by: rel })
       // The store checks only the length: a file rewritten during the upload can be stored with
       // bytes of both. Changed since the look, it is saved again. A rewrite of the same size inside
       // one tick of the file system's clock keeps every stat field, so the bytes are compared too.
@@ -185,9 +190,9 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       if (!now?.isFile() || !unchanged(entry, seen(now))) return 'changed'
       const digest = sent.digest('hex')
       if (entry.size > 0 && (await hashOf(rel, entry.size)) !== digest) return 'changed'
-      return { version: response.headers.get('x-version') ?? undefined, digest }
+      return { version, digest }
     }
-    return { version: response.headers.get('x-version') ?? undefined }
+    return { version }
   }
 
   async function postRemovals(keys, afterExit = false) {

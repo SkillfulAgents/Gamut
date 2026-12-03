@@ -44,8 +44,9 @@ function fakeStore() {
         if (!state.unmoved.has(move.to) && source?.version === move.fromVersion && (files.get(move.to)?.version ?? null) === move.toVersion) {
           files.set(move.to, { ...source, version: `v${++state.uploads}` })
           if (!move.keepSource) files.delete(move.from)
+          return { version: files.get(move.to)!.version }
         }
-        return state.unmoved.has(move.to) ? {} : { version: files.get(move.to)?.version }
+        return { version: null }
       })
       return Response.json({ moved })
     }
@@ -817,6 +818,60 @@ describe('the cf-workspace-server', () => {
     expect((await post('/save')).status).toBe(200)
 
     expect([...store.files.keys()].sort()).toEqual(['notes/', 'notes/monday.md'])
+  })
+
+  it.each([false, true])('removes the committed file version when a folder replaces it before the PUT reply (previous upload: %s)', async (previous) => {
+    const store = fakeStore()
+    let replace = false
+    let version: string | null = null
+    const fetch = async (input: string, init: Parameters<typeof store.fetch>[1] = {}) => {
+      const response = await store.fetch(input, init)
+      if (replace && init.method === 'PUT' && input.endsWith('/files/report') && response.ok) {
+        replace = false
+        version = response.headers.get('x-version')
+        rmSync(join(root, 'report'))
+        mkdirSync(join(root, 'report'))
+        writeFileSync(join(root, 'report/actual.md'), 'new content')
+      }
+      return response
+    }
+    const { post } = await running({ ...store, fetch }, undefined, 60_000)
+    await post('/launch')
+    if (previous) {
+      await writeFile(join(root, 'report'), 'first upload')
+      expect((await post('/save')).status).toBe(200)
+    }
+    replace = true
+    await writeFile(join(root, 'report'), 'last upload before the folder')
+    expect((await post('/save')).status).toBe(200)
+    expect(version).toBeTruthy()
+    expect(store.removals).toContainEqual({ key: 'report', version })
+    expect([...store.files.keys()].sort()).toEqual(['report/', 'report/actual.md'])
+    expect(store.files.get('report/actual.md')?.text).toBe('new content')
+  })
+
+  it('uploads the renamed bytes after the destination PUT reply was lost', async () => {
+    const store = fakeStore()
+    let loseReply = true
+    const fetch = async (input: string, init: Parameters<typeof store.fetch>[1] = {}) => {
+      const response = await store.fetch(input, init)
+      if (loseReply && init.method === 'PUT' && input.endsWith('/files/dest') && response.ok) {
+        loseReply = false
+        throw new Error('lost PUT reply')
+      }
+      return response
+    }
+    const { post } = await running({ ...store, fetch }, undefined, 60_000)
+    await post('/launch')
+    await writeFile(join(root, 'source'), 'important')
+    expect((await post('/save')).status).toBe(200)
+    await writeFile(join(root, 'dest'), 'temporary')
+    expect((await post('/save')).status).toBe(500)
+    await rename(join(root, 'source'), join(root, 'dest'))
+    expect((await post('/save')).status).toBe(200)
+    expect(store.moves).toHaveLength(1)
+    expect([...store.files.keys()]).toEqual(['dest'])
+    expect(store.files.get('dest')?.text).toBe('important')
   })
 
   it('starts no batch beside the last save before an exit', async () => {

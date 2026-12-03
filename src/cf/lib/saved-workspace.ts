@@ -299,7 +299,10 @@ export class SavedWorkspace {
   async runJob(job: WorkspaceJob): Promise<void> {
     if (!this.fits(job.key)) return
     const key = this.files + job.key
-    if (job.target !== null && job.version !== null) await this.copy({ from: job.key, fromVersion: job.version, to: job.target, toVersion: job.targetVersion })
+    if (job.target !== null && job.version !== null) {
+      const copied = await this.copy({ from: job.key, fromVersion: job.version, to: job.target, toVersion: job.targetVersion })
+      if (copied === null) return
+    }
     if (job.staged !== null) {
       const staged = await this.bucket.get(this.staged + job.staged)
       if (staged) await this.putSized(key, staged.body, staged.size, staged.customMetadata)
@@ -312,16 +315,21 @@ export class SavedWorkspace {
 
   /**
    * The copy of a move: the object at `from` goes to `to` with its metadata, when `from` still holds
-   * `fromVersion` and `to` still holds `toVersion` (null: nothing there). Answers the version at
-   * `to` after it, null when nothing is there. Made again after it ended part way, it finds `to`
-   * changed and does not copy twice.
+   * `fromVersion` and `to` still holds `toVersion` (null: nothing there). Only a copy of that
+   * specific upload counts as success, including a retry after R2 committed the copy but its
+   * reply was lost. A conflict returns null so the caller keeps the source.
    */
   async copy(move: Pick<WorkspaceMove, 'from' | 'fromVersion' | 'to' | 'toVersion'>): Promise<string | null> {
-    const [source, target] = await Promise.all([this.bucket.head(this.files + move.from), this.bucket.head(this.files + move.to)])
-    if (source?.version !== move.fromVersion || (target?.version ?? null) !== move.toVersion) return target?.version ?? null
-    const object = await this.bucket.get(this.files + move.from)
-    if (!object) return target?.version ?? null
-    return this.putSized(this.files + move.to, object.body, object.size, object.customMetadata)
+    const targetKey = this.files + move.to
+    const target = await this.bucket.head(targetKey)
+    if (target?.customMetadata?.['move-source-version'] === move.fromVersion) return target.version
+    if ((target?.version ?? null) !== move.toVersion) return null
+    const source = await this.bucket.get(this.files + move.from)
+    if (source?.version !== move.fromVersion) {
+      await source?.body.cancel()
+      return null
+    }
+    return this.putSized(targetKey, source.body, source.size, { ...source.customMetadata, 'move-source-version': source.version })
   }
 
   /** Deletes staged objects that no job puts in place any more. */
