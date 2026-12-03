@@ -2,13 +2,13 @@ import { requestQuestions, type RequestQuestion } from '@shared/lib/tools/reques
 
 export type EmailQuestion = RequestQuestion
 
-function escape(text: string) {
+export function escape(text: string) {
   return text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 }
 const lines = (text: string) => escape(text).replace(/\r?\n/g, '<br>')
 
 // Inline styles and tables only: mail clients drop <style> and most layout CSS.
-const FONT = 'font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif'
+export const FONT = 'font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif'
 const MUTED = 'color:#57606a;font-size:13px'
 
 function questionHtml(question: EmailQuestion, number?: number) {
