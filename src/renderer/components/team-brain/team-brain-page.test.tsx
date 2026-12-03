@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { VolumeSetupProps } from '@renderer/components/volumes/volume-setup'
@@ -313,6 +314,48 @@ describe('TeamBrainPage', () => {
     expect(screen.getByTestId('team-brain-next')).toBeDisabled()
     // Opening the window claims nothing.
     expect(app.calls).toEqual([])
+  })
+
+  it('starts each later step on Next, so Enter goes on, also after Back (and when effects run twice)', async () => {
+    leftAt({ ...SAVED, step: 'agents' })
+    render(<StrictMode><TeamBrainPage /></StrictMode>)
+    await userEvent.click(await screen.findByTestId('team-brain-resume'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-next')).toHaveFocus())
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'schedule'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-next')).toHaveFocus())
+    screen.getByTestId('team-brain-back').focus()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'agents'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-next')).toHaveFocus())
+  })
+
+  it('takes one step per Enter press: a held Enter repeats nothing', async () => {
+    leftAt({ ...SAVED, step: 'agents' })
+    render(<TeamBrainPage />)
+    await userEvent.click(await screen.findByTestId('team-brain-resume'))
+    expect(fireEvent.keyDown(screen.getByTestId('team-brain-next'), { key: 'Enter', repeat: true })).toBe(false)
+    expect(fireEvent.keyDown(screen.getByTestId('team-brain-next'), { key: 'Enter' })).toBe(true)
+  })
+
+  it('moves to Start chat once the drive has copied, unless focus was moved meanwhile', async () => {
+    app.health = 'preparing'
+    leftAt({ ...SAVED, step: 'intake' })
+    const page = render(<TeamBrainPage />)
+    await userEvent.click(await screen.findByTestId('team-brain-resume'))
+    expect(screen.getByTestId('team-brain-start-chat')).toBeDisabled()
+    app.health = 'ok'
+    page.rerender(<TeamBrainPage />)
+    await waitFor(() => expect(screen.getByTestId('team-brain-start-chat')).toHaveFocus())
+
+    // Someone who went to Close while it copied keeps Close.
+    app.health = 'preparing'
+    page.rerender(<TeamBrainPage />)
+    screen.getByTestId('team-brain-cancel').focus()
+    app.health = 'ok'
+    page.rerender(<TeamBrainPage />)
+    await waitFor(() => expect(screen.getByTestId('team-brain-start-chat')).toBeEnabled())
+    expect(screen.getByTestId('team-brain-cancel')).toHaveFocus()
   })
 
   it('claims before it makes anything, records the agent and the drive as each is made, and saves choices as they change', async () => {

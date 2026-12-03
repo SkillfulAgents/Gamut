@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Brain, Folder, Loader2, X } from 'lucide-react'
 import { useAgents } from '@renderer/hooks/use-agents'
 import { useSkillsets } from '@renderer/hooks/use-skillsets'
@@ -126,6 +126,9 @@ export function TeamBrainOnboarding({ open, setup }: { open: boolean; setup: Tea
   )
 }
 
+/** A held Enter repeats keydown, and a button clicks on each: one press moves one step. */
+const ignoreRepeat = (event: { key: string; repeat: boolean; preventDefault: () => void }) => { if (event.repeat && event.key === 'Enter') event.preventDefault() }
+
 // ── Pieces ───────────────────────────────────────────────────────────────────
 
 type TeamBrainSetupActions = ReturnType<typeof useTeamBrainSetup>
@@ -155,9 +158,31 @@ function StepPanel({
   back?: () => void
   next?: { label: string; onClick: () => void; disabled?: boolean; testId?: string }
 }) {
+  const nextRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const arrived = useRef(false)
+  const nextDisabled = next?.disabled
+  // On arrival, start on Next, or on the step itself while Next waits (a drive still copying), so
+  // the dialog's own pick, Close, never holds it. When Next comes on later, take focus only from the step itself:
+  // someone who has moved it, to a toggle or to Close, keeps it.
+  useEffect(() => {
+    const first = !arrived.current
+    const target = nextDisabled ? (first ? panelRef.current : null) : nextRef.current
+    if (!target) return
+    const timer = setTimeout(() => {
+      const active = document.activeElement
+      const panel = panelRef.current
+      const nowhere = !active || active === panel || active === document.body || active.getAttribute('role') === 'dialog'
+      // Counted once the arrival focus has run: a cleanup before it (StrictMode, a quick change) runs the arrival again.
+      arrived.current = true
+      if (first || nowhere) target.focus()
+    })
+    return () => clearTimeout(timer)
+  }, [nextDisabled])
+
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pb-8 pt-11 sm:px-[52px]">
+      <div ref={panelRef} tabIndex={-1} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pb-8 pt-11 outline-none sm:px-[52px]">
         <h2 className="pr-8 text-[18px] font-medium tracking-[-0.005em]">{title}</h2>
         <p className="mt-2 text-[13px] text-muted-foreground">{subtitle}</p>
         {/* Short content sits midway down the space left under the subtitle; long content just scrolls. */}
@@ -170,7 +195,7 @@ function StepPanel({
           </button>
         )}
         {next && (
-          <button type="button" className={PRIMARY} onClick={next.onClick} disabled={next.disabled} data-testid={next.testId ?? 'team-brain-next'}>
+          <button ref={nextRef} type="button" className={PRIMARY} onClick={next.onClick} onKeyDown={ignoreRepeat} disabled={next.disabled} data-testid={next.testId ?? 'team-brain-next'}>
             {next.label}
           </button>
         )}
