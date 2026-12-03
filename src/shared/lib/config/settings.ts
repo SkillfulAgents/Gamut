@@ -1,6 +1,7 @@
 import { modelSelectionSchema } from '../llm-provider/connection-schema'
 import { parseStoredGlobalPricing, type GlobalModelPricing } from '../llm-provider/global-pricing-schema'
 import type { VoiceProvider } from '../voice/provider-types'
+import { decisionSettingsSchema, type DecisionSettings } from '../decision/types'
 import os from 'os'
 import { createHash } from 'crypto'
 import { isRunningInKubernetes } from '@shared/lib/container/runtime-env'
@@ -85,6 +86,10 @@ export interface ApiKeySettings {
   accountProviderUserId?: string
   exaApiKey?: string
   ydcApiKey?: string
+  typesafeApiKey?: string
+  cloudflareApiToken?: string
+  /** Not a secret; Clef needs it with the token. */
+  cloudflareAccountId?: string
 }
 
 export type { VoiceProvider } from '../voice/provider-types'
@@ -330,6 +335,7 @@ export interface AppSettings {
   skillsetCredentials?: Record<string, SkillsetCredential>
   auth?: AuthSettings
   voice?: VoiceSettings
+  decision?: DecisionSettings
   computerUse?: ComputerUseSettings
   shareAnalytics?: boolean
   analyticsTargets?: AnalyticsTarget[]
@@ -456,6 +462,7 @@ export interface GlobalSettingsResponse {
   tabtenderUrl?: string
   accountProviderUserId?: string
   voice?: VoiceSettings
+  decision?: DecisionSettings
   models: ModelSettings
   agentLimits: AgentLimitsSettings
   customEnvVars: Record<string, string>
@@ -668,6 +675,8 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
       ...loaded.auth,
     },
     voice: loaded.voice,
+    // An unknown provider (hand-edited file, a newer version's provider) reads as unset.
+    decision: decisionSettingsSchema.safeParse(loaded.decision).data,
     computerUse: loaded.computerUse,
     shareAnalytics: loaded.shareAnalytics ?? true,
     analyticsTargets: loaded.analyticsTargets,

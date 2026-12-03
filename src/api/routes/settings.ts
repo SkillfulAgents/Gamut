@@ -373,6 +373,7 @@ async function buildSettingsResponse(
     runtimeReadiness: containerHost.getReadiness(),
     auth: appSettings.auth,
     voice: appSettings.voice ?? {},
+    decision: appSettings.decision,
     tenantId: await getTenantId(),
     computerUse: appSettings.computerUse,
     shareAnalytics: appSettings.shareAnalytics !== false,
