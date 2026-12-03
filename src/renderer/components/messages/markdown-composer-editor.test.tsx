@@ -158,6 +158,15 @@ describe('MarkdownComposerEditor', () => {
     )
   })
 
+  it('makes a typed bullet list as tight as a numbered one', async () => {
+    const user = userEvent.setup()
+    render(<ControlledEditor />)
+
+    await user.type(screen.getByTestId('markdown-editor'), '- one{Enter}two')
+
+    expect(screen.getByTestId('markdown-value').textContent).toBe('* one\n* two')
+  })
+
   it('passes modified Enter to the owning composer from inside a list', async () => {
     const user = userEvent.setup()
     const onKeyDown = vi.fn((event: KeyboardEvent) => {
