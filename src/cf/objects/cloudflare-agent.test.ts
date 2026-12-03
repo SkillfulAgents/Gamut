@@ -55,7 +55,7 @@ beforeAll(() => {
 
 const OBJECT = 'a'.repeat(64)
 const FILES = `agents/${OBJECT}/files/`
-const HELD = `agents/${OBJECT}/held/`
+const STAGED = `agents/${OBJECT}/staged/`
 
 /** R2 in memory holding one agent's saved workspace, with what a test looks at and puts there. */
 function r2Bucket(pageSize?: number) {
@@ -64,14 +64,15 @@ function r2Bucket(pageSize?: number) {
   return {
     bucket,
     objects: bucket.objects,
-    /** The keys of the saved entries, and of what is held beside them. */
+    /** The keys of the saved entries, and of what is staged beside them. */
     saved: () => under(FILES),
-    held: () => under(HELD),
+    staged: () => under(STAGED),
     text: (key: string, prefix = FILES) => (bucket.objects.has(prefix + key) ? new TextDecoder().decode(bucket.objects.get(prefix + key)!.bytes) : undefined),
     metadata: (key: string, prefix = FILES) => bucket.objects.get(prefix + key)?.customMetadata,
-    /** Puts an object there as a save would have; `size` stands for more bytes than a test can hold, `uploaded` is when it was stored. */
-    seed: (key: string, text: string, customMetadata?: Record<string, string>, options: { prefix?: string; size?: number; uploaded?: Date } = {}) =>
-      void bucket.objects.set((options.prefix ?? FILES) + key, { bytes: new TextEncoder().encode(text), customMetadata, size: options.size, uploaded: options.uploaded }),
+    /** Puts an object there as a save would have; `size` stands for more bytes than a test can hold. */
+    seed: (key: string, text: string, customMetadata?: Record<string, string>, options: { prefix?: string; size?: number; version?: string } = {}) =>
+      void bucket.objects.set((options.prefix ?? FILES) + key, { bytes: new TextEncoder().encode(text), customMetadata, size: options.size, version: options.version }),
+    version: (key: string) => bucket.objects.get(FILES + key)?.version,
   }
 }
 
@@ -79,10 +80,17 @@ const request = (path: string, init?: RequestInit) => new Request(`http://worksp
 const upload = (path: string, bytes: string, headers: Record<string, string> = {}) =>
   request(path, { method: 'PUT', headers: { 'x-content-length': String(bytes.length), 'x-mode': '644', ...headers }, body: bytes })
 
+/** The pending jobs of an agent's object, in their order. */
+const jobsOf = (object: AgentDurableObject) =>
+  (object as unknown as { jobs(): { exec(query: string): { toArray(): unknown[] } } }).jobs().exec('SELECT key, version, staged FROM workspace_jobs ORDER BY id').toArray()
+
 describe('serveWorkspaceRequest', () => {
+  // The container's requests reach the agent's object for removals and held changes, while it runs.
   const serving = () => {
-    const r2 = r2Bucket()
-    return { r2, serve: (req: Request) => serveWorkspaceRequest(req, { WORKSPACES: r2.bucket } as unknown as Env, OBJECT) }
+    const { object, ctx, r2 } = runningAgent(false)
+    Object.assign(ctx, { container: { running: true } })
+    const env = { WORKSPACES: r2.bucket, AGENT: { idFromString: (id: string) => id, get: () => object } }
+    return { r2, object, serve: (req: Request) => serveWorkspaceRequest(req, env as unknown as Env, OBJECT) }
   }
 
   it("serves a file's bytes from R2 at its path, whole or only the bytes a range asks for", async () => {
@@ -103,6 +111,7 @@ describe('serveWorkspaceRequest', () => {
     const response = await serve(upload('/files/research/lead%20notes.md', 'Find the decision maker.', { 'x-mode': '600', 'x-mtime': '1792670400000' }))
 
     expect(response.status).toBe(204)
+    expect(response.headers.get('x-version')).toBe(r2.version('research/lead notes.md'))
     expect(r2.saved()).toEqual(['research/lead notes.md'])
     expect(r2.text('research/lead notes.md')).toBe('Find the decision maker.')
     expect(r2.metadata('research/lead notes.md')).toEqual({ mode: '600', mtime: '1792670400000' })
@@ -131,25 +140,33 @@ describe('serveWorkspaceRequest', () => {
     expect(r2.text('latest.md')).toBe('')
   })
 
-  it('removes the entries the container names, and nothing else', async () => {
-    const { r2, serve } = serving()
+  it('removes the entries the container names, and nothing else, and leaves no pending job', async () => {
+    const { r2, object, serve } = serving()
     for (const key of ['notes.md', 'drafts/', 'drafts/plan.md', 'reports/q3.md']) r2.seed(key, 'x')
+    const entries = [{ key: 'notes.md', version: 'seeded' }, { key: 'drafts/' }, { key: 'drafts/plan.md', version: 'seeded' }]
 
-    const response = await serve(request('/remove', { method: 'POST', body: JSON.stringify({ keys: ['notes.md', 'drafts/', 'drafts/plan.md'] }) }))
+    const response = await serve(request('/remove', { method: 'POST', body: JSON.stringify({ entries }) }))
 
     expect(response.status).toBe(204)
     expect(r2.saved()).toEqual(['reports/q3.md'])
+    expect(jobsOf(object)).toEqual([])
   })
 
-  it("holds a change at a cold file's path beside the files, and leaves the file as it is", async () => {
-    const { r2, serve } = serving()
+  it("stages a change at a cold file's path as a pending job, and leaves the file as it is", async () => {
+    const { r2, object, serve } = serving()
     r2.seed('media/launch.mp4', 'the bytes of a launch video')
 
-    expect((await serve(upload('/held/media/launch.mp4', 'the final cut'))).status).toBe(204)
-    expect(r2.text('media/launch.mp4', HELD)).toBe('the final cut')
+    const held = await serve(upload('/held/media/launch.mp4', 'the final cut'))
+    expect([held.status, held.headers.get('x-version')]).toEqual([204, null])
+    const [staged] = r2.staged()
+    expect(r2.text(staged, STAGED)).toBe('the final cut')
 
+    expect(jobsOf(object)).toEqual([{ key: 'media/launch.mp4', version: null, staged }])
+
+    // A later removal at the path replaces the change held before it.
     expect((await serve(request('/held/media/launch.mp4', { method: 'PUT', headers: { 'x-removed': '1' } }))).status).toBe(204)
-    expect(r2.metadata('media/launch.mp4', HELD)).toEqual({ removed: '1' })
+    expect(jobsOf(object)).toEqual([{ key: 'media/launch.mp4', version: null, staged: null }])
+    expect(r2.staged()).toEqual([])
     expect(r2.text('media/launch.mp4')).toBe('the bytes of a launch video')
   })
 
@@ -157,7 +174,8 @@ describe('serveWorkspaceRequest', () => {
     const { r2, serve } = serving()
 
     expect((await serve(upload('/files/..%2F..%2Fother-agent%2Fnotes.md', 'x'))).status).toBe(404)
-    expect((await serve(request('/remove', { method: 'POST', body: JSON.stringify({ keys: ['../notes.md'] }) }))).status).toBe(400)
+    expect((await serve(request('/remove', { method: 'POST', body: JSON.stringify({ entries: [{ key: '../notes.md' }] }) }))).status).toBe(400)
+    expect((await serve(request('/remove', { method: 'POST', body: 'not json' }))).status).toBe(400)
     expect((await serve(upload(`/files/${'deep/'.repeat(200)}notes.md`, 'x'))).status).toBe(400)
     expect(r2.objects.size).toBe(0)
   })
@@ -167,7 +185,7 @@ describe('serveWorkspaceRequest', () => {
     r2.seed('notes.md', 'x')
     const deleted = vi.spyOn(r2.bucket, 'delete')
 
-    const response = await serve(request('/remove', { method: 'POST', body: JSON.stringify({ keys: [`${'deep/'.repeat(200)}notes.md`, 'notes.md'] }) }))
+    const response = await serve(request('/remove', { method: 'POST', body: JSON.stringify({ entries: [{ key: `${'deep/'.repeat(200)}notes.md` }, { key: 'notes.md' }] }) }))
 
     expect(response.status).toBe(204)
     expect(deleted.mock.calls).toEqual([[[`${FILES}notes.md`]]])
@@ -392,127 +410,213 @@ describe("AgentDurableObject saving its container's workspace", () => {
   })
 })
 
-describe('AgentDurableObject with changes held at the paths of cold files', () => {
-  /** A stopped container moved a cold video and wrote a new file at another cold path. */
-  function held() {
+describe('AgentDurableObject with pending jobs on its saved files', () => {
+  const internalsOf = (object: AgentDurableObject) =>
+    object as unknown as { onContainerExit(outcome: string): void; storeLock: Promise<unknown>; restoreWorkspace(): Promise<void> }
+
+  /** A stopped container removed a cold video it had moved, and wrote new bytes at another cold path. */
+  async function pending() {
     const agent = runningAgent(false)
     agent.r2.seed('media/launch.mp4', 'the bytes of a launch video', { mode: '644' })
     agent.r2.seed('media/first-cut.mp4', 'the bytes of a launch video', { mode: '644' })
     agent.r2.seed('data/leads.csv', 'name\nDana\n', { mode: '644' })
-    agent.r2.seed('media/launch.mp4', '', { removed: '1' }, { prefix: HELD })
-    agent.r2.seed('data/leads.csv', 'name\nDana\nLee\n', { mode: '600', mtime: '1792670400000' }, { prefix: HELD })
+    agent.r2.seed('the-leads', 'name\nDana\nLee\n', { mode: '600', mtime: '1792670400000' }, { prefix: STAGED })
+    const container = { running: true }
+    Object.assign(agent.ctx, { container })
+    await agent.object.holdChange({ key: 'media/launch.mp4', version: null, staged: null })
+    await agent.object.holdChange({ key: 'data/leads.csv', version: null, staged: 'the-leads' })
+    container.running = false
     return agent
   }
 
-  it('applies them before a start lists the files for the container', async () => {
-    const agent = held()
-    let restored: Array<{ path: string; size: number; mode: number }> = []
-    Object.assign(agent.object, {
+  const restoring = (object: AgentDurableObject) => {
+    let restored: Array<{ path: string; size: number; mode: number; mtimeMs?: number }> = []
+    Object.assign(object, {
       containerFetch: async (req: Request) => {
         restored = ((await req.json()) as { files: typeof restored }).files
         return new Response('restored')
       },
     })
+    return () => restored
+  }
 
-    await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
+  it('runs them before a start lists the files for the container', async () => {
+    const agent = await pending()
+    const restored = restoring(agent.object)
 
-    expect(restored.map((entry) => entry.path)).toEqual(['data/leads.csv', 'media/first-cut.mp4'])
-    expect(restored[0]).toMatchObject({ size: 14, mode: 0o600, mtimeMs: 1792670400000 })
+    await internalsOf(agent.object).restoreWorkspace()
+
+    expect(restored().map((entry) => entry.path)).toEqual(['data/leads.csv', 'media/first-cut.mp4'])
+    expect(restored()[0]).toMatchObject({ size: 14, mode: 0o600, mtimeMs: 1792670400000 })
     expect(agent.r2.text('data/leads.csv')).toBe('name\nDana\nLee\n')
-    expect(agent.r2.held()).toEqual([])
+    expect(agent.r2.staged()).toEqual([])
+    expect(jobsOf(agent.object)).toEqual([])
   })
 
-  it('applies them when the container exits, and leaves them while one is up', async () => {
+  it('runs them when the container exits, and leaves them while one is up', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
-    const agent = held()
-    const internals = agent.object as unknown as { onContainerExit(outcome: string): void; storeLock: Promise<unknown> }
+    const agent = await pending()
+    const internals = internalsOf(agent.object)
     const container = { running: true }
     Object.assign(agent.ctx, { container })
 
     internals.onContainerExit('code 0')
     await internals.storeLock
-    expect(agent.r2.held()).toEqual(['data/leads.csv', 'media/launch.mp4'])
+    expect(jobsOf(agent.object)).toHaveLength(2)
     expect(agent.r2.saved()).toContain('media/launch.mp4')
 
     container.running = false
     internals.onContainerExit('code 0')
     await internals.storeLock
-    expect(agent.r2.held()).toEqual([])
+    expect(jobsOf(agent.object)).toEqual([])
     expect(agent.r2.saved()).toEqual(['data/leads.csv', 'media/first-cut.mp4'])
   })
 
-  it('applies them before a write made while the agent sleeps when applying them at the exit failed, so the next start does not undo the write', async () => {
+  it('runs them before a write made while the agent sleeps when running them at the exit failed, so the next start does not undo the write', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const failed = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const agent = held()
-    const internals = agent.object as unknown as { onContainerExit(outcome: string): void; storeLock: Promise<unknown>; restoreWorkspace(): Promise<void> }
+    const agent = await pending()
+    const internals = internalsOf(agent.object)
     vi.spyOn(agent.r2.bucket, 'delete').mockRejectedValueOnce(new Error('R2 is away'))
     internals.onContainerExit('code 0')
     await internals.storeLock
-    expect(failed).toHaveBeenCalledWith(expect.stringContaining('applying the held changes failed'), expect.any(Error))
-    expect(agent.r2.held()).toEqual(['data/leads.csv', 'media/launch.mp4'])
+    expect(failed).toHaveBeenCalledWith(expect.stringContaining('running the pending jobs failed'), expect.any(Error))
+    expect(jobsOf(agent.object)).toHaveLength(2)
 
     expect(await agent.object.storedWrite('media/launch.mp4', new TextEncoder().encode('the new launch video'))).toBe(true)
-    expect(agent.r2.held()).toEqual([])
+    expect(jobsOf(agent.object)).toEqual([])
 
-    Object.assign(agent.object, { containerFetch: async () => new Response('restored') })
+    restoring(agent.object)
     await internals.restoreWorkspace()
     expect(agent.r2.text('media/launch.mp4')).toBe('the new launch video')
     expect(agent.r2.saved()).toEqual(['data/leads.csv', 'media/first-cut.mp4', 'media/launch.mp4'])
   })
 
-  // The object was not in memory when the container exited, so it applied nothing then.
-  it('applies them before a write made while the agent sleeps when this object did not see the exit', async () => {
-    const agent = held()
+  // The object was not in memory when the container exited, so it ran nothing then.
+  it('runs them before a write made while the agent sleeps when this object did not see the exit', async () => {
+    const agent = await pending()
 
     expect(await agent.object.storedWrite('data/leads.csv', new TextEncoder().encode('name\nMorgan\n'))).toBe(true)
 
-    expect(agent.r2.held()).toEqual([])
+    expect(jobsOf(agent.object)).toEqual([])
     expect(agent.r2.text('data/leads.csv')).toBe('name\nMorgan\n')
     expect(agent.r2.saved()).toEqual(['data/leads.csv', 'media/first-cut.mp4'])
   })
 
-  it('restores what was stored last where a container that ended early left a file and a folder at one path', async () => {
-    const agent = runningAgent(false)
-    const [earlier, later] = [{ uploaded: new Date('2026-12-01T10:00:00Z') }, { uploaded: new Date('2026-12-01T10:05:00Z') }]
-    // The folder drafts became one file, and the file reports became a folder.
-    agent.r2.seed('drafts/', '', { mode: '755' }, earlier)
-    agent.r2.seed('drafts/plan.md', 'the old plan', { mode: '644' }, earlier)
-    agent.r2.seed('drafts', 'one file now', { mode: '644' }, later)
-    agent.r2.seed('reports', 'one file then', { mode: '644' }, earlier)
-    agent.r2.seed('reports/q3.md', '# Q3', { mode: '644' }, later)
-    let restored: Array<{ path: string }> = []
-    Object.assign(agent.object, {
-      containerFetch: async (req: Request) => {
-        restored = ((await req.json()) as { files: typeof restored }).files
-        return new Response('restored')
-      },
-    })
+  it('refuses a write while the container is up but does not answer, and runs no job', async () => {
+    const agent = await pending()
+    Object.assign(agent.ctx, { container: { running: true } })
 
-    await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
+    await expect(agent.object.storedWrite('media/launch.mp4', new TextEncoder().encode('the new launch video'))).rejects.toThrow('does not answer')
 
-    expect(restored.map((entry) => entry.path)).toEqual(['drafts', 'reports/q3.md'])
-    expect(agent.r2.saved()).toEqual(['drafts', 'reports/q3.md'])
+    expect(jobsOf(agent.object)).toHaveLength(2)
+    expect(agent.r2.text('media/launch.mp4')).toBe('the bytes of a launch video')
   })
 
-  it('applies them when the saved files are read, and not while a container is up', async () => {
-    const agent = held()
-    const internals = agent.object as unknown as { storeLock: Promise<unknown> }
+  it('restores the file where a container that ended early left a file and a folder at one path', async () => {
+    const agent = runningAgent(false)
+    // The folder drafts became one file, whose folder was not removed yet. The file reports was
+    // becoming a folder: its marker and one entry are stored, the file is not removed yet.
+    agent.r2.seed('drafts/', '', { mode: '755' })
+    agent.r2.seed('drafts/plan.md', 'the old plan', { mode: '644' })
+    agent.r2.seed('drafts', 'one file now', { mode: '644' })
+    agent.r2.seed('reports', 'the report', { mode: '644' })
+    agent.r2.seed('reports/', '', { mode: '755' })
+    agent.r2.seed('reports/q3.md', '# Q3', { mode: '644' })
+    const restored = restoring(agent.object)
+
+    await internalsOf(agent.object).restoreWorkspace()
+
+    expect(restored().map((entry) => entry.path)).toEqual(['drafts', 'reports'])
+    expect(agent.r2.saved()).toEqual(['drafts', 'reports'])
+    expect(agent.r2.text('reports')).toBe('the report')
+  })
+
+  it('runs them when the saved files are read, and not while a container is up', async () => {
+    const agent = await pending()
+    const internals = internalsOf(agent.object)
     const container = { running: true }
     Object.assign(agent.ctx, { container })
 
     await agent.object.storedEntry('data')
     await internals.storeLock
-    expect(agent.r2.held()).toEqual(['data/leads.csv', 'media/launch.mp4'])
+    expect(jobsOf(agent.object)).toHaveLength(2)
 
     container.running = false
     await agent.object.storedEntry('data')
     await internals.storeLock
-    expect(agent.r2.held()).toEqual([])
+    expect(jobsOf(agent.object)).toEqual([])
     expect(agent.r2.text('data/leads.csv')).toBe('name\nDana\nLee\n')
   })
-})
 
+  it('completes a removal that ended part way only for the version it named, so a newer copy stored since stays', async () => {
+    const agent = runningAgent(false)
+    Object.assign(agent.ctx, { container: { running: true } })
+    agent.r2.seed('drafts/plan.md', 'the old plan', { mode: '644' }, { version: 'v-old' })
+    agent.r2.seed('notes.md', 'old notes', { mode: '644' }, { version: 'v-notes' })
+    vi.spyOn(agent.r2.bucket, 'delete').mockRejectedValueOnce(new Error('R2 is away'))
+
+    await expect(agent.object.removeSaved([{ key: 'drafts/plan.md', version: 'v-old' }, { key: 'notes.md', version: 'v-notes' }, { key: 'drafts/', version: null }])).rejects.toThrow('R2 is away')
+    // The container saved a new plan at the same path before the removal was completed.
+    agent.r2.seed('drafts/plan.md', 'the new plan', { mode: '644' }, { version: 'v-new' })
+    expect(jobsOf(agent.object)).toEqual([{ key: 'drafts/plan.md', version: 'v-old', staged: null }, { key: 'notes.md', version: 'v-notes', staged: null }])
+
+    restoring(agent.object)
+    await internalsOf(agent.object).restoreWorkspace()
+
+    expect(agent.r2.saved()).toEqual(['drafts/plan.md'])
+    expect(agent.r2.text('drafts/plan.md')).toBe('the new plan')
+    expect(jobsOf(agent.object)).toEqual([])
+  })
+
+  it('keeps one held change per path: a newer one replaces the job and the staged copy before it', async () => {
+    const agent = runningAgent(false)
+    Object.assign(agent.ctx, { container: { running: true } })
+    agent.r2.seed('media/launch.mp4', 'the bytes of a launch video', { mode: '644' })
+    agent.r2.seed('first-cut', 'the first cut', { mode: '644' }, { prefix: STAGED })
+    agent.r2.seed('final-cut', 'the final cut', { mode: '644' }, { prefix: STAGED })
+
+    await agent.object.holdChange({ key: 'media/launch.mp4', version: null, staged: 'first-cut' })
+    await agent.object.holdChange({ key: 'media/launch.mp4', version: null, staged: 'final-cut' })
+
+    expect(jobsOf(agent.object)).toEqual([{ key: 'media/launch.mp4', version: null, staged: 'final-cut' }])
+    expect(agent.r2.staged()).toEqual(['final-cut'])
+  })
+
+  it('records no job for a container that is gone: a late request from it does not undo a write made since', async () => {
+    const agent = runningAgent(false)
+    agent.r2.seed('notes.md', 'old notes', { mode: '644' }, { version: 'v-notes' })
+    agent.r2.seed('late-cut', 'the late cut', { mode: '644' }, { prefix: STAGED })
+
+    await expect(agent.object.holdChange({ key: 'notes.md', version: null, staged: 'late-cut' })).rejects.toThrow('not running')
+    await expect(agent.object.removeSaved([{ key: 'notes.md', version: 'v-notes' }])).rejects.toThrow('not running')
+
+    expect(jobsOf(agent.object)).toEqual([])
+    expect(agent.r2.text('notes.md')).toBe('old notes')
+  })
+
+  it('removes a folder while the agent sleeps as jobs, and completes one that failed part way before the next change', async () => {
+    const agent = runningAgent(false, 2)
+    const bytes = (value: string) => new TextEncoder().encode(value)
+    for (const name of ['mon', 'tue', 'wed']) await agent.object.storedWrite(`notes/${name}.md`, bytes(name))
+    // R2 removes the first file of the folder, then fails.
+    const remove = agent.r2.bucket.delete.bind(agent.r2.bucket)
+    vi.spyOn(agent.r2.bucket, 'delete').mockImplementationOnce(async (keys) => {
+      await remove([keys].flat()[0])
+      throw new Error('R2 is away')
+    })
+
+    await expect(agent.object.storedRemove('notes')).rejects.toThrow('R2 is away')
+    expect(agent.r2.saved()).toEqual(['notes/tue.md', 'notes/wed.md'])
+    expect(jobsOf(agent.object)).toHaveLength(3)
+
+    // The next change runs the jobs first, and a file written there since is newer than any of them.
+    expect(await agent.object.storedWrite('notes/mon.md', bytes('a new Monday'))).toBe(true)
+    expect(jobsOf(agent.object)).toEqual([])
+    expect(agent.r2.saved()).toEqual(['notes/mon.md'])
+    expect(agent.r2.text('notes/mon.md')).toBe('a new Monday')
+  })
+})
 
 describe('coldFiles', () => {
   const sized = (path: string, size: number) => ({ path, size, mode: 0o644, kind: 'file' as const })
@@ -785,11 +889,11 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     expect(agent.r2.saved()).toEqual(['reports/q3.md'])
   })
 
-  it('restores each entry as it was saved: a file with its mode and time, a folder, a link with its target', async () => {
+  it('restores each entry as it was saved: a file with its mode and time, a folder, a link with its target, each with its version', async () => {
     const agent = runningAgent(false)
-    agent.r2.seed('AGENTS.md', 'first', { mode: '600', mtime: String(Date.UTC(2026, 9, 22, 12)) })
-    agent.r2.seed('drafts/', '', { mode: '700' })
-    agent.r2.seed('latest.md', '', { link: 'AGENTS.md' })
+    agent.r2.seed('AGENTS.md', 'first', { mode: '600', mtime: String(Date.UTC(2026, 9, 22, 12)) }, { version: 'v1' })
+    agent.r2.seed('drafts/', '', { mode: '700' }, { version: 'v2' })
+    agent.r2.seed('latest.md', '', { link: 'AGENTS.md' }, { version: 'v3' })
     let restored: unknown[] = []
     Object.assign(agent.object, {
       containerFetch: async (req: Request) => {
@@ -801,9 +905,9 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
 
     expect(restored).toEqual([
-      { path: 'AGENTS.md', size: 5, mode: 0o600, mtimeMs: Date.UTC(2026, 9, 22, 12), kind: 'file' },
-      { path: 'drafts', size: 0, mode: 0o700, kind: 'dir' },
-      { path: 'latest.md', size: 0, mode: 0o777, kind: 'symlink', target: 'AGENTS.md' },
+      { path: 'AGENTS.md', size: 5, mode: 0o600, mtimeMs: Date.UTC(2026, 9, 22, 12), kind: 'file', version: 'v1' },
+      { path: 'drafts', size: 0, mode: 0o700, kind: 'dir', version: 'v2' },
+      { path: 'latest.md', size: 0, mode: 0o777, kind: 'symlink', target: 'AGENTS.md', version: 'v3' },
     ])
   })
 
@@ -1087,25 +1191,25 @@ describe("SavedWorkspace saving a container's file that is too large for one put
   it('stores it in parts with its mode, and keeps the stored copy when it is not as long as the container found', async () => {
     const { r2, put, workspace } = small()
 
-    await workspace.save({ path: 'media/launch.mp4', size: video.length, mode: 0o600, kind: 'file' }, stream(video), false)
+    await workspace.save({ path: 'media/launch.mp4', size: video.length, mode: 0o600, kind: 'file' }, stream(video))
 
     expect(put).not.toHaveBeenCalled()
     expect(r2.text('media/launch.mp4')).toBe(video)
     expect(r2.metadata('media/launch.mp4')).toEqual({ mode: '600' })
 
-    await expect(workspace.save({ path: 'media/launch.mp4', size: 40, mode: 0o600, kind: 'file' }, stream('cut short while it was read'), false)).rejects.toThrow('not 40')
+    await expect(workspace.save({ path: 'media/launch.mp4', size: 40, mode: 0o600, kind: 'file' }, stream('cut short while it was read'))).rejects.toThrow('not 40')
     expect(r2.text('media/launch.mp4')).toBe(video)
   })
 
-  it('applies one held at the path of a cold file in parts too', async () => {
+  it('puts one staged at the path of a cold file in place in parts too', async () => {
     const { r2, put, workspace } = small()
     r2.seed('media/launch.mp4', video, { mode: '644' })
-    r2.seed('media/launch.mp4', 'the final cut of the launch video', { mode: '600' }, { prefix: HELD })
+    r2.seed('final-cut', 'the final cut of the launch video', { mode: '600' }, { prefix: STAGED })
 
-    await workspace.applyHeld()
+    await workspace.runJob({ key: 'media/launch.mp4', version: null, staged: 'final-cut' })
 
     expect(put).not.toHaveBeenCalled()
-    expect(r2.held()).toEqual([])
+    expect(r2.staged()).toEqual([])
     expect(r2.text('media/launch.mp4')).toBe('the final cut of the launch video')
     expect(r2.metadata('media/launch.mp4')).toEqual({ mode: '600' })
   })

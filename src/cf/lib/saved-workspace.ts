@@ -4,9 +4,15 @@
  * an object with no bytes that names its target, and a folder is an object whose key ends in `/`.
  * Nothing else records the files: the keys are the workspace.
  *
+ * Writing or removing one object is atomic. A change of several objects (a move: store the new
+ * path, then remove the old one) is not, so the removals of a save are pending jobs of
+ * AgentDurableObject until they are done (workspace_jobs). A file or link at a path hides what is
+ * stored under that path: a folder that replaced it is complete only once the file is removed.
+ *
  * A running container leaves some files in R2 and reads them there when the agent uses them (its
  * cold files), so those objects stay as they are until the container is gone. A change it saves
- * at such a path is held beside the files, under `held/`, and applied once it has exited (applyHeld).
+ * at such a path is staged beside the files, under `staged/`, and becomes a pending job that runs
+ * once it has exited.
  *
  * AgentDurableObject decides when the saved files may change: one change at a time, and only
  * while the agent's container does not hold the files. A running container saves its own changes
@@ -39,6 +45,8 @@ export type WorkspaceFile = {
   kind?: 'file' | 'symlink' | 'dir'
   /** A symlink's target. */
   target?: string | null
+  /** The R2 version of the entry's object. */
+  version?: string
 }
 
 /** A saved entry's place under the files: its path, with `/` at the end for a folder. */
@@ -53,7 +61,7 @@ function metadataOf(file: Pick<WorkspaceFile, 'mode' | 'mtimeMs' | 'kind' | 'tar
 /** The entry an object under the files stands for; `key` is its place there. */
 function savedFile(key: string, object: R2Object): WorkspaceFile {
   const { mode, mtime, link } = object.customMetadata ?? {}
-  if (link !== undefined) return { path: key, size: 0, mode: 0o777, kind: 'symlink', target: link }
+  if (link !== undefined) return { path: key, size: 0, mode: 0o777, kind: 'symlink', target: link, version: object.version }
   const folder = key.endsWith('/')
   return {
     path: folder ? key.slice(0, -1) : key,
@@ -61,12 +69,19 @@ function savedFile(key: string, object: R2Object): WorkspaceFile {
     mode: mode === undefined ? (folder ? NEW_FOLDER_MODE : NEW_FILE_MODE) : parseInt(mode, 8) & 0o7777,
     ...(mtime === undefined ? {} : { mtimeMs: Number(mtime) }),
     kind: folder ? 'dir' : 'file',
+    version: object.version,
   }
 }
 
+/**
+ * A pending job on the saved files: put the staged object at `key`, or else remove `key`. A
+ * removal with a `version` removes only that version of the object: a newer one stored since stays.
+ */
+export type WorkspaceJob = { key: string; version: string | null; staged: string | null }
+
 export class SavedWorkspace {
   private readonly files: string
-  private readonly held: string
+  private readonly staged: string
 
   constructor(
     private readonly bucket: R2Bucket,
@@ -75,7 +90,7 @@ export class SavedWorkspace {
     private readonly singlePutMaxBytes = SINGLE_PUT_MAX_BYTES,
   ) {
     this.files = `agents/${objectId}/files/`
-    this.held = `agents/${objectId}/held/`
+    this.staged = `agents/${objectId}/staged/`
   }
 
   /** A file, a folder's children, or null when neither exists. A link to a file reads as that file, at the link's path. */
@@ -143,7 +158,7 @@ export class SavedWorkspace {
   }
 
   /** Stores a stream at `key` in parts of one size, never holding it whole. With `size`: only when the stream is that long. */
-  private async putInParts(key: string, body: ReadableStream<Uint8Array>, customMetadata?: Record<string, string>, size?: number): Promise<void> {
+  private async putInParts(key: string, body: ReadableStream<Uint8Array>, customMetadata?: Record<string, string>, size?: number): Promise<string> {
     const upload = await this.bucket.createMultipartUpload(key, { customMetadata })
     const parts: Awaited<ReturnType<typeof upload.uploadPart>>[] = []
     let buffer = new Uint8Array(STREAM_PART_BYTES)
@@ -172,7 +187,7 @@ export class SavedWorkspace {
       }
       if (size !== undefined && total !== size) throw new TypeError(`The stream is ${total} bytes long, not ${size}`)
       if (filled > 0 || parts.length === 0) await send(buffer.subarray(0, filled))
-      await upload.complete(parts)
+      return (await upload.complete(parts)).version
     } catch (error) {
       await upload.abort().catch(() => {})
       throw error
@@ -197,45 +212,42 @@ export class SavedWorkspace {
     if (!taken) await this.bucket.put(`${this.files}${rel}/`, new Uint8Array(), { customMetadata: metadataOf({ mode: NEW_FOLDER_MODE, mtimeMs: Date.now() }) })
   }
 
-  /** Removes a file, or a folder with everything under it. */
-  async remove(rel: string): Promise<void> {
-    await this.bucket.delete(this.files + rel)
-    await this.deleteUnder(`${this.files}${rel}/`)
+  /** The key and version of the object at `rel`, and of each one under it: what removing `rel` removes. */
+  async objectsAt(rel: string): Promise<Array<{ key: string; version: string }>> {
+    const at = await this.bucket.head(this.files + rel)
+    const found = at ? [{ key: rel, version: at.version }] : []
+    for await (const page of this.pages(`${this.files}${rel}/`)) {
+      for (const object of page.objects) found.push({ key: object.key.slice(this.files.length), version: object.version })
+    }
+    return found
   }
 
   /** Every saved entry, as a restore sends them to the container. */
   async list(): Promise<WorkspaceFile[]> {
     const objects: R2Object[] = []
     for await (const page of this.pages(this.files)) objects.push(...page.objects)
-    return (await this.withoutReplaced(objects)).map((object) => savedFile(object.key.slice(this.files.length), object))
+    return (await this.withoutHidden(objects)).map((object) => savedFile(object.key.slice(this.files.length), object))
   }
 
   /**
    * A container stores an entry before it removes what the entry replaces, so one that ended in
-   * between left both: a file or link at a path, and a folder there with what is under it. The one
-   * stored last is the replacement. The other is removed here, and left out.
+   * between left both: a file or link at a path, and a folder there with what is under it. The file
+   * wins. When a folder replaced it, the file's removal is the step that completes the folder, so a
+   * folder under a file that is still there is incomplete. When a file replaced a folder, the file
+   * is complete, as R2 stores an object whole. What is under the file is removed here, and left out.
    */
-  private async withoutReplaced(objects: R2Object[]): Promise<R2Object[]> {
-    const leaves = new Map(objects.filter((object) => !object.key.endsWith('/')).map((object) => [object.key, object] as const))
-    // For each file or link with a folder at its path: when the newest entry of that folder was stored.
-    const newestUnder = new Map<string, number>()
-    for (const object of objects) {
+  private async withoutHidden(objects: R2Object[]): Promise<R2Object[]> {
+    const leaves = new Set(objects.filter((object) => !object.key.endsWith('/')).map((object) => object.key))
+    const hidden = (object: R2Object) => {
       for (let slash = object.key.indexOf('/', this.files.length); slash !== -1; slash = object.key.indexOf('/', slash + 1)) {
-        const leaf = object.key.slice(0, slash)
-        if (leaves.has(leaf)) newestUnder.set(leaf, Math.max(newestUnder.get(leaf) ?? 0, object.uploaded.getTime()))
+        if (leaves.has(object.key.slice(0, slash))) return true
       }
+      return false
     }
-    if (newestUnder.size === 0) return objects
-    const replacedLeaves = new Set<string>()
-    const replacedFolders: string[] = []
-    for (const [leaf, newest] of newestUnder) {
-      if (leaves.get(leaf)!.uploaded.getTime() >= newest) replacedFolders.push(`${leaf}/`)
-      else replacedLeaves.add(leaf)
-    }
-    const replaced = (object: R2Object) => replacedLeaves.has(object.key) || replacedFolders.some((folder) => object.key.startsWith(folder))
-    const keys = objects.filter(replaced).map((object) => object.key)
+    const keys = objects.filter(hidden).map((object) => object.key)
+    if (keys.length === 0) return objects
     for (let i = 0; i < keys.length; i += DELETE_BATCH) await this.bucket.delete(keys.slice(i, i + DELETE_BATCH))
-    return objects.filter((object) => !replaced(object))
+    return objects.filter((object) => !hidden(object))
   }
 
   /** The bytes of the object at `key`, as the container reads a file it restores or left in R2. */
@@ -245,19 +257,54 @@ export class SavedWorkspace {
 
   /**
    * Saves one entry of the running container: a file's `body`, of `file.size` bytes, or a link or
-   * a folder, which have none. R2 keeps a file only when its body is that long. `held`: at a path
-   * whose object the container still reads, so the entry waits beside it (applyHeld).
+   * a folder, which have none. R2 keeps a file only when its body is that long. Returns the
+   * version R2 gave the object.
    */
-  async save(file: WorkspaceFile, body: ReadableStream<Uint8Array> | null, held: boolean): Promise<void> {
-    const key = (held ? this.held : this.files) + savedKey(file)
+  async save(file: WorkspaceFile, body: ReadableStream<Uint8Array> | null): Promise<string> {
+    return this.store(this.files + savedKey(file), file, body)
+  }
+
+  /**
+   * As save, beside the files: for an entry at a path whose object the container still reads.
+   * Returns the staged object's name, for the pending job that puts it in place (runJob).
+   */
+  async stage(file: WorkspaceFile, body: ReadableStream<Uint8Array> | null): Promise<string> {
+    const name = crypto.randomUUID()
+    await this.store(this.staged + name, file, body)
+    return name
+  }
+
+  private async store(key: string, file: WorkspaceFile, body: ReadableStream<Uint8Array> | null): Promise<string> {
     if (body && (file.kind === undefined || file.kind === 'file')) return this.putSized(key, body, file.size, metadataOf(file))
-    await this.bucket.put(key, new Uint8Array(), { customMetadata: metadataOf(file) })
+    return (await this.bucket.put(key, new Uint8Array(), { customMetadata: metadataOf(file) })).version
   }
 
   /** Stores a stream of `size` bytes at `key`, and nothing when it is not that long: in one put, or in parts when it is too large for one. */
-  private async putSized(key: string, body: ReadableStream<Uint8Array>, size: number, customMetadata?: Record<string, string>): Promise<void> {
+  private async putSized(key: string, body: ReadableStream<Uint8Array>, size: number, customMetadata?: Record<string, string>): Promise<string> {
     if (size > this.singlePutMaxBytes) return this.putInParts(key, body, customMetadata, size)
-    await this.bucket.put(key, body.pipeThrough(new FixedLengthStream(size)), { customMetadata })
+    return (await this.bucket.put(key, body.pipeThrough(new FixedLengthStream(size)), { customMetadata })).version
+  }
+
+  /**
+   * Runs one pending job. Running it again after it ended part way does the same: a staged object
+   * that is gone was put in place already, and a removal of a version that is gone is done.
+   */
+  async runJob(job: WorkspaceJob): Promise<void> {
+    if (!this.fits(job.key)) return
+    const key = this.files + job.key
+    if (job.staged !== null) {
+      const staged = await this.bucket.get(this.staged + job.staged)
+      if (staged) await this.putSized(key, staged.body, staged.size, staged.customMetadata)
+      await this.bucket.delete(this.staged + job.staged)
+      return
+    }
+    if (job.version !== null && (await this.bucket.head(key))?.version !== job.version) return
+    await this.bucket.delete(key)
+  }
+
+  /** Deletes staged objects that no job puts in place any more. */
+  async dropStaged(names: string[]): Promise<void> {
+    for (let i = 0; i < names.length; i += DELETE_BATCH) await this.bucket.delete(names.slice(i, i + DELETE_BATCH).map((name) => this.staged + name))
   }
 
   /**
@@ -265,33 +312,8 @@ export class SavedWorkspace {
    * A key too long for R2 is left out: nothing was stored there (fits).
    */
   async removeKeys(keys: string[]): Promise<void> {
-    const stored = keys.filter((key) => this.fits(key))
-    if (stored.length > 0) await this.bucket.delete(stored.map((key) => this.files + key))
-  }
-
-  /** Holds the removal of the file at a path whose object the container still reads (applyHeld). */
-  async holdRemoval(path: string): Promise<void> {
-    await this.bucket.put(this.held + path, new Uint8Array(), { customMetadata: { removed: '1' } })
-  }
-
-  /**
-   * Applies what a container held at the paths of its cold files: each held entry replaces the
-   * file, and a held removal deletes it. For when that container is gone: until then it reads the
-   * files' objects, also for a file the agent moved, whose bytes stay where the start found them.
-   */
-  async applyHeld(): Promise<void> {
-    for await (const page of this.pages(this.held)) {
-      for (const held of page.objects) {
-        const key = this.files + held.key.slice(this.held.length)
-        if (held.customMetadata?.removed !== undefined) {
-          await this.bucket.delete(key)
-          continue
-        }
-        const object = await this.bucket.get(held.key)
-        if (object) await this.putSized(key, object.body, object.size, object.customMetadata)
-      }
-      if (page.objects.length > 0) await this.bucket.delete(page.objects.map((object) => object.key))
-    }
+    const stored = keys.filter((key) => this.fits(key)).map((key) => this.files + key)
+    for (let i = 0; i < stored.length; i += DELETE_BATCH) await this.bucket.delete(stored.slice(i, i + DELETE_BATCH))
   }
 
   /** Deletes everything saved for the agent. */
@@ -346,10 +368,6 @@ export class SavedWorkspace {
       cursor = page.truncated ? page.cursor : undefined
     } while (cursor)
   }
-}
-
-export function isList<T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] {
-  return Array.isArray(value) && value.every(isItem)
 }
 
 /** A path inside the workspace: relative, with no empty, `.` or `..` part. */

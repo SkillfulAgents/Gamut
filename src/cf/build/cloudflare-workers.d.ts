@@ -135,6 +135,8 @@ declare module 'cloudflare:workers' {
     readonly key: string
     readonly size: number
     readonly uploaded: Date
+    /** Unique to each upload, also of the same bytes at the same key. */
+    readonly version: string
     readonly customMetadata?: Record<string, string>
   }
 
@@ -159,7 +161,7 @@ declare module 'cloudflare:workers' {
 
   export interface R2MultipartUpload {
     uploadPart(partNumber: number, value: ArrayBuffer | Uint8Array): Promise<R2UploadedPart>
-    complete(parts: R2UploadedPart[]): Promise<unknown>
+    complete(parts: R2UploadedPart[]): Promise<R2Object>
     abort(): Promise<void>
   }
 
@@ -167,7 +169,7 @@ declare module 'cloudflare:workers' {
     createMultipartUpload(key: string, options?: { customMetadata?: Record<string, string> }): Promise<R2MultipartUpload>
     get(key: string, options?: { range?: { offset?: number; length?: number } }): Promise<R2ObjectBody | null>
     head(key: string): Promise<R2Object | null>
-    put(key: string, value: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string, options?: { sha256?: string; customMetadata?: Record<string, string> }): Promise<unknown>
+    put(key: string, value: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string, options?: { sha256?: string; customMetadata?: Record<string, string> }): Promise<R2Object>
     delete(keys: string | string[]): Promise<void>
     list(options?: { prefix?: string; cursor?: string; delimiter?: string; limit?: number; include?: Array<'customMetadata'> }): Promise<R2Objects>
   }

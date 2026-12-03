@@ -1,11 +1,11 @@
 import type { R2Bucket, R2Object } from 'cloudflare:workers'
 
-type Stored = { bytes: Uint8Array; customMetadata?: Record<string, string>; size?: number; uploaded?: Date }
+type Stored = { bytes: Uint8Array; customMetadata?: Record<string, string>; size?: number; uploaded?: Date; version?: string }
 
 /**
  * An R2 bucket in memory, for tests: objects with their metadata, read whole or by range, and
  * lists in key order, in pages of `pageSize`. `objects` is what it holds; there a `size` stands
- * for more bytes than a test can hold, and an object with no `uploaded` time is older than any other.
+ * for more bytes than a test can hold. Each upload gets a version of its own; a seeded object has 'seeded'.
  */
 export function memoryR2Bucket(pageSize = 1000): R2Bucket & { keys(): string[]; objects: Map<string, Stored> } {
   const objects = new Map<string, Stored>()
@@ -15,7 +15,13 @@ export function memoryR2Bucket(pageSize = 1000): R2Bucket & { keys(): string[]; 
     if (value instanceof ArrayBuffer) return new Uint8Array(value.slice(0))
     return new Uint8Array(await new Response(value).arrayBuffer())
   }
-  const told = (key: string, stored: Stored): R2Object => ({ key, size: stored.size ?? stored.bytes.byteLength, uploaded: stored.uploaded ?? new Date(0), customMetadata: stored.customMetadata })
+  let uploads = 0
+  const told = (key: string, stored: Stored): R2Object => ({ key, size: stored.size ?? stored.bytes.byteLength, uploaded: stored.uploaded ?? new Date(0), version: stored.version ?? 'seeded', customMetadata: stored.customMetadata })
+  const keep = (key: string, bytes: Uint8Array, customMetadata?: Record<string, string>): R2Object => {
+    const stored = { bytes, customMetadata, uploaded: new Date(), version: `v${++uploads}` }
+    objects.set(key, stored)
+    return told(key, stored)
+  }
   return {
     objects,
     keys: () => [...objects.keys()].sort(),
@@ -31,8 +37,7 @@ export function memoryR2Bucket(pageSize = 1000): R2Bucket & { keys(): string[]; 
       return stored ? told(key, stored) : null
     },
     async put(key, value, options) {
-      objects.set(key, { bytes: await bytesOf(value), customMetadata: options?.customMetadata, uploaded: new Date() })
-      return {}
+      return keep(key, await bytesOf(value), options?.customMetadata)
     },
     async createMultipartUpload(key, options) {
       const parts = new Map<number, Uint8Array>()
@@ -45,8 +50,7 @@ export function memoryR2Bucket(pageSize = 1000): R2Bucket & { keys(): string[]; 
           // As R2 asks: every part but the last is of one size.
           if (new Set(done.slice(0, -1).map((part) => parts.get(part.partNumber)!.byteLength)).size > 1) throw new Error('All parts but the last must be of one size')
           const bytes = await bytesOf(new Blob(done.map((part) => parts.get(part.partNumber)! as Uint8Array<ArrayBuffer>)).stream())
-          objects.set(key, { bytes, customMetadata: options?.customMetadata, uploaded: new Date() })
-          return {}
+          return keep(key, bytes, options?.customMetadata)
         },
         async abort() {
           parts.clear()

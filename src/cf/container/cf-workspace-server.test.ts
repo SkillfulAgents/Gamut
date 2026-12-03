@@ -2,19 +2,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createWorkspaceService } from './cf-workspace-service.mjs'
 
-type Stored = { text: string; mode?: string; mtime?: string; link?: string; removed?: boolean }
+type Stored = { text: string; mode?: string; mtime?: string; link?: string; removed?: boolean; version?: string }
 
-/** The store as the Worker and R2 answer it: one object per file at its path, and what is held beside the files. */
+/**
+ * The store as the Worker and R2 answer it: one object per file at its path, each upload with a
+ * version of its own, what is held until the container has exited, and the removals asked of it.
+ */
 function fakeStore() {
   const files = new Map<string, Stored>()
   const held = new Map<string, Stored>()
-  const state = { failSaves: 0 }
+  const removals: Array<{ key: string; version?: string }> = []
+  const state = { failSaves: 0, uploads: 0 }
   const fetch = async (input: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<Response> => {
     const { pathname } = new URL(input)
     const saved = /^\/(files|held)\/(.+)$/.exec(pathname)
@@ -28,17 +32,25 @@ function fakeStore() {
       return new Response('the store is away', { status: 503 })
     }
     if (!saved) {
-      for (const key of (JSON.parse(String(init.body)) as { keys: string[] }).keys) files.delete(key)
+      for (const entry of (JSON.parse(String(init.body)) as { entries: Array<{ key: string; version?: string }> }).entries) {
+        removals.push(entry)
+        files.delete(entry.key)
+      }
       return new Response(null, { status: 204 })
     }
     const headers = init.headers ?? {}
     const text = init.body ? await new Response(init.body as ReadableStream).text() : ''
     if (headers['x-content-length'] !== undefined && text.length !== Number(headers['x-content-length'])) return new Response('the file changed since it was looked at', { status: 409 })
     const link = headers['x-link'] === undefined ? undefined : decodeURIComponent(headers['x-link'])
-    ;(saved[1] === 'held' ? held : files).set(decodeURIComponent(saved[2]), { text, mode: headers['x-mode'], mtime: headers['x-mtime'], link, removed: headers['x-removed'] === '1' })
-    return new Response(null, { status: 204 })
+    if (saved[1] === 'held') {
+      held.set(decodeURIComponent(saved[2]), { text, mode: headers['x-mode'], mtime: headers['x-mtime'], link, removed: headers['x-removed'] === '1' })
+      return new Response(null, { status: 204 })
+    }
+    const version = `v${++state.uploads}`
+    files.set(decodeURIComponent(saved[2]), { text, mode: headers['x-mode'], mtime: headers['x-mtime'], link, version })
+    return new Response(null, { status: 204, headers: { 'x-version': version } })
   }
-  return { fetch, files, held, state }
+  return { fetch, files, held, removals, state }
 }
 
 /** The store with some requests answered by `answer`; the store answers a request it returns nothing for. */
@@ -448,6 +460,217 @@ describe('the cf-workspace-server', () => {
 
     await vi.waitFor(() => expect([...store.files.keys()].sort()).toEqual(['notes.md', 'report.md']), { timeout: 5_000 })
     expect(overlapped).toBe(false)
+  })
+
+  it('removes each entry as the version the store gave it, and a restored one as the version the restore named', async () => {
+    const store = fakeStore()
+    store.files.set('reports/q3.md', { text: '# Q3 report' })
+    const { post } = await running(store)
+    await post('/restore', { files: [{ path: 'reports/q3.md', size: 11, mode: 0o644, kind: 'file', version: 'v-restored' }] })
+    await post('/launch')
+    await writeFile(join(root, 'notes.md'), 'call Dana')
+    await post('/save')
+    const saved = store.files.get('notes.md')?.version
+
+    await rm(join(root, 'notes.md'))
+    await rm(join(root, 'reports'), { recursive: true })
+    expect((await post('/save')).status).toBe(200)
+
+    expect(store.removals).toEqual(expect.arrayContaining([{ key: 'notes.md', version: saved }, { key: 'reports/q3.md', version: 'v-restored' }]))
+    expect(store.files.size).toBe(0)
+  })
+
+  it('keeps the file a folder replaces while an entry under the folder cannot be stored', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const store = storeWith((input, init) => (init.method === 'PUT' && input.endsWith('/files/plan/archive.md') ? new Response('the path is too long to save', { status: 400 }) : undefined))
+    const { post } = await running(store)
+    await post('/launch')
+    await writeFile(join(root, 'plan'), 'one file')
+    await post('/save')
+
+    // In one step, so that no save sees the file gone with nothing in its place.
+    rmSync(join(root, 'plan'))
+    mkdirSync(join(root, 'plan'))
+    writeFileSync(join(root, 'plan/week.md'), 'ship the report')
+    writeFileSync(join(root, 'plan/archive.md'), 'last quarter')
+    expect((await post('/save')).status).toBe(200)
+
+    expect([...store.files.keys()].sort()).toEqual(['plan', 'plan/', 'plan/week.md'])
+    expect(store.files.get('plan')?.text).toBe('one file')
+  })
+
+  it('removes the file a folder replaced once the entry under the folder that the store refused is gone', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const store = storeWith((input, init) => (init.method === 'PUT' && input.endsWith('/files/plan/archive.md') ? new Response('the path is too long to save', { status: 400 }) : undefined))
+    const { post } = await running(store)
+    await post('/launch')
+    await writeFile(join(root, 'plan'), 'one file')
+    await post('/save')
+    rmSync(join(root, 'plan'))
+    mkdirSync(join(root, 'plan'))
+    writeFileSync(join(root, 'plan/week.md'), 'ship the report')
+    writeFileSync(join(root, 'plan/archive.md'), 'last quarter')
+    await post('/save')
+    expect(store.files.get('plan')?.text).toBe('one file')
+
+    await rm(join(root, 'plan/archive.md'))
+    expect((await post('/save')).status).toBe(200)
+
+    expect([...store.files.keys()].sort()).toEqual(['plan/', 'plan/week.md'])
+  })
+
+  it('removes a deleted file although the store refused another path in the same save', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const store = storeWith((input, init) => (init.method === 'PUT' && input.endsWith('/files/archive.md') ? new Response('the path is too long to save', { status: 400 }) : undefined))
+    const { post } = await running(store)
+    await post('/launch')
+    await writeFile(join(root, 'notes.md'), 'call Dana')
+    await post('/save')
+
+    rmSync(join(root, 'notes.md'))
+    writeFileSync(join(root, 'archive.md'), 'last quarter')
+    expect((await post('/save')).status).toBe(200)
+
+    expect([...store.files.keys()]).toEqual([])
+  })
+
+  it('keeps the old copy of a file moved to a path the store cannot hold, also through a save that failed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let away = true
+    const store = storeWith((input, init) => {
+      if (init.method !== 'PUT') return undefined
+      if (input.endsWith('/files/archive/q3.md')) return new Response('the path is too long to save', { status: 400 })
+      if (input.endsWith('/files/notes.md') && away) {
+        away = false
+        return new Response('the store is away', { status: 503 })
+      }
+      return undefined
+    })
+    const { post } = await running(store)
+    await post('/launch')
+    await writeFile(join(root, 'draft.md'), '# Q3 report')
+    await mkdir(join(root, 'archive'))
+    await post('/save')
+
+    await rename(join(root, 'draft.md'), join(root, 'archive/q3.md'))
+    await writeFile(join(root, 'notes.md'), 'call Dana')
+    await post('/save')
+    await post('/save')
+
+    expect(store.files.get('draft.md')?.text).toBe('# Q3 report')
+    expect(store.files.get('notes.md')?.text).toBe('call Dana')
+  })
+
+  it('keeps the old copy of a file moved to a path the store cannot hold when a folder takes its place', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const store = storeWith((input, init) => (init.method === 'PUT' && input.endsWith('/files/archive/plan.md') ? new Response('the path is too long to save', { status: 400 }) : undefined))
+    const { post } = await running(store)
+    await post('/launch')
+    await writeFile(join(root, 'plan'), 'the plan')
+    await mkdir(join(root, 'archive'))
+    await post('/save')
+
+    // In one step, so that no save sees the file gone with nothing in its place.
+    renameSync(join(root, 'plan'), join(root, 'archive/plan.md'))
+    mkdirSync(join(root, 'plan'))
+    writeFileSync(join(root, 'plan/week.md'), 'ship the report')
+    expect((await post('/save')).status).toBe(200)
+
+    expect(store.files.get('plan')?.text).toBe('the plan')
+  })
+
+  it('saves a file again when it was rewritten at the same size during its upload', async () => {
+    const store = fakeStore()
+    let rewritten = false
+    // The store keeps the bytes it read, then the file is rewritten in place before the answer.
+    const fetch = async (input: string, init: Parameters<typeof store.fetch>[1] = {}) => {
+      const response = await store.fetch(input, init)
+      if (init.method === 'PUT' && input.endsWith('/files/state.db') && response.ok && !rewritten) {
+        rewritten = true
+        writeFileSync(join(root, 'state.db'), 'BBBBBBBB')
+      }
+      return response
+    }
+    const { post } = await running({ ...store, fetch })
+    // Written before the launch, so the save before a stop is the first to upload it.
+    writeFileSync(join(root, 'state.db'), 'AAAAAAAA')
+    await post('/launch')
+
+    expect((await post('/save')).status).toBe(200)
+
+    expect(store.files.get('state.db')?.text).toBe('BBBBBBBB')
+  })
+
+  it('saves a path that became a folder before its upload read it as the folder', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const store = fakeStore()
+    let swapped = false
+    // Before the upload opens the file, the path becomes a folder.
+    const fetch = async (input: string, init: Parameters<typeof store.fetch>[1] = {}) => {
+      if (init.method === 'PUT' && input.endsWith('/files/notes') && !swapped) {
+        swapped = true
+        rmSync(join(root, 'notes'))
+        mkdirSync(join(root, 'notes'))
+        writeFileSync(join(root, 'notes/monday.md'), 'call Dana')
+      }
+      return store.fetch(input, init)
+    }
+    const { post } = await running({ ...store, fetch })
+    writeFileSync(join(root, 'notes'), 'one file')
+    await post('/launch')
+
+    expect((await post('/save')).status).toBe(200)
+
+    expect([...store.files.keys()].sort()).toEqual(['notes/', 'notes/monday.md'])
+  })
+
+  it('starts no batch beside the last save before an exit', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let flushing = false
+    let lastSaveDone = false
+    let early = false
+    const store = storeWith(async (input, init) => {
+      if (init.method !== 'PUT' || !flushing) return undefined
+      if (input.endsWith('/files/slow.md')) {
+        // A process that outlived the agent writes while the last save runs.
+        writeFileSync(join(root, 'late.md'), 'written during the last save')
+        await new Promise((resolve) => setTimeout(resolve, 400))
+        lastSaveDone = true
+      } else if (input.endsWith('/files/late.md') && !lastSaveDone) early = true
+      return undefined
+    })
+    const { post, exits } = await running(store)
+    await post('/launch')
+    // Saves fail until the stop, so the change is still waiting when it comes.
+    store.state.failSaves = 1_000
+    await writeFile(join(root, 'slow.md'), 'saved on the way out')
+    await vi.waitFor(() => expect(logged).toHaveBeenCalled(), { timeout: 5_000 })
+
+    store.state.failSaves = 0
+    flushing = true
+    service!.stop('SIGTERM')
+
+    await vi.waitFor(() => expect(exits).toEqual([0]), { timeout: 5_000 })
+    expect(store.files.get('slow.md')?.text).toBe('saved on the way out')
+    expect(early).toBe(false)
+  })
+
+  it('fails the save before a stop while a file keeps changing as it is uploaded', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    // Each upload of the log is refused, and the log grows meanwhile: it is never saved as it is.
+    const store = storeWith((input, init) => {
+      if (init.method !== 'PUT' || !input.endsWith('/files/build.log')) return undefined
+      appendFileSync(join(root, 'build.log'), 'another line\n')
+      return new Response('the file changed since it was looked at', { status: 409 })
+    })
+    const { post } = await running(store)
+    await post('/launch')
+    writeFileSync(join(root, 'build.log'), 'first line\n')
+
+    const response = await post('/save')
+
+    expect(response.status).toBe(500)
+    expect(await response.text()).toContain('build.log')
   })
 
   it('exits at once on a stop before the agent was launched', async () => {
