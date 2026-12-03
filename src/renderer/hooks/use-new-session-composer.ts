@@ -39,6 +39,26 @@ interface NewSessionComposerOptions {
   onError?: (error: unknown) => void
 }
 
+/** A composer's file and folder uploads into `agentSlug`'s workspace. */
+export function useAgentUploads(agentSlug: string) {
+  return {
+    uploadFile: useCallback(({ file, onProgress, signal, stallMs }: { file: File; onProgress?: (p: UploadProgress) => void; signal?: AbortSignal; stallMs?: number }) => {
+      if (!agentSlug) return Promise.reject(new Error('No agent selected'))
+      return uploadFileChunked<{ path: string }>({ url: `/api/agents/${agentSlug}/upload-file`, file, onProgress, signal, stallMs })
+    }, [agentSlug]),
+    uploadFolder: useCallback(async ({ sourcePath }: { sourcePath: string }) => {
+      if (!agentSlug) throw new Error('No agent selected')
+      const res = await apiFetch(`/api/agents/${agentSlug}/upload-folder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourcePath }),
+      })
+      if (!res.ok) throw new Error('Failed to upload folder')
+      return res.json() as Promise<{ path: string }>
+    }, [agentSlug]),
+  }
+}
+
 /**
  * Start a conversation from Agent Home, Team Brain or the dispatch launcher.
  * Owns agent uploads, model defaults and submission; the caller owns its UI,
@@ -73,20 +93,7 @@ export function useNewSessionComposer({
   const disabled = submitDisabled || createSession.isPending || !agentSlug
   const composer = useMessageComposer({
     agentSlug,
-    uploadFile: useCallback(({ file, onProgress, signal, stallMs }: { file: File; onProgress?: (p: UploadProgress) => void; signal?: AbortSignal; stallMs?: number }) => {
-      if (!agentSlug) return Promise.reject(new Error('No agent selected'))
-      return uploadFileChunked<{ path: string }>({ url: `/api/agents/${agentSlug}/upload-file`, file, onProgress, signal, stallMs })
-    }, [agentSlug]),
-    uploadFolder: useCallback(async ({ sourcePath }: { sourcePath: string }) => {
-      if (!agentSlug) throw new Error('No agent selected')
-      const res = await apiFetch(`/api/agents/${agentSlug}/upload-folder`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sourcePath }),
-      })
-      if (!res.ok) throw new Error('Failed to upload folder')
-      return res.json() as Promise<{ path: string }>
-    }, [agentSlug]),
+    ...useAgentUploads(agentSlug),
     onSubmit: useCallback(async (content: string) => {
       if (!agentSlug) throw new Error('No agent selected')
       try {

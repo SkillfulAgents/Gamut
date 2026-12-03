@@ -445,6 +445,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
 
     // Submit
     isUploading,
+    uploadsInFlight,
     handleSubmit,
     submitMessage,
     handlePaste,

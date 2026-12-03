@@ -6,6 +6,9 @@ import { ChatComposerBox, FLOATING_COMPOSER_CLASS } from '@renderer/components/m
 import { cn } from '@shared/lib/utils'
 import { VoiceInputButton, VoiceInputError } from '@renderer/components/ui/voice-input-button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { AttachmentPicker } from '@renderer/components/ui/attachment-picker'
+import { MountChoiceDialog } from '@renderer/components/ui/mount-choice-dialog'
+import { UploadError } from '@renderer/components/ui/upload-error'
 import { CreateAgentTemplates } from '@renderer/components/agents/create-agent-templates'
 import { ImportAgentDialog } from '@renderer/components/agents/import-agent-dialog'
 import { useStartOnboardingSession } from '@renderer/hooks/use-start-onboarding-session'
@@ -18,6 +21,7 @@ import { useAnalyticsTracking } from '@renderer/context/analytics-context'
 import { seedPendingSessionMessage } from '@renderer/context/pending-session-seed'
 import { useNavTransient } from '@renderer/context/nav-transient-context'
 import { useMessageComposer } from '@renderer/hooks/use-message-composer'
+import { useAgentUploads } from '@renderer/hooks/use-new-session-composer'
 import {
   useTypewriterPlaceholder,
   DEFAULT_AGENT_PROMPT_EXAMPLES,
@@ -119,13 +123,15 @@ export interface CreateAgentFormProps {
   onCreate?: () => void
   /** The host shows the form now: a return to it focuses the job field, as mounting it does. */
   active?: boolean
+  /** Whether an attachment is still uploading, for the host's Create: the composer drops a send until it is done. */
+  onUploadingChange?: (uploading: boolean) => void
   /** Form max width in the layout. Defaults to no cap (wrapper decides). */
   className?: string
   /** When true, play the reverse (exit) animation on the same items. */
   exiting?: boolean
 }
 
-export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surface, dreamSelected, namedFlow, existingAgent, sessionRequestId, initialPrompt, onPromptChange, initialRuntimeOptions, onRuntimeOptionsChange, submitRef, onCreate, active, importAs, showTemplates = true, className, exiting = false }: CreateAgentFormProps) {
+export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surface, dreamSelected, namedFlow, existingAgent, sessionRequestId, initialPrompt, onPromptChange, initialRuntimeOptions, onRuntimeOptionsChange, submitRef, onCreate, active, importAs, onUploadingChange, showTemplates = true, className, exiting = false }: CreateAgentFormProps) {
   // Staggered reveal: items start hidden on first render, flip to visible on the next frame,
   // then flip back to hidden when `exiting` becomes true. Reverse the stagger on exit.
   const [revealed, setRevealed] = useState(false)
@@ -283,10 +289,8 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
     initialMessage: initialPrompt,
     messageSuffix: dreamSelected ? DREAM_SETUP_PROMPT : undefined,
     onVoiceTranscript: forfeitHandoffTemplate,
-    // No agent workspace exists yet, so this host does not offer attachments.
-    // These throw if a caller still reaches them.
-    uploadFile: useCallback(async () => { throw new Error('Cannot upload before agent is created') }, []),
-    uploadFolder: useCallback(async () => { throw new Error('Cannot upload before agent is created') }, []),
+    // Only the named flow's agent has a workspace to attach into. Without one these reject.
+    ...useAgentUploads(existingAgent?.slug ?? ''),
     // Keep typed text visible while create runs; seed the session ghost before
     // navigate so AgentShell (which mounts after the wizard closes) can show it.
     keepMessageUntilComplete: true,
@@ -349,6 +353,11 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
   })
 
   useEffect(() => { onPromptChange?.(composer.message) }, [composer.message, onPromptChange])
+  const uploading = composer.uploadsInFlight || composer.isUploading
+  useEffect(() => {
+    onUploadingChange?.(uploading)
+    return () => onUploadingChange?.(false)
+  }, [uploading, onUploadingChange])
 
   const { awaitWarmStart, noteProgrammaticChange } = useWarmStartOnType({
     agentSlug: null,
@@ -456,7 +465,7 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
   // The host's Create. With no job yet it points at the field.
   useEffect(() => {
     if (submitRef) submitRef.current = async () => {
-      if (!composer.message.trim() && !composer.voiceInput.isRecording) {
+      if (!composer.message.trim() && !composer.attachments.length && !composer.voiceInput.isRecording) {
         textareaRef.current?.focus()
         return
       }
@@ -541,6 +550,7 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
           textareaRef={textareaRef}
           attachments={composer.attachments}
           onRemoveAttachment={composer.removeAttachment}
+          onRetryAttachment={composer.retryAttachment}
           value={composer.message}
           onChange={(value) => {
             forfeitHandoffTemplate()
@@ -557,15 +567,26 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
           dataTestId="create-agent-prompt"
           textareaClassName={namedFlow ? 'min-h-[80px] sm:min-h-[60px]' : 'min-h-[60px] sm:min-h-[40px]'}
           leftActions={(
-            <ComposerOptions
-              state={composerOptions}
-              disabled={isDisabled}
-              size="sm"
-              // Only the named flow has an agent yet; agent home would leave the wizard.
-              footer={existingAgent
-                ? <AgentDefaultFooter agentSlug={existingAgent.slug} state={composerOptions} agentHomeLink={false} />
-                : undefined}
-            />
+            <>
+              {existingAgent && (
+                <AttachmentPicker
+                  buttonClassName="h-7 w-7 shrink-0 p-0"
+                  onFileSelect={composer.handleFileSelect}
+                  onFolderSelect={composer.handleFolderSelect}
+                  onRecentFileAttach={(file) => composer.addFiles([{ file }])}
+                  disabled={isDisabled}
+                />
+              )}
+              <ComposerOptions
+                state={composerOptions}
+                disabled={isDisabled}
+                size="sm"
+                // Only the named flow has an agent yet; agent home would leave the wizard.
+                footer={existingAgent
+                  ? <AgentDefaultFooter agentSlug={existingAgent.slug} state={composerOptions} agentHomeLink={false} />
+                  : undefined}
+              />
+            </>
           )}
           rightActions={(
             <>
@@ -614,7 +635,10 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
             </>
           )}
           footer={(
-            <VoiceInputError error={composer.voiceInput.error} onDismiss={composer.voiceInput.clearError} className="mt-2 justify-center" />
+            <>
+              <VoiceInputError error={composer.voiceInput.error} onDismiss={composer.voiceInput.clearError} className="mt-2 justify-center" />
+              <UploadError error={composer.uploadError} onDismiss={composer.clearUploadError} className="mt-2 justify-center" />
+            </>
           )}
         />
       </form>
@@ -660,6 +684,11 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
       )}
 
       {composer.chipDialog}
+      <MountChoiceDialog
+        open={composer.mountDialog.open}
+        onChoice={composer.mountDialog.onChoice}
+        folderName={composer.mountDialog.folderName}
+      />
       <TemplateInstallDialog
         template={templateToInstall}
         onClose={() => setTemplateToInstall(null)}

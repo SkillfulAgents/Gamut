@@ -49,6 +49,7 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
   const [saving, setSaving] = useState(resumeCreation.current)
   const [dreamSelected, setDreamSelected] = useState(draft?.dreamSelected ?? false)
   const [addonBusy, setAddonBusy] = useState(false)
+  const [uploading, setUploading] = useState(false)
   const busy = useRef(false)
   const finished = useRef(false)
   const skippedFirstJob = useRef(false)
@@ -239,7 +240,7 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
   return {
     stage, identity, setIdentity, agent, sessionRequestId, prompt, setPrompt, named: !!agent || saving,
     initialRuntimeOptions: runtimeOptions, setRuntimeOptions,
-    saving, addonBusy, setAddonBusy, dreamSelected, setDreamSelected, confirmIdentity, complete, finish, back, replaceWithImported,
+    saving, addonBusy, setAddonBusy, uploading, setUploading, dreamSelected, setDreamSelected, confirmIdentity, complete, finish, back, replaceWithImported,
     backToName: () => { if (!busy.current && !addonBusy) void leave('name') },
     continueToJob,
     submitRef,
