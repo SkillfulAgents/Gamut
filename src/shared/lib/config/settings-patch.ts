@@ -24,6 +24,7 @@ import { customEnvVarsSchema } from '../container/reserved-env-vars'
 import { modelCatalogSettingsSchema } from '../llm-provider/model-catalog-schema'
 import { LLM_PROVIDER_IDS, type LlmProviderId } from '../llm-provider/provider-types'
 import { WEB_PROVIDER_IDS } from '../web-provider/types'
+import { authNumberSettingsSchema } from './auth-number-settings'
 
 const notificationSettingsSchema = z.object({
   enabled: z.boolean(),
@@ -186,14 +187,9 @@ const authSettingsPatchSchema = z.object({
   defaultUserRole: z.enum(['member', 'admin']),
   allowLocalAuth: z.boolean(),
   allowSocialAuth: z.boolean(),
-  passwordMinLength: z.number(),
   passwordMaxLength: z.number(),
   passwordRequireComplexity: z.boolean(),
-  sessionMaxLifetimeHrs: z.number(),
-  sessionIdleTimeoutMin: z.number(),
-  maxConcurrentSessions: z.number(),
-  accountLockoutThreshold: z.number(),
-  accountLockoutDurationMin: z.number(),
+  ...authNumberSettingsSchema.shape,
 }).partial().strict()
 
 const voiceSettingsPatchSchema = z.object({
