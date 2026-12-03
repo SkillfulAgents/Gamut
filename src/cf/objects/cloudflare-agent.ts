@@ -2,12 +2,11 @@
  * One agent's Durable Object. It owns the agent's Cloudflare Container, which SuperAgent's
  * cloudflare-container runner starts and stops through the contract in cloudflare-container-control.ts.
  *
- * The container's disk is empty on every start, so the workspace lives here between runs: each
- * file's bytes in R2 under its content hash, and the list of files (path, hash, size, mode) in this
- * object's SQLite. It is restored before the agent launches; each change is saved a moment after it
- * happens, and the whole workspace again before the container stops. While the agent sleeps, its files are
- * read and written here (the stored* methods). The saved record itself is lib/saved-workspace.ts; this
- * object decides when it may change.
+ * The container's disk is empty on every start, so the workspace lives in R2 between runs: one
+ * object per file, at the file's path (lib/saved-workspace.ts). It is restored before the agent
+ * launches; the container saves each change a moment after it happens, and the whole workspace
+ * again before it stops. While the agent sleeps, its files are read and written here (the stored*
+ * methods). This object decides when the saved files may change.
  *
  * The container app uses the durable_object scheduling policy: this object starts its container on
  * the image the current deploy names, and Cloudflare never rolls a running container onto a new
@@ -28,7 +27,7 @@ import { checkedCall, restartIfOlder, type Checked, type Restarting } from '../l
 import { needsLiveConnections, serveInTaskManager } from './cloudflare-task-manager'
 import { captureException } from '@shared/lib/error-reporting'
 import { containerSnapshotFrom, snapshotStartCommand, type ContainerSnapshot } from '../lib/container-snapshot'
-import { SavedWorkspace, isHash, isList, isWorkspaceFile, isWorkspacePath, workspaceBlobKey, type UploadResult, type WorkspaceFile } from '../lib/saved-workspace'
+import { SavedWorkspace, isList, isSavedKey, type WorkspaceFile } from '../lib/saved-workspace'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { nearStorage } from '../lib/object-location'
@@ -74,15 +73,14 @@ const ASLEEP_LIVE: AgentLiveSummary = {
   openRequests: [],
   pendingReviews: [],
 }
-/** How long after the last change to a sleeping agent's files their work in R2 starts. */
-const SETTLE_AFTER_MS = 2_000
 // 2 vCPU: on standard-1 (1/2 vCPU) creating a session in the container took about 5.7 s, here about 2.5 s.
 // A deployment picks another size with AGENT_INSTANCE_TYPE.
 const INSTANCE = 'standard-3'
 // The hosts the container calls this deploy on: the API, and the saved workspace's bytes.
 const HOST = 'host.internal'
 const WORKSPACE = 'workspace.internal'
-const BLOB = /^\/blobs\/([0-9a-f]{64})$/
+// The container's requests for one saved entry: under the files, or held beside them.
+const SAVED = /^\/(files|held)\/(.+)$/
 const BYTE_RANGE = /^bytes=(\d+)-(\d+)$/
 // On a start the container copies files to its disk up to this many bytes, and leaves the rest in
 // R2 until the agent uses them (container/cold-files.mjs). Of the instance's 16 GB disk about
@@ -125,39 +123,74 @@ export function coldFiles(files: WorkspaceFile[], budget = DISK_BUDGET_BYTES): W
 }
 
 /**
- * The container's requests to http://workspace.internal. They run in the Worker (AgentContainerOutbound
- * is a Worker entrypoint), so file bytes go between the container and R2 there,
- * never through this object: it keeps only the file list, so a large save neither fills its
- * memory nor holds its one thread.
+ * The container's requests to http://workspace.internal: the bytes of the files it restores or
+ * left in R2, and its saves of what changed. They run in the Worker (AgentContainerOutbound is a
+ * Worker entrypoint), between the container and R2, never through the agent's object: a large
+ * save neither fills its memory nor holds its one thread.
  */
-export async function serveWorkspaceRequest(request: Request, env: Env, objectId: string, agentName?: string): Promise<Response> {
+export async function serveWorkspaceRequest(request: Request, env: Env, objectId: string): Promise<Response> {
   const { pathname } = new URL(request.url)
   if (pathname === '/warm' && request.method === 'GET') return new Response(null, { status: 204 })
-  const hash = BLOB.exec(pathname)?.[1]
-  if (hash && request.method === 'GET') {
+  const workspace = new SavedWorkspace(env.WORKSPACES, objectId)
+  if (pathname === '/remove' && request.method === 'POST') {
+    const { keys } = (await request.json()) as { keys: unknown }
+    // The agent's own code can reach this endpoint: only keys inside the workspace are removed.
+    if (!isList(keys, isSavedKey)) return new Response('malformed keys', { status: 400 })
+    await workspace.removeKeys(keys)
+    return new Response(null, { status: 204 })
+  }
+  const saved = SAVED.exec(pathname)
+  const key = saved && decodedPath(saved[2])
+  if (!saved || !isSavedKey(key)) return new Response(null, { status: 404 })
+  const held = saved[1] === 'held'
+  if (request.method === 'GET' && !held) {
     // A file left in R2 is read in pieces, each a range with both ends.
     const range = BYTE_RANGE.exec(request.headers.get('range') ?? '')
-    const object = await env.WORKSPACES.get(workspaceBlobKey(objectId, hash), range ? { range: { offset: Number(range[1]), length: Number(range[2]) - Number(range[1]) + 1 } } : undefined)
+    const object = await workspace.bytes(key, range ? { offset: Number(range[1]), length: Number(range[2]) - Number(range[1]) + 1 } : undefined)
     return object ? new Response(object.body, { status: range ? 206 : 200 }) : new Response(null, { status: 404 })
   }
-  if (hash && request.method === 'PUT') {
-    const sent = request.headers.get('x-content-length') ?? ''
-    if (!request.body || !/^\d+$/.test(sent)) return new Response('x-content-length required', { status: 400 })
-    const length = Number(sent)
-    // No call to the agent's object: it marked the hash pending when it asked for these bytes.
-    try {
-      // R2 keeps the bytes only if they hash to `hash`: the file can change between the
-      // container's scan and this upload. A refused upload leaves any stored copy as it was.
-      await env.WORKSPACES.put(workspaceBlobKey(objectId, hash), request.body.pipeThrough(new FixedLengthStream(length)), { sha256: hash })
-      return new Response(null, { status: 204 })
-    } catch (error) {
-      console.warn(`[workspace] refused upload of ${hash.slice(0, 12)} for ${objectId.slice(0, 12)}:`, error)
-      return new Response('the file changed since it was scanned', { status: 409 })
-    }
+  if (request.method !== 'PUT') return new Response(null, { status: 404 })
+  if (!workspace.fits(key)) return new Response('the path is too long to save', { status: 400 })
+  const header = (name: string) => request.headers.get(name) ?? ''
+  if (held && header('x-removed')) {
+    await workspace.holdRemoval(key)
+    return new Response(null, { status: 204 })
   }
-  // By name, so the object knows its agent: one reached by id has no name. A container routed before names were passed has only the id.
-  const agent = agentName ? env.AGENT.getByName(agentName) : env.AGENT.get(env.AGENT.idFromString(objectId))
-  return agent.workspaceRequest(request)
+  const folder = key.endsWith('/')
+  const path = folder ? key.slice(0, -1) : key
+  const link = request.headers.get('x-link')
+  if (link !== null) {
+    const target = decodedPath(link)
+    if (folder || !target || target.includes('\0')) return new Response('malformed link', { status: 400 })
+    await workspace.save({ path, size: 0, mode: 0o777, kind: 'symlink', target }, null, held)
+    return new Response(null, { status: 204 })
+  }
+  if (!/^[0-7]{1,4}$/.test(header('x-mode'))) return new Response('x-mode required', { status: 400 })
+  const mode = parseInt(header('x-mode'), 8)
+  const mtimeMs = Number(header('x-mtime')) || undefined
+  if (folder) {
+    await workspace.save({ path, size: 0, mode, mtimeMs, kind: 'dir' }, null, held)
+    return new Response(null, { status: 204 })
+  }
+  if (!/^\d+$/.test(header('x-content-length'))) return new Response('x-content-length required', { status: 400 })
+  try {
+    // R2 keeps the bytes only if they are as many as the container found: the file can change
+    // between its look and this upload. A refused upload leaves any stored copy as it was.
+    await workspace.save({ path, size: Number(header('x-content-length')), mode, mtimeMs, kind: 'file' }, request.body, held)
+    return new Response(null, { status: 204 })
+  } catch (error) {
+    console.warn(`[workspace] refused upload of ${path} for ${objectId.slice(0, 12)}:`, error)
+    return new Response('the file changed since it was looked at', { status: 409 })
+  }
+}
+
+/** A URL-encoded path, decoded; null when it is malformed. */
+function decodedPath(encoded: string): string | null {
+  try {
+    return decodeURIComponent(encoded)
+  } catch {
+    return null
+  }
 }
 
 /** The container's calls to the host (proxy, host tools, bootstrap): the API, in the Worker. */
@@ -169,10 +202,10 @@ async function serveHostRequest(request: Request, env: Env): Promise<Response> {
 }
 
 /** A container's call to one of this deploy's hosts (AgentContainerOutbound, in the Worker). */
-export function serveContainerCall(request: Request, env: Env, containerId: string, agentName?: string): Promise<Response> {
+export function serveContainerCall(request: Request, env: Env, containerId: string): Promise<Response> {
   const { hostname } = new URL(request.url)
   if (hostname === HOST) return serveHostRequest(request, env)
-  if (hostname === WORKSPACE) return serveWorkspaceRequest(request, env, containerId, agentName)
+  if (hostname === WORKSPACE) return serveWorkspaceRequest(request, env, containerId)
   return Promise.resolve(new Response(null, { status: 404 }))
 }
 
@@ -215,7 +248,6 @@ export class AgentDurableObject extends DurableObject<Env> {
   private saving: Promise<boolean> | undefined
   // A save asked for while one runs: the running one may have scanned before the newer writes.
   private saveQueued = false
-  private settleTimer?: ReturnType<typeof setTimeout>
   // Restoring on wake and changing the saved workspace take turns, so a change can't land after a restore read the list.
   private storeLock: Promise<unknown> = Promise.resolve()
   private readonly workspace: SavedWorkspace
@@ -231,10 +263,8 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, nearStorage(env))
-    this.workspace = new SavedWorkspace(ctx.storage, env.WORKSPACES, ctx.id.toString())
+    this.workspace = new SavedWorkspace(env.WORKSPACES, ctx.id.toString())
     if (ctx.id.name && ctx.storage.kv.get(AGENT_NAME_KEY) !== ctx.id.name) ctx.storage.kv.put(AGENT_NAME_KEY, ctx.id.name)
-    // Held bytes a stopped object left behind go to R2 now.
-    if (this.workspace.hasHeldBytes()) this.settleLater([])
     // The container outlives this object's memory: a restarted object routes its calls and watches it again.
     if (ctx.container?.running) void ctx.blockConcurrencyWhile(() => this.adoptContainer())
   }
@@ -378,6 +408,12 @@ export class AgentDurableObject extends DurableObject<Env> {
     // now, so an agent whose container went away by itself does not go on showing as running.
     this.statusSynced = undefined
     if (this.actorBooted) void this.syncStatusNow()
+    // The files show what the container held as soon as it is gone, not only at the next start.
+    void this.withStore(async () => {
+      if (!(await this.containerUp())) await this.workspace.applyHeld()
+    }).catch((error: unknown) => {
+      console.error(`[AgentDurableObject ${this.agentName()}] applying the held changes after the container exited failed:`, error)
+    })
   }
 
   private async syncStatusNow(): Promise<void> {
@@ -470,38 +506,6 @@ export class AgentDurableObject extends DurableObject<Env> {
     return !this.starting && !(await this.containerUp())
   }
 
-  /** The container's saves of what changed; its file bytes go to R2 in the Worker. */
-  async workspaceRequest(request: Request): Promise<Response> {
-    const { pathname } = new URL(request.url)
-    if (pathname === '/changes' && request.method === 'POST') {
-      const { entries, removed, uploaded = [] } = (await request.json()) as { entries: unknown; removed: unknown; uploaded?: unknown }
-      // The agent's own code can reach this endpoint: only well-formed entries inside the workspace are saved.
-      if (!isList(entries, isWorkspaceFile) || !isList(removed, isWorkspacePath) || !isList(uploaded, isHash)) {
-        return new Response('malformed changes', { status: 400 })
-      }
-      return this.saveChanges(entries, removed, uploaded)
-    }
-    return new Response(null, { status: 404 })
-  }
-
-  /**
-   * Files the running container changed or removed, saved seconds after the change, so a crash loses
-   * only those seconds. Answers 409 with the hashes it needs: the container uploads them and sends
-   * again, naming the ones it uploaded.
-   */
-  private saveChanges(entries: WorkspaceFile[], removed: string[], uploaded: string[]): Promise<Response> {
-    return this.withStore(async () => {
-      if (!(await this.agentUp())) return new Response('the agent is not running', { status: 409 })
-      const missing = this.workspace.missingBlobs(entries, uploaded)
-      if (missing.length > 0) return Response.json({ missing }, { status: 409 })
-      // Bytes are dropped after both: a rename removes a path and adds one with the same bytes.
-      const released = removed.flatMap((rel) => this.workspace.remove(rel))
-      if (entries.length > 0) released.push(...this.workspace.record(entries))
-      await this.workspace.dropUnreferenced(released)
-      return new Response(null, { status: 204 })
-    })
-  }
-
   /** False when the save failed: the saved workspace is older than the container's. */
   saveWorkspace(): Promise<boolean> {
     if (this.saving) {
@@ -512,7 +516,6 @@ export class AgentDurableObject extends DurableObject<Env> {
       let saved: boolean
       do {
         this.saveQueued = false
-        // Changes the container sends meanwhile wait, then land on top: they are newer than its scan.
         saved = await this.withStore(() => this.writeWorkspace())
       } while (this.saveQueued)
       return saved
@@ -532,12 +535,12 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   /** False when the agent is running: the write has to go to its container. */
   storedWrite(rel: string, bytes: Uint8Array, mode?: number): Promise<boolean | StoredRefusal> {
-    return refusedAs(this.storeChange(async () => this.settleLater(await this.workspace.write(rel, bytes, mode))))
+    return refusedAs(this.storeChange(() => this.workspace.write(rel, bytes, mode)))
   }
 
   /** As storedWrite, for a file too large to hold whole: its bytes stream into R2. False leaves the stream unread. */
   storedWriteStream(rel: string, body: ReadableStream<Uint8Array>, mode?: number): Promise<boolean | StoredRefusal> {
-    return refusedAs(this.storeChange(async () => this.settleLater(await this.workspace.writeStream(rel, body, mode))))
+    return refusedAs(this.storeChange(() => this.workspace.writeStream(rel, body, mode)))
   }
 
   /**
@@ -556,9 +559,9 @@ export class AgentDurableObject extends DurableObject<Env> {
         await response.body?.cancel()
         return 'done'
       }
-      if (Array.isArray(this.workspace.entry(rel))) return 'not-a-file'
+      if (Array.isArray(await this.workspace.entry(rel))) return 'not-a-file'
       // False: the agent started meanwhile, so the bytes go to its container.
-      const appended = await refusedAs(this.storeChange(async () => this.settleLater(await this.workspace.append(rel, bytes))))
+      const appended = await refusedAs(this.storeChange(() => this.workspace.append(rel, bytes)))
       if (appended === true) return 'done'
       if (appended) return appended
     }
@@ -567,34 +570,15 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   /** Keeps an empty folder, unless something is already at the path or under it. False when the agent is running. */
   storedMkdir(rel: string): Promise<boolean | StoredRefusal> {
-    return refusedAs(this.storeChange(async () => this.workspace.mkdir(rel)))
+    return refusedAs(this.storeChange(() => this.workspace.mkdir(rel)))
   }
 
   /** Removes a file, or a folder with everything under it. False when the agent is running. */
   storedRemove(rel: string): Promise<boolean> {
-    return this.storeChange(async () => this.settleLater(this.workspace.remove(rel)))
+    return this.storeChange(() => this.workspace.remove(rel))
   }
 
-  /**
-   * What a change leaves to do in R2: held bytes are written there, and bytes no file uses any
-   * more are deleted (their hashes are marked pending first, so a later change or save drops them
-   * if this object stops before). It waits until changes have stopped coming, so a caller that
-   * writes several files does not wait on R2 between them, then takes a turn of the store.
-   */
-  private settleLater(replaced: string[]): void {
-    this.workspace.markPending(replaced)
-    clearTimeout(this.settleTimer)
-    this.settleTimer = setTimeout(() => {
-      void this.withStore(async () => {
-        await this.workspace.uploadHeld()
-        await this.workspace.settlePending()
-      }).catch((error: unknown) => {
-        console.error(`[AgentDurableObject ${this.agentName()}] settling the saved workspace in R2 failed:`, error)
-      })
-    }, SETTLE_AFTER_MS)
-  }
-
-  /** Deletes the agent's saved workspace, its files in R2 and its file list, after the agent is deleted. */
+  /** Deletes the agent's saved workspace, after the agent is deleted. */
   purgeWorkspace(): Promise<void> {
     return this.withStore(async () => {
       if (await this.containerUp()) await this.destroy()
@@ -702,7 +686,7 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   private async routeContainerCalls(): Promise<void> {
-    const outbound = this.ctx.exports.AgentContainerOutbound({ props: { containerId: this.ctx.id.toString(), agentName: this.agentSlug() } })
+    const outbound = this.ctx.exports.AgentContainerOutbound({ props: { containerId: this.ctx.id.toString() } })
     for (const host of [HOST, WORKSPACE]) await this.container.interceptOutboundHttp(host, outbound)
   }
 
@@ -767,30 +751,11 @@ export class AgentDurableObject extends DurableObject<Env> {
   private async writeWorkspace(): Promise<boolean> {
     // Only a workspace the agent ran on (restored, then launched) may replace the saved one.
     if (!(await this.agentUp())) return true
-    const workspace = this.workspace
     try {
-      // Bytes a failed save uploaded and no file uses.
-      await workspace.settlePending()
-      const scan = await this.containerFetch(new Request('http://container/scan', { method: 'POST' }), WORKSPACE_SERVER_PORT)
-      if (!scan.ok) throw new Error(`scan returned ${scan.status}: ${await scan.text()}`)
-      let { files } = (await scan.json()) as { files: WorkspaceFile[] }
-      if (!isList(files, isWorkspaceFile)) throw new Error('scan returned an entry that is malformed or outside the workspace')
-      const stored = new Set(workspace.storedHashes())
-      // The same check as a save of changes: a cold file's bytes are in R2 also while no saved path
-      // uses them (its old path's removal is saved, its new path is first seen by this scan).
-      const missing = workspace.missingBlobs(files, [])
-      if (missing.length > 0) {
-        const upload = await this.containerFetch(new Request('http://container/upload', { method: 'POST', body: JSON.stringify({ hashes: missing }) }), WORKSPACE_SERVER_PORT)
-        if (!upload.ok) throw new Error(`upload returned ${upload.status}: ${await upload.text()}`)
-        const uploaded = (await upload.json()) as UploadResult
-        // Files that changed during the upload went up under new hashes.
-        workspace.markPending(uploaded.changed.map((file) => file.hash).filter(Boolean))
-        files = workspace.applyUpload(files, uploaded)
-      }
-      const version = workspace.replaceAll(files)
-      const dropped = await workspace.dropUnreferenced([...stored])
-      await workspace.settlePending()
-      console.log(`[AgentDurableObject ${this.agentName()}] saved workspace version ${version}: ${files.length} entries, ${missing.length} uploaded, ${dropped} removed`)
+      // The container looks through its whole workspace and saves what differs from what it last saved.
+      const save = await this.containerFetch(new Request('http://container/save', { method: 'POST' }), WORKSPACE_SERVER_PORT)
+      if (!save.ok) throw new Error(`save returned ${save.status}: ${await save.text()}`)
+      console.log(`[AgentDurableObject ${this.agentName()}] saved workspace: ${await save.text()}`)
       return true
     } catch (error) {
       console.error(`[AgentDurableObject ${this.agentName()}] workspace save failed; keeping the previous one:`, error)
@@ -800,15 +765,12 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   private async restoreWorkspace(): Promise<void> {
-    // The container reads from R2 every file it copies, and later the ones it leaves there.
-    await this.workspace.uploadHeld()
-    // No container can send changes now, so the last start's cold bytes that no file uses go.
-    await this.workspace.settleCold()
-    const files = this.workspace.files()
-    // The files the container will keep only in R2. Their hashes are recorded, so a save of a rename does not drop their one copy.
-    const cold = coldFiles(files)
-    this.workspace.setColdHashes(cold.map((file) => file.hash))
+    // No container reads the files now, so what the last one held at the paths of its cold files is applied.
+    await this.workspace.applyHeld()
+    const files = await this.workspace.list()
     if (files.length === 0) return
+    // The files the container will keep only in R2, and read there when the agent uses them.
+    const cold = coldFiles(files)
     const response = await this.containerFetch(new Request('http://container/restore', { method: 'POST', body: JSON.stringify({ files, cold: cold.map((file) => file.path) }) }), WORKSPACE_SERVER_PORT)
     if (!response.ok) throw new Error(`Workspace restore failed: ${await response.text()}`)
   }

@@ -2,13 +2,13 @@
 // /workspace, launches the agent, and adds to the end of a file for the agent's actor. The
 // container's disk is empty on every start, so AgentDurableObject (src/cf/objects/cloudflare-agent.ts)
 // restores /workspace through here, then launches the agent. Files live in R2, one object per
-// content hash, reached at the store (http://workspace.internal, routed by AgentDurableObject).
+// file at its path, reached at the store (http://workspace.internal, served in the Worker).
 // cf-workspace-server.mjs runs this in the container; nothing here starts by itself, so a test can run it
 // on a folder and a store of its own.
 import fs from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
-import { hashFile, inPool, scan, seen, unchanged, watchTree } from './workspace-scan.mjs'
+import { inPool, scan, seen, seenFolder, seenLink, unchanged, watchTree } from './workspace-scan.mjs'
 
 // Top-level folders that are rebuilt, not kept.
 const EXCLUDED = new Set(['.bun-cache'])
@@ -21,15 +21,18 @@ const POLL_MS = 30_000
 // On a stop: how long the agent gets to exit before it is killed, and how long the last save may take.
 const AGENT_EXIT_MS = 10_000
 const LAST_SAVE_MS = 5 * 60_000
+const LAST_SAVE_TRIES = 3
 
 const end = (res, status, text) => res.writeHead(status, { 'content-type': 'text/plain' }).end(text)
 const json = (res, value) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value))
 const readJson = async (req) => JSON.parse(Buffer.concat(await Array.fromAsync(req)).toString('utf8'))
-const gone = (error) => (error?.code === 'ENOENT' ? null : Promise.reject(error))
-const UPLOAD_TRIES = 3
+// The store removes at most this many entries in one request, as R2 does.
+const REMOVE_BATCH = 1000
+const urlPath = (rel) => rel.split('/').map(encodeURIComponent).join('/')
+const parent = (rel) => rel.slice(0, Math.max(rel.lastIndexOf('/'), 0))
 
 /**
- * `workspace` is the folder restored and saved, `store` the origin its bytes and file list go to.
+ * `workspace` is the folder restored and saved, `store` the origin its files go to.
  * `launch` starts the agent and returns its process, and `exit` ends this one. A test passes its
  * own `fetch` as the store and a short `batchMs`. `mountCold` shows files in the workspace without
  * copying them (cold-files.mjs).
@@ -39,10 +42,21 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   // Set once the container is told to stop: the agent's exit then waits for the last changes to be saved.
   let stopping = false
   let flushChanges = async () => {}
+  let saveAll = async () => ({ stored: 0, removed: 0 })
   let stopWatching = () => {}
-  // path -> { size, mtimeMs, hash, mode } from the last scan, so unchanged files are not rehashed.
-  let scanned = new Map()
+  // path -> what the store holds there, as this container restored or last saved it (workspace-scan.mjs seen*).
+  const saved = new Map()
+  // Paths of the files this start left in the store. The mount reads each one's object there for
+  // as long as the container runs, also after the agent moves or replaces the file, so the object
+  // stays as it is: a change at such a path is held beside it, until the container is gone.
+  const cold = new Set()
   let coldMounted = false
+
+  // A folder above a saved entry is a saved entry too, so that what was under a path is found from the path's own entry.
+  function remember(rel, entry) {
+    saved.set(rel, entry)
+    for (let above = parent(rel); above && saved.get(above)?.kind !== 'dir'; above = parent(above)) saved.set(above, seenFolder(null))
+  }
 
   // Returns the paths whose bytes the store does not have: those files are left out, so one lost file does not keep the agent from starting.
   async function restore(entries) {
@@ -54,32 +68,33 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
         await fs.promises.mkdir(abs, { recursive: true, mode: entry.mode })
         // A folder made earlier as a file's parent has the default mode, which mkdir leaves as it is.
         await fs.promises.chmod(abs, entry.mode)
-        return
+        return remember(entry.path, seenFolder(entry.mode))
       }
       await fs.promises.mkdir(path.dirname(abs), { recursive: true })
       if (kind === 'symlink') {
         // A restore tried again finds the link it made the first time.
         await fs.promises.rm(abs, { force: true })
         await fs.promises.symlink(entry.target, abs)
-        return
+        return remember(entry.path, seenLink(entry.target))
       }
-      const response = await fetch(`${STORE}/blobs/${entry.hash}`)
+      const response = await fetch(`${STORE}/files/${urlPath(entry.path)}`)
       if (response.status === 404) {
         await response.body?.cancel()
         missing.push(entry.path)
         return
       }
-      if (!response.ok) throw new Error(`blob ${entry.hash} for ${entry.path}: ${response.status}`)
+      if (!response.ok) throw new Error(`file ${entry.path}: ${response.status}`)
       await fs.promises.writeFile(abs, Readable.fromWeb(response.body))
       await fs.promises.chmod(abs, entry.mode)
       // The time it was last changed, not the time of this restore: tools and the file list compare it.
       if (entry.mtimeMs) await fs.promises.utimes(abs, new Date(), new Date(entry.mtimeMs))
+      remember(entry.path, seen(await fs.promises.stat(abs)))
     })
     return missing
   }
 
   // Leaves these files in the store: they show in the workspace, and their bytes are read when used.
-  // Each counts as scanned, so a save does not read it again to hash it. A file's saved mode and time
+  // Each counts as saved the way it shows, so a save does not read it. A file's saved mode and time
   // are set only where the mount shows another: it shows one mode for every file, and times in whole
   // seconds. Setting them copies no bytes, but it makes the file's entry on the local disk, and a
   // change that then fails for lack of space leaves the bytes it had copied there.
@@ -93,129 +108,119 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       const otherTime = !!entry.mtimeMs && Math.floor(shown.mtimeMs / 1000) !== Math.floor(entry.mtimeMs / 1000)
       if (otherMode) await fs.promises.chmod(abs, entry.mode)
       if (otherTime) await fs.promises.utimes(abs, new Date(), new Date(entry.mtimeMs))
-      scanned.set(entry.path, seen(otherMode || otherTime ? await fs.promises.stat(abs) : shown, entry.hash))
+      cold.add(entry.path)
+      remember(entry.path, seen(otherMode || otherTime ? await fs.promises.stat(abs) : shown))
     })
   }
 
-  // 'ok', or 'changed' when the store found the bytes no longer match the hash.
-  async function put(rel, hash) {
-    const abs = path.join(WORKSPACE, rel)
-    const { size } = await fs.promises.stat(abs)
-    // Streamed, with its length: R2 stores a stream only when it knows the size up front.
-    const response = await fetch(`${STORE}/blobs/${hash}`, {
-      method: 'PUT',
-      body: Readable.toWeb(fs.createReadStream(abs)),
-      duplex: 'half',
-      headers: { 'x-content-length': String(size) },
-    })
+  // A cold file's object is the one at its path: a folder there has a key of its own.
+  const held = (rel, entry) => cold.has(rel) && entry.kind !== 'dir'
+  const place = (rel, entry) => `${STORE}/${held(rel, entry) ? 'held' : 'files'}/${urlPath(rel)}${entry.kind === 'dir' ? '/' : ''}`
+
+  // Stores what a look found at `rel`. 'ok'; 'changed' when the file is no longer as the look
+  // found it; 'refused' when the store cannot hold the entry (a path longer than an R2 key).
+  async function put(rel, entry) {
+    let request = { headers: { 'x-mode': entry.mode?.toString(8) } }
+    if (entry.kind === 'symlink') request = { headers: { 'x-link': encodeURIComponent(entry.target) } }
+    if (entry.kind === 'file') {
+      request.headers['x-mtime'] = String(Math.round(entry.mtimeMs))
+      request.headers['x-content-length'] = String(entry.size)
+      // Only the bytes the look found, streamed: a file that is added to meanwhile (a session's
+      // transcript) is saved as it was, and whole with the next batch.
+      if (entry.size > 0) Object.assign(request, { body: Readable.toWeb(fs.createReadStream(path.join(WORKSPACE, rel), { end: entry.size - 1 })), duplex: 'half' })
+    }
+    const response = await fetch(place(rel, entry), { method: 'PUT', ...request })
+    await response.body?.cancel()
     if (response.status === 409) return 'changed'
-    if (!response.ok) throw new Error(`upload ${rel}: ${response.status}`)
+    if (response.status === 400) {
+      console.error(`[cf-workspace-server] the store cannot hold ${rel}, so it is not saved`)
+      return 'refused'
+    }
+    if (!response.ok) throw new Error(`saving ${rel}: ${response.status}`)
     return 'ok'
   }
 
-  // Uploads one file for each hash. A file that changed since the scan is hashed and uploaded again;
-  // the answer says which files got a new hash, which kept changing, and which were removed meanwhile.
-  async function upload(hashes) {
-    const pathsByHash = new Map()
-    for (const [rel, f] of scanned) pathsByHash.set(f.hash, [...(pathsByHash.get(f.hash) ?? []), rel])
-    const redo = []
-    await inPool(hashes, async (hash) => {
-      for (const rel of pathsByHash.get(hash) ?? []) {
-        const outcome = await put(rel, hash).catch((error) => (error.code === 'ENOENT' ? 'changed' : Promise.reject(error)))
-        if (outcome === 'ok') return
-        redo.push(rel)
-      }
+  // Removes saved entries from the store, and holds the removal of a cold file.
+  async function remove(entries) {
+    const keys = []
+    await inPool(entries, async ([rel, entry]) => {
+      if (!held(rel, entry)) return keys.push(entry.kind === 'dir' ? `${rel}/` : rel)
+      const response = await fetch(place(rel, entry), { method: 'PUT', headers: { 'x-removed': '1' } })
+      await response.body?.cancel()
+      if (!response.ok) throw new Error(`holding the removal of ${rel}: ${response.status}`)
     })
-    const result = { changed: [], skipped: [], removed: [] }
-    await inPool(redo, async (rel) => {
-      const abs = path.join(WORKSPACE, rel)
-      for (let attempt = 0; attempt < UPLOAD_TRIES; attempt++) {
-        const stat = await fs.promises.stat(abs).catch(() => null)
-        if (!stat?.isFile()) {
-          result.removed.push(rel)
-          return
-        }
-        const hash = await hashFile(abs).catch(() => null)
-        if (hash && (await put(rel, hash).catch(() => 'changed')) === 'ok') {
-          scanned.set(rel, seen(stat, hash))
-          result.changed.push({ path: rel, hash, size: stat.size, mode: stat.mode & 0o777, mtimeMs: Math.round(stat.mtimeMs), kind: 'file' })
-          return
-        }
-      }
-      result.skipped.push(rel)
-    })
-    return result
+    for (let i = 0; i < keys.length; i += REMOVE_BATCH) {
+      const response = await fetch(`${STORE}/remove`, { method: 'POST', body: JSON.stringify({ keys: keys.slice(i, i + REMOVE_BATCH) }) })
+      await response.body?.cancel()
+      if (!response.ok) throw new Error(`removing saved files: ${response.status}`)
+    }
+    for (const [rel] of entries) saved.delete(rel)
   }
 
-  // The saved form of one changed path: a file, a symlink, or what changed under a folder (a folder
-  // moved in brings files no event names, and a folder nobody watches is looked through whole).
-  // `removed` are files under a folder that the last look saw and this one did not. Null when the path is gone.
-  async function entriesAt(rel) {
-    const abs = path.join(WORKSPACE, rel)
-    const stat = await fs.promises.lstat(abs).catch(gone)
-    if (!stat) return null
-    if (stat.isSymbolicLink()) {
-      const target = await fs.promises.readlink(abs).catch(gone)
-      return target === null ? null : { entries: [{ path: rel, hash: '', size: 0, mode: 0o777, kind: 'symlink', target }], removed: [] }
-    }
-    if (stat.isDirectory()) {
-      // A file the last look saw here is gone; the store drops it when it takes the folder's entries.
-      scanned.delete(rel)
-      const prefix = `${rel}/`
-      const known = new Map([...scanned].filter(([p]) => p.startsWith(prefix)).map(([p, f]) => [p.slice(prefix.length), f]))
-      const result = await scan(abs, new Set(), known)
-      for (const [p, f] of result.scanned) scanned.set(prefix + p, f)
-      const removed = [...known.keys()].filter((p) => !result.scanned.has(p)).map((p) => prefix + p)
-      for (const p of removed) scanned.delete(p)
-      // A file as the last look saw it is already saved.
-      const same = (entry) => entry.kind === 'file' && known.get(entry.path)?.hash === entry.hash && known.get(entry.path)?.mode === entry.mode
-      return { entries: result.entries.filter((entry) => !same(entry)).map((entry) => ({ ...entry, path: prefix + entry.path })), removed }
-    }
-    if (!stat.isFile()) return { entries: [], removed: [] }
-    const known = scanned.get(rel)
-    const hash = unchanged(known, stat) ? known.hash : await hashFile(abs).catch(gone)
-    if (!hash) return null
-    scanned.set(rel, seen(stat, hash))
-    return { entries: [{ path: rel, hash, size: stat.size, mode: stat.mode & 0o777, mtimeMs: Math.round(stat.mtimeMs), kind: 'file' }], removed: [] }
+  // The saved entries at `rel` and, when a folder is saved there, under it.
+  function savedAt(rel) {
+    if (!rel) return saved
+    const at = new Map()
+    const entry = saved.get(rel)
+    if (entry) at.set(rel, entry)
+    if (entry?.kind === 'dir') for (const [p, e] of saved) if (p.startsWith(`${rel}/`)) at.set(p, e)
+    return at
   }
 
-  const sendChanges = (entries, removed, uploaded = []) =>
-    fetch(`${STORE}/changes`, { method: 'POST', body: JSON.stringify({ entries, removed, uploaded }) })
-
-  // Saves one batch of changed paths. Bytes go up only for hashes the store asks for, which it is then told were uploaded.
+  // Saves what differs between the workspace and the store, at these paths and under them ('' is
+  // the whole workspace). A changed path is looked through whole: a folder moved in brings files no
+  // event names, and a folder nobody watches is looked through every time. Returns how many
+  // entries it stored and removed.
   async function saveBatch(paths, again) {
-    let entries = []
-    const removed = []
+    const stores = new Map()
+    // Saved entries that are in the way of one to store (a file where a folder is now, what was
+    // under a folder that is a file now) go first, and those of what left the workspace go last:
+    // a moved file is in the store at its new path before it leaves its old one.
+    const inTheWay = new Map()
+    const gone = new Map()
     for (const rel of paths) {
-      const found = await entriesAt(rel)
-      if (found === null) {
-        removed.push(rel)
-        for (const p of scanned.keys()) if (p === rel || p.startsWith(`${rel}/`)) scanned.delete(p)
-      } else {
-        entries.push(...found.entries)
-        removed.push(...found.removed)
+      const now = await scan(WORKSPACE, EXCLUDED, rel)
+      const underFile = (p) => {
+        for (let above = parent(p); above; above = parent(above)) if (now.has(above)) return now.get(above).kind !== 'dir'
+        return false
+      }
+      for (const [p, entry] of now) if (!unchanged(saved.get(p), entry)) stores.set(p, entry)
+      for (const [p, entry] of savedAt(rel)) {
+        const current = now.get(p)
+        // Stored again at the same key, or as it was.
+        if (current && (current.kind === 'dir') === (entry.kind === 'dir')) continue
+        ;(current || underFile(p) ? inTheWay : gone).set(p, entry)
       }
     }
-    if (entries.length === 0 && removed.length === 0) return
-    let response = await sendChanges(entries, removed)
-    if (response.status === 409 && response.headers.get('content-type')?.includes('json')) {
-      const { missing } = await response.json()
-      const changed = new Set()
-      const uploaded = []
-      const pathsByHash = Map.groupBy(entries, (entry) => entry.hash)
-      await inPool(missing, async (hash) => {
-        for (const entry of pathsByHash.get(hash) ?? []) {
-          const outcome = await put(entry.path, hash).catch((error) => (error.code === 'ENOENT' ? 'changed' : Promise.reject(error)))
-          if (outcome === 'changed') changed.add(entry.path)
-          else return uploaded.push(hash)
-        }
-      })
-      // A file that changed while it was uploaded is saved with the next batch.
-      for (const rel of changed) again(rel)
-      entries = entries.filter((entry) => !changed.has(entry.path))
-      response = await sendChanges(entries, removed, uploaded)
+    // A file or link saved above a path to store is a folder now, also when no event named it.
+    for (const p of stores.keys()) {
+      // Back since an earlier look of this batch found it gone.
+      gone.delete(p)
+      for (let above = parent(p); above && saved.get(above)?.kind !== 'dir'; above = parent(above)) {
+        if (saved.has(above) && !stores.has(above)) inTheWay.set(above, saved.get(above))
+      }
     }
-    if (!response.ok) throw new Error(`saving changes: ${response.status} ${await response.text().catch(() => '')}`)
+    await remove([...inTheWay])
+    let stored = 0
+    let changed = 0
+    await inPool([...stores], async ([rel, entry]) => {
+      // A file removed since the look is saved, as removed, with the next batch.
+      const outcome = await put(rel, entry).catch((error) => ((error.code ?? error.cause?.code) === 'ENOENT' ? 'changed' : Promise.reject(error)))
+      if (outcome === 'changed') {
+        changed++
+        return again(rel)
+      }
+      remember(rel, entry)
+      if (outcome === 'ok') stored++
+    })
+    // A file that changed while it was uploaded is saved with the next batch, and so is what left
+    // the workspace: the file may be one that moved from there.
+    if (changed > 0) {
+      for (const rel of gone.keys()) again(rel)
+      return { stored, removed: inTheWay.size }
+    }
+    await remove([...gone])
+    return { stored, removed: inTheWay.size + gone.size }
   }
 
   // Saves each change a moment after it happens, so a crash loses seconds of work. Batches go one at a time.
@@ -258,13 +263,24 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       clearInterval(poll)
       clearTimeout(timer)
     }
+    // The whole workspace, after the batch that is being saved: a change no event named is saved too.
+    saveAll = () => {
+      const all = saving.then(() => saveBatch([''], mark))
+      saving = all.catch(() => {})
+      return all
+    }
     return async () => {
       clearTimeout(timer)
       timer = null
-      const batch = [...changed]
+      let batch = [...changed]
       changed.clear()
       await saving
-      if (batch.length > 0) await saveBatch(batch, () => {})
+      // The agent has exited, so a file that changed while it was uploaded is as it stays: it is saved once more.
+      for (let tries = 0; batch.length > 0 && tries < LAST_SAVE_TRIES; tries++) {
+        const again = []
+        await saveBatch(batch, (rel) => again.push(rel))
+        batch = again
+      }
     }
   }
 
@@ -274,7 +290,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     return path.join(WORKSPACE, rel)
   }
 
-  /** The server's requests: /state, /restore, /scan, /upload, /launch and /append. */
+  /** The server's requests: /state, /restore, /save, /launch and /append. */
   async function handle(req, res) {
     const route = `${req.method} ${new URL(req.url, 'http://local').pathname}`
     try {
@@ -294,17 +310,10 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       }
 
       // Before launch, /workspace is not (yet) the agent's: saving it could replace a good one.
-      if (route === 'POST /scan') {
+      if (route === 'POST /save') {
         if (!agent) return end(res, 409, 'the agent has not been launched')
-        const result = await scan(WORKSPACE, EXCLUDED, scanned)
-        scanned = result.scanned
-        return json(res, { files: result.entries })
-      }
-
-      if (route === 'POST /upload') {
-        if (!agent) return end(res, 409, 'the agent has not been launched')
-        const { hashes } = await readJson(req)
-        return json(res, await upload(hashes))
+        const { stored, removed } = await saveAll()
+        return end(res, 200, `${stored} stored, ${removed} removed`)
       }
 
       if (route === 'POST /launch') {

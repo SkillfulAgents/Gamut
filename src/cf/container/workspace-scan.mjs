@@ -1,8 +1,7 @@
-// Lists the workspace for a save. The save replaces the saved file list with this one, so a
-// read error fails the scan: a folder or file left out would be deleted from the saved workspace.
+// Looks through the workspace for a save. What a look finds replaces what was saved, so a read
+// error fails it: a folder or file left out would be deleted from the saved workspace.
 import fs from 'node:fs'
 import path from 'node:path'
-import { createHash } from 'node:crypto'
 
 const PARALLEL = 32
 
@@ -13,76 +12,75 @@ export async function inPool(items, fn) {
   }))
 }
 
-export function hashFile(abs) {
-  return new Promise((resolve, reject) => {
-    const hash = createHash('sha256')
-    fs.createReadStream(abs).on('data', (d) => hash.update(d)).on('end', () => resolve(hash.digest('hex'))).on('error', reject)
-  })
-}
-
-// Removed while the scan ran: no longer part of the workspace. Any other error fails the scan.
+// Removed while the look ran: no longer part of the workspace. Any other error fails the look.
 const removed = (error) => {
   if (error?.code === 'ENOENT') return null
   throw error
 }
 
 /**
- * True when a file is the one a last look hashed. Size and mtime alone miss a file replaced by one
- * of the same size whose mtime was kept (an atomic save, `touch -r`); a replace or a write always
- * changes the inode or ctime.
+ * What a look remembers about a file, a folder and a link, to tell whether it changed since. A
+ * file by its size, times and inode: size and mtime alone miss a file replaced by one of the same
+ * size whose mtime was kept (an atomic save, `touch -r`), while a replace, a write or a change of
+ * mode always changes the inode or ctime. A folder by its mode, a link by its target.
  */
-export function unchanged(known, stat) {
-  return !!known && known.size === stat.size && known.mtimeMs === stat.mtimeMs && known.ctimeMs === stat.ctimeMs && known.ino === stat.ino
-}
+export const seen = (stat) => ({ kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ino: stat.ino, mode: stat.mode & 0o777 })
+export const seenFolder = (mode) => ({ kind: 'dir', mode })
+export const seenLink = (target) => ({ kind: 'symlink', target })
 
-/** What a look remembers about a file it hashed. */
-export function seen(stat, hash) {
-  return { size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ino: stat.ino, hash, mode: stat.mode & 0o777 }
+/** True when what is at a path now is what a last look remembers there. */
+export function unchanged(known, now) {
+  if (!known || known.kind !== now.kind) return false
+  if (now.kind === 'symlink') return known.target === now.target
+  if (now.kind === 'dir') return known.mode === now.mode
+  return known.size === now.size && known.mtimeMs === now.mtimeMs && known.ctimeMs === now.ctimeMs && known.ino === now.ino
 }
 
 /**
- * Files, symlinks and every folder, each folder with its mode: a restore makes a folder's parents
- * with the default mode, so a folder's own mode is kept only by its own entry. `previous` is the
- * last scan by path, so unchanged files are not hashed again. Returns the entries and this scan by
- * path, for the next call.
+ * What is at `rel` under `root` now, by path: the file or link there, or the folder with every
+ * folder, file and link under it. A folder is an entry too, with its mode: a restore makes a
+ * folder's parents with the default mode, so a folder's own mode is kept only by its own entry.
+ * Empty when nothing is there. `rel` '' is the root, which is no entry, without its `excluded` folders.
  */
-export async function scan(root, excluded, previous) {
+export async function scan(root, excluded, rel = '') {
+  const found = new Map()
+  if (rel) {
+    const stat = await fs.promises.lstat(path.join(root, rel)).catch(removed)
+    if (stat?.isSymbolicLink()) {
+      const target = await fs.promises.readlink(path.join(root, rel)).catch(removed)
+      if (target !== null) found.set(rel, seenLink(target))
+    } else if (stat?.isFile()) found.set(rel, seen(stat))
+    if (!stat?.isDirectory()) return found
+  }
   const files = []
   const links = []
   const dirs = []
-  const walk = async (rel) => {
-    const entries = await fs.promises.readdir(path.join(root, rel), { withFileTypes: true }).catch(removed)
+  const walk = async (dir) => {
+    const entries = await fs.promises.readdir(path.join(root, dir), { withFileTypes: true }).catch(removed)
     if (!entries) return
-    if (rel) dirs.push(rel)
+    if (dir) dirs.push(dir)
     for (const entry of entries) {
-      const child = rel ? `${rel}/${entry.name}` : entry.name
-      if (!rel && excluded.has(entry.name)) continue
+      const child = dir ? `${dir}/${entry.name}` : entry.name
+      if (!dir && excluded.has(entry.name)) continue
       if (entry.isSymbolicLink()) links.push(child)
       else if (entry.isDirectory()) await walk(child)
       else if (entry.isFile()) files.push(child)
     }
   }
-  await walk('')
-  const scanned = new Map()
-  await inPool(files, async (rel) => {
-    const abs = path.join(root, rel)
-    const stat = await fs.promises.stat(abs).catch(removed)
-    if (!stat) return
-    const known = previous.get(rel)
-    // A file that changes after it is hashed is caught at upload.
-    const hash = unchanged(known, stat) ? known.hash : await hashFile(abs).catch(removed)
-    if (hash) scanned.set(rel, seen(stat, hash))
+  await walk(rel)
+  await inPool(files, async (file) => {
+    const stat = await fs.promises.stat(path.join(root, file)).catch(removed)
+    if (stat) found.set(file, seen(stat))
   })
-  const out = [...scanned].map(([rel, f]) => ({ path: rel, hash: f.hash, size: f.size, mode: f.mode, mtimeMs: Math.round(f.mtimeMs), kind: 'file' }))
-  for (const rel of links) {
-    const target = await fs.promises.readlink(path.join(root, rel)).catch(removed)
-    if (target !== null) out.push({ path: rel, hash: '', size: 0, mode: 0o777, kind: 'symlink', target })
+  for (const link of links) {
+    const target = await fs.promises.readlink(path.join(root, link)).catch(removed)
+    if (target !== null) found.set(link, seenLink(target))
   }
-  for (const rel of dirs) {
-    const stat = await fs.promises.stat(path.join(root, rel)).catch(removed)
-    if (stat) out.push({ path: rel, hash: '', size: 0, mode: stat.mode & 0o777, mtimeMs: Math.round(stat.mtimeMs), kind: 'dir' })
+  for (const dir of dirs) {
+    const stat = await fs.promises.stat(path.join(root, dir)).catch(removed)
+    if (stat) found.set(dir, seenFolder(stat.mode & 0o777))
   }
-  return { entries: out, scanned }
+  return found
 }
 
 /**

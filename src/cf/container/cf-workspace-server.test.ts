@@ -1,47 +1,43 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { createHash } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createWorkspaceService } from './cf-workspace-service.mjs'
 
-const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
+type Stored = { text: string; mode?: string; mtime?: string; link?: string; removed?: boolean }
 
-type Saved = { path: string; hash: string; kind: string }
-
-/** The store as the agent's object and R2 answer it: bytes by hash, and a file list that asks for the bytes it lacks. */
+/** The store as the Worker and R2 answer it: one object per file at its path, and what is held beside the files. */
 function fakeStore() {
-  const blobs = new Map<string, string>()
-  const files = new Map<string, Saved>()
-  const state = { failChanges: 0 }
-  const fetch = async (input: string, init: { method?: string; body?: unknown } = {}): Promise<Response> => {
+  const files = new Map<string, Stored>()
+  const held = new Map<string, Stored>()
+  const state = { failSaves: 0 }
+  const fetch = async (input: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<Response> => {
     const { pathname } = new URL(input)
-    const hash = /^\/blobs\/([0-9a-f]{64})$/.exec(pathname)?.[1]
-    if (hash && init.method === 'PUT') {
-      const text = await new Response(init.body as ReadableStream).text()
-      if (sha256(text) !== hash) return new Response('the file changed since it was scanned', { status: 409 })
-      blobs.set(hash, text)
+    const saved = /^\/(files|held)\/(.+)$/.exec(pathname)
+    if (saved && init.method !== 'PUT') {
+      const stored = files.get(decodeURIComponent(saved[2]))
+      return stored ? new Response(stored.text) : new Response(null, { status: 404 })
+    }
+    if (!saved && pathname !== '/remove') return new Response(null, { status: 404 })
+    if (state.failSaves > 0) {
+      state.failSaves--
+      return new Response('the store is away', { status: 503 })
+    }
+    if (!saved) {
+      for (const key of (JSON.parse(String(init.body)) as { keys: string[] }).keys) files.delete(key)
       return new Response(null, { status: 204 })
     }
-    if (hash) return blobs.has(hash) ? new Response(blobs.get(hash)) : new Response(null, { status: 404 })
-    if (pathname === '/changes') {
-      if (state.failChanges > 0) {
-        state.failChanges--
-        return new Response('the store is away', { status: 503 })
-      }
-      const { entries, removed, uploaded } = JSON.parse(String(init.body)) as { entries: Saved[]; removed: string[]; uploaded: string[] }
-      const missing = [...new Set(entries.filter((entry) => entry.kind === 'file' && !blobs.has(entry.hash) && !uploaded.includes(entry.hash)).map((entry) => entry.hash))]
-      if (missing.length > 0) return Response.json({ missing }, { status: 409 })
-      for (const path of removed) for (const saved of [...files.keys()]) if (saved === path || saved.startsWith(`${path}/`)) files.delete(saved)
-      for (const entry of entries) files.set(entry.path, entry)
-      return new Response(null, { status: 204 })
-    }
-    return new Response(null, { status: 404 })
+    const headers = init.headers ?? {}
+    const text = init.body ? await new Response(init.body as ReadableStream).text() : ''
+    if (headers['x-content-length'] !== undefined && text.length !== Number(headers['x-content-length'])) return new Response('the file changed since it was looked at', { status: 409 })
+    const link = headers['x-link'] === undefined ? undefined : decodeURIComponent(headers['x-link'])
+    ;(saved[1] === 'held' ? held : files).set(decodeURIComponent(saved[2]), { text, mode: headers['x-mode'], mtime: headers['x-mtime'], link, removed: headers['x-removed'] === '1' })
+    return new Response(null, { status: 204 })
   }
-  return { fetch, blobs, files, state }
+  return { fetch, files, held, state }
 }
 
 /** The agent's process, as far as the cf-workspace-server uses it. */
@@ -83,13 +79,13 @@ async function running(store = fakeStore(), mountCold?: (files: Array<{ path: st
 describe('the cf-workspace-server', () => {
   it('restores files, folders and links with their modes and times, and again after a restore that failed halfway', async () => {
     const store = fakeStore()
-    store.blobs.set(sha256('# Q3 report'), '# Q3 report')
+    store.files.set('reports/q3.md', { text: '# Q3 report' })
     const { post } = await running(store)
     const changedAt = Date.UTC(2026, 9, 22, 12)
     const files = [
-      { path: 'reports/q3.md', hash: sha256('# Q3 report'), size: 11, mode: 0o600, mtimeMs: changedAt, kind: 'file' },
-      { path: 'latest.md', hash: '', size: 0, mode: 0o777, kind: 'symlink', target: 'reports/q3.md' },
-      { path: 'drafts', hash: '', size: 0, mode: 0o755, kind: 'dir' },
+      { path: 'reports/q3.md', size: 11, mode: 0o600, mtimeMs: changedAt, kind: 'file' },
+      { path: 'latest.md', size: 0, mode: 0o777, kind: 'symlink', target: 'reports/q3.md' },
+      { path: 'drafts', size: 0, mode: 0o755, kind: 'dir' },
     ]
 
     expect((await post('/restore', { files })).status).toBe(200)
@@ -106,12 +102,12 @@ describe('the cf-workspace-server', () => {
 
   it('leaves out a file whose bytes the store does not have, and restores the rest', async () => {
     const store = fakeStore()
-    store.blobs.set(sha256('# Q3 report'), '# Q3 report')
+    store.files.set('reports/q3.md', { text: '# Q3 report' })
     const { post } = await running(store)
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const response = await post('/restore', { files: [
-      { path: 'notes.md', hash: 'a'.repeat(64), size: 1, mode: 0o644, kind: 'file' },
-      { path: 'reports/q3.md', hash: sha256('# Q3 report'), size: 11, mode: 0o644, kind: 'file' },
+      { path: 'notes.md', size: 1, mode: 0o644, kind: 'file' },
+      { path: 'reports/q3.md', size: 11, mode: 0o644, kind: 'file' },
     ] })
     expect(response.status).toBe(200)
     expect(await response.text()).toBe('restored 1 files; left out 1 whose bytes are missing')
@@ -121,7 +117,8 @@ describe('the cf-workspace-server', () => {
 
   it('leaves in the store the files the restore names as cold, and copies the others', async () => {
     const store = fakeStore()
-    for (const text of ['# Notes', '# Q3 report']) store.blobs.set(sha256(text), text)
+    store.files.set('reports/q3.md', { text: '# Q3 report' })
+    store.files.set('notes.md', { text: '# Notes' })
     const video = 'the bytes of a launch video'
     const changedAt = Date.UTC(2026, 9, 22, 12)
     // The mount, as far as the server sees it: the cold files are at their paths.
@@ -135,10 +132,10 @@ describe('the cf-workspace-server', () => {
     })
 
     const response = await post('/restore', { cold: ['media/launch.mp4'], files: [
-      { path: 'media/launch.mp4', hash: sha256(video), size: video.length, mode: 0o600, mtimeMs: changedAt, kind: 'file' },
-      { path: 'reports/q3.md', hash: sha256('# Q3 report'), size: 11, mode: 0o644, kind: 'file' },
-      { path: 'notes.md', hash: sha256('# Notes'), size: 7, mode: 0o644, kind: 'file' },
-      { path: 'drafts', hash: '', size: 0, mode: 0o755, kind: 'dir' },
+      { path: 'media/launch.mp4', size: video.length, mode: 0o600, mtimeMs: changedAt, kind: 'file' },
+      { path: 'reports/q3.md', size: 11, mode: 0o644, kind: 'file' },
+      { path: 'notes.md', size: 7, mode: 0o644, kind: 'file' },
+      { path: 'drafts', size: 0, mode: 0o755, kind: 'dir' },
     ] })
 
     expect(await response.text()).toBe('restored 3 files; kept 1 in the store')
@@ -146,16 +143,19 @@ describe('the cf-workspace-server', () => {
     expect(await readFile(join(root, 'reports/q3.md'), 'utf8')).toBe('# Q3 report')
     const cold = await stat(join(root, 'media/launch.mp4'))
     expect([cold.mode & 0o777, cold.mtimeMs]).toEqual([0o600, changedAt])
-    // A save takes the cold file's hash from the restore: its bytes are not in the fake store to be read.
+    // A save finds every restored file as it is saved: nothing is stored again, and the cold file is not read.
     await post('/launch')
-    const { files } = (await (await post('/scan')).json()) as { files: Saved[] }
-    expect(files.find((file) => file.path === 'media/launch.mp4')).toMatchObject({ hash: sha256(video), mode: 0o600, mtimeMs: changedAt })
+    await post('/save')
+    expect([...store.files.keys()].filter((key) => !key.endsWith('/'))).toEqual(['reports/q3.md', 'notes.md'])
+    expect(store.files.get('notes.md')?.mode).toBeUndefined()
+    expect(store.held.size).toBe(0)
   })
 
   it('leaves a cold file as the mount shows it when that is its saved mode, and its saved time to the second', async () => {
     const video = 'the bytes of a launch video'
     const shownAt = Date.UTC(2026, 9, 22, 12)
-    const { post } = await running(fakeStore(), async (files) => {
+    const store = fakeStore()
+    const { post } = await running(store, async (files) => {
       for (const file of files) {
         await mkdir(dirname(join(root, file.path)), { recursive: true })
         await writeFile(join(root, file.path), video, { mode: 0o644 })
@@ -163,18 +163,18 @@ describe('the cf-workspace-server', () => {
       }
     })
 
-    await post('/restore', { cold: ['media/launch.mp4'], files: [{ path: 'media/launch.mp4', hash: sha256(video), size: video.length, mode: 0o644, mtimeMs: shownAt + 123, kind: 'file' }] })
+    await post('/restore', { cold: ['media/launch.mp4'], files: [{ path: 'media/launch.mp4', size: video.length, mode: 0o644, mtimeMs: shownAt + 123, kind: 'file' }] })
 
     // Not set: a time that was set would read back with its milliseconds.
     expect((await stat(join(root, 'media/launch.mp4'))).mtimeMs).toBe(shownAt)
     await post('/launch')
-    const { files } = (await (await post('/scan')).json()) as { files: Saved[] }
-    expect(files.find((file) => file.path === 'media/launch.mp4')).toMatchObject({ hash: sha256(video), mode: 0o644, mtimeMs: shownAt })
+    await post('/save')
+    expect(store.held.size).toBe(0)
   })
 
-  it('scans and saves only once the agent is launched, and launches it once', async () => {
-    const { post, origin } = await running()
-    expect((await post('/scan')).status).toBe(409)
+  it('saves only once the agent is launched, and launches it once', async () => {
+    const { post, origin, store } = await running()
+    expect((await post('/save')).status).toBe(409)
     expect(await (await fetch(`${origin}/state`)).json()).toEqual({ launched: false })
 
     await post('/launch')
@@ -182,29 +182,105 @@ describe('the cf-workspace-server', () => {
     expect(await (await fetch(`${origin}/state`)).json()).toEqual({ launched: true })
 
     await writeFile(join(root, 'notes.md'), 'call Dana')
-    const { files } = (await (await post('/scan')).json()) as { files: Saved[] }
-    expect(files).toEqual([expect.objectContaining({ path: 'notes.md', hash: sha256('call Dana'), kind: 'file' })])
+    expect(await (await post('/save')).text()).toBe('1 stored, 0 removed')
+    expect(store.files.get('notes.md')?.text).toBe('call Dana')
   })
 
-  it('saves a change a moment after it happens: the bytes the store asks for, then the file list', async () => {
+  it('saves a change a moment after it happens, at its path with its mode and time, and removes what was removed', async () => {
     const { post, store } = await running()
     await post('/launch')
 
     await mkdir(join(root, 'reports'))
     await writeFile(join(root, 'reports/q3.md'), '# Q3 report')
+    await chmod(join(root, 'reports/q3.md'), 0o600)
 
-    await vi.waitFor(() => expect(store.files.get('reports/q3.md')?.hash).toBe(sha256('# Q3 report')), { timeout: 5_000 })
-    expect(store.blobs.get(sha256('# Q3 report'))).toBe('# Q3 report')
+    await vi.waitFor(() => expect(store.files.get('reports/q3.md')).toMatchObject({ text: '# Q3 report', mode: '600' }), { timeout: 5_000 })
+    expect(Number(store.files.get('reports/q3.md')?.mtime)).toBe(Math.round((await stat(join(root, 'reports/q3.md'))).mtimeMs))
+    // The folder is an entry of its own, which keeps its mode.
+    expect(store.files.get('reports/')?.mode).toBe(((await stat(join(root, 'reports'))).mode & 0o777).toString(8))
 
     await rm(join(root, 'reports'), { recursive: true })
     await vi.waitFor(() => expect(store.files.size).toBe(0), { timeout: 5_000 })
+  })
+
+  it('saves a link with its target', async () => {
+    const { post, store } = await running()
+    await post('/launch')
+    await writeFile(join(root, 'q3.md'), '# Q3 report')
+    const { symlink } = await import('node:fs/promises')
+    await symlink('q3.md', join(root, 'latest.md'))
+
+    await vi.waitFor(() => expect(store.files.get('latest.md')).toMatchObject({ text: '', link: 'q3.md' }), { timeout: 5_000 })
+  })
+
+  it('removes the file where a folder is now, and what was under a folder that is a file now', async () => {
+    const { post, store } = await running()
+    await post('/launch')
+    await writeFile(join(root, 'plan'), 'one file')
+    await mkdir(join(root, 'notes'))
+    await writeFile(join(root, 'notes/monday.md'), 'call Dana')
+    await post('/save')
+    expect([...store.files.keys()].sort()).toEqual(['notes/', 'notes/monday.md', 'plan'])
+
+    await rm(join(root, 'plan'))
+    await mkdir(join(root, 'plan'))
+    await writeFile(join(root, 'plan/week.md'), 'ship the report')
+    await rm(join(root, 'notes'), { recursive: true })
+    await writeFile(join(root, 'notes'), 'now a file')
+    await post('/save')
+
+    expect([...store.files.keys()].sort()).toEqual(['notes', 'plan/', 'plan/week.md'])
+    expect(store.files.get('notes')?.text).toBe('now a file')
+  })
+
+  it('stores a moved file at its new path before it removes the old one', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { post, store } = await running()
+    await post('/launch')
+    await writeFile(join(root, 'draft.md'), '# Q3 report')
+    await post('/save')
+
+    // The store is away for the first request of the save: the new path is not stored, and the old one stays.
+    store.state.failSaves = 1
+    await rename(join(root, 'draft.md'), join(root, 'q3.md'))
+    expect((await post('/save')).status).toBe(500)
+    expect([...store.files.keys()]).toEqual(['draft.md'])
+
+    await vi.waitFor(() => expect([...store.files.keys()]).toEqual(['q3.md']), { timeout: 5_000 })
+  })
+
+  it('holds a change at the path of a cold file beside it: the mount still reads the file there', async () => {
+    const video = 'the bytes of a launch video'
+    const store = fakeStore()
+    store.files.set('media/launch.mp4', { text: video })
+    const { post } = await running(store, async (files) => {
+      for (const file of files) {
+        await mkdir(dirname(join(root, file.path)), { recursive: true })
+        await writeFile(join(root, file.path), video)
+      }
+    })
+    await post('/restore', { cold: ['media/launch.mp4'], files: [{ path: 'media/launch.mp4', size: video.length, mode: 0o644, kind: 'file' }] })
+    await post('/launch')
+
+    // Moved: the bytes go to the new path, and the old path's removal waits.
+    await rename(join(root, 'media/launch.mp4'), join(root, 'media/first-cut.mp4'))
+    await post('/save')
+    expect(store.files.get('media/first-cut.mp4')?.text).toBe(video)
+    expect(store.files.get('media/launch.mp4')?.text).toBe(video)
+    expect(store.held.get('media/launch.mp4')).toMatchObject({ removed: true })
+
+    // A new file at the old path waits too.
+    await writeFile(join(root, 'media/launch.mp4'), 'the final cut')
+    await post('/save')
+    expect(store.files.get('media/launch.mp4')?.text).toBe(video)
+    expect(store.held.get('media/launch.mp4')).toMatchObject({ text: 'the final cut', removed: false })
   })
 
   it('tries a save again after the store failed it', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const { post, store } = await running()
     await post('/launch')
-    store.state.failChanges = 1
+    store.state.failSaves = 1
 
     await writeFile(join(root, 'notes.md'), 'call Dana')
 
@@ -216,7 +292,7 @@ describe('the cf-workspace-server', () => {
     const { post, store, agent, exits } = await running()
     await post('/launch')
     // The first save fails, so the change is seen and still waiting when the stop comes.
-    store.state.failChanges = 1
+    store.state.failSaves = 1
     await writeFile(join(root, 'last-words.md'), 'saved on the way out')
     await vi.waitFor(() => expect(logged).toHaveBeenCalled(), { timeout: 5_000 })
 
@@ -226,7 +302,7 @@ describe('the cf-workspace-server', () => {
 
     await vi.waitFor(() => expect(exits).toEqual([0]), { timeout: 5_000 })
     expect(agent.signals).toEqual(['SIGTERM'])
-    expect(store.files.get('last-words.md')?.hash).toBe(sha256('saved on the way out'))
+    expect(store.files.get('last-words.md')?.text).toBe('saved on the way out')
   })
 
   it('saves the last changes before it exits when the agent ends by itself', async () => {
@@ -234,7 +310,7 @@ describe('the cf-workspace-server', () => {
     const { post, store, agent, exits } = await running()
     await post('/launch')
     // The first save fails, so the change is seen and still waiting when the agent ends.
-    store.state.failChanges = 1
+    store.state.failSaves = 1
     await writeFile(join(root, 'last-words.md'), 'written right before the crash')
     await vi.waitFor(() => expect(logged).toHaveBeenCalled(), { timeout: 5_000 })
 
@@ -242,7 +318,7 @@ describe('the cf-workspace-server', () => {
     agent.emit('exit', 1)
 
     await vi.waitFor(() => expect(exits).toEqual([1]), { timeout: 5_000 })
-    expect(store.files.get('last-words.md')?.hash).toBe(sha256('written right before the crash'))
+    expect(store.files.get('last-words.md')?.text).toBe('written right before the crash')
   })
 
   it('exits at once on a stop before the agent was launched', async () => {

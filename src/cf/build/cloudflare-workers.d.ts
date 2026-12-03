@@ -130,13 +130,23 @@ declare module 'cloudflare:workers' {
     constructor(ctx: ExecutionContext, env: Env)
   }
 
-  export interface R2ObjectBody {
+  /** What R2 tells about an object: its key, its size, and the metadata it was stored with. */
+  export interface R2Object {
+    readonly key: string
+    readonly size: number
+    readonly customMetadata?: Record<string, string>
+  }
+
+  export interface R2ObjectBody extends R2Object {
     readonly body: ReadableStream<Uint8Array>
     arrayBuffer(): Promise<ArrayBuffer>
   }
 
   export interface R2Objects {
-    objects: Array<{ key: string; size: number }>
+    /** Each with its metadata only when the list asked for it (`include`). */
+    objects: R2Object[]
+    /** With a `delimiter`: the keys that have more under them, each cut after its first delimiter past the prefix. */
+    delimitedPrefixes: string[]
     truncated: boolean
     cursor?: string
   }
@@ -153,12 +163,12 @@ declare module 'cloudflare:workers' {
   }
 
   export interface R2Bucket {
-    createMultipartUpload(key: string): Promise<R2MultipartUpload>
+    createMultipartUpload(key: string, options?: { customMetadata?: Record<string, string> }): Promise<R2MultipartUpload>
     get(key: string, options?: { range?: { offset?: number; length?: number } }): Promise<R2ObjectBody | null>
-    head(key: string): Promise<unknown | null>
-    put(key: string, value: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string, options?: { sha256?: string }): Promise<unknown>
+    head(key: string): Promise<R2Object | null>
+    put(key: string, value: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string, options?: { sha256?: string; customMetadata?: Record<string, string> }): Promise<unknown>
     delete(keys: string | string[]): Promise<void>
-    list(options?: { prefix?: string; cursor?: string }): Promise<R2Objects>
+    list(options?: { prefix?: string; cursor?: string; delimiter?: string; limit?: number; include?: Array<'customMetadata'> }): Promise<R2Objects>
   }
 
   export interface ImagesBinding {
