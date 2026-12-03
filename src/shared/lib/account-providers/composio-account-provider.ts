@@ -73,6 +73,7 @@ export class ComposioAccountProvider extends BaseAccountProvider {
         status: c.status,
         toolkitSlug: getToolkitSlugFromProviderSlug(c.toolkitSlug!, 'composio') ?? c.toolkitSlug!,
         createdAt: c.createdAt,
+        displayName: c.displayName,
       }))
   }
 
