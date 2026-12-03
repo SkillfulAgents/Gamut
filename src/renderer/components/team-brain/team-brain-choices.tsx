@@ -52,7 +52,7 @@ export function RadioDot({ checked }: { checked: boolean }) {
         checked ? 'border-brand' : 'border-foreground/30',
       )}
     >
-      {checked && <span className="size-2.5 rounded-full bg-brand" />}
+      {checked && <span className="size-2.5 rounded-full bg-brand duration-200 animate-in fade-in zoom-in-50 motion-reduce:animate-none" />}
     </span>
   )
 }
