@@ -52,6 +52,7 @@ import { getTenantId } from '@shared/lib/analytics/tenant-id'
 import { deleteRecord } from '@shared/lib/app-records/records'
 import { PLATFORM_CLIENT_INSTANCE_ID_RECORD_KEY, SETTINGS_RECORD_KEY } from '@shared/lib/app-records/record-schemas'
 import { getVoiceProvider } from '@shared/lib/voice'
+import { DECISION_PROVIDER_IDS, getDecisionProvider } from '@shared/lib/decision'
 import {
   findWebProvider,
   getWebProvider,
@@ -360,6 +361,8 @@ async function buildSettingsResponse(
       openai: getVoiceProvider('openai').apiKeyStatusFrom(appSettings),
       exa: getWebProvider('exa').apiKeyStatusFrom(appSettings),
       youcom: getWebProvider('youcom').apiKeyStatusFrom(appSettings),
+      typesafe: getDecisionProvider('typesafe').apiKeyStatusFrom(appSettings),
+      cloudflare: getDecisionProvider('cloudflare').apiKeyStatusFrom(appSettings),
     },
     models: effectiveModelsFrom(appSettings),
     agentLimits: appSettings.agentLimits ?? {},
@@ -374,6 +377,7 @@ async function buildSettingsResponse(
     auth: appSettings.auth,
     voice: appSettings.voice ?? {},
     decision: appSettings.decision,
+    cloudflareAccountId: appSettings.apiKeys?.cloudflareAccountId,
     tenantId: await getTenantId(),
     computerUse: appSettings.computerUse,
     shareAnalytics: appSettings.shareAnalytics !== false,
@@ -961,6 +965,17 @@ settings.post('/validate-web-key', async (c) => {
     const message = error instanceof Error ? error.message : 'Validation failed'
     return c.json({ valid: false, error: message })
   }
+})
+
+// POST /api/settings/validate-decision-key - Validate a decision provider key before saving it.
+// Platform uses the Gamut login, not a key.
+settings.post('/validate-decision-key', async (c) => {
+  const body = z.object({
+    provider: z.enum(DECISION_PROVIDER_IDS).exclude(['platform']),
+    apiKey: z.string().min(1),
+  }).safeParse(await c.req.json().catch(() => null))
+  if (!body.success) return c.json({ valid: false, error: 'A decision provider and API key are required' }, 400)
+  return c.json(await getDecisionProvider(body.data.provider).validateKey(body.data.apiKey, await getSettings()))
 })
 
 /** A missing path counts as removed: some runtimes throw for it despite `force`. */

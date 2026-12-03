@@ -456,6 +456,8 @@ export interface GlobalSettingsResponse {
     openai: ApiKeyStatus
     exa: ApiKeyStatus
     youcom: ApiKeyStatus
+    typesafe: ApiKeyStatus
+    cloudflare: ApiKeyStatus
   }
   composioUserId?: string
   /** Saved generic-provider endpoint. Not a secret — echoed so the Settings UI can display/edit it. */
@@ -465,6 +467,8 @@ export interface GlobalSettingsResponse {
   accountProviderUserId?: string
   voice?: VoiceSettings
   decision?: DecisionSettings
+  /** Saved Cloudflare account ID for Clef. Not a secret — echoed so the Settings UI can display/edit it. */
+  cloudflareAccountId?: string
   models: ModelSettings
   agentLimits: AgentLimitsSettings
   customEnvVars: Record<string, string>
