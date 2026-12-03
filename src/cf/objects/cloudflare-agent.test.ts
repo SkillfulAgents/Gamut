@@ -152,6 +152,28 @@ describe('serveWorkspaceRequest', () => {
     expect(jobsOf(object)).toEqual([])
   })
 
+  it('keeps a newer source on immediate cleanup and replays a grouped removal before restore', async () => {
+    const { r2, object, serve } = serving()
+    r2.seed('note', 'newer note', {}, { version: 'new' })
+    const remove = (entries: unknown[], afterExit = false) => serve(request('/remove', { method: 'POST', body: JSON.stringify({ entries, afterExit }) }))
+    expect((await remove([{ key: 'note', version: 'old' }])).status).toBe(204)
+    expect(r2.text('note')).toBe('newer note')
+
+    r2.seed('a', 'first', {}, { version: 'one' })
+    r2.seed('b', 'second', {}, { version: 'two' })
+    r2.seed('a/note', 'second')
+    r2.seed('b/note', 'first')
+    expect((await remove([{ key: 'a', version: 'one' }, { key: 'b', version: 'two' }], true)).status).toBe(204)
+    expect(jobsOf(object)).toHaveLength(2)
+    expect(r2.text('a')).toBe('first')
+    expect(r2.text('b')).toBe('second')
+    const restore = vi.fn(async () => new Response('restored'))
+    Object.assign(object, { containerFetch: restore })
+    await (object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
+    expect(r2.saved()).toEqual(['a/note', 'b/note', 'note'])
+    expect(jobsOf(object)).toEqual([])
+  })
+
   it('moves a saved file for the container, and refuses a new path too long for R2', async () => {
     const { r2, serve } = serving()
     r2.seed('draft.md', '# Q3 report', { mode: '600', mtime: '1792670400000' }, { version: 'v-draft' })
@@ -1092,6 +1114,20 @@ describe('AgentDurableObject listing its agent', () => {
     expect(dispose).toHaveBeenCalledOnce()
     expect(heldObjectActor(slug)).toBeUndefined()
     expect(r2.objects.size).toBe(0)
+  })
+
+  it('purges legacy file paths and held bytes on deletion, also when a purge is retried', async () => {
+    const { object, ctx } = sleepingAgent()
+    const sql = ctx.storage.sql
+    const legacy = ['workspace_file', 'workspace_meta', 'workspace_pending', 'workspace_held', 'workspace_cold']
+    for (const table of legacy) sql.exec(`CREATE TABLE ${table} (value BLOB)`)
+    sql.exec('INSERT INTO workspace_file VALUES (?)', 'old-report.md')
+    sql.exec('INSERT INTO workspace_held VALUES (?)', new TextEncoder().encode('unuploaded file contents').buffer)
+
+    await object.purgeWorkspace()
+    await object.purgeWorkspace()
+
+    expect(sql.exec("SELECT name FROM sqlite_master WHERE name LIKE 'workspace_%'").toArray()).toEqual([])
   })
 
   it('asks the actor when the reading without it fails', async () => {

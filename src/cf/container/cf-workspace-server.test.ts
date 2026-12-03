@@ -7,6 +7,8 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rename, rm, stat, uti
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createWorkspaceService } from './cf-workspace-service.mjs'
+import { SavedWorkspace } from '../lib/saved-workspace'
+import { memoryR2Bucket } from '../testing/memory-r2-bucket'
 
 type Stored = { text: string; mode?: string; mtime?: string; link?: string; removed?: boolean; version?: string }
 
@@ -18,6 +20,7 @@ function fakeStore() {
   const files = new Map<string, Stored>()
   const held = new Map<string, Stored>()
   const removals: Array<{ key: string; version?: string }> = []
+  const deferred: Array<Array<{ key: string; version?: string }>> = []
   const moves: Array<{ from: string; fromVersion: string; to: string; toVersion: string | null; keepSource: boolean }> = []
   // tooLong: keys the store cannot hold. unmoved: new paths it does not move to, as if the source were gone.
   const state = { failSaves: 0, uploads: 0, tooLong: new Set<string>(), unmoved: new Set<string>() }
@@ -47,7 +50,12 @@ function fakeStore() {
       return Response.json({ moved })
     }
     if (!saved) {
-      for (const entry of (JSON.parse(String(init.body)) as { entries: Array<{ key: string; version?: string }> }).entries) {
+      const request = JSON.parse(String(init.body)) as { entries: typeof removals; afterExit?: boolean }
+      if (request.afterExit) {
+        deferred.push(request.entries)
+        return new Response(null, { status: 204 })
+      }
+      for (const entry of request.entries) {
         removals.push(entry)
         files.delete(entry.key)
       }
@@ -66,7 +74,7 @@ function fakeStore() {
     files.set(decodeURIComponent(saved[2]), { text, mode: headers['x-mode'], mtime: headers['x-mtime'], link, version })
     return new Response(null, { status: 204, headers: { 'x-version': version } })
   }
-  return { fetch, files, held, removals, moves, state }
+  return { fetch, files, held, removals, deferred, moves, state }
 }
 
 /** The store with some requests answered by `answer`; the store answers a request it returns nothing for. */
@@ -105,11 +113,11 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function running(store = fakeStore(), mountCold?: (files: Array<{ path: string }>) => Promise<void>) {
+async function running(store = fakeStore(), mountCold?: (files: Array<{ path: string }>) => Promise<void>, batchMs = 20) {
   root = await mkdtemp(join(tmpdir(), 'cf-workspace-'))
   const agent = new FakeAgent()
   const exits: number[] = []
-  service = createWorkspaceService({ workspace: root, store: 'http://workspace.internal', launch: () => agent, exit: (code: number) => void exits.push(code), mountCold, fetch: store.fetch as unknown as typeof fetch, batchMs: 20 })
+  service = createWorkspaceService({ workspace: root, store: 'http://workspace.internal', launch: () => agent, exit: (code: number) => void exits.push(code), mountCold, fetch: store.fetch as unknown as typeof fetch, batchMs })
   server = http.createServer(service.handle)
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -388,6 +396,100 @@ describe('the cf-workspace-server', () => {
     expect(store.moves).toEqual([])
     expect([...store.files.keys()]).toEqual(['q3.md'])
     expect(store.files.get('q3.md')?.text).toBe('# Q3 reportwith the numbers')
+  })
+
+  it.each(['uploaded', 'restored', 'cold'])('keeps rewritten bytes on a rename with the same size and mtime (%s source)', async (source) => {
+    const store = fakeStore()
+    const stamp = new Date('2026-01-01T00:00:00Z')
+    const mount = async () => { await writeFile(join(root, 'note.md'), 'old') }
+    const { post } = await running(store, mount, 60_000)
+    if (source === 'uploaded') {
+      await mount()
+      await utimes(join(root, 'note.md'), stamp, stamp)
+    } else {
+      store.files.set('note.md', { text: 'old', version: 'initial' })
+      const files = [{ path: 'note.md', size: 3, mode: 0o644, mtimeMs: stamp.valueOf(), version: 'initial' }]
+      expect((await post('/restore', { files, cold: source === 'cold' ? ['note.md'] : [] })).status).toBe(200)
+    }
+    await post('/launch')
+    await post('/save')
+    await writeFile(join(root, 'note.md'), 'new')
+    await utimes(join(root, 'note.md'), stamp, stamp)
+    await rename(join(root, 'note.md'), join(root, 'renamed.md'))
+
+    expect((await post('/save')).status).toBe(200)
+    expect(store.moves).toEqual([])
+    expect(store.files.get('renamed.md')?.text).toBe('new')
+  })
+
+  it.each([false, true])('retains a move source until restore can see its destination, also across retries (rewritten: %s)', async (rewritten) => {
+    const store = fakeStore()
+    let interruptCleanup = false
+    const fetch = async (url: string, init: Parameters<typeof store.fetch>[1] = {}) => {
+      if (interruptCleanup && url.endsWith('/remove')) {
+        const keys = JSON.parse(String(init.body)).entries.map((entry: { key: string }) => entry.key)
+        if (keys.includes('note.md')) return new Response(null, { status: 503 })
+      }
+      return store.fetch(url, init)
+    }
+    // Run the real startup listing against a copy at each interruption point.
+    const restored = async () => {
+      const bucket = memoryR2Bucket()
+      for (const [key, value] of store.files) await bucket.put(`agents/test/files/${key}`, value.text)
+      const files = await new SavedWorkspace(bucket, 'test').list()
+      return Object.fromEntries(files.filter((file) => file.kind === 'file').map((file) => [file.path, store.files.get(file.path)?.text]))
+    }
+    const { post } = await running({ ...store, fetch }, undefined, 60_000)
+    await writeFile(join(root, 'note.md'), 'original')
+    await writeFile(join(root, 'reports'), 'old reports')
+    await post('/launch')
+    await post('/save')
+    await rm(join(root, 'reports'))
+    await mkdir(join(root, 'reports'))
+    await rename(join(root, 'note.md'), join(root, 'reports/note.md'))
+    if (rewritten) await writeFile(join(root, 'reports/note.md'), 'edited note')
+    const contents = rewritten ? 'edited note' : 'original'
+    await writeFile(join(root, 'reports/long'), 'refused sibling')
+    store.state.tooLong.add('reports/long')
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await post('/save')).status).toBe(200)
+      expect(store.files.get('reports/note.md')?.text).toBe(contents)
+      expect(await restored()).toEqual({ 'note.md': 'original', reports: 'old reports' })
+    }
+    await rm(join(root, 'reports/long'))
+    interruptCleanup = true
+    expect((await post('/save')).status).toBe(500)
+    expect(await restored()).toEqual({ 'note.md': 'original', 'reports/note.md': contents })
+    interruptCleanup = false
+    expect((await post('/save')).status).toBe(200)
+    expect(await restored()).toEqual({ 'reports/note.md': contents })
+  })
+
+  it('commits files moved under each other’s old paths as one group once both directories are complete', async () => {
+    const { post, store } = await running(fakeStore(), undefined, 60_000)
+    await writeFile(join(root, 'a'), 'first')
+    await writeFile(join(root, 'b'), 'second')
+    await post('/launch')
+    await post('/save')
+    const aVersion = store.files.get('a')?.version
+    const bVersion = store.files.get('b')?.version
+    await rename(join(root, 'a'), join(root, 'tmp'))
+    await mkdir(join(root, 'a'))
+    await rename(join(root, 'b'), join(root, 'a/note'))
+    await mkdir(join(root, 'b'))
+    await rename(join(root, 'tmp'), join(root, 'b/note'))
+    store.state.tooLong.add('a/long')
+    await writeFile(join(root, 'a/long'), 'refused')
+
+    expect((await post('/save')).status).toBe(200)
+    expect(store.deferred).toEqual([])
+    await rm(join(root, 'a/long'))
+    expect((await post('/save')).status).toBe(200)
+    expect(store.deferred).toHaveLength(1)
+    expect(store.deferred[0]).toEqual(expect.arrayContaining([{ key: 'a', version: aVersion }, { key: 'b', version: bVersion }]))
+    expect(store.files.get('a/note')?.text).toBe('second')
+    expect(store.files.get('b/note')?.text).toBe('first')
   })
 
   it('uploads a moved file and removes its old path when the store did not move it', async () => {

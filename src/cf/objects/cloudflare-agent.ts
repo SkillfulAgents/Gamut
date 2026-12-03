@@ -144,7 +144,7 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
     // The agent's own code can reach this endpoint: only keys inside the workspace are removed.
     const removal = workspaceRemovalSchema.safeParse(await request.json().catch(() => null))
     if (!removal.success) return new Response('malformed entries', { status: 400 })
-    await agentObject().removeSaved(removal.data.entries.map(({ key, version }) => ({ key, version: version ?? null })))
+    await agentObject().removeSaved(removal.data.entries.map(({ key, version }) => ({ key, version: version ?? null })), removal.data.afterExit)
     return new Response(null, { status: 204 })
   }
   if (pathname === '/move' && request.method === 'POST') {
@@ -612,7 +612,12 @@ export class AgentDurableObject extends DurableObject<Env> {
       // The agent is gone: what its actor still holds here (live sessions, parked reviews and waits) is let go.
       await evictObjectActor(this.agentSlug())
       await this.workspace.purge()
-      this.ctx.storage.sql.exec(`DROP TABLE IF EXISTS ${JOBS_TABLE}`)
+      this.ctx.storage.transactionSync(() => {
+        // An agent created before path-keyed R2 storage still has its old index and held file bytes.
+        for (const table of [JOBS_TABLE, 'workspace_file', 'workspace_meta', 'workspace_pending', 'workspace_held', 'workspace_cold']) {
+          this.ctx.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`)
+        }
+      })
       this.jobsTable = false
       const { dropObjectSessionIndex } = await import('../lib/object-session-index-storage')
       dropObjectSessionIndex(this.sessionIndexSql())
@@ -845,8 +850,15 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   /** Removes saved entries for the running container (removeAsJobs). */
-  async removeSaved(entries: Array<Pick<WorkspaceJob, 'key' | 'version'>>): Promise<void> {
+  async removeSaved(entries: Array<Pick<WorkspaceJob, 'key' | 'version'>>, afterExit = false): Promise<void> {
     this.refuseWithoutContainer()
+    if (afterExit) {
+      const sql = this.jobs()
+      this.ctx.storage.transactionSync(() => {
+        for (const { key, version } of entries) sql.exec(`INSERT INTO ${JOBS_TABLE} (key, version) VALUES (?, ?)`, key, version)
+      })
+      return
+    }
     await this.removeAsJobs(entries)
   }
 
@@ -864,7 +876,7 @@ export class AgentDurableObject extends DurableObject<Env> {
       return [before, this.lastJob(sql)]
     })
     try {
-      await this.workspace.removeKeys(entries.map((entry) => entry.key))
+      await this.workspace.removeEntries(entries)
     } catch (error) {
       // The rows left are run again before the next change of the saved files.
       if (last > first) this.jobsDone = false

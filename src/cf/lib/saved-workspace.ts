@@ -330,11 +330,16 @@ export class SavedWorkspace {
   }
 
   /**
-   * Deletes the objects at these keys: files and links by their path, a folder by its path and `/`.
+   * Deletes the observed version of each object, or the current object for an unversioned key.
    * A key too long for R2 is left out: nothing was stored there (fits).
    */
-  async removeKeys(keys: string[]): Promise<void> {
-    const stored = keys.filter((key) => this.fits(key)).map((key) => this.files + key)
+  async removeEntries(entries: Array<Pick<WorkspaceJob, 'key' | 'version'>>): Promise<void> {
+    const current = await inPool(entries.filter(({ key }) => this.fits(key)), async ({ key, version }) => {
+      const objectKey = this.files + key
+      if (version === null) return objectKey
+      return (await this.bucket.head(objectKey))?.version === version ? objectKey : null
+    })
+    const stored = current.filter((key) => key !== null)
     for (let i = 0; i < stored.length; i += DELETE_BATCH) await this.bucket.delete(stored.slice(i, i + DELETE_BATCH))
   }
 

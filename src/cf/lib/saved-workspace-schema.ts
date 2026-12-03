@@ -6,6 +6,8 @@ import { isSavedKey, isWorkspacePath } from './saved-workspace'
  * inside the workspace, with the R2 version of its object when the container knows it.
  */
 export const workspaceRemovalSchema = z.object({
+  // A group of mutually dependent folder replacements is recorded together and applied on exit.
+  afterExit: z.boolean().optional(),
   entries: z.array(z.object({
     key: z.string().refine(isSavedKey, 'not a key inside the workspace'),
     version: z.string().optional(),

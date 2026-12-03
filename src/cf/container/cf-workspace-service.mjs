@@ -95,11 +95,12 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
         return
       }
       if (!response.ok) throw new Error(`file ${entry.path}: ${response.status}`)
-      await fs.promises.writeFile(abs, Readable.fromWeb(response.body))
+      const hash = createHash('sha256')
+      await fs.promises.writeFile(abs, hashing(Readable.fromWeb(response.body), hash))
       await fs.promises.chmod(abs, entry.mode)
       // The time it was last changed, not the time of this restore: tools and the file list compare it.
       if (entry.mtimeMs) await fs.promises.utimes(abs, new Date(), new Date(entry.mtimeMs))
-      remember(entry.path, { ...seen(await fs.promises.stat(abs)), version: entry.version })
+      remember(entry.path, { ...seen(await fs.promises.stat(abs)), version: entry.version, digest: hash.digest('hex') })
     })
     return missing
   }
@@ -129,9 +130,8 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   const place = (rel, entry) => `${STORE}/${held(rel, entry) ? 'held' : 'files'}/${urlPath(rel)}${entry.kind === 'dir' ? '/' : ''}`
   const keyOf = (rel, entry) => (entry.kind === 'dir' ? `${rel}/` : rel)
 
-  // The first `size` bytes of the file at `rel`, each added to `hash` as it is read.
-  async function* hashing(rel, size, hash) {
-    for await (const chunk of fs.createReadStream(path.join(WORKSPACE, rel), { end: size - 1 })) {
+  async function* hashing(stream, hash) {
+    for await (const chunk of stream) {
       hash.update(chunk)
       yield chunk
     }
@@ -139,7 +139,9 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
 
   async function hashOf(rel, size) {
     const hash = createHash('sha256')
-    for await (const chunk of fs.createReadStream(path.join(WORKSPACE, rel), { end: size - 1 })) hash.update(chunk)
+    if (size > 0) {
+      for await (const chunk of fs.createReadStream(path.join(WORKSPACE, rel), { end: size - 1 })) hash.update(chunk)
+    }
     return hash.digest('hex')
   }
 
@@ -156,7 +158,10 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       request.headers['x-content-length'] = String(entry.size)
       // Only the bytes the look found, streamed: a file that is added to meanwhile (a session's
       // transcript) is saved as it was, and whole with the next batch.
-      if (entry.size > 0) Object.assign(request, { body: Readable.toWeb(Readable.from(hashing(rel, entry.size, sent))), duplex: 'half' })
+      if (entry.size > 0) {
+        const stream = fs.createReadStream(path.join(WORKSPACE, rel), { end: entry.size - 1 })
+        Object.assign(request, { body: Readable.toWeb(Readable.from(hashing(stream, sent))), duplex: 'half' })
+      }
     }
     const response = await fetch(place(rel, entry), { method: 'PUT', ...request })
     await response.body?.cancel()
@@ -178,13 +183,29 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       // one tick of the file system's clock keeps every stat field, so the bytes are compared too.
       const now = await fs.promises.stat(path.join(WORKSPACE, rel)).catch(() => null)
       if (!now?.isFile() || !unchanged(entry, seen(now))) return 'changed'
-      if (entry.size > 0 && (await hashOf(rel, entry.size)) !== sent.digest('hex')) return 'changed'
+      const digest = sent.digest('hex')
+      if (entry.size > 0 && (await hashOf(rel, entry.size)) !== digest) return 'changed'
+      return { version: response.headers.get('x-version') ?? undefined, digest }
     }
     return { version: response.headers.get('x-version') ?? undefined }
   }
 
-  // Removes saved entries from the store, each the version this container saw, and holds the removal of a cold file.
-  async function remove(entries) {
+  async function postRemovals(keys, afterExit = false) {
+    const response = await fetch(`${STORE}/remove`, { method: 'POST', body: JSON.stringify({ entries: keys, afterExit }) })
+    await response.body?.cancel()
+    if (!response.ok) throw new Error(`removing saved files: ${response.status}`)
+  }
+
+  // Removes the version this container saw. A cold source stays until the container exits.
+  async function remove(entries, afterExit = false) {
+    if (afterExit) {
+      // Record the whole group before any of its sources can disappear, including cold sources.
+      const group = entries.map(([rel, entry]) => ({
+        key: keyOf(rel, entry),
+        version: held(rel, entry) ? undefined : entry.version,
+      }))
+      return postRemovals(group, true)
+    }
     const keys = []
     await inPool(entries, async ([rel, entry]) => {
       if (!held(rel, entry)) return keys.push({ key: keyOf(rel, entry), version: entry.version })
@@ -193,30 +214,55 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       if (!response.ok) throw new Error(`holding the removal of ${rel}: ${response.status}`)
     })
     for (let i = 0; i < keys.length; i += REMOVE_BATCH) {
-      const response = await fetch(`${STORE}/remove`, { method: 'POST', body: JSON.stringify({ entries: keys.slice(i, i + REMOVE_BATCH) }) })
-      await response.body?.cancel()
-      if (!response.ok) throw new Error(`removing saved files: ${response.status}`)
+      await postRemovals(keys.slice(i, i + REMOVE_BATCH))
     }
   }
 
-  // A file that left one path and shows at another with the same inode, size, time and mode was
-  // moved there. Each move's new path is one to store and its old path one that is gone, and the
-  // saved entry it has there gives the version the store holds.
+  // A matching stat finds a possible rename. A rewrite can keep every one of those fields.
   const moveId = (entry) => `${entry.ino}:${entry.size}:${entry.mtimeMs}:${entry.mode}`
-  function findMoves(stores, gone) {
+  function hasLeafAbove(rel, isLeaf) {
+    for (let above = parent(rel); above; above = parent(above)) if (isLeaf(above)) return true
+    return false
+  }
+  const hiddenOnRestore = (rel) => hasLeafAbove(rel, (above) => replaced.has(above))
+
+  async function findMoves(stores, gone) {
     const left = new Map()
     for (const [rel, entry] of gone) if (entry.kind === 'file' && entry.version && !left.has(moveId(entry))) left.set(moveId(entry), rel)
-    const moves = []
+    const candidates = []
     for (const [to, entry] of stores) {
       const from = entry.kind === 'file' ? left.get(moveId(entry)) : undefined
       // A path whose object the container reads (a cold file) is changed only once it has exited.
-      if (from === undefined || cold.has(to)) continue
+      // Under a replacing folder the normal PUT copies the file first. Its source can leave
+      // only after the old leaf above that copy has been removed (saveBatch).
+      if (from === undefined || cold.has(to) || hiddenOnRestore(to)) continue
       const before = saved.get(to)
       if (before && (before.kind !== 'file' || !before.version)) continue
       left.delete(moveId(entry))
-      moves.push({ from, to, entry, toVersion: before?.version ?? null })
+      candidates.push({ from, to, entry, toVersion: before?.version ?? null })
     }
-    return moves
+    const verified = new Set()
+    await inPool(candidates, async (candidate) => {
+      const source = saved.get(candidate.from)
+      if (!source.digest) {
+        // A cold restore deliberately read no bytes. Read the source only on an actual candidate.
+        const response = await fetch(`${STORE}/files/${urlPath(candidate.from)}`)
+        if (response.status === 404) {
+          await response.body?.cancel()
+          return
+        }
+        if (!response.ok) throw new Error(`reading moved file ${candidate.from}: ${response.status}`)
+        const hash = createHash('sha256')
+        for await (const chunk of response.body) hash.update(chunk)
+        source.digest = hash.digest('hex')
+      }
+      try {
+        if (await hashOf(candidate.to, candidate.entry.size) === source.digest) verified.add(candidate)
+      } catch (error) {
+        if (!GONE_CODES.has(error.code)) throw error
+      }
+    })
+    return candidates.filter((candidate) => verified.has(candidate))
   }
 
   // Moves saved files in the store, with no upload: the agent's object copies each to its new path
@@ -243,9 +289,10 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
         if (!result?.version) return
         stores.delete(to)
         gone.delete(from)
+        const digest = saved.get(from).digest
         saved.delete(from)
         refused.delete(to)
-        remember(to, { ...entry, version: result.version })
+        remember(to, { ...entry, version: result.version, digest })
         moved++
       })
     }
@@ -274,8 +321,17 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     const gone = new Map()
     // Paths of entries that were to replace saved ones and have left the workspace themselves.
     const vacated = new Set()
-    for (const rel of paths) {
+    let fullLook
+    for (const rel of paths.includes('') ? [''] : paths) {
       const now = await scan(WORKSPACE, EXCLUDED, rel)
+      const previous = savedAt(rel)
+      // A watch can name just the old path of a move, or one child of a replacing folder.
+      // Find both ends and all siblings before deciding which saved entries may be removed.
+      if (rel && (replaced.size || hasLeafAbove(rel, (p) => saved.has(p) && saved.get(p).kind !== 'dir') ||
+        [...previous].some(([p, entry]) => !now.has(p) || (entry.kind === 'dir') !== (now.get(p).kind === 'dir')))) {
+        return saveBatch([''], again)
+      }
+      if (!rel) fullLook = now
       const inLook = (p) => !rel || p === rel || p.startsWith(`${rel}/`)
       for (const { by } of replaced.values()) if (!now.has(by) && inLook(by)) vacated.add(by)
       // A path the store refused that has left the workspace keeps no replacement waiting.
@@ -286,7 +342,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
         return null
       }
       for (const [p, entry] of now) if (!unchanged(saved.get(p), entry) && !unchanged(refused.get(p), entry)) stores.set(p, entry)
-      for (const [p, entry] of [...savedAt(rel)]) {
+      for (const [p, entry] of [...previous]) {
         const current = now.get(p)
         // Stored again at the same key, or as it was.
         if (current && (current.kind === 'dir') === (entry.kind === 'dir')) continue
@@ -312,7 +368,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     }
     // Found gone by the look at its own path, and in the way by a look above it: it waits.
     for (const { rel, entry } of replaced.values()) if (gone.get(rel) === entry) gone.delete(rel)
-    let stored = await move(findMoves(stores, gone), stores, gone)
+    let stored = await move(await findMoves(stores, gone), stores, gone)
     let changed = 0
     await inPool([...stores], async ([rel, entry]) => {
       // A file removed since the look, or with a folder or a file in its way now, is saved as it is with the next batch.
@@ -325,7 +381,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       refused.delete(rel)
       // Stored again at a key that waited to be removed: it stays.
       replaced.delete(keyOf(rel, entry))
-      remember(rel, { ...entry, version: outcome.version })
+      remember(rel, { ...entry, ...outcome })
       stored++
     })
     // What a stored entry replaced leaves the store now, and so does what waited for an entry that
@@ -340,22 +396,66 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     const fileId = (entry) => `${entry.ino}:${entry.size}:${entry.mtimeMs}`
     const refusedFiles = new Set([...refused.values()].filter((entry) => entry.kind === 'file').map(fileId))
     const onlyCopy = (entry) => entry.kind === 'file' && refusedFiles.has(fileId(entry))
-    const obsolete = [...replaced.values()].filter(({ entry, by }) => !onlyCopy(entry) && ((saved.has(by) && !incomplete(by)) || vacated.has(by)))
-    await remove(obsolete.map(({ rel, entry }) => [rel, entry]))
-    for (const { rel, entry } of obsolete) replaced.delete(keyOf(rel, entry))
+    // Restore discards children under a surviving leaf. A file moved under one still needs
+    // its source, including when its bytes changed or a retry already uploaded the child.
+    const hiddenSources = () => {
+      const inodes = new Map()
+      if (!replaced.size || !fullLook) return inodes
+      for (const [rel, file] of fullLook) {
+        if (file.kind !== 'file') continue
+        for (let above = parent(rel); above; above = parent(above)) {
+          if (!replaced.has(above)) continue
+          if (!inodes.has(file.ino)) inodes.set(file.ino, new Set())
+          inodes.get(file.ino).add(above)
+        }
+      }
+      return inodes
+    }
+    let removed = 0
+    // Removing one blocking leaf can make another source safe to remove. Commit that leaf
+    // first, in its own completed removal, so replay after an interruption has the same order.
+    while (replaced.size) {
+      const hidden = hiddenSources()
+      const ready = [...replaced.values()].filter(({ entry, by }) =>
+        !onlyCopy(entry) && ((saved.has(by) && !incomplete(by)) || vacated.has(by)))
+      let obsolete = ready.filter(({ rel, entry }) => {
+        const blockers = hidden.get(entry.ino)
+        // A file moved below its own old path becomes visible in the same deletion.
+        return !blockers || (blockers.size === 1 && blockers.has(rel))
+      })
+      const afterExit = obsolete.length === 0
+      if (afterExit) {
+        // Two files can move under each other's replacing folders. Commit a closed group as
+        // one durable decision. Its jobs all run before restore lists a single file.
+        const group = new Map(ready.map((replacement) => [replacement.rel, replacement]))
+        let size
+        do {
+          size = group.size
+          for (const [rel, { entry }] of group) {
+            if ([...(hidden.get(entry.ino) ?? [])].some((blocker) => !group.has(blocker))) group.delete(rel)
+          }
+        } while (group.size < size)
+        obsolete = [...group.values()]
+        if (!obsolete.length) break
+      }
+      await remove(obsolete.map(({ rel, entry }) => [rel, entry]), afterExit)
+      for (const { rel, entry } of obsolete) replaced.delete(keyOf(rel, entry))
+      removed += obsolete.length
+    }
     // A file that changed while it was uploaded is saved with the next batch, and so is what left
     // the workspace: the file may be one that moved from there.
     if (changed > 0) {
       for (const rel of gone.keys()) again(rel)
-      return { stored, removed: obsolete.length }
+      return { stored, removed }
     }
     // A file kept as the only copy stays saved, so a later look finds it gone again and removes it
     // once no refused entry is that file, or replaces it when something takes its path.
-    const removable = [...gone].filter(([, entry]) => !onlyCopy(entry))
-    if (removable.length < gone.size) console.error(`[cf-workspace-server] kept ${gone.size - removable.length} removed files in the store: each moved to a path the store cannot hold`)
+    const hidden = hiddenSources()
+    const removable = [...gone].filter(([, entry]) => !onlyCopy(entry) && !hidden.has(entry.ino))
+    if (removable.length < gone.size) console.error(`[cf-workspace-server] kept ${gone.size - removable.length} removed files whose new paths cannot be restored yet`)
     await remove(removable)
     for (const [rel] of removable) saved.delete(rel)
-    return { stored, removed: obsolete.length + removable.length }
+    return { stored, removed: removed + removable.length }
   }
 
   // Saves each change a moment after it happens, so a crash loses seconds of work. Batches go one at a time.
