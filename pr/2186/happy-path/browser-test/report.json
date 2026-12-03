@@ -1,23 +1,23 @@
 {
   "storyId": "browser-test",
   "passed": true,
-  "reason": "Sent the browser-task prompt to agent QA-20261125-082114-q9pu and verified the reply reports the example.com page title as \"Example Domain\".",
+  "reason": "Sent a browser task to agent QA-20261202-024136-i5t5 and checked that the reply reports the example.com page title as \"Example Domain\".",
   "steps": [
-    "Step 1: Navigated to http://localhost:47891 — Gamut home page loaded, sidebar listed QA-20261125-082114-q9pu and QA-20261125-082113-5dr0. Screenshot step1-home.png taken.",
-    "Step 2: Clicked the QA-20261125-082114-q9pu entry in the sidebar — agent page opened at /agents/qa-20261125-082114-q9pu-wa5swy6p5r with an empty message composer.",
-    "Step 3: Typed \"Open a browser and go to https://example.com. Tell me the page title.\" and clicked Send — a session \"Check Example.com Page Title\" was created, the message appeared in the chat, and the agent showed \"Working...\" with a ToolSearch tool card. Screenshot step3-message-sent.png taken.",
-    "Step 4: Waited for the text \"Example Domain\" (180s limit) — it appeared well within the limit. The agent status changed from working to idle.",
-    "Step 5: Response reads \"The page title of https://example.com is \"Example Domain\". I've closed the browser.\" The \"Worked for 7s · 3 tool calls · 164,183 tokens\" summary was shown above it. Screenshot step5-response.png taken."
+    "Navigated to http://localhost:47891 — Gamut home loaded; the QA-20261202-024136-i5t5 agent is listed in the sidebar.",
+    "Clicked QA-20261202-024136-i5t5 in the sidebar — agent page opened at /agents/qa-20261202-024136-i5t5-8ok4sh3xhn with an empty chat input.",
+    "Typed \"Open a browser and go to https://example.com. Tell me the page title.\" into the message box and sent it — a new session \"Check Example.com Page Title\" opened, showing \"Working...\" and the sidebar entry changed to \"Working on…\".",
+    "Waited for the response (wait limit 3 minutes) — the reply appeared after about 5s of work (\"Worked for 5s · 3 tool calls · 165,251 tokens\"), and the agent returned to idle.",
+    "Verified the response and took a screenshot — the reply reads: \"The page title at https://example.com is \"Example Domain\". I've closed the browser.\" The text \"Example Domain\" is present, so the check passes."
   ],
   "bugs": [],
-  "durationMs": 71416,
-  "sessionId": "cc694bbb-bad3-40a5-b342-c25e9f28c393",
+  "durationMs": 73615,
+  "sessionId": "dca44613-81fe-4861-aac9-1be4b19f22a2",
   "cost": {
-    "inputTokens": 8236,
-    "outputTokens": 5473,
-    "cacheCreationTokens": 49455,
-    "cacheReadTokens": 619690,
+    "inputTokens": 8414,
+    "outputTokens": 4696,
+    "cacheCreationTokens": 76276,
+    "cacheReadTokens": 764169,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.159389
+    "totalCostUsd": 0.203656
   }
 }
