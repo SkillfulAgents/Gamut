@@ -1,12 +1,12 @@
-import { useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Brain, Folder, Loader2, X } from 'lucide-react'
 import { useAgents } from '@renderer/hooks/use-agents'
 import { useSkillsets } from '@renderer/hooks/use-skillsets'
-import { usePreparedDriveHealth, type useTeamBrainSetup } from '@renderer/hooks/use-team-brain-setup'
+import { newGamutDriveSchema, usePreparedDriveHealth, type useTeamBrainSetup } from '@renderer/hooks/use-team-brain-setup'
 import { Button } from '@renderer/components/ui/button'
 import { volumeSetupRegistry } from '@renderer/components/volumes/volume-setup-registry'
 import { parseVolumeSource, type VolumeSetupDefinition } from '@renderer/components/volumes/volume-setup'
-import { VolumeEveryoneOnlyContext, VolumeSetupFooterContext, type VolumeSetupFooterProps } from '@renderer/components/volumes/volume-setup-layout'
+import { VolumeEveryoneOnlyContext, VolumeHostedSetupContext, VolumeSetupFooterContext, type VolumeSetupFooterProps } from '@renderer/components/volumes/volume-setup-layout'
 import { volumeDetailsSchema, type VolumeDetails } from '@renderer/components/volumes/volume-details-schema'
 import { DEFAULT_PUBLIC_SKILLSET } from '@shared/lib/skillset-provider/default-public-skillset'
 import { cn } from '@shared/lib/utils/cn'
@@ -18,6 +18,7 @@ import { TeamBrainSourceIcon } from './team-brain-source-icon'
 import { LocationChoices, ScheduleChoices } from './team-brain-choices'
 import { teamBrainLocation } from './team-brain-locations'
 import { AgentAccessList, EveryAgentRow } from './team-brain-agent-access'
+import { TeamBrainDriveScreen } from './team-brain-drive-screen'
 
 /** The rail's names for each step. */
 const STEP_LABELS: Record<TeamBrainStep, string> = {
@@ -179,6 +180,9 @@ function StepPanel({
   )
 }
 
+/** Team Brain's own Gamut drive screen, and its drive named by the host. */
+const HOSTED = { GamutDriveScreen: TeamBrainDriveScreen }
+
 // ── 01 Where it lives ────────────────────────────────────────────────────────
 
 /**
@@ -220,12 +224,15 @@ function LocationStep({ setup, nav }: { setup: TeamBrainSetupActions; nav: StepN
   const save = async (config: unknown, values: VolumeDetails) => {
     if (!drive || isSaving) return
     setError(null)
-    const details = volumeDetailsSchema.safeParse(values)
+    // Team Brain names its drive, whatever a set-up filled in from the folder it picked: there is no Name field to fix.
+    const details = volumeDetailsSchema.safeParse({ ...values, name: 'Team Brain' })
     if (!details.success) { setError(details.error.issues[0].message); return }
     setIsSaving(true)
     try {
+      const asked = drive.definition.type === 'platform' ? newGamutDriveSchema.safeParse(config) : null
+      const source = asked?.success ? { type: 'platform' as const, ...asked.data } : parseVolumeSource(drive.definition, config)
       // False when the window now shows another admin's set-up instead.
-      if (!(await setup.prepare(parseVolumeSource(drive.definition, config), details.data))) return
+      if (!(await setup.prepare(source, details.data))) return
       setDrive(null)
       nav.next()
     } catch (err) {
@@ -243,6 +250,7 @@ function LocationStep({ setup, nav }: { setup: TeamBrainSetupActions; nav: StepN
         <VolumeSetupFooterContext.Provider value={DriveSetupFooter}>
           {/* Every member gets Team Brain, so every member must be able to read its drive. */}
           <VolumeEveryoneOnlyContext.Provider value>
+          <VolumeHostedSetupContext.Provider value={HOSTED}>
           <Setup
             initialConfig={drive.config}
             initialDetails={{ name: 'Team Brain', visibility: 'public' }}
@@ -254,6 +262,7 @@ function LocationStep({ setup, nav }: { setup: TeamBrainSetupActions; nav: StepN
             clearError={() => setError(null)}
             attachToAgent
           />
+          </VolumeHostedSetupContext.Provider>
           </VolumeEveryoneOnlyContext.Provider>
         </VolumeSetupFooterContext.Provider>
       </div>
@@ -312,12 +321,32 @@ function DriveSetupFooter({ onBack, isSaving, disabled, submitLabel }: VolumeSet
             Back
           </button>
         )}
-        <button type="submit" className={PRIMARY} disabled={disabled || isSaving} data-testid="team-brain-drive-submit">
-          {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-          {submitLabel}
+        {/* Not disabled while saving, so focus stays on it: the save itself ignores a second press. */}
+        <button type="submit" className={cn(PRIMARY, 'aria-disabled:pointer-events-none aria-disabled:opacity-50')} disabled={disabled} aria-disabled={isSaving}
+          onClick={event => { if (isSaving) event.preventDefault() }} onKeyDown={event => { if (event.key === 'Enter' && event.repeat) event.preventDefault() }}
+          data-testid="team-brain-drive-submit">
+          <FittedLabel label={submitLabel} busy={isSaving} />
         </button>
       </footer>
     </>
+  )
+}
+
+/**
+ * A button label, with its spinner while busy, whose box grows or shrinks to the new label instead of snapping, while the new label fades in. Its
+ * width follows the text, so it is measured and set, as a CSS width transition cannot follow content on its own.
+ */
+function FittedLabel({ label, busy }: { label: string; busy: boolean }) {
+  const textRef = useRef<HTMLSpanElement>(null)
+  const [width, setWidth] = useState<number>()
+  useLayoutEffect(() => { setWidth(textRef.current?.offsetWidth) }, [label, busy])
+  return (
+    <span className="inline-block overflow-hidden whitespace-nowrap transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none" style={{ width }}>
+      <span ref={textRef} key={label} className="inline-flex items-center gap-1 duration-200 animate-in fade-in motion-reduce:animate-none">
+        {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+        {label}
+      </span>
+    </span>
   )
 }
 
