@@ -19,11 +19,15 @@ export interface TeamBrainLocation {
 const DESCRIPTIONS: Partial<Record<TeamBrainLocationId, string>> = {
   googledrive: 'A Team Brain folder in My Drive or a shared drive.',
   dropbox: 'A Team Brain folder in your Dropbox.',
+  platform: 'Shared with your whole workspace. Nothing to connect.',
 }
 
 /** Where most teams already keep shared files, offered first; every other drive follows in the drives' own order. */
 const FIRST: readonly TeamBrainLocationId[] = ['googledrive', 'dropbox']
 const rank = (id: TeamBrainLocationId) => (FIRST.includes(id) ? FIRST.indexOf(id) : FIRST.length)
+
+/** The home set-up recommends: shared with the whole workspace, nothing to connect. */
+export const RECOMMENDED_LOCATION: TeamBrainLocationId = 'platform'
 
 export const TEAM_BRAIN_LOCATIONS: readonly TeamBrainLocation[] = Object.values(volumeSetupRegistry)
   .toSorted((a, b) => rank(a.type) - rank(b.type))

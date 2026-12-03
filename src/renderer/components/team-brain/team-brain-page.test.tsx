@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { VolumeSetupProps } from '@renderer/components/volumes/volume-setup'
@@ -372,20 +373,63 @@ describe('TeamBrainPage', () => {
     app.agentsPending = false
   })
 
-  it('opens on the pitch, and Set up opens the window at where it lives with nothing chosen', async () => {
+  it('opens on the pitch, and Set up opens the window at where it lives with Gamut drive chosen', async () => {
     render(<TeamBrainPage />)
     expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('One source of truth for every agent.')
 
     await userEvent.click(screen.getByTestId('team-brain-start'))
     expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'location')
-    // Every drive type the drives offer, Google Drive and Dropbox first, then the rest in the drives' own order.
+    // Gamut drive first, then Google Drive and Dropbox, then the rest in the drives' own order. A browser leaves out Local folder.
     const homes = screen.getAllByTestId(/^team-brain-location-/)
-    const rest = Object.values(volumeSetupRegistry).map((drive) => drive.type).filter((id) => id !== 'googledrive' && id !== 'dropbox')
-    expect(homes.map((home) => home.dataset.testid)).toEqual(['googledrive', 'dropbox', ...rest].map((id) => `team-brain-location-${id}`))
-    for (const home of homes) expect(home).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByTestId('team-brain-next')).toBeDisabled()
+    const rest = Object.values(volumeSetupRegistry).map((drive) => drive.type).filter((id) => !['platform', 'googledrive', 'dropbox', 'local'].includes(id))
+    expect(homes.map((home) => home.dataset.testid)).toEqual(['platform', 'googledrive', 'dropbox', ...rest].map((id) => `team-brain-location-${id}`))
+    expect(homes.filter((home) => home.getAttribute('aria-checked') === 'true').map((home) => home.dataset.testid)).toEqual(['team-brain-location-platform'])
+    expect(screen.getByTestId('team-brain-next')).toHaveTextContent('Next: Set up Gamut drive')
+    // Focus starts on Next, not the dialog's Close, so Enter takes Gamut drive.
+    await waitFor(() => expect(screen.getByTestId('team-brain-next')).toHaveFocus())
     // Opening the window claims nothing.
     expect(app.calls).toEqual([])
+  })
+
+  it('keeps a stored home this window cannot use, so a resumed set-up still shows its choice', async () => {
+    leftAt({ ...SAVED, location: 'local', step: 'location' })
+    render(<TeamBrainPage />)
+    await userEvent.click(await screen.findByTestId('team-brain-resume'))
+    expect(screen.getByTestId('team-brain-location-local')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('team-brain-location-local')).toHaveTextContent('Desktop app only')
+  })
+
+  it('starts each later step on Next, so Enter goes on one step per press (also when effects run twice)', async () => {
+    leftAt({ ...SAVED, step: 'agents' })
+    render(<StrictMode><TeamBrainPage /></StrictMode>)
+    await userEvent.click(await screen.findByTestId('team-brain-resume'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-next')).toHaveFocus())
+    expect(fireEvent.keyDown(screen.getByTestId('team-brain-next'), { key: 'Enter', repeat: true })).toBe(false)
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'schedule'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-next')).toHaveFocus())
+  })
+
+  it('moves to Start chat once the drive has copied, unless focus was moved meanwhile', async () => {
+    app.health = 'preparing'
+    leftAt({ ...SAVED, step: 'schedule' })
+    const page = render(<TeamBrainPage />)
+    await userEvent.click(await screen.findByTestId('team-brain-resume'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-next')).toHaveFocus())
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByTestId('team-brain-start-chat')).toBeDisabled())
+    app.health = 'ok'
+    page.rerender(<TeamBrainPage />)
+    await waitFor(() => expect(screen.getByTestId('team-brain-start-chat')).toHaveFocus())
+
+    // Someone who went to Close while it copied keeps Close.
+    app.health = 'preparing'
+    page.rerender(<TeamBrainPage />)
+    screen.getByTestId('team-brain-cancel').focus()
+    app.health = 'ok'
+    page.rerender(<TeamBrainPage />)
+    await waitFor(() => expect(screen.getByTestId('team-brain-start-chat')).toBeEnabled())
+    expect(screen.getByTestId('team-brain-cancel')).toHaveFocus()
   })
 
   it('claims before it makes anything, records the agent and the drive as each is made, and saves choices as they change', async () => {

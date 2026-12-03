@@ -2,7 +2,7 @@ import { CalendarDays, Clock, Sunrise, type LucideIcon } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
 import { TEAM_BRAIN_SCHEDULES, type TeamBrainLocationId, type TeamBrainSchedule } from '@shared/lib/config/team-brain-schema'
 import { SCHEDULE_LABELS } from '@renderer/lib/team-brain/team-brain-format'
-import { TEAM_BRAIN_LOCATIONS, type TeamBrainLocation } from './team-brain-locations'
+import { RECOMMENDED_LOCATION, TEAM_BRAIN_LOCATIONS, type TeamBrainLocation } from './team-brain-locations'
 
 /**
  * The two rigid set-up questions, where Team Brain lives and how often it
@@ -61,57 +61,68 @@ export function Recommended() {
   return <span className="shrink-0 rounded-[5px] bg-brand/10 px-1.5 py-0.5 text-[11px] font-medium text-brand">Recommended</span>
 }
 
-/** Where Team Brain lives: every drive type it can use. */
+/**
+ * Where Team Brain lives. The recommended home is one large card; every other home this window can use sits below in
+ * a compact group. A home this window cannot use is left out, unless it is the set-up's stored choice.
+ */
 export function LocationChoices({
   value,
+  stored,
   onChoose,
   disabled,
 }: {
   value: TeamBrainLocationId | null
+  /** The set-up's saved home, kept on screen even where this window cannot use it. */
+  stored?: TeamBrainLocationId | null
   onChoose: (id: TeamBrainLocationId) => void
   disabled?: boolean
 }) {
+  const shown = TEAM_BRAIN_LOCATIONS.filter((location) => location.isAvailable() || location.id === stored)
+  const recommended = shown.find((location) => location.id === RECOMMENDED_LOCATION)
+  const others = shown.filter((location) => location.id !== RECOMMENDED_LOCATION)
   const choose = (location: TeamBrainLocation) => {
     if (disabled || !location.isAvailable()) return
     onChoose(location.id)
   }
+  const card = (location: TeamBrainLocation, large: boolean) => {
+    const on = value === location.id
+    const available = location.isAvailable()
+    return (
+      <button
+        key={location.id}
+        type="button"
+        role="radio"
+        aria-checked={on}
+        disabled={!available || (disabled && !on)}
+        title={available ? location.description : location.unavailableReason}
+        onClick={() => choose(location)}
+        data-testid={`team-brain-location-${location.id}`}
+        className={cn(CHOICE, on ? CHOICE_ON : CHOICE_OFF, large ? 'flex w-full items-center gap-4 p-5' : 'flex items-center gap-3 px-3.5 py-3')}
+      >
+        <location.Icon className={large ? 'size-10 shrink-0' : 'size-5 shrink-0'} />
+        <span className="min-w-0 flex-1">
+          <span className={large ? 'flex items-center gap-2 text-[15px] font-medium' : 'block text-[13px] font-medium'}>
+            {location.name}
+            {large && <Recommended />}
+          </span>
+          {large && <span className="mt-1 block text-[12px]/4 text-muted-foreground">{location.description}</span>}
+          {!available && <span className="block text-[12px] text-muted-foreground">Desktop app only</span>}
+        </span>
+        <RadioDot checked={on} />
+      </button>
+    )
+  }
 
   return (
-    <>
-      <div
-        role="radiogroup"
-        aria-label="Where it lives"
-        className="grid grid-cols-2 gap-3"
-      >
-        {TEAM_BRAIN_LOCATIONS.map((location) => {
-          const Icon = location.Icon
-          const on = value === location.id
-          const available = location.isAvailable()
-          return (
-            <button
-              key={location.id}
-              type="button"
-              role="radio"
-              aria-checked={on}
-              disabled={!available || (disabled && !on)}
-              title={available ? location.description : location.unavailableReason}
-              onClick={() => choose(location)}
-              data-testid={`team-brain-location-${location.id}`}
-              className={cn(CHOICE, on ? CHOICE_ON : CHOICE_OFF, 'flex min-h-[92px] flex-col justify-between gap-3 p-4')}
-            >
-              <span className="flex w-full items-start justify-between">
-                <Icon className="size-6" />
-                <RadioDot checked={on} />
-              </span>
-              <span className="block text-[14px]/5 font-medium">
-                {location.name}
-                {!available && <span className="block text-[12px] font-normal text-muted-foreground">Desktop app only</span>}
-              </span>
-            </button>
-          )
-        })}
-      </div>
-    </>
+    <div role="radiogroup" aria-label="Where it lives">
+      {recommended && card(recommended, true)}
+      {others.length > 0 && (
+        <>
+          <p className="mb-2 mt-6 text-[12px] font-medium text-muted-foreground">Other storage</p>
+          <div className="grid grid-cols-2 gap-2">{others.map((location) => card(location, false))}</div>
+        </>
+      )}
+    </div>
   )
 }
 

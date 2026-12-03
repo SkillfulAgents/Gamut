@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Brain, Folder, Loader2, X } from 'lucide-react'
 import { useAgents } from '@renderer/hooks/use-agents'
 import { useSkillsets } from '@renderer/hooks/use-skillsets'
@@ -16,7 +16,7 @@ import type { TeamBrainSourceId } from '@renderer/lib/team-brain/team-brain-sche
 import { TEAM_BRAIN_STEPS, type TeamBrainLocationId, type TeamBrainStep } from '@shared/lib/config/team-brain-schema'
 import { TeamBrainSourceIcon } from './team-brain-source-icon'
 import { LocationChoices, ScheduleChoices } from './team-brain-choices'
-import { teamBrainLocation } from './team-brain-locations'
+import { RECOMMENDED_LOCATION, teamBrainLocation } from './team-brain-locations'
 import { AgentAccessList, EveryAgentRow } from './team-brain-agent-access'
 import { TeamBrainDriveScreen } from './team-brain-drive-screen'
 
@@ -127,6 +127,9 @@ export function TeamBrainOnboarding({ open, setup }: { open: boolean; setup: Tea
   )
 }
 
+/** A held Enter repeats keydown, and a button clicks on each: one press moves one step. */
+const ignoreRepeat = (event: { key: string; repeat: boolean; preventDefault: () => void }) => { if (event.repeat && event.key === 'Enter') event.preventDefault() }
+
 // ── Pieces ───────────────────────────────────────────────────────────────────
 
 type TeamBrainSetupActions = ReturnType<typeof useTeamBrainSetup>
@@ -156,6 +159,23 @@ function StepPanel({
   back?: () => void
   next?: { label: string; onClick: () => void; disabled?: boolean; testId?: string }
 }) {
+  const nextRef = useRef<HTMLButtonElement>(null)
+  const arrived = useRef(false)
+  const nextDisabled = next?.disabled
+  // Each step starts on Next, over the dialog's own pick (Close). Next that comes on later (a drive done copying)
+  // takes focus only if nothing else holds it, so someone who moved to a toggle or Close keeps it.
+  useEffect(() => {
+    const first = !arrived.current
+    const timer = setTimeout(() => {
+      // Set inside the timer: a cleanup before it runs (StrictMode, a quick change) runs the arrival again.
+      arrived.current = true
+      const active = document.activeElement
+      const nowhere = !active || active === document.body || active.getAttribute('role') === 'dialog'
+      if (!nextDisabled && (first || nowhere)) nextRef.current?.focus()
+    })
+    return () => clearTimeout(timer)
+  }, [nextDisabled])
+
   return (
     <>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pb-8 pt-11 sm:px-[52px]">
@@ -171,7 +191,7 @@ function StepPanel({
           </button>
         )}
         {next && (
-          <button type="button" className={PRIMARY} onClick={next.onClick} disabled={next.disabled} data-testid={next.testId ?? 'team-brain-next'}>
+          <button ref={nextRef} type="button" className={PRIMARY} onClick={next.onClick} onKeyDown={ignoreRepeat} disabled={next.disabled} data-testid={next.testId ?? 'team-brain-next'}>
             {next.label}
           </button>
         )}
@@ -190,7 +210,9 @@ const HOSTED = { GamutDriveScreen: TeamBrainDriveScreen }
  * Team Brain there. Back on this step with the prepared home still chosen, Next goes straight on.
  */
 function LocationStep({ setup, nav }: { setup: TeamBrainSetupActions; nav: StepNav }) {
-  const [picked, setPicked] = useState<TeamBrainLocationId | null>(setup.setup?.location ?? null)
+  const [picked, setPicked] = useState<TeamBrainLocationId | null>(null)
+  // A saved home wins; otherwise the recommended one.
+  const chosen = picked ?? setup.setup?.location ?? RECOMMENDED_LOCATION
   const [drive, setDrive] = useState<{ definition: VolumeSetupDefinition; config: unknown } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
@@ -270,7 +292,7 @@ function LocationStep({ setup, nav }: { setup: TeamBrainSetupActions; nav: StepN
   }
 
   // Step 1 is done only while the set-up's agent holds its drive: one deleted since is set up again.
-  const ready = !!setup.prepared && picked === setup.prepared.location
+  const ready = !!setup.prepared && chosen === setup.prepared.location
   // A prepared drive already has its agent, so the skillset check is for a set-up still to install it.
   const unread = !ready && skillsetsUnread
   const missingPublic = !ready && !unread && !!skillsets && !skillsets.some((s) => s.id === DEFAULT_PUBLIC_SKILLSET.id)
@@ -279,12 +301,12 @@ function LocationStep({ setup, nav }: { setup: TeamBrainSetupActions; nav: StepN
       title="Choose where Team Brain knowledge is stored"
       subtitle="Every agent you connect to Team Brain will read and add to the knowledge in this storage. It is possible to migrate later if needed."
       next={{
-        label: ready || !picked ? nav.nextLabel : `Next: Set up ${teamBrainLocation(picked).name}`,
-        disabled: !picked || (!ready && !skillsets) || unread || missingPublic,
-        onClick: () => { if (ready) nav.next(); else if (picked) void choose(picked) },
+        label: ready ? nav.nextLabel : `Next: Set up ${teamBrainLocation(chosen).name}`,
+        disabled: (!ready && !skillsets) || unread || missingPublic,
+        onClick: () => { if (ready) nav.next(); else void choose(chosen) },
       }}
     >
-      <LocationChoices value={picked} onChoose={(id) => { setPicked(id); setError(null) }} />
+      <LocationChoices value={chosen} stored={setup.setup?.location} onChoose={(id) => { setPicked(id); setError(null) }} />
       {unread && (
         <div className="mt-4"><p role="alert" className="text-[13px] text-destructive">Couldn’t read this workspace’s skillsets.</p><Button type="button" variant="ghost" size="sm" onClick={() => void rereadSkillsets()}>Try again</Button></div>
       )}
