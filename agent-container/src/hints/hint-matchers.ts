@@ -1,4 +1,3 @@
-import { launchesDetachedBashJob } from './detached-bash'
 import type { HintToolTrigger, HintTrigger } from './hint-schema'
 
 /** One hook event, reduced to what triggers match on. */
@@ -62,7 +61,6 @@ function compileToolTrigger(trigger: HintToolTrigger): HintMatcher {
   return (input) => {
     if (!('toolName' in input) || input.toolName !== trigger.tool) return false
     const toolInput = (input.toolInput ?? {}) as Record<string, unknown>
-    if (trigger.bash === 'detached' && !launchesDetachedBashJob(toolInput.command)) return false
     return fields.every(([field, matches]) => {
       const raw = toolInput[field]
       // Booleans and numbers compare as text, so `input: { run_in_background: "true" }` works.

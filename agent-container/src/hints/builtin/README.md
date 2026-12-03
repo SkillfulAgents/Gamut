@@ -34,8 +34,6 @@ Globs: `*` matches anything, spaces match any whitespace, and a trailing ` *` me
 
 Set `BUILTIN_HINTS=0` in the container env to turn all built-in hints off. `requires` and `BUILTIN_HINTS` are read once at start.
 
-A Bash trigger can specify `bash: detached` to match a shell background operator, an explicit `disown`, or a direct `setsid -f` / `setsid --fork` launch. It checks the whole command so a later shell `wait` or the `setsid --wait` option can account for the child. It skips ambiguous shell constructs such as here-documents.
-
 Adding a new event touches: `HINT_EVENTS` and the trigger schemas (`hint-schema.ts`), `HintEventInput` and `compileTrigger` (`hint-matchers.ts`), `toHintEventInput` and `createHintHookMatchers` (`hint-hook.ts`), and the `hooks` block in `claude-code.ts`.
 
 ## Writing a hint
