@@ -29,7 +29,6 @@ import { captureException } from '@shared/lib/error-reporting'
 import { containerSnapshotFrom, snapshotStartCommand, type ContainerSnapshot } from '../lib/container-snapshot'
 import { SavedWorkspace, inPool, isSavedKey, type WorkspaceFile, type WorkspaceJob, type WorkspaceMove } from '../lib/saved-workspace'
 import { workspaceMoveSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
-import { convertHashedWorkspace, forgetHashedWorkspace, hasHashedWorkspace } from '../lib/hashed-workspace'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { nearStorage } from '../lib/object-location'
@@ -280,8 +279,6 @@ export class AgentDurableObject extends DurableObject<Env> {
   private jobsDone = false
   // Set once this instance made the jobs table, which it makes on first use.
   private jobsTable = false
-  // Set once this instance found the saved files in the path layout: reads then need not wait (readyToRead).
-  private pathLayout = false
   /** True once this object has run the agent's actor: from then on it may hold live state in memory. */
   private actorBooted = false
   // An actor's cached container status starts as stopped, but the container outlives the actor
@@ -553,27 +550,13 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   async storedEntry(rel: string): Promise<StoredEntry | StoredEntry[] | null> {
-    await this.readyToRead()
+    this.runJobsSoon()
     return this.workspace.entry(rel)
   }
 
   async storedRead(rel: string, range?: ByteRange): Promise<{ size: number; stream: ReadableStream<Uint8Array> } | null> {
-    await this.readyToRead()
-    return this.workspace.read(rel, range)
-  }
-
-  /**
-   * Before a read of the saved files: an agent saved before SUP-1870 is moved to the path layout
-   * first (runJobs), and the read fails while it is not, as a half-moved workspace misses files and
-   * a write based on such a read would lose them. Otherwise the jobs the last container left only start.
-   */
-  private async readyToRead(): Promise<void> {
-    if (!this.pathLayout) {
-      if (hasHashedWorkspace(this.ctx.storage.sql)) await this.withStore(() => this.finishJobs())
-      if (hasHashedWorkspace(this.ctx.storage.sql)) throw new Error(`The saved files of agent ${this.agentName()} are still being moved to the path layout`)
-      this.pathLayout = true
-    }
     this.runJobsSoon()
+    return this.workspace.read(rel, range)
   }
 
   /** False when the agent is running: the write has to go to its container. */
@@ -631,7 +614,6 @@ export class AgentDurableObject extends DurableObject<Env> {
       await this.workspace.purge()
       this.ctx.storage.sql.exec(`DROP TABLE IF EXISTS ${JOBS_TABLE}`)
       this.jobsTable = false
-      forgetHashedWorkspace(this.ctx.storage.sql)
       const { dropObjectSessionIndex } = await import('../lib/object-session-index-storage')
       dropObjectSessionIndex(this.sessionIndexSql())
     })
@@ -940,13 +922,8 @@ export class AgentDurableObject extends DurableObject<Env> {
     })
   }
 
-  /**
-   * Runs the pending jobs in the order they were made, each removed once done. For when no
-   * container reads the saved files. An agent saved in the layout before SUP-1870 is moved to this
-   * one first, once (lib/hashed-workspace.ts).
-   */
+  /** Runs the pending jobs in the order they were made, each removed once done. For when no container reads the saved files. */
   private async runJobs(): Promise<void> {
-    await convertHashedWorkspace(this.ctx.storage.sql, this.env.WORKSPACES, this.ctx.id.toString(), this.workspace)
     const sql = this.jobs()
     type Row = { id: number; key: string; version: string | null; staged: string | null; target: string | null; target_version: string | null }
     for (const { id, key, version, staged, target, target_version } of sql.exec<Row>(`SELECT id, key, version, staged, target, target_version FROM ${JOBS_TABLE} ORDER BY id`).toArray()) {
