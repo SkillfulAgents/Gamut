@@ -1,9 +1,8 @@
-[TEST_FAIL]
-[REASON] Opened the QA-20261203-185917-hcyb agent, confirmed it was idle, sent "Hello! What is 2+2?" and verified the reply contains 4.
-[BUG_FOUND] On the landing page, pressing Enter in the message box (home-message-input) did not send the message. The text stayed in the box until I clicked the Send button. The placeholder reads "Press cmd+enter to send", but the chat view footer shows "↵ Send" / "⇧↵ New line", so the two screens give conflicting keyboard hints. Expected: the keyboard hint matches the actual submit key on both screens. Actual: Enter does not send on the landing page, while the chat view advertises Enter to send.
-[STEP] Step 1: Navigated to http://localhost:47891 — the Gamut app loaded with the sidebar listing "QA-20261203-185917-hcyb" under Your Agents.
-[STEP] Step 2: Clicked the "QA-20261203-185917-hcyb" agent in the sidebar — the agent page opened at /agents/qa-20261203-185917-hcyb-cn8bknmhqx. Screenshot saved as step1-2-agent-clicked.png.
-[STEP] Step 3: Verified agent status — the header shows "idle", which is an accepted status, so this passed.
-[STEP] Step 4: Typed "Hello! What is 2+2?" into the landing message box. Enter did not send it (see bug above). Clicked the Send button — the view navigated to a new session, "Simple Arithmetic Question Check", and the message appeared in the message list.
-[STEP] Step 5: Waited for a response — the reply "2 + 2 = 4." was already present in the message list on the first check after sending, and the status returned to "idle". No extended wait was needed.
-[STEP] Step 6: Verified the response mentions "4" — "2 + 2 = 4." is shown as the assistant reply. Screenshot saved as step4-message-sent.png, which shows the user message and the reply.
+[TEST_PASS]
+[REASON] Ran the agent-chat smoke test on QA-20261203-191042-jly4: open the agent, confirm it is idle, send "Hello! What is 2+2?", and check the reply contains 4.
+[STEP] Step 1 (navigate to http://localhost:47891) — the Gamut home page loaded with the "Your Agents" list showing QA-20261203-191042-yfci and QA-20261203-191042-jly4 (screenshot step1-home.png).
+[STEP] Step 2 (click the QA-20261203-191042-jly4 agent in the sidebar) — the click opened /agents/qa-20261203-191042-jly4-a08ohu8406 with the agent name in the header and the message composer visible.
+[STEP] Step 3 (verify status is running or idle) — the header status indicator reads "idle", so the check passes (screenshot step2-3-agent-idle.png).
+[STEP] Step 4 (send "Hello! What is 2+2?") — typed the text into the landing-page composer and clicked Send. The app created a new session (Basic Arithmetic Question Check) and the user message appeared in the chat.
+[STEP] Step 5 (wait up to 3 minutes for a response) — the assistant reply "2 + 2 = 4." was already in the message list when I checked, so no waiting was needed.
+[STEP] Step 6 (verify the response mentions "4" and take a screenshot) — the reply "2 + 2 = 4." contains 4 (screenshot step6-response.png).
