@@ -27,6 +27,7 @@ const mockFetch = vi.fn()
 vi.stubGlobal('fetch', mockFetch)
 
 import {
+  getConnection,
   getConnectionToken,
   proxyExecute,
   getAccountDisplayName,
@@ -1051,5 +1052,22 @@ describe('getOrCreateAuthConfig', () => {
 
     expect(result.id).toBe('ac_first')
     expect(mockFetch).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('getConnection', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockGetEffectiveComposioApiKey.mockReturnValue('test-api-key')
+  })
+
+  it.each([
+    [' jeremy\n(Datawizz) ', 'jeremy (Datawizz)'],
+    [' \n ', undefined],
+    [7, undefined],
+  ])('reads the account name Composio holds (%j)', async (displayName, expected) => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ id: 'conn-1', status: 'ACTIVE', toolkit: { slug: 'slack' }, state: { val: { displayName } } }) })
+
+    expect((await getConnection('conn-1')).displayName).toBe(expected)
   })
 })

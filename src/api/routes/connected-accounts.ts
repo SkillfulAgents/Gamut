@@ -286,7 +286,7 @@ connectedAccountsRouter.post('/complete', async (c) => {
       return c.json({ error: `Connection status: ${connection.status}` }, 400)
     }
     const serviceProvider = getProvider(toolkitSlug)
-    const fallbackName = serviceProvider?.displayName || toolkit
+    const fallbackName = connection.displayName || serviceProvider?.displayName || toolkit
 
     const named = await nameFinishedGrant(c, accountProvider, connectionId, toolkitSlug, fallbackName, reconnectAccountId)
     if ('error' in named) return c.json({ error: named.error }, 502)
@@ -424,7 +424,7 @@ connectedAccountsRouter.get('/callback', async (c) => {
       )
     }
     const serviceProvider = getProvider(toolkitSlug)
-    const fallbackName = serviceProvider?.displayName || toolkit
+    const fallbackName = connection.displayName || serviceProvider?.displayName || toolkit
 
     const named = await nameFinishedGrant(c, accountProvider, connectionId, toolkitSlug, fallbackName, reconnectAccountId)
     if ('error' in named) {

@@ -190,7 +190,7 @@ class AccountSyncService implements Service {
 
       try {
         const serviceProvider = getProvider(remote.toolkitSlug)
-        const fallbackName = serviceProvider?.displayName || remote.toolkitSlug
+        const fallbackName = remote.displayName || serviceProvider?.displayName || remote.toolkitSlug
 
         let displayName = fallbackName
         try {

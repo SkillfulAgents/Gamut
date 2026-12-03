@@ -172,6 +172,18 @@ describe('AccountSyncService', () => {
       }))
     })
 
+    it('falls back to the name Composio holds before the service name', async () => {
+      mockListConnections.mockResolvedValue([
+        { id: 'conn-new', status: 'ACTIVE', toolkitSlug: 'slack', displayName: 'jeremy (Datawizz)' },
+      ])
+      mockWhere.mockResolvedValue([])
+      mockGetAccountDisplayName.mockImplementation(async (_id, _slug, fallback) => fallback)
+
+      await accountSyncService.syncAll()
+
+      expect(mockValues).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'jeremy (Datawizz)' }))
+    })
+
     // A reconnect's new Shopify grant replaces its store's account in the connect finalizer.
     it('leaves unknown Shopify connections to the connect flow', async () => {
       mockListConnections.mockResolvedValue([

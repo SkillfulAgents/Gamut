@@ -284,6 +284,8 @@ export interface ComposioConnection {
   status: 'ACTIVE' | 'INITIATED' | 'INITIALIZING' | 'FAILED' | 'EXPIRED' | 'INACTIVE'
   toolkitSlug?: string
   createdAt?: string
+  /** The provider-side name Composio fills in for some toolkits, e.g. a Slack user and workspace. */
+  displayName?: string
 }
 
 // API response type for GET /connected_accounts/:id
@@ -294,6 +296,7 @@ interface ConnectedAccountGetResponse {
   toolkit: {
     slug: string
   }
+  state?: { val?: Record<string, unknown> }
   auth_config: {
     id: string
     auth_scheme: string
@@ -303,6 +306,11 @@ interface ConnectedAccountGetResponse {
     redirectUrl?: string
     [key: string]: unknown
   }
+}
+
+function accountName(response: ConnectedAccountGetResponse): string | undefined {
+  const name = response.state?.val?.displayName
+  return typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() || undefined : undefined
 }
 
 interface ListConnectedAccountsResponse {
@@ -349,6 +357,7 @@ export async function listConnections(
         status: item.status as ComposioConnection['status'],
         toolkitSlug: item.toolkit?.slug,
         createdAt: item.created_at,
+        displayName: accountName(item),
       })
     }
 
@@ -419,6 +428,7 @@ export async function getConnection(
   return {
     id: response.id,
     status: response.status as ComposioConnection['status'],
+    displayName: accountName(response),
   }
 }
 

@@ -11,6 +11,8 @@ export interface InitiateConnectionResult {
 export interface ProviderConnection {
   id: string
   status: 'ACTIVE' | 'INITIATED' | 'INITIALIZING' | 'FAILED' | 'EXPIRED' | 'INACTIVE'
+  /** The account's name as the provider knows it, when it has one. */
+  displayName?: string
 }
 
 export interface ProviderConnectionListItem {
@@ -18,6 +20,7 @@ export interface ProviderConnectionListItem {
   status: ProviderConnection['status']
   toolkitSlug: string
   createdAt?: string
+  displayName?: string
 }
 
 /** The settings a provider's own credentials come from. */

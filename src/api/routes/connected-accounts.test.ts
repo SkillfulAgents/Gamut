@@ -400,6 +400,19 @@ describe('connected-accounts reconnect flow', () => {
     })
   })
 
+  it('falls back to the name Composio holds before the service name', async () => {
+    mockGetConnection.mockResolvedValue({ id: 'new-conn', status: 'ACTIVE', displayName: 'jeremy (Datawizz)' })
+    mockGetAccountDisplayName.mockImplementation(async (_id, _slug, fallback) => fallback)
+
+    await app.request('http://localhost/api/connected-accounts/complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connectionId: 'new-conn', toolkit: 'slack', providerName: 'composio' }),
+    })
+
+    expect(mockDbInsertValues).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'jeremy (Datawizz)' }))
+  })
+
   describe('POST /complete with reconnectAccountId', () => {
     it('updates existing record instead of inserting', async () => {
       mockGetConnection.mockResolvedValue({ id: 'new-conn', status: 'ACTIVE' })

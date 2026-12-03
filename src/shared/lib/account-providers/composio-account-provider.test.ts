@@ -1,16 +1,15 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-const { token, proxy, resolveAuth, fetchComposio, lookupName, AUTH } = vi.hoisted(() => ({
-  token: vi.fn(), proxy: vi.fn(), resolveAuth: vi.fn(), fetchComposio: vi.fn(), lookupName: vi.fn(),
+const { token, proxy, resolveAuth, AUTH } = vi.hoisted(() => ({
+  token: vi.fn(), proxy: vi.fn(), resolveAuth: vi.fn(),
   /** What a settings read resolves the Composio credentials to. */
   AUTH: { localApiKey: 'local-key', platformToken: null, userId: 'user' },
 }))
 vi.mock('@shared/lib/composio/client', () => ({
-  getConnectionToken: token, proxyExecute: proxy, composioFetch: fetchComposio,
+  getConnectionToken: token, proxyExecute: proxy,
   resolveComposioAuth: resolveAuth,
   composioAuthFrom: () => ({ localApiKey: 'from-settings', platformToken: null, userId: null }),
   ComposioRedactedTokenError: class extends Error {},
 }))
-vi.mock('./display-name-helpers', () => ({ resolveDisplayName: lookupName }))
 import { ComposioRedactedTokenError } from '@shared/lib/composio/client'
 import { ComposioAccountProvider } from './composio-account-provider'
 
@@ -182,34 +181,5 @@ describe('Composio token reads', () => {
     expect(fetch).not.toHaveBeenCalled()
     expect((await provider.makeApiCall(call)).status).toBe(200)
     expect(token).toHaveBeenCalledTimes(2)
-  })
-})
-
-describe('Composio account display name', () => {
-  it('keeps the name our own lookup found and does not ask Composio', async () => {
-    lookupName.mockResolvedValue('jeremy@example.com')
-
-    expect(await new ComposioAccountProvider().getAccountDisplayName('connection', 'gmail', 'Gmail')).toBe('jeremy@example.com')
-    expect(fetchComposio).not.toHaveBeenCalled()
-  })
-
-  it('uses the name Composio holds when our lookup only has the service name', async () => {
-    lookupName.mockResolvedValue('Slack')
-    fetchComposio.mockResolvedValue({ state: { val: { displayName: ' jeremy\n(Datawizz) ' } } })
-
-    expect(await new ComposioAccountProvider().getAccountDisplayName('connection', 'slack', 'Slack')).toBe('jeremy (Datawizz)')
-    expect(fetchComposio).toHaveBeenCalledWith('/connected_accounts/connection')
-  })
-
-  it.each([
-    ['has no name', async () => fetchComposio.mockResolvedValue({ state: { val: {} } })],
-    ['has a blank name', async () => fetchComposio.mockResolvedValue({ state: { val: { displayName: ' \n ' } } })],
-    ['has a non-string name', async () => fetchComposio.mockResolvedValue({ state: { val: { displayName: 7 } } })],
-    ['cannot be read', async () => fetchComposio.mockRejectedValue(new Error('502'))],
-  ])('keeps the service name when Composio %s', async (_, arrange) => {
-    lookupName.mockResolvedValue('Linear')
-    await arrange()
-
-    expect(await new ComposioAccountProvider().getAccountDisplayName('connection', 'linear', 'Linear')).toBe('Linear')
   })
 })
