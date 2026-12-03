@@ -1,0 +1,9 @@
+[TEST_PASS]
+[REASON] Sent the browser-task prompt to the QA-20261203-190115-jihw agent and verified its reply names "Example Domain" as the page title.
+[STEP] Step 1: navigated to http://localhost:47891 — the Gamut home page loaded with the sidebar listing QA-20261203-190115-jihw and QA-20261203-190114-jhda.
+[STEP] Step 2: clicked the QA-20261203-190115-jihw agent in the sidebar — the agent view opened at /agents/qa-20261203-190115-jihw-bmlultl5rh with an empty message box and status "idle" (screenshot step2-agent-opened.png).
+[STEP] Step 3: typed "Open a browser and go to https://example.com. Tell me the page title." into the message box and sent it. My first send click hit a wrapper element rather than the button, so nothing was sent. I then clicked the actual "Send message" button and the session opened ("Check Example.com Page Title", status "working"). The message appeared in the chat, followed by a ToolSearch card while the agent loaded its browser tools (screenshots step3-message-typed.png, step3-after-send.png, step3-sent.png).
+[STEP] Step 4: waited up to 180 seconds for "Example Domain" to appear — it appeared, and the status returned to "idle" after the turn finished ("Worked for 4s · 3 tool calls · 165,068 tokens").
+[STEP] Step 5: the agent replied "The page title is "Example Domain". The page at https://example.com loaded normally, and I've closed the browser." — the response mentions "Example Domain" as required (screenshot step5-response-verified.png).
+
+Observation (not confirmed as a bug): after my first, mis-targeted send click, the sidebar entry for QA-20261203-190114-jhda changed from "Never active" to "Last active less than a minute ago." I did not send anything to that agent, and the accidental click landed on a page-level locator, so I can't tell whether it caused this.
