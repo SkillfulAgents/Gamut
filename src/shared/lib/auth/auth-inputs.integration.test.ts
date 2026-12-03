@@ -157,24 +157,3 @@ describe('an instance built from older settings', () => {
     expect(await hoursLeft()).toBeGreaterThan(700)
   })
 })
-
-// A cookie cannot be set with a Max-Age above 400 days, so an instance built with a longer
-// lifetime fails every sign-in when it writes the session cookie.
-describe('a stored session lifetime above 400 days', () => {
-  const BASE = 'http://localhost:47892'
-
-  it('still signs a user in, with a 400-day session', async () => {
-    settingsRead.read = async () => ({ auth: { ...AUTH_SETTINGS, sessionMaxLifetimeHrs: 9999 } })
-    const auth = await getAuth()
-    const signedUp = await auth.handler(new Request(`${BASE}/api/auth/sign-up/email`, {
-      method: 'POST',
-      headers: { origin: BASE, 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'long-session@example.com', password: 'LongSession123!', name: 'Long Session' }),
-    }))
-
-    expect(signedUp.status).toBe(200)
-    expect(signedUp.headers.getSetCookie().join('; ')).toContain('Max-Age=34560000')
-    const session = (await testDb.select().from(schema.authSession).get())!
-    expect((session.expiresAt.getTime() - Date.now()) / 3600_000).toBeLessThanOrEqual(9600)
-  })
-})

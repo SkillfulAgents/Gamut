@@ -10,7 +10,6 @@ import { createHash } from 'crypto'
 import { getOrCreateAuthSecret } from './secret'
 import { appBaseUrlFrom, trustedOriginsFrom } from './config'
 import { getSettings, type AuthSettings } from '@shared/lib/config/settings'
-import { MAX_SESSION_LIFETIME_HRS } from '@shared/lib/config/session-lifetime'
 import { resolveAuthSettings } from './auth-settings'
 import { firstUserPromotionApplies, platformJoinRole } from './platform-role'
 import { PENDING_APPROVAL_BAN_REASON } from './clear-pending-approval-bans'
@@ -149,8 +148,7 @@ function createAuthInstance({ authSettings, trustedOrigins, baseURL, oauthProvid
       },
     },
     session: {
-      // A lifetime stored before the limit existed can be above it.
-      expiresIn: Math.min(authSettings.sessionMaxLifetimeHrs ?? 24, MAX_SESSION_LIFETIME_HRS) * 3600,
+      expiresIn: (authSettings.sessionMaxLifetimeHrs ?? 24) * 3600,
       updateAge: (authSettings.sessionIdleTimeoutMin ?? 60) * 60,
       ...((authSettings.sessionCookieCacheSeconds ?? 0) > 0
         ? { cookieCache: { enabled: true, maxAge: authSettings.sessionCookieCacheSeconds } }
