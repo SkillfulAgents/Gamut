@@ -1604,6 +1604,19 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     },
   },
   {
+    slug: 'taxdome',
+    displayName: 'TaxDome',
+    description: 'Accounting practice management — clients, jobs, tasks, invoices, documents',
+    url: 'https://app.taxdome.com/mcp',
+    authType: 'oauth',
+    category: 'Payments & Finance',
+    setup: {
+      steps: [
+        'TaxDome MCP is part of the AI add-on. A firm owner or admin must turn on MCP and select the team members who can use it under Settings > API & MCP. See [TaxDome API and MCP](https://help.taxdome.com/article/taxdome-api-mcp-explained).',
+      ],
+    },
+  },
+  {
     slug: 'finix',
     displayName: 'Finix Documentation',
     description: 'Search Finix API documentation, endpoint references, schemas, and integration guides',
