@@ -743,6 +743,69 @@ describe('MarkdownComposerEditor block exits', () => {
     expect(screen.getByTestId('markdown-value').textContent).toBe('> onetwo')
   })
 
+  it('merges a list item into the one above on the second Backspace, without looping back into the list', () => {
+    render(<ControlledEditor initialValue={'1. Draft\n2. Review\n3. Ship'} />)
+    const editor = screen.getByTestId('markdown-editor')
+    const value = () => screen.getByTestId('markdown-value').textContent
+
+    setMarkdownComposerSelection(editor, 22)
+    fireEvent.keyDown(editor, { key: 'Backspace' })
+    expect(value()).toBe('1. Draft\n2. Review\n\nShip')
+    fireEvent.keyDown(editor, { key: 'Backspace' })
+    expect(value()).toBe('1. Draft\n2. ReviewShip')
+    // A third press is ordinary text deletion, left to the browser: the list does not come back.
+    expect(fireEvent.keyDown(editor, { key: 'Backspace' })).toBe(true)
+    expect(value()).toBe('1. Draft\n2. ReviewShip')
+  })
+
+  const backspace = { key: 'Backspace' }
+  const del = { key: 'Delete' }
+  const joins: Array<[string, string, Array<[number | [number, number] | null, KeyboardEventInit]>, string]> = [
+    ['a middle item merged back by Backspace keeps one list', '1. Draft\n2. Review\n3. Ship', [[12, backspace], [null, backspace]], '1. DraftReview\n2. Ship'],
+    ['a middle item merged back by Delete keeps one list', '1. Draft\n2. Review\n3. Ship', [[12, backspace], [8, del]], '1. DraftReview\n2. Ship'],
+    ['the outer list rejoins when the item above ends in a nested list', '1. Draft\n   - sub\n2. Review\n3. Ship', [[21, backspace], [null, backspace]], '1. Draft\n   * subReview\n2. Ship'],
+    ['a bullet list never merges into a numbered one', '- a\n\nb\n\n1. c', [[8, backspace]], '* ab\n\n1. c'],
+    ['Ctrl+Delete joins like Delete', '- one\n\ntwo', [[6, { ...del, ctrlKey: true }]], '* onetwo'],
+    ['a heading below a list joins on a modified Backspace', '- one\n\n## Title', [[10, { ...backspace, ctrlKey: true }]], '* oneTitle'],
+    ['the line below a quote joins in one press', '> quoted\n\nafter', [[11, backspace]], '> quotedafter'],
+    // Two lines of text keep ProseMirror's own join, so an empty line never changes the heading next to it.
+    ['an empty line above a heading leaves the heading', 'x\n\n## Title', [[[1, 2], backspace], [null, { ...del, ctrlKey: true }]], '## Title'],
+    ['an empty heading above text leaves the text plain', '## x\n\nbody', [[[1, 2], backspace], [3, { ...backspace, ctrlKey: true }]], 'body'],
+  ]
+  it.each(joins)('%s', (_name, initialValue, steps, expected) => {
+    render(<ControlledEditor initialValue={initialValue} />)
+    const editor = screen.getByTestId('markdown-editor')
+    for (const [at, key] of steps) {
+      if (Array.isArray(at)) setMarkdownComposerSelection(editor, at[0], at[1])
+      else if (at !== null) setMarkdownComposerSelection(editor, at)
+      fireEvent.keyDown(editor, key)
+    }
+    expect(screen.getByTestId('markdown-value').textContent).toBe(expected)
+  })
+
+  it('never merges a code block below a list into the item text on Delete', () => {
+    render(<ControlledEditor initialValue={'- one\n\n```\nx\ny\n```'} />)
+    const editor = screen.getByTestId('markdown-editor')
+
+    setMarkdownComposerSelection(editor, 6)
+    fireEvent.keyDown(editor, { key: 'Delete' })
+
+    // The code keeps its lines, as ProseMirror's default: it is never merged into the item's text.
+    expect(screen.getByTestId('markdown-value').textContent).toBe('* one\n* ```\n  x\n  y\n  ```')
+  })
+
+  it('merges the line below an item that ends in a code block into the code, without looping back into the list', () => {
+    render(<ControlledEditor initialValue={'- ```\n  x\n  ```\n\nafter'} />)
+    const editor = screen.getByTestId('markdown-editor')
+    const value = () => screen.getByTestId('markdown-value').textContent
+
+    setMarkdownComposerSelection(editor, 8)
+    fireEvent.keyDown(editor, { key: 'Backspace' })
+    expect(value()).toBe('* ```\n  xafter\n  ```')
+    // The next press is text deletion inside the code, left to the browser: the line does not move back out.
+    expect(fireEvent.keyDown(editor, { key: 'Backspace' })).toBe(true)
+    expect(value()).toBe('* ```\n  xafter\n  ```')
+  })
 })
 
 describe('MarkdownComposerEditor paste a URL over a selection', () => {
