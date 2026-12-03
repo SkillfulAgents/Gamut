@@ -1,9 +1,7 @@
 [TEST_PASS]
-[REASON] Sent the "Open a browser and go to https://example.com. Tell me the page title." prompt to agent QA-20261120-084354-6f6m and confirmed the reply states the title "Example Domain".
-[STEP] Navigated to http://localhost:47891 — the Gamut app loaded with the sidebar listing QA-20261120-084354-6f6m (Idle) and QA-20261120-084353-sxlh.
-[STEP] Clicked QA-20261120-084354-6f6m in the sidebar — its agent page opened (idle, empty message box, Opus 5.5 · Medium selected).
-[STEP] Typed the prompt into the message box and clicked Send — a new session "Check Example.com Page Title" started and the status changed to "Working". The prompt appeared in the chat.
-[STEP] Waited for the response (wait for "Example Domain", 180s limit) — the reply appeared within about 5 seconds. The completed-turn summary read "Worked for 5s · 3 tool calls · 163,401 tokens" and the agent status returned to idle.
-[STEP] Verified the response and took a screenshot (step5-response-example-domain.png) — the reply reads "The page title is "Example Domain". The page loaded normally (HTTP 200), and I've closed the browser." This matches the expected title.
-
-No bugs found. I did not expand the "3 tool calls" card or check for browser preview panel or browser_* tool-call cards, since those were outside the listed steps.
+[REASON] Sent the browser-title prompt to agent QA-20261202-024814-nts6 and verified the reply names "Example Domain".
+[STEP] Navigated to http://localhost:47891 — the Gamut home page loaded with the sidebar listing QA-20261202-024814-nts6 and QA-20261202-024813-hun6. Screenshot taken.
+[STEP] Clicked "Open QA-20261202-024814-nts6" in the sidebar — the agent page opened (URL /agents/qa-20261202-024814-nts6-yyxd84cmg1) with status "idle" and the message composer visible. Screenshot taken.
+[STEP] Typed "Open a browser and go to https://example.com. Tell me the page title." into the home composer and pressed Enter — Enter inserted a newline and did not send. The composer placeholder reads "Press cmd+enter to send", so this matches the design and is not logged as a bug. I then clicked the Send message button, which started a session titled "Browser Page Title Check" and showed the status "Working...". Screenshot taken before sending.
+[STEP] Waited up to 3 minutes for a response — the wait returned as soon as "Example Domain" appeared in the page, after about 4 seconds of work and 3 tool calls. The agent's reply was "The page title is "Example Domain". The page loaded normally, and I've closed the browser." The status returned to "idle" and the send button was disabled again.
+[STEP] Verified the response mentions "Example Domain" — confirmed on screen. Screenshot taken (step5-response-verified.png).
