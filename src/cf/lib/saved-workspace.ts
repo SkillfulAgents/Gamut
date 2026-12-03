@@ -66,6 +66,9 @@ export class SavedWorkspace {
     sql.exec('CREATE TABLE IF NOT EXISTS workspace_pending (hash TEXT PRIMARY KEY)')
     // Bytes of a small file written while the agent sleeps, kept here until they are in R2 (write).
     sql.exec('CREATE TABLE IF NOT EXISTS workspace_held (hash TEXT PRIMARY KEY, bytes BLOB NOT NULL)')
+    // Hashes a start keeps only in R2 (its cold files): never dropped while the container runs, and
+    // counted as present, since the container cannot re-upload a file it did not copy to local disk.
+    sql.exec('CREATE TABLE IF NOT EXISTS workspace_cold (hash TEXT PRIMARY KEY)')
   }
 
   /** True while bytes are held here that are not in R2 yet. */
@@ -294,6 +297,24 @@ export class SavedWorkspace {
   }
 
   /**
+   * The hashes a start keeps only in R2 (its cold files). While the container runs these are never
+   * dropped and count as present, since it cannot re-upload a file it did not copy to local disk: so
+   * a cold file renamed across saves keeps its one copy. Set at each start, after settleCold.
+   */
+  setColdHashes(hashes: string[]): void {
+    const sql = this.sql
+    this.storage.transactionSync(() => {
+      sql.exec('DELETE FROM workspace_cold')
+      for (const hash of hashes) if (hash) sql.exec('INSERT OR IGNORE INTO workspace_cold (hash) VALUES (?)', hash)
+    })
+  }
+
+  /** True when a hash is a cold file's: its bytes are in R2 only, so the container cannot re-upload them. */
+  private isCold(hash: string): boolean {
+    return this.sql.exec('SELECT 1 FROM workspace_cold WHERE hash = ?', hash).toArray().length > 0
+  }
+
+  /**
    * Hashes of these files whose bytes this store cannot vouch for: no saved file uses them, and the
    * container has not uploaded them since it was asked. They are marked pending before the
    * container uploads them, so bytes no file ends up using are dropped (settlePending). An upload
@@ -306,7 +327,8 @@ export class SavedWorkspace {
     const used = (hash: string) => sql.exec('SELECT 1 FROM workspace_file WHERE hash = ? LIMIT 1', hash).toArray().length > 0
     const pending = (hash: string) => sql.exec('SELECT 1 FROM workspace_pending WHERE hash = ?', hash).toArray().length > 0
     const hashes = [...new Set(files.filter((file) => (file.kind ?? 'file') === 'file').map((file) => file.hash))]
-    const missing = hashes.filter((hash) => !used(hash) && !(sent.has(hash) && pending(hash)))
+    // A cold hash's bytes are in R2 already, so it is not missing even though no saved file uses it yet.
+    const missing = hashes.filter((hash) => !used(hash) && !this.isCold(hash) && !(sent.has(hash) && pending(hash)))
     this.markPending(missing)
     return missing
   }
@@ -338,10 +360,11 @@ export class SavedWorkspace {
     }))
   }
 
-  /** Deletes the bytes of the given hashes that no file uses any more; returns how many. */
+  /** Deletes the bytes of the given hashes that no file uses any more; returns how many. A cold hash
+   *  is kept: its bytes are the only copy, so a rename that has not been saved yet can still need them. */
   async dropUnreferenced(hashes: string[]): Promise<number> {
     const sql = this.sql
-    const unused = hashes.filter((hash) => hash && sql.exec('SELECT 1 FROM workspace_file WHERE hash = ? LIMIT 1', hash).toArray().length === 0)
+    const unused = hashes.filter((hash) => hash && !this.isCold(hash) && sql.exec('SELECT 1 FROM workspace_file WHERE hash = ? LIMIT 1', hash).toArray().length === 0)
     for (let i = 0; i < unused.length; i += DELETE_BATCH) await this.bucket.delete(unused.slice(i, i + DELETE_BATCH).map((hash) => this.blobKey(hash)))
     return unused.length
   }
@@ -355,6 +378,19 @@ export class SavedWorkspace {
     for (const hash of pending) sql.exec('DELETE FROM workspace_pending WHERE hash = ?', hash)
   }
 
+  /**
+   * Clears the cold set, then drops the cold bytes no file uses any more (files deleted, not moved).
+   * For the next start only: the agent runs until its container exits, past a stop's full save, and
+   * a move it saves then still needs the bytes.
+   */
+  async settleCold(): Promise<void> {
+    const sql = this.sql
+    const cold = sql.exec<{ hash: string }>('SELECT hash FROM workspace_cold').toArray().map((row) => row.hash)
+    if (cold.length === 0) return
+    sql.exec('DELETE FROM workspace_cold')
+    await this.dropUnreferenced(cold)
+  }
+
   /** Deletes everything saved: the agent's files in R2 and its file list. */
   async purge(): Promise<void> {
     const prefix = `agents/${this.objectId}/`
@@ -366,7 +402,7 @@ export class SavedWorkspace {
     } while (cursor)
     const sql = this.sql
     this.storage.transactionSync(() => {
-      for (const table of ['workspace_file', 'workspace_meta', 'workspace_pending', 'workspace_held']) sql.exec(`DELETE FROM ${table}`)
+      for (const table of ['workspace_file', 'workspace_meta', 'workspace_pending', 'workspace_held', 'workspace_cold']) sql.exec(`DELETE FROM ${table}`)
     })
   }
 

@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, serveWorkspaceRequest } from './cloudflare-agent'
+import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, coldFiles, serveWorkspaceRequest } from './cloudflare-agent'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { heldObjectActor, objectActor } from './object-actors'
 import { SavedWorkspace, linkTarget, workspaceBlobKey } from '../lib/saved-workspace'
@@ -51,7 +51,11 @@ function bucket(hashOf: (bytes: string) => string) {
   const objects = new Map<string, string>()
   return {
     objects,
-    get: vi.fn(async (key: string) => (objects.has(key) ? { body: new Response(objects.get(key)).body } : null)),
+    get: vi.fn(async (key: string, options?: { range?: { offset: number; length: number } }) => {
+      const bytes = objects.get(key)
+      if (bytes === undefined) return null
+      return { body: new Response(options?.range ? bytes.slice(options.range.offset, options.range.offset + options.range.length) : bytes).body }
+    }),
     put: vi.fn(async (key: string, body: ReadableStream, options: { sha256: string }) => {
       const bytes = await new Response(body).text()
       if (hashOf(bytes) !== options.sha256) throw new Error('The SHA-256 checksum you specified did not match what we received.')
@@ -85,6 +89,16 @@ describe('serveWorkspaceRequest', () => {
 
     expect(await response.text()).toBe('# Lead research')
     expect(agent.workspaceRequest).not.toHaveBeenCalled()
+  })
+
+  it('serves only the bytes a range asks for', async () => {
+    const r2 = bucket(() => HASH)
+    r2.objects.set(workspaceBlobKey(OBJECT, HASH), '# Lead research')
+    const { value } = env(r2)
+
+    const response = await serveWorkspaceRequest(new Request(`http://workspace.internal/blobs/${HASH}`, { headers: { range: 'bytes=2-5' } }), value, OBJECT)
+
+    expect([response.status, await response.text()]).toEqual([206, 'Lead'])
   })
 
   it("stores uploaded bytes in R2 without a call to the agent's object", async () => {
@@ -445,6 +459,106 @@ describe("AgentDurableObject saving the container's changes", () => {
     expect((await agent.send([file('notes/leads.md', H1)])).status).toBe(409)
     expect(agent.saved()).toEqual([])
   })
+
+  it('keeps a cold file\'s only copy when it is renamed across saves, and does not re-ask for it', async () => {
+    const agent = runningAgent()
+    const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace
+    await agent.save([file('media/launch.mp4', H1)])
+    // The container left this file in R2; it has no local copy to re-upload.
+    workspace.setColdHashes([H1])
+
+    // One batch removes the old path with no entry carrying its hash (the rename's new path lands later).
+    expect((await agent.send([], ['media/launch.mp4'])).status).toBe(204)
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+
+    // The next batch records the new path; the host already has the bytes, so it must not ask for them.
+    expect((await agent.send([file('media/launch-2024.mp4', H1)])).status).toBe(204)
+    expect(agent.saved()).toEqual([{ path: 'media/launch-2024.mp4', hash: H1, kind: 'file' }])
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+  })
+
+  it('keeps a cold file\'s only copy through a stop\'s full save, for a move the container saves after it', async () => {
+    const agent = runningAgent()
+    const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace
+    await agent.save([file('media/raw.mp4', H1)])
+    workspace.setColdHashes([H1])
+    // The agent moved the file during the stop's scan: listed before the move and looked at after it, it is in neither place.
+    Object.assign(agent.object, { containerFetch: async () => Response.json({ files: [] }) })
+
+    expect(await agent.object.saveWorkspace()).toBe(true)
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+
+    // The agent runs until its container exits, so the move is saved after the full save.
+    expect((await agent.send([file('media/final.mp4', H1)], ['media/raw.mp4'])).status).toBe(204)
+    expect(agent.saved()).toEqual([{ path: 'media/final.mp4', hash: H1, kind: 'file' }])
+  })
+
+  it("keeps a cold file's only copy when a stop's full save is the first to see its new path", async () => {
+    const agent = runningAgent()
+    const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace
+    await agent.save([file('media/raw.mp4', H1)])
+    workspace.setColdHashes([H1])
+    // A save of changes records that the old path is gone before any save has the new path.
+    expect((await agent.send([], ['media/raw.mp4'])).status).toBe(204)
+    // The stop's scan finds the file at its new path. The container has no local copy to upload.
+    const calls: string[] = []
+    Object.assign(agent.object, {
+      containerFetch: async (request: Request) => {
+        calls.push(new URL(request.url).pathname)
+        if (calls.at(-1) === '/scan') return Response.json({ files: [file('media/final.mp4', H1)] })
+        return Response.json({ changed: [], skipped: ['media/final.mp4'], removed: [] })
+      },
+    })
+
+    expect(await agent.object.saveWorkspace()).toBe(true)
+    expect(calls).toEqual(['/scan'])
+    expect(agent.saved()).toEqual([{ path: 'media/final.mp4', hash: H1, kind: 'file' }])
+
+    // The next start drops only the cold bytes that no file uses.
+    Object.assign(agent.object, { containerFetch: async () => new Response('restored') })
+    await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+  })
+
+  it('drops at the next start the bytes of a cold file deleted in a session that ended without a full save', async () => {
+    const agent = runningAgent()
+    const workspace = (agent.object as unknown as { workspace: SavedWorkspace }).workspace
+    await agent.save([file('media/old-cut.mp4', H1), file('media/final-cut.mp4', H2)])
+    workspace.setColdHashes([H1, H2])
+    await agent.send([], ['media/old-cut.mp4'])
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(true)
+
+    // The container ended by itself, with no full save; the next start restores the workspace.
+    Object.assign(agent.object, { containerFetch: async () => new Response('restored') })
+    await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
+
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H1))).toBe(false)
+    expect(agent.r2.has(workspaceBlobKey(OBJECT, H2))).toBe(true)
+  })
+})
+
+describe('coldFiles', () => {
+  const sized = (path: string, size: number) => ({ path, hash: H1, size, mode: 0o644, kind: 'file' as const })
+  const paths = (files: Array<{ path: string }>) => files.map((entry) => entry.path)
+
+  it('leaves in R2 the largest files, which do not fit the budget', () => {
+    const files = [sized('media/launch.mp4', 70), sized('notes.md', 10), sized('reports/q3.pdf', 30), { path: 'drafts', hash: '', size: 0, mode: 0o755, kind: 'dir' as const }]
+
+    expect(paths(coldFiles(files, 50))).toEqual(['media/launch.mp4'])
+  })
+
+  it('copies the files the agent reads at its start before smaller files', () => {
+    const files = [sized('.claude/skills/lead-research/SKILL.md', 40), sized('artifacts/pipeline/index.js', 30), sized('AGENTS.md', 20), sized('data/leads.csv', 10), sized('docs/AGENTS.md', 10)]
+
+    // The 90 bytes the agent reads at its start fit, and no other file does after them.
+    expect(paths(coldFiles(files, 95))).toEqual(['data/leads.csv', 'docs/AGENTS.md'])
+  })
+
+  it('leaves in R2 a file the agent reads at its start when it does not fit the budget', () => {
+    const files = [sized('.claude/skills/lead-research/assets/model.bin', 80), sized('AGENTS.md', 20), sized('notes.md', 5)]
+
+    expect(paths(coldFiles(files, 30))).toEqual(['.claude/skills/lead-research/assets/model.bin'])
+  })
 })
 
 describe('bridgeWebSocket', () => {
@@ -536,7 +650,8 @@ describe("AgentDurableObject starting its agent's container", () => {
     expect(starts[0].containerSnapshot).toEqual(SNAPSHOT)
     expect(starts[0].image).toBeUndefined()
     expect(starts[0].entrypoint.join(' ')).toContain('exec chroot /img')
-    expect(starts[0].env).toEqual({ AGENT_ID: 'sales agent' })
+    // A snapshot start does not apply image env, so the cold-files server's thread pool is sized here.
+    expect(starts[0].env).toEqual({ UV_THREADPOOL_SIZE: '128', AGENT_ID: 'sales agent' })
   })
 
   it('starts from the image when the deployment names no snapshot', async () => {
@@ -545,7 +660,8 @@ describe("AgentDurableObject starting its agent's container", () => {
     await start()
 
     expect(starts.map((options) => [options.image, options.containerSnapshot])).toEqual([['registry.example.com/agent@sha256:abc', undefined]])
-    expect(starts[0].entrypoint).toEqual(['gamut-start', 'node', '/opt/gamut/cloudflare/cf-workspace-server.mjs'])
+    expect(starts[0].entrypoint).toEqual(['/opt/gamut/cloudflare/cf-workspace-start.sh'])
+    expect(starts[0].env).toEqual({ UV_THREADPOOL_SIZE: '128', AGENT_ID: 'sales agent' })
   })
 
   it('starts from the image in the same call when the snapshot start fails, and reports where it failed', async () => {
@@ -718,6 +834,26 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
 
     expect(restored).toEqual([expect.objectContaining({ path: 'AGENTS.md', mtimeMs: Date.UTC(2026, 9, 22, 12) })])
+  })
+
+  it('names in the restore the files that the container is to leave in R2', async () => {
+    const agent = runningAgent(false)
+    await agent.object.storedWrite('AGENTS.md', new TextEncoder().encode('Answer in one sentence.'))
+    await agent.object.storedWrite('media/launch.mp4', new TextEncoder().encode('the bytes of a launch video'))
+    // Larger than the container's disk budget.
+    agent.ctx.storage.sql.exec("UPDATE workspace_file SET size = ? WHERE path = 'media/launch.mp4'", 7 * 1024 ** 3)
+    let restore: { files: Array<{ path: string }>; cold: string[] } = { files: [], cold: [] }
+    Object.assign(agent.object, {
+      containerFetch: async (request: Request) => {
+        restore = (await request.json()) as typeof restore
+        return new Response('restored')
+      },
+    })
+
+    await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
+
+    expect(restore.files.map((entry) => entry.path).sort()).toEqual(['AGENTS.md', 'media/launch.mp4'])
+    expect(restore.cold).toEqual(['media/launch.mp4'])
   })
 })
 

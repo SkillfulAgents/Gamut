@@ -31,9 +31,10 @@ const UPLOAD_TRIES = 3
 /**
  * `workspace` is the folder restored and saved, `store` the origin its bytes and file list go to.
  * `launch` starts the agent and returns its process, and `exit` ends this one. A test passes its
- * own `fetch` as the store and a short `batchMs`.
+ * own `fetch` as the store and a short `batchMs`. `mountCold` shows files in the workspace without
+ * copying them (cold-files.mjs).
  */
-export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, launch, exit, fetch = globalThis.fetch, batchMs = BATCH_MS }) {
+export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, launch, exit, mountCold, fetch = globalThis.fetch, batchMs = BATCH_MS }) {
   let agent = null
   // Set once the container is told to stop: the agent's exit then waits for the last changes to be saved.
   let stopping = false
@@ -41,6 +42,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   let stopWatching = () => {}
   // path -> { size, mtimeMs, hash, mode } from the last scan, so unchanged files are not rehashed.
   let scanned = new Map()
+  let coldMounted = false
 
   // Returns the paths whose bytes the store does not have: those files are left out, so one lost file does not keep the agent from starting.
   async function restore(entries) {
@@ -74,6 +76,25 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       if (entry.mtimeMs) await fs.promises.utimes(abs, new Date(), new Date(entry.mtimeMs))
     })
     return missing
+  }
+
+  // Leaves these files in the store: they show in the workspace, and their bytes are read when used.
+  // Each counts as scanned, so a save does not read it again to hash it. A file's saved mode and time
+  // are set only where the mount shows another: it shows one mode for every file, and times in whole
+  // seconds. Setting them copies no bytes, but it makes the file's entry on the local disk, and a
+  // change that then fails for lack of space leaves the bytes it had copied there.
+  async function keepCold(entries) {
+    if (!coldMounted) await mountCold(entries)
+    coldMounted = true
+    await inPool(entries, async (entry) => {
+      const abs = path.join(WORKSPACE, entry.path)
+      const shown = await fs.promises.stat(abs)
+      const otherMode = (shown.mode & 0o777) !== entry.mode
+      const otherTime = !!entry.mtimeMs && Math.floor(shown.mtimeMs / 1000) !== Math.floor(entry.mtimeMs / 1000)
+      if (otherMode) await fs.promises.chmod(abs, entry.mode)
+      if (otherTime) await fs.promises.utimes(abs, new Date(), new Date(entry.mtimeMs))
+      scanned.set(entry.path, seen(otherMode || otherTime ? await fs.promises.stat(abs) : shown, entry.hash))
+    })
   }
 
   // 'ok', or 'changed' when the store found the bytes no longer match the hash.
@@ -261,10 +282,15 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
 
       if (route === 'POST /restore') {
         if (agent) return end(res, 409, 'the agent is already running')
-        const { files } = await readJson(req)
-        const missing = await restore(files)
+        // `cold` names the files to leave in the store: the caller picks them (it knows the disk's size).
+        const { files, cold: coldPaths = [] } = await readJson(req)
+        const leave = new Set(coldPaths)
+        const cold = files.filter((file) => leave.has(file.path))
+        const hot = files.filter((file) => !leave.has(file.path))
+        if (cold.length) await keepCold(cold)
+        const missing = await restore(hot)
         if (missing.length) console.error(`[workspace] restored without ${missing.length} files whose bytes are missing: ${missing.join(', ')}`)
-        return end(res, 200, `restored ${files.length - missing.length} files${missing.length ? `; left out ${missing.length} whose bytes are missing` : ''}`)
+        return end(res, 200, `restored ${hot.length - missing.length} files${cold.length ? `; kept ${cold.length} in the store` : ''}${missing.length ? `; left out ${missing.length} whose bytes are missing` : ''}`)
       }
 
       // Before launch, /workspace is not (yet) the agent's: saving it could replace a good one.

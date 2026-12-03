@@ -3,9 +3,9 @@ import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createWorkspaceService } from './cf-workspace-service.mjs'
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
@@ -68,11 +68,11 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function running(store = fakeStore()) {
+async function running(store = fakeStore(), mountCold?: (files: Array<{ path: string }>) => Promise<void>) {
   root = await mkdtemp(join(tmpdir(), 'cf-workspace-'))
   const agent = new FakeAgent()
   const exits: number[] = []
-  service = createWorkspaceService({ workspace: root, store: 'http://workspace.internal', launch: () => agent, exit: (code: number) => void exits.push(code), fetch: store.fetch as unknown as typeof fetch, batchMs: 20 })
+  service = createWorkspaceService({ workspace: root, store: 'http://workspace.internal', launch: () => agent, exit: (code: number) => void exits.push(code), mountCold, fetch: store.fetch as unknown as typeof fetch, batchMs: 20 })
   server = http.createServer(service.handle)
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -117,6 +117,59 @@ describe('the cf-workspace-server', () => {
     expect(await response.text()).toBe('restored 1 files; left out 1 whose bytes are missing')
     expect(await readFile(join(root, 'reports/q3.md'), 'utf8')).toBe('# Q3 report')
     await expect(lstat(join(root, 'notes.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('leaves in the store the files the restore names as cold, and copies the others', async () => {
+    const store = fakeStore()
+    for (const text of ['# Notes', '# Q3 report']) store.blobs.set(sha256(text), text)
+    const video = 'the bytes of a launch video'
+    const changedAt = Date.UTC(2026, 9, 22, 12)
+    // The mount, as far as the server sees it: the cold files are at their paths.
+    const mounted: string[] = []
+    const { post } = await running(store, async (files) => {
+      for (const file of files) {
+        mounted.push(file.path)
+        await mkdir(dirname(join(root, file.path)), { recursive: true })
+        await writeFile(join(root, file.path), video)
+      }
+    })
+
+    const response = await post('/restore', { cold: ['media/launch.mp4'], files: [
+      { path: 'media/launch.mp4', hash: sha256(video), size: video.length, mode: 0o600, mtimeMs: changedAt, kind: 'file' },
+      { path: 'reports/q3.md', hash: sha256('# Q3 report'), size: 11, mode: 0o644, kind: 'file' },
+      { path: 'notes.md', hash: sha256('# Notes'), size: 7, mode: 0o644, kind: 'file' },
+      { path: 'drafts', hash: '', size: 0, mode: 0o755, kind: 'dir' },
+    ] })
+
+    expect(await response.text()).toBe('restored 3 files; kept 1 in the store')
+    expect(mounted).toEqual(['media/launch.mp4'])
+    expect(await readFile(join(root, 'reports/q3.md'), 'utf8')).toBe('# Q3 report')
+    const cold = await stat(join(root, 'media/launch.mp4'))
+    expect([cold.mode & 0o777, cold.mtimeMs]).toEqual([0o600, changedAt])
+    // A save takes the cold file's hash from the restore: its bytes are not in the fake store to be read.
+    await post('/launch')
+    const { files } = (await (await post('/scan')).json()) as { files: Saved[] }
+    expect(files.find((file) => file.path === 'media/launch.mp4')).toMatchObject({ hash: sha256(video), mode: 0o600, mtimeMs: changedAt })
+  })
+
+  it('leaves a cold file as the mount shows it when that is its saved mode, and its saved time to the second', async () => {
+    const video = 'the bytes of a launch video'
+    const shownAt = Date.UTC(2026, 9, 22, 12)
+    const { post } = await running(fakeStore(), async (files) => {
+      for (const file of files) {
+        await mkdir(dirname(join(root, file.path)), { recursive: true })
+        await writeFile(join(root, file.path), video, { mode: 0o644 })
+        await utimes(join(root, file.path), new Date(), new Date(shownAt))
+      }
+    })
+
+    await post('/restore', { cold: ['media/launch.mp4'], files: [{ path: 'media/launch.mp4', hash: sha256(video), size: video.length, mode: 0o644, mtimeMs: shownAt + 123, kind: 'file' }] })
+
+    // Not set: a time that was set would read back with its milliseconds.
+    expect((await stat(join(root, 'media/launch.mp4'))).mtimeMs).toBe(shownAt)
+    await post('/launch')
+    const { files } = (await (await post('/scan')).json()) as { files: Saved[] }
+    expect(files.find((file) => file.path === 'media/launch.mp4')).toMatchObject({ hash: sha256(video), mode: 0o644, mtimeMs: shownAt })
   })
 
   it('scans and saves only once the agent is launched, and launches it once', async () => {
