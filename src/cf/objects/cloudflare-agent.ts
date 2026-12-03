@@ -2,12 +2,11 @@
  * One agent's Durable Object. It owns the agent's Cloudflare Container, which SuperAgent's
  * cloudflare-container runner starts and stops through the contract in cloudflare-container-control.ts.
  *
- * The container's disk is empty on every start, so the workspace lives here between runs: each
- * file's bytes in R2 under its content hash, and the list of files (path, hash, size, mode) in this
- * object's SQLite. It is restored before the agent launches; each change is saved a moment after it
- * happens, and the whole workspace again before the container stops. While the agent sleeps, its files are
- * read and written here (the stored* methods). The saved record itself is lib/saved-workspace.ts; this
- * object decides when it may change.
+ * The container's disk is empty on every start, so the workspace lives in R2 between runs: one
+ * object per file, at the file's path (lib/saved-workspace.ts). It is restored before the agent
+ * launches; the container saves each change a moment after it happens, and the whole workspace
+ * again before it stops. While the agent sleeps, its files are read and written here (the stored*
+ * methods). This object decides when the saved files may change.
  *
  * The container app uses the durable_object scheduling policy: this object starts its container on
  * the image the current deploy names, and Cloudflare never rolls a running container onto a new
@@ -28,7 +27,8 @@ import { checkedCall, restartIfOlder, type Checked, type Restarting } from '../l
 import { needsLiveConnections, serveInTaskManager } from './cloudflare-task-manager'
 import { captureException } from '@shared/lib/error-reporting'
 import { containerSnapshotFrom, snapshotStartCommand, type ContainerSnapshot } from '../lib/container-snapshot'
-import { SavedWorkspace, isHash, isList, isWorkspaceFile, isWorkspacePath, workspaceBlobKey, type UploadResult, type WorkspaceFile } from '../lib/saved-workspace'
+import { SavedWorkspace, inPool, isSavedKey, type WorkspaceFile, type WorkspaceJob, type WorkspaceMove } from '../lib/saved-workspace'
+import { workspaceMoveSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { nearStorage } from '../lib/object-location'
@@ -74,15 +74,14 @@ const ASLEEP_LIVE: AgentLiveSummary = {
   openRequests: [],
   pendingReviews: [],
 }
-/** How long after the last change to a sleeping agent's files their work in R2 starts. */
-const SETTLE_AFTER_MS = 2_000
 // 2 vCPU: on standard-1 (1/2 vCPU) creating a session in the container took about 5.7 s, here about 2.5 s.
 // A deployment picks another size with AGENT_INSTANCE_TYPE.
 const INSTANCE = 'standard-3'
 // The hosts the container calls this deploy on: the API, and the saved workspace's bytes.
 const HOST = 'host.internal'
 const WORKSPACE = 'workspace.internal'
-const BLOB = /^\/blobs\/([0-9a-f]{64})$/
+// The container's requests for one saved entry: under the files, or held until it has exited.
+const SAVED = /^\/(files|held)\/(.+)$/
 const BYTE_RANGE = /^bytes=(\d+)-(\d+)$/
 // On a start the container copies files to its disk up to this many bytes, and leaves the rest in
 // R2 until the agent uses them (container/cold-files.mjs). Of the instance's 16 GB disk about
@@ -94,12 +93,17 @@ const DISK_BUDGET_BYTES = 6 * 1024 ** 3
 const READ_AT_START_FOLDERS = ['.claude/', 'artifacts/']
 const READ_AT_START_FILES = ['AGENTS.md', 'CLAUDE.md', '.env', '.superagent-sessions.json', '.superagent-warm-profile.json', '.slash-commands.json', 'bookmarks.json']
 const readAtStart = (path: string) => READ_AT_START_FILES.includes(path) || READ_AT_START_FOLDERS.some((folder) => path.startsWith(folder))
-// The cf-workspace-server serves a cold file's bytes by fetching the store, so hashing cold files
-// on a save and that serving fetch both draw on the libuv thread pool. Sized well above the save
+// The cf-workspace-server serves a cold file's bytes by fetching the store, so a save's reads of
+// cold files and that serving fetch both draw on the libuv thread pool. Sized well above the save
 // scan's read concurrency (container/workspace-scan.mjs inPool, 32, with an incremental save able
 // to overlap a stop scan) so a burst of blocking FUSE reads cannot starve the connect the serving
 // path needs. Passed at start so it reaches a snapshot start too, which does not apply image env.
 const WORKSPACE_SERVER_THREADPOOL = '128'
+// The saved workspace's pending jobs (SavedWorkspace.runJob), in the order they were made: the
+// moves and removals of the running container's saves while they run, and its changes at the paths
+// of its cold files, which wait until no container is up.
+const JOBS_TABLE = 'workspace_jobs'
+const JOBS_SCHEMA = `CREATE TABLE IF NOT EXISTS ${JOBS_TABLE} (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, version TEXT, staged TEXT, target TEXT, target_version TEXT)`
 // The first idle check after a launch; from then on the agent's idle alarm sets each next one.
 const FIRST_IDLE_CHECK_MS = 60_000
 // A failed idle check is tried again after a wait that doubles up to this.
@@ -125,39 +129,91 @@ export function coldFiles(files: WorkspaceFile[], budget = DISK_BUDGET_BYTES): W
 }
 
 /**
- * The container's requests to http://workspace.internal. They run in the Worker (AgentContainerOutbound
- * is a Worker entrypoint), so file bytes go between the container and R2 there,
- * never through this object: it keeps only the file list, so a large save neither fills its
- * memory nor holds its one thread.
+ * The container's requests to http://workspace.internal: the bytes of the files it restores or
+ * left in R2, and its saves of what changed. They run in the Worker (AgentContainerOutbound is a
+ * Worker entrypoint), between the container and R2, never through the agent's object: a large
+ * save neither fills its memory nor holds its one thread. Only removals and held changes reach
+ * the object, as its pending jobs.
  */
-export async function serveWorkspaceRequest(request: Request, env: Env, objectId: string, agentName?: string): Promise<Response> {
+export async function serveWorkspaceRequest(request: Request, env: Env, objectId: string): Promise<Response> {
   const { pathname } = new URL(request.url)
   if (pathname === '/warm' && request.method === 'GET') return new Response(null, { status: 204 })
-  const hash = BLOB.exec(pathname)?.[1]
-  if (hash && request.method === 'GET') {
+  const workspace = new SavedWorkspace(env.WORKSPACES, objectId)
+  const agentObject = () => env.AGENT.get(env.AGENT.idFromString(objectId))
+  if (pathname === '/remove' && request.method === 'POST') {
+    // The agent's own code can reach this endpoint: only keys inside the workspace are removed.
+    const removal = workspaceRemovalSchema.safeParse(await request.json().catch(() => null))
+    if (!removal.success) return new Response('malformed entries', { status: 400 })
+    await agentObject().removeSaved(removal.data.entries.map(({ key, version }) => ({ key, version: version ?? null })), removal.data.afterExit)
+    return new Response(null, { status: 204 })
+  }
+  if (pathname === '/move' && request.method === 'POST') {
+    const parsed = workspaceMoveSchema.safeParse(await request.json().catch(() => null))
+    if (!parsed.success) return new Response('malformed moves', { status: 400 })
+    // A path too long for an R2 key is not moved to: the container keeps the file as one the store refused.
+    const versions = await agentObject().moveSaved(parsed.data.moves.filter((move) => workspace.fits(move.to)))
+    let next = 0
+    return Response.json({ moved: parsed.data.moves.map((move) => (workspace.fits(move.to) ? { version: versions[next++] } : { refused: true })) })
+  }
+  const saved = SAVED.exec(pathname)
+  const key = saved && decodedPath(saved[2])
+  if (!saved || !isSavedKey(key)) return new Response(null, { status: 404 })
+  const held = saved[1] === 'held'
+  if (request.method === 'GET' && !held) {
     // A file left in R2 is read in pieces, each a range with both ends.
     const range = BYTE_RANGE.exec(request.headers.get('range') ?? '')
-    const object = await env.WORKSPACES.get(workspaceBlobKey(objectId, hash), range ? { range: { offset: Number(range[1]), length: Number(range[2]) - Number(range[1]) + 1 } } : undefined)
+    const object = await workspace.bytes(key, range ? { offset: Number(range[1]), length: Number(range[2]) - Number(range[1]) + 1 } : undefined)
     return object ? new Response(object.body, { status: range ? 206 : 200 }) : new Response(null, { status: 404 })
   }
-  if (hash && request.method === 'PUT') {
-    const sent = request.headers.get('x-content-length') ?? ''
-    if (!request.body || !/^\d+$/.test(sent)) return new Response('x-content-length required', { status: 400 })
-    const length = Number(sent)
-    // No call to the agent's object: it marked the hash pending when it asked for these bytes.
-    try {
-      // R2 keeps the bytes only if they hash to `hash`: the file can change between the
-      // container's scan and this upload. A refused upload leaves any stored copy as it was.
-      await env.WORKSPACES.put(workspaceBlobKey(objectId, hash), request.body.pipeThrough(new FixedLengthStream(length)), { sha256: hash })
-      return new Response(null, { status: 204 })
-    } catch (error) {
-      console.warn(`[workspace] refused upload of ${hash.slice(0, 12)} for ${objectId.slice(0, 12)}:`, error)
-      return new Response('the file changed since it was scanned', { status: 409 })
-    }
+  if (request.method !== 'PUT') return new Response(null, { status: 404 })
+  if (!workspace.fits(key)) return new Response('the path is too long to save', { status: 400 })
+  const header = (name: string) => request.headers.get(name) ?? ''
+  if (held && header('x-removed')) {
+    await agentObject().holdChange({ key, version: null, staged: null })
+    return new Response(null, { status: 204 })
   }
-  // By name, so the object knows its agent: one reached by id has no name. A container routed before names were passed has only the id.
-  const agent = agentName ? env.AGENT.getByName(agentName) : env.AGENT.get(env.AGENT.idFromString(objectId))
-  return agent.workspaceRequest(request)
+  // A held entry is staged, then put in place by a pending job once the container has exited.
+  const store = (file: WorkspaceFile, body: ReadableStream<Uint8Array> | null) => (held ? workspace.stage(file, body) : workspace.save(file, body))
+  // `stored`: the staged object of a held entry, or else the version R2 gave the saved one.
+  const answer = async (stored: string): Promise<Response> => {
+    if (!held) return new Response(null, { status: 204, headers: { 'x-version': stored } })
+    await agentObject().holdChange({ key, version: null, staged: stored })
+    return new Response(null, { status: 204 })
+  }
+  const folder = key.endsWith('/')
+  const path = folder ? key.slice(0, -1) : key
+  const link = request.headers.get('x-link')
+  if (link !== null) {
+    const target = decodedPath(link)
+    if (folder || !target || target.includes('\0')) return new Response('malformed link', { status: 400 })
+    return answer(await store({ path, size: 0, mode: 0o777, kind: 'symlink', target }, null))
+  }
+  if (!/^[0-7]{1,4}$/.test(header('x-mode'))) return new Response('x-mode required', { status: 400 })
+  const mode = parseInt(header('x-mode'), 8)
+  const mtimeMs = Number(header('x-mtime')) || undefined
+  if (folder) return answer(await store({ path, size: 0, mode, mtimeMs, kind: 'dir' }, null))
+  if (!/^\d+$/.test(header('x-content-length'))) return new Response('x-content-length required', { status: 400 })
+  let stored: string
+  try {
+    // R2 keeps the bytes only if they are as many as the container found: the file can change
+    // between its look and this upload. A refused upload leaves any stored copy as it was. Any
+    // upload R2 did not keep is answered the same way: the container looks at the file again to
+    // tell one that changed from a store that failed.
+    stored = await store({ path, size: Number(header('x-content-length')), mode, mtimeMs, kind: 'file' }, request.body)
+  } catch (error) {
+    console.warn(`[workspace] refused upload of ${path} for ${objectId.slice(0, 12)}:`, error)
+    return new Response('the file changed since it was looked at', { status: 409 })
+  }
+  return answer(stored)
+}
+
+/** A URL-encoded path, decoded; null when it is malformed. */
+function decodedPath(encoded: string): string | null {
+  try {
+    return decodeURIComponent(encoded)
+  } catch {
+    return null
+  }
 }
 
 /** The container's calls to the host (proxy, host tools, bootstrap): the API, in the Worker. */
@@ -169,10 +225,10 @@ async function serveHostRequest(request: Request, env: Env): Promise<Response> {
 }
 
 /** A container's call to one of this deploy's hosts (AgentContainerOutbound, in the Worker). */
-export function serveContainerCall(request: Request, env: Env, containerId: string, agentName?: string): Promise<Response> {
+export function serveContainerCall(request: Request, env: Env, containerId: string): Promise<Response> {
   const { hostname } = new URL(request.url)
   if (hostname === HOST) return serveHostRequest(request, env)
-  if (hostname === WORKSPACE) return serveWorkspaceRequest(request, env, containerId, agentName)
+  if (hostname === WORKSPACE) return serveWorkspaceRequest(request, env, containerId)
   return Promise.resolve(new Response(null, { status: 404 }))
 }
 
@@ -215,10 +271,14 @@ export class AgentDurableObject extends DurableObject<Env> {
   private saving: Promise<boolean> | undefined
   // A save asked for while one runs: the running one may have scanned before the newer writes.
   private saveQueued = false
-  private settleTimer?: ReturnType<typeof setTimeout>
   // Restoring on wake and changing the saved workspace take turns, so a change can't land after a restore read the list.
   private storeLock: Promise<unknown> = Promise.resolve()
   private readonly workspace: SavedWorkspace
+  // True once this instance ran the pending jobs with no container up, and none started since. A
+  // new instance starts with false: it may not have seen the last exit.
+  private jobsDone = false
+  // Set once this instance made the jobs table, which it makes on first use.
+  private jobsTable = false
   /** True once this object has run the agent's actor: from then on it may hold live state in memory. */
   private actorBooted = false
   // An actor's cached container status starts as stopped, but the container outlives the actor
@@ -231,10 +291,8 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, nearStorage(env))
-    this.workspace = new SavedWorkspace(ctx.storage, env.WORKSPACES, ctx.id.toString())
+    this.workspace = new SavedWorkspace(env.WORKSPACES, ctx.id.toString())
     if (ctx.id.name && ctx.storage.kv.get(AGENT_NAME_KEY) !== ctx.id.name) ctx.storage.kv.put(AGENT_NAME_KEY, ctx.id.name)
-    // Held bytes a stopped object left behind go to R2 now.
-    if (this.workspace.hasHeldBytes()) this.settleLater([])
     // The container outlives this object's memory: a restarted object routes its calls and watches it again.
     if (ctx.container?.running) void ctx.blockConcurrencyWhile(() => this.adoptContainer())
   }
@@ -378,6 +436,10 @@ export class AgentDurableObject extends DurableObject<Env> {
     // now, so an agent whose container went away by itself does not go on showing as running.
     this.statusSynced = undefined
     if (this.actorBooted) void this.syncStatusNow()
+    // The files show what the container held as soon as it is gone, not only at the next start.
+    void this.settlePendingJobs().catch((error: unknown) => {
+      console.error(`[AgentDurableObject ${this.agentName()}] running the pending jobs failed:`, error)
+    })
   }
 
   private async syncStatusNow(): Promise<void> {
@@ -470,38 +532,6 @@ export class AgentDurableObject extends DurableObject<Env> {
     return !this.starting && !(await this.containerUp())
   }
 
-  /** The container's saves of what changed; its file bytes go to R2 in the Worker. */
-  async workspaceRequest(request: Request): Promise<Response> {
-    const { pathname } = new URL(request.url)
-    if (pathname === '/changes' && request.method === 'POST') {
-      const { entries, removed, uploaded = [] } = (await request.json()) as { entries: unknown; removed: unknown; uploaded?: unknown }
-      // The agent's own code can reach this endpoint: only well-formed entries inside the workspace are saved.
-      if (!isList(entries, isWorkspaceFile) || !isList(removed, isWorkspacePath) || !isList(uploaded, isHash)) {
-        return new Response('malformed changes', { status: 400 })
-      }
-      return this.saveChanges(entries, removed, uploaded)
-    }
-    return new Response(null, { status: 404 })
-  }
-
-  /**
-   * Files the running container changed or removed, saved seconds after the change, so a crash loses
-   * only those seconds. Answers 409 with the hashes it needs: the container uploads them and sends
-   * again, naming the ones it uploaded.
-   */
-  private saveChanges(entries: WorkspaceFile[], removed: string[], uploaded: string[]): Promise<Response> {
-    return this.withStore(async () => {
-      if (!(await this.agentUp())) return new Response('the agent is not running', { status: 409 })
-      const missing = this.workspace.missingBlobs(entries, uploaded)
-      if (missing.length > 0) return Response.json({ missing }, { status: 409 })
-      // Bytes are dropped after both: a rename removes a path and adds one with the same bytes.
-      const released = removed.flatMap((rel) => this.workspace.remove(rel))
-      if (entries.length > 0) released.push(...this.workspace.record(entries))
-      await this.workspace.dropUnreferenced(released)
-      return new Response(null, { status: 204 })
-    })
-  }
-
   /** False when the save failed: the saved workspace is older than the container's. */
   saveWorkspace(): Promise<boolean> {
     if (this.saving) {
@@ -512,7 +542,6 @@ export class AgentDurableObject extends DurableObject<Env> {
       let saved: boolean
       do {
         this.saveQueued = false
-        // Changes the container sends meanwhile wait, then land on top: they are newer than its scan.
         saved = await this.withStore(() => this.writeWorkspace())
       } while (this.saveQueued)
       return saved
@@ -523,21 +552,23 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   async storedEntry(rel: string): Promise<StoredEntry | StoredEntry[] | null> {
+    await this.settlePendingJobs()
     return this.workspace.entry(rel)
   }
 
   async storedRead(rel: string, range?: ByteRange): Promise<{ size: number; stream: ReadableStream<Uint8Array> } | null> {
+    await this.settlePendingJobs()
     return this.workspace.read(rel, range)
   }
 
   /** False when the agent is running: the write has to go to its container. */
   storedWrite(rel: string, bytes: Uint8Array, mode?: number): Promise<boolean | StoredRefusal> {
-    return refusedAs(this.storeChange(async () => this.settleLater(await this.workspace.write(rel, bytes, mode))))
+    return refusedAs(this.storeChange(() => this.workspace.write(rel, bytes, mode)))
   }
 
   /** As storedWrite, for a file too large to hold whole: its bytes stream into R2. False leaves the stream unread. */
   storedWriteStream(rel: string, body: ReadableStream<Uint8Array>, mode?: number): Promise<boolean | StoredRefusal> {
-    return refusedAs(this.storeChange(async () => this.settleLater(await this.workspace.writeStream(rel, body, mode))))
+    return refusedAs(this.storeChange(() => this.workspace.writeStream(rel, body, mode)))
   }
 
   /**
@@ -556,9 +587,9 @@ export class AgentDurableObject extends DurableObject<Env> {
         await response.body?.cancel()
         return 'done'
       }
-      if (Array.isArray(this.workspace.entry(rel))) return 'not-a-file'
+      if (Array.isArray(await this.workspace.entry(rel))) return 'not-a-file'
       // False: the agent started meanwhile, so the bytes go to its container.
-      const appended = await refusedAs(this.storeChange(async () => this.settleLater(await this.workspace.append(rel, bytes))))
+      const appended = await refusedAs(this.storeChange(() => this.workspace.append(rel, bytes)))
       if (appended === true) return 'done'
       if (appended) return appended
     }
@@ -567,34 +598,15 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   /** Keeps an empty folder, unless something is already at the path or under it. False when the agent is running. */
   storedMkdir(rel: string): Promise<boolean | StoredRefusal> {
-    return refusedAs(this.storeChange(async () => this.workspace.mkdir(rel)))
+    return refusedAs(this.storeChange(() => this.workspace.mkdir(rel)))
   }
 
   /** Removes a file, or a folder with everything under it. False when the agent is running. */
   storedRemove(rel: string): Promise<boolean> {
-    return this.storeChange(async () => this.settleLater(this.workspace.remove(rel)))
+    return this.storeChange(async () => this.removeAsJobs(await this.workspace.objectsAt(rel)))
   }
 
-  /**
-   * What a change leaves to do in R2: held bytes are written there, and bytes no file uses any
-   * more are deleted (their hashes are marked pending first, so a later change or save drops them
-   * if this object stops before). It waits until changes have stopped coming, so a caller that
-   * writes several files does not wait on R2 between them, then takes a turn of the store.
-   */
-  private settleLater(replaced: string[]): void {
-    this.workspace.markPending(replaced)
-    clearTimeout(this.settleTimer)
-    this.settleTimer = setTimeout(() => {
-      void this.withStore(async () => {
-        await this.workspace.uploadHeld()
-        await this.workspace.settlePending()
-      }).catch((error: unknown) => {
-        console.error(`[AgentDurableObject ${this.agentName()}] settling the saved workspace in R2 failed:`, error)
-      })
-    }, SETTLE_AFTER_MS)
-  }
-
-  /** Deletes the agent's saved workspace, its files in R2 and its file list, after the agent is deleted. */
+  /** Deletes the agent's saved workspace, after the agent is deleted. */
   purgeWorkspace(): Promise<void> {
     return this.withStore(async () => {
       if (await this.containerUp()) await this.destroy()
@@ -602,6 +614,13 @@ export class AgentDurableObject extends DurableObject<Env> {
       // The agent is gone: what its actor still holds here (live sessions, parked reviews and waits) is let go.
       await evictObjectActor(this.agentSlug())
       await this.workspace.purge()
+      this.ctx.storage.transactionSync(() => {
+        // An agent created before path-keyed R2 storage still has its old index and held file bytes.
+        for (const table of [JOBS_TABLE, 'workspace_file', 'workspace_meta', 'workspace_pending', 'workspace_held', 'workspace_cold']) {
+          this.ctx.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`)
+        }
+      })
+      this.jobsTable = false
       const { dropObjectSessionIndex } = await import('../lib/object-session-index-storage')
       dropObjectSessionIndex(this.sessionIndexSql())
     })
@@ -647,6 +666,7 @@ export class AgentDurableObject extends DurableObject<Env> {
     // Calls to the deploy's hosts are routed before each start, as the container may call them at once:
     // the routes of a container that was destroyed do not carry over to the next one.
     await this.routeContainerCalls()
+    this.jobsDone = false
     this.container.start({ ...source, instance: this.env.AGENT_INSTANCE_TYPE?.trim() || INSTANCE, enableInternet: true, env: { UV_THREADPOOL_SIZE: WORKSPACE_SERVER_THREADPOOL, ...env } })
     this.watchContainer()
     await this.container.setInactivityTimeout(await this.inactivityTimeout())
@@ -702,7 +722,7 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   private async routeContainerCalls(): Promise<void> {
-    const outbound = this.ctx.exports.AgentContainerOutbound({ props: { containerId: this.ctx.id.toString(), agentName: this.agentSlug() } })
+    const outbound = this.ctx.exports.AgentContainerOutbound({ props: { containerId: this.ctx.id.toString() } })
     for (const host of [HOST, WORKSPACE]) await this.container.interceptOutboundHttp(host, outbound)
   }
 
@@ -767,30 +787,11 @@ export class AgentDurableObject extends DurableObject<Env> {
   private async writeWorkspace(): Promise<boolean> {
     // Only a workspace the agent ran on (restored, then launched) may replace the saved one.
     if (!(await this.agentUp())) return true
-    const workspace = this.workspace
     try {
-      // Bytes a failed save uploaded and no file uses.
-      await workspace.settlePending()
-      const scan = await this.containerFetch(new Request('http://container/scan', { method: 'POST' }), WORKSPACE_SERVER_PORT)
-      if (!scan.ok) throw new Error(`scan returned ${scan.status}: ${await scan.text()}`)
-      let { files } = (await scan.json()) as { files: WorkspaceFile[] }
-      if (!isList(files, isWorkspaceFile)) throw new Error('scan returned an entry that is malformed or outside the workspace')
-      const stored = new Set(workspace.storedHashes())
-      // The same check as a save of changes: a cold file's bytes are in R2 also while no saved path
-      // uses them (its old path's removal is saved, its new path is first seen by this scan).
-      const missing = workspace.missingBlobs(files, [])
-      if (missing.length > 0) {
-        const upload = await this.containerFetch(new Request('http://container/upload', { method: 'POST', body: JSON.stringify({ hashes: missing }) }), WORKSPACE_SERVER_PORT)
-        if (!upload.ok) throw new Error(`upload returned ${upload.status}: ${await upload.text()}`)
-        const uploaded = (await upload.json()) as UploadResult
-        // Files that changed during the upload went up under new hashes.
-        workspace.markPending(uploaded.changed.map((file) => file.hash).filter(Boolean))
-        files = workspace.applyUpload(files, uploaded)
-      }
-      const version = workspace.replaceAll(files)
-      const dropped = await workspace.dropUnreferenced([...stored])
-      await workspace.settlePending()
-      console.log(`[AgentDurableObject ${this.agentName()}] saved workspace version ${version}: ${files.length} entries, ${missing.length} uploaded, ${dropped} removed`)
+      // The container looks through its whole workspace and saves what differs from what it last saved.
+      const save = await this.containerFetch(new Request('http://container/save', { method: 'POST' }), WORKSPACE_SERVER_PORT)
+      if (!save.ok) throw new Error(`save returned ${save.status}: ${await save.text()}`)
+      console.log(`[AgentDurableObject ${this.agentName()}] saved workspace: ${await save.text()}`)
       return true
     } catch (error) {
       console.error(`[AgentDurableObject ${this.agentName()}] workspace save failed; keeping the previous one:`, error)
@@ -800,15 +801,12 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   private async restoreWorkspace(): Promise<void> {
-    // The container reads from R2 every file it copies, and later the ones it leaves there.
-    await this.workspace.uploadHeld()
-    // No container can send changes now, so the last start's cold bytes that no file uses go.
-    await this.workspace.settleCold()
-    const files = this.workspace.files()
-    // The files the container will keep only in R2. Their hashes are recorded, so a save of a rename does not drop their one copy.
-    const cold = coldFiles(files)
-    this.workspace.setColdHashes(cold.map((file) => file.hash))
+    // The new container reads no file yet, so the jobs the last one left run first.
+    await this.runJobs()
+    const files = await this.workspace.list()
     if (files.length === 0) return
+    // The files the container will keep only in R2, and read there when the agent uses them.
+    const cold = coldFiles(files)
     const response = await this.containerFetch(new Request('http://container/restore', { method: 'POST', body: JSON.stringify({ files, cold: cold.map((file) => file.path) }) }), WORKSPACE_SERVER_PORT)
     if (!response.ok) throw new Error(`Workspace restore failed: ${await response.text()}`)
   }
@@ -820,11 +818,138 @@ export class AgentDurableObject extends DurableObject<Env> {
       const outcome = await this.withStore(async () => {
         if (this.starting || this.stopping) return 'retry'
         if (await this.agentRunning()) return 'running'
+        // A container that is up but does not answer may still save, and its jobs have not run.
+        if (this.ctx.container?.running) throw new Error(`The container of agent ${this.agentName()} is up but does not answer, so its saved files are not changed`)
+        // First the jobs the last container left: run later, they would undo this change.
+        await this.finishJobs()
         await change()
         return 'done'
       })
       if (outcome !== 'retry') return outcome === 'done'
     }
+  }
+
+  /**
+   * Moves saved files for the running container, each as a pending job: recorded, copied to its new
+   * path, its old path removed, then cleared. A job cut short is completed by the next runJobs. A
+   * source the container still reads (a cold file) stays until it has exited: once it is copied, its
+   * job is left as the source's removal. Answers each file's version at its new path.
+   */
+  async moveSaved(moves: WorkspaceMove[]): Promise<Array<string | null>> {
+    this.refuseWithoutContainer()
+    const sql = this.jobs()
+    return inPool(moves, async (move) => {
+      const [{ id }] = sql.exec<{ id: number }>(`INSERT INTO ${JOBS_TABLE} (key, version, target, target_version) VALUES (?, ?, ?, ?) RETURNING id`, move.from, move.fromVersion, move.to, move.toVersion).toArray()
+      const version = await this.workspace.copy(move)
+      if (version !== null) {
+        // The destination is confirmed. A retry now only has to remove the observed source.
+        sql.exec(`UPDATE ${JOBS_TABLE} SET target = NULL, target_version = NULL WHERE id = ?`, id)
+        if (move.keepSource) return version
+        await this.workspace.runJob({ key: move.from, version: move.fromVersion, staged: null, target: null, targetVersion: null })
+      }
+      sql.exec(`DELETE FROM ${JOBS_TABLE} WHERE id = ?`, id)
+      return version
+    })
+  }
+
+  /** Removes saved entries for the running container (removeAsJobs). */
+  async removeSaved(entries: Array<Pick<WorkspaceJob, 'key' | 'version'>>, afterExit = false): Promise<void> {
+    this.refuseWithoutContainer()
+    if (afterExit) {
+      const sql = this.jobs()
+      this.ctx.storage.transactionSync(() => {
+        for (const { key, version } of entries) sql.exec(`INSERT INTO ${JOBS_TABLE} (key, version) VALUES (?, ?)`, key, version)
+      })
+      return
+    }
+    await this.removeAsJobs(entries)
+  }
+
+  /**
+   * Removes saved entries as pending jobs: a removal that ends part way (R2 fails, or this object
+   * is reset) is completed by the next runJobs. An entry with a version is removed there only while
+   * R2 still holds that version, never a newer one stored at the key since; one without (a folder
+   * the container made as a file's parent) is not removed there.
+   */
+  private async removeAsJobs(entries: Array<Pick<WorkspaceJob, 'key' | 'version'>>): Promise<void> {
+    const sql = this.jobs()
+    const [first, last] = this.ctx.storage.transactionSync(() => {
+      const before = this.lastJob(sql)
+      for (const entry of entries) if (entry.version !== null) sql.exec(`INSERT INTO ${JOBS_TABLE} (key, version) VALUES (?, ?)`, entry.key, entry.version)
+      return [before, this.lastJob(sql)]
+    })
+    try {
+      await this.workspace.removeEntries(entries)
+    } catch (error) {
+      // The rows left are run again before the next change of the saved files.
+      if (last > first) this.jobsDone = false
+      throw error
+    }
+    if (last > first) sql.exec(`DELETE FROM ${JOBS_TABLE} WHERE id > ? AND id <= ?`, first, last)
+  }
+
+  /**
+   * Only a running container records jobs. One that is gone may still have a request on its way,
+   * and its jobs may have run already: a job recorded now would undo a write made since.
+   */
+  private refuseWithoutContainer(): void {
+    if (!this.ctx.container?.running) throw new Error(`The container of agent ${this.agentName()} is not running, so it changes no saved file`)
+  }
+
+  private lastJob(sql: SqlStorage): number {
+    return Number(sql.exec<{ id: number | null }>(`SELECT MAX(id) AS id FROM ${JOBS_TABLE}`).toArray()[0]?.id ?? 0)
+  }
+
+  /**
+   * A change the running container saved at the path of a cold file: a pending job that waits
+   * until no container is up. It replaces the jobs held before it at that path, which it makes
+   * pointless: a file changed every few seconds leaves one staged copy, not one per change.
+   */
+  async holdChange(job: Pick<WorkspaceJob, 'key' | 'version' | 'staged'>): Promise<void> {
+    this.refuseWithoutContainer()
+    const sql = this.jobs()
+    const replaced = this.ctx.storage.transactionSync(() => {
+      const earlier = sql.exec<{ staged: string | null }>(`SELECT staged FROM ${JOBS_TABLE} WHERE key = ?`, job.key).toArray()
+      sql.exec(`DELETE FROM ${JOBS_TABLE} WHERE key = ?`, job.key)
+      sql.exec(`INSERT INTO ${JOBS_TABLE} (key, version, staged) VALUES (?, ?, ?)`, job.key, job.version, job.staged)
+      return earlier.flatMap(({ staged }) => (staged === null ? [] : [staged]))
+    })
+    // Left behind, a staged copy only takes room until the agent is purged.
+    if (replaced.length > 0) await this.workspace.dropStaged(replaced).catch((error: unknown) => console.error(`[AgentDurableObject ${this.agentName()}] dropping replaced staged copies failed:`, error))
+  }
+
+  /**
+   * In a turn of the store: runs the pending jobs (runJobs), unless this instance has since the last
+   * container started. Only once no container is up: until then it reads its cold files' objects.
+   */
+  private async finishJobs(): Promise<void> {
+    if (this.jobsDone || this.ctx.container?.running) return
+    await this.runJobs()
+    // A container that started meanwhile may leave jobs again.
+    this.jobsDone = !this.ctx.container?.running
+  }
+
+  /** On exit and before a sleeping read: share the store lock with replay and sleeping writes. */
+  private settlePendingJobs(): Promise<void> {
+    if (this.jobsDone || this.ctx.container?.running) return Promise.resolve()
+    return this.withStore(() => this.finishJobs())
+  }
+
+  /** Runs the pending jobs in the order they were made, each removed once done. For when no container reads the saved files. */
+  private async runJobs(): Promise<void> {
+    const sql = this.jobs()
+    type Row = { id: number; key: string; version: string | null; staged: string | null; target: string | null; target_version: string | null }
+    for (const { id, key, version, staged, target, target_version } of sql.exec<Row>(`SELECT id, key, version, staged, target, target_version FROM ${JOBS_TABLE} ORDER BY id`).toArray()) {
+      await this.workspace.runJob({ key, version, staged, target, targetVersion: target_version })
+      sql.exec(`DELETE FROM ${JOBS_TABLE} WHERE id = ?`, id)
+    }
+  }
+
+  private jobs(): SqlStorage {
+    const sql = this.ctx.storage.sql
+    if (!this.jobsTable) sql.exec(JOBS_SCHEMA)
+    this.jobsTable = true
+    return sql
   }
 
   private withStore<T>(work: () => Promise<T>): Promise<T> {

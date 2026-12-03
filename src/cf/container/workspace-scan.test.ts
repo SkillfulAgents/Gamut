@@ -2,9 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { chmod, mkdir, mkdtemp, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { scan, watchTree } from './workspace-scan.mjs'
+import { inPool, scan, unchanged, watchTree } from './workspace-scan.mjs'
 
-type Entry = { path: string; kind: string }
 
 let root = ''
 afterEach(async () => {
@@ -24,45 +23,56 @@ async function workspace(): Promise<string> {
 }
 
 describe('scan', () => {
-  it('lists files, symlinks and folders, without the excluded top-level folders', async () => {
-    const { entries } = await scan(await workspace(), new Set(['.bun-cache']), new Map())
+  const listed = (found: Map<string, { kind: string }>) => [...found].map(([path, { kind }]) => `${kind} ${path}`).sort()
 
-    expect((entries as Entry[]).map(({ path, kind }) => `${kind} ${path}`).sort()).toEqual(['dir drafts', 'dir reports', 'file reports/q3.csv', 'symlink latest.csv'])
+  it('finds files, symlinks and folders, without the excluded top-level folders', async () => {
+    const found = await scan(await workspace(), new Set(['.bun-cache']))
+
+    expect(listed(found)).toEqual(['dir drafts', 'dir reports', 'file reports/q3.csv', 'symlink latest.csv'])
+  })
+
+  it('finds what is at one path: a file, a link, a folder with everything under it, or nothing', async () => {
+    const dir = await workspace()
+
+    expect(listed(await scan(dir, new Set(), 'reports/q3.csv'))).toEqual(['file reports/q3.csv'])
+    expect([...(await scan(dir, new Set(), 'latest.csv')).values()]).toEqual([{ kind: 'symlink', target: 'reports/q3.csv' }])
+    expect(listed(await scan(dir, new Set(), 'reports'))).toEqual(['dir reports', 'file reports/q3.csv'])
+    expect((await scan(dir, new Set(), 'reports/q4.csv')).size).toBe(0)
   })
 
   it('keeps the mode of a folder that has files in it', async () => {
     const dir = await workspace()
     await chmod(join(dir, 'reports'), 0o700)
 
-    const { entries } = await scan(dir, new Set(), new Map())
+    const found = await scan(dir, new Set())
 
-    expect((entries as Array<Entry & { mode: number }>).find((entry) => entry.path === 'reports')).toMatchObject({ kind: 'dir', mode: 0o700 })
+    expect(found.get('reports')).toEqual({ kind: 'dir', mode: 0o700 })
   })
 
-  it('fails when a folder cannot be read, instead of listing it as empty', async () => {
+  it('fails when a folder cannot be read, instead of finding it empty', async () => {
     const dir = await workspace()
     await chmod(join(dir, 'reports'), 0o000)
 
-    await expect(scan(dir, new Set(), new Map())).rejects.toMatchObject({ code: 'EACCES' })
+    await expect(scan(dir, new Set())).rejects.toMatchObject({ code: 'EACCES' })
   })
 
-  it('hashes again a file replaced by one of the same size and mtime', async () => {
+  it('tells a file replaced by one of the same size and mtime from the one it replaced', async () => {
     const dir = await workspace()
     const file = join(dir, 'notes.txt')
     const at = new Date('2026-11-19T22:35:00Z')
     await writeFile(file, 'v1-A\n')
     await utimes(file, at, at)
-    const first = await scan(dir, new Set(), new Map())
+    const first = await scan(dir, new Set(), 'notes.txt')
     const before = await stat(file)
     await writeFile(join(dir, '.notes.tmp'), 'v2-B\n')
     await utimes(join(dir, '.notes.tmp'), at, at)
     await rename(join(dir, '.notes.tmp'), file)
 
-    const second = await scan(dir, new Set(), first.scanned)
+    const second = await scan(dir, new Set(), 'notes.txt')
 
-    const hashOf = (result: { entries: unknown[] }) => (result.entries as { path: string; hash: string }[]).find((entry) => entry.path === 'notes.txt')!.hash
     expect((await stat(file)).mtimeMs).toBe(before.mtimeMs)
-    expect(hashOf(second)).not.toBe(hashOf(first))
+    expect(unchanged(first.get('notes.txt'), first.get('notes.txt'))).toBe(true)
+    expect(unchanged(first.get('notes.txt'), second.get('notes.txt'))).toBe(false)
   })
 })
 
@@ -124,5 +134,24 @@ describe('watchTree', () => {
     const changed = await watching(dir)
 
     expect(await changed('.bun-cache', () => writeFile(join(dir, '.bun-cache', 'module.js'), 'export const a = 1'))).toBe(false)
+  })
+})
+
+describe('inPool', () => {
+  it('starts no further item after a failure, and fails only once the running calls have ended', async () => {
+    const started: number[] = []
+    const ended: number[] = []
+    const work = inPool(Array.from({ length: 40 }, (_, i) => i), async (i: number) => {
+      if (i === 0) throw new Error('the store is away')
+      started.push(i)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      ended.push(i)
+    })
+
+    await expect(work).rejects.toThrow('the store is away')
+
+    // 32 run at a time: the 31 that ran beside the failed one ended before the failure was thrown, and the other 8 never ran.
+    expect(started).toHaveLength(31)
+    expect(ended).toHaveLength(31)
   })
 })

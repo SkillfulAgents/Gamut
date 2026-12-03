@@ -2,7 +2,7 @@
  * An agent's files when its workspace lives only inside its Cloudflare Container, as
  * local-file-ops.ts is for a workspace on this machine. While the container runs, every operation
  * is a call to the container's file API. While it does not, every operation goes to the saved
- * workspace (AgentDurableObject's file list and R2), which the next start restores.
+ * workspace (the agent's files in R2, through AgentDurableObject), which the next start restores.
  *
  * A file operation never wakes the container: starting it reads the agent's config through these
  * same operations, so a wake from here would wait on itself.
@@ -283,7 +283,7 @@ export function createCloudflareFileOps(callContainer: ContainerFetch, sleeping:
     },
 
     // A stream goes to a running container as it arrives, so a large upload is never whole in
-    // memory. Asleep, the saved workspace hashes the whole file, so it is read first.
+    // memory. Asleep, a small file is read whole first, and a larger one streams into the saved workspace.
     async write(path, body, options) {
       const rel = filePath(path)
       if (body instanceof Uint8Array) {
