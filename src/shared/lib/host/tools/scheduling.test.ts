@@ -481,6 +481,29 @@ describe('list_scheduled_tasks', () => {
     expect(publish).not.toHaveBeenCalled()
   })
 
+  it('returns the whole prompt', async () => {
+    const prompt = `Check the inbox for invoices, ${'x'.repeat(120)}, then file each one in the ledger.`
+    const note = `Recheck CI on the open pull request, ${'y'.repeat(120)}, and fix any failure.`
+    mockListPendingScheduledTasks.mockResolvedValue([
+      {
+        id: 'task_long', name: 'Invoices', scheduleType: 'cron',
+        scheduleExpression: '0 8 * * *', status: 'pending',
+        nextExecutionAt: new Date('2026-06-04T08:00:00Z'), timezone: null, prompt,
+      },
+      {
+        id: 'task_wake', name: null, scheduleType: 'at', resumeSessionId: 'sess_1',
+        scheduleExpression: 'at +30 minutes', status: 'pending',
+        nextExecutionAt: new Date('2026-06-04T08:30:00Z'), timezone: null, prompt: note,
+      },
+    ])
+
+    const { value } = resolvedOf(await listScheduledTasks(request('list_scheduled_tasks', 'tool-sched-list-long', {})))
+
+    expect(value).toContain(`Prompt: ${prompt}`)
+    expect(value).toContain(`Note: ${note}`)
+    expect(value).not.toContain('...')
+  })
+
   it('resolves with empty message when no tasks', async () => {
     mockListPendingScheduledTasks.mockResolvedValue([])
 
