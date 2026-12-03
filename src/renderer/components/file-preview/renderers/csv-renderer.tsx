@@ -1,14 +1,14 @@
-import { Loader2, AlertCircle, Table2, FileText } from 'lucide-react'
+import { Table2, FileText } from 'lucide-react'
 import { memo, useMemo, useRef, useState, useCallback } from 'react'
 import { cn } from '@shared/lib/utils/cn'
 import { parseCsv } from './csv-parse'
 import { TextRenderer } from './text-renderer'
-import { useFileContent } from './use-file-content'
+import type { FileContent } from './use-file-content'
 import { useCommentBox } from '../comments/use-comment-box'
 import type { CellRef } from '../comments/kinds'
 
 interface CsvRendererProps {
-  url: string
+  data: FileContent
   filePath: string
   agentSlug: string
 }
@@ -71,16 +71,14 @@ const CsvTable = memo(function CsvTable({ rows, columnLabels, commentsEnabled }:
   )
 })
 
-export function CsvRenderer({ url, filePath, agentSlug }: CsvRendererProps) {
+export function CsvRenderer({ data, filePath, agentSlug }: CsvRendererProps) {
   const [view, setView] = useState<'table' | 'raw'>('table')
   const containerRef = useRef<HTMLDivElement>(null)
   const gridRef = useRef<HTMLDivElement>(null)
 
-  const { data, isLoading, error } = useFileContent(url)
-  const sizeTruncated = data?.truncated ?? false
+  const sizeTruncated = data.truncated
 
   const parsed = useMemo(() => {
-    if (!data) return null
     const result = parseCsv(data.text)
     // A size-truncated file is sliced mid-stream, so the final parsed row is
     // very likely a partial/garbled record (or a runaway unclosed quote). Drop
@@ -92,14 +90,14 @@ export function CsvRenderer({ url, filePath, agentSlug }: CsvRendererProps) {
   }, [data, sizeTruncated])
 
   const columnLabels = useMemo(
-    () => (parsed ? parsed.headers.map((h, i) => h.trim() || `Column ${i + 1}`) : []),
+    () => parsed.headers.map((h, i) => h.trim() || `Column ${i + 1}`),
     [parsed],
   )
 
-  const rowCount = parsed?.rows.length ?? 0
+  const rowCount = parsed.rows.length
   const rowsTruncated = rowCount > MAX_ROWS
   const visibleRows = useMemo(
-    () => (parsed ? (rowsTruncated ? parsed.rows.slice(0, MAX_ROWS) : parsed.rows) : []),
+    () => (rowsTruncated ? parsed.rows.slice(0, MAX_ROWS) : parsed.rows),
     [parsed, rowsTruncated],
   )
 
@@ -111,24 +109,7 @@ export function CsvRenderer({ url, filePath, agentSlug }: CsvRendererProps) {
   const surface = useMemo(() => (view === 'table' ? { cell: { grid: gridRef, cellAt } } : null), [view, cellAt])
   const { box, enabled } = useCommentBox(containerRef, surface, filePath, agentSlug)
 
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center py-12">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div className="flex items-center gap-2 p-4 text-sm text-destructive">
-        <AlertCircle className="h-4 w-4 shrink-0" />
-        <span>Failed to load file</span>
-      </div>
-    )
-  }
-
-  if (!parsed || parsed.headers.length === 0) {
+  if (parsed.headers.length === 0) {
     return <div className="p-4 text-sm text-muted-foreground">This file is empty.</div>
   }
 
@@ -167,7 +148,7 @@ export function CsvRenderer({ url, filePath, agentSlug }: CsvRendererProps) {
       </div>
 
       {view === 'raw' ? (
-        <TextRenderer url={url} filePath={filePath} agentSlug={agentSlug} />
+        <TextRenderer data={data} filePath={filePath} agentSlug={agentSlug} />
       ) : (
         <>
           <div ref={gridRef}>
