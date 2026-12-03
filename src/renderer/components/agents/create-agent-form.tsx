@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, Upload } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@renderer/components/ui/button'
 import { ChatComposerBox, FLOATING_COMPOSER_CLASS } from '@renderer/components/messages/chat-composer-box'
 import { cn } from '@shared/lib/utils'
 import { VoiceInputButton, VoiceInputError } from '@renderer/components/ui/voice-input-button'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { CreateAgentTemplates } from '@renderer/components/agents/create-agent-templates'
 import { ImportAgentDialog } from '@renderer/components/agents/import-agent-dialog'
 import { useStartOnboardingSession } from '@renderer/hooks/use-start-onboarding-session'
@@ -23,6 +22,7 @@ import {
   DEFAULT_AGENT_PROMPT_EXAMPLES,
 } from '@renderer/hooks/use-typewriter-placeholder'
 import { UNTITLED_AGENT_NAME } from '@renderer/lib/untitled-agent'
+import { useRenameUntitledAgent } from '@renderer/hooks/use-rename-untitled-agent'
 import { useWarmStartOnType } from '@renderer/hooks/use-warm-start-on-type'
 import { useDraftsStore } from '@renderer/context/drafts-context'
 import { useModelSettings, useWarmStartOnTypeEnabled } from '@renderer/hooks/use-settings'
@@ -96,7 +96,7 @@ export interface CreateAgentFormProps {
   dreamSelected?: boolean
   namedFlow?: boolean
   sessionRequestId?: string
-  existingAgent?: Pick<ApiAgent, 'slug' | 'displaySlug'>
+  existingAgent?: Pick<ApiAgent, 'slug' | 'displaySlug'> & { name?: string }
   initialPrompt?: string
   onPromptChange?: (prompt: string) => void
   initialRuntimeOptions?: RuntimeOptions
@@ -117,20 +117,13 @@ export interface CreateAgentFormProps {
   showTemplates?: boolean
   /** Filled with the form's create action, for a host that defers it (`onContinue`). */
   submitRef?: React.MutableRefObject<(() => Promise<void>) | null>
-  /**
-   * Offers an import button in the composer, beside the mic, for a host without the
-   * roster and its import tile (the named flow's job step). The package is
-   * imported under `name`, and `onImported` is awaited before the imported
-   * agent opens: there it takes the place of the agent the name step made.
-   */
-  importAs?: { name: string; onImported: (agent: { slug: string }) => Promise<void> | void }
   /** Form max width in the layout. Defaults to no cap (wrapper decides). */
   className?: string
   /** When true, play the reverse (exit) animation on the same items. */
   exiting?: boolean
 }
 
-export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surface, dreamSelected, namedFlow, existingAgent, sessionRequestId, initialPrompt, onPromptChange, initialRuntimeOptions, onRuntimeOptionsChange, onContinue, continueRef, submitRef, importAs, showTemplates = true, className, exiting = false }: CreateAgentFormProps) {
+export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surface, dreamSelected, namedFlow, existingAgent, sessionRequestId, initialPrompt, onPromptChange, initialRuntimeOptions, onRuntimeOptionsChange, onContinue, continueRef, submitRef, showTemplates = true, className, exiting = false }: CreateAgentFormProps) {
   // Staggered reveal: items start hidden on first render, flip to visible on the next frame,
   // then flip back to hidden when `exiting` becomes true. Reverse the stagger on exit.
   const [revealed, setRevealed] = useState(false)
@@ -157,6 +150,7 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
   const createAgentForPrompt = useCreateAgentForPrompt()
   const deleteAgent = useDeleteAgent()
   const createSession = useCreateSession()
+  const renameUntitledAgent = useRenameUntitledAgent()
   const navigate = useNavigate()
   const { track } = useAnalyticsTracking()
   const startOnboardingSession = useStartOnboardingSession()
@@ -262,7 +256,6 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
       source: 'import' | 'skillset',
     ) => {
       await discardWarmAgent()
-      if (source === 'import') await importAs?.onImported(agent)
       track('agent_created', {
         source,
         ...(surface ? { surface } : {}),
@@ -280,7 +273,7 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
       })
       await onAgentCreated?.({ slug: agent.slug })
     },
-    [discardWarmAgent, importAs, track, surface, draftsStore, navigate, startOnboardingSession, onAgentCreated],
+    [discardWarmAgent, track, surface, draftsStore, navigate, startOnboardingSession, onAgentCreated],
   )
 
   const composer = useMessageComposer({
@@ -338,6 +331,8 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
           seedPendingSessionMessage(session.id, content, session.initialMessageUuid)
         }
         if (!existingAgent) track('agent_created', { source: 'new', ...(surface ? { surface } : {}), num_skills_added_at_creation: 0 })
+        // Named in the flow but left untitled: its first job names it, as on the agent home.
+        else if (existingAgent.name === UNTITLED_AGENT_NAME) renameUntitledAgent.mutate({ slug: newAgent.slug, prompt: content })
         void navigate({ to: '/agents/$slug/sessions/$sessionId', params: { slug: newAgent.displaySlug, sessionId: session.id } })
         try {
           await onAgentCreated?.({ slug: newAgent.slug })
@@ -350,7 +345,7 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
       } finally {
         setIsSubmitting(false)
       }
-    }, [createAgentForPrompt, namedFlow, existingAgent, sessionRequestId, createSession, navigate, track, surface, onAgentCreated, composerOptions]),
+    }, [createAgentForPrompt, namedFlow, existingAgent, sessionRequestId, createSession, renameUntitledAgent, navigate, track, surface, onAgentCreated, composerOptions]),
   })
 
   useEffect(() => { onPromptChange?.(composer.message) }, [composer.message, onPromptChange])
@@ -432,7 +427,7 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
     [finishCreatedAgent],
   )
 
-  // The strip's end-cap card, or the card under the composer (`importAs`).
+  // The strip's end-cap card.
   // Forfeits like the old aid chips did: an armed
   // signup handoff resolving underneath the import dialog would stack the
   // template-install dialog on top of it.
@@ -584,28 +579,6 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
           )}
           rightActions={(
             <>
-              {/* The other way in: an icon the mic's size, named on hover. */}
-              {importAs && (
-                <TooltipProvider delayDuration={200}>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="icon"
-                        className="h-7 w-7"
-                        disabled={isDisabled}
-                        onClick={handleImportClick}
-                        aria-label="Import an agent"
-                        data-testid="create-agent-import"
-                      >
-                        <Upload className="h-4 w-4" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>Import an agent</TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
-              )}
               <VoiceInputButton voiceInput={composer.voiceInput} message={composer.message} disabled={isDisabled} size="compact" onSend={() => handleSubmitOrContinue({ preventDefault() {} })} />
               {/* As a step, the host's bottom row carries Continue. */}
               {!onContinue && (
@@ -685,7 +658,6 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
         open={showImportDialog}
         onClose={() => setShowImportDialog(false)}
         onComplete={handleImportComplete}
-        name={importAs?.name}
       />
     </div>
   )
