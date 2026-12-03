@@ -1025,6 +1025,42 @@ describe('getOrCreateAuthConfig', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1) // GET only
   })
 
+  it('picks our own app config over a newer Composio-managed one', async () => {
+    mockListResponse([
+      { id: 'ac_own_older', is_composio_managed: false, created_at: '2026-04-13T00:00:00Z' },
+      { id: 'ac_managed_newest', is_composio_managed: true, created_at: '2026-05-20T00:00:00Z' },
+    ])
+
+    const result = await getOrCreateAuthConfig('github')
+
+    expect(result.id).toBe('ac_own_older')
+    expect(mockFetch).toHaveBeenCalledTimes(1) // GET only
+  })
+
+  it('picks the newest own app config when several exist', async () => {
+    mockListResponse([
+      { id: 'ac_own_older', is_composio_managed: false, created_at: '2026-04-13T00:00:00Z' },
+      { id: 'ac_managed_newest', is_composio_managed: true, created_at: '2026-05-20T00:00:00Z' },
+      { id: 'ac_own_newer', is_composio_managed: false, created_at: '2026-04-20T00:00:00Z' },
+    ])
+
+    const result = await getOrCreateAuthConfig('github')
+
+    expect(result.id).toBe('ac_own_newer')
+  })
+
+  it('skips a DISABLED own app config and uses the newest Composio-managed one', async () => {
+    mockListResponse([
+      { id: 'ac_own_disabled', is_composio_managed: false, status: 'DISABLED', created_at: '2026-05-25T00:00:00Z' },
+      { id: 'ac_managed_older', is_composio_managed: true, created_at: '2026-04-01T00:00:00Z' },
+      { id: 'ac_managed_newer', is_composio_managed: true, created_at: '2026-05-01T00:00:00Z' },
+    ])
+
+    const result = await getOrCreateAuthConfig('gmail')
+
+    expect(result.id).toBe('ac_managed_newer')
+  })
+
   it('POSTs a new auth config when no ENABLED config exists for the toolkit', async () => {
     mockListResponse([
       { id: 'ac_disabled', status: 'DISABLED' },

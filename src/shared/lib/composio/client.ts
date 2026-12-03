@@ -240,8 +240,8 @@ export async function listAuthConfigs(
 }
 
 /**
- * Get or create an auth config for a provider.
- * Uses Composio-managed OAuth credentials.
+ * Get or create an auth config for a provider. Our own OAuth app wins over a
+ * newer Composio-managed config; a new config uses Composio-managed OAuth.
  */
 export async function getOrCreateAuthConfig(
   providerSlug: string,
@@ -251,12 +251,15 @@ export async function getOrCreateAuthConfig(
   const resolved = auth ?? await resolveComposioAuth()
   // First, check if an enabled auth config already exists for this provider
   const existing = await listAuthConfigs(providerSlug, resolved)
-  const matchingConfigs = existing
-    .filter((config) => config.status !== 'DISABLED')
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+  const enabledConfigs = existing.filter((config) => config.status !== 'DISABLED')
+  const ownAppConfigs = enabledConfigs.filter((config) => !config.isComposioManaged)
+  const candidates = ownAppConfigs.length > 0 ? ownAppConfigs : enabledConfigs
+  const newestFirst = candidates.sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  )
 
-  if (matchingConfigs.length > 0) {
-    return matchingConfigs[0]
+  if (newestFirst.length > 0) {
+    return newestFirst[0]
   }
 
   // Create a new auth config with Composio-managed OAuth
