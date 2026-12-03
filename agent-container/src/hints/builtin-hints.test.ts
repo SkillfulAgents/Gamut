@@ -79,6 +79,28 @@ const CASES: Array<[string, HintEventInput, string[]]> = [
   ['pgrep -f', bash('pgrep -af "node server.js"'), []],
   ['echo a pkill -f command', bash('echo "pkill -f vite"'), []],
   ['grep for a chained pkill -f (not quote-aware, fires)', bash('grep -n "stop; pkill -f vite" notes.md'), ['pkill-f-self-match']],
+  ['detached sender followed by a status check', bash('mkdir -p logs && setsid nohup $D send >> logs/send_$(date +%F).log 2>&1 < /dev/null & sleep 2; pgrep -af worker'), ['detached-bash']],
+  ['detached retry with an environment assignment', bash('cd /workspace; PYTHONUNBUFFERED=1 setsid nohup python3 worker.py >> log 2>&1 & sleep 100'), ['detached-bash']],
+  ['background operator alone', bash('worker --batch &'), []],
+  ['shell returns the PID', bash('worker >log 2>&1 & echo "$!"'), ['detached-bash']],
+  ['a PID probe after launch leaves the worker running', bash('worker & kill -0 $!'), ['detached-bash']],
+  ['disown the current job', bash('disown %1'), ['detached-bash']],
+  ['disown after a background operator', bash('worker & disown'), ['detached-bash']],
+  ['setsid explicitly forks without a background operator', bash('setsid --fork worker'), ['detached-bash']],
+  ['a wait option belonging to the worker', bash('cd /workspace && MODE=batch /usr/bin/setsid -f worker --wait'), ['detached-bash']],
+  ['inline nohup launch followed by another command', bash('nohup worker >log 2>&1 & sleep 1'), ['detached-bash']],
+  ['inline setsid launch followed by another command', bash('setsid worker & sleep 1'), ['detached-bash']],
+  ['Bash background mode still detaches its child', before('Bash', { command: 'nohup worker &', run_in_background: true }), ['detached-bash']],
+  ['tracked foreground worker with redirection', before('Bash', { command: 'PYTHONUNBUFFERED=1 python3 worker.py >> log 2>&1', run_in_background: true }), []],
+  ['foreground nohup', bash('nohup worker >log 2>&1'), []],
+  ['fork option belonging to another program', bash('setsid worker --fork'), []],
+  ['worker joined on the same line', bash('worker & wait'), []],
+  ['parallel workers joined on a later line', bash('first &\nsecond &\nwait'), []],
+  ['foreground operators and redirects', bash('command <&0 && next &>>log || fallback |& cat'), []],
+  ['ampersand inside prose', bash('echo "salt & pepper"'), []],
+  // Command globs match each segment independently, including text in a here-document.
+  ['setsid fork with an explicit wait (warns once)', bash('setsid --fork --wait worker'), ['detached-bash']],
+  ['documenting a detached launch (warns once)', bash("cat <<'EOF' > notes.md\nsetsid nohup worker &\nEOF"), ['detached-bash']],
 ]
 
 describe('built-in hints: which hints each call triggers', () => {
@@ -88,6 +110,25 @@ describe('built-in hints: which hints each call triggers', () => {
 
   it('all compile into hook entries', () => {
     expect(() => createHintHookMatchers(allBuiltinHints, () => 1)).not.toThrow()
+  })
+
+  it('refuses only the first detached launch in each turn', async () => {
+    let turn = 1
+    const hook = createHintsHook(allBuiltinHints, () => turn)
+    const run = (id: string, command: string, run_in_background = false) => hook(
+      { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command, run_in_background } } as HookInput,
+      id,
+      { signal: new AbortController().signal },
+    )
+    const detached = 'nohup worker >> log 2>&1 &'
+    const denial = { hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('run_in_background: true') } }
+    expect(await run('parallel-workers', 'first &\nsecond &\nwait')).toEqual({})
+    expect(await run('tool-1', detached)).toMatchObject(denial)
+    expect(await run('tool-2', detached)).toEqual({})
+
+    turn++
+    expect(await run('tool-3', 'worker >> log 2>&1', true)).toEqual({})
+    expect(await run('tool-4', detached, true)).toMatchObject(denial)
   })
 
   it('every built-in hint has at least one example here', () => {
