@@ -51,8 +51,7 @@ export function decodeSystemOne(body: unknown): DecisionAnswers {
         case 'score': {
           const probabilities: number[] = []
           for (const [level, p] of Object.entries(answer.probabilities)) probabilities[Number(level)] = p
-          // A level the provider left out has probability 0, not a hole in the array.
-          return [name, { type: 'score', score: answer.score, confidence: answer.confidence, probabilities: Array.from(probabilities, p => p ?? 0) }]
+          return [name, { type: 'score', score: answer.score, confidence: answer.confidence, probabilities }]
         }
       }
     }),

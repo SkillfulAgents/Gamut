@@ -84,8 +84,7 @@ export class OpenaiDecisionProvider extends BaseDecisionProvider {
           case 'score': {
             const probabilities: number[] = []
             for (const p of answer.probabilities) probabilities[p.value] = p.probability
-            // A level the provider left out has probability 0, not a hole in the array.
-            return [answer.name, { type: 'score', score: answer.score, confidence: answer.confidence, probabilities: Array.from(probabilities, p => p ?? 0) }]
+            return [answer.name, { type: 'score', score: answer.score, confidence: answer.confidence, probabilities }]
           }
           case 'refusal':
             return [answer.name, { type: 'refused' }]

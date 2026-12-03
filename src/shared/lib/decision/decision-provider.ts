@@ -78,6 +78,11 @@ export abstract class BaseDecisionProvider {
     const answers = this.decode(await response.json())
     const missing = Object.keys(request.questions).filter(name => !(name in answers))
     if (missing.length > 0) throw new Error(`${this.name} decision response is missing answers for: ${missing.join(', ')}`)
+    for (const [name, question] of Object.entries(request.questions)) {
+      const answer = answers[name]
+      // One probability per level: a level the provider left out has probability 0.
+      if (question.type === 'score' && answer.type === 'score') answer.probabilities = question.levels.map((_, level) => answer.probabilities[level] ?? 0)
+    }
     return answers
   }
 }

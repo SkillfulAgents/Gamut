@@ -117,6 +117,14 @@ describe('OpenAI', () => {
     expect(answers.urgency).toEqual({ type: 'score', score: 2, confidence: 0.9, probabilities: [0.1, 0, 0.9] })
   })
 
+  it('fills a skipped top score level with 0', async () => {
+    respond(200, { answers: [{ type: 'score', name: 'urgency', score: 0.1, confidence: 0.9, probabilities: [{ value: 0, probability: 0.9 }, { value: 1, probability: 0.1 }] }] })
+
+    const answers = await getDecisionProvider('openai').decideFrom(settings, { ...request, questions: { urgency: request.questions.urgency } })
+
+    expect(answers.urgency).toEqual({ type: 'score', score: 0.1, confidence: 0.9, probabilities: [0.9, 0.1, 0] })
+  })
+
   it('throws when a question comes back without an answer', async () => {
     respond(200, { answers: [{ type: 'predicate', name: 'is_bug', probability: 0.4 }] })
 
@@ -212,6 +220,14 @@ describe('Cloudflare', () => {
     const answers = await getDecisionProvider('cloudflare').decideFrom(cloudflare, { ...request, questions: { urgency: request.questions.urgency } })
 
     expect(answers.urgency).toEqual({ type: 'score', score: 2, confidence: 0.9, probabilities: [0.1, 0, 0.9] })
+  })
+
+  it('fills a skipped top score level with 0', async () => {
+    respond(200, { result: { answers: { urgency: { type: 'score', score: 0.1, confidence: 0.9, probabilities: { 0: 0.9, 1: 0.1 } } } } })
+
+    const answers = await getDecisionProvider('cloudflare').decideFrom(cloudflare, { ...request, questions: { urgency: request.questions.urgency } })
+
+    expect(answers.urgency).toEqual({ type: 'score', score: 0.1, confidence: 0.9, probabilities: [0.9, 0.1, 0] })
   })
 })
 
