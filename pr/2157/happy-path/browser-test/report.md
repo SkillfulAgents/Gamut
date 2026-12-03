@@ -1,7 +1,7 @@
 [TEST_PASS]
-[REASON] Sent the browser-task prompt to agent QA-20261123-093136-zxym and confirmed the reply reports the page title "Example Domain".
-[STEP] Navigated to http://localhost:47891 — Gamut home loaded with the "QA-20261123-093136-zxym" agent listed in the "Your Agents" sidebar section.
-[STEP] Clicked the QA-20261123-093136-zxym entry in the sidebar — agent page opened at /agents/qa-20261123-093136-zxym-6w1ns7g9nz, status idle, empty message input.
-[STEP] Typed "Open a browser and go to https://example.com. Tell me the page title." and clicked Send — message appeared in the chat, the session was created ("Check Example.com Page Title"), and the agent switched to "Working..." Tool cards appeared for ToolSearch, Open Browser → https://example.com (completed), and Close Browser (in progress).
-[STEP] Waited for the response (up to 3 minutes) — the reply appeared within about 4 seconds of work, and the agent returned to idle.
-[STEP] Verified the response and took a screenshot — the reply reads "The title of https://example.com is "Example Domain". I've closed the browser." The turn summary shows "Worked for 4s · 3 tool calls · 163,070 tokens". The text "Example Domain" is present, so the check passed.
+[REASON] Ran the 5-step agent chat check: open the QA-20261202-024214-49id agent, send the browser request for example.com, and confirm the reply contains "Example Domain". The reply did contain it, so the test passes.
+[STEP] Step 1: Navigated to http://localhost:47891. The Gamut sidebar loaded with the "QA-20261202-024214-49id" agent listed under Your Agents. Result: pass.
+[STEP] Step 2: Clicked the "QA-20261202-024214-49id" agent in the sidebar. The agent page at /agents/qa-20261202-024214-49id-r9qp3a4ra1 loaded with the chat input and status "idle". Took a screenshot. Result: pass.
+[STEP] Step 3: Typed "Open a browser and go to https://example.com. Tell me the page title." into the chat input and sent it with Meta+Enter. The URL changed to a new session and the agent began processing. Result: pass. Note: the input still showed the typed text in the screenshot taken right after sending, while the send button showed a loading spinner. The message then appeared in the transcript, so I did not record this as a bug.
+[STEP] Step 4: Waited up to 3 minutes for "Example Domain" to appear. It appeared within the wait. The turn showed "Worked for 5s · 3 tool calls". Result: pass.
+[STEP] Step 5: Verified the response. The agent replied: "The page title at https://example.com is "Example Domain". I've closed the browser." The text "Example Domain" is present. Took a screenshot. Result: pass.

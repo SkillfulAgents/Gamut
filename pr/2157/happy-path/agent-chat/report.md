@@ -1,8 +1,8 @@
 [TEST_PASS]
-[REASON] Opened the Gamut app, selected agent QA-20261123-093135-awi9, confirmed it was idle, sent "Hello! What is 2+2?", and verified the reply contains 4.
-[STEP] Step 1: Navigated to http://localhost:47891 — the Gamut home page loaded with the sidebar listing both agents, with no errors.
-[STEP] Step 2: Clicked "QA-20261123-093135-awi9" in the sidebar — the agent page opened at /agents/qa-20261123-093135-awi9-fokdn4101v.
-[STEP] Step 3: Verified agent status — the header shows "idle", which satisfies the "running or idle" requirement.
-[STEP] Step 4: Typed "Hello! What is 2+2?" into the message box and clicked the send button — the message was sent and a new session ("Simple Arithmetic Question Check") was created.
-[STEP] Step 5: Waited for a response — the reply "2 + 2 = 4." appeared within the wait window, with the agent back to "idle" in the header.
-[STEP] Step 6: Verified the response mentions "4" — the reply reads "2 + 2 = 4." and a screenshot of the chat was taken.
+[REASON] Opened agent QA-20261202-024213-33ch, confirmed it was idle, sent "Hello! What is 2+2?", and got a response containing 4.
+[STEP] Navigated to http://localhost:47891 — the Gamut app loaded with the sidebar listing both QA-20261202-024214-49id and QA-20261202-024213-33ch.
+[STEP] Clicked the QA-20261202-024213-33ch agent in the sidebar — the URL changed to /agents/qa-20261202-024213-33ch-rdbcmaaaba and the agent page opened.
+[STEP] Checked agent status — the header status indicator reads "idle" and the sidebar also shows "Idle".
+[STEP] Typed "Hello! What is 2+2?" into the message input and clicked the send button — a new session opened and the message appeared in the message list.
+[STEP] Waited for a response — none was needed beyond the first check; "Hi! 2 + 2 = 4." was already in the message list right after sending, well inside the 3-minute window.
+[STEP] Verified the response mentions "4" and took a screenshot — the response "Hi! 2 + 2 = 4." is visible under the user message, and the sidebar shows the new session with the agent back in "Last active less than a minute ago".

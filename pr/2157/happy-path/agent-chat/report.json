@@ -1,24 +1,24 @@
 {
   "storyId": "agent-chat",
   "passed": true,
-  "reason": "Opened the Gamut app, selected agent QA-20261123-093135-awi9, confirmed it was idle, sent \"Hello! What is 2+2?\", and verified the reply contains 4.",
+  "reason": "Opened agent QA-20261202-024213-33ch, confirmed it was idle, sent \"Hello! What is 2+2?\", and got a response containing 4.",
   "steps": [
-    "Step 1: Navigated to http://localhost:47891 — the Gamut home page loaded with the sidebar listing both agents, with no errors.",
-    "Step 2: Clicked \"QA-20261123-093135-awi9\" in the sidebar — the agent page opened at /agents/qa-20261123-093135-awi9-fokdn4101v.",
-    "Step 3: Verified agent status — the header shows \"idle\", which satisfies the \"running or idle\" requirement.",
-    "Step 4: Typed \"Hello! What is 2+2?\" into the message box and clicked the send button — the message was sent and a new session (\"Simple Arithmetic Question Check\") was created.",
-    "Step 5: Waited for a response — the reply \"2 + 2 = 4.\" appeared within the wait window, with the agent back to \"idle\" in the header.",
-    "Step 6: Verified the response mentions \"4\" — the reply reads \"2 + 2 = 4.\" and a screenshot of the chat was taken."
+    "Navigated to http://localhost:47891 — the Gamut app loaded with the sidebar listing both QA-20261202-024214-49id and QA-20261202-024213-33ch.",
+    "Clicked the QA-20261202-024213-33ch agent in the sidebar — the URL changed to /agents/qa-20261202-024213-33ch-rdbcmaaaba and the agent page opened.",
+    "Checked agent status — the header status indicator reads \"idle\" and the sidebar also shows \"Idle\".",
+    "Typed \"Hello! What is 2+2?\" into the message input and clicked the send button — a new session opened and the message appeared in the message list.",
+    "Waited for a response — none was needed beyond the first check; \"Hi! 2 + 2 = 4.\" was already in the message list right after sending, well inside the 3-minute window.",
+    "Verified the response mentions \"4\" and took a screenshot — the response \"Hi! 2 + 2 = 4.\" is visible under the user message, and the sidebar shows the new session with the agent back in \"Last active less than a minute ago\"."
   ],
   "bugs": [],
-  "durationMs": 44413,
-  "sessionId": "5fbc9123-a5b2-4444-b39d-f3a1a7464320",
+  "durationMs": 43602,
+  "sessionId": "9a3a9fce-a1b8-475c-ba8f-1c6d8221be66",
   "cost": {
-    "inputTokens": 7522,
-    "outputTokens": 4113,
-    "cacheCreationTokens": 162467,
-    "cacheReadTokens": 436039,
+    "inputTokens": 7765,
+    "outputTokens": 4061,
+    "cacheCreationTokens": 58836,
+    "cacheReadTokens": 588031,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.274775
+    "totalCostUsd": 0.160418
   }
 }

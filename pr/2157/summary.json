@@ -1,22 +1,22 @@
 {
-  "startedAt": "2026-11-23T09:31:35.706Z",
-  "finishedAt": "2026-11-23T09:32:54.855Z",
-  "totalDurationSec": 79.15,
+  "startedAt": "2026-12-02T02:42:13.322Z",
+  "finishedAt": "2026-12-02T02:43:30.575Z",
+  "totalDurationSec": 77.25,
   "totalStories": 2,
   "passedStories": 2,
   "failedStories": 0,
   "totalFeatures": 2,
   "passedFeatures": 2,
   "failedFeatures": 0,
-  "totalCostUsd": 0.47,
+  "totalCostUsd": 0.36,
   "results": [
     {
       "storyId": "agent-chat",
       "storyName": "Create agent, send message, verify response",
       "mode": "happy-path",
       "passed": true,
-      "durationSec": 44.41,
-      "costUsd": 0.27,
+      "durationSec": 43.6,
+      "costUsd": 0.16,
       "reportPath": "happy-path/agent-chat/report.json"
     },
     {
@@ -24,8 +24,8 @@
       "storyName": "Agent opens browser and visits a page",
       "mode": "happy-path",
       "passed": true,
-      "durationSec": 76.5,
-      "costUsd": 0.19,
+      "durationSec": 74.46,
+      "costUsd": 0.2,
       "reportPath": "happy-path/browser-test/report.json"
     }
   ]
