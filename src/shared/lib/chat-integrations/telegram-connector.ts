@@ -14,7 +14,8 @@
  */
 
 import { randomBytes } from 'node:crypto'
-import { Bot, BotError, HttpError, type Context as GrammyContext } from 'grammy'
+import { Bot, BotError, GrammyError, HttpError, type Context as GrammyContext } from 'grammy'
+import { IntegrationNeedsAttentionError } from '../agent-integrations/agent-integration'
 import { Marked, Renderer } from 'marked'
 import type { UserRequestEvent } from '@shared/lib/tools/types'
 import type { SessionActivity } from '@shared/lib/types/agent'
@@ -285,6 +286,7 @@ export class TelegramConnector extends ChatAgentIntegration {
   private disconnecting = false
   private hasCompletedFirstPoll = false
   private startupError: Error | null = null
+  private startupPending = false
 
   // First-poll batching: accumulate messages before sending them all at once
   private pendingFirstPollMessages: Map<string, { texts: string[]; timer: ReturnType<typeof setTimeout> | null; userName?: string; chatName?: string; chatType?: 'private' | 'group' | 'supergroup' }> = new Map()
@@ -493,6 +495,7 @@ export class TelegramConnector extends ChatAgentIntegration {
     // crashes the Electron app.
     // Before its first getUpdates, grammY deletes any webhook (an earlier
     // connection's), keeping the updates held for it.
+    this.startupPending = true
     background(bot.start({
       allowed_updates: [...TELEGRAM_UPDATE_TYPES],
       drop_pending_updates: false,
@@ -508,9 +511,14 @@ export class TelegramConnector extends ChatAgentIntegration {
       },
     }).catch((err) => {
       if (this.disconnecting) return
-      const error = err instanceof Error ? err : new Error(String(err))
+      const startingUp = this.startupPending
+      // Telegram answers 401 only for a token it no longer accepts.
+      const error = err instanceof GrammyError && err.error_code === 401 ? new IntegrationNeedsAttentionError(`Telegram rejected the bot token: ${err.description}`)
+        : err instanceof Error ? err : new Error(String(err))
       this.connected = false
       this.startupError = error
+      // While connect() waits on startup it rejects with this error, and the manager reports it.
+      if (startingUp) return
       captureException(error, {
         tags: { component: 'chat-integration', operation: 'telegram-polling' },
         extra: { provider: 'telegram' },
@@ -533,7 +541,7 @@ export class TelegramConnector extends ChatAgentIntegration {
           reject(this.startupError)
         }
       }, 100)
-    })
+    }).finally(() => { this.startupPending = false })
   }
 
   async disconnect(): Promise<void> {

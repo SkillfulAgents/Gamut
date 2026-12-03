@@ -42,6 +42,7 @@ import { CHAT_DIRECTORY_CAPABILITIES, SLACK_AGENT_INSTRUCTIONS } from './definit
 import { describeUnsupportedRequest, isUnsupportedInChat, splitChatMessage } from './utils'
 import { withSessionUrl, type AppLinkContext } from '@shared/lib/agent-integrations/app-link'
 import { isSlackBlocksRejection, isSlackFileNotReady, isUnrecoverableSlackError } from './slack-error'
+import { IntegrationNeedsAttentionError } from '../agent-integrations/agent-integration'
 import { MAX_TRACKED_SLACK_THREADS, type SlackThreadStateStore } from './slack-thread-state'
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
@@ -866,7 +867,7 @@ export class SlackConnector extends ChatAgentIntegration {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      throw new Error(`Slack bot token invalid: ${msg}`)
+      throw isUnrecoverableSlackError(err) ? new IntegrationNeedsAttentionError(`Slack bot token invalid: ${msg}`) : new Error(`Slack bot token invalid: ${msg}`)
     }
 
     // Deferred above, so it has to happen explicitly — and before start(),
@@ -919,7 +920,10 @@ export class SlackConnector extends ChatAgentIntegration {
         socketOpen = true
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        if (!this.relayAttachment) throw new Error(`Slack Socket Mode failed to start (check app-level token and connections:write scope): ${msg}`)
+        if (!this.relayAttachment) {
+          const message = `Slack Socket Mode failed to start (check app-level token and connections:write scope): ${msg}`
+          throw isUnrecoverableSlackError(err) ? new IntegrationNeedsAttentionError(message) : new Error(message)
+        }
         // Until a post to the webhook verifies, the app may still be on Socket
         // Mode: keep trying it, while the webhook stays attached for that post.
         console.warn(`[SlackConnector] Socket Mode failed to start; retrying while waiting for Slack’s first post to the webhook: ${msg}`)
@@ -951,7 +955,7 @@ export class SlackConnector extends ChatAgentIntegration {
    * Restart the Socket Mode client with exponential backoff after an
    * unexpected disconnect. Transient failures re-schedule; unrecoverable auth
    * failures (dead workspace / revoked tokens) stop the loop and surface via
-   * onError so the manager can badge the integration and eventually auto-pause.
+   * onError so the manager can badge the integration; its next rebuild pauses it.
    */
   private scheduleReconnect(): void {
     if (this.disconnecting || this.reconnectTimer || !this.socketMode) return

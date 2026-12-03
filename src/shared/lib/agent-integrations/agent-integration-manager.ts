@@ -12,7 +12,7 @@ import { syncRemoteMcpAgents } from '../services/connection-sync-service'
 
 import { IntegrationAuthorizationWatch, type IntegrationAuthorizationEvent } from './authorization-events'
 import { containerPendingInputsSchema, integrationRequestEventSchema } from './runtime-schema'
-import type { AgentIntegration } from './agent-integration'
+import { IntegrationNeedsAttentionError, type AgentIntegration } from './agent-integration'
 import type { AgentIntegrationRecord, IntegrationStatus, IntegrationInputEvent, IntegrationInputResult, IntegrationRoute, IntegrationSessionContext, IntegrationOutput, IntegrationResponseEvent, PreparedIntegrationInput } from './types'
 import { agentIntegrationRegistry, type AgentIntegrationRegistry } from './registry'
 import { integrationRelays } from './relay-transport'
@@ -69,7 +69,15 @@ function breadcrumb(message: string, data?: Record<string, unknown>): void {
 
 const HEALTH_CHECK_INTERVAL_MS = 5 * 60 * 1000
 const HEALTH_CHECK_ERROR_THRESHOLD_MS = 5 * 60 * 1000
-const HEALTH_CHECK_MAX_CONSECUTIVE_FAILURES = 15
+const RETRYABLE_STATUSES = new Set(['active', 'error'])
+const RECONNECT_BASE_DELAY_MS = 30 * 1000
+const RECONNECT_MAX_DELAY_MS = 15 * 60 * 1000
+
+// Equal-jitter exponential backoff, so integrations that failed together don't retry together.
+export function integrationRetryDelayMs(failures: number): number {
+  const step = Math.min(RECONNECT_BASE_DELAY_MS * 2 ** (failures - 1), RECONNECT_MAX_DELAY_MS)
+  return step / 2 + Math.random() * (step / 2)
+}
 
 // ── Types ───────────────────────────────────────────────────────────────
 
@@ -196,6 +204,7 @@ export class AgentIntegrationManager implements Service {
   private authorization?: IntegrationAuthorizationWatch
   private disconnectedSince: Map<string, number> = new Map()
   private consecutiveFailures: Map<string, number> = new Map()
+  private retryTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
   // Integrations with a rebuild in flight. Reconcile passes (5-min tick, resume,
   // resume follow-ups) can overlap when a connect hangs; this keeps any one
   // integration from being torn down by one pass while another is mid-connect.
@@ -337,9 +346,16 @@ export class AgentIntegrationManager implements Service {
           try { await this.writeStatus(integration.id, generation, 'active', null) } catch { /* best-effort */ }
         }
       } catch (err) {
+        // A pause or stop() that cancelled this connect owns the row now: report nothing.
+        if (!this.isRunning || this.generationOf(integration.id) !== generation) continue
         console.error(`[AgentIntegrationManager] Failed to connect integration ${integration.id}:`, err)
         reportError(err, 'start-connect', { integrationId: integration.id, provider: integration.provider, agentSlug: integration.agentSlug })
-        try { await this.writeStatus(integration.id, generation, 'error', String(err)) } catch { /* best-effort */ }
+        // This outage is reported and announced here; the retries count on from it.
+        this.consecutiveFailures.set(integration.id, 1)
+        try { await this.writeStatus(integration.id, generation, 'error', err instanceof Error ? err.message : String(err)) } catch { /* best-effort */ }
+        this.scheduleRetry(integration.id, generation, 1)
+        // A failure a person must fix is announced with its reason when its retry pauses it.
+        if (!(err instanceof IntegrationNeedsAttentionError)) this.emitNotification(integration, 'error', 'Connection lost')
       }
     }
 
@@ -369,6 +385,8 @@ export class AgentIntegrationManager implements Service {
     this.connections.clear()
     this.disconnectedSince.clear()
     this.consecutiveFailures.clear()
+    for (const timer of this.retryTimers.values()) clearTimeout(timer)
+    this.retryTimers.clear()
     this.reconcilingIds.clear()
     this.generations.clear()
     this.connecting.clear()
@@ -410,6 +428,8 @@ export class AgentIntegrationManager implements Service {
   // ── Lifecycle generations ───────────────────────────────────────────
 
   private bumpGeneration(id: string): number {
+    // A retry belongs to the owner that scheduled it.
+    this.cancelRetry(id)
     const next = (this.generations.get(id) ?? 0) + 1
     this.generations.set(id, next)
     return next
@@ -475,7 +495,7 @@ export class AgentIntegrationManager implements Service {
             if (!(await this.hasDisconnectedIntegrations())) break
             await new Promise<void>((resolve) => setTimeout(resolve, delayMs))
             if (!this.isRunning) return
-            await this.reconcileIntegrations({ force: false })
+            await this.reconcileIntegrations({ force: false, jumpRetries: true })
           }
         } while (this.resumeQueued && this.isRunning)
       } finally {
@@ -540,6 +560,7 @@ export class AgentIntegrationManager implements Service {
     }
     this.disconnectedSince.delete(id)
     this.consecutiveFailures.delete(id)
+    this.cancelRetry(id)
     // Drop any per-chat message/SSE queues for this integration. Keys are
     // `${id}:${chatId}` and `sse:${id}:${chatId}`, so the old bare delete(id)
     // never matched — iterate by prefix. The `:` delimiter plus UUID integration
@@ -630,7 +651,16 @@ export class AgentIntegrationManager implements Service {
     // A token invalidation or replacement after the read must win this activation.
     if (await this.writeStatus(id, generation, 'active', null, integration.config) === false) return
     if (this.generationOf(id) !== generation) return
-    await this.connectIntegration({ ...integration, status: 'active' }, generation)
+    try {
+      await this.connectIntegration({ ...integration, status: 'active' }, generation)
+    } catch (err) {
+      // The row was just written active: say why it isn't, until a retry reconnects or pauses it.
+      // The caller reports this failure; the person who resumed it sees the reason.
+      this.consecutiveFailures.set(id, 1)
+      try { await this.writeStatus(id, generation, 'error', err instanceof Error ? err.message : String(err)) } catch { /* best-effort */ }
+      this.scheduleRetry(id, generation, 1)
+      throw err
+    }
   }
 
   getConnector(integrationId: string): AgentIntegration | undefined {
@@ -1140,8 +1170,8 @@ export class AgentIntegrationManager implements Service {
    * The DB (every startup-eligible integration: status active/error) is the
    * source of truth, NOT the in-memory connections map — an integration whose
    * reconnect failed has no map entry, and iterating the map is exactly what
-   * used to orphan it forever. Here a missing entry just means "rebuild now",
-   * so every failure is retried on the next pass.
+   * used to orphan it forever. Here a missing entry just means "rebuild now".
+   * A failed rebuild retries on its own backoff timer, which this pass leaves alone.
    *
    * force=false (health tick): rebuild orphans immediately; give a present-but-
    * disconnected connector a grace window first, so its own faster reconnect
@@ -1153,7 +1183,7 @@ export class AgentIntegrationManager implements Service {
    * Rebuilds run serially: connects fail fast (connector-level timeouts), and
    * one integration hammering a dead network shouldn't be parallelized anyway.
    */
-  private async reconcileIntegrations(opts: { force: boolean }): Promise<void> {
+  private async reconcileIntegrations(opts: { force: boolean, jumpRetries?: boolean }): Promise<void> {
     const now = Date.now()
     for (const integration of await listStartupIntegrations()) {
       // A stop() mid-pass (app shutdown) must not resurrect connections it
@@ -1162,6 +1192,8 @@ export class AgentIntegrationManager implements Service {
       const id = integration.id
       const generation = this.generationOf(id)
       if (this.reconcilingIds.has(id) || this.pausedIds.has(id)) continue
+      // A failed integration retries on its own backoff timer; a system resume and its follow-ups jump it.
+      if (!opts.force && !opts.jumpRetries && this.retryTimers.has(id)) continue
 
       const conn = this.connections.get(id)
       const connected = conn?.connector.isConnected() ?? false
@@ -1185,6 +1217,21 @@ export class AgentIntegrationManager implements Service {
     }
   }
 
+  private scheduleRetry(id: string, generation: number, failures: number): void {
+    if (!this.isRunning || this.generationOf(id) !== generation) return
+    this.cancelRetry(id)
+    this.retryTimers.set(id, setTimeout(() => {
+      this.retryTimers.delete(id)
+      if (!this.isRunning || this.reconcilingIds.has(id) || this.pausedIds.has(id)) return
+      background(this.rebuildIntegration(id, 'health-check-reconnect'), { name: 'integration-manager.retry-reconnect' })
+    }, integrationRetryDelayMs(failures)))
+  }
+
+  private cancelRetry(id: string): void {
+    clearTimeout(this.retryTimers.get(id))
+    this.retryTimers.delete(id)
+  }
+
   /** Tear down and reconnect one integration, with retry/auto-pause accounting. */
   private async rebuildIntegration(id: string, operation: string): Promise<void> {
     this.reconcilingIds.add(id)
@@ -1197,9 +1244,9 @@ export class AgentIntegrationManager implements Service {
       // operation just wrote.
       const generation = this.generationOf(id)
 
-      // Fresh read: the user may have paused or deleted it since the list snapshot.
+      // Fresh read: the user may have paused, deleted, or disconnected it since the list snapshot or the retry was set.
       const integration = await getIntegration(id)
-      if (!integration || integration.status === 'paused') return
+      if (!integration || !RETRYABLE_STATUSES.has(integration.status)) return
       // The read is a window in which a user operation can take ownership; a
       // teardown now would kill the connection that operation just made.
       if (!this.isRunning || this.generationOf(id) !== generation) return
@@ -1213,7 +1260,7 @@ export class AgentIntegrationManager implements Service {
         // in the gap, and the manager may have been stopped.
         if (!this.isRunning || this.generationOf(id) !== generation) return
         const fresh = await getIntegration(id)
-        if (!fresh || fresh.status === 'paused') return
+        if (!fresh || !RETRYABLE_STATUSES.has(fresh.status)) return
         if (!this.isRunning || this.generationOf(id) !== generation) return
 
         const connected = await this.connectIntegration(fresh, generation)
@@ -1232,25 +1279,29 @@ export class AgentIntegrationManager implements Service {
         const failures = prevFailures + 1
         this.consecutiveFailures.set(id, failures)
         console.error(`[AgentIntegrationManager] Reconnect failed for ${id} (attempt ${failures}):`, err)
-        reportError(err, operation, { integrationId: id, provider: integration.provider, attempt: failures })
 
-        if (failures >= HEALTH_CHECK_MAX_CONSECUTIVE_FAILURES) {
-          console.error(`[AgentIntegrationManager] ${id}: ${failures} consecutive reconnect failures — pausing`)
-          reportError(new Error(`Auto-paused after ${failures} failures`), 'health-check-auto-pause', { integrationId: id, provider: integration.provider, failures }, 'warning')
+        // Only a failure a person must fix pauses; anything else retries with backoff until it connects.
+        if (err instanceof IntegrationNeedsAttentionError) {
+          console.error(`[AgentIntegrationManager] ${id}: needs attention — pausing`)
+          reportError(err, 'health-check-auto-pause', { integrationId: id, provider: integration.provider, failures }, 'warning')
           try {
             await this.deliveries.cancel(id)
-            await this.writeStatus(id, generation, 'paused', `Auto-paused after ${failures} failed reconnection attempts`)
+            await this.writeStatus(id, generation, 'paused', err.message)
             if (this.isRunning && this.generationOf(id) === generation) await this.syncMcpEnvironment(integration)
           } catch { /* best-effort */ }
-          this.emitNotification(integration, 'error', `Auto-paused after ${failures} failed reconnect attempts`)
+          this.emitNotification(integration, 'error', err.message)
           this.disconnectedSince.delete(id)
           this.consecutiveFailures.delete(id)
           return
         }
 
         try { await this.writeStatus(id, generation, 'error', `Reconnect failed (attempt ${failures}): ${err}`) } catch { /* best-effort */ }
-        // Notify once per outage, not once per 5-minute tick.
-        if (failures === 1) this.emitNotification(integration, 'error', 'Connection lost')
+        this.scheduleRetry(id, generation, failures)
+        // Notify and report once per outage, not once per retry.
+        if (failures === 1) {
+          reportError(err, operation, { integrationId: id, provider: integration.provider })
+          this.emitNotification(integration, 'error', 'Connection lost')
+        }
       }
     } finally {
       this.reconcilingIds.delete(id)
