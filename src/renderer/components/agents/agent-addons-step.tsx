@@ -39,7 +39,8 @@ export function AgentAddonsStep({ header, agentSlug, onBusyChange, onDreamChange
   const updatePreferences = useUpdateAgentPreferences(agentSlug)
   const { data: agents } = useAgents()
   const brain = agents?.find(agent => agent.teamBrain)
-  const access = useAgentTeamBrainAccess(agentSlug, brain?.slug ?? '', brain?.teamBrain?.volumeId)
+  // The agent is new and unused, so a warm start that read its drives before Team Brain can go.
+  const access = useAgentTeamBrainAccess(agentSlug, brain?.slug ?? '', brain?.teamBrain?.volumeId, { stopStaleStart: true })
   const [changingSkill, setChangingSkill] = useState(false)
 
   const dream = discoverable.data?.find(s => s.skillsetId === DEFAULT_PUBLIC_SKILLSET.id && s.path === DREAM_SKILL_PATH)

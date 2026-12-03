@@ -26,10 +26,10 @@ vi.mock('@renderer/hooks/use-agent-preferences', () => ({
   useUpdateAgentPreferences: () => ({ mutate: vi.fn() }),
 }))
 vi.mock('@renderer/hooks/use-team-brain-access', () => ({
-  useAgentTeamBrainAccess: (slug: string) => ({
+  useAgentTeamBrainAccess: (slug: string, _brain: string, _volume: string, options: unknown) => ({
     checked: state.everyAgent, changing: false, ready: true, partial: false,
     reason: !state.brain ? 'Set up Team Brain in this workspace first.' : state.everyAgent ? 'Team Brain is enabled by default for all agents in this workspace.' : undefined,
-    toggle: (on: boolean) => toggle(slug, on),
+    toggle: (on: boolean) => toggle(slug, on, options),
   }),
 }))
 vi.mock('@renderer/hooks/use-finished-setup', () => ({
@@ -62,7 +62,8 @@ it('installs the public Dream skill and grants Team Brain to the confirmed agent
   await waitFor(() => expect(refetchSkills).toHaveBeenCalledWith({ cancelRefetch: false }))
   expect(refetchCatalog).toHaveBeenCalledWith({ cancelRefetch: false })
   await userEvent.click(screen.getByRole('switch', { name: 'Team Brain' }))
-  expect(toggle).toHaveBeenCalledWith('scout', true)
+  // A new agent's warm start can go, so it is stopped when it read its drives before Team Brain.
+  expect(toggle).toHaveBeenCalledWith('scout', true, { stopStaleStart: true })
 })
 it('waits for the catalog before claiming Dream is missing and lets a failed read retry', async () => {
   state.skills = undefined

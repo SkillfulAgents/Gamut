@@ -2,9 +2,10 @@ import { useState } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { agentPoliciesQuery, effectiveAgentPolicy } from '@renderer/lib/agent-policies'
 import { toast } from 'sonner'
-import { apiFetch } from '@renderer/lib/api'
+import { apiFetch, apiJson } from '@renderer/lib/api'
 import { useUser } from '@renderer/context/user-context'
 import { useAddMount, useRemoveMount } from '@renderer/hooks/use-mounts'
+import type { ApiAgent } from '@renderer/hooks/use-agents'
 import { useSaveVolumeDefinition, useVolumeAgents, useVolumeDefinitions } from '@renderer/hooks/use-volume-definitions'
 
 /** Let `slug` message the Team Brain agent and Team Brain read `slug`'s sessions, or stop both. */
@@ -60,8 +61,18 @@ export function useTakeTeamBrain() {
   }
 }
 
+/** A container that read its drives before the change keeps them until it starts again: let a start under way finish (a stop cannot cancel it), then stop it. */
+async function stopWarmStart(slug: string) {
+  if (!(await apiJson<ApiAgent>(`/api/agents/${slug}`)).stale) return
+  // Joins the start under way. Its answer does not matter: a failed start drops the mark, and the stop then finds nothing.
+  await apiFetch(`/api/agents/${slug}/start`, { method: 'POST' })
+  // Read after the wait: a channel message may have started a turn during it.
+  const agent = await apiJson<ApiAgent>(`/api/agents/${slug}`)
+  if (agent.hasActiveSessions || agent.hasSessionsAwaitingInput || !(await apiFetch(`/api/agents/${slug}/stop`, { method: 'POST' })).ok) throw new Error()
+}
+
 /** Which agents use Team Brain once it is set up, read from its drive, and the switches that change it. */
-export function useTeamBrainAccess(brainSlug: string, volumeId: string | undefined) {
+export function useTeamBrainAccess(brainSlug: string, volumeId: string | undefined, { stopStaleStart = false } = {}) {
   const { isAuthMode, isAdmin } = useUser()
   const give = useGiveTeamBrain()
   const take = useTakeTeamBrain()
@@ -80,7 +91,11 @@ export function useTeamBrainAccess(brainSlug: string, volumeId: string | undefin
     if (!volumeId || changing.has(slug)) return
     const mountId = mountOf(slug)
     setChanging((prev) => new Map(prev).set(slug, on))
-    const change = on ? give(slug, { volumeId, brainSlug, mount: !mountId }) : take(slug, { brainSlug, mountId })
+    const change = on
+      ? give(slug, { volumeId, brainSlug, mount: !mountId }).then(() => stopStaleStart
+        ? stopWarmStart(slug).catch(() => { toast.error('Team Brain is on. Restart the agent to load it.') })
+        : undefined)
+      : take(slug, { brainSlug, mountId })
     void change
       .catch(failed)
       .then(() => queryClient.invalidateQueries({ queryKey: ['volume-agents', volumeId] }))
@@ -112,8 +127,8 @@ export function useTeamBrainAccess(brainSlug: string, volumeId: string | undefin
 }
 
 /** A single agent needs both permission grants and the drive to finish setup. */
-export function useAgentTeamBrainAccess(agentSlug: string, brainSlug: string, volumeId?: string) {
-  const access = useTeamBrainAccess(brainSlug, volumeId)
+export function useAgentTeamBrainAccess(agentSlug: string, brainSlug: string, volumeId?: string, options?: { stopStaleStart?: boolean }) {
+  const access = useTeamBrainAccess(brainSlug, volumeId, options)
   const { isAuthMode, rolesReady, canUseAgent } = useUser()
   const enabled = access.ready && !access.everyAgent
   const outgoing = useQuery({ ...agentPoliciesQuery(agentSlug), enabled })

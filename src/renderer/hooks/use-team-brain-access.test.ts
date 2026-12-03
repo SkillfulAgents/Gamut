@@ -6,7 +6,15 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 // Writer has the drive; taking it off takes as long as the agent's container needs.
-const { removing, adding, drive } = vi.hoisted(() => ({ removing: { done: () => {}, calls: 0 }, adding: vi.fn(), drive: { canManage: true } }))
+const { removing, adding, drive, agent, container, toastError } = vi.hoisted(() => ({
+  removing: { done: () => {}, calls: 0 }, adding: vi.fn(), drive: { canManage: true },
+  // Whether a container already holds the agent's drive list from before the change, and whether a turn is running.
+  agent: { stale: false, hasActiveSessions: false, hasSessionsAwaitingInput: false },
+  // The agent's start runs until `started`; the order of start and stop is recorded. `turnDuringStart` begins a turn meanwhile.
+  container: { calls: [] as string[], started: () => {}, stopFails: false, turnDuringStart: null as null | 'hasActiveSessions' | 'hasSessionsAwaitingInput' },
+  toastError: vi.fn(),
+}))
+vi.mock('sonner', () => ({ toast: { error: toastError } }))
 vi.mock('@renderer/context/user-context', () => ({
   useUser: () => ({ isAuthMode: true, isAdmin: true, rolesReady: true, canUseAgent: (slug: string) => slug !== 'view-only' }),
 }))
@@ -24,7 +32,20 @@ vi.mock('@renderer/hooks/use-volume-definitions', () => ({
   useVolumeDefinitions: () => ({ data: [{ id: 'vol', visibility: 'public', canManage: drive.canManage, globalAccess: null }] }),
   useSaveVolumeDefinition: () => ({ mutateAsync: vi.fn(async () => {}) }),
 }))
-vi.mock('@renderer/lib/api', () => ({ apiFetch: vi.fn(async () => new Response(null, { status: 204 })) }))
+vi.mock('@renderer/lib/api', () => ({
+  apiJson: vi.fn(async (url: string) => ({ slug: url.split('/').pop(), ...agent })),
+  apiFetch: vi.fn(async (url: string) => {
+    const lifecycle = /^\/api\/agents\/([^/]+)\/(start|stop)$/.exec(url)
+    if (!lifecycle) return new Response(null, { status: 204 })
+    const [, slug, action] = lifecycle
+    container.calls.push(`${action} ${slug}`)
+    if (action === 'start') {
+      await new Promise<void>((resolve) => { container.started = resolve })
+      if (container.turnDuringStart) agent[container.turnDuringStart] = true
+    }
+    return new Response(null, { status: action === 'stop' && container.stopFails ? 500 : 200 })
+  }),
+}))
 
 import { apiFetch } from '@renderer/lib/api'
 
@@ -83,5 +104,60 @@ describe('useTeamBrainAccess', () => {
     expect(calls()).toEqual(expect.arrayContaining([
       'PATCH /api/agents/brain/x-agent-policies {"operation":"read","targetSlug":null,"decision":"default"}', 'DELETE /api/agents/sales/x-agent-policies/invoke/brain', 'DELETE /api/agents/brain/x-agent-policies/read/sales',
     ]))
+  })
+})
+
+describe('Team Brain given while the agent is warming up', () => {
+  const wrapper = () => {
+    // The link step refreshes the policy reads, which fail on this mock: no retries to wait out.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    for (const slug of ['sales', 'brain']) client.setQueryData(['x-agent-policies', slug], { policies: [] })
+    return function Wrapper({ children }: { children: ReactNode }) { return createElement(QueryClientProvider, { client }, children) }
+  }
+  /** The add-ons step's switch for the new agent `sales`, through the same hook it calls. */
+  const renderWizard = () => renderHook(() => useAgentTeamBrainAccess('sales', 'brain', 'vol', { stopStaleStart: true }), { wrapper: wrapper() }).result
+  const render = (options?: { stopStaleStart?: boolean }) => renderHook(() => useTeamBrainAccess('brain', 'vol', options), { wrapper: wrapper() }).result
+  const reset = (stale: boolean) => {
+    Object.assign(agent, { stale, hasActiveSessions: false, hasSessionsAwaitingInput: false })
+    Object.assign(container, { calls: [], stopFails: false, turnDuringStart: null })
+    toastError.mockClear()
+  }
+
+  it('lets the warm start finish, then stops it, so the first message starts the agent with the drive', async () => {
+    reset(true)
+    const result = renderWizard()
+    act(() => result.current.toggle(true))
+    await waitFor(() => expect(container.calls).toEqual(['start sales']))
+    // The switch stays busy, and Create with it, until the stop lands.
+    expect(result.current.changing).toBe(true)
+    await act(async () => container.started())
+    await waitFor(() => expect(result.current.changing).toBe(false))
+    expect(container.calls).toEqual(['start sales', 'stop sales'])
+  })
+
+  it('does nothing unless the wizard opted in and a container holds the old drive list', async () => {
+    for (const [stale, options] of [[false, { stopStaleStart: true }], [true, undefined]] as const) {
+      reset(stale)
+      const result = render(options)
+      act(() => result.current.toggle('sales', true))
+      await waitFor(() => expect(result.current.isChanging('sales')).toBe(false))
+      expect(container.calls).toEqual([])
+    }
+  })
+
+  it('does not end a turn that began during the wait or one waiting on the person, and says to restart when it cannot stop', async () => {
+    for (const blocker of ['hasActiveSessions', 'hasSessionsAwaitingInput', 'stopFails'] as const) {
+      reset(true)
+      if (blocker === 'stopFails') container.stopFails = true
+      else container.turnDuringStart = blocker
+      const result = render({ stopStaleStart: true })
+      act(() => result.current.toggle('sales', true))
+      await waitFor(() => expect(container.calls).toHaveLength(1))
+      await act(async () => container.started())
+      await waitFor(() => expect(result.current.isChanging('sales')).toBe(false))
+      expect(container.calls).toEqual(blocker === 'stopFails' ? ['start sales', 'stop sales'] : ['start sales'])
+      expect(toastError).toHaveBeenCalledTimes(1)
+      expect(toastError).toHaveBeenCalledWith('Team Brain is on. Restart the agent to load it.')
+    }
   })
 })
