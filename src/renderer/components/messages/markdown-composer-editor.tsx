@@ -702,13 +702,16 @@ function buildInputRules() {
   })
 }
 
+/** In a list, Tab stays in the editor even when the item cannot nest further. Lifting is possible exactly when the selection is in a list item. */
+const keepTabInList: Command = (state) => liftListItem(state.schema.nodes.list_item)(state)
+
 function buildKeymap() {
   const { nodes, marks } = markdownSchema
   return keymap({
     Backspace: chainCommands(removeTrailingSoftBreak, undoInputRule, removeFormattingAtBlockStart, returnUpFromEmptyLine),
     Enter: chainCommands(codeFenceCommand, exitCodeBlockOnEmptyLine, newlineInCode, splitListItem(nodes.list_item)),
     'Shift-Enter': chainCommands(newlineInCode, insertSoftBreak),
-    Tab: sinkListItem(nodes.list_item),
+    Tab: chainCommands(sinkListItem(nodes.list_item), keepTabInList),
     'Shift-Tab': liftListItem(nodes.list_item),
     'Mod-b': toggleMark(marks.strong),
     'Mod-i': toggleMark(marks.em),

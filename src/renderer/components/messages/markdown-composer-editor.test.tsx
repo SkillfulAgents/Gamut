@@ -495,6 +495,29 @@ describe('MarkdownComposerEditor chips', () => {
   })
 })
 
+describe('MarkdownComposerEditor Tab', () => {
+  it('keeps Tab in a list: the first item stays put, a later item nests', () => {
+    render(<ControlledEditor initialValue={'- a\n- b'} />)
+    const editor = screen.getByTestId('markdown-editor')
+    const value = () => screen.getByTestId('markdown-value').textContent
+
+    setMarkdownComposerSelection(editor, 4)
+    expect(fireEvent.keyDown(editor, { key: 'Tab' })).toBe(false)
+    expect(value()).toBe('- a\n- b')
+
+    setMarkdownComposerSelection(editor, 9)
+    fireEvent.keyDown(editor, { key: 'Tab' })
+    expect(value()).toBe('* a\n  * b')
+  })
+
+  it.each([['a plain line', 'plain'], ['a code block', '```\ncode\n```']])('leaves Tab in %s to the browser', (_name, initialValue) => {
+    render(<ControlledEditor initialValue={initialValue} />)
+    const editor = screen.getByTestId('markdown-editor')
+    setMarkdownComposerSelection(editor, 2)
+    expect(fireEvent.keyDown(editor, { key: 'Tab' })).toBe(true)
+  })
+})
+
 describe('demoteMultilineSetextHeadings', () => {
   const tokenize = (src: string) => {
     const tokens = new MarkdownIt('commonmark').parse(src, {})
