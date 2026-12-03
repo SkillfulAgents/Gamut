@@ -28,7 +28,8 @@ import { checkedCall, restartIfOlder, type Checked, type Restarting } from '../l
 import { needsLiveConnections, serveInTaskManager } from './cloudflare-task-manager'
 import { captureException } from '@shared/lib/error-reporting'
 import { containerSnapshotFrom, snapshotStartCommand, type ContainerSnapshot } from '../lib/container-snapshot'
-import { SavedWorkspace, isHash, isList, isWorkspaceFile, isWorkspacePath, workspaceBlobKey, type UploadResult, type WorkspaceFile } from '../lib/saved-workspace'
+import { SavedWorkspace, workspaceBlobKey, type UploadResult, type WorkspaceFile } from '../lib/saved-workspace'
+import { isHash, isList, isWorkspaceFile, isWorkspacePath } from '../lib/saved-workspace-schema'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { nearStorage } from '../lib/object-location'
@@ -141,12 +142,9 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
   if (hash && request.method === 'PUT') {
     const sent = request.headers.get('x-content-length') ?? ''
     if (!request.body || !/^\d+$/.test(sent)) return new Response('x-content-length required', { status: 400 })
-    const length = Number(sent)
     // No call to the agent's object: it marked the hash pending when it asked for these bytes.
     try {
-      // R2 keeps the bytes only if they hash to `hash`: the file can change between the
-      // container's scan and this upload. A refused upload leaves any stored copy as it was.
-      await env.WORKSPACES.put(workspaceBlobKey(objectId, hash), request.body.pipeThrough(new FixedLengthStream(length)), { sha256: hash })
+      await new SavedWorkspace(env.WORKSPACES, objectId).storeUpload(hash, request.body, Number(sent))
       return new Response(null, { status: 204 })
     } catch (error) {
       console.warn(`[workspace] refused upload of ${hash.slice(0, 12)} for ${objectId.slice(0, 12)}:`, error)
@@ -806,7 +804,7 @@ export class AgentDurableObject extends DurableObject<Env> {
         if (this.starting || this.stopping) return 'retry'
         if (await this.agentRunning()) return 'running'
         // Up, and it did not say whether it runs the agent: it may hold work it has not saved, and
-        // its next save would replace this change. The caller tries again.
+        // its next save would replace this change. So the change fails.
         if (await this.containerUp()) throw new Error(`The container of agent ${this.agentName()} is up but does not answer, so its saved files are not changed`)
         await change()
         return 'done'

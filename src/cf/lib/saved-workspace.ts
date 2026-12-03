@@ -5,8 +5,8 @@
  * writes the list in one put, which R2 does whole or not at all: a change that fails leaves the
  * previous list, and with it the previous workspace, complete.
  *
- * The list object also names the bytes stored before a file uses them (`pending`), so a save or
- * write that fails leaves nothing behind, and the bytes a running container reads in R2 (`cold`).
+ * The list object also names the bytes a container uploads before a file uses them (`pending`), so
+ * a save that fails leaves nothing behind, and the bytes a running container reads in R2 (`cold`).
  *
  * This class reads and changes that record. Its owner, AgentDurableObject, decides when a change
  * may happen: one at a time, and only while the agent's container does not hold the files.
@@ -14,12 +14,15 @@
 import type { R2Bucket } from 'cloudflare:workers'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import type { ByteRange, StoredEntry } from '../cloudflare-container-control'
+import { fileListSchema } from './saved-workspace-schema'
 
 // Modes of a file and of a folder first made while the agent sleeps.
 const NEW_FILE_MODE = 0o644
 const NEW_FOLDER_MODE = 0o755
 // The part size of a streamed write: R2 takes parts of one size, at least 5 MiB, but the last.
 const STREAM_PART_BYTES = 8 * 1024 * 1024
+// R2 takes at most 5 GiB, less 5 MiB, in one put. A file above this goes to R2 in parts.
+const SINGLE_PUT_MAX_BYTES = 4 * 1024 ** 3
 // R2 deletes at most 1,000 keys per call.
 const DELETE_BATCH = 1000
 // Links followed in a row before a path counts as not found, as a filesystem gives up on a loop.
@@ -71,21 +74,29 @@ export class SavedWorkspace {
   // write over a list that is not the one read (`etag`).
   private list: FileList | undefined
   private etag: string | undefined
+  // The read of the list from R2 under way: every call that needs the list meanwhile waits for it.
+  private loading: Promise<FileList> | undefined
 
   constructor(
     private readonly bucket: R2Bucket,
     private readonly objectId: string,
+    /** The most bytes one put takes. A test passes a small one. */
+    private readonly singlePutMaxBytes = SINGLE_PUT_MAX_BYTES,
   ) {}
 
   private async load(): Promise<FileList> {
     if (this.list) return this.list
+    // One read at a time: a second one that ended after a change would put back the list from before it.
+    this.loading ??= this.readList().finally(() => {
+      this.loading = undefined
+    })
+    return this.loading
+  }
+
+  private async readList(): Promise<FileList> {
     const object = await this.bucket.get(workspaceListKey(this.objectId))
-    if (!object) {
-      this.etag = undefined
-      return (this.list = { version: 0, files: new Map(), pending: new Set(), cold: new Set() })
-    }
-    const stored = parseList(await new Response(object.body).text())
-    this.etag = object.etag
+    const stored = object ? fileListSchema.parse(JSON.parse(await new Response(object.body).text())) : { version: 0, files: [] as WorkspaceFile[], pending: [] as string[], cold: [] as string[] }
+    this.etag = object?.etag
     return (this.list = { version: stored.version, files: new Map(stored.files.map((file) => [file.path, file])), pending: new Set(stored.pending), cold: new Set(stored.cold) })
   }
 
@@ -97,8 +108,13 @@ export class SavedWorkspace {
     const current = await this.load()
     const next: FileList = { version: current.version + 1, files: new Map(current.files), pending: new Set(current.pending), cold: new Set(current.cold) }
     const result = change(next)
-    const body = JSON.stringify({ version: next.version, files: [...next.files.values()], pending: [...next.pending], cold: [...next.cold] })
-    const written = await this.bucket.put(workspaceListKey(this.objectId), body, this.etag === undefined ? undefined : { onlyIf: { etagMatches: this.etag } })
+    const body = JSON.stringify(fileListSchema.parse({ version: next.version, files: [...next.files.values()], pending: [...next.pending], cold: [...next.cold] }))
+    const onlyIf = this.etag === undefined ? undefined : { onlyIf: { etagMatches: this.etag } }
+    const written = await this.bucket.put(workspaceListKey(this.objectId), body, onlyIf).catch((error: unknown) => {
+      // The write may have landed all the same: the next call reads the list in R2 again, not this copy.
+      this.list = undefined
+      throw error
+    })
     if (!written) {
       // Something else wrote the list (an import): the next call reads it again.
       this.list = undefined
@@ -171,8 +187,25 @@ export class SavedWorkspace {
     }
   }
 
-  /** Streams `body` into R2 at `key` in parts of one size, hashing it on the way. */
-  private async uploadHashed(key: string, body: ReadableStream<Uint8Array>): Promise<{ hash: string; size: number }> {
+  /**
+   * Stores the bytes a container uploads under their hash, and only when they hash to it: the file
+   * can change between the container's scan and its upload. A refused upload throws and leaves any
+   * stored copy as it was. Bytes too large for one put go up in parts.
+   */
+  async storeUpload(hash: string, body: ReadableStream<Uint8Array>, size: number): Promise<void> {
+    if (size > this.singlePutMaxBytes) {
+      await this.uploadHashed(this.blobKey(hash), body, { hash, size })
+      return
+    }
+    await this.bucket.put(this.blobKey(hash), body.pipeThrough(new FixedLengthStream(size)), { sha256: hash })
+  }
+
+  /**
+   * Streams `body` into R2 at `key` in parts of one size, hashing it on the way. With `expected`,
+   * the upload is completed only when the bytes are those, and aborted otherwise: R2 shows the
+   * object only once its upload is completed.
+   */
+  private async uploadHashed(key: string, body: ReadableStream<Uint8Array>, expected?: { hash: string; size: number }): Promise<{ hash: string; size: number }> {
     const digest = new crypto.DigestStream('SHA-256')
     const hashing = digest.getWriter()
     const upload = await this.bucket.createMultipartUpload(key)
@@ -204,12 +237,16 @@ export class SavedWorkspace {
       }
       if (filled > 0 || parts.length === 0) await send(buffer.subarray(0, filled))
       await hashing.close()
+      const hash = hex(await digest.digest)
+      if (expected && (hash !== expected.hash || size !== expected.size)) {
+        throw new Error(`The upload is ${size} bytes that hash to ${hash.slice(0, 12)}, not ${expected.size} bytes of ${expected.hash.slice(0, 12)}`)
+      }
       await upload.complete(parts)
+      return { hash, size }
     } catch (error) {
       await upload.abort().catch(() => {})
       throw error
     }
-    return { hash: hex(await digest.digest), size }
   }
 
   /** Adds bytes to the end of a file, or makes it. Returns the hashes it replaced, for the caller to drop. */
@@ -353,10 +390,12 @@ export class SavedWorkspace {
   async settlePending(): Promise<void> {
     const pending = [...(await this.load()).pending]
     if (pending.length === 0) return
-    await this.dropUnreferenced(pending)
+    // The list first: its write fails when this copy is not the list in R2, so the bytes deleted
+    // after it are surely ones no saved file uses. A delete that fails leaves only unused bytes.
     await this.commit((list) => {
       for (const hash of pending) list.pending.delete(hash)
     })
+    await this.dropUnreferenced(pending)
   }
 
   /**
@@ -389,19 +428,6 @@ export class SavedWorkspace {
   private blobKey(hash: string): string {
     return workspaceBlobKey(this.objectId, hash)
   }
-}
-
-/** The list object's text as a file list; fails on anything a save could not have written. */
-function parseList(text: string): { version: number; files: WorkspaceFile[]; pending: string[]; cold: string[] } {
-  let stored: unknown
-  try {
-    stored = JSON.parse(text)
-  } catch {
-    stored = null
-  }
-  const { version, files, pending, cold } = (stored ?? {}) as Record<string, unknown>
-  if (!isCount(version) || !isList(files, isWorkspaceFile) || !isList(pending, isHash) || !isList(cold, isHash)) throw new Error('The saved file list in R2 is malformed')
-  return { version, files, pending, cold }
 }
 
 /** The paths under a folder. */
@@ -491,33 +517,6 @@ function clearConflicts(files: Map<string, WorkspaceFile>, file: WorkspaceFile):
     }
   }
   return hashes.filter((hash) => hash !== '')
-}
-
-const HASH = /^[0-9a-f]{64}$/
-const KINDS: readonly unknown[] = ['file', 'symlink', 'dir']
-const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-
-export const isHash = (value: unknown): value is string => typeof value === 'string' && HASH.test(value)
-
-export function isList<T>(value: unknown, isItem: (item: unknown) => item is T): value is T[] {
-  return Array.isArray(value) && value.every(isItem)
-}
-
-/** A path inside the workspace: relative, with no empty, `.` or `..` part. */
-export function isWorkspacePath(value: unknown): value is string {
-  if (typeof value !== 'string' || value === '' || value.includes('\0')) return false
-  return value.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
-}
-
-/** One entry of a save, as the cf-workspace-server sends it; restore writes each one under /workspace. */
-export function isWorkspaceFile(value: unknown): value is WorkspaceFile {
-  if (!value || typeof value !== 'object') return false
-  const file = value as Record<string, unknown>
-  const kind = file.kind ?? 'file'
-  if (!isWorkspacePath(file.path) || !KINDS.includes(kind) || !isCount(file.size) || !isCount(file.mode) || file.mode > 0o7777) return false
-  if (file.mtimeMs !== undefined && typeof file.mtimeMs !== 'number') return false
-  if (kind === 'symlink') return typeof file.target === 'string' && file.target !== '' && !file.target.includes('\0')
-  return kind === 'file' ? isHash(file.hash) : file.hash === ''
 }
 
 /** Where a link at `rel` points, as a workspace path, or null when it points outside the workspace. */

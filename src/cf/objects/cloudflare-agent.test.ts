@@ -5,6 +5,7 @@ import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { heldObjectActor, objectActor } from './object-actors'
 import { SavedWorkspace, linkTarget, workspaceBlobKey, workspaceListKey, type WorkspaceFile } from '../lib/saved-workspace'
 import { memoryR2Bucket } from '../testing/memory-r2-bucket'
+import { ZodError } from 'zod'
 import { createObjectSessionIndexStorage } from '../lib/object-session-index-storage'
 import type { Env } from '../index'
 import { captureException } from '@shared/lib/error-reporting'
@@ -315,7 +316,7 @@ function storage() {
 function runningAgent(running = true) {
   const r2 = new Map<string, string>()
   /** R2 writes wait for this, so a test can look before they land. */
-  const puts = { gate: Promise.resolve(), failList: 0 }
+  const puts = { gate: Promise.resolve(), failList: 0, loseList: 0 }
   const object = Object.create(AgentDurableObject.prototype) as AgentDurableObject & Record<string, unknown>
   const ctx = { id: { name: 'sales agent', toString: () => OBJECT }, storage: storage(), container: { running } }
   // Each write of a key gets a new etag, and a write that names another etag is refused, as in R2.
@@ -337,6 +338,11 @@ function runningAgent(running = true) {
       raw.set(key, bytes)
       r2.set(key, new TextDecoder().decode(bytes))
       etags.set(key, (etags.get(key) ?? 0) + 1)
+      // `loseList`: that many writes of the file list land, and their answer is lost on the way back.
+      if (key === workspaceListKey(OBJECT) && puts.loseList > 0) {
+        puts.loseList--
+        throw new Error('The answer from R2 was lost')
+      }
       return { etag: String(etags.get(key)) }
     },
     get: async (key: string, options?: { range?: { offset?: number; length?: number } }) => {
@@ -1193,6 +1199,24 @@ describe('SavedWorkspace writing a large file from a stream', () => {
     await expect(workspace.writeStream('data', body)).rejects.toMatchObject({ code: 'not-a-file' })
     expect(pulled).toBe(false)
   })
+
+  it("stores a container's upload too large for one put in parts, and only when its bytes hash to its name", async () => {
+    // R2 here takes at most 16 bytes in one put.
+    const bucket = memoryR2Bucket(1000, { singlePutMaxBytes: 16 })
+    const workspace = new SavedWorkspace(bucket, OBJECT, 16)
+    const text = 'a quarterly report longer than one put takes'
+    const hash = Buffer.from(await nodeCrypto.subtle.digest('SHA-256', new TextEncoder().encode(text))).toString('hex')
+    const stored = async () => new Response((await bucket.get(workspaceBlobKey(OBJECT, hash)))!.body).text()
+
+    await workspace.storeUpload(hash, new Response(text).body!, text.length)
+    expect(await stored()).toBe(text)
+
+    // The file changed between the scan and its upload: the stored copy stays as it was.
+    const changed = 'a quarterly report that changed after the scan'
+    await expect(workspace.storeUpload(hash, new Response(changed).body!, changed.length)).rejects.toThrow('hash to')
+    expect(await stored()).toBe(text)
+    expect(bucket.keys()).toEqual([workspaceBlobKey(OBJECT, hash)])
+  })
 })
 
 describe('SavedWorkspace changing its file list in one write', () => {
@@ -1245,7 +1269,33 @@ describe('SavedWorkspace changing its file list in one write', () => {
     const bucket = memoryR2Bucket()
     await bucket.put(workspaceListKey(OBJECT), '{"version":1,"files":[{"path":"../outside"}],"pending":[],"cold":[]}')
 
-    await expect(new SavedWorkspace(bucket, OBJECT).files()).rejects.toThrow('malformed')
+    await expect(new SavedWorkspace(bucket, OBJECT).files()).rejects.toThrow(ZodError)
+  })
+
+  it('does not put back an older list when a read of it ends after a change', async () => {
+    const bucket = memoryR2Bucket()
+    const workspace = new SavedWorkspace(bucket, OBJECT)
+    // The first read of the list is answered at once, and its answer arrives late.
+    const get = bucket.get.bind(bucket)
+    let arrive = () => {}
+    const late = new Promise<void>((resolve) => { arrive = resolve })
+    let reads = 0
+    bucket.get = async (key, options) => {
+      const object = await get(key, options)
+      if (key === workspaceListKey(OBJECT) && reads++ === 0) await late
+      return object
+    }
+
+    // A listing of the sleeping agent's files, and a write that runs meanwhile.
+    const listing = workspace.entry('')
+    const writing = workspace.write('notes/monday.md', new TextEncoder().encode('call Dana'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    arrive()
+    await Promise.all([listing, writing])
+
+    await workspace.write('notes/tuesday.md', new TextEncoder().encode('call Lee'))
+    expect(await paths(workspace)).toEqual(['notes/monday.md', 'notes/tuesday.md'])
+    expect(await paths(new SavedWorkspace(bucket, OBJECT))).toEqual(['notes/monday.md', 'notes/tuesday.md'])
   })
 })
 
@@ -1339,5 +1389,43 @@ describe('AgentDurableObject keeping the previous workspace through a save that 
 
     agent.asleep()
     expect(await agent.object.storedWrite('notes.md', bytes('call Lee'))).toBe(true)
+  })
+
+  it('keeps the bytes a container uploaded when a save that settles them cannot write the list', async () => {
+    const agent = runningAgent()
+    // The container's batch: the object asks for the bytes of a new file, and the container uploads them.
+    expect((await agent.send([file('notes/leads.md', H1)])).status).toBe(409)
+    agent.r2.set(workspaceBlobKey(OBJECT, H1), 'call Dana')
+    // Before the container names its upload, a stop's full save settles the pending bytes, and R2 fails the write of the list.
+    agent.puts.failList = 1
+    await expect(agent.workspace.settlePending()).rejects.toThrow('R2 is away')
+
+    expect((await agent.send([file('notes/leads.md', H1)], [], [H1])).status).toBe(204)
+    expect(agent.saved()).toEqual([{ path: 'notes/leads.md', hash: H1, kind: 'file' }])
+    expect(agent.r2.get(workspaceBlobKey(OBJECT, H1))).toBe('call Dana')
+  })
+
+  it('reads the list in R2 again after a write of it whose answer was lost, so the next save keeps the bytes it uses', async () => {
+    const agent = runningAgent()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // The stop's full save finds a new file and asks the container for its bytes.
+    Object.assign(agent.object, {
+      containerFetch: async (request: Request) => {
+        if (new URL(request.url).pathname === '/scan') return Response.json({ files: [file('notes/leads.md', H1)] })
+        agent.r2.set(workspaceBlobKey(OBJECT, H1), 'call Dana')
+        // The write of the list that saves the file lands in R2, and its answer is lost.
+        agent.puts.loseList = 1
+        return Response.json({ changed: [], skipped: [], removed: [] })
+      },
+    })
+
+    expect(await agent.object.saveWorkspace()).toBe(false)
+    expect(agent.saved()).toEqual([{ path: 'notes/leads.md', hash: H1, kind: 'file' }])
+
+    // The stop is tried again.
+    expect(await agent.object.saveWorkspace()).toBe(true)
+    expect(agent.r2.get(workspaceBlobKey(OBJECT, H1))).toBe('call Dana')
+    expect(await agent.restored()).toEqual(['notes/leads.md'])
+    error.mockRestore()
   })
 })

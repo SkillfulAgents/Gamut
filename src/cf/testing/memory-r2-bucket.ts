@@ -1,7 +1,10 @@
 import type { R2Bucket } from 'cloudflare:workers'
 
-/** An R2 bucket in memory, for tests: whole objects, and lists in pages of `pageSize`. */
-export function memoryR2Bucket(pageSize = 1000): R2Bucket & { keys(): string[] } {
+/**
+ * An R2 bucket in memory, for tests: whole objects, and lists in pages of `pageSize`. A put of more
+ * than `singlePutMaxBytes` is refused, as R2 refuses one of more than 5 GiB.
+ */
+export function memoryR2Bucket(pageSize = 1000, { singlePutMaxBytes = Infinity } = {}): R2Bucket & { keys(): string[] } {
   const objects = new Map<string, Uint8Array>()
   // Each write of a key gets a new etag, as in R2.
   const etags = new Map<string, string>()
@@ -29,6 +32,7 @@ export function memoryR2Bucket(pageSize = 1000): R2Bucket & { keys(): string[] }
     },
     async put(key, value, options) {
       const bytes = await bytesOf(value)
+      if (bytes.byteLength > singlePutMaxBytes) throw new Error('Your proposed upload exceeds the maximum allowed object size.')
       if (options?.onlyIf?.etagMatches !== undefined && etags.get(key) !== options.onlyIf.etagMatches) return null
       return store(key, bytes)
     },
