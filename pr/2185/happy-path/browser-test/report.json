@@ -1,23 +1,23 @@
 {
   "storyId": "browser-test",
   "passed": true,
-  "reason": "Sent the prompt to agent QA-20261124-215429-5and and confirmed the reply contains \"Example Domain\" within the 3-minute window.",
+  "reason": "Sent the \"Open a browser and go to https://example.com. Tell me the page title.\" prompt to agent QA-20261202-024126-uyp7 and confirmed the response reports \"Example Domain\".",
   "steps": [
-    "Step 1: Navigated to http://localhost:47891 — the Gamut home page loaded with the sidebar listing QA-20261124-215429-5and and QA-20261124-215429-uktr.",
-    "Step 2: Clicked QA-20261124-215429-5and in the sidebar — its agent page opened (/agents/qa-20261124-215429-5and-3b7c4xo19x) with status \"idle\" and an empty message input.",
-    "Step 3: Typed \"Open a browser and go to https://example.com. Tell me the page title.\" and clicked Send — the message appeared in the chat, a new session \"Browser Page Title Check\" was created, and the agent status changed to \"working\".",
-    "Step 4: Waited up to 3 minutes for \"Example Domain\" to appear — it appeared well inside the window. The completed turn shows \"Worked for 4s · 3 tool calls · 164,005 tokens\", and the agent returned to \"idle\".",
-    "Step 5: Verified the response: \"The page title is \"Example Domain\". The page loaded normally (HTTP 200), and I've closed the browser.\" Screenshot taken (step5-example-domain-response.png) showing this reply."
+    "Navigated to http://localhost:47891 — Gamut home page loaded with the \"Your Agents\" sidebar listing QA-20261202-024126-uyp7 and QA-20261202-024125-k4e1. No errors.",
+    "Clicked the QA-20261202-024126-uyp7 agent in the sidebar — agent session view opened at /agents/qa-20261202-024126-uyp7-l49o1rodbr, status \"idle\", chat input visible. Screenshot step2-agent-selected.png taken.",
+    "Typed \"Open a browser and go to https://example.com. Tell me the page title.\" into the chat input and clicked Send — the message appeared in the chat and the session switched to \"Working...\" with the title \"Browser Page Title Check\".",
+    "Waited up to 3 minutes for a response — the reply appeared well within the limit, and the agent status returned to \"idle\" with \"Worked for 6s · 3 tool calls · 165,066 tokens\" shown.",
+    "Verified the response: \"The page title at https://example.com is \"Example Domain\". I closed the browser afterwards.\" — \"Example Domain\" is present. Screenshot step5-response-verified.png taken."
   ],
   "bugs": [],
-  "durationMs": 72729,
-  "sessionId": "c3434831-e326-4fe3-8609-674563af94fd",
+  "durationMs": 95097,
+  "sessionId": "8b6ba1ad-92d2-45e4-994d-907bb71088cb",
   "cost": {
-    "inputTokens": 8360,
-    "outputTokens": 5499,
-    "cacheCreationTokens": 66248,
-    "cacheReadTokens": 690567,
+    "inputTokens": 8237,
+    "outputTokens": 5435,
+    "cacheCreationTokens": 63650,
+    "cacheReadTokens": 655608,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.187722
+    "totalCostUsd": 0.180535
   }
 }
