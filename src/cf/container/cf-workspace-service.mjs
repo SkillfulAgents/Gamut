@@ -5,6 +5,7 @@
 // file at its path, reached at the store (http://workspace.internal, served in the Worker).
 // cf-workspace-server.mjs runs this in the container; nothing here starts by itself, so a test can run it
 // on a folder and a store of its own.
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
@@ -128,11 +129,26 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   const place = (rel, entry) => `${STORE}/${held(rel, entry) ? 'held' : 'files'}/${urlPath(rel)}${entry.kind === 'dir' ? '/' : ''}`
   const keyOf = (rel, entry) => (entry.kind === 'dir' ? `${rel}/` : rel)
 
+  // The first `size` bytes of the file at `rel`, each added to `hash` as it is read.
+  async function* hashing(rel, size, hash) {
+    for await (const chunk of fs.createReadStream(path.join(WORKSPACE, rel), { end: size - 1 })) {
+      hash.update(chunk)
+      yield chunk
+    }
+  }
+
+  async function hashOf(rel, size) {
+    const hash = createHash('sha256')
+    for await (const chunk of fs.createReadStream(path.join(WORKSPACE, rel), { end: size - 1 })) hash.update(chunk)
+    return hash.digest('hex')
+  }
+
   // Stores what a look found at `rel`. The version the store gave the entry (none for a held one);
   // 'changed' when the file is no longer as the look found it; 'refused' when the store cannot hold
   // the entry (a path longer than an R2 key). Fails when the store did not keep a file that is still
   // as the look found it.
   async function put(rel, entry) {
+    const sent = createHash('sha256')
     let request = { headers: { 'x-mode': entry.mode?.toString(8) } }
     if (entry.kind === 'symlink') request = { headers: { 'x-link': encodeURIComponent(entry.target) } }
     if (entry.kind === 'file') {
@@ -140,7 +156,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       request.headers['x-content-length'] = String(entry.size)
       // Only the bytes the look found, streamed: a file that is added to meanwhile (a session's
       // transcript) is saved as it was, and whole with the next batch.
-      if (entry.size > 0) Object.assign(request, { body: Readable.toWeb(fs.createReadStream(path.join(WORKSPACE, rel), { end: entry.size - 1 })), duplex: 'half' })
+      if (entry.size > 0) Object.assign(request, { body: Readable.toWeb(Readable.from(hashing(rel, entry.size, sent))), duplex: 'half' })
     }
     const response = await fetch(place(rel, entry), { method: 'PUT', ...request })
     await response.body?.cancel()
@@ -158,9 +174,11 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     if (!response.ok) throw new Error(`saving ${rel}: ${response.status}`)
     if (entry.kind === 'file') {
       // The store checks only the length: a file rewritten during the upload can be stored with
-      // bytes of both. Changed since the look, it is saved again.
+      // bytes of both. Changed since the look, it is saved again. A rewrite of the same size inside
+      // one tick of the file system's clock keeps every stat field, so the bytes are compared too.
       const now = await fs.promises.stat(path.join(WORKSPACE, rel)).catch(() => null)
       if (!now?.isFile() || !unchanged(entry, seen(now))) return 'changed'
+      if (entry.size > 0 && (await hashOf(rel, entry.size)) !== sent.digest('hex')) return 'changed'
     }
     return { version: response.headers.get('x-version') ?? undefined }
   }
