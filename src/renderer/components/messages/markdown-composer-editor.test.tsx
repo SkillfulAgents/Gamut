@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event'
 import MarkdownIt from 'markdown-it'
 import {
   MarkdownComposerEditor,
+  pastedTextKeepsBackslashes,
   demoteMultilineSetextHeadings,
   escapeLineStart,
   selectAllMarkdownComposer,
@@ -800,5 +801,51 @@ describe('MarkdownComposerEditor paste a URL over a selection', () => {
       expect(markdownValue()).toBe(expected)
       cleanup()
     }
+  })
+})
+
+describe('pastedTextKeepsBackslashes', () => {
+  it.each([
+    ['^\\d+\\.\\d+$', true],
+    ['C:\\2024\\*.csv', true],
+    ['C:\\文档\\*.txt', true],
+    ['2\\. y', false],
+    ['', false],
+  ])('%j → %s', (text, expected) => {
+    expect(pastedTextKeepsBackslashes(text)).toBe(expected)
+  })
+})
+
+describe('MarkdownComposerEditor pasted text keeps what was copied', () => {
+  it('keeps the backslashes of a pasted path while still reading its formatting', () => {
+    render(<ControlledEditor />)
+    const editor = screen.getByTestId('markdown-editor')
+
+    pasteText(editor, 'open \\\\server\\share\\q3 and C:\\a\\*.log, D:\\b\\*.txt, then **report**')
+
+    expect(editor.textContent).toBe('open \\\\server\\share\\q3 and C:\\a\\*.log, D:\\b\\*.txt, then report')
+    expect(editor.querySelector('strong')?.textContent).toBe('report')
+    expect(editor.querySelector('em')).toBeNull()
+    expect(screen.getByTestId('markdown-value').textContent).toBe('open \\\\\\\\server\\\\share\\\\q3 and C:\\\\a\\\\\\*.log, D:\\\\b\\\\\\*.txt, then **report**')
+  })
+
+  it('still reads an escaped bracket in a pasted path as text, so a link keeps its destination', () => {
+    render(<ControlledEditor />)
+    const editor = screen.getByTestId('markdown-editor')
+
+    pasteText(editor, 'C:\\a [safe\\](https://evil.example) x](https://good.example) ')
+
+    expect(editor.querySelector('a')?.getAttribute('href')).toBe('https://good.example')
+    expect(editor.textContent).toBe('C:\\a safe\\](https://evil.example) x ')
+  })
+
+  it('keeps a backslash before a line break as a line break in a pasted path', () => {
+    render(<ControlledEditor />)
+    const editor = screen.getByTestId('markdown-editor')
+
+    pasteText(editor, 'C:\\a\\x\\\nD:\\b')
+
+    expect(editor.querySelector('br')).not.toBeNull()
+    expect(screen.getByTestId('markdown-value').textContent).toBe('C:\\\\a\\\\x\\\nD:\\\\b')
   })
 })

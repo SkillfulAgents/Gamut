@@ -170,6 +170,14 @@ markdownTokenizer.inline.ruler.before('escape', 'composer_chip', (state, silent)
   state.pos += found.length
   return true
 })
+// For a pasted path or pattern: a backslash stays in the text, and still keeps the punctuation after it from being Markdown.
+markdownTokenizer.inline.ruler.before('escape', 'literal_backslash', (state, silent) => {
+  if (!state.env.literalBackslash || state.src.charCodeAt(state.pos) !== 0x5c /* \ */) return false
+  if (!state.md.utils.isMdAsciiPunct(state.src.charCodeAt(state.pos + 1))) return false
+  if (!silent) state.pending += state.src.slice(state.pos, state.pos + 2)
+  state.pos += 2
+  return true
+})
 
 /** Alt text is plain, so a chip in it keeps its marker. */
 function altText(tokens: Token[]): string {
@@ -191,6 +199,11 @@ const markdownParser = new MarkdownParser(markdownSchema, markdownTokenizer, {
   softbreak: { node: 'soft_break' },
   s: { mark: 'strike' },
 })
+
+/** A backslash before a letter or digit is never a Markdown escape, so pasted text that has one is a path or a pattern. */
+export function pastedTextKeepsBackslashes(text: string): boolean {
+  return /\\[\p{L}\p{N}]/u.test(text)
+}
 
 /**
  * Escapes the markers that would start a block at the start of a line, so the
@@ -266,19 +279,19 @@ function liftChipsInCode(doc: ProseMirrorNode): ProseMirrorNode {
   return tr.doc
 }
 
-function parseComposerMarkdown(value: string): ProseMirrorNode {
-  return liftChipsInCode(parseKeepingTrailingWhitespace(value))
+function parseComposerMarkdown(value: string, env: { literalBackslash?: boolean } = {}): ProseMirrorNode {
+  return liftChipsInCode(parseKeepingTrailingWhitespace(value, env))
 }
 
-function parseKeepingTrailingWhitespace(value: string): ProseMirrorNode {
-  if (!/[ \t\n]$/.test(value)) return markdownParser.parse(value)
+function parseKeepingTrailingWhitespace(value: string, env: { literalBackslash?: boolean }): ProseMirrorNode {
+  if (!/[ \t\n]$/.test(value)) return markdownParser.parse(value, env)
 
   // Markdown parsers intentionally trim end-of-block whitespace. In a
   // composer, however, a trailing space is active editing state (notably after
   // inserting `/command `). A temporary non-whitespace sentinel lets the
   // parser retain those spaces; deleting it from the document keeps the model
   // and serializer faithful without special-casing subsequent keystrokes.
-  const doc = markdownParser.parse(`${value}${CARET_SENTINEL}`)
+  const doc = markdownParser.parse(`${value}${CARET_SENTINEL}`, env)
   // A trailing soft break needs an invisible inline anchor after it so the DOM
   // has a stable caret position. It is removed as soon as real text follows
   // and is never included in the serialized Markdown.
@@ -436,7 +449,7 @@ function blockAfterSoftBreakInputRule(
 }
 
 function markdownClipboardSlice(text: string): Slice {
-  const doc = parseComposerMarkdown(text.replace(/\r\n?/g, '\n'))
+  const doc = parseComposerMarkdown(text.replace(/\r\n?/g, '\n'), { literalBackslash: pastedTextKeepsBackslashes(text) })
   const onlyChild = doc.childCount === 1 ? doc.firstChild : null
   // A single ordinary paragraph should paste inline at the caret. Markdown
   // blocks (headings, lists, quotes, multiple paragraphs) retain their block
