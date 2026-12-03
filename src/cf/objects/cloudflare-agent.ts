@@ -29,6 +29,7 @@ import { captureException } from '@shared/lib/error-reporting'
 import { containerSnapshotFrom, snapshotStartCommand, type ContainerSnapshot } from '../lib/container-snapshot'
 import { SavedWorkspace, isSavedKey, type WorkspaceFile, type WorkspaceJob } from '../lib/saved-workspace'
 import { workspaceRemovalSchema } from '../lib/saved-workspace-schema'
+import { convertHashedWorkspace, forgetHashedWorkspace } from '../lib/hashed-workspace'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { nearStorage } from '../lib/object-location'
@@ -606,6 +607,7 @@ export class AgentDurableObject extends DurableObject<Env> {
       await this.workspace.purge()
       this.ctx.storage.sql.exec(`DROP TABLE IF EXISTS ${JOBS_TABLE}`)
       this.jobsTable = false
+      forgetHashedWorkspace(this.ctx.storage.sql)
       const { dropObjectSessionIndex } = await import('../lib/object-session-index-storage')
       dropObjectSessionIndex(this.sessionIndexSql())
     })
@@ -892,8 +894,13 @@ export class AgentDurableObject extends DurableObject<Env> {
     })
   }
 
-  /** Runs the pending jobs in the order they were made, each removed once done. For when no container reads the saved files. */
+  /**
+   * Runs the pending jobs in the order they were made, each removed once done. For when no
+   * container reads the saved files. An agent saved in the layout before SUP-1870 is moved to this
+   * one first, once (lib/hashed-workspace.ts).
+   */
   private async runJobs(): Promise<void> {
+    await convertHashedWorkspace(this.ctx.storage.sql, this.env.WORKSPACES, this.ctx.id.toString(), this.workspace)
     const sql = this.jobs()
     for (const { id, key, version, staged } of sql.exec<{ id: number } & WorkspaceJob>(`SELECT id, key, version, staged FROM ${JOBS_TABLE} ORDER BY id`).toArray()) {
       await this.workspace.runJob({ key, version, staged })
