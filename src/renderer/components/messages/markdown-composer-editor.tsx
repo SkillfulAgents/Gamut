@@ -671,7 +671,7 @@ function buildInputRules() {
         nodes.heading.create({ level: match[1].length })
       ),
       wrappingInputRule(/^\s*>\s$/, nodes.blockquote),
-      wrappingInputRule(/^\s*([-+*])\s$/, nodes.bullet_list),
+      wrappingInputRule(/^\s*([-+*])\s$/, nodes.bullet_list, { tight: true }),
       wrappingInputRule(
         /^(\d+)\.\s$/,
         nodes.ordered_list,
