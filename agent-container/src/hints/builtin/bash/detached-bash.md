@@ -4,9 +4,6 @@ description: Warns once per turn when a Bash command looks like it could leave a
 triggers:
   - event: PreToolUse
     tool: Bash
-    input: { command: '* &' }
-  - event: PreToolUse
-    tool: Bash
     input: { command: '* & echo *$!*' }
   - event: PreToolUse
     tool: Bash

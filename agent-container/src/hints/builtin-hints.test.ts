@@ -81,7 +81,7 @@ const CASES: Array<[string, HintEventInput, string[]]> = [
   ['grep for a chained pkill -f (not quote-aware, fires)', bash('grep -n "stop; pkill -f vite" notes.md'), ['pkill-f-self-match']],
   ['detached sender followed by a status check', bash('mkdir -p logs && setsid nohup $D send >> logs/send_$(date +%F).log 2>&1 < /dev/null & sleep 2; pgrep -af worker'), ['detached-bash']],
   ['detached retry with an environment assignment', bash('cd /workspace; PYTHONUNBUFFERED=1 setsid nohup python3 worker.py >> log 2>&1 & sleep 100'), ['detached-bash']],
-  ['background operator alone', bash('worker --batch &'), ['detached-bash']],
+  ['background operator alone', bash('worker --batch &'), []],
   ['shell returns the PID', bash('worker >log 2>&1 & echo "$!"'), ['detached-bash']],
   ['a PID probe after launch leaves the worker running', bash('worker & kill -0 $!'), ['detached-bash']],
   ['disown the current job', bash('disown %1'), ['detached-bash']],
@@ -95,10 +95,10 @@ const CASES: Array<[string, HintEventInput, string[]]> = [
   ['foreground nohup', bash('nohup worker >log 2>&1'), []],
   ['fork option belonging to another program', bash('setsid worker --fork'), []],
   ['worker joined on the same line', bash('worker & wait'), []],
+  ['parallel workers joined on a later line', bash('first &\nsecond &\nwait'), []],
   ['foreground operators and redirects', bash('command <&0 && next &>>log || fallback |& cat'), []],
   ['ampersand inside prose', bash('echo "salt & pepper"'), []],
   // Command globs match each segment independently, including text in a here-document.
-  ['wait on the next line (warns once)', bash('worker &\nwait'), ['detached-bash']],
   ['setsid fork with an explicit wait (warns once)', bash('setsid --fork --wait worker'), ['detached-bash']],
   ['documenting a detached launch (warns once)', bash("cat <<'EOF' > notes.md\nsetsid nohup worker &\nEOF"), ['detached-bash']],
 ]
@@ -122,6 +122,7 @@ describe('built-in hints: which hints each call triggers', () => {
     )
     const detached = 'nohup worker >> log 2>&1 &'
     const denial = { hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('run_in_background: true') } }
+    expect(await run('parallel-workers', 'first &\nsecond &\nwait')).toEqual({})
     expect(await run('tool-1', detached)).toMatchObject(denial)
     expect(await run('tool-2', detached)).toEqual({})
 
