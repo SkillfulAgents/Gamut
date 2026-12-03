@@ -643,6 +643,7 @@ export function ConnectedAccountRequestItem({
             <ConnectionSuccessHeader
               toolkit={toolkit}
               displayName={provider?.displayName || toolkit}
+              account={accounts.find((a) => a.id === policyEditorAccountId)}
             />
           ) : undefined}
         />

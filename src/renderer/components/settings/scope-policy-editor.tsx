@@ -714,7 +714,11 @@ export function ScopePolicyEditor({
       {/* No visible dialog title or X — the section label carries the title and
           Cancel handles dismissal. The sr-only title keeps the dialog labeled
           for screen readers. */}
-      <DialogContent hideClose className="max-w-lg max-h-[80vh] overflow-hidden flex flex-col">
+      <DialogContent
+        hideClose
+        className="max-w-lg max-h-[80vh] overflow-hidden flex flex-col"
+        onEscapeKeyDown={(event) => { if (event.target instanceof HTMLInputElement) event.preventDefault() }}
+      >
         <DialogTitle className="sr-only">Agent permissions for {displayName}</DialogTitle>
         <DialogDescription className="sr-only">Configure per-scope access policies for {displayName}</DialogDescription>
         {header && <DialogHeader>{header}</DialogHeader>}
