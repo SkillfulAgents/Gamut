@@ -27,9 +27,9 @@ import { checkedCall, restartIfOlder, type Checked, type Restarting } from '../l
 import { needsLiveConnections, serveInTaskManager } from './cloudflare-task-manager'
 import { captureException } from '@shared/lib/error-reporting'
 import { containerSnapshotFrom, snapshotStartCommand, type ContainerSnapshot } from '../lib/container-snapshot'
-import { SavedWorkspace, isSavedKey, type WorkspaceFile, type WorkspaceJob } from '../lib/saved-workspace'
-import { workspaceRemovalSchema } from '../lib/saved-workspace-schema'
-import { convertHashedWorkspace, forgetHashedWorkspace } from '../lib/hashed-workspace'
+import { SavedWorkspace, inPool, isSavedKey, type WorkspaceFile, type WorkspaceJob, type WorkspaceMove } from '../lib/saved-workspace'
+import { workspaceMoveSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
+import { convertHashedWorkspace, forgetHashedWorkspace, hasHashedWorkspace } from '../lib/hashed-workspace'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { nearStorage } from '../lib/object-location'
@@ -101,10 +101,10 @@ const readAtStart = (path: string) => READ_AT_START_FILES.includes(path) || READ
 // path needs. Passed at start so it reaches a snapshot start too, which does not apply image env.
 const WORKSPACE_SERVER_THREADPOOL = '128'
 // The saved workspace's pending jobs (SavedWorkspace.runJob), in the order they were made: the
-// removals of the running container's saves while they run, and its changes at the paths of its
-// cold files, which wait until no container is up.
+// moves and removals of the running container's saves while they run, and its changes at the paths
+// of its cold files, which wait until no container is up.
 const JOBS_TABLE = 'workspace_jobs'
-const JOBS_SCHEMA = `CREATE TABLE IF NOT EXISTS ${JOBS_TABLE} (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, version TEXT, staged TEXT)`
+const JOBS_SCHEMA = `CREATE TABLE IF NOT EXISTS ${JOBS_TABLE} (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, version TEXT, staged TEXT, target TEXT, target_version TEXT)`
 // The first idle check after a launch; from then on the agent's idle alarm sets each next one.
 const FIRST_IDLE_CHECK_MS = 60_000
 // A failed idle check is tried again after a wait that doubles up to this.
@@ -147,6 +147,14 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
     if (!removal.success) return new Response('malformed entries', { status: 400 })
     await agentObject().removeSaved(removal.data.entries.map(({ key, version }) => ({ key, version: version ?? null })))
     return new Response(null, { status: 204 })
+  }
+  if (pathname === '/move' && request.method === 'POST') {
+    const parsed = workspaceMoveSchema.safeParse(await request.json().catch(() => null))
+    if (!parsed.success) return new Response('malformed moves', { status: 400 })
+    // A path too long for an R2 key is not moved to: the container keeps the file as one the store refused.
+    const versions = await agentObject().moveSaved(parsed.data.moves.filter((move) => workspace.fits(move.to)))
+    let next = 0
+    return Response.json({ moved: parsed.data.moves.map((move) => (workspace.fits(move.to) ? { version: versions[next++] } : { refused: true })) })
   }
   const saved = SAVED.exec(pathname)
   const key = saved && decodedPath(saved[2])
@@ -272,6 +280,8 @@ export class AgentDurableObject extends DurableObject<Env> {
   private jobsDone = false
   // Set once this instance made the jobs table, which it makes on first use.
   private jobsTable = false
+  // Set once this instance found the saved files in the path layout: reads then need not wait (readyToRead).
+  private pathLayout = false
   /** True once this object has run the agent's actor: from then on it may hold live state in memory. */
   private actorBooted = false
   // An actor's cached container status starts as stopped, but the container outlives the actor
@@ -543,13 +553,27 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   async storedEntry(rel: string): Promise<StoredEntry | StoredEntry[] | null> {
-    this.runJobsSoon()
+    await this.readyToRead()
     return this.workspace.entry(rel)
   }
 
   async storedRead(rel: string, range?: ByteRange): Promise<{ size: number; stream: ReadableStream<Uint8Array> } | null> {
-    this.runJobsSoon()
+    await this.readyToRead()
     return this.workspace.read(rel, range)
+  }
+
+  /**
+   * Before a read of the saved files: an agent saved before SUP-1870 is moved to the path layout
+   * first (runJobs), and the read fails while it is not, as a half-moved workspace misses files and
+   * a write based on such a read would lose them. Otherwise the jobs the last container left only start.
+   */
+  private async readyToRead(): Promise<void> {
+    if (!this.pathLayout) {
+      if (hasHashedWorkspace(this.ctx.storage.sql)) await this.withStore(() => this.finishJobs())
+      if (hasHashedWorkspace(this.ctx.storage.sql)) throw new Error(`The saved files of agent ${this.agentName()} are still being moved to the path layout`)
+      this.pathLayout = true
+    }
+    this.runJobsSoon()
   }
 
   /** False when the agent is running: the write has to go to its container. */
@@ -816,6 +840,28 @@ export class AgentDurableObject extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Moves saved files for the running container, each as a pending job: recorded, copied to its new
+   * path, its old path removed, then cleared. A job cut short is completed by the next runJobs. A
+   * source the container still reads (a cold file) stays until it has exited: once it is copied, its
+   * job is left as the source's removal. Answers each file's version at its new path.
+   */
+  async moveSaved(moves: WorkspaceMove[]): Promise<Array<string | null>> {
+    this.refuseWithoutContainer()
+    const sql = this.jobs()
+    return inPool(moves, async (move) => {
+      const [{ id }] = sql.exec<{ id: number }>(`INSERT INTO ${JOBS_TABLE} (key, version, target, target_version) VALUES (?, ?, ?, ?) RETURNING id`, move.from, move.fromVersion, move.to, move.toVersion).toArray()
+      const version = await this.workspace.copy(move)
+      if (move.keepSource) {
+        sql.exec(`UPDATE ${JOBS_TABLE} SET target = NULL, target_version = NULL WHERE id = ?`, id)
+        return version
+      }
+      await this.workspace.runJob({ key: move.from, version: move.fromVersion, staged: null, target: null, targetVersion: null })
+      sql.exec(`DELETE FROM ${JOBS_TABLE} WHERE id = ?`, id)
+      return version
+    })
+  }
+
   /** Removes saved entries for the running container (removeAsJobs). */
   async removeSaved(entries: Array<Pick<WorkspaceJob, 'key' | 'version'>>): Promise<void> {
     this.refuseWithoutContainer()
@@ -862,7 +908,7 @@ export class AgentDurableObject extends DurableObject<Env> {
    * until no container is up. It replaces the jobs held before it at that path, which it makes
    * pointless: a file changed every few seconds leaves one staged copy, not one per change.
    */
-  async holdChange(job: WorkspaceJob): Promise<void> {
+  async holdChange(job: Pick<WorkspaceJob, 'key' | 'version' | 'staged'>): Promise<void> {
     this.refuseWithoutContainer()
     const sql = this.jobs()
     const replaced = this.ctx.storage.transactionSync(() => {
@@ -902,8 +948,9 @@ export class AgentDurableObject extends DurableObject<Env> {
   private async runJobs(): Promise<void> {
     await convertHashedWorkspace(this.ctx.storage.sql, this.env.WORKSPACES, this.ctx.id.toString(), this.workspace)
     const sql = this.jobs()
-    for (const { id, key, version, staged } of sql.exec<{ id: number } & WorkspaceJob>(`SELECT id, key, version, staged FROM ${JOBS_TABLE} ORDER BY id`).toArray()) {
-      await this.workspace.runJob({ key, version, staged })
+    type Row = { id: number; key: string; version: string | null; staged: string | null; target: string | null; target_version: string | null }
+    for (const { id, key, version, staged, target, target_version } of sql.exec<Row>(`SELECT id, key, version, staged, target, target_version FROM ${JOBS_TABLE} ORDER BY id`).toArray()) {
+      await this.workspace.runJob({ key, version, staged, target, targetVersion: target_version })
       sql.exec(`DELETE FROM ${JOBS_TABLE} WHERE id = ?`, id)
     }
   }

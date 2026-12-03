@@ -152,6 +152,22 @@ describe('serveWorkspaceRequest', () => {
     expect(jobsOf(object)).toEqual([])
   })
 
+  it('moves a saved file for the container, and refuses a new path too long for R2', async () => {
+    const { r2, serve } = serving()
+    r2.seed('draft.md', '# Q3 report', { mode: '600', mtime: '1792670400000' }, { version: 'v-draft' })
+    const moves = [
+      { from: 'draft.md', fromVersion: 'v-draft', to: 'reports/q3.md', toVersion: null, keepSource: false },
+      { from: 'notes.md', fromVersion: 'v-notes', to: `${'deep/'.repeat(200)}notes.md`, toVersion: null, keepSource: false },
+    ]
+
+    const response = await serve(request('/move', { method: 'POST', body: JSON.stringify({ moves }) }))
+
+    expect(await response.json()).toEqual({ moved: [{ version: r2.version('reports/q3.md') }, { refused: true }] })
+    expect(r2.saved()).toEqual(['reports/q3.md'])
+    expect(r2.metadata('reports/q3.md')).toEqual({ mode: '600', mtime: '1792670400000' })
+    expect((await serve(request('/move', { method: 'POST', body: JSON.stringify({ moves: [{ ...moves[0], to: '../out.md' }] }) }))).status).toBe(400)
+  })
+
   it("stages a change at a cold file's path as a pending job, and leaves the file as it is", async () => {
     const { r2, object, serve } = serving()
     r2.seed('media/launch.mp4', 'the bytes of a launch video')
@@ -635,13 +651,66 @@ describe('AgentDurableObject with pending jobs on its saved files', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const agent = hashedLayout()
 
-    await agent.object.storedEntry('notes')
-    await internalsOf(agent.object).storeLock
-
+    // The first read waits for the move: a read of a half-moved workspace would miss files.
     expect(await agent.object.storedEntry('notes')).toEqual([
       expect.objectContaining({ path: 'notes/plan.md', type: 'file', size: 11, mode: 0o600 }),
       expect.objectContaining({ path: 'notes/today.md', type: 'file', size: 9 }),
     ])
+  })
+
+  it('moves a saved file as one pending job: copied, the old path removed, the job cleared', async () => {
+    const agent = runningAgent(false)
+    Object.assign(agent.ctx, { container: { running: true } })
+    agent.r2.seed('draft.md', '# Q3 report', { mode: '644' }, { version: 'v-draft' })
+
+    const [version] = await agent.object.moveSaved([{ from: 'draft.md', fromVersion: 'v-draft', to: 'q3.md', toVersion: null, keepSource: false }])
+
+    expect(version).toBe(agent.r2.version('q3.md'))
+    expect(agent.r2.saved()).toEqual(['q3.md'])
+    expect(agent.r2.text('q3.md')).toBe('# Q3 report')
+    expect(jobsOf(agent.object)).toEqual([])
+  })
+
+  it('keeps the old object of a cold file it moves until the container has exited', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = runningAgent(false)
+    const container = { running: true }
+    Object.assign(agent.ctx, { container })
+    agent.r2.seed('media/launch.mp4', 'the bytes of a launch video', { mode: '644' }, { version: 'v-cold' })
+
+    await agent.object.moveSaved([{ from: 'media/launch.mp4', fromVersion: 'v-cold', to: 'media/first-cut.mp4', toVersion: null, keepSource: true }])
+    expect(agent.r2.saved()).toEqual(['media/first-cut.mp4', 'media/launch.mp4'])
+    expect(jobsOf(agent.object)).toEqual([{ key: 'media/launch.mp4', version: 'v-cold', staged: null }])
+
+    container.running = false
+    internalsOf(agent.object).onContainerExit('code 0')
+    await internalsOf(agent.object).storeLock
+    expect(agent.r2.saved()).toEqual(['media/first-cut.mp4'])
+    expect(jobsOf(agent.object)).toEqual([])
+  })
+
+  it('completes a move cut short, and copies nothing over a newer object at the new path', async () => {
+    const agent = runningAgent(false)
+    Object.assign(agent.ctx, { container: { running: true } })
+    agent.r2.seed('draft.md', '# Q3 report', { mode: '644' }, { version: 'v-draft' })
+    agent.r2.seed('plan.md', 'the plan', { mode: '644' }, { version: 'v-plan' })
+    // R2 fails the removal of the old path: each move is copied, and its job is left.
+    vi.spyOn(agent.r2.bucket, 'delete').mockRejectedValue(new Error('R2 is away'))
+    await expect(agent.object.moveSaved([
+      { from: 'draft.md', fromVersion: 'v-draft', to: 'q3.md', toVersion: null, keepSource: false },
+      { from: 'plan.md', fromVersion: 'v-plan', to: 'week.md', toVersion: null, keepSource: false },
+    ])).rejects.toThrow('R2 is away')
+    vi.mocked(agent.r2.bucket.delete).mockRestore()
+    // The container stored newer bytes at one new path since.
+    agent.r2.seed('week.md', 'the newer week', { mode: '644' }, { version: 'v-week' })
+
+    restoring(agent.object)
+    await internalsOf(agent.object).restoreWorkspace()
+
+    expect(agent.r2.saved()).toEqual(['q3.md', 'week.md'])
+    expect(agent.r2.text('q3.md')).toBe('# Q3 report')
+    expect(agent.r2.text('week.md')).toBe('the newer week')
+    expect(jobsOf(agent.object)).toEqual([])
   })
 
   it('keeps one held change per path: a newer one replaces the job and the staged copy before it', async () => {
@@ -665,6 +734,7 @@ describe('AgentDurableObject with pending jobs on its saved files', () => {
 
     await expect(agent.object.holdChange({ key: 'notes.md', version: null, staged: 'late-cut' })).rejects.toThrow('not running')
     await expect(agent.object.removeSaved([{ key: 'notes.md', version: 'v-notes' }])).rejects.toThrow('not running')
+    await expect(agent.object.moveSaved([{ from: 'notes.md', fromVersion: 'v-notes', to: 'q3.md', toVersion: null, keepSource: false }])).rejects.toThrow('not running')
 
     expect(jobsOf(agent.object)).toEqual([])
     expect(agent.r2.text('notes.md')).toBe('old notes')
@@ -1281,7 +1351,7 @@ describe("SavedWorkspace saving a container's file that is too large for one put
     r2.seed('media/launch.mp4', video, { mode: '644' })
     r2.seed('final-cut', 'the final cut of the launch video', { mode: '600' }, { prefix: STAGED })
 
-    await workspace.runJob({ key: 'media/launch.mp4', version: null, staged: 'final-cut' })
+    await workspace.runJob({ key: 'media/launch.mp4', version: null, staged: 'final-cut', target: null, targetVersion: null })
 
     expect(put).not.toHaveBeenCalled()
     expect(r2.staged()).toEqual([])

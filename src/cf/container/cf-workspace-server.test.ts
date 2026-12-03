@@ -18,7 +18,9 @@ function fakeStore() {
   const files = new Map<string, Stored>()
   const held = new Map<string, Stored>()
   const removals: Array<{ key: string; version?: string }> = []
-  const state = { failSaves: 0, uploads: 0 }
+  const moves: Array<{ from: string; fromVersion: string; to: string; toVersion: string | null; keepSource: boolean }> = []
+  // tooLong: keys the store cannot hold. unmoved: new paths it does not move to, as if the source were gone.
+  const state = { failSaves: 0, uploads: 0, tooLong: new Set<string>(), unmoved: new Set<string>() }
   const fetch = async (input: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<Response> => {
     const { pathname } = new URL(input)
     const saved = /^\/(files|held)\/(.+)$/.exec(pathname)
@@ -26,10 +28,23 @@ function fakeStore() {
       const stored = files.get(decodeURIComponent(saved[2]))
       return stored ? new Response(stored.text) : new Response(null, { status: 404 })
     }
-    if (!saved && pathname !== '/remove') return new Response(null, { status: 404 })
+    if (!saved && pathname !== '/remove' && pathname !== '/move') return new Response(null, { status: 404 })
     if (state.failSaves > 0) {
       state.failSaves--
       return new Response('the store is away', { status: 503 })
+    }
+    if (pathname === '/move') {
+      const moved = (JSON.parse(String(init.body)) as { moves: typeof moves }).moves.map((move) => {
+        moves.push(move)
+        if (state.tooLong.has(move.to)) return { refused: true }
+        const source = files.get(move.from)
+        if (!state.unmoved.has(move.to) && source?.version === move.fromVersion && (files.get(move.to)?.version ?? null) === move.toVersion) {
+          files.set(move.to, { ...source, version: `v${++state.uploads}` })
+          if (!move.keepSource) files.delete(move.from)
+        }
+        return state.unmoved.has(move.to) ? {} : { version: files.get(move.to)?.version }
+      })
+      return Response.json({ moved })
     }
     if (!saved) {
       for (const entry of (JSON.parse(String(init.body)) as { entries: Array<{ key: string; version?: string }> }).entries) {
@@ -41,6 +56,7 @@ function fakeStore() {
     const headers = init.headers ?? {}
     const text = init.body ? await new Response(init.body as ReadableStream).text() : ''
     if (headers['x-content-length'] !== undefined && text.length !== Number(headers['x-content-length'])) return new Response('the file changed since it was looked at', { status: 409 })
+    if (state.tooLong.has(decodeURIComponent(saved[2]))) return new Response('the path is too long to save', { status: 400 })
     const link = headers['x-link'] === undefined ? undefined : decodeURIComponent(headers['x-link'])
     if (saved[1] === 'held') {
       held.set(decodeURIComponent(saved[2]), { text, mode: headers['x-mode'], mtime: headers['x-mtime'], link, removed: headers['x-removed'] === '1' })
@@ -50,7 +66,7 @@ function fakeStore() {
     files.set(decodeURIComponent(saved[2]), { text, mode: headers['x-mode'], mtime: headers['x-mtime'], link, version })
     return new Response(null, { status: 204, headers: { 'x-version': version } })
   }
-  return { fetch, files, held, removals, state }
+  return { fetch, files, held, removals, moves, state }
 }
 
 /** The store with some requests answered by `answer`; the store answers a request it returns nothing for. */
@@ -315,6 +331,81 @@ describe('the cf-workspace-server', () => {
     expect(store.held.get('media/launch.mp4')).toMatchObject({ text: 'the final cut', removed: false })
   })
 
+  it('moves a file in the store as one job, without uploading it again', async () => {
+    const store = fakeStore()
+    const { post } = await running(store)
+    await post('/launch')
+    await writeFile(join(root, 'draft.md'), '# Q3 report')
+    await post('/save')
+    const draft = store.files.get('draft.md')?.version
+    const uploads = store.state.uploads
+
+    await rename(join(root, 'draft.md'), join(root, 'q3.md'))
+    expect((await post('/save')).status).toBe(200)
+
+    expect(store.moves).toEqual([{ from: 'draft.md', fromVersion: draft, to: 'q3.md', toVersion: null, keepSource: false }])
+    expect([...store.files.keys()]).toEqual(['q3.md'])
+    expect(store.files.get('q3.md')?.text).toBe('# Q3 report')
+    // Only the move's copy is a new version: nothing was uploaded.
+    expect(store.state.uploads).toBe(uploads + 1)
+    expect(store.removals).toEqual([])
+  })
+
+  it('moves a cold file in the store, and the old object stays for the mount until the container exits', async () => {
+    const video = 'the bytes of a launch video'
+    const store = fakeStore()
+    store.files.set('media/launch.mp4', { text: video, version: 'v-cold' })
+    const { post } = await running(store, async (files) => {
+      for (const file of files) {
+        await mkdir(dirname(join(root, file.path)), { recursive: true })
+        await writeFile(join(root, file.path), video)
+      }
+    })
+    await post('/restore', { cold: ['media/launch.mp4'], files: [{ path: 'media/launch.mp4', size: video.length, mode: 0o644, kind: 'file', version: 'v-cold' }] })
+    await post('/launch')
+
+    await rename(join(root, 'media/launch.mp4'), join(root, 'media/first-cut.mp4'))
+    await post('/save')
+
+    expect(store.moves).toEqual([{ from: 'media/launch.mp4', fromVersion: 'v-cold', to: 'media/first-cut.mp4', toVersion: null, keepSource: true }])
+    expect(store.files.get('media/first-cut.mp4')?.text).toBe(video)
+    expect(store.files.get('media/launch.mp4')?.text).toBe(video)
+    expect(store.held.size).toBe(0)
+  })
+
+  it('uploads a file that was moved and changed in one look, and removes its old path', async () => {
+    const store = fakeStore()
+    const { post } = await running(store)
+    await post('/launch')
+    await writeFile(join(root, 'draft.md'), '# Q3 report')
+    await post('/save')
+
+    // In one step, so that no save sees only the move.
+    renameSync(join(root, 'draft.md'), join(root, 'q3.md'))
+    appendFileSync(join(root, 'q3.md'), 'with the numbers')
+    expect((await post('/save')).status).toBe(200)
+
+    expect(store.moves).toEqual([])
+    expect([...store.files.keys()]).toEqual(['q3.md'])
+    expect(store.files.get('q3.md')?.text).toBe('# Q3 reportwith the numbers')
+  })
+
+  it('uploads a moved file and removes its old path when the store did not move it', async () => {
+    const store = fakeStore()
+    store.state.unmoved.add('q3.md')
+    const { post } = await running(store)
+    await post('/launch')
+    await writeFile(join(root, 'draft.md'), '# Q3 report')
+    await post('/save')
+
+    await rename(join(root, 'draft.md'), join(root, 'q3.md'))
+    expect((await post('/save')).status).toBe(200)
+
+    expect(store.moves).toHaveLength(1)
+    expect([...store.files.keys()]).toEqual(['q3.md'])
+    expect(store.files.get('q3.md')?.text).toBe('# Q3 report')
+  })
+
   it('tries a save again after the store failed it', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const { post, store } = await running()
@@ -417,7 +508,8 @@ describe('the cf-workspace-server', () => {
 
   it('keeps a moved file at its old path in the store when the store cannot hold its new path', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    const store = storeWith((input, init) => (init.method === 'PUT' && input.endsWith('/files/archive/q3.md') ? new Response('the path is too long to save', { status: 400 }) : undefined))
+    const store = fakeStore()
+    store.state.tooLong.add('archive/q3.md')
     const { post } = await running(store)
     await post('/launch')
     await writeFile(join(root, 'draft.md'), '# Q3 report')
@@ -539,13 +631,13 @@ describe('the cf-workspace-server', () => {
     let away = true
     const store = storeWith((input, init) => {
       if (init.method !== 'PUT') return undefined
-      if (input.endsWith('/files/archive/q3.md')) return new Response('the path is too long to save', { status: 400 })
       if (input.endsWith('/files/notes.md') && away) {
         away = false
         return new Response('the store is away', { status: 503 })
       }
       return undefined
     })
+    store.state.tooLong.add('archive/q3.md')
     const { post } = await running(store)
     await post('/launch')
     await writeFile(join(root, 'draft.md'), '# Q3 report')
@@ -563,7 +655,8 @@ describe('the cf-workspace-server', () => {
 
   it('keeps the old copy of a file moved to a path the store cannot hold when a folder takes its place', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    const store = storeWith((input, init) => (init.method === 'PUT' && input.endsWith('/files/archive/plan.md') ? new Response('the path is too long to save', { status: 400 }) : undefined))
+    const store = fakeStore()
+    store.state.tooLong.add('archive/plan.md')
     const { post } = await running(store)
     await post('/launch')
     await writeFile(join(root, 'plan'), 'the plan')

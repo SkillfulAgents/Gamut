@@ -5,10 +5,8 @@
  * moves such an agent to one object per path (lib/saved-workspace.ts), once.
  */
 import type { R2Bucket, SqlStorage } from 'cloudflare:workers'
-import { savedKey, type SavedWorkspace, type WorkspaceFile } from './saved-workspace'
+import { inPool, savedKey, type SavedWorkspace, type WorkspaceFile } from './saved-workspace'
 
-// Files copied at a time: each is one R2 read and one write.
-const PARALLEL = 16
 // R2 deletes at most 1,000 keys per call.
 const DELETE_BATCH = 1000
 
@@ -21,7 +19,7 @@ type Row = { path: string; hash: string; size: number; mode: number; mtime: numb
  * long for an R2 key, which the old layout could hold.
  */
 export async function convertHashedWorkspace(sql: SqlStorage, bucket: R2Bucket, objectId: string, workspace: SavedWorkspace): Promise<void> {
-  if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_file'").toArray().length === 0) return
+  if (!hasHashedWorkspace(sql)) return
   const blobs = `agents/${objectId}/blobs/`
   const copy = async (row: Row) => {
     const file: WorkspaceFile = { path: row.path, size: 0, mode: row.mode, ...(row.mtime ? { mtimeMs: row.mtime } : {}), kind: row.kind as WorkspaceFile['kind'], target: row.target }
@@ -33,23 +31,11 @@ export async function convertHashedWorkspace(sql: SqlStorage, bucket: R2Bucket, 
     if (stored) return workspace.save({ ...file, size: stored.size }, stored.body)
     console.error(`[saved workspace] ${row.path} of agent object ${objectId.slice(0, 12)} has no bytes, so it is left out`)
   }
-  const rows = sql.exec<Row>('SELECT path, hash, size, mode, mtime, kind, target FROM workspace_file').toArray()
-  let next = 0
-  // After a failure no further copy starts, and the failure is thrown once the running ones have
-  // ended: a conversion tried again never runs beside a copy of the failed try.
-  let failure: { error: unknown } | undefined
-  await Promise.all(Array.from({ length: Math.min(PARALLEL, rows.length) }, async () => {
-    while (next < rows.length && !failure) {
-      const row = rows[next++]
-      try {
-        await copy(row)
-        sql.exec('DELETE FROM workspace_file WHERE path = ?', row.path)
-      } catch (error) {
-        failure ??= { error }
-      }
-    }
-  }))
-  if (failure) throw failure.error
+  // A conversion tried again never runs beside a copy of the failed try (inPool).
+  await inPool(sql.exec<Row>('SELECT path, hash, size, mode, mtime, kind, target FROM workspace_file').toArray(), async (row) => {
+    await copy(row)
+    sql.exec('DELETE FROM workspace_file WHERE path = ?', row.path)
+  })
   let cursor: string | undefined
   do {
     const page = await bucket.list({ prefix: blobs, cursor })
@@ -58,6 +44,11 @@ export async function convertHashedWorkspace(sql: SqlStorage, bucket: R2Bucket, 
     cursor = page.truncated ? page.cursor : undefined
   } while (cursor)
   forgetHashedWorkspace(sql)
+}
+
+/** True while the agent object holds a file list of the old layout, so it is not moved yet. */
+export function hasHashedWorkspace(sql: SqlStorage): boolean {
+  return sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_file'").toArray().length > 0
 }
 
 /** Drops the tables of the old layout. */

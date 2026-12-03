@@ -74,10 +74,17 @@ function savedFile(key: string, object: R2Object): WorkspaceFile {
 }
 
 /**
- * A pending job on the saved files: put the staged object at `key`, or else remove `key`. A
- * removal with a `version` removes only that version of the object: a newer one stored since stays.
+ * A pending job on the saved files: put the staged object at `key`; or move `key` to `target`
+ * (copy it there, then remove it); or else remove `key`. A removal or a move with a `version`
+ * touches only that version of the object at `key`: a newer one stored since stays.
  */
-export type WorkspaceJob = { key: string; version: string | null; staged: string | null }
+export type WorkspaceJob = { key: string; version: string | null; staged: string | null; target: string | null; targetVersion: string | null }
+
+/**
+ * A saved file the running container moved: `from` holding `fromVersion` to `to`, which holds
+ * `toVersion` (null: nothing). `keepSource`: the container still reads the object at `from` (a cold file).
+ */
+export type WorkspaceMove = { from: string; fromVersion: string; to: string; toVersion: string | null; keepSource: boolean }
 
 export class SavedWorkspace {
   private readonly files: string
@@ -292,6 +299,7 @@ export class SavedWorkspace {
   async runJob(job: WorkspaceJob): Promise<void> {
     if (!this.fits(job.key)) return
     const key = this.files + job.key
+    if (job.target !== null && job.version !== null) await this.copy({ from: job.key, fromVersion: job.version, to: job.target, toVersion: job.targetVersion })
     if (job.staged !== null) {
       const staged = await this.bucket.get(this.staged + job.staged)
       if (staged) await this.putSized(key, staged.body, staged.size, staged.customMetadata)
@@ -300,6 +308,20 @@ export class SavedWorkspace {
     }
     if (job.version !== null && (await this.bucket.head(key))?.version !== job.version) return
     await this.bucket.delete(key)
+  }
+
+  /**
+   * The copy of a move: the object at `from` goes to `to` with its metadata, when `from` still holds
+   * `fromVersion` and `to` still holds `toVersion` (null: nothing there). Answers the version at
+   * `to` after it, null when nothing is there. Made again after it ended part way, it finds `to`
+   * changed and does not copy twice.
+   */
+  async copy(move: Pick<WorkspaceMove, 'from' | 'fromVersion' | 'to' | 'toVersion'>): Promise<string | null> {
+    const [source, target] = await Promise.all([this.bucket.head(this.files + move.from), this.bucket.head(this.files + move.to)])
+    if (source?.version !== move.fromVersion || (target?.version ?? null) !== move.toVersion) return target?.version ?? null
+    const object = await this.bucket.get(this.files + move.from)
+    if (!object) return target?.version ?? null
+    return this.putSized(this.files + move.to, object.body, object.size, object.customMetadata)
   }
 
   /** Deletes staged objects that no job puts in place any more. */
@@ -368,6 +390,29 @@ export class SavedWorkspace {
       cursor = page.truncated ? page.cursor : undefined
     } while (cursor)
   }
+}
+
+/**
+ * Runs `run` on each item, `parallel` at a time, and answers the results in order. After a failure
+ * no further item starts, and the failure is thrown once the running ones have ended: a caller
+ * that tries again never runs beside a call of the failed try.
+ */
+export async function inPool<T, R>(items: T[], run: (item: T) => Promise<R>, parallel = 16): Promise<R[]> {
+  const results: R[] = new Array<R>(items.length)
+  let next = 0
+  let failure: { error: unknown } | undefined
+  await Promise.all(Array.from({ length: Math.min(parallel, items.length) }, async () => {
+    while (next < items.length && !failure) {
+      const at = next++
+      try {
+        results[at] = await run(items[at])
+      } catch (error) {
+        failure ??= { error }
+      }
+    }
+  }))
+  if (failure) throw failure.error
+  return results
 }
 
 /** A path inside the workspace: relative, with no empty, `.` or `..` part. */

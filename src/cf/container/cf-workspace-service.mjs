@@ -181,6 +181,59 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     }
   }
 
+  // A file that left one path and shows at another with the same inode, size, time and mode was
+  // moved there. Each move's new path is one to store and its old path one that is gone, and the
+  // saved entry it has there gives the version the store holds.
+  const moveId = (entry) => `${entry.ino}:${entry.size}:${entry.mtimeMs}:${entry.mode}`
+  function findMoves(stores, gone) {
+    const left = new Map()
+    for (const [rel, entry] of gone) if (entry.kind === 'file' && entry.version && !left.has(moveId(entry))) left.set(moveId(entry), rel)
+    const moves = []
+    for (const [to, entry] of stores) {
+      const from = entry.kind === 'file' ? left.get(moveId(entry)) : undefined
+      // A path whose object the container reads (a cold file) is changed only once it has exited.
+      if (from === undefined || cold.has(to)) continue
+      const before = saved.get(to)
+      if (before && (before.kind !== 'file' || !before.version)) continue
+      left.delete(moveId(entry))
+      moves.push({ from, to, entry, toVersion: before?.version ?? null })
+    }
+    return moves
+  }
+
+  // Moves saved files in the store, with no upload: the agent's object copies each to its new path
+  // and removes its old one as one pending job (POST /move). A file it did not move stays in
+  // `stores` and `gone`, to be stored and removed as usual. Returns how many it moved.
+  async function move(moves, stores, gone) {
+    let moved = 0
+    for (let i = 0; i < moves.length; i += REMOVE_BATCH) {
+      const chunk = moves.slice(i, i + REMOVE_BATCH)
+      const body = { moves: chunk.map(({ from, to, toVersion }) => ({ from, fromVersion: saved.get(from).version, to, toVersion, keepSource: cold.has(from) })) }
+      const response = await fetch(`${STORE}/move`, { method: 'POST', body: JSON.stringify(body) })
+      if (!response.ok) {
+        await response.body?.cancel()
+        throw new Error(`moving saved files: ${response.status}`)
+      }
+      const { moved: results } = await response.json()
+      chunk.forEach(({ from, to, entry }, at) => {
+        const result = results[at]
+        if (result?.refused) {
+          // The old path's copy stays: an entry the store refused has its inode (onlyCopy).
+          stores.delete(to)
+          return refused.set(to, entry)
+        }
+        if (!result?.version) return
+        stores.delete(to)
+        gone.delete(from)
+        saved.delete(from)
+        refused.delete(to)
+        remember(to, { ...entry, version: result.version })
+        moved++
+      })
+    }
+    return moved
+  }
+
   // The saved entries at `rel` and, when a folder is saved there, under it.
   function savedAt(rel) {
     if (!rel) return saved
@@ -197,10 +250,9 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   // entries it stored and removed.
   async function saveBatch(paths, again) {
     const stores = new Map()
-    // Nothing leaves the store before what takes its place is in it. A saved entry that is in the
-    // way of one to store waits in `replaced` until that one is stored, and the entries of what
-    // left the workspace go last: a moved file is in the store at its new path before it leaves
-    // its old one.
+    // Nothing leaves the store before what takes its place is in it. A moved file is moved by the
+    // store in one pending job (move). A saved entry that is in the way of one to store waits in
+    // `replaced` until that one is stored, and the entries of what left the workspace go last.
     const gone = new Map()
     // Paths of entries that were to replace saved ones and have left the workspace themselves.
     const vacated = new Set()
@@ -242,7 +294,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     }
     // Found gone by the look at its own path, and in the way by a look above it: it waits.
     for (const { rel, entry } of replaced.values()) if (gone.get(rel) === entry) gone.delete(rel)
-    let stored = 0
+    let stored = await move(findMoves(stores, gone), stores, gone)
     let changed = 0
     await inPool([...stores], async ([rel, entry]) => {
       // A file removed since the look, or with a folder or a file in its way now, is saved as it is with the next batch.
