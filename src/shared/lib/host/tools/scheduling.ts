@@ -196,7 +196,7 @@ export async function listScheduledTasks({ agentSlug }: HostToolRequest): Promis
         : t.scheduleType === 'cron' ? 'recurring' : 'one-time'
       const next = t.nextExecutionAt ? t.nextExecutionAt.toISOString() : 'unknown'
       const status = t.status === 'paused' ? ' [PAUSED]' : ''
-      return `- **${t.name || (t.resumeSessionId ? 'Session Wake' : 'Scheduled Task')}** (ID: ${t.id})${status}\n  Type: ${kind} (${t.scheduleExpression})\n  Next run: ${next}${t.timezone ? ` (${t.timezone})` : ''}\n  ${t.resumeSessionId ? 'Note' : 'Prompt'}: ${t.prompt.substring(0, 80)}${t.prompt.length > 80 ? '...' : ''}`
+      return `- **${t.name || (t.resumeSessionId ? 'Session Wake' : 'Scheduled Task')}** (ID: ${t.id})${status}\n  Type: ${kind} (${t.scheduleExpression})\n  Next run: ${next}${t.timezone ? ` (${t.timezone})` : ''}\n  ${t.resumeSessionId ? 'Note' : 'Prompt'}: ${t.prompt}`
     })
     return resolved(`Scheduled tasks:\n\n${lines.join('\n\n')}`)
   } catch (error) {
