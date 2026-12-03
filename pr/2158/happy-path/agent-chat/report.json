@@ -1,24 +1,24 @@
 {
   "storyId": "agent-chat",
   "passed": true,
-  "reason": "Opened the QA-20261123-182104-lcjx agent, confirmed it was idle, sent \"Hello! What is 2+2?\", and verified the reply contains 4.",
+  "reason": "Opened agent QA-20261202-024036-icbp, sent \"Hello! What is 2+2?\", and confirmed the reply contains \"4\".",
   "steps": [
-    "Step 1: Navigated to http://localhost:47891 — the Gamut app loaded with the sidebar listing both agents.",
-    "Step 2: Clicked \"QA-20261123-182104-lcjx\" in the sidebar — its agent page opened at /agents/qa-20261123-182104-lcjx-wc0z5c8q0r.",
-    "Step 3: Checked agent status — the header badge reads \"idle\", which is an accepted status. Screenshot taken.",
-    "Step 4: Typed \"Hello! What is 2+2?\" into the message box and clicked Send — a new session \"Simple Arithmetic Question Check\" opened and the user message appeared in the chat.",
-    "Step 5: Waited up to 3 minutes for the reply — the \"Working...\" indicator cleared well before the limit and the status returned to \"idle\".",
-    "Step 6: The final assistant reply reads \"2 + 2 = 4.\", which mentions 4. Screenshot taken."
+    "Step 1: Navigated to http://localhost:47891 - the Gamut home page loaded with the sidebar listing both agents.",
+    "Step 2: Clicked the QA-20261202-024036-icbp agent in the sidebar - its agent page opened at /agents/qa-20261202-024036-icbp-r44twyae83.",
+    "Step 3: Verified agent status - the status indicator in the header reads \"idle\", which is an accepted state. Screenshot taken (step3-agent-status.png).",
+    "Step 4: Typed \"Hello! What is 2+2?\" into the message input and clicked Send - the session opened as \"Basic Arithmetic Check Question\" with my message shown in the chat.",
+    "Step 5: Waited for a response - the reply \"2 + 2 = 4.\" was already present in the message list on the first check after sending, so no wait was needed.",
+    "Step 6: Verified the response mentions \"4\" - the assistant replied \"2 + 2 = 4.\" Screenshot taken (step6-response.png)."
   ],
   "bugs": [],
-  "durationMs": 71230,
-  "sessionId": "473e920e-ee20-49ea-8b7c-cafe3341f19d",
+  "durationMs": 46933,
+  "sessionId": "b08da1e8-aff8-4776-a213-aa2b3637b37c",
   "cost": {
-    "inputTokens": 8279,
-    "outputTokens": 5679,
-    "cacheCreationTokens": 72763,
-    "cacheReadTokens": 713127,
+    "inputTokens": 7766,
+    "outputTokens": 4507,
+    "cacheCreationTokens": 57220,
+    "cacheReadTokens": 576096,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.19894
+    "totalCostUsd": 0.159436
   }
 }

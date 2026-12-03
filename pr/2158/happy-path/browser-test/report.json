@@ -1,23 +1,23 @@
 {
   "storyId": "browser-test",
   "passed": true,
-  "reason": "Sent a browser-task prompt to agent QA-20261123-182105-87wr and verified the reply reports the example.com page title as \"Example Domain\".",
+  "reason": "Sent the \"Open a browser and go to https://example.com. Tell me the page title.\" prompt to agent QA-20261202-024037-1d2f and confirmed the reply names \"Example Domain\".",
   "steps": [
-    "Step 1: Navigated to http://localhost:47891. The Gamut app loaded with the \"QA-20261123-182105-87wr\" agent listed in the \"Your Agents\" sidebar.",
-    "Step 2: Clicked the \"QA-20261123-182105-87wr\" agent in the sidebar. The agent page opened at /agents/qa-20261123-182105-87wr-9ddbp4k5x5 with an empty message input, status \"idle\", and Opus 5.5 · Medium selected. Screenshot step2-agent-opened.png was taken.",
-    "Step 3: Typed \"Open a browser and go to https://example.com. Tell me the page title.\" into the message box and clicked Send. The message appeared in a new session titled \"Check Example.com Page Title\". The agent showed \"Working...\" and the tool cards \"ToolSearch\" and \"Open Browser → https://example.com\" appeared. Screenshot step3-message-sent.png was taken.",
-    "Step 4: Waited for the response, with a 3-minute limit. The text \"Example Domain\" appeared, and the agent status returned to \"idle\" with \"Worked for 4s · 3 tool calls · 163,075 tokens\".",
-    "Step 5: Verified the response. The reply reads \"I opened https://example.com, and the page title is \"Example Domain\". I've closed the browser.\" This matches the expected result. Screenshot step5-response-verified.png was taken."
+    "Step 1: Navigated to http://localhost:47891. The Gamut home page loaded with the sidebar listing QA-20261202-024037-1d2f and QA-20261202-024036-icbp.",
+    "Step 2: Clicked the QA-20261202-024037-1d2f entry in the sidebar. The agent page opened at /agents/qa-20261202-024037-1d2f-558ihtzibh, showing an idle agent with an empty message box.",
+    "Step 3: Typed the prompt into the message box. My first click on the send control hit a wrapper element rather than the button, so the message stayed in the input. I then clicked the enabled \"Send message\" button. A new session \"Check Example.com Page Title\" started, and the status changed to \"Working...\".",
+    "Step 4: Waited for the response, polling for the text \"Example Domain\" with a 3-minute timeout. It appeared well inside the limit. The turn completed with \"Worked for 5s · 3 tool calls · 165,071 tokens\".",
+    "Step 5: The reply reads: 'The page title is \"Example Domain\". The page loaded at https://example.com/ and I've closed the browser.' The text matches the expected result. Screenshot taken; the status returned to \"idle\"."
   ],
   "bugs": [],
-  "durationMs": 71163,
-  "sessionId": "2559e3bf-4fe6-4c49-a1d6-e55e2051f341",
+  "durationMs": 53640,
+  "sessionId": "b3696e13-3ddd-468d-b49f-d673e19c2b79",
   "cost": {
-    "inputTokens": 8265,
-    "outputTokens": 5139,
-    "cacheCreationTokens": 69112,
-    "cacheReadTokens": 734839,
+    "inputTokens": 7827,
+    "outputTokens": 6832,
+    "cacheCreationTokens": 68020,
+    "cacheReadTokens": 667863,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.193834
+    "totalCostUsd": 0.193798
   }
 }
