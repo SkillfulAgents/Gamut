@@ -79,6 +79,31 @@ const CASES: Array<[string, HintEventInput, string[]]> = [
   ['pgrep -f', bash('pgrep -af "node server.js"'), []],
   ['echo a pkill -f command', bash('echo "pkill -f vite"'), []],
   ['grep for a chained pkill -f (not quote-aware, fires)', bash('grep -n "stop; pkill -f vite" notes.md'), ['pkill-f-self-match']],
+  ['detached sender followed by a status check', bash('mkdir -p logs && setsid nohup $D send >> logs/send_$(date +%F).log 2>&1 < /dev/null & sleep 2; pgrep -af worker'), ['detached-bash']],
+  ['detached retry with an environment assignment', bash('cd /workspace; PYTHONUNBUFFERED=1 setsid nohup python3 worker.py >> log 2>&1 & sleep 100'), ['detached-bash']],
+  ['background operator alone', bash('worker --batch &'), ['detached-bash']],
+  ['shell returns the PID', bash('worker >log 2>&1 & echo $!'), ['detached-bash']],
+  ['a PID probe after launch leaves the worker running', bash('worker & kill -0 $!'), ['detached-bash']],
+  ['a wait before launch belongs to an earlier job', bash(`wait; worker "\${LOG}" &`), ['detached-bash']],
+  ['disown the current job', bash('disown %1'), ['detached-bash']],
+  ['setsid explicitly forks without a background operator', bash('setsid --fork worker'), ['detached-bash']],
+  ['a wait option belonging to the worker', bash('cd /workspace && MODE=batch /usr/bin/setsid -f worker --wait'), ['detached-bash']],
+  ['cleanup words used as arguments', bash('echo trap; worker & echo wait'), ['detached-bash']],
+  ['Bash background mode still detaches its child', before('Bash', { command: 'nohup worker &', run_in_background: true }), ['detached-bash']],
+  ['tracked foreground worker with redirection', before('Bash', { command: 'PYTHONUNBUFFERED=1 python3 worker.py >> log 2>&1', run_in_background: true }), []],
+  ['foreground nohup', bash('nohup worker >log 2>&1'), []],
+  ['setsid waits for its worker', bash('setsid --fork --wait worker'), []],
+  ['setsid combines fork and wait options', bash('setsid -fw worker'), []],
+  ['fork option belonging to another program', bash('setsid worker --fork'), []],
+  ['looking up the setsid invocation', bash('echo setsid -f worker'), []],
+  ['parallel jobs joined by the shell', bash('first &\nsecond &\nwait'), []],
+  ['wait inside a conditional', bash('worker & pid=$!; if test -n "$pid"; then builtin wait "$pid"; fi'), []],
+  ['temporary service cleaned up by a trap', bash('server & pid=$!; trap \'kill "$pid"\' EXIT; run_tests'), []],
+  ['foreground operators and redirects', bash('command <&0 && next &>>log || fallback |& cat'), []],
+  ['quoted, escaped and commented background operators', bash('echo "R&D" \'x; disown\' a\\&b # worker &'), []],
+  ['writing a detached launch as text', bash("cat <<'EOF' > notes.md\nsetsid nohup worker &\nEOF"), []],
+  ['nested command substitution with a quoted ampersand', bash('echo "$(printf "%s & %s" a b)"'), []],
+  ['arithmetic ampersand', bash('(( mode = mask & 7 ))'), []],
 ]
 
 describe('built-in hints: which hints each call triggers', () => {
@@ -88,6 +113,24 @@ describe('built-in hints: which hints each call triggers', () => {
 
   it('all compile into hook entries', () => {
     expect(() => createHintHookMatchers(allBuiltinHints, () => 1)).not.toThrow()
+  })
+
+  it('refuses only the first detached launch in each turn', async () => {
+    let turn = 1
+    const hook = createHintsHook(allBuiltinHints, () => turn)
+    const run = (id: string, command: string, run_in_background = false) => hook(
+      { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command, run_in_background } } as HookInput,
+      id,
+      { signal: new AbortController().signal },
+    )
+    const detached = 'nohup worker >> log 2>&1 &'
+    const denial = { hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('run_in_background: true') } }
+    expect(await run('tool-1', detached)).toMatchObject(denial)
+    expect(await run('tool-2', detached)).toEqual({})
+
+    turn++
+    expect(await run('tool-3', 'worker >> log 2>&1', true)).toEqual({})
+    expect(await run('tool-4', detached, true)).toMatchObject(denial)
   })
 
   it('every built-in hint has at least one example here', () => {

@@ -48,6 +48,11 @@ describe('parseHint', () => {
     expect(() => parseHint('no-sleep.md', file(`${valid}\nrequires: desktop`))).toThrow()
   })
 
+  it('only allows a Bash syntax check on a Bash tool trigger', () => {
+    const trigger = valid.replace('tool: Bash', 'tool: Read\n    bash: detached')
+    expect(() => parseHint('no-sleep.md', file(trigger))).toThrow('requires the Bash tool')
+  })
+
   it('reads deny and allows it only on PreToolUse triggers', () => {
     expect(parseHint('no-sleep.md', file(`${valid}\ndeny: true`)).deny).toBe(true)
     expect(() => parseHint('no-sleep.md', file(`${valid}\ndeny: once`))).toThrow()

@@ -13,8 +13,14 @@ const toolTriggerSchema = z
     tool: z.string().min(1, 'Tool name is required'),
     /** Every field must match its glob. */
     input: fieldGlobsSchema.optional(),
+    /** Match shell syntax in the Bash command. */
+    bash: z.literal('detached').optional(),
   })
   .strict()
+  .refine((trigger) => !trigger.bash || trigger.tool === 'Bash', {
+    message: 'A bash trigger requires the Bash tool',
+    path: ['bash'],
+  })
 
 const promptTriggerSchema = z
   .object({
