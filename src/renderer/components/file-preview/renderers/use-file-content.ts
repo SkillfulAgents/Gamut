@@ -14,22 +14,20 @@ export interface FileContent {
 }
 
 /** What a preview says when its file did not load: the server's reason when it gave one. */
-export function fileLoadErrorText(error: Error): string {
-  return error instanceof HttpError ? error.message : 'Failed to load file'
+export function fileLoadErrorText(error: unknown, fallback = 'Failed to load file'): string {
+  return error instanceof HttpError ? error.message : fallback
 }
 
 /** A refused or missing file is the app working as intended, so it reads as a notice, not an error. */
-export function fileLoadErrorTone(error: Error): string {
+export function fileLoadErrorTone(error: unknown): string {
   return error instanceof HttpError && (error.status === 403 || error.status === 404) ? 'text-muted-foreground' : 'text-destructive'
 }
 
 /**
- * Shared loader for text-like file previews. Text and CSV renderers both key on
- * ['file-content', url] (the CSV raw toggle reuses TextRenderer for the same
- * URL), so they must agree on the cached shape — hence a single hook rather than
- * inline useQuery calls. The truncation marker is returned as a flag instead of
- * being appended to the text, so callers can render a banner without polluting
- * parsed content.
+ * Loader for text-like file previews. FileRenderer calls it once per open file and
+ * hands the text to the text, CSV, or markdown renderer. The truncation marker is
+ * returned as a flag instead of being appended to the text, so a renderer can show
+ * a banner without polluting parsed content.
  */
 export function useFileContent(url: string) {
   return useQuery<FileContent>({
@@ -48,7 +46,7 @@ export function useFileContent(url: string) {
     retry: (count, error) => isRetryableRequestError(error) && count < 3,
     // A reload is a new URL for the same file. The text on screen stays until the
     // new text arrives, so a reload neither flashes a spinner nor loses the scroll
-    // position. Each renderer is keyed by its file, so one file's text never stands in for another's.
+    // position. The loader is keyed by its file, so one file's text never stands in for another's.
     placeholderData: keepPreviousData,
     // Each reload leaves the previous URL's text behind; do not keep it the default five minutes.
     gcTime: 30_000,

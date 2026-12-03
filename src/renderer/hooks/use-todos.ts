@@ -1,6 +1,6 @@
 import { useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
-import { HttpError, readHttpError } from '@renderer/lib/http-error'
+import { readHttpError } from '@renderer/lib/http-error'
 import { handleMutationError } from '@renderer/lib/query-client'
 import type {
   AddSessionTodoInput,
