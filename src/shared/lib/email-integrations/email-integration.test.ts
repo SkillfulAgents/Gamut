@@ -233,6 +233,37 @@ describe('email lifecycle and delivery', () => {
     await expect(sendToolEmail(record, input, 'Changed', tool)).rejects.toThrow('different content')
     expect(execute).toHaveBeenCalledTimes(2)
   })
+  it('sends a Markdown body as html with a clean plain-text alternative', async () => {
+    const { sendToolEmail, emailToolSchema } = await import('./outbound')
+    const execute = vi.fn().mockResolvedValue(message({ direction: 'outbound' }))
+    const tool = { name: 'send_email', description: '', inputSchema: {}, execute }
+    const input = emailToolSchema.parse({ to: ['owner@company.com'], subject: 'Report', idempotency_key: 'markdown-report' })
+    const body = '# Weekly report\n\n**Revenue is up.** See [the dashboard](https://example.com/d).\n\n- First\n- Second\n\n| Metric | Value |\n| --- | --- |\n| Users | 42 |'
+    await sendToolEmail(record, input, body, tool)
+    await sendToolEmail(record, input, body, tool)
+    expect(execute).toHaveBeenCalledTimes(2)
+    expect(execute.mock.calls[0][0]).toEqual(execute.mock.calls[1][0])
+    const sent = execute.mock.calls[0][0]
+    expect(sent.html).toContain('<h1')
+    expect(sent.html).toContain('<strong>Revenue is up.</strong>')
+    expect(sent.html).toContain('<a href="https://example.com/d"')
+    expect(sent.html).toContain('<li')
+    expect(sent.html).toContain('<table')
+    expect(sent.text).not.toMatch(/\*\*|^#|^- |\|/m)
+    expect(sent.text).toContain('Weekly report')
+    expect(sent.text).toContain('the dashboard (https://example.com/d)')
+    expect(sent.text).toContain('Users')
+  })
+  it('sends plain text alone when the rendered html is over the size limit', async () => {
+    const { sendToolEmail, emailToolSchema } = await import('./outbound')
+    const execute = vi.fn().mockResolvedValue(message({ direction: 'outbound' }))
+    const tool = { name: 'send_email', description: '', inputSchema: {}, execute }
+    const input = emailToolSchema.parse({ to: ['owner@company.com'], subject: 'Big table', idempotency_key: 'markdown-oversize' })
+    await sendToolEmail(record, input, `| Item |\n| --- |\n${'| row |\n'.repeat(2000)}`, tool)
+    const sent = execute.mock.calls[0][0]
+    expect(sent.html).toBeUndefined()
+    expect(sent.text).toBe(['Item', ...Array(2000).fill('row')].join('\n'))
+  })
   it('attaches validated deliver_file output once even without final text', async () => {
     const { agents } = await import('../agent-actor')
     vi.mocked(agents.require).mockResolvedValue({ files: { getDoc: async () => Buffer.from('File contents') } } as never)
