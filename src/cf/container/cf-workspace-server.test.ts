@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { rmSync, writeFileSync } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -38,6 +39,18 @@ function fakeStore() {
     return new Response(null, { status: 204 })
   }
   return { fetch, files, held, state }
+}
+
+/** The store with some requests answered by `answer`; the store answers a request it returns nothing for. */
+function storeWith(answer: (input: string, init: { method?: string }) => Response | undefined | Promise<Response | undefined>) {
+  const store = fakeStore()
+  const fetch = async (input: string, init: Parameters<typeof store.fetch>[1] = {}): Promise<Response> => {
+    const own = await answer(input, init)
+    if (!own) return store.fetch(input, init)
+    if (init.body && typeof init.body !== 'string') await new Response(init.body as ReadableStream).text()
+    return own
+  }
+  return { ...store, fetch }
 }
 
 /** The agent's process, as far as the cf-workspace-server uses it. */
@@ -233,6 +246,20 @@ describe('the cf-workspace-server', () => {
     expect(store.files.get('notes')?.text).toBe('now a file')
   })
 
+  it('saves a folder that became a file a moment after it happens, when the events also name what was under it', async () => {
+    const { post, store } = await running()
+    await post('/launch')
+    await mkdir(join(root, 'notes/2026'), { recursive: true })
+    await writeFile(join(root, 'notes/2026/monday.md'), 'call Dana')
+    await vi.waitFor(() => expect(store.files.has('notes/2026/monday.md')).toBe(true), { timeout: 5_000 })
+
+    await rm(join(root, 'notes'), { recursive: true })
+    await writeFile(join(root, 'notes'), 'now a file')
+
+    await vi.waitFor(() => expect([...store.files.keys()]).toEqual(['notes']), { timeout: 5_000 })
+    expect(store.files.get('notes')?.text).toBe('now a file')
+  })
+
   it('stores a moved file at its new path before it removes the old one', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const { post, store } = await running()
@@ -319,6 +346,108 @@ describe('the cf-workspace-server', () => {
 
     await vi.waitFor(() => expect(exits).toEqual([1]), { timeout: 5_000 })
     expect(store.files.get('last-words.md')?.text).toBe('written right before the crash')
+  })
+
+  it('says what it could not save, and exits with an error, when the store still fails after the agent stopped', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let refusals = 0
+    const store = storeWith((input, init) => {
+      if (init.method !== 'PUT' || !input.endsWith('/files/export.bin')) return undefined
+      refusals++
+      return new Response('the file changed since it was looked at', { status: 409 })
+    })
+    const { post, exits } = await running(store)
+    await post('/launch')
+    await writeFile(join(root, 'export.bin'), 'bytes the store never keeps')
+    await vi.waitFor(() => expect(refusals).toBeGreaterThan(0), { timeout: 5_000 })
+
+    service!.stop('SIGTERM')
+
+    await vi.waitFor(() => expect(exits).toEqual([1]), { timeout: 5_000 })
+    expect(logged).toHaveBeenCalledWith('[cf-workspace-server] saving the last changes failed:', expect.objectContaining({ message: expect.stringContaining('export.bin') }))
+  })
+
+  it('fails the save before a stop when the store did not keep a file that has not changed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const store = storeWith((input, init) => (init.method === 'PUT' && input.endsWith('/files/notes.md') ? new Response('the file changed since it was looked at', { status: 409 }) : undefined))
+    const { post } = await running(store)
+    await post('/launch')
+    await writeFile(join(root, 'notes.md'), 'call Dana')
+
+    const response = await post('/save')
+
+    expect(response.status).toBe(500)
+    expect(await response.text()).toContain('notes.md')
+  })
+
+  it('keeps a folder in the store until the file that replaces it is stored', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let away = false
+    const store = storeWith((input, init) => (away && init.method === 'PUT' && input.endsWith('/files/notes') ? new Response('the store is away', { status: 503 }) : undefined))
+    const { post } = await running(store)
+    await post('/launch')
+    await mkdir(join(root, 'notes'))
+    await writeFile(join(root, 'notes/monday.md'), 'call Dana')
+    await post('/save')
+    expect([...store.files.keys()].sort()).toEqual(['notes/', 'notes/monday.md'])
+
+    away = true
+    // In one step, so that no save sees the folder gone with nothing in its place.
+    rmSync(join(root, 'notes'), { recursive: true })
+    writeFileSync(join(root, 'notes'), 'now a file')
+    expect((await post('/save')).status).toBe(500)
+    expect([...store.files.keys()].sort()).toEqual(['notes/', 'notes/monday.md'])
+
+    away = false
+    await vi.waitFor(() => expect([...store.files.keys()]).toEqual(['notes']), { timeout: 5_000 })
+    expect(store.files.get('notes')?.text).toBe('now a file')
+  })
+
+  it('keeps a moved file at its old path in the store when the store cannot hold its new path', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const store = storeWith((input, init) => (init.method === 'PUT' && input.endsWith('/files/archive/q3.md') ? new Response('the path is too long to save', { status: 400 }) : undefined))
+    const { post } = await running(store)
+    await post('/launch')
+    await writeFile(join(root, 'draft.md'), '# Q3 report')
+    await mkdir(join(root, 'archive'))
+    await post('/save')
+
+    await rename(join(root, 'draft.md'), join(root, 'archive/q3.md'))
+    expect((await post('/save')).status).toBe(200)
+    expect(store.files.get('draft.md')?.text).toBe('# Q3 report')
+
+    // A later save does not remove it either.
+    expect((await post('/save')).status).toBe(200)
+    expect([...store.files.keys()].sort()).toEqual(['archive/', 'draft.md'])
+  })
+
+  it('waits for the uploads of a save that failed before it saves again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let failed = false
+    let uploads = 0
+    let uploading = 0
+    let overlapped = false
+    const store = storeWith(async (input, init) => {
+      if (init.method !== 'PUT') return undefined
+      if (input.endsWith('/files/notes.md') && !failed) {
+        failed = true
+        return new Response('the store is away', { status: 503 })
+      }
+      if (!input.endsWith('/files/report.md')) return undefined
+      overlapped ||= uploading > 0
+      uploading++
+      // The first upload is still on its way when the save it belongs to has failed.
+      if (uploads++ === 0) await new Promise((resolve) => setTimeout(resolve, 300))
+      uploading--
+      return undefined
+    })
+    const { post } = await running(store)
+    await post('/launch')
+    writeFileSync(join(root, 'notes.md'), 'call Dana')
+    writeFileSync(join(root, 'report.md'), '# Q3 report')
+
+    await vi.waitFor(() => expect([...store.files.keys()].sort()).toEqual(['notes.md', 'report.md']), { timeout: 5_000 })
+    expect(overlapped).toBe(false)
   })
 
   it('exits at once on a stop before the agent was launched', async () => {

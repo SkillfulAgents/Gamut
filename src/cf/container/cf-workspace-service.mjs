@@ -51,6 +51,13 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   // stays as it is: a change at such a path is held beside it, until the container is gone.
   const cold = new Set()
   let coldMounted = false
+  // path -> an entry the store cannot hold (a path longer than an R2 key), as the look found it:
+  // it is not sent again while it stays so.
+  const refused = new Map()
+  // Store key -> a saved entry that is in the way of one to store (a file where a folder is now,
+  // what was under a folder that is a file now), with `by`, the path of the entry that replaces it.
+  // It leaves the store only once that entry is stored: until then the store keeps the previous copy.
+  const replaced = new Map()
 
   // A folder above a saved entry is a saved entry too, so that what was under a path is found from the path's own entry.
   function remember(rel, entry) {
@@ -116,9 +123,11 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   // A cold file's object is the one at its path: a folder there has a key of its own.
   const held = (rel, entry) => cold.has(rel) && entry.kind !== 'dir'
   const place = (rel, entry) => `${STORE}/${held(rel, entry) ? 'held' : 'files'}/${urlPath(rel)}${entry.kind === 'dir' ? '/' : ''}`
+  const keyOf = (rel, entry) => (entry.kind === 'dir' ? `${rel}/` : rel)
 
   // Stores what a look found at `rel`. 'ok'; 'changed' when the file is no longer as the look
   // found it; 'refused' when the store cannot hold the entry (a path longer than an R2 key).
+  // Fails when the store did not keep a file that is still as the look found it.
   async function put(rel, entry) {
     let request = { headers: { 'x-mode': entry.mode?.toString(8) } }
     if (entry.kind === 'symlink') request = { headers: { 'x-link': encodeURIComponent(entry.target) } }
@@ -131,7 +140,13 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     }
     const response = await fetch(place(rel, entry), { method: 'PUT', ...request })
     await response.body?.cancel()
-    if (response.status === 409) return 'changed'
+    if (response.status === 409) {
+      // The store answers this for every upload it did not keep. A file that is still as the look
+      // found it did not change during the upload: the store failed.
+      const now = await fs.promises.stat(path.join(WORKSPACE, rel)).catch(() => null)
+      if (now?.isFile() && unchanged(entry, seen(now))) throw new Error(`saving ${rel}: the store did not keep it`)
+      return 'changed'
+    }
     if (response.status === 400) {
       console.error(`[cf-workspace-server] the store cannot hold ${rel}, so it is not saved`)
       return 'refused'
@@ -144,7 +159,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   async function remove(entries) {
     const keys = []
     await inPool(entries, async ([rel, entry]) => {
-      if (!held(rel, entry)) return keys.push(entry.kind === 'dir' ? `${rel}/` : rel)
+      if (!held(rel, entry)) return keys.push(keyOf(rel, entry))
       const response = await fetch(place(rel, entry), { method: 'PUT', headers: { 'x-removed': '1' } })
       await response.body?.cancel()
       if (!response.ok) throw new Error(`holding the removal of ${rel}: ${response.status}`)
@@ -154,7 +169,6 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       await response.body?.cancel()
       if (!response.ok) throw new Error(`removing saved files: ${response.status}`)
     }
-    for (const [rel] of entries) saved.delete(rel)
   }
 
   // The saved entries at `rel` and, when a folder is saved there, under it.
@@ -173,23 +187,33 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   // entries it stored and removed.
   async function saveBatch(paths, again) {
     const stores = new Map()
-    // Saved entries that are in the way of one to store (a file where a folder is now, what was
-    // under a folder that is a file now) go first, and those of what left the workspace go last:
-    // a moved file is in the store at its new path before it leaves its old one.
-    const inTheWay = new Map()
+    // Nothing leaves the store before what takes its place is in it. A saved entry that is in the
+    // way of one to store waits in `replaced` until that one is stored, and the entries of what
+    // left the workspace go last: a moved file is in the store at its new path before it leaves
+    // its old one.
     const gone = new Map()
+    // Paths of entries that were to replace saved ones and have left the workspace themselves.
+    const vacated = new Set()
     for (const rel of paths) {
       const now = await scan(WORKSPACE, EXCLUDED, rel)
-      const underFile = (p) => {
-        for (let above = parent(p); above; above = parent(above)) if (now.has(above)) return now.get(above).kind !== 'dir'
-        return false
+      for (const { by } of replaced.values()) if (!now.has(by) && (!rel || by === rel || by.startsWith(`${rel}/`))) vacated.add(by)
+      // The file or link that is now above `p`, if any.
+      const fileAbove = (p) => {
+        for (let above = parent(p); above; above = parent(above)) if (now.has(above)) return now.get(above).kind === 'dir' ? null : above
+        return null
       }
-      for (const [p, entry] of now) if (!unchanged(saved.get(p), entry)) stores.set(p, entry)
-      for (const [p, entry] of savedAt(rel)) {
+      for (const [p, entry] of now) if (!unchanged(saved.get(p), entry) && !unchanged(refused.get(p), entry)) stores.set(p, entry)
+      for (const [p, entry] of [...savedAt(rel)]) {
         const current = now.get(p)
         // Stored again at the same key, or as it was.
         if (current && (current.kind === 'dir') === (entry.kind === 'dir')) continue
-        ;(current || underFile(p) ? inTheWay : gone).set(p, entry)
+        const by = current ? p : fileAbove(p)
+        if (by === null) {
+          gone.set(p, entry)
+          continue
+        }
+        replaced.set(keyOf(p, entry), { rel: p, entry, by })
+        saved.delete(p)
       }
     }
     // A file or link saved above a path to store is a folder now, also when no event named it.
@@ -197,12 +221,17 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       // Back since an earlier look of this batch found it gone.
       gone.delete(p)
       for (let above = parent(p); above && saved.get(above)?.kind !== 'dir'; above = parent(above)) {
-        if (saved.has(above) && !stores.has(above)) inTheWay.set(above, saved.get(above))
+        const entry = saved.get(above)
+        if (!entry || stores.has(above)) continue
+        replaced.set(keyOf(above, entry), { rel: above, entry, by: p })
+        saved.delete(above)
       }
     }
-    await remove([...inTheWay])
+    // Found gone by the look at its own path, and in the way by a look above it: it waits.
+    for (const { rel, entry } of replaced.values()) if (gone.get(rel) === entry) gone.delete(rel)
     let stored = 0
     let changed = 0
+    let refusedNow = 0
     await inPool([...stores], async ([rel, entry]) => {
       // A file removed since the look is saved, as removed, with the next batch.
       const outcome = await put(rel, entry).catch((error) => ((error.code ?? error.cause?.code) === 'ENOENT' ? 'changed' : Promise.reject(error)))
@@ -210,17 +239,39 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
         changed++
         return again(rel)
       }
+      if (outcome === 'refused') {
+        refusedNow++
+        return refused.set(rel, entry)
+      }
+      refused.delete(rel)
+      // Stored again at a key that waited to be removed: it stays.
+      replaced.delete(keyOf(rel, entry))
       remember(rel, entry)
-      if (outcome === 'ok') stored++
+      stored++
     })
+    // What a stored entry replaced leaves the store now, and so does what waited for an entry that
+    // has left the workspace. The rest waits: its replacement changed while it was uploaded (saved
+    // with the next batch), or the store cannot hold it.
+    const obsolete = [...replaced.values()].filter(({ by }) => saved.has(by) || vacated.has(by))
+    await remove(obsolete.map(({ rel, entry }) => [rel, entry]))
+    for (const { rel, entry } of obsolete) replaced.delete(keyOf(rel, entry))
     // A file that changed while it was uploaded is saved with the next batch, and so is what left
     // the workspace: the file may be one that moved from there.
     if (changed > 0) {
       for (const rel of gone.keys()) again(rel)
-      return { stored, removed: inTheWay.size }
+      return { stored, removed: obsolete.length }
+    }
+    // The store cannot hold an entry of this batch, and what left the workspace may be its previous
+    // copy (a file moved to a path too long for the store). So those entries stay in the store,
+    // and come back at the next start.
+    if (refusedNow > 0) {
+      if (gone.size > 0) console.error(`[cf-workspace-server] kept ${gone.size} removed entries in the store: one may be the previous copy of an entry the store cannot hold`)
+      for (const rel of gone.keys()) saved.delete(rel)
+      return { stored, removed: obsolete.length }
     }
     await remove([...gone])
-    return { stored, removed: inTheWay.size + gone.size }
+    for (const rel of gone.keys()) saved.delete(rel)
+    return { stored, removed: obsolete.length + gone.size }
   }
 
   // Saves each change a moment after it happens, so a crash loses seconds of work. Batches go one at a time.
@@ -272,15 +323,20 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     return async () => {
       clearTimeout(timer)
       timer = null
+      await saving
+      // After the batch that was being saved: what it left for a next one is saved here too.
+      clearTimeout(timer)
+      timer = null
       let batch = [...changed]
       changed.clear()
-      await saving
       // The agent has exited, so a file that changed while it was uploaded is as it stays: it is saved once more.
       for (let tries = 0; batch.length > 0 && tries < LAST_SAVE_TRIES; tries++) {
         const again = []
         await saveBatch(batch, (rel) => again.push(rel))
         batch = again
       }
+      // Nothing changes these files any more, so the store keeps refusing them. What left the workspace beside them stays saved.
+      if (batch.length > 0) throw new Error(`${batch.length} changes were not saved after ${LAST_SAVE_TRIES} tries: ${batch.slice(0, 10).join(', ')}`)
     }
   }
 
@@ -373,9 +429,10 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     const saveAndExit = () => {
       // The save gets the time a large file needs, but a store that never answers does not keep the container up.
       setTimeout(() => exit(1), LAST_SAVE_MS).unref()
-      flushChanges()
-        .catch((error) => console.error('[cf-workspace-server] saving the last changes failed:', error))
-        .finally(() => exit(0))
+      flushChanges().then(() => exit(0), (error) => {
+        console.error('[cf-workspace-server] saving the last changes failed:', error)
+        exit(1)
+      })
     }
     if (agent.exitCode !== null || agent.signalCode !== null) return saveAndExit()
     agent.once('exit', saveAndExit)

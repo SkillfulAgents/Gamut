@@ -5,16 +5,30 @@ import path from 'node:path'
 
 const PARALLEL = 32
 
+/**
+ * Runs `fn` on every item, a few at a time. After a failure no further item starts, and the
+ * failure is thrown only once the calls that were running have ended: a caller that tries again
+ * never runs beside a call of the failed try (an upload still on its way to the store).
+ */
 export async function inPool(items, fn) {
   let next = 0
+  let failure
   await Promise.all(Array.from({ length: Math.min(PARALLEL, items.length) }, async () => {
-    while (next < items.length) await fn(items[next++])
+    while (next < items.length && !failure) {
+      try {
+        await fn(items[next++])
+      } catch (error) {
+        failure ??= { error }
+      }
+    }
   }))
+  if (failure) throw failure.error
 }
 
-// Removed while the look ran: no longer part of the workspace. Any other error fails the look.
+// Removed while the look ran, or under a folder that is a file now: no longer part of the
+// workspace. Any other error fails the look.
 const removed = (error) => {
-  if (error?.code === 'ENOENT') return null
+  if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
   throw error
 }
 

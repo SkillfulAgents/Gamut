@@ -130,10 +130,11 @@ declare module 'cloudflare:workers' {
     constructor(ctx: ExecutionContext, env: Env)
   }
 
-  /** What R2 tells about an object: its key, its size, and the metadata it was stored with. */
+  /** What R2 tells about an object: its key, its size, when it was stored, and the metadata it was stored with. */
   export interface R2Object {
     readonly key: string
     readonly size: number
+    readonly uploaded: Date
     readonly customMetadata?: Record<string, string>
   }
 

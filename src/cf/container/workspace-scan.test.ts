@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { chmod, mkdir, mkdtemp, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { scan, unchanged, watchTree } from './workspace-scan.mjs'
+import { inPool, scan, unchanged, watchTree } from './workspace-scan.mjs'
 
 
 let root = ''
@@ -134,5 +134,24 @@ describe('watchTree', () => {
     const changed = await watching(dir)
 
     expect(await changed('.bun-cache', () => writeFile(join(dir, '.bun-cache', 'module.js'), 'export const a = 1'))).toBe(false)
+  })
+})
+
+describe('inPool', () => {
+  it('starts no further item after a failure, and fails only once the running calls have ended', async () => {
+    const started: number[] = []
+    const ended: number[] = []
+    const work = inPool(Array.from({ length: 40 }, (_, i) => i), async (i: number) => {
+      if (i === 0) throw new Error('the store is away')
+      started.push(i)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      ended.push(i)
+    })
+
+    await expect(work).rejects.toThrow('the store is away')
+
+    // 32 run at a time: the 31 that ran beside the failed one ended before the failure was thrown, and the other 8 never ran.
+    expect(started).toHaveLength(31)
+    expect(ended).toHaveLength(31)
   })
 })

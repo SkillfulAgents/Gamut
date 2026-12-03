@@ -69,9 +69,9 @@ function r2Bucket(pageSize?: number) {
     held: () => under(HELD),
     text: (key: string, prefix = FILES) => (bucket.objects.has(prefix + key) ? new TextDecoder().decode(bucket.objects.get(prefix + key)!.bytes) : undefined),
     metadata: (key: string, prefix = FILES) => bucket.objects.get(prefix + key)?.customMetadata,
-    /** Puts an object there as a save would have; `size` stands for more bytes than a test can hold. */
-    seed: (key: string, text: string, customMetadata?: Record<string, string>, options: { prefix?: string; size?: number } = {}) =>
-      void bucket.objects.set((options.prefix ?? FILES) + key, { bytes: new TextEncoder().encode(text), customMetadata, size: options.size }),
+    /** Puts an object there as a save would have; `size` stands for more bytes than a test can hold, `uploaded` is when it was stored. */
+    seed: (key: string, text: string, customMetadata?: Record<string, string>, options: { prefix?: string; size?: number; uploaded?: Date } = {}) =>
+      void bucket.objects.set((options.prefix ?? FILES) + key, { bytes: new TextEncoder().encode(text), customMetadata, size: options.size, uploaded: options.uploaded }),
   }
 }
 
@@ -160,6 +160,18 @@ describe('serveWorkspaceRequest', () => {
     expect((await serve(request('/remove', { method: 'POST', body: JSON.stringify({ keys: ['../notes.md'] }) }))).status).toBe(400)
     expect((await serve(upload(`/files/${'deep/'.repeat(200)}notes.md`, 'x'))).status).toBe(400)
     expect(r2.objects.size).toBe(0)
+  })
+
+  it('asks R2 to remove nothing at a path too long for it, and removes the rest', async () => {
+    const { r2, serve } = serving()
+    r2.seed('notes.md', 'x')
+    const deleted = vi.spyOn(r2.bucket, 'delete')
+
+    const response = await serve(request('/remove', { method: 'POST', body: JSON.stringify({ keys: [`${'deep/'.repeat(200)}notes.md`, 'notes.md'] }) }))
+
+    expect(response.status).toBe(204)
+    expect(deleted.mock.calls).toEqual([[[`${FILES}notes.md`]]])
+    expect(r2.saved()).toEqual([])
   })
 })
 
@@ -414,18 +426,90 @@ describe('AgentDurableObject with changes held at the paths of cold files', () =
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const agent = held()
     const internals = agent.object as unknown as { onContainerExit(outcome: string): void; storeLock: Promise<unknown> }
-    Object.assign(agent.object, { containerUp: async () => true })
+    const container = { running: true }
+    Object.assign(agent.ctx, { container })
 
     internals.onContainerExit('code 0')
     await internals.storeLock
     expect(agent.r2.held()).toEqual(['data/leads.csv', 'media/launch.mp4'])
     expect(agent.r2.saved()).toContain('media/launch.mp4')
 
-    Object.assign(agent.object, { containerUp: async () => false })
+    container.running = false
     internals.onContainerExit('code 0')
     await internals.storeLock
     expect(agent.r2.held()).toEqual([])
     expect(agent.r2.saved()).toEqual(['data/leads.csv', 'media/first-cut.mp4'])
+  })
+
+  it('applies them before a write made while the agent sleeps when applying them at the exit failed, so the next start does not undo the write', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const failed = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const agent = held()
+    const internals = agent.object as unknown as { onContainerExit(outcome: string): void; storeLock: Promise<unknown>; restoreWorkspace(): Promise<void> }
+    vi.spyOn(agent.r2.bucket, 'delete').mockRejectedValueOnce(new Error('R2 is away'))
+    internals.onContainerExit('code 0')
+    await internals.storeLock
+    expect(failed).toHaveBeenCalledWith(expect.stringContaining('applying the held changes failed'), expect.any(Error))
+    expect(agent.r2.held()).toEqual(['data/leads.csv', 'media/launch.mp4'])
+
+    expect(await agent.object.storedWrite('media/launch.mp4', new TextEncoder().encode('the new launch video'))).toBe(true)
+    expect(agent.r2.held()).toEqual([])
+
+    Object.assign(agent.object, { containerFetch: async () => new Response('restored') })
+    await internals.restoreWorkspace()
+    expect(agent.r2.text('media/launch.mp4')).toBe('the new launch video')
+    expect(agent.r2.saved()).toEqual(['data/leads.csv', 'media/first-cut.mp4', 'media/launch.mp4'])
+  })
+
+  // The object was not in memory when the container exited, so it applied nothing then.
+  it('applies them before a write made while the agent sleeps when this object did not see the exit', async () => {
+    const agent = held()
+
+    expect(await agent.object.storedWrite('data/leads.csv', new TextEncoder().encode('name\nMorgan\n'))).toBe(true)
+
+    expect(agent.r2.held()).toEqual([])
+    expect(agent.r2.text('data/leads.csv')).toBe('name\nMorgan\n')
+    expect(agent.r2.saved()).toEqual(['data/leads.csv', 'media/first-cut.mp4'])
+  })
+
+  it('restores what was stored last where a container that ended early left a file and a folder at one path', async () => {
+    const agent = runningAgent(false)
+    const [earlier, later] = [{ uploaded: new Date('2026-12-01T10:00:00Z') }, { uploaded: new Date('2026-12-01T10:05:00Z') }]
+    // The folder drafts became one file, and the file reports became a folder.
+    agent.r2.seed('drafts/', '', { mode: '755' }, earlier)
+    agent.r2.seed('drafts/plan.md', 'the old plan', { mode: '644' }, earlier)
+    agent.r2.seed('drafts', 'one file now', { mode: '644' }, later)
+    agent.r2.seed('reports', 'one file then', { mode: '644' }, earlier)
+    agent.r2.seed('reports/q3.md', '# Q3', { mode: '644' }, later)
+    let restored: Array<{ path: string }> = []
+    Object.assign(agent.object, {
+      containerFetch: async (req: Request) => {
+        restored = ((await req.json()) as { files: typeof restored }).files
+        return new Response('restored')
+      },
+    })
+
+    await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
+
+    expect(restored.map((entry) => entry.path)).toEqual(['drafts', 'reports/q3.md'])
+    expect(agent.r2.saved()).toEqual(['drafts', 'reports/q3.md'])
+  })
+
+  it('applies them when the saved files are read, and not while a container is up', async () => {
+    const agent = held()
+    const internals = agent.object as unknown as { storeLock: Promise<unknown> }
+    const container = { running: true }
+    Object.assign(agent.ctx, { container })
+
+    await agent.object.storedEntry('data')
+    await internals.storeLock
+    expect(agent.r2.held()).toEqual(['data/leads.csv', 'media/launch.mp4'])
+
+    container.running = false
+    await agent.object.storedEntry('data')
+    await internals.storeLock
+    expect(agent.r2.held()).toEqual([])
+    expect(agent.r2.text('data/leads.csv')).toBe('name\nDana\nLee\n')
   })
 })
 
@@ -987,5 +1071,42 @@ describe('SavedWorkspace writing a large file from a stream', () => {
     const body = new ReadableStream<Uint8Array>({ pull: () => void (pulled = true) }, { highWaterMark: 0 })
     await expect(workspace.writeStream('data', body)).rejects.toMatchObject({ code: 'not-a-file' })
     expect(pulled).toBe(false)
+  })
+})
+
+describe("SavedWorkspace saving a container's file that is too large for one put", () => {
+  const video = 'the bytes of a launch video'
+  const stream = (text: string) => new Response(text).body!
+  /** A saved workspace whose R2 takes at most 16 bytes in one put. */
+  const small = () => {
+    const r2 = r2Bucket()
+    const put = vi.spyOn(r2.bucket, 'put')
+    return { r2, put, workspace: new SavedWorkspace(r2.bucket, OBJECT, 16) }
+  }
+
+  it('stores it in parts with its mode, and keeps the stored copy when it is not as long as the container found', async () => {
+    const { r2, put, workspace } = small()
+
+    await workspace.save({ path: 'media/launch.mp4', size: video.length, mode: 0o600, kind: 'file' }, stream(video), false)
+
+    expect(put).not.toHaveBeenCalled()
+    expect(r2.text('media/launch.mp4')).toBe(video)
+    expect(r2.metadata('media/launch.mp4')).toEqual({ mode: '600' })
+
+    await expect(workspace.save({ path: 'media/launch.mp4', size: 40, mode: 0o600, kind: 'file' }, stream('cut short while it was read'), false)).rejects.toThrow('not 40')
+    expect(r2.text('media/launch.mp4')).toBe(video)
+  })
+
+  it('applies one held at the path of a cold file in parts too', async () => {
+    const { r2, put, workspace } = small()
+    r2.seed('media/launch.mp4', video, { mode: '644' })
+    r2.seed('media/launch.mp4', 'the final cut of the launch video', { mode: '600' }, { prefix: HELD })
+
+    await workspace.applyHeld()
+
+    expect(put).not.toHaveBeenCalled()
+    expect(r2.held()).toEqual([])
+    expect(r2.text('media/launch.mp4')).toBe('the final cut of the launch video')
+    expect(r2.metadata('media/launch.mp4')).toEqual({ mode: '600' })
   })
 })

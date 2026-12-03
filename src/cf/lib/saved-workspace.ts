@@ -21,10 +21,14 @@ const NEW_FILE_MODE = 0o644
 const NEW_FOLDER_MODE = 0o755
 // The part size of a streamed write: R2 takes parts of one size, at least 5 MiB, but the last.
 const STREAM_PART_BYTES = 8 * 1024 * 1024
+// R2 takes at most 5 GiB, less 5 MiB, in one put. A file above this goes to R2 in parts.
+const SINGLE_PUT_MAX_BYTES = 4 * 1024 ** 3
 // Links followed in a row before a path counts as not found, as a filesystem gives up on a loop.
 const MAX_LINK_HOPS = 8
 // R2 takes no longer key.
 const MAX_KEY_BYTES = 1024
+// R2 deletes at most 1,000 keys per call.
+const DELETE_BATCH = 1000
 
 /** One entry of the saved workspace, as a restore sends it to the container. */
 export type WorkspaceFile = {
@@ -67,6 +71,8 @@ export class SavedWorkspace {
   constructor(
     private readonly bucket: R2Bucket,
     private readonly objectId: string,
+    /** The most bytes one put takes. A test passes a small one. */
+    private readonly singlePutMaxBytes = SINGLE_PUT_MAX_BYTES,
   ) {
     this.files = `agents/${objectId}/files/`
     this.held = `agents/${objectId}/held/`
@@ -133,10 +139,16 @@ export class SavedWorkspace {
   /** Writes one file from a stream, never holding it whole: it goes to R2 in parts of one size. */
   async writeStream(rel: string, body: ReadableStream<Uint8Array>, mode?: number): Promise<void> {
     await this.refuseWrite(rel)
-    const upload = await this.bucket.createMultipartUpload(this.files + rel, { customMetadata: await this.writtenNow(rel, mode) })
+    await this.putInParts(this.files + rel, body, await this.writtenNow(rel, mode))
+  }
+
+  /** Stores a stream at `key` in parts of one size, never holding it whole. With `size`: only when the stream is that long. */
+  private async putInParts(key: string, body: ReadableStream<Uint8Array>, customMetadata?: Record<string, string>, size?: number): Promise<void> {
+    const upload = await this.bucket.createMultipartUpload(key, { customMetadata })
     const parts: Awaited<ReturnType<typeof upload.uploadPart>>[] = []
     let buffer = new Uint8Array(STREAM_PART_BYTES)
     let filled = 0
+    let total = 0
     const send = async (bytes: Uint8Array) => {
       parts.push(await upload.uploadPart(parts.length + 1, bytes))
     }
@@ -145,6 +157,7 @@ export class SavedWorkspace {
       for (;;) {
         const { done, value } = await reader.read()
         if (done) break
+        total += value.byteLength
         for (let offset = 0; offset < value.byteLength;) {
           const taken = Math.min(STREAM_PART_BYTES - filled, value.byteLength - offset)
           buffer.set(value.subarray(offset, offset + taken), filled)
@@ -157,6 +170,7 @@ export class SavedWorkspace {
           }
         }
       }
+      if (size !== undefined && total !== size) throw new TypeError(`The stream is ${total} bytes long, not ${size}`)
       if (filled > 0 || parts.length === 0) await send(buffer.subarray(0, filled))
       await upload.complete(parts)
     } catch (error) {
@@ -191,11 +205,37 @@ export class SavedWorkspace {
 
   /** Every saved entry, as a restore sends them to the container. */
   async list(): Promise<WorkspaceFile[]> {
-    const files: WorkspaceFile[] = []
-    for await (const page of this.pages(this.files)) {
-      for (const object of page.objects) files.push(savedFile(object.key.slice(this.files.length), object))
+    const objects: R2Object[] = []
+    for await (const page of this.pages(this.files)) objects.push(...page.objects)
+    return (await this.withoutReplaced(objects)).map((object) => savedFile(object.key.slice(this.files.length), object))
+  }
+
+  /**
+   * A container stores an entry before it removes what the entry replaces, so one that ended in
+   * between left both: a file or link at a path, and a folder there with what is under it. The one
+   * stored last is the replacement. The other is removed here, and left out.
+   */
+  private async withoutReplaced(objects: R2Object[]): Promise<R2Object[]> {
+    const leaves = new Map(objects.filter((object) => !object.key.endsWith('/')).map((object) => [object.key, object] as const))
+    // For each file or link with a folder at its path: when the newest entry of that folder was stored.
+    const newestUnder = new Map<string, number>()
+    for (const object of objects) {
+      for (let slash = object.key.indexOf('/', this.files.length); slash !== -1; slash = object.key.indexOf('/', slash + 1)) {
+        const leaf = object.key.slice(0, slash)
+        if (leaves.has(leaf)) newestUnder.set(leaf, Math.max(newestUnder.get(leaf) ?? 0, object.uploaded.getTime()))
+      }
     }
-    return files
+    if (newestUnder.size === 0) return objects
+    const replacedLeaves = new Set<string>()
+    const replacedFolders: string[] = []
+    for (const [leaf, newest] of newestUnder) {
+      if (leaves.get(leaf)!.uploaded.getTime() >= newest) replacedFolders.push(`${leaf}/`)
+      else replacedLeaves.add(leaf)
+    }
+    const replaced = (object: R2Object) => replacedLeaves.has(object.key) || replacedFolders.some((folder) => object.key.startsWith(folder))
+    const keys = objects.filter(replaced).map((object) => object.key)
+    for (let i = 0; i < keys.length; i += DELETE_BATCH) await this.bucket.delete(keys.slice(i, i + DELETE_BATCH))
+    return objects.filter((object) => !replaced(object))
   }
 
   /** The bytes of the object at `key`, as the container reads a file it restores or left in R2. */
@@ -209,13 +249,24 @@ export class SavedWorkspace {
    * whose object the container still reads, so the entry waits beside it (applyHeld).
    */
   async save(file: WorkspaceFile, body: ReadableStream<Uint8Array> | null, held: boolean): Promise<void> {
-    const bytes = file.kind === undefined || file.kind === 'file' ? body?.pipeThrough(new FixedLengthStream(file.size)) : undefined
-    await this.bucket.put((held ? this.held : this.files) + savedKey(file), bytes ?? new Uint8Array(), { customMetadata: metadataOf(file) })
+    const key = (held ? this.held : this.files) + savedKey(file)
+    if (body && (file.kind === undefined || file.kind === 'file')) return this.putSized(key, body, file.size, metadataOf(file))
+    await this.bucket.put(key, new Uint8Array(), { customMetadata: metadataOf(file) })
   }
 
-  /** Deletes the objects at these keys: files and links by their path, a folder by its path and `/`. */
+  /** Stores a stream of `size` bytes at `key`, and nothing when it is not that long: in one put, or in parts when it is too large for one. */
+  private async putSized(key: string, body: ReadableStream<Uint8Array>, size: number, customMetadata?: Record<string, string>): Promise<void> {
+    if (size > this.singlePutMaxBytes) return this.putInParts(key, body, customMetadata, size)
+    await this.bucket.put(key, body.pipeThrough(new FixedLengthStream(size)), { customMetadata })
+  }
+
+  /**
+   * Deletes the objects at these keys: files and links by their path, a folder by its path and `/`.
+   * A key too long for R2 is left out: nothing was stored there (fits).
+   */
   async removeKeys(keys: string[]): Promise<void> {
-    await this.bucket.delete(keys.map((key) => this.files + key))
+    const stored = keys.filter((key) => this.fits(key))
+    if (stored.length > 0) await this.bucket.delete(stored.map((key) => this.files + key))
   }
 
   /** Holds the removal of the file at a path whose object the container still reads (applyHeld). */
@@ -237,7 +288,7 @@ export class SavedWorkspace {
           continue
         }
         const object = await this.bucket.get(held.key)
-        if (object) await this.bucket.put(key, object.body.pipeThrough(new FixedLengthStream(object.size)), { customMetadata: object.customMetadata })
+        if (object) await this.putSized(key, object.body, object.size, object.customMetadata)
       }
       if (page.objects.length > 0) await this.bucket.delete(page.objects.map((object) => object.key))
     }

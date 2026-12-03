@@ -92,8 +92,8 @@ const DISK_BUDGET_BYTES = 6 * 1024 ** 3
 const READ_AT_START_FOLDERS = ['.claude/', 'artifacts/']
 const READ_AT_START_FILES = ['AGENTS.md', 'CLAUDE.md', '.env', '.superagent-sessions.json', '.superagent-warm-profile.json', '.slash-commands.json', 'bookmarks.json']
 const readAtStart = (path: string) => READ_AT_START_FILES.includes(path) || READ_AT_START_FOLDERS.some((folder) => path.startsWith(folder))
-// The cf-workspace-server serves a cold file's bytes by fetching the store, so hashing cold files
-// on a save and that serving fetch both draw on the libuv thread pool. Sized well above the save
+// The cf-workspace-server serves a cold file's bytes by fetching the store, so a save's reads of
+// cold files and that serving fetch both draw on the libuv thread pool. Sized well above the save
 // scan's read concurrency (container/workspace-scan.mjs inPool, 32, with an incremental save able
 // to overlap a stop scan) so a burst of blocking FUSE reads cannot starve the connect the serving
 // path needs. Passed at start so it reaches a snapshot start too, which does not apply image env.
@@ -175,7 +175,9 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
   if (!/^\d+$/.test(header('x-content-length'))) return new Response('x-content-length required', { status: 400 })
   try {
     // R2 keeps the bytes only if they are as many as the container found: the file can change
-    // between its look and this upload. A refused upload leaves any stored copy as it was.
+    // between its look and this upload. A refused upload leaves any stored copy as it was. Any
+    // upload R2 did not keep is answered the same way: the container looks at the file again to
+    // tell one that changed from a store that failed.
     await workspace.save({ path, size: Number(header('x-content-length')), mode, mtimeMs, kind: 'file' }, request.body, held)
     return new Response(null, { status: 204 })
   } catch (error) {
@@ -251,6 +253,9 @@ export class AgentDurableObject extends DurableObject<Env> {
   // Restoring on wake and changing the saved workspace take turns, so a change can't land after a restore read the list.
   private storeLock: Promise<unknown> = Promise.resolve()
   private readonly workspace: SavedWorkspace
+  // True once this instance applied what a container held at the paths of its cold files, with no
+  // container started since. A new instance starts with false: it may not have seen the last exit.
+  private heldApplied = false
   /** True once this object has run the agent's actor: from then on it may hold live state in memory. */
   private actorBooted = false
   // An actor's cached container status starts as stopped, but the container outlives the actor
@@ -409,11 +414,7 @@ export class AgentDurableObject extends DurableObject<Env> {
     this.statusSynced = undefined
     if (this.actorBooted) void this.syncStatusNow()
     // The files show what the container held as soon as it is gone, not only at the next start.
-    void this.withStore(async () => {
-      if (!(await this.containerUp())) await this.workspace.applyHeld()
-    }).catch((error: unknown) => {
-      console.error(`[AgentDurableObject ${this.agentName()}] applying the held changes after the container exited failed:`, error)
-    })
+    this.applyHeldSoon()
   }
 
   private async syncStatusNow(): Promise<void> {
@@ -526,10 +527,12 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   async storedEntry(rel: string): Promise<StoredEntry | StoredEntry[] | null> {
+    this.applyHeldSoon()
     return this.workspace.entry(rel)
   }
 
   async storedRead(rel: string, range?: ByteRange): Promise<{ size: number; stream: ReadableStream<Uint8Array> } | null> {
+    this.applyHeldSoon()
     return this.workspace.read(rel, range)
   }
 
@@ -631,6 +634,7 @@ export class AgentDurableObject extends DurableObject<Env> {
     // Calls to the deploy's hosts are routed before each start, as the container may call them at once:
     // the routes of a container that was destroyed do not carry over to the next one.
     await this.routeContainerCalls()
+    this.heldApplied = false
     this.container.start({ ...source, instance: this.env.AGENT_INSTANCE_TYPE?.trim() || INSTANCE, enableInternet: true, env: { UV_THREADPOOL_SIZE: WORKSPACE_SERVER_THREADPOOL, ...env } })
     this.watchContainer()
     await this.container.setInactivityTimeout(await this.inactivityTimeout())
@@ -782,11 +786,33 @@ export class AgentDurableObject extends DurableObject<Env> {
       const outcome = await this.withStore(async () => {
         if (this.starting || this.stopping) return 'retry'
         if (await this.agentRunning()) return 'running'
+        // First what the last container held: applied later, it would replace this change with older bytes.
+        await this.applyHeld()
         await change()
         return 'done'
       })
       if (outcome !== 'retry') return outcome === 'done'
     }
+  }
+
+  /**
+   * In a turn of the store: applies what the last container held at the paths of its cold files
+   * (SavedWorkspace.applyHeld), unless this instance has since that container started. Not while a
+   * container is up: it still reads the files' objects.
+   */
+  private async applyHeld(): Promise<void> {
+    if (this.heldApplied || this.ctx.container?.running) return
+    await this.workspace.applyHeld()
+    // A container that started meanwhile may hold changes again.
+    this.heldApplied = !this.ctx.container?.running
+  }
+
+  /** As applyHeld, without waiting for it: after the container exits, and when the saved files are read. */
+  private applyHeldSoon(): void {
+    if (this.heldApplied || this.ctx.container?.running) return
+    void this.withStore(() => this.applyHeld()).catch((error: unknown) => {
+      console.error(`[AgentDurableObject ${this.agentName()}] applying the held changes failed:`, error)
+    })
   }
 
   private withStore<T>(work: () => Promise<T>): Promise<T> {
