@@ -1,7 +1,9 @@
 [TEST_PASS]
-[REASON] Ran the 5-step agent chat check: open the QA-20261204-192829-qe4y agent, ask it to open example.com and report the title, and confirm the reply says "Example Domain".
-[STEP] Step 1: Navigated to http://localhost:47891. The Gamut app loaded (page title "Gamut") and the sidebar listed both agents.
-[STEP] Step 2: Clicked "QA-20261204-192829-qe4y" in the sidebar. The agent page opened at /agents/qa-20261204-192829-qe4y-svlfyrsmx4 with status "idle" and the message composer visible.
-[STEP] Step 3: Typed "Open a browser and go to https://example.com. Tell me the page title." and pressed Enter. The text stayed in the composer, so I clicked the Send button. The session then opened at /sessions/3a77cfc5-be87-4769-a170-7c2d2a8baeb4 with the message shown in the thread and the agent in "Working..." state. The composer placeholder on the home page says "Press cmd+enter to send", but the session composer footer says "↵ Send", so the Enter-key behavior is inconsistent between the two views.
-[STEP] Step 4: Waited up to 180 seconds for "Example Domain" to appear. It appeared well within the limit. The agent completed the turn ("Worked for 5s · 3 tool calls · 165,060 tokens"). The agent's tool calls included a ToolSearch call to load its browser tools, which shows as a "ToolSearch" card in the chat.
-[STEP] Step 5: The final reply reads: 'The page title is "Example Domain". The page loaded normally, and I closed the browser afterward.' The reply contains "Example Domain", and the session shows "idle" with the Send button disabled. I took the verification screenshot.
+[REASON] Browser-use smoke test: open the QA agent, ask it to open example.com and report the page title, and confirm the reply contains "Example Domain".
+[STEP] Navigated to http://localhost:47891 — the Gamut home page loaded with the "Your Agents" sidebar listing QA-20261204-201106-f1p7 and QA-20261204-201105-w1hn. No errors.
+[STEP] Clicked the QA-20261204-201106-f1p7 agent in the sidebar — the agent page opened (URL /agents/qa-20261204-201106-f1p7-l6d0ynftat) showing an idle status and an empty message composer. Screenshot taken after the click.
+[STEP] Typed "Open a browser and go to https://example.com. Tell me the page title." into the composer and clicked Send — a new session "Check Example.com Page Title" was created, the agent switched to "working", and the user message appeared in the transcript.
+[STEP] Waited up to 3 minutes for a response — the wait ended as soon as "Example Domain" was visible. The turn completed ("Worked for 5s · 3 tool calls") and the agent status returned to idle.
+[STEP] Verified the response and took a screenshot — the agent replied "The page title is "Example Domain". I closed the browser afterward." The response contains the expected text.
+
+No bugs found. Two observations that are not counted as bugs: a "ToolSearch" tool-call card appeared in the chat transcript during the run, and I did not check the live browser preview panel because it was outside the steps.

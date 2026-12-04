@@ -1,24 +1,24 @@
 {
   "storyId": "agent-chat",
   "passed": true,
-  "reason": "Opened agent QA-20261204-192828-z8ud, confirmed it was idle, sent \"Hello! What is 2+2?\", and verified the reply contains 4.",
+  "reason": "Opened agent QA-20261204-201105-w1hn, confirmed it was idle, sent \"Hello! What is 2+2?\", and verified the reply contains \"4\".",
   "steps": [
-    "Step 1, navigated to http://localhost:47891 — the Gamut app loaded with the sidebar listing both QA agents, including QA-20261204-192828-z8ud.",
-    "Step 2, clicked QA-20261204-192828-z8ud in the sidebar — its agent page opened at /agents/qa-20261204-192828-z8ud-dp4ebyloco. Took a screenshot.",
-    "Step 3, verified agent status — the status indicator shows \"idle\", which satisfies the running-or-idle requirement.",
-    "Step 4, typed \"Hello! What is 2+2?\" into the message input and clicked Send — the page navigated to a new session titled \"Basic Arithmetic Question\" and the user message appeared in the chat.",
-    "Step 5, waited for a response — the activity indicator showed \"Working...\" briefly, and after about 15 seconds the response had arrived and the indicator had cleared. Well within the 3-minute limit.",
-    "Step 6, verified the response — the assistant replied \"2 + 2 = 4.\", which contains \"4\". Took a screenshot."
+    "Step 1: Navigated to http://localhost:47891 — Gamut home page loaded with the sidebar listing QA-20261204-201105-w1hn.",
+    "Step 2: Clicked the QA-20261204-201105-w1hn entry in the sidebar — agent page opened at /agents/qa-20261204-201105-w1hn-fkkddsf39i.",
+    "Step 3: Checked agent status — the status indicator shows \"idle\" (screenshot step3-agent-status.png). Pass.",
+    "Step 4: Typed \"Hello! What is 2+2?\" into the composer. Pressing Enter only added a newline, as the composer placeholder (\"Press cmd+enter to send\") implies, so I clicked the Send button. The message was sent and the view switched to a new session.",
+    "Step 5: The reply \"2 + 2 = 4.\" was already rendered when I checked. A wait_for on that text returned immediately, and the activity indicator was gone. Well within the 3-minute window.",
+    "Step 6: Verified the response mentions \"4\" — it reads \"2 + 2 = 4.\" under the user message \"Hello! What is 2+2?\". Screenshot saved as step6-response.png."
   ],
   "bugs": [],
-  "durationMs": 61634,
-  "sessionId": "3f958672-efc3-4ff3-8ead-b383e3c3fcac",
+  "durationMs": 49988,
+  "sessionId": "360eaec3-7af0-4ca2-b398-705ee582a826",
   "cost": {
-    "inputTokens": 7827,
-    "outputTokens": 4866,
-    "cacheCreationTokens": 171751,
-    "cacheReadTokens": 553295,
+    "inputTokens": 7876,
+    "outputTokens": 6193,
+    "cacheCreationTokens": 138602,
+    "cacheReadTokens": 619519,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.302175
+    "totalCostUsd": 0.274045
   }
 }
