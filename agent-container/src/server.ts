@@ -15,7 +15,7 @@ import * as http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import * as fs from 'fs';
 import * as path from 'path';
-import { execFile, execSync } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import { promisify } from 'util';
 import { z } from 'zod';
 
@@ -853,6 +853,16 @@ import { readChromeDebugPort } from './chrome-debug-port';
  */
 const OWNER_SESSION = process.env.AGENT_BROWSER_SESSION || 'default';
 
+/**
+ * Signal every process whose command line matches. Run without a shell: a
+ * shell's own command line (`sh -c 'pkill -f agent-browser'`) matches the
+ * pattern, so pkill would kill the shell and the call would return before
+ * pkill was done. pkill exits 1 when nothing matched.
+ */
+function pkill(pattern: string): void {
+  try { execFileSync('pkill', ['-f', pattern], { timeout: 3000, stdio: 'ignore' }); } catch { /* none matched */ }
+}
+
 // Clean up every agent-browser instance (the owner's and the sessions'), the
 // container's Chrome and the owner's socket file. Prevents "Daemon failed to
 // start" errors when a previous daemon is left running (e.g. browser closed
@@ -860,10 +870,10 @@ const OWNER_SESSION = process.env.AGENT_BROWSER_SESSION || 'default';
 // timed out). Only while no session uses the browser.
 function cleanupAgentBrowserDaemon(): void {
   try { fs.unlinkSync(tabManager.socketPath(OWNER_SESSION)); } catch { /* ignore missing */ }
-  try { execSync('pkill -f "agent-browser" 2>/dev/null || true', { timeout: 3000 }); } catch { /* ignore */ }
+  pkill('agent-browser');
   // Also kill Chrome processes spawned by the daemon — otherwise they survive
   // and hold the profile SingletonLock, causing "File exists" on retry.
-  try { execSync('pkill -f "chrome.*--headless" 2>/dev/null || true', { timeout: 3000 }); } catch { /* ignore */ }
+  pkill('chrome.*--headless');
   // Remove stale SingletonLock from the profile directory
   const profile = process.env.AGENT_BROWSER_PROFILE || '/workspace/.browser-profile';
   try { fs.unlinkSync(path.join(profile, 'SingletonLock')); } catch { /* ignore */ }
