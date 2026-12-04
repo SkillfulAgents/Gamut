@@ -113,6 +113,7 @@ describe('isHostAllowed', () => {
       ['one_drive', 'graph.microsoft.com'],
       ['excel', 'graph.microsoft.com'],
       ['jira', 'api.atlassian.com'],
+      ['confluence', 'api.atlassian.com'],
       ['gong', 'company-17.api.gong.io'],
       ['share_point', 'contoso.sharepoint.com'],
       ['gorgias', 'acme.gorgias.com'],

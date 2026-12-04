@@ -384,6 +384,20 @@ describe('isValidApiScope', () => {
   })
 })
 
+describe('Atlassian OAuth gateway paths', () => {
+  it('matches a gateway call against the site-relative rule', () => {
+    const result = matchScopes('confluence', 'DELETE', '/ex/confluence/238cc158/wiki/api/v2/spaces/1', 'api.atlassian.com')
+    expect(result.scopes).toEqual(['write:confluence-space'])
+    expect(result.endpointDescription).toBe('Delete a space')
+    expect(matchScopes('confluence', 'DELETE', '/ex/confluence/238cc158/wiki/api/v2/spaces/1', 'API.Atlassian.com').scopes).toEqual(['write:confluence-space'])
+  })
+
+  it('strips only the toolkit\'s own gateway prefix on the gateway host', () => {
+    expect(matchScopes('confluence', 'DELETE', '/ex/confluence/238cc158/wiki/api/v2/spaces/1', 'acme.atlassian.net').matched).toBe(false)
+    expect(matchScopes('confluence', 'DELETE', '/ex/jira/238cc158/wiki/api/v2/spaces/1', 'api.atlassian.com').matched).toBe(false)
+  })
+})
+
 describe('scope fallbacks', () => {
   const DRIVE_FILE = '/drive/v3/files/1bEkZcF74h0aByyTJRAGE8cxGwQrMOCWLsv3R7M6ANXE'
   const GOOGLEAPIS = 'www.googleapis.com'

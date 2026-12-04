@@ -82,7 +82,8 @@ export const TOOLKIT_ALLOWED_HOSTS: Record<string, string[]> = {
   linear: ['api.linear.app', 'uploads.linear.app'],
   // OAuth 3LO uses api.atlassian.com/ex/jira/{cloudId}; site APIs serve other auth modes.
   jira: ['*.atlassian.net', 'api.atlassian.com'],
-  confluence: ['*.atlassian.net'],
+  // OAuth 3LO uses api.atlassian.com/ex/confluence/{cloudId}; site APIs serve other auth modes.
+  confluence: ['*.atlassian.net', 'api.atlassian.com'],
   asana: ['app.asana.com', 'api.asana.com'],
   monday: ['api.monday.com'],
   clickup: ['api.clickup.com'],
