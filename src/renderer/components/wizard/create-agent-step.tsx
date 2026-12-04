@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowRight, Loader2, Pencil, X } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import { CreateAgentForm, type CreateAgentFormProps } from '@renderer/components/agents/create-agent-form'
@@ -13,8 +13,8 @@ import { getPlatform, isElectron } from '@renderer/lib/env'
 import { cn } from '@shared/lib/utils/cn'
 
 /**
- * One column for the three steps of naming an agent (name and orb, its job,
- * its add-ons) and for the row of buttons under them, so nothing shifts
+ * One column for the three steps of naming an agent (name and orb, its
+ * add-ons, its job) and for the row of buttons under them, so nothing shifts
  * sideways from one step to the next and Back and Next sit on the
  * content's own edges. 576px: the orb picker's eight tiles across, and a
  * comfortable line for the composer and the add-on rows. `max-w` is
@@ -56,9 +56,8 @@ type CreateAgentStepProps = CreationOptions & Pick<CreateAgentFormProps, 'onNavi
 }
 
 /**
- * The teammate asking: its orb beside the step's question. On the job step,
- * where it is met for the first time, it says who it is first (`introduce`);
- * that is the one place its name is written. The orb is also the way back to
+ * The teammate asking: its orb beside the step's question. On the job step
+ * it says who it is first (`introduce`); that is the one place its name is written. The orb is also the way back to
  * change name and orb.
  */
 function IdentityHeader({ identity, onEdit, question, subtitle, introduce = false }: { identity: ChosenAgentIdentity; onEdit: () => void; question: string; subtitle?: string; introduce?: boolean }) {
@@ -108,8 +107,8 @@ export function CreateAgentStep({
 }: CreateAgentStepProps) {
   const { stage, identity, named } = flow
   // Keep the composer mounted so its draft and model selection survive step
-  // changes. The add-ons footer submits this same composer.
-  const [describeVisited, setDescribeVisited] = useState(stage === 'describe' || stage === 'addons')
+  // changes. The job step's Create submits it.
+  const [describeVisited, setDescribeVisited] = useState(stage === 'describe')
   if (stage === 'describe' && !describeVisited) setDescribeVisited(true)
 
   return (
@@ -144,10 +143,11 @@ export function CreateAgentStep({
             onPromptChange={flow.setPrompt}
             initialRuntimeOptions={flow.initialRuntimeOptions}
             onRuntimeOptionsChange={flow.setRuntimeOptions}
-            onContinue={named ? flow.continueToAddons : undefined}
-            continueRef={flow.continueRef}
             submitRef={flow.submitRef}
             importAs={named ? { name: identity.name.trim(), onImported: flow.replaceWithImported } : undefined}
+            // Unnamed (a template handoff), the form creates the agent itself.
+            onCreate={named ? () => void flow.finish('session') : undefined}
+            active={named && stage === 'describe'}
             onAgentCreated={flow.complete}
             onNavigateAway={onNavigateAway}
             surface={surface}
@@ -170,20 +170,44 @@ export function CreateAgentStep({
 /**
  * The bottom row's forward button, opposite Back (both the create screen's
  * and the full wizard's): Next on the name step, which submits its form
- * so it does what Enter does; Next on the job step, which does what
- * Cmd+Enter in its composer does; Create on the add-ons step.
+ * so it does what Enter does, and reads Creating while the agent is made;
+ * Next on the add-ons step; Create on the job step, which does what
+ * Cmd+Enter in its composer does.
  * Skipping a step is not here: it is a quiet word in the top corner
  * (`CreateAgentSkipButton`), so this row holds only the ways forward and back.
  */
 export function CreateAgentContinueButton({ flow }: { flow: CreateAgentFlow }) {
+  // Every add-on is optional, so Enter on arrival takes them as they are. Once per
+  // visit, at the first moment the button can take focus, so toggling a switch keeps it.
+  const addonsNext = useRef<HTMLButtonElement>(null)
+  const focusedThisVisit = useRef(false)
+  const addonsReady = flow.stage === 'addons' && !!flow.agent && !flow.saving && !flow.addonBusy
+  useEffect(() => {
+    if (flow.stage !== 'addons') focusedThisVisit.current = false
+    else if (addonsReady && !focusedThisVisit.current) {
+      addonsNext.current?.focus()
+      focusedThisVisit.current = true
+    }
+  }, [flow.stage, addonsReady])
+
+  const working = (label: string) => flow.saving
+    ? <><Loader2 className="h-4 w-4 mr-1 animate-spin" />Creating…</>
+    : label
   if (flow.stage === 'name') {
     return (
       <Button
         type="submit"
         form={AGENT_IDENTITY_FORM_ID}
-        disabled={!flow.identity.name.trim()}
+        disabled={flow.saving || !flow.identity.name.trim()}
         data-testid="agent-identity-continue"
       >
+        {flow.saving ? working('Next') : <>Next<ArrowRight className="h-4 w-4 ml-1" /></>}
+      </Button>
+    )
+  }
+  if (flow.stage === 'addons') {
+    return (
+      <Button ref={addonsNext} disabled={flow.saving || flow.addonBusy || !flow.agent} onClick={() => void flow.continueToJob()} data-testid="create-agent-continue">
         Next
         <ArrowRight className="h-4 w-4 ml-1" />
       </Button>
@@ -191,23 +215,8 @@ export function CreateAgentContinueButton({ flow }: { flow: CreateAgentFlow }) {
   }
   if (flow.stage === 'describe' && flow.named) {
     return (
-      <Button disabled={flow.saving} onClick={() => void flow.continueRef.current?.()} data-testid="create-agent-continue">
-        Next
-        <ArrowRight className="h-4 w-4 ml-1" />
-      </Button>
-    )
-  }
-  if (flow.stage === 'addons') {
-    return (
       <Button onClick={() => void flow.finish('session')} disabled={flow.saving || flow.addonBusy} data-testid="create-agent-finish">
-        {flow.saving ? (
-          <>
-            <Loader2 className="h-4 w-4 mr-1 animate-spin" />
-            Creating…
-          </>
-        ) : (
-          'Create'
-        )}
+        {working('Create')}
       </Button>
     )
   }

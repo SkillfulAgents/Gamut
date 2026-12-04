@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ReactNode } from 'react'
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DREAM_SETUP_PROMPT } from '@shared/lib/skillset-provider/dream-skill'
 import { toast } from 'sonner'
@@ -248,36 +248,40 @@ describe('CreateAgentForm', () => {
     expect(mockNavigate).toHaveBeenCalled()
   })
 
-  describe('as a step that defers creating (onContinue)', () => {
+  describe('as the named flow\'s job step, whose Create the host draws (submitRef)', () => {
+    const agent = { slug: 'scout', displaySlug: 'scout-id' }
     afterEach(() => {
       mockComposer.message = ''
     })
 
-    it('leaves its button to the host and moves on without creating once a prompt is typed', async () => {
-      mockComposer.message = 'Watch our support inbox'
-      const onContinue = vi.fn()
-      const continueRef: { current: (() => Promise<void>) | null } = { current: null }
-      renderWithProviders(<CreateAgentForm onContinue={onContinue} continueRef={continueRef} />)
-
+    it('leaves Create to the host, which points at the field for an empty job and sends a typed one', async () => {
+      const submitRef: { current: (() => Promise<void>) | null } = { current: null }
+      renderWithProviders(<CreateAgentForm namedFlow existingAgent={agent} submitRef={submitRef} />)
       expect(screen.queryByTestId('create-agent-submit')).toBeNull()
-      await act(async () => { await continueRef.current?.() })
-      expect(onContinue).toHaveBeenCalled()
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      await act(async () => { await submitRef.current?.() })
+      expect(mockComposer.handleSubmit).not.toHaveBeenCalled()
+      expect(screen.getByTestId('create-agent-prompt')).toHaveFocus()
+
+      mockComposer.message = 'Watch our support inbox'
+      await act(async () => { await submitRef.current?.() })
+      expect(mockComposer.handleSubmit).toHaveBeenCalledTimes(1)
+    })
+
+    it('hands Cmd+Enter to the host\'s Create, which sends it through the same checks', () => {
+      mockComposer.message = 'Watch our support inbox'
+      const onCreate = vi.fn()
+      renderWithProviders(<CreateAgentForm namedFlow existingAgent={agent} submitRef={{ current: null }} onCreate={onCreate} />)
+      fireEvent.keyDown(screen.getByTestId('create-agent-prompt'), { key: 'Enter', metaKey: true })
+      expect(onCreate).toHaveBeenCalledTimes(1)
       expect(mockComposer.handleSubmit).not.toHaveBeenCalled()
     })
 
-    it('does not move on with an empty prompt', async () => {
-      const onContinue = vi.fn()
-      const continueRef: { current: (() => Promise<void>) | null } = { current: null }
-      renderWithProviders(<CreateAgentForm onContinue={onContinue} continueRef={continueRef} />)
-      await act(async () => { await continueRef.current?.() })
-      expect(onContinue).not.toHaveBeenCalled()
-    })
-
-    it('hands the host its create action', async () => {
-      const submitRef: { current: (() => Promise<void>) | null } = { current: null }
-      renderWithProviders(<CreateAgentForm onContinue={vi.fn()} submitRef={submitRef} />)
-      await act(async () => { await submitRef.current?.() })
-      expect(mockComposer.handleSubmit).toHaveBeenCalled()
+    it('takes focus each time its step opens, so Back and Next land in the field', () => {
+      const { rerender } = renderWithProviders(<CreateAgentForm namedFlow existingAgent={agent} active={false} />)
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      rerender(<CreateAgentForm namedFlow existingAgent={agent} active />)
+      expect(screen.getByTestId('create-agent-prompt')).toHaveFocus()
     })
   })
 
