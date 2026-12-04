@@ -13,6 +13,7 @@ import { requestVoiceMode } from '@renderer/lib/voice-mode-handoff'
 import { setPendingAttachmentDrop } from '@renderer/lib/pending-attachment-drop'
 import type { DataTransferResult } from '@renderer/lib/file-utils'
 import type { BackgroundTaskRef } from '@renderer/lib/background-task-label'
+import { UNTITLED_AGENT_NAME } from '@renderer/lib/untitled-agent'
 
 const mockCreateSession = { mutateAsync: vi.fn(), isPending: false, error: null }
 let mockSessions: Array<{ id: string }> = []
@@ -238,8 +239,8 @@ describe('MessageInput', () => {
       expect(mockSendMessage.mutateAsync).not.toHaveBeenCalled()
     })
 
-    it.each([0, 1])('renames Untitled only when it had no sessions (existing: %i)', async (count) => {
-      mockAgentName = 'Untitled'
+    it.each([0, 1])('renames an untitled agent only when it had no sessions (existing: %i)', async (count) => {
+      mockAgentName = UNTITLED_AGENT_NAME
       mockSessions = Array.from({ length: count }, () => ({ id: 'existing' }))
       renderWithProviders(<MessageInput sessionId={null} agentSlug="agent-1" onSessionCreated={vi.fn()} />)
       await userEvent.type(screen.getByTestId('message-input'), 'Triage my inbox{Enter}')
