@@ -242,6 +242,9 @@ export interface JsonlMessageEntry {
   // Set on synthetic user entries derived from queued_command attachments
   // (messages delivered mid-turn) — see normalizeQueuedCommandEntry.
   isQueuedCommand?: boolean
+  // Set by the CLI when it delivers several queued sends as one user turn:
+  // `uuid` is one send's id, this lists the others.
+  mergedSendUuids?: string[]
   forkedFrom?: JsonlForkStamp
 }
 

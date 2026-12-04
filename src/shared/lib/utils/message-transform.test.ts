@@ -244,6 +244,28 @@ describe('transformMessages', () => {
 
       expect(asMessage(result[0]).content.text).toBe('First Second')
     })
+
+    it('keeps the ids of queued sends the runtime merged into one user turn', () => {
+      const entries: JsonlMessageEntry[] = [
+        createUserMessage(
+          'uuid-2',
+          [
+            { type: 'text', text: 'Try a size gate\n' },
+            { type: 'text', text: 'I mean a count gate' },
+          ],
+          undefined,
+          { mergedSendUuids: ['uuid-1'] }
+        ),
+      ]
+
+      const result = transformMessages(entries)
+
+      expect(result[0]).toMatchObject({
+        id: 'uuid-2',
+        content: { text: 'Try a size gate\nI mean a count gate' },
+        mergedSendUuids: ['uuid-1'],
+      })
+    })
   })
 
   // ============================================================================
