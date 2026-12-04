@@ -308,8 +308,10 @@ export interface ContainerOps {
   /**
    * The agent's drives changed: a running container mounts and unmounts to match,
    * a start in flight does so once it runs, and a stopped one reads them at its next start.
+   * `release` names attachments a change is about to remove: they unmount and upload first,
+   * and stay out of every sync until the change's caller `restore`s them.
    */
-  syncDrives(): Promise<void>
+  syncDrives(change?: { release?: string[]; restore?: string[] }): Promise<void>
   /**
    * Whether a change to the agent's drives reaches it only through a drive sync:
    * its container runs, or a start is past reading the drives. With

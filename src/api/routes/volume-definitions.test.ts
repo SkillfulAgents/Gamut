@@ -48,8 +48,8 @@ vi.mock('@shared/lib/agent-actor/agent-catalog', () => ({
   agents: {
     require: (slug: string) => ({
       container: {
-        syncDrives: async () => {
-          containers.calls.push(slug)
+        syncDrives: async (change?: { release?: string[]; restore?: string[] }) => {
+          containers.calls.push(change?.release ? `${slug} release` : change?.restore ? `${slug} restore` : slug)
           if (containers.running.has(slug)) containers.synced.add(slug)
         },
       },
@@ -272,7 +272,8 @@ describe('volume definition API', () => {
     containers.running = new Set(['agent'])
     expect((await request(`/${id}`, 'DELETE', undefined, 'admin')).status).toBe(200)
     expect([...containers.synced]).toEqual(['agent'])
-    expect(containers.calls).toEqual(['agent'])
+    // The agent lets the drive go before the definition is gone, so its last writes still upload.
+    expect(containers.calls).toEqual(['agent release', 'agent restore'])
   })
 })
 

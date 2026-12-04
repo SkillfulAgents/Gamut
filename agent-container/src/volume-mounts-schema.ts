@@ -17,8 +17,11 @@ export const volumesEnvSchema = z.array(z.object({
 
 export type ContainerMount = z.infer<typeof volumesEnvSchema>[number];
 
-/** The drives a running container should hold. */
-export const volumeSyncSchema = z.object({ volumes: volumesEnvSchema });
+/** What rclone records for each file it caches. `Dirty` stays true until the file is uploaded. */
+export const vfsItemSchema = z.object({ Dirty: z.boolean() });
+
+/** The drives a running container should hold, and the ids it keeps as they are while their source is unwell. */
+export const volumeSyncSchema = z.object({ volumes: volumesEnvSchema, leave: z.array(z.string()) });
 
 export const volumeRecoveryManifestSchema = z.object({
   version: z.literal(1),

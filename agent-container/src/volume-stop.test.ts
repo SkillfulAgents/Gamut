@@ -60,12 +60,12 @@ describe('bounded volume stop', () => {
     const { app, dependencies: d } = setup();
     const sync = (body: unknown) => app.request('/volumes/sync', { method: 'POST', body: JSON.stringify(body) });
     const volumes = [{ volumeId: 'v1', name: 'notes' }];
-    const response = await sync({ volumes });
+    const response = await sync({ volumes, leave: ['v2'] });
     expect(await response.json()).toEqual({ volumes: ['v1'] });
-    expect(d.sync).toHaveBeenCalledExactlyOnceWith([{ ...volumes[0], cacheMode: 'local' }]);
-    expect((await sync({ volumes: [{ volumeId: 'v1', name: '..' }] })).status).toBe(400);
+    expect(d.sync).toHaveBeenCalledExactlyOnceWith([{ ...volumes[0], cacheMode: 'local' }], ['v2']);
+    expect((await sync({ volumes: [{ volumeId: 'v1', name: '..' }], leave: [] })).status).toBe(400);
     await app.request('/volumes/prepare-stop', { method: 'POST' });
-    expect((await sync({ volumes })).status).toBe(503);
+    expect((await sync({ volumes, leave: [] })).status).toBe(503);
     expect(d.sync).toHaveBeenCalledOnce();
   });
 });

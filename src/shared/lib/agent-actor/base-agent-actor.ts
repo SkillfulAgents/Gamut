@@ -327,7 +327,7 @@ function createContainerOps(slug: AgentSlug, runtime: () => ContainerRuntime): C
       runtime().markStale()
       return 'marked-stale'
     },
-    syncDrives: () => runtime().syncDrives(),
+    syncDrives: (change) => runtime().syncDrives(change),
     holdsDrives: async (options) => runtime().holdsDrives() || (!!options?.orStarting && runtime().isStarting()),
     noteDriveHealth: async (driveId, reason) => runtime().noteDriveHealth(driveId, reason),
     info: async () => (await client()).getInfo(),
