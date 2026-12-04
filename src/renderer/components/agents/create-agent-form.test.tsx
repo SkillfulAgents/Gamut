@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ReactNode } from 'react'
-import { act, screen, waitFor, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { act, screen, within } from '@testing-library/react'
 import { DREAM_SETUP_PROMPT } from '@shared/lib/skillset-provider/dream-skill'
 import { toast } from 'sonner'
 import { CreateAgentForm } from './create-agent-form'
+import { UNTITLED_AGENT_NAME } from '@renderer/lib/untitled-agent'
 import { renderWithProviders } from '@renderer/test/test-utils'
 import {
   peekPendingSessionSeed,
@@ -23,6 +23,7 @@ const mockCreateAgent = {
 const mockUpdateAgent = { mutateAsync: vi.fn() }
 const mockDeleteAgent = { mutateAsync: vi.fn() }
 const mockImportTemplate = vi.fn()
+const mockRenameUntitled = vi.fn()
 const mockCreateSession = {
   mutateAsync: vi.fn().mockResolvedValue({ id: 'session-123', initialMessageUuid: 'srv-msg-uuid' }),
   isPending: false,
@@ -39,6 +40,9 @@ vi.mock('@renderer/hooks/use-agents', () => ({
   useDeleteAgent: () => mockDeleteAgent,
 }))
 
+vi.mock('@renderer/hooks/use-rename-untitled-agent', () => ({
+  useRenameUntitledAgent: () => ({ mutate: mockRenameUntitled }),
+}))
 vi.mock('@renderer/hooks/use-sessions', () => ({
   useCreateSession: () => mockCreateSession,
 }))
@@ -281,28 +285,15 @@ describe('CreateAgentForm', () => {
     })
   })
 
-  it('has no import button of its own unless the host asks for one', () => {
-    renderWithProviders(<CreateAgentForm showTemplates={false} />)
-    expect(screen.queryByRole('button', { name: 'Import an agent' })).toBeNull()
-  })
+  it('names an untitled agent from its first job, and leaves a named one alone', async () => {
+    renderWithProviders(<CreateAgentForm namedFlow existingAgent={{ slug: 'scout', displaySlug: 'scout-id', name: UNTITLED_AGENT_NAME }} />)
+    await act(async () => { await capturedComposerOptions.onSubmit('Write our weekly update') })
+    expect(mockRenameUntitled).toHaveBeenCalledWith({ slug: 'scout', prompt: 'Write our weekly update' })
 
-  it('imports under the host’s name and hands the agent to the host before it opens', async () => {
-    const order: string[] = []
-    const onImported = vi.fn(async () => { order.push('handed over') })
-    mockNavigate.mockImplementationOnce(() => { order.push('opened') })
-    mockImportTemplate.mockResolvedValue({ slug: 'imported', displaySlug: 'imported-id', hasOnboarding: false })
-    const user = userEvent.setup()
-    renderWithProviders(<CreateAgentForm showTemplates={false} importAs={{ name: 'Scout', onImported }} />)
-
-    await user.click(screen.getByRole('button', { name: 'Import an agent' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Import an Agent' })
-    await user.upload(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, new File(['zip'], 'scout.zip'))
-    await user.click(within(dialog).getByRole('button', { name: 'Import' }))
-
-    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith({ to: '/agents/$slug', params: { slug: 'imported-id' } }))
-    expect(mockImportTemplate).toHaveBeenCalledWith(expect.objectContaining({ name: 'Scout', mode: 'template' }))
-    expect(onImported).toHaveBeenCalledWith(expect.objectContaining({ slug: 'imported' }))
-    expect(order).toEqual(['handed over', 'opened'])
+    mockRenameUntitled.mockClear()
+    renderWithProviders(<CreateAgentForm namedFlow existingAgent={{ slug: 'scout', displaySlug: 'scout-id', name: 'Scout' }} />)
+    await act(async () => { await capturedComposerOptions.onSubmit('Write our weekly update') })
+    expect(mockRenameUntitled).not.toHaveBeenCalled()
   })
 
   it('does not offer file attachments', () => {

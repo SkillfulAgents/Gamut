@@ -348,7 +348,7 @@ test.describe('agent folders in the left nav', () => {
     await expect(body.getByTestId(`agent-item-${agent.slug}`)).toBeVisible()
   })
 
-  test('files an agent imported on the job step into the opening section, in place of the named one', async ({ page, request }, testInfo) => {
+  test('files an agent imported after going back to the name step into the opening section, in place of the named one', async ({ page, request }, testInfo) => {
     await createAgent(request, uniqueName(testInfo, 'Section Anchor'))
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-section-import-'))
     try {
@@ -362,6 +362,7 @@ test.describe('agent folders in the left nav', () => {
       await page.getByTestId('agent-identity-name').fill(name)
       await page.getByTestId('agent-identity-continue').click()
       const named = await (await created).json() as { slug: string }
+      await page.getByTestId('agent-identity-edit').click()
 
       const imported = page.waitForResponse(r => r.url().endsWith('/api/agents/import-template') && r.status() === 201)
       await page.getByRole('button', { name: 'Import an agent' }).click()

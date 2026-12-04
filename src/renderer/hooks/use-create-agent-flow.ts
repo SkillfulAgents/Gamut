@@ -11,6 +11,11 @@ import type { CreateAgentFormProps } from '@renderer/components/agents/create-ag
 import { AGENT_AVATAR_SHAPES, DEFAULT_AGENT_AVATAR_COLORS, type AgentAvatar } from '@shared/lib/types/agent-avatar'
 import { useNavTransient } from '@renderer/context/nav-transient-context'
 import { startViewTransition } from '@renderer/lib/view-transition'
+import { UNTITLED_AGENT_NAME } from '@renderer/lib/untitled-agent'
+import { completeAgentTemplateHandoff } from '@renderer/lib/agent-template-handoff'
+import { useDraftsStore } from '@renderer/context/drafts-context'
+import { useStartOnboardingSession } from '@renderer/hooks/use-start-onboarding-session'
+import type { ApiAgentTemplateInstallResult } from '@shared/lib/types/api'
 
 /** A first orb to start from, drawn like the server draws one for an agent created without a pick. */
 function randomAgentAvatar(): AgentAvatar {
@@ -30,7 +35,7 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
     return entry && saveOnboardingDraft ? entry + ':onboarding' : entry
   })
   const [draft] = useState(() => readCreationDraft(key) ?? onboardingDraft)
-  const { signupHandoff } = useNavTransient()
+  const { signupHandoff, setSignupHandoff } = useNavTransient()
   const [stage, setStage] = useState<CreationDraft['stage']>(() =>
     draft?.stage ?? (signupHandoff?.template_slug && !signupHandoff.prompt ? 'describe' : 'name'))
   const [identity, setIdentity] = useState<ChosenAgentIdentity>(() => draft?.identity ?? { name: '', avatar: randomAgentAvatar() })
@@ -60,6 +65,8 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
   const startAgent = useStartAgent()
   const warmStartEnabled = useWarmStartOnTypeEnabled()
   const navigate = useNavigate()
+  const draftsStore = useDraftsStore()
+  const startOnboardingSession = useStartOnboardingSession()
   const { track } = useAnalyticsTracking()
 
   useEffect(() => {
@@ -89,10 +96,11 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
   }
 
   async function confirmIdentity() {
-    if (busy.current || !identity.name.trim()) return
+    if (busy.current) return
     busy.current = true
     setSaving(true)
-    const chosen = { ...identity, name: identity.name.trim() }
+    // An empty name is the untitled one, which the first job renames (useRenameUntitledAgent).
+    const chosen = { ...identity, name: identity.name.trim() || UNTITLED_AGENT_NAME }
     setIdentity(chosen)
     // A resumed creation is already on the job step: nothing to move.
     if (stage !== 'describe') moveTo('describe')
@@ -143,8 +151,8 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
   }
 
   /**
-   * An agent imported on the job step takes the place of the one the name
-   * step made. It was imported under the chosen name; here it gets the chosen
+   * An agent imported after going back to the name step takes the place of
+   * the one that step made. It was imported under the chosen name; here it gets the chosen
    * orb and that agent's place in the sidebar, and the empty one is deleted.
    * Nothing here can undo the import, so a step that fails is reported and
    * the imported agent still opens.
@@ -166,6 +174,27 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
     } catch (error) {
       toast.error(`Agent imported, but the empty “${identity.name}” could not be removed`, { description: error instanceof Error ? error.message : undefined })
     }
+  }
+
+  /**
+   * The name step's Import: the imported agent takes the chosen name and orb (or
+   * keeps its package's name when none was typed) and opens as the agent home's import does.
+   */
+  async function finishImport(imported: ApiAgentTemplateInstallResult) {
+    // The job form, which consumes a signup's prompt and model, never mounted: they are not for the next agent.
+    setSignupHandoff(null)
+    await replaceWithImported(imported)
+    track('agent_created', { source: 'import', ...(surface && { surface }), num_skills_added_at_creation: 0, has_template_prompt: Boolean(imported.templatePrompt) })
+    await completeAgentTemplateHandoff({
+      draftsStore,
+      agentSlug: imported.slug,
+      hasOnboarding: imported.hasOnboarding,
+      templatePrompt: imported.templatePrompt,
+      onboardingFirstPrompt: imported.onboardingFirstPrompt,
+      openAgent: () => { void navigate({ to: '/agents/$slug', params: { slug: imported.displaySlug } }) },
+      startOnboardingSession,
+    })
+    await complete(imported)
   }
 
   async function continueToAddons(job: string, options: NonNullable<CreationDraft['runtimeOptions']>) {
@@ -214,8 +243,9 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
   }
   return {
     stage, identity, setIdentity, agent, sessionRequestId, prompt, setPrompt, named: !!agent || saving,
+    finishImport, importName: identity.name.trim() || undefined,
     initialRuntimeOptions: runtimeOptions, setRuntimeOptions,
-    saving, addonBusy, setAddonBusy, dreamSelected, setDreamSelected, confirmIdentity, complete, finish, back, replaceWithImported,
+    saving, addonBusy, setAddonBusy, dreamSelected, setDreamSelected, confirmIdentity, complete, finish, back,
     backToName: () => { if (!busy.current && !addonBusy) moveTo('name') },
     continueToAddons,
     submitRef, continueRef,

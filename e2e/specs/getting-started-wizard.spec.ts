@@ -228,7 +228,7 @@ test.describe('Getting Started Wizard', () => {
     await wizardPage.expectNotVisible()
   })
 
-  test('finishes onboarding after importing the first agent on the job step', async ({ page, request }) => {
+  test('finishes onboarding after importing the first agent on the name step', async ({ page, request }) => {
     await request.put('/api/user-settings', {
       data: { setupCompleted: false, onboardingProgress: null },
     })
@@ -251,10 +251,9 @@ test.describe('Getting Started Wizard', () => {
     await wizardPage.clickNext() // Privacy -> Agent
     await wizardPage.expectStep(6)
 
-    // Name the teammate, then import one in place of describing its job.
+    // Name the teammate, then import one under that name instead of creating it.
     const name = 'Imported in onboarding ' + Date.now()
     await page.getByTestId('agent-identity-name').fill(name)
-    await page.getByTestId('agent-identity-continue').click()
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-wizard-import-'))
     let result: { slug: string; name: string }
     try {
