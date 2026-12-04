@@ -30,7 +30,6 @@ const notificationSettingsSchema = z.object({
   enabled: z.boolean(),
   sessionComplete: z.boolean(),
   sessionWaiting: z.boolean(),
-  sessionScheduled: z.boolean(),
   platformNotification: z.boolean().optional(),
   notifyWhenUnfocused: z.boolean().optional(),
 }).strict()

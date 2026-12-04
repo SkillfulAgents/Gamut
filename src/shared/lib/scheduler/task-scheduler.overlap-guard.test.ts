@@ -75,7 +75,7 @@ const mockTriggerScheduledSessionStarted = vi.fn()
 
 vi.mock('@shared/lib/notifications/notification-manager', () => ({
   notificationManager: {
-    triggerScheduledSessionStarted: (...args: unknown[]) =>
+    signalAutomationRun: (...args: unknown[]) =>
       mockTriggerScheduledSessionStarted(...args),
   },
 }))

@@ -229,7 +229,6 @@ describe('getSettings', () => {
       expect(result.app?.notifications?.sessionComplete).toBe(false)
       expect(result.app?.notifications?.enabled).toBe(true) // default
       expect(result.app?.notifications?.sessionWaiting).toBe(true) // default
-      expect(result.app?.notifications?.sessionScheduled).toBe(true) // default
     })
 
     it('merges partial app preferences with defaults', async () => {
@@ -1482,7 +1481,6 @@ describe('DEFAULT_SETTINGS', () => {
       enabled: true,
       sessionComplete: true,
       sessionWaiting: true,
-      sessionScheduled: true,
     })
   })
 

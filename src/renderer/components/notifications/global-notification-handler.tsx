@@ -380,16 +380,7 @@ export function GlobalNotificationHandler() {
               confirmations.invalidate(['sessions', notifAgentSlug])
             }
 
-            // Automation-triggered sessions: refresh the trigger/task session lists
-            // and the trigger/task detail so the UI updates in real time.
             const notifType = data.notificationType as string | undefined
-            if (notifType === 'session_webhook' && data.triggerId) {
-              queryClient.invalidateQueries({ queryKey: ['webhook-trigger-sessions', data.triggerId] })
-              queryClient.invalidateQueries({ queryKey: ['webhook-trigger', data.triggerId] })
-            } else if (notifType === 'session_scheduled' && data.taskId) {
-              queryClient.invalidateQueries({ queryKey: ['scheduled-task-sessions', data.taskId] })
-              queryClient.invalidateQueries({ queryKey: ['scheduled-task', data.taskId] })
-            }
             if (notifType && (USER_ACTIONABLE_NOTIFICATION_TYPES as readonly string[]).includes(notifType)) {
               // Completion enrichment may finish after the lifecycle refetch.
               confirmAgentSummaries(notifAgentSlug)
@@ -714,6 +705,24 @@ export function GlobalNotificationHandler() {
               queryClient.invalidateQueries({ queryKey: ['scheduled-tasks', agentSlug] })
             }
             queryClient.invalidateQueries({ queryKey: ['agents'] })
+            break
+          }
+
+          // An automation ran (a task, a wake, a webhook): only a view of it
+          // and its runs reads again. Runs can come often; nothing else moved.
+          case 'scheduled_task_ran': {
+            if (typeof data.taskId === 'string') {
+              queryClient.invalidateQueries({ queryKey: ['scheduled-task', data.taskId] })
+              queryClient.invalidateQueries({ queryKey: ['scheduled-task-sessions', data.taskId] })
+            }
+            break
+          }
+
+          case 'webhook_trigger_fired': {
+            if (typeof data.triggerId === 'string') {
+              queryClient.invalidateQueries({ queryKey: ['webhook-trigger', data.triggerId] })
+              queryClient.invalidateQueries({ queryKey: ['webhook-trigger-sessions', data.triggerId] })
+            }
             break
           }
 

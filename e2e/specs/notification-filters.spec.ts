@@ -8,7 +8,7 @@ for (const width of [390, 1280]) {
       ...Array.from({ length: 20 }, (_, i) => ({ type: 'session_complete', title: `Completed task ${i + 1}` })),
       { type: 'session_waiting', title: 'Approve the release' },
       { type: 'session_mention', title: 'Morgan mentioned you' },
-      { type: 'session_scheduled', title: 'Weekly report started' },
+      { type: 'session_chat_integration', title: 'Slack bot connected' },
     ].map((row, i) => ({
       ...row, id: `notification-${i}`, sessionId: `session-${i}`, agentSlug: 'release-planner',
       body: 'Release checklist ready for review', isRead: false, readAt: null,
@@ -19,7 +19,7 @@ for (const width of [390, 1280]) {
       const url = URL.parse(route.request().url())!
       if (url.pathname.endsWith('/stream')) return route.abort()
       if (url.pathname.endsWith('/unread-count')) {
-        return route.fulfill({ json: { count: notifications.filter(n => !n.isRead && n.type !== 'session_scheduled').length, mentions: 1, types: Object.fromEntries(NOTIFICATION_TYPES.map(type => [type, {
+        return route.fulfill({ json: { count: notifications.filter(n => !n.isRead && n.type !== 'session_chat_integration').length, mentions: 1, types: Object.fromEntries(NOTIFICATION_TYPES.map(type => [type, {
           total: notifications.filter(n => n.type === type).length,
           unread: notifications.filter(n => n.type === type && !n.isRead).length,
         }])) } })

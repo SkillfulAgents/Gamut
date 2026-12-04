@@ -15,6 +15,7 @@ import { agents } from '@shared/lib/agent-actor'
 import { getSettings } from '@shared/lib/config/settings'
 import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
+import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { runWithOptionalUser, attribution } from '@shared/lib/platform-attribution'
 import {
   getDistinctPlatformMemberIdsForActiveTriggers,
@@ -350,12 +351,9 @@ class TriggerManager implements Service {
       `[TriggerManager] Trigger ${trigger.id} fired, session: ${sessionId} (${events.length} event(s))`
     )
 
-    // Notification
-    background(notificationManager
-      .triggerWebhookSessionStarted(sessionId, trigger.agentSlug, trigger.id, trigger.name || undefined)
-      .catch((err) => {
-        console.error('[TriggerManager] Failed to trigger notification:', err)
-      }), { name: 'trigger-manager.notify-session-started' })
+    notificationManager.signalAutomationRun('session_webhook', sessionId, trigger.agentSlug)
+    // It fired: an open view of the trigger and its runs reads them again.
+    globalFeed.publish({ type: 'webhook_trigger_fired', triggerId: trigger.id, agentSlug: trigger.agentSlug })
   }
 }
 

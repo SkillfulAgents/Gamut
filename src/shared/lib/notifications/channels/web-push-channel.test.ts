@@ -16,7 +16,6 @@ const mocks = vi.hoisted(() => ({
       enabled: true,
       sessionComplete: true,
       sessionWaiting: true,
-      sessionScheduled: true,
       platformNotification: true,
       notifyWhenUnfocused: false,
     },
@@ -90,7 +89,6 @@ beforeEach(() => {
       enabled: true,
       sessionComplete: true,
       sessionWaiting: true,
-      sessionScheduled: true,
       platformNotification: true,
       notifyWhenUnfocused: false,
     },
@@ -107,14 +105,11 @@ describe('type allowlist', () => {
     expect(mocks.sendNotification).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['session_scheduled', 'session_webhook', 'session_chat_integration'] as const)(
-    'never pushes %s — automation chatter stays off the phone',
-    async (type) => {
-      await channel.deliver(makeEvent({ type }))
-      expect(mocks.sendNotification).not.toHaveBeenCalled()
-      expect(mocks.listPushSubscriptions).not.toHaveBeenCalled()
-    }
-  )
+  it('never pushes session_chat_integration — integration chatter stays off the phone', async () => {
+    await channel.deliver(makeEvent({ type: 'session_chat_integration' }))
+    expect(mocks.sendNotification).not.toHaveBeenCalled()
+    expect(mocks.listPushSubscriptions).not.toHaveBeenCalled()
+  })
 })
 
 describe('declarative payload', () => {
@@ -187,7 +182,6 @@ describe('owner settings gate', () => {
         enabled: true,
         sessionComplete: false,
         sessionWaiting: true,
-        sessionScheduled: true,
         platformNotification: true,
         notifyWhenUnfocused: false,
       },
@@ -222,7 +216,6 @@ describe('owner settings gate', () => {
         enabled: true,
         sessionComplete: userId !== 'user-b',
         sessionWaiting: true,
-        sessionScheduled: true,
         platformNotification: true,
         notifyWhenUnfocused: false,
       },

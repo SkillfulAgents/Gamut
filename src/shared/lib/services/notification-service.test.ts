@@ -28,8 +28,6 @@ import {
 const ALL_TYPES: NotificationType[] = [
   'session_complete',
   'session_waiting',
-  'session_scheduled',
-  'session_webhook',
   'session_chat_integration',
 ]
 
@@ -68,8 +66,6 @@ describe('notification-service', () => {
 
     it('does not contain lifecycle types', () => {
       const arr = [...USER_ACTIONABLE_NOTIFICATION_TYPES] as string[]
-      expect(arr).not.toContain('session_scheduled')
-      expect(arr).not.toContain('session_webhook')
       expect(arr).not.toContain('session_chat_integration')
     })
   })
@@ -77,20 +73,18 @@ describe('notification-service', () => {
   describe('getNotificationCounts', () => {
     it('counts only user-actionable types — lifecycle events do not contribute', async () => {
       await seedOneOfEachType('agent-a', 'sess')
-      // 5 unread notifications inserted, but only 2 are user-actionable.
+      // 3 unread notifications inserted, but only 2 are user-actionable.
       expect((await getNotificationCounts()).count).toBe(2)
     })
 
     it('returns 0 when only lifecycle events are unread', async () => {
-      for (const type of ['session_scheduled', 'session_webhook', 'session_chat_integration'] as const) {
-        await createNotification({
-          type,
-          sessionId: 'sess',
-          agentSlug: 'agent-a',
-          title: 't',
-          body: 'b',
-        })
-      }
+      await createNotification({
+        type: 'session_chat_integration',
+        sessionId: 'sess',
+        agentSlug: 'agent-a',
+        title: 't',
+        body: 'b',
+      })
       expect((await getNotificationCounts()).count).toBe(0)
     })
 
@@ -105,18 +99,15 @@ describe('notification-service', () => {
     it('only returns session IDs whose unread notifications are user-actionable', async () => {
       await seedOneOfEachType('agent-a', 'sess')
       const sessionIds = await getSessionIdsWithUnreadNotifications('agent-a')
-      // Of the 5 we inserted, only the two actionable ones contribute.
+      // Of the 3 we inserted, only the two actionable ones contribute.
       expect(sessionIds.size).toBe(2)
       expect(sessionIds.has('sess-session_complete')).toBe(true)
       expect(sessionIds.has('sess-session_waiting')).toBe(true)
-      expect(sessionIds.has('sess-session_scheduled')).toBe(false)
-      expect(sessionIds.has('sess-session_webhook')).toBe(false)
       expect(sessionIds.has('sess-session_chat_integration')).toBe(false)
     })
 
     it('returns empty set when all unread notifications are lifecycle events', async () => {
-      await createNotification({ type: 'session_scheduled', sessionId: 's1', agentSlug: 'a', title: 't', body: 'b' })
-      await createNotification({ type: 'session_webhook', sessionId: 's2', agentSlug: 'a', title: 't', body: 'b' })
+      await createNotification({ type: 'session_chat_integration', sessionId: 's1', agentSlug: 'a', title: 't', body: 'b' })
       const ids = await getSessionIdsWithUnreadNotifications('a')
       expect(ids.size).toBe(0)
     })
@@ -131,14 +122,13 @@ describe('notification-service', () => {
       expect(map.get('agent-a')?.size).toBe(2)
       expect(map.get('agent-b')?.size).toBe(2)
       expect(map.get('agent-a')?.has('sess-a-session_complete')).toBe(true)
-      expect(map.get('agent-a')?.has('sess-a-session_scheduled')).toBe(false)
+      expect(map.get('agent-a')?.has('sess-a-session_chat_integration')).toBe(false)
     })
 
     it('omits agents whose only unreads are lifecycle events', async () => {
       // agent-a has actionable unreads, agent-b only lifecycle.
       await createNotification({ type: 'session_complete', sessionId: 's1', agentSlug: 'agent-a', title: 't', body: 'b' })
-      await createNotification({ type: 'session_scheduled', sessionId: 's2', agentSlug: 'agent-b', title: 't', body: 'b' })
-      await createNotification({ type: 'session_webhook', sessionId: 's3', agentSlug: 'agent-b', title: 't', body: 'b' })
+      await createNotification({ type: 'session_chat_integration', sessionId: 's2', agentSlug: 'agent-b', title: 't', body: 'b' })
       const map = await getUnreadNotificationsByAgents(['agent-a', 'agent-b'])
       expect(map.has('agent-a')).toBe(true)
       expect(map.has('agent-b')).toBe(false)
@@ -175,13 +165,11 @@ describe('notification-service', () => {
       // sessionIds are `sess-<type>`; delete two of them.
       const deleted = await deleteNotificationsBySessionIds('a', [
         'sess-session_complete',
-        'sess-session_webhook',
+        'sess-session_chat_integration',
       ])
       expect(deleted).toBe(2)
       const remaining = await listNotifications(50)
       expect(remaining.map((n) => n.sessionId).sort()).toEqual([
-        'sess-session_chat_integration',
-        'sess-session_scheduled',
         'sess-session_waiting',
       ])
     })

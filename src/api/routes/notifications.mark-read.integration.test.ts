@@ -51,7 +51,7 @@ vi.mock('@shared/lib/agent-actor', () => ({ agents: {
 import notificationsRouter from './notifications'
 import { createNotification, getNotification } from '@shared/lib/services/notification-service'
 import { notificationReadAgentSlugs, notificationReadState } from '@shared/lib/services/notification-read-state'
-import { notificationReadResponseSchema } from '@shared/lib/notifications/read-state-schema'
+import { notificationReadResponseSchema, notificationReadStateSchema } from '@shared/lib/notifications/read-state-schema'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { NOTIFICATION_CLIENT_HEADER } from '@shared/lib/notifications/notification-change-schema'
 
@@ -225,9 +225,9 @@ describe('who may mark a notification read', () => {
 })
 
 describe('the read state sent back', () => {
-  // What the handler used to derive with its own read of the row.
+  // What the handler used to derive with its own read of the row, as a client reads it.
   async function expected(id: string, viewerId: string | undefined) {
-    return notificationReadState(await notificationReadAgentSlugs({ kind: 'notification', id }, viewerId), viewerId)
+    return notificationReadStateSchema.parse(await notificationReadState(await notificationReadAgentSlugs({ kind: 'notification', id }, viewerId), viewerId))
   }
   async function readStateOf(id: string, user: string | null) {
     const response = await markRead(id, user)

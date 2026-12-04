@@ -26,10 +26,23 @@ export interface NotificationEvent {
   actions?: Array<{ text: string }>
   /** Opaque metadata round-tripped to the click/action dispatcher. */
   actionContext?: Record<string, unknown>
-  /** Type-specific extras carried on the client broadcast (taskId, triggerId, …). */
-  extra?: Record<string, unknown>
-  /** A targeted notification (a mention): every channel delivers it to this user only. */
+  /** A targeted notification (a mention, or one for a session's participants): every channel delivers it to this user only. */
   recipientUserId?: string
   /** The message a mention tags, so a click lands on it. */
   messageUuid?: string
+}
+
+/**
+ * A session changed in a way a device may want to show, and nobody is told:
+ * nothing is stored and nothing pops up. Channels with a silent form (an
+ * iPhone's background push) carry it so what they show stays current.
+ * `type` is what the device reads: a notification type, or an automation run
+ * that notifies no one.
+ */
+export interface SessionSignal {
+  type: NotificationType | 'session_scheduled' | 'session_webhook'
+  sessionId: string
+  agentSlug: string
+  /** These people's devices are skipped: a notification already reaches them. */
+  exceptUserIds?: readonly string[]
 }

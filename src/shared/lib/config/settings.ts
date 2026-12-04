@@ -99,7 +99,6 @@ export interface NotificationSettings {
   enabled: boolean
   sessionComplete: boolean
   sessionWaiting: boolean
-  sessionScheduled: boolean
   platformNotification?: boolean
   notifyWhenUnfocused?: boolean
 }
@@ -523,7 +522,6 @@ const DEFAULT_SETTINGS: AppSettings = {
       enabled: true,
       sessionComplete: true,
       sessionWaiting: true,
-      sessionScheduled: true,
     },
   },
   models: {
