@@ -53,6 +53,16 @@ describe('parseHint', () => {
     expect(() => parseHint('no-sleep.md', file(`${valid}\ndeny: once`))).toThrow()
     expect(() => parseHint('no-sleep.md', file(`${valid.replace('PreToolUse', 'PostToolUse')}\ndeny: true`))).toThrow('only have PreToolUse triggers')
   })
+
+  it('reads input_not and rejects a field missing from input, a misspelling or an empty glob', () => {
+    const withNot = (lines: string) => file(`${valid}\n${lines}`)
+    expect(parseHint('no-sleep.md', withNot("    input_not:\n      command: '*--help*'")).triggers[0]).toEqual({
+      event: 'PreToolUse', tool: 'Bash', input: { command: 'sleep *' }, input_not: { command: '*--help*' },
+    })
+    expect(() => parseHint('no-sleep.md', withNot("    input_not:\n      description: '*x*'"))).toThrow('must also be in input')
+    expect(() => parseHint('no-sleep.md', withNot("    inputs_not:\n      command: '*x*'"))).toThrow()
+    expect(() => parseHint('no-sleep.md', withNot("    input_not:\n      command: ''"))).toThrow()
+  })
 })
 
 describe('loadHints', () => {
