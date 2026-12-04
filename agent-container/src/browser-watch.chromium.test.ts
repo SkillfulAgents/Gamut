@@ -61,7 +61,8 @@ describe.skipIf(!CHROMIUM)('BrowserWatch against Chromium', () => {
 
   async function launch(): Promise<void> {
     userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'watch-chromium-'))
-    chrome = spawn(CHROMIUM!, ['--headless=new', '--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${userDataDir}`, 'about:blank'], { stdio: 'ignore' })
+    // In a process group of its own, so its helpers can be killed with it.
+    chrome = spawn(CHROMIUM!, ['--headless=new', '--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${userDataDir}`, 'about:blank'], { stdio: 'ignore', detached: true })
     const portFile = path.join(userDataDir, 'DevToolsActivePort')
     for (let i = 0; i < 200 && !fs.existsSync(portFile); i++) await new Promise((resolve) => setTimeout(resolve, 50))
     const [port, browserPath] = fs.readFileSync(portFile, 'utf8').trim().split('\n')
@@ -76,8 +77,11 @@ describe.skipIf(!CHROMIUM)('BrowserWatch against Chromium', () => {
       chrome.kill('SIGKILL')
       await exited
     }
+    // Its helpers (GPU, network service) outlive a killed browser for a moment,
+    // writing to the profile while it is removed.
+    if (chrome?.pid) try { process.kill(-chrome.pid, 'SIGKILL') } catch { /* gone already */ }
     chrome = null
-    if (userDataDir) fs.rmSync(userDataDir, { recursive: true, force: true })
+    if (userDataDir) fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   })
 
   /** Open a page over a connection of its own, as an agent's instance would. */
@@ -103,7 +107,9 @@ describe.skipIf(!CHROMIUM)('BrowserWatch against Chromium', () => {
     const first = await openPage(`${origin}/inbox`)
     const second = await openPage(`${origin}/settings`)
     const urls = (pages: ReturnType<BrowserWatch['openPages']>) => pages.filter(p => p.targetId === first || p.targetId === second).map(p => p.url)
-    expect(urls(await until(() => w.openPages(), (pages) => urls(pages).length === 2))).toEqual([`${origin}/inbox`, `${origin}/settings`])
+    // A page is listed as soon as it is created, with no address until its navigation commits.
+    const both = [`${origin}/inbox`, `${origin}/settings`]
+    expect(await until(() => urls(w.openPages()), (list) => list.join() === both.join())).toEqual(both)
 
     chrome!.kill('SIGKILL')
     await until(() => onDrop.mock.calls.length, (n) => n > 0)
