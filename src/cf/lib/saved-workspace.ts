@@ -92,6 +92,7 @@ export type WorkspaceMove = { from: string; fromVersion: string; to: string; toV
 export class SavedWorkspace {
   private readonly files: string
   private readonly staged: string
+  private readonly packs: string
 
   constructor(
     private readonly bucket: R2Bucket,
@@ -101,6 +102,30 @@ export class SavedWorkspace {
   ) {
     this.files = `agents/${objectId}/files/`
     this.staged = `agents/${objectId}/staged/`
+    // A pack copies files for a faster start (container/workspace-pack.mjs): it is never what they are.
+    this.packs = `agents/${objectId}/pack/`
+  }
+
+  /** Stores a pack or its manifest (`<generation>.tar.zst`, `<generation>.json`), streamed in parts. */
+  async savePack(name: string, body: ReadableStream<Uint8Array>): Promise<void> {
+    await this.putInParts(this.packs + name, body)
+  }
+
+  packBytes(name: string): Promise<{ body: ReadableStream<Uint8Array> } | null> {
+    return this.bucket.get(this.packs + name)
+  }
+
+  async dropPack(generation: string): Promise<void> {
+    await this.bucket.delete([`${this.packs}${generation}.tar.zst`, `${this.packs}${generation}.json`])
+  }
+
+  /** The saved entries at `rel` and under it, as a restore sends them to the container. */
+  async entriesAt(rel: string): Promise<WorkspaceFile[]> {
+    const objects: ListedObject[] = []
+    const at = await this.bucket.head(this.files + rel)
+    if (at) objects.push(at)
+    for await (const page of this.pages(`${this.files}${rel}/`)) objects.push(...page.objects)
+    return objects.map((object) => savedFile(object.key.slice(this.files.length), object))
   }
 
   /** A file, a folder's children, or null when neither exists. A link to a file reads as that file, at the link's path. */

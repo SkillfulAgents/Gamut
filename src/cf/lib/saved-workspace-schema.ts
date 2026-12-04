@@ -24,3 +24,12 @@ export const workspaceMoveSchema = z.object({
     keepSource: z.boolean(),
   })),
 })
+
+/**
+ * The container's `POST /pack/seal`: the pack it stored as its last act (container/workspace-pack.mjs),
+ * and the files whose version the store gives only once it has exited.
+ */
+export const workspacePackSealSchema = z.object({
+  generation: z.string().uuid(),
+  stale: z.array(z.string().refine(isWorkspacePath, 'not a path inside the workspace')),
+})

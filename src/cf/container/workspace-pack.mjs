@@ -1,0 +1,99 @@
+// The workspace's pack: a copy in the store of the files a container had on its disk when it last
+// stopped, as one tar compressed with zstd, so that the next start downloads one object instead of
+// each file. The files at their paths in the store stay what the workspace is: the pack is only a
+// faster way to fill the disk, and a start with no usable pack copies the files one by one.
+// AgentDurableObject keeps which pack is current (src/cf/objects/cloudflare-agent.ts).
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import zlib from 'node:zlib'
+
+// A file larger than this stays out of the pack: the next start leaves it in the store, and the
+// agent reads it there when it uses it.
+export const PACK_FILE_MAX_BYTES = 64 * 1024 ** 2
+const ZSTD_LEVEL = 3
+
+/**
+ * What a pack holds, from the saved entries of a container that saved everything: each entry with
+ * what a restore needs, and `packed` when its bytes are in the pack. `stale` names the files whose
+ * version the store gives only once the container has exited (changes held at the paths of cold
+ * files): the next start reads those from the store.
+ */
+export function packManifest(saved, cold, excluded, fileMax = PACK_FILE_MAX_BYTES) {
+  const entries = []
+  const stale = []
+  for (const [rel, entry] of saved) {
+    if (excluded.has(rel.split('/')[0])) continue
+    if (entry.kind === 'file' && !entry.version) {
+      stale.push(rel)
+      continue
+    }
+    const packed = entry.kind !== 'file' || (!cold.has(rel) && entry.size <= fileMax)
+    entries.push({
+      path: rel,
+      kind: entry.kind,
+      mode: entry.mode ?? null,
+      ...(entry.kind === 'file' ? { size: entry.size, mtimeMs: entry.mtimeMs } : {}),
+      ...(entry.kind === 'symlink' ? { target: entry.target } : {}),
+      ...(entry.version ? { version: entry.version } : {}),
+      packed,
+    })
+  }
+  // In path order: a folder comes before what is in it, so unpacking makes it with its own mode.
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  return { entries, stale }
+}
+
+/**
+ * The pack of `paths` under `workspace`, as a stream of tar.zst, and `done`, which fails when tar
+ * could not read one of them: a pack is used only once `done` has settled without an error.
+ */
+export function packStream(workspace, paths) {
+  // Each path is a name, never an option, and a folder brings only itself: the list names what is packed.
+  const tar = spawn('tar', ['-c', '-f', '-', '-C', workspace, '--null', '--verbatim-files-from', '--no-recursion', '-T', '-'], { stdio: ['pipe', 'pipe', 'pipe'] })
+  let stderr = ''
+  tar.stderr.on('data', (chunk) => {
+    stderr += chunk
+  })
+  const done = new Promise((resolve, reject) => {
+    tar.on('error', reject)
+    tar.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`tar exited with ${code}: ${stderr.slice(0, 500)}`))))
+  })
+  tar.stdin.end(paths.map((rel) => `${rel}\0`).join(''))
+  const stream = tar.stdout.pipe(zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: ZSTD_LEVEL } }))
+  return { stream, done }
+}
+
+/**
+ * Unpacks a tar.zst `body` (a web stream) into `workspace`, with the modes and times it holds,
+ * leaving out `skip` and everything under each of those paths.
+ */
+export async function unpack(body, workspace, skip) {
+  const args = ['-x', '-f', '-', '-C', workspace, '-p', '--no-same-owner']
+  let list = null
+  if (skip.length > 0) {
+    if (skip.some((rel) => rel.includes('\n'))) throw new Error('a path to leave out has a line break')
+    list = path.join(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pack-')), 'skip')
+    await fs.promises.writeFile(list, skip.map((rel) => `${rel}\n`).join(''))
+    args.push('--anchored', '--no-wildcards', '--exclude-from', list)
+  }
+  try {
+    const tar = spawn('tar', args, { stdio: ['pipe', 'ignore', 'pipe'] })
+    let stderr = ''
+    tar.stderr.on('data', (chunk) => {
+      stderr += chunk
+    })
+    const exited = new Promise((resolve, reject) => {
+      tar.on('error', reject)
+      tar.on('close', resolve)
+    })
+    await pipeline(Readable.fromWeb(body), zlib.createZstdDecompress(), tar.stdin)
+    const code = await exited
+    if (code !== 0) throw new Error(`tar exited with ${code}: ${stderr.slice(0, 500)}`)
+  } finally {
+    if (list) await fs.promises.rm(path.dirname(list), { recursive: true, force: true })
+  }
+}

@@ -430,7 +430,10 @@ function storage() {
       return { toArray: () => rows, rowsWritten }
     },
   }
-  return { sql, transactionSync: <T>(run: () => T) => db.transaction(run)() }
+  // The object's key-value storage, synchronous as the SQLite-backed one is.
+  const values = new Map<string, unknown>()
+  const kv = { get: (key: string) => values.get(key), put: (key: string, value: unknown) => void values.set(key, value), delete: (key: string) => values.delete(key) }
+  return { sql, kv, transactionSync: <T>(run: () => T) => db.transaction(run)() }
 }
 
 /** An agent's object with the real saved workspace over R2 in memory; `running`: its agent is up. */
@@ -1431,5 +1434,114 @@ describe("SavedWorkspace saving a container's file that is too large for one put
     expect(r2.staged()).toEqual([])
     expect(r2.text('media/launch.mp4')).toBe('the final cut of the launch video')
     expect(r2.metadata('media/launch.mp4')).toEqual({ mode: '600' })
+  })
+})
+
+describe('AgentDurableObject and the pack of its workspace', () => {
+  const GENERATION = '00000000-0000-4000-8000-000000000001'
+  const PACKS = `agents/${OBJECT}/pack/`
+  type Internals = { onContainerExit(outcome: string): void; restoreWorkspace(): Promise<boolean>; storeLock: Promise<unknown> }
+  const internalsOf = (object: AgentDurableObject) => object as unknown as Internals
+  const kvOf = (ctx: object) => (ctx as { storage: { kv: { get(key: string): unknown; put(key: string, value: unknown): void } } }).storage.kv
+  /** An agent whose container is up and stores a pack as it stops. */
+  const stopping = () => {
+    const agent = runningAgent(false)
+    const waited: Array<Promise<unknown>> = []
+    const container = { running: true }
+    Object.assign(agent.ctx, { container, waitUntil: (work: Promise<unknown>) => void waited.push(work) })
+    agent.r2.seed(`${GENERATION}.tar.zst`, 'the pack', undefined, { prefix: PACKS })
+    agent.r2.seed(`${GENERATION}.json`, '{"entries":[]}', undefined, { prefix: PACKS })
+    return { ...agent, container, waited }
+  }
+
+  it('stores and serves a pack beside the files, and serves no other name there', async () => {
+    const { r2 } = runningAgent(false)
+    const serve = (req: Request) => serveWorkspaceRequest(req, { WORKSPACES: r2.bucket } as unknown as Env, OBJECT)
+
+    expect((await serve(request(`/pack/${GENERATION}.tar.zst`, { method: 'PUT', body: 'the pack' }))).status).toBe(204)
+
+    expect(await (await serve(request(`/pack/${GENERATION}.tar.zst`))).text()).toBe('the pack')
+    expect((await serve(request('/pack/notes.tar.zst'))).status).toBe(404)
+    expect(r2.bucket.keys()).toEqual([`${PACKS}${GENERATION}.tar.zst`])
+  })
+
+  it("makes a sealed pack the next start's once the container has exited cleanly", async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = stopping()
+    await agent.object.sealPack(GENERATION, ['media/launch.mp4'])
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+
+    agent.container.running = false
+    internalsOf(agent.object).onContainerExit('code 0')
+
+    expect(kvOf(agent.ctx).get('workspace-pack')).toEqual({ generation: GENERATION, changed: ['media/launch.mp4'] })
+  })
+
+  it('drops a sealed pack when the container did not exit cleanly: it may have saved more after it', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = stopping()
+    await agent.object.sealPack(GENERATION, [])
+
+    agent.container.running = false
+    internalsOf(agent.object).onContainerExit('Error: exit code 137')
+    await Promise.all(agent.waited)
+
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+    expect(agent.r2.bucket.keys().filter((key) => key.startsWith(PACKS))).toEqual([])
+  })
+
+  it('refuses a seal from a container that is gone', async () => {
+    const agent = runningAgent(false)
+
+    await expect(agent.object.sealPack(GENERATION, [])).rejects.toThrow('is not running')
+  })
+
+  it('names each path changed while the agent sleeps, so the next start reads it from the store', async () => {
+    const agent = runningAgent(false)
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: [] })
+
+    await agent.object.storedWrite('notes.md', new TextEncoder().encode('# Notes v2'))
+    await agent.object.storedRemove('reports')
+    await agent.object.storedWrite('notes.md', new TextEncoder().encode('# Notes v3'))
+
+    expect(kvOf(agent.ctx).get('workspace-pack')).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports'] })
+  })
+
+  it('restores from the pack with the changed paths as the store holds them now, and takes a pack only once', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = runningAgent(false)
+    agent.r2.seed('notes.md', '# Notes v2', { mode: '644' }, { version: 'v9' })
+    agent.r2.seed('AGENTS.md', 'Answer in one sentence.')
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: ['notes.md', 'reports'] })
+    const asked: string[] = []
+    let sent: unknown
+    Object.assign(agent.object, {
+      containerFetch: listingContainer(agent.object, async (req: Request) => {
+        asked.push(new URL(req.url).pathname)
+        if (new URL(req.url).pathname === '/restore-pack') sent = await req.json()
+        return new Response('restored')
+      }),
+    })
+
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+
+    expect(asked).toEqual(['/restore-pack'])
+    expect(sent).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports'], files: [{ path: 'notes.md', size: 10, mode: 0o644, kind: 'file', version: 'v9' }] })
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+    // The next start has no pack: it copies the files one by one.
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+    expect(asked).toEqual(['/restore-pack', '/restore'])
+  })
+
+  it('answers false and reports it when the restore from the pack fails, so the start goes on with a fresh container', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const agent = runningAgent(false)
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: [] })
+    Object.assign(agent.object, { containerFetch: async () => new Response('tar exited with 2', { status: 500 }) })
+
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(false)
+
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ tags: { component: 'agent-object', operation: 'restore-pack' } }))
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
   })
 })

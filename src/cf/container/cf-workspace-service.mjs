@@ -5,11 +5,12 @@
 // file at its path, reached at the store (http://workspace.internal, served in the Worker).
 // cf-workspace-server.mjs runs this in the container; nothing here starts by itself, so a test can run it
 // on a folder and a store of its own.
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { inPool, inQueue, scan, seen, seenFolder, seenLink, unchanged, watchTree } from './workspace-scan.mjs'
+import { PACK_FILE_MAX_BYTES, packManifest, packStream, unpack } from './workspace-pack.mjs'
 
 // Top-level folders that are rebuilt, not kept.
 const EXCLUDED = new Set(['.bun-cache'])
@@ -40,15 +41,21 @@ const parent = (rel) => rel.slice(0, Math.max(rel.lastIndexOf('/'), 0))
  * `workspace` is the folder restored and saved, `store` the origin its files go to.
  * `launch` starts the agent and returns its process, and `exit` ends this one. A test passes its
  * own `fetch` as the store and a short `batchMs`. `mountCold` shows files in the workspace without
- * copying them (cold-files.mjs).
+ * copying them (cold-files.mjs). `packFileMax`: the largest file a pack holds (workspace-pack.mjs).
  */
-export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, launch, exit, mountCold, fetch = globalThis.fetch, batchMs = BATCH_MS }) {
+export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, launch, exit, mountCold, fetch = globalThis.fetch, batchMs = BATCH_MS, packFileMax = PACK_FILE_MAX_BYTES }) {
   let agent = null
   // Set once the container is told to stop: the agent's exit then waits for the last changes to be saved.
   let stopping = false
   let flushChanges = async () => {}
   let saveAll = async () => ({ stored: 0, removed: 0 })
+  // Runs `work` once the save that is running has ended, with no save beside it.
+  let inSaveTurn = (work) => work()
   let stopWatching = () => {}
+  // Set when this start restored the workspace from a pack: once the agent is launched, the pack's
+  // files are checked against the store (checkPack), and `packCheck` says what that found.
+  let restoredFromPack = false
+  let packCheck = null
   // path -> what the store holds there, as this container restored or last saved it
   // (workspace-scan.mjs seen*), with the `version` of its object when the store said it.
   const saved = new Map()
@@ -148,6 +155,87 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       cold.add(entry.path)
       remember(entry.path, { ...seen(otherMode || otherTime ? await fs.promises.stat(abs) : shown), version: entry.version })
     })
+  }
+
+  async function fetchOk(url, what) {
+    const response = await fetch(url)
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error(`${what}: ${response.status}`)
+    }
+    return response
+  }
+
+  /**
+   * Restores the workspace from the pack `generation` instead of file by file. `changed` names the
+   * paths whose saved entries changed since the pack was made, and `files` are the saved entries at
+   * and under them now: those come from the store, not from the pack. A file the pack left out
+   * stays in the store (cold), and so does a changed file too large for a pack.
+   */
+  async function restoreFromPack({ generation, changed, files }) {
+    const manifest = await (await fetchOk(`${STORE}/pack/${generation}.json`, 'reading the pack manifest')).json()
+    const isChanged = (rel) => changed.some((p) => rel === p || rel.startsWith(`${p}/`))
+    const entries = manifest.entries.filter((entry) => !isChanged(entry.path))
+    const leave = [
+      ...entries.filter((entry) => entry.kind === 'file' && !entry.packed),
+      ...files.filter((file) => (file.kind ?? 'file') === 'file' && file.size > packFileMax),
+    ]
+    const left = new Set(leave.map((file) => file.path))
+    // The mount comes first: what is unpacked then lands on the local disk above it.
+    if (leave.length) await keepCold(leave)
+    const pack = await fetchOk(`${STORE}/pack/${generation}.tar.zst`, 'reading the pack')
+    await unpack(pack.body, WORKSPACE, changed)
+    await inPool(entries.filter((entry) => entry.packed), async (entry) => {
+      const version = entry.version ? { version: entry.version } : {}
+      if (entry.kind === 'dir') return remember(entry.path, { ...seenFolder(entry.mode), ...version })
+      if (entry.kind === 'symlink') return remember(entry.path, { ...seenLink(entry.target), ...version })
+      remember(entry.path, { ...seen(await fs.promises.lstat(path.join(WORKSPACE, entry.path))), ...version })
+    }, START_PARALLEL)
+    const fromStore = files.filter((file) => !left.has(file.path))
+    const missing = await restore(fromStore)
+    restoredFromPack = true
+    return { unpacked: entries.filter((entry) => entry.packed).length, fromStore: fromStore.length - missing.length, cold: leave.length, missing }
+  }
+
+  /**
+   * After the last save of a stop: packs the files on the disk (packManifest), stores the pack and
+   * its manifest, then tells the agent's object, which makes it the current pack once this
+   * container has exited cleanly. Anything that fails leaves the next start on the slow way.
+   */
+  async function packAndSeal() {
+    const generation = randomUUID()
+    const { entries, stale } = packManifest(saved, cold, EXCLUDED, packFileMax)
+    const { stream, done } = packStream(WORKSPACE, entries.filter((entry) => entry.packed).map((entry) => entry.path))
+    const stored = await fetch(`${STORE}/pack/${generation}.tar.zst`, { method: 'PUT', body: Readable.toWeb(stream), duplex: 'half' })
+    await stored.body?.cancel()
+    if (!stored.ok) throw new Error(`storing the pack: ${stored.status}`)
+    await done
+    const manifest = await fetch(`${STORE}/pack/${generation}.json`, { method: 'PUT', body: JSON.stringify({ entries }) })
+    await manifest.body?.cancel()
+    if (!manifest.ok) throw new Error(`storing the pack manifest: ${manifest.status}`)
+    const sealed = await fetch(`${STORE}/pack/seal`, { method: 'POST', body: JSON.stringify({ generation, stale }) })
+    await sealed.body?.cancel()
+    if (!sealed.ok) throw new Error(`sealing the pack: ${sealed.status}`)
+    console.log(`[cf-workspace-server] packed ${entries.length} entries as ${generation}`)
+  }
+
+  /**
+   * Compares the entries a pack restored with the store's listing, in a turn of the saves. They
+   * should match: a difference is reported, and the store stays what the workspace is.
+   */
+  async function checkPack() {
+    const stored = new Map()
+    for (const object of await listSaved()) stored.set(object.key.endsWith('/') ? object.key.slice(0, -1) : object.key, object.version)
+    const differences = []
+    for (const [key, version] of stored) {
+      if (EXCLUDED.has(key.split('/')[0])) continue
+      const entry = saved.get(key)
+      if (!entry) differences.push({ key, found: 'only in the store' })
+      else if (entry.version && entry.version !== version) differences.push({ key, found: 'another version in the store' })
+    }
+    for (const [key, entry] of saved) if (entry.version && !stored.has(key)) differences.push({ key, found: 'not in the store' })
+    packCheck = { checked: stored.size, differences: differences.length, sample: differences.slice(0, 20) }
+    if (differences.length) console.error(`[cf-workspace-server] the restored pack differs from the store at ${differences.length} paths:`, JSON.stringify(differences.slice(0, 20)))
   }
 
   // A cold file's object is the one at its path: a folder there has a key of its own.
@@ -533,6 +621,11 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     }
     // The whole workspace, after the batch that is being saved: a change no event named is saved
     // too. It fails while a change is still not saved, so that no stop follows it.
+    inSaveTurn = (work) => {
+      const turn = saving.then(work)
+      saving = turn.catch(() => {})
+      return turn
+    }
     saveAll = () => {
       const all = saving.then(() => saveFully(['']).catch((error) => {
         for (const rel of error.unsaved ?? []) mark(rel)
@@ -577,7 +670,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     return path.join(WORKSPACE, rel)
   }
 
-  /** The server's requests: /state, /list, /restore, /save, /launch and /append. */
+  /** The server's requests: /state, /list, /restore, /restore-pack, /pack-check, /save, /launch and /append. */
   async function handle(req, res) {
     const route = `${req.method} ${new URL(req.url, 'http://local').pathname}`
     try {
@@ -600,6 +693,15 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
         return end(res, 200, `restored ${hot.length - missing.length} files${cold.length ? `; kept ${cold.length} in the store` : ''}${missing.length ? `; left out ${missing.length} whose bytes are missing` : ''}`)
       }
 
+      if (route === 'POST /restore-pack') {
+        if (agent) return end(res, 409, 'the agent is already running')
+        const { unpacked, fromStore, cold: kept, missing } = await restoreFromPack(await readJson(req))
+        if (missing.length) console.error(`[workspace] restored without ${missing.length} files whose bytes are missing: ${missing.join(', ')}`)
+        return end(res, 200, `unpacked ${unpacked} entries; restored ${fromStore} from the store; kept ${kept} in the store`)
+      }
+
+      if (route === 'GET /pack-check') return json(res, packCheck)
+
       // Before launch, /workspace is not (yet) the agent's: saving it could replace a good one.
       if (route === 'POST /save') {
         if (!agent) return end(res, 409, 'the agent has not been launched')
@@ -621,6 +723,9 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
               .finally(() => exit(code ?? 1))
           })
           flushChanges = saveChanges()
+          if (restoredFromPack) {
+            inSaveTurn(checkPack).catch((error) => console.error('[cf-workspace-server] checking the pack against the store failed:', error))
+          }
         }
         return end(res, 200, 'launched')
       }
@@ -664,7 +769,11 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     const saveAndExit = () => {
       // The save gets the time a large file needs, but a store that never answers does not keep the container up.
       setTimeout(() => exit(1), LAST_SAVE_MS).unref()
-      flushChanges().then(() => exit(0), (error) => {
+      flushChanges().then(async () => {
+        // Everything is saved: a pack made now is what the store holds. A failed pack is only a slower next start.
+        await packAndSeal().catch((error) => console.error('[cf-workspace-server] packing the workspace failed; the next start copies its files one by one:', error))
+        exit(0)
+      }, (error) => {
         console.error('[cf-workspace-server] saving the last changes failed:', error)
         exit(1)
       })
