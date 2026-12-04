@@ -202,6 +202,12 @@ RUN npm run build
 # ---- runtime ----
 FROM base AS runtime
 
+# The container's init: start.sh runs the server under tini, which reaps the
+# processes orphaned in the container. Here rather than in base's package
+# list so adding it leaves base's layers, the browser's among them, as they were.
+RUN apt-get update && apt-get install -y --no-install-recommends tini \
+    && rm -rf /var/lib/apt/lists/*
+
 # Copy package files
 COPY --chown=claude:claude package*.json ./
 
