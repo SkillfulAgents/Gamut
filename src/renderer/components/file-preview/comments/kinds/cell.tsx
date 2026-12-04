@@ -21,12 +21,20 @@ export interface CellSurface {
   cellAt: (row: number, col: number) => CellRef | undefined
 }
 
-function cellUnder({ grid, cellAt }: CellSurface, at: PointerAt): CellAnchor | null {
-  const td = at.target.closest('[data-comment-cell]')
+function cellOf({ grid, cellAt }: CellSurface, el: Element): CellAnchor | null {
+  const td = el.closest('[data-comment-cell]')
   if (!td || !grid.current?.contains(td)) return null
   const [row, col] = (td.getAttribute('data-comment-cell') ?? '').split(':').map(Number)
   const cell = cellAt(row, col)
   return cell ? { kind: 'cell', cell } : null
+}
+
+const cellUnder = (surface: CellSurface, at: PointerAt) => cellOf(surface, at.target)
+
+function cellClicked(surface: CellSurface, at: PointerAt): CellAnchor | null {
+  // A link's click is the link's. A drag that selects text to copy ends with a click too: the selection's chip comments instead.
+  if (at.target.closest('a[href]') || at.target.ownerDocument.getSelection()?.isCollapsed === false) return null
+  return cellUnder(surface, at)
 }
 
 function CellMarker({ numbers, isOpen }: MarkerProps<CellAnchor, CellSurface>) {
@@ -45,8 +53,14 @@ function CellMarker({ numbers, isOpen }: MarkerProps<CellAnchor, CellSurface>) {
 }
 
 export const cellKind: AnchorKindSpec<CellAnchor, CellSurface> = {
-  fromClick: cellUnder,
+  fromClick: cellClicked,
   fromMouse: cellUnder,
+  // Text in one cell. A selection across cells is only for copying.
+  fromSelection: (surface, { range }) => {
+    const node = range.commonAncestorContainer
+    const el = node instanceof Element ? node : node.parentElement
+    return el ? cellOf(surface, el) : null
+  },
   describe: ({ cell: { row, col, column, value } }) => {
     // The 1-based column position keeps duplicate header names unambiguous.
     const ref = `${row}:${column} (col ${col + 1}`

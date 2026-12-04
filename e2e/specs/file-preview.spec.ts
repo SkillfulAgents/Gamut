@@ -1,6 +1,6 @@
 import * as fs from 'fs'
 import * as path from 'path'
-import { test, expect } from '@playwright/test'
+import { test, expect, type Locator } from '@playwright/test'
 import { AppPage } from '../pages/app.page'
 import { AgentPage } from '../pages/agent.page'
 import { SessionPage } from '../pages/session.page'
@@ -515,6 +515,58 @@ test.describe('File Preview', () => {
     await expect(csv.getByRole('columnheader', { name: 'Email' })).not.toBeVisible()
     await csv.getByRole('button', { name: 'Table' }).click()
     await expect(csv.getByRole('columnheader', { name: 'Email' })).toBeVisible()
+  })
+
+  test('links URLs in CSV cells and leaves cell text selectable to copy', async ({ page }) => {
+    await agentPage.createAgent(`CsvSelect ${Date.now()}`)
+    const agentSlug = await getLatestAgentSlug(page)
+    seedWorkspaceFile(agentSlug, 'output/data.csv', 'Name,Site\nSalon NV,https://www.salonnvhair.com/\n')
+
+    await sessionPage.sendMessage('deliver csv')
+    await sessionPage.waitForResponse(15000)
+    await getDeliveredFileRow(page, 'data.csv').first().click()
+    const csv = page.getByTestId('csv-renderer')
+    await expect(csv).toBeVisible({ timeout: 10000 })
+
+    const link = csv.getByRole('link', { name: 'https://www.salonnvhair.com/' })
+    await expect(link).toHaveAttribute('href', 'https://www.salonnvhair.com/')
+    await expect(link).toHaveAttribute('target', '_blank')
+
+    // Drag across each value: the text is selected, no comment box opens, and the link is not followed.
+    const overlay = page.locator('[data-comment-overlay]')
+    // The drawer slides in: read a box once it has stopped moving.
+    const settledBox = async (target: Locator) => {
+      let last = ''
+      await expect.poll(async () => {
+        const box = JSON.stringify(await target.boundingBox())
+        const still = box === last
+        last = box
+        return still
+      }).toBe(true)
+      return (await target.boundingBox())!
+    }
+    const dragAcross = async (box: { x: number; y: number; width: number; height: number }) => {
+      const y = box.y + box.height / 2
+      await page.mouse.move(box.x + 1, y)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width / 2, y, { steps: 5 })
+      await page.mouse.move(box.x + box.width - 1, y, { steps: 5 })
+      await page.mouse.up()
+    }
+    const selected = () => page.evaluate(() => window.getSelection()?.toString() ?? '')
+
+    await dragAcross(await settledBox(csv.getByText('Salon NV', { exact: true })))
+    await expect.poll(selected).toBe('Salon NV')
+    await expect(page.getByPlaceholder('Add your comment...')).toHaveCount(0)
+    // The selection offers a comment the way a text file does, without taking it.
+    await expect(overlay.getByRole('button', { name: 'Comment' })).toBeVisible()
+
+    await page.keyboard.press('Escape')
+    const pages = page.context().pages().length
+    await dragAcross(await settledBox(link))
+    await expect.poll(selected).toBe('https://www.salonnvhair.com/')
+    await expect(page.getByPlaceholder('Add your comment...')).toHaveCount(0)
+    expect(page.context().pages()).toHaveLength(pages)
   })
 
   test('pins a comment to a CSV cell and focuses feedback in a narrow composer without sending', async ({ page }) => {
