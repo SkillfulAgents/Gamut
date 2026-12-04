@@ -2,6 +2,7 @@ import { listAgents } from '@shared/lib/services/agent-service'
 import { readStoredAgentPreferences } from '@shared/lib/services/agent-preferences-service'
 import { deleteSessionRecords } from '@shared/lib/services/session-deletion'
 import { listSessionIdsWithPendingWakes } from '@shared/lib/services/scheduled-task-service'
+import { deleteTriggerSkipsBefore } from '@shared/lib/services/webhook-trigger-service'
 import type { AgentOperations } from '@shared/lib/agent-actor'
 import { getSettings } from '@shared/lib/config/settings'
 import { background } from '@shared/lib/background'
@@ -76,11 +77,19 @@ class SessionAutoDeleteMonitor implements Service {
     inactiveDays: number
   ): Promise<void> {
     const agentSlug = actor.slug
+    const cutoff = Date.now() - inactiveDays * 86_400_000
+
+    // A skipped trigger run is a run that never became a session; it is kept as long as one.
+    try {
+      await deleteTriggerSkipsBefore(agentSlug, new Date(cutoff))
+    } catch (error) {
+      console.error(`[SessionAutoDeleteMonitor] Failed to delete old skipped trigger runs for ${agentSlug}:`, error)
+    }
+
     const sessions = await actor.sessions.list()
     if (sessions.length === 0) return
 
     const metadata = await actor.sessions.readMetadata()
-    const cutoff = Date.now() - inactiveDays * 86_400_000
     // A long-sleeping session can be inactive far past the cutoff by design —
     // deleting it would silently destroy the very session its wake resumes.
     const pendingWakeSessionIds = await listSessionIdsWithPendingWakes(agentSlug)
