@@ -143,7 +143,7 @@ installVolumeStop(app, {
   drain: drainVolumeUploads,
   finish: finishVolumeStop,
   // New sessions render the new drive list, so a process warmed with the old one goes.
-  sync: async (volumes) => { if (await syncVolumes(volumes)) await sessionManager.discardPrewarmed('drives changed'); },
+  sync: async (volumes, leave) => { if (await syncVolumes(volumes, leave)) await sessionManager.discardPrewarmed('drives changed'); },
   mountedIds: mountedVolumeIds,
 });
 
