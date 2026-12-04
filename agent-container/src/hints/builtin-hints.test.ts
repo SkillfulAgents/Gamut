@@ -13,8 +13,9 @@ const wrote = (file_path: string): HintEventInput => ({ event: 'PostToolUse', to
 const edited = (file_path: string): HintEventInput => ({ event: 'PostToolUse', toolName: 'Edit', toolInput: { file_path } })
 const before = (toolName: string, toolInput: Record<string, unknown> = {}): HintEventInput => ({ event: 'PreToolUse', toolName, toolInput })
 const after = (toolName: string, toolInput: Record<string, unknown> = {}): HintEventInput => ({ event: 'PostToolUse', toolName, toolInput })
+const submitted = (prompt: string): HintEventInput => ({ event: 'UserPromptSubmit', prompt })
 
-// Every row lists the exact hints a call triggers. A new hint that also fires on another hint's example
+// Every row lists the exact hints an event triggers. A new hint that also fires on another hint's example
 // fails here, so its author decides whether both should fire.
 const CASES: Array<[string, HintEventInput, string[]]> = [
   ['agent-browser command', bash('agent-browser open https://example.com'), ['agent-browser-bash']],
@@ -43,6 +44,13 @@ const CASES: Array<[string, HintEventInput, string[]]> = [
   ['agent-browser and uv run in one command', bash('agent-browser snapshot && uv run report.py'), ['agent-browser-bash', 'uv-run-env-file']],
   ['inspect webhook events', before('mcp__user-input__inspect_webhook_events', { trigger_id: 'wt_lunch1' }), ['inspect-webhook-events']],
   ['list triggers', before('mcp__user-input__list_triggers'), []],
+  ['user supplies the inbox to clean', submitted('Please help me clean up my email inbox.\nme@example.com'), ['mailbox-provider-mx']],
+  ['connect a work email address', submitted('Connect my work email: me+work@example.co.uk'), ['mailbox-provider-mx']],
+  ['look for a sender in an inbox', submitted('Search my inbox for mail from sam@example.com'), []],
+  ['send a link to a recipient', submitted('Send the link to sam@example.com'), []],
+  ['connect another service using an email address', submitted('Connect Slack using sam@example.com'), []],
+  ['mailbox connection search', after('mcp__user-input__search_connection_options', { search: 'email' }), ['mailbox-provider-mx']],
+  ['email marketing connection search', after('mcp__user-input__search_connection_options', { search: 'email marketing' }), []],
   ['supabase SQL', before('mcp__supabase__execute_sql', { project_id: 'abc', query: 'select id from public.orders limit 5' }), ['supabase-check-columns']],
   ['supabase list tables', before('mcp__supabase__list_tables', { project_id: 'abc' }), []],
   ['after a sign-in step', after('mcp__user-input__request_login', { message: 'Sign in to MockMail.', fields: [] }), ['sign-in-verify-way']],
