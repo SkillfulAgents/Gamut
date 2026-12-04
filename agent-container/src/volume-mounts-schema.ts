@@ -17,6 +17,9 @@ export const volumesEnvSchema = z.array(z.object({
 
 export type ContainerMount = z.infer<typeof volumesEnvSchema>[number];
 
+/** The drives a running container should hold. */
+export const volumeSyncSchema = z.object({ volumes: volumesEnvSchema });
+
 export const volumeRecoveryManifestSchema = z.object({
   version: z.literal(1),
   volumeId: z.string(),

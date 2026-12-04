@@ -110,7 +110,7 @@ routes.patch('/:id', async c => {
 routes.post('/:id/reconnect', async c => {
   const id = c.req.param('id')
   await reconnectLocalVolume(id, await c.req.json(), volumeViewer(c))
-  // An agent that started while the folder couldn't be opened has no mount for it until it restarts.
+  // An agent that started while the folder couldn't be opened mounts it now.
   await afterVolumeChange(id)
   await logAuditEvent({ userId: getCurrentUserId(c), object: 'volume', objectId: id, action: 'updated' })
   return c.json({ success: true })

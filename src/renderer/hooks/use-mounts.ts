@@ -34,7 +34,7 @@ export function useAddMount() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async (data: { agentSlug: string; restart?: boolean; name?: string; visibility?: 'public' | 'private'; onlyNew?: boolean } & (
+    mutationFn: async (data: { agentSlug: string; name?: string; visibility?: 'public' | 'private'; onlyNew?: boolean } & (
       { hostPath: string; volumeId?: never; type?: never; config?: never }
       | { volumeId: string; readOnly?: boolean; hostPath?: never; type?: never; config?: never }
       | (VolumeSource & { volumeId?: never; hostPath?: never })
@@ -46,8 +46,8 @@ export function useAddMount() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data.volumeId
-          ? { volumeId: data.volumeId, readOnly: data.readOnly, restart: data.restart }
-          : { ...volumeConfigSchema.parse(data.type ? { type: data.type, config: data.config } : { type: 'local', config: { path: data.hostPath } }), name: data.name, visibility: data.visibility, onlyNew: data.onlyNew, restart: data.restart }),
+          ? { volumeId: data.volumeId, readOnly: data.readOnly }
+          : { ...volumeConfigSchema.parse(data.type ? { type: data.type, config: data.config } : { type: 'local', config: { path: data.hostPath } }), name: data.name, visibility: data.visibility, onlyNew: data.onlyNew }),
       })
       if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to add drive'))
       // The route adds the attached definition's id and name to the mount's summary, and `unchanged` when the agent already had the source's drive.
@@ -69,9 +69,8 @@ export function useRemoveMount() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async (data: { agentSlug: string; mountId: string; restart?: boolean }) => {
-      const url = `/api/agents/${data.agentSlug}/mounts/${data.mountId}${data.restart ? '?restart=true' : ''}`
-      const res = await apiFetch(url, { method: 'DELETE' })
+    mutationFn: async (data: { agentSlug: string; mountId: string }) => {
+      const res = await apiFetch(`/api/agents/${data.agentSlug}/mounts/${data.mountId}`, { method: 'DELETE' })
       if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to remove drive'))
     },
     onSuccess: () => {
@@ -144,7 +143,7 @@ export function useVolumesManager(agentSlug: string) {
   const restartAgent = useRestartAgent()
   const [operationError, setOperationError] = useState<string | null>(null)
 
-  // The host marks a running agent stale on a drive change, and a stop clears it.
+  // A drive change the running agent could not take marks it stale, and a stop clears it.
   const pendingRestart = canModifyMounts && isAgentRunning && agent?.stale === true
 
   const handleCreateMount = async ({ name, source, visibility }: VolumeSettingsInput) => {

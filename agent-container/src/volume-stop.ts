@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import { withinStopDeadline } from './stop-deadline';
+import { volumeSyncSchema, type ContainerMount } from './volume-mounts-schema';
 
 /** One terminal, bounded preparation. Failure preserves files and continues
  * shutdown; it never refuses a stop or reopens the agent for new work. */
@@ -8,6 +9,8 @@ export function installVolumeStop(app: Hono, dependencies: {
   stopWriters: () => Promise<void>;
   drain: (deadline: number) => Promise<boolean>;
   finish: (drained: boolean) => Promise<{ drained: boolean; recovered: number; recoveryErrors: number }>;
+  sync: (volumes: ContainerMount[]) => Promise<void>;
+  mountedIds: () => string[];
 }, timeoutMs = 15_000): void {
   let preparing: ReturnType<typeof dependencies.finish> | undefined;
   let writers = 0;
@@ -18,6 +21,13 @@ export function installVolumeStop(app: Hono, dependencies: {
     const writes = !browserRpc && !['GET', 'HEAD', 'OPTIONS'].includes(c.req.method);
     if (writes) writers++;
     try { await next(); } finally { if (writes) writers--; }
+  });
+  // A drive change on the host reaches the running agent here. A stop in progress answers 503 above.
+  app.post('/volumes/sync', async c => {
+    const body = volumeSyncSchema.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: 'Invalid drive list' }, 400);
+    await dependencies.sync(body.data.volumes);
+    return c.json({ volumes: dependencies.mountedIds() });
   });
   app.post('/volumes/prepare-stop', async c => {
     if (!dependencies.hasVolumes()) return c.json({ drained: true, recovered: 0, recoveryErrors: 0 });

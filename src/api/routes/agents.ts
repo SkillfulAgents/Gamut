@@ -6989,10 +6989,8 @@ agents.post('/:id/mounts', AgentUser(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     let mount
-    let restart: boolean | undefined
     try {
       const input = addMountSchema.parse(await c.req.json())
-      restart = input.restart
       mount = 'volumeId' in input
         ? await attachMount(agentSlug, input.volumeId, volumeViewer(c), { readOnly: input.readOnly })
         : await addMount(agentSlug, input.type, input.config, volumeViewer(c), { name: input.name, visibility: input.visibility, onlyNew: input.onlyNew })
@@ -7003,7 +7001,7 @@ agents.post('/:id/mounts', AgentUser(), async (c) => {
     }
     const summary = { ...volumeSummary(mount), volumeId: mount.volumeId, volumeName: mount.volumeName, ...('unchanged' in mount ? { unchanged: true } : {}) }
 
-    await afterMountChange(agentSlug, restart)
+    await afterMountChange(agentSlug)
     // A source the agent already had adds no attachment, so no audit row.
     if ('unchanged' in mount) return c.json(summary, 200)
 
@@ -7040,13 +7038,12 @@ agents.delete('/:id/mounts/:mountId', AgentUser(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const mountId = c.req.param('mountId')
-    const restart = c.req.query('restart') === 'true'
 
     if (!(await removeMount(agentSlug, mountId, volumeViewer(c), getAuthorizedAgentRole(c)))) {
       return c.json({ error: 'Drive not found' }, 404)
     }
 
-    await afterMountChange(agentSlug, restart)
+    await afterMountChange(agentSlug)
 
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'mount', objectId: `${agentSlug}/${mountId}`, action: 'deleted' })
     return c.json({ success: true })

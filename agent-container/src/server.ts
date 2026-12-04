@@ -69,7 +69,7 @@ import { browserCommand } from './browser-gate';
 import { forgetInjectedSecrets, redactInjectedSecrets, redactInjectedSecretsDeep, rememberInjectedSecret } from './injected-secrets';
 import { selectActivePageTarget } from './active-page-target';
 import { decodeChromeTargetTitle } from './chrome-target-title';
-import { drainVolumeUploads, finishVolumeStop, mountVolumes, mountedVolumeIds, parseVolumes, unmountVolumes } from './volume-mounts';
+import { drainVolumeUploads, finishVolumeStop, mountVolumes, mountedVolumeIds, parseVolumes, syncVolumes, unmountVolumes } from './volume-mounts';
 import { installVolumeStop } from './volume-stop';
 
 // Global error handlers to prevent crashes from AbortError during interrupts
@@ -142,6 +142,9 @@ installVolumeStop(app, {
   stopWriters: async () => { await Promise.all([dashboardManager.stopAll(), sessionManager.stopAll()]); },
   drain: drainVolumeUploads,
   finish: finishVolumeStop,
+  // New sessions render the new drive list, so a process warmed with the old one goes.
+  sync: async (volumes) => { if (await syncVolumes(volumes)) await sessionManager.discardPrewarmed('drives changed'); },
+  mountedIds: mountedVolumeIds,
 });
 
 app.post('/sessions', async (c) => {

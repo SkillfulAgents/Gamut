@@ -9,6 +9,8 @@ function setup(timeout = 40) {
     stopWriters: vi.fn(async () => {}),
     drain: vi.fn(async () => true),
     finish: vi.fn(async (drained: boolean) => ({ drained, recovered: drained ? 0 : 1, recoveryErrors: 0 })),
+    sync: vi.fn(async () => {}),
+    mountedIds: () => ['v1'],
   };
   const app = new Hono();
   installVolumeStop(app, dependencies, timeout);
@@ -52,5 +54,18 @@ describe('bounded volume stop', () => {
     d.hasVolumes = () => false;
     expect((await app.request('/volumes/prepare-stop', { method: 'POST' })).status).toBe(200);
     expect(d.stopWriters).not.toHaveBeenCalled();
+  });
+
+  it('takes a drive list from the host until a stop begins', async () => {
+    const { app, dependencies: d } = setup();
+    const sync = (body: unknown) => app.request('/volumes/sync', { method: 'POST', body: JSON.stringify(body) });
+    const volumes = [{ volumeId: 'v1', name: 'notes' }];
+    const response = await sync({ volumes });
+    expect(await response.json()).toEqual({ volumes: ['v1'] });
+    expect(d.sync).toHaveBeenCalledExactlyOnceWith([{ ...volumes[0], cacheMode: 'local' }]);
+    expect((await sync({ volumes: [{ volumeId: 'v1', name: '..' }] })).status).toBe(400);
+    await app.request('/volumes/prepare-stop', { method: 'POST' });
+    expect((await sync({ volumes })).status).toBe(503);
+    expect(d.sync).toHaveBeenCalledOnce();
   });
 });

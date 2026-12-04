@@ -248,6 +248,8 @@ export async function waitForUploads(uploads: () => Promise<string[]>, deadline:
 }
 
 export async function drainVolumeUploads(deadline: number): Promise<boolean> {
+  // A sync in flight changes what is mounted: let it land first.
+  await syncing;
   const queues = await Promise.all(mounted.map(({ volumeId }) => {
     let empty = 0;
     return waitForUploads(async () => {
@@ -290,6 +292,32 @@ export async function unmountVolumes(deadline: number): Promise<void> {
   const drained = await drainVolumeUploads(deadline);
   const result = await finishVolumeStop(drained);
   if (!result.drained) console.error('[volumes] Unfinished uploads preserved in the workspace:', result);
+}
+
+let syncing: Promise<unknown> = Promise.resolve();
+
+/**
+ * Mounts each drive in `volumes` the container does not hold yet, and updates what the agent is told about the ones
+ * it holds. Drives already mounted stay as they are. One sync runs at a time. Returns whether anything the agent sees changed.
+ */
+export function syncVolumes(volumes: ContainerMount[]): Promise<boolean> {
+  const run = syncing.then(() => addVolumes(volumes));
+  syncing = run.catch(() => {});
+  return run;
+}
+
+async function addVolumes(volumes: ContainerMount[]): Promise<boolean> {
+  const before = JSON.stringify(mountedDrives());
+  const wanted = new Map(volumes.map((v) => [v.volumeId, v]));
+  mounted = mounted.map((m) => {
+    const want = wanted.get(m.volumeId);
+    return want ? { ...want, rclone: m.rclone, cache: m.cache, index: m.index } : m;
+  });
+  // A folder another mount holds waits for a restart: a failed mount over it would take the other down.
+  const added = await Promise.all(volumes.filter((v) => !mounted.some((m) => m.volumeId === v.volumeId || m.name === v.name)).map(mountVolume));
+  mounted.push(...await Promise.all(added.filter((m): m is NonNullable<typeof m> => m !== undefined)
+    .map(async (m) => ({ ...m, index: await readIndex(path.join(MOUNTS_DIR, m.name)) }))));
+  return JSON.stringify(mountedDrives()) !== before;
 }
 
 export function mountedDrives(): { name: string; path: string; readOnly: boolean; sourceLabel?: string; agentNote?: string }[] {

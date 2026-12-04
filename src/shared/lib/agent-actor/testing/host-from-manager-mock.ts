@@ -48,6 +48,7 @@ const PER_AGENT_METHODS = [
   'getMissingDrives',
   'isStale',
   'markStale',
+  'syncDrives',
   'keepAlive',
   'noteSessionActivity',
   'lastActivityAt',
