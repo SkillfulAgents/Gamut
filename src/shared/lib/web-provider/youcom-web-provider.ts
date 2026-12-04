@@ -36,6 +36,7 @@ function searchHit(hit: YouComWebHit, news: boolean): WebSearchHit {
     title: hit.title ?? null,
     snippet: hit.contents?.highlights?.join('\n\n') || hit.snippets?.join('\n\n') || hit.description || '',
     ...(Number.isFinite(published) ? { publishedDate: new Date(published).toISOString() } : {}),
+    ...(hit.favicon_url ? { favicon: hit.favicon_url } : {}),
   }
 }
 
