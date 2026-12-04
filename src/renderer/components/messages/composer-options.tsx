@@ -111,6 +111,13 @@ export interface UseComposerOptionsArgs {
    */
   agentKey?: string
   /**
+   * The saved agent whose connections the picker lists: the person's own plus
+   * the one the agent is bound to, which may belong to someone else. Left out
+   * (no agent, or one not created yet) it lists the app's connections. Not
+   * `agentKey`, which may name an agent that does not exist.
+   */
+  agentSlug?: string
+  /**
    * Whether the agent-defaults source has answered (its query settled). Until
    * settings AND this are true, an untouched selection keeps adopting the
    * effective default as the sources stream in; after both, adoption locks so a
@@ -137,7 +144,7 @@ export interface UseComposerOptionsArgs {
 }
 
 export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerOptionsController {
-  const { sessionId, agentKey, agentDefaultsReady = true, followDefaults = false, onlyLlmProviderId, draftKey } = args
+  const { sessionId, agentKey, agentSlug, agentDefaultsReady = true, followDefaults = false, onlyLlmProviderId, draftKey } = args
   const {
     effort: initialEffort,
     speed: initialSpeed,
@@ -165,7 +172,7 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
     draftsStore.update(draftKey, { options: { ...draftsStore.get(draftKey)?.options, ...picks } })
   }, [draftKey, draftsStore])
 
-  const { data: connectionData } = useLlmConnections(agentKey, sessionId, initialLlmProviderId)
+  const { data: connectionData } = useLlmConnections(agentSlug, sessionId, initialLlmProviderId)
   const [llmProviderId, setLlmProviderId] = useState<string | undefined>(kept?.llmProviderId ?? initialLlmProviderId ?? undefined)
   const connectionDirty = useRef(kept?.llmProviderId != null)
   const connections = useMemo(
