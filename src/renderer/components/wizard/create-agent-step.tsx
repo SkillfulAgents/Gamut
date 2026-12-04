@@ -148,6 +148,7 @@ export function CreateAgentStep({
             // Unnamed (a template handoff), the form creates the agent itself.
             onCreate={named ? () => void flow.finish('session') : undefined}
             active={named && stage === 'describe'}
+            onUploadingChange={flow.setUploading}
             onAgentCreated={flow.complete}
             onNavigateAway={onNavigateAway}
             surface={surface}
@@ -215,7 +216,7 @@ export function CreateAgentContinueButton({ flow }: { flow: CreateAgentFlow }) {
   }
   if (flow.stage === 'describe' && flow.named) {
     return (
-      <Button onClick={() => void flow.finish('session')} disabled={flow.saving || flow.addonBusy} data-testid="create-agent-finish">
+      <Button onClick={() => void flow.finish('session')} disabled={flow.saving || flow.addonBusy || flow.uploading} data-testid="create-agent-finish">
         {working('Create')}
       </Button>
     )

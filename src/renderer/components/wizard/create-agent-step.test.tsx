@@ -186,6 +186,14 @@ describe('CreateAgentStep', () => {
     expect(formSubmit).toHaveBeenCalledTimes(2)
   })
 
+  it('holds Create while an attachment uploads', async () => {
+    await toJob()
+    act(() => formProps.current?.onUploadingChange?.(true))
+    expect(screen.getByTestId('create-agent-finish')).toBeDisabled()
+    act(() => formProps.current?.onUploadingChange?.(false))
+    expect(screen.getByTestId('create-agent-finish')).toBeEnabled()
+  })
+
   it('goes back from the job step to add-ons, or by the orb to the name, keeping what was typed and the form mounted', async () => {
     const save = vi.fn(async (_draft: CreationDraft) => {})
     await toJob({ saveOnboardingDraft: save })

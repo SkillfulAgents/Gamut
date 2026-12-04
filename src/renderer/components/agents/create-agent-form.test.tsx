@@ -23,6 +23,7 @@ const mockCreateAgent = {
 const mockUpdateAgent = { mutateAsync: vi.fn() }
 const mockDeleteAgent = { mutateAsync: vi.fn() }
 const mockImportTemplate = vi.fn()
+const mockRenameUntitled = vi.fn()
 const mockCreateSession = {
   mutateAsync: vi.fn().mockResolvedValue({ id: 'session-123', initialMessageUuid: 'srv-msg-uuid' }),
   isPending: false,
@@ -39,6 +40,9 @@ vi.mock('@renderer/hooks/use-agents', () => ({
   useDeleteAgent: () => mockDeleteAgent,
 }))
 
+vi.mock('@renderer/hooks/use-rename-untitled-agent', () => ({
+  useRenameUntitledAgent: () => ({ mutate: mockRenameUntitled }),
+}))
 vi.mock('@renderer/hooks/use-sessions', () => ({
   useCreateSession: () => mockCreateSession,
 }))
@@ -113,6 +117,10 @@ const mockComposer = {
   handleSubmit: vi.fn(),
   voiceInput: { isRecording: false, error: null, clearError: vi.fn() },
   isUploading: false,
+  uploadsInFlight: false,
+  mountDialog: { open: false, onChoice: vi.fn() },
+  retryAttachment: vi.fn(),
+  addFiles: vi.fn(),
 }
 
 let capturedComposerOptions: {
@@ -254,7 +262,7 @@ describe('CreateAgentForm', () => {
       mockComposer.message = ''
     })
 
-    it('leaves Create to the host, which points at the field for an empty job and sends a typed one', async () => {
+    it('leaves Create to the host, which points at the field for an empty job and sends attachments alone or a typed one', async () => {
       const submitRef: { current: (() => Promise<void>) | null } = { current: null }
       renderWithProviders(<CreateAgentForm namedFlow existingAgent={agent} submitRef={submitRef} />)
       expect(screen.queryByTestId('create-agent-submit')).toBeNull()
@@ -263,9 +271,18 @@ describe('CreateAgentForm', () => {
       expect(mockComposer.handleSubmit).not.toHaveBeenCalled()
       expect(screen.getByTestId('create-agent-prompt')).toHaveFocus()
 
+      // A job of attachments alone is a job.
+      Object.assign(mockComposer, { attachments: [{ id: 'report' }] })
+      try {
+        await act(async () => { await submitRef.current?.() })
+      } finally {
+        Object.assign(mockComposer, { attachments: [] })
+      }
+      expect(mockComposer.handleSubmit).toHaveBeenCalledTimes(1)
+
       mockComposer.message = 'Watch our support inbox'
       await act(async () => { await submitRef.current?.() })
-      expect(mockComposer.handleSubmit).toHaveBeenCalledTimes(1)
+      expect(mockComposer.handleSubmit).toHaveBeenCalledTimes(2)
     })
 
     it('hands Cmd+Enter to the host\'s Create, which sends it through the same checks', () => {
@@ -309,8 +326,22 @@ describe('CreateAgentForm', () => {
     expect(order).toEqual(['handed over', 'opened'])
   })
 
-  it('does not offer file attachments', () => {
+  it('offers attachments only once the agent exists, and tells the host while they upload', () => {
     renderWithProviders(<CreateAgentForm />)
     expect(screen.queryByRole('button', { name: 'Add files' })).toBeNull()
+
+    const onUploadingChange = vi.fn()
+    mockComposer.uploadsInFlight = true
+    let unmount: () => void
+    try {
+      ({ unmount } = renderWithProviders(<CreateAgentForm namedFlow existingAgent={{ slug: 'scout', displaySlug: 'scout-id' }} onUploadingChange={onUploadingChange} />))
+    } finally {
+      mockComposer.uploadsInFlight = false
+    }
+    expect(screen.getByRole('button', { name: 'Add files' })).toBeInTheDocument()
+    expect(onUploadingChange).toHaveBeenLastCalledWith(true)
+    // Gone, the form holds nothing up.
+    unmount()
+    expect(onUploadingChange).toHaveBeenLastCalledWith(false)
   })
 })
