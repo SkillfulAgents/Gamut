@@ -82,12 +82,13 @@ export function BrowserActivityLog({ sessionId, agentSlug }: BrowserActivityLogP
   )
 
   // Extract browser tool calls from all sources, deduplicated and in message order
-  const flatItems = useMemo(() => {
+  const { flatItems, laterCounts } = useMemo(() => {
     const seen = new Set<string>()
     const items: FlatItem[] = []
 
     const extractBrowserTools = (msgs: ApiMessageOrBoundary[] | undefined) => {
-      if (!msgs) return
+      const before = items.length
+      if (!msgs) return 0
       for (const msg of msgs) {
         if (msg.type !== 'assistant') continue
         const apiMsg = msg as ApiMessage
@@ -98,23 +99,26 @@ export function BrowserActivityLog({ sessionId, agentSlug }: BrowserActivityLogP
           }
         }
       }
+      return items.length - before
     }
 
     // Process main messages first (they're in chronological order)
     extractBrowserTools(messages)
 
     // Then add any browser tools from subagents that aren't already included
-    for (const transcript of transcripts) {
-      extractBrowserTools(transcript)
-    }
+    const counts = transcripts.map((transcript) => extractBrowserTools(transcript))
+    // For each subagent: the entries shown from it and every subagent after it.
+    const later: number[] = []
+    for (let i = counts.length - 1, sum = 0; i >= 0; i--) later[i] = sum += counts[i]
 
-    return items.slice(-MAX_ENTRIES)
+    return { flatItems: items.slice(-MAX_ENTRIES), laterCounts: later }
   }, [messages, transcripts])
 
-  // Earlier activity can still fit under the cap only while the log is short of it.
-  const olderTranscripts = flatItems.length < MAX_ENTRIES
-    ? subagentIds.map((subId) => subagentTranscripts[subId]).filter((transcript) => transcript?.hasOlder)
-    : []
+  // A subagent's older page lands just before its loaded entries, so it still
+  // shows while fewer than the cap come from it and the subagents after it.
+  const olderTranscripts = subagentIds
+    .map((subId, i) => (laterCounts[i] < MAX_ENTRIES ? subagentTranscripts[subId] : undefined))
+    .filter((transcript) => transcript?.hasOlder)
   const showEarlier = () => {
     for (const transcript of olderTranscripts) void transcript?.fetchOlder()
   }
@@ -242,7 +246,11 @@ function SubagentTranscriptWatcher({ sessionId, agentSlug, subagentId, onChange 
     onChange(subagentId, reported.current)
   }, [data, hasOlder, fetchOlder, stableFetchOlder, subagentId, onChange])
 
-  useLayoutEffect(() => () => onChange(subagentId, undefined), [subagentId, onChange])
+  // Forget what was reported too: a remount with the same data must report it again.
+  useLayoutEffect(() => () => {
+    reported.current = undefined
+    onChange(subagentId, undefined)
+  }, [subagentId, onChange])
 
   return null
 }

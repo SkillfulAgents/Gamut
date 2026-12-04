@@ -5,6 +5,7 @@
 // answers every fetch with freshly parsed objects, as the network does, so a
 // row that skips a re-render here does so because the query layer kept its
 // tool call's identity, not because a mock handed the same object back.
+import { StrictMode } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -386,6 +387,45 @@ describe('BrowserActivityLog renders', () => {
 
     await waitFor(() => expect(rowLabels().some((label) => label?.includes('sub-early'))).toBe(true))
     expect(screen.queryByText('Show earlier activity')).toBeNull()
+  })
+
+  it('offers a subagent\'s earlier call that displaces the oldest of 80 main-agent calls', async () => {
+    server.messages = [
+      ...Array.from({ length: 80 }, (_, i) => assistant(`m-${i}`, [browserCall(`main-${i}`)])),
+      task('m-task', 'sub-1'),
+    ]
+    server.olderSubagents['sub-1'] = [assistant('s-0', [browserCall('sub-early')])]
+    server.subagents['sub-1'] = [assistant('s-1', [{ id: 'r', name: 'Read', input: { marker: 'r' } }])]
+    await mount()
+    await waitFor(() => expect(rows()).toHaveLength(80))
+
+    const showEarlier = await screen.findByText('Show earlier activity')
+    await act(async () => {
+      fireEvent.click(showEarlier)
+    })
+
+    await waitFor(() => expect(rowLabels().at(-1)).toContain('sub-early'))
+    expect(rowLabels()[0]).toContain('main-1')
+    expect(screen.queryByText('Show earlier activity')).toBeNull()
+  })
+
+  it('shows cached subagent activity again when the drawer reopens under Strict Mode', async () => {
+    server.messages = [task('m-task', 'sub-1')]
+    server.subagents['sub-1'] = [assistant('s-0', [browserCall('sub-0')])]
+    const tree = () => (
+      <StrictMode>
+        <QueryClientProvider client={queryClient}>
+          <BrowserActivityLog sessionId={sessionId} agentSlug={AGENT} />
+        </QueryClientProvider>
+      </StrictMode>
+    )
+    const first = render(tree())
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    first.unmount()
+
+    render(tree())
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(screen.queryByText('No browser activity yet')).toBeNull()
   })
 
   it('shows a subagent\'s streaming browser tool, renders only that row per input delta, and scrolls once', async () => {

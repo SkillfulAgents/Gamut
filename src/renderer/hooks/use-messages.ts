@@ -51,6 +51,8 @@ interface MessagesDelta {
   messages: ApiMessageOrBoundary[]
   anchor: string | null
   resync?: true
+  /** The anchor lies before the server's bounded tail; the transcript may be unchanged. */
+  beyondTail?: true
 }
 
 /** Full-page cadence while deltas are in use: periodic drift repair (deletions
@@ -144,7 +146,9 @@ export function messagesQueryFn(queryClient: QueryClient, queryKey: QueryKey, ur
         return { ...body, fetchedFullAt: Date.now() }
       }
       if (body.resync) {
-        sawResync = true
+        // Only a rewrite invalidates the older pages already loaded; an anchor
+        // the bounded tail could not reach just needs the trailing page again.
+        if (!body.beyondTail) sawResync = true
       } else {
         const merged = mergeDeltaMessages(cached.messages, body.messages)
         if (merged) {
