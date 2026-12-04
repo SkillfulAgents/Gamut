@@ -115,8 +115,13 @@ export class SavedWorkspace {
     return this.bucket.get(this.packs + name)
   }
 
-  async dropPack(generation: string): Promise<void> {
-    await this.bucket.delete([`${this.packs}${generation}.tar.zst`, `${this.packs}${generation}.json`])
+  /** Removes every pack and manifest but those of `keep`. */
+  async dropPacksExcept(keep: string | null): Promise<void> {
+    const keys: string[] = []
+    for await (const page of this.pages(this.packs)) {
+      for (const object of page.objects) if (!keep || !object.key.startsWith(`${this.packs}${keep}.`)) keys.push(object.key)
+    }
+    for (let i = 0; i < keys.length; i += DELETE_BATCH) await this.bucket.delete(keys.slice(i, i + DELETE_BATCH))
   }
 
   /** The saved entries at `rel` and under it, as a restore sends them to the container. */

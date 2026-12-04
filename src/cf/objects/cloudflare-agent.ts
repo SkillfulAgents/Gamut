@@ -44,8 +44,12 @@ const WORKSPACE_SERVER = ['/opt/gamut/cloudflare/cf-workspace-start.sh']
 // How often a boot checks whether a port in the starting container answers, and for how long.
 const PORT_POLL_MS = 50
 const PORT_WAIT_MS = 120_000
-// How long a stop waits for the container to exit after asking it to.
+// How long a start waits for a container it destroyed to exit.
 const EXIT_WAIT_MS = 30_000
+// How long a stop waits for the container to exit after asking it to: the container's own limits
+// (container/cf-workspace-service.mjs) for the agent's exit (10 s) and the last save and pack
+// (5 min), with a margin. A start or a write in the meantime waits for the stop.
+const STOP_WAIT_MS = 6 * 60_000
 // How long a failed start waits for its container to say where it ran, for the report.
 const LOCATION_WAIT_MS = 2_000
 // How often and how far apart a container is asked whether it launched the agent, before its silence counts as no answer.
@@ -105,12 +109,10 @@ const WORKSPACE_SERVER_THREADPOOL = '128'
 const JOBS_TABLE = 'workspace_jobs'
 const JOBS_SCHEMA = `CREATE TABLE IF NOT EXISTS ${JOBS_TABLE} (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, version TEXT, staged TEXT, target TEXT, target_version TEXT)`
 // The workspace's pack (container/workspace-pack.mjs): the one the next start may restore from, with
-// the paths changed in the saved files since it was made; the one a container stored on its way out,
-// which becomes current only once it has exited cleanly; and the one the last start took, removed
-// once a newer one is current.
+// the paths changed in the saved files since it was made; and the one a container stored on its way
+// out, which becomes current only once it has exited cleanly.
 const PACK_KEY = 'workspace-pack'
 const PACK_PENDING_KEY = 'workspace-pack-pending'
-const PACK_TAKEN_KEY = 'workspace-pack-taken'
 // Past this many changed paths a pack saves too little: the next start copies the files one by one.
 const PACK_CHANGED_MAX = 500
 // The container's requests for a pack and its manifest, by generation.
@@ -542,7 +544,7 @@ export class AgentDurableObject extends DurableObject<Env> {
     this.launched = false
     await this.stop()
     // The exiting container still answers /state as launched, so wait until it is gone.
-    await this.containerExit()
+    await this.containerExit(STOP_WAIT_MS)
     await this.cancelIdleCheck()
   }
 
@@ -552,10 +554,10 @@ export class AgentDurableObject extends DurableObject<Env> {
     await this.cancelIdleCheck()
   }
 
-  // Settles when the watched container exits, or at once when none is watched; gives up after EXIT_WAIT_MS.
-  private async containerExit(): Promise<void> {
+  // Settles when the watched container exits, or at once when none is watched; gives up after `waitMs`.
+  private async containerExit(waitMs = EXIT_WAIT_MS): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([this.watching, new Promise((resolve) => { timer = setTimeout(resolve, EXIT_WAIT_MS) })])
+    await Promise.race([this.watching, new Promise((resolve) => { timer = setTimeout(resolve, waitMs) })])
     clearTimeout(timer)
   }
 
@@ -661,7 +663,7 @@ export class AgentDurableObject extends DurableObject<Env> {
       })
       this.jobsTable = false
       // The purge removed the packs with everything else the agent saved.
-      for (const key of [PACK_KEY, PACK_PENDING_KEY, PACK_TAKEN_KEY]) this.ctx.storage.kv.delete(key)
+      for (const key of [PACK_KEY, PACK_PENDING_KEY]) this.ctx.storage.kv.delete(key)
       const { dropObjectSessionIndex } = await import('../lib/object-session-index-storage')
       dropObjectSessionIndex(this.sessionIndexSql())
     })
@@ -845,11 +847,12 @@ export class AgentDurableObject extends DurableObject<Env> {
   private async restoreWorkspace(): Promise<boolean> {
     // The new container reads no file yet, so the jobs the last one left run first.
     await this.runJobs()
+    // A seal this container did not make: its container's exit was never seen, and the files saved since are not in it.
+    this.ctx.storage.kv.delete(PACK_PENDING_KEY)
     // A pack is taken once: from here this container may change the saved files, which the pack would not show.
     const pack = this.ctx.storage.kv.get<PackRecord>(PACK_KEY)
     if (pack) {
       this.ctx.storage.kv.delete(PACK_KEY)
-      this.ctx.storage.kv.put(PACK_TAKEN_KEY, pack.generation)
       try {
         const files = (await inPool(pack.changed, (rel) => this.workspace.entriesAt(rel), 6)).flat()
         const response = await this.containerFetch(new Request('http://container/restore-pack', { method: 'POST', body: JSON.stringify({ generation: pack.generation, changed: pack.changed, files }) }), WORKSPACE_SERVER_PORT)
@@ -911,22 +914,18 @@ export class AgentDurableObject extends DurableObject<Env> {
   }
 
   /**
-   * On the container's exit: after a clean one, the pack it stored is the next start's, and the
-   * one this start took is removed. Any other exit leaves no pack: what that container saved after
-   * its pack (if any) would not be in it.
+   * On the container's exit: after a clean one, the pack it stored is the next start's. Any other
+   * exit leaves no pack: what that container saved after its pack (if any) would not be in it.
+   * Every other pack is removed: the one this start took, and any a failed stop left unsealed. The
+   * container that sealed is the one exiting, so no start is reading a pack meanwhile.
    */
   private settlePack(clean: boolean): void {
     const pending = this.ctx.storage.kv.get<PackRecord>(PACK_PENDING_KEY)
-    const taken = this.ctx.storage.kv.get<string>(PACK_TAKEN_KEY)
+    if (!pending) return
     this.ctx.storage.kv.delete(PACK_PENDING_KEY)
-    const dropped = [pending && !clean ? pending.generation : null, clean && pending && taken ? taken : null].filter((generation): generation is string => generation !== null)
-    if (pending && clean) {
-      this.ctx.storage.kv.put(PACK_KEY, pending)
-      this.ctx.storage.kv.delete(PACK_TAKEN_KEY)
-    }
-    for (const generation of dropped) {
-      this.ctx.waitUntil(this.workspace.dropPack(generation).catch((error: unknown) => console.error(`[AgentDurableObject ${this.agentName()}] removing pack ${generation} failed:`, error)))
-    }
+    if (clean) this.ctx.storage.kv.put(PACK_KEY, pending)
+    const current = this.ctx.storage.kv.get<PackRecord>(PACK_KEY)?.generation ?? null
+    void this.workspace.dropPacksExcept(current).catch((error: unknown) => console.error(`[AgentDurableObject ${this.agentName()}] removing old packs failed:`, error))
   }
 
   /** A change of the saved files at `rel` while the agent sleeps: the next start reads it from the store, not the pack. */
@@ -935,7 +934,6 @@ export class AgentDurableObject extends DurableObject<Env> {
     if (!pack || pack.changed.includes(rel)) return
     if (pack.changed.length >= PACK_CHANGED_MAX) {
       this.ctx.storage.kv.delete(PACK_KEY)
-      this.ctx.storage.kv.put(PACK_TAKEN_KEY, pack.generation)
       return
     }
     this.ctx.storage.kv.put(PACK_KEY, { ...pack, changed: [...pack.changed, rel] })

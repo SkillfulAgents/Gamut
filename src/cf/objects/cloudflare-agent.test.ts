@@ -322,6 +322,27 @@ describe('AgentDurableObject stop', () => {
     expect(calls).toEqual(['save', 'stop', 'cancelIdleCheck', 'stopped'])
   })
 
+  it('waits past half a minute for a container that still saves and packs its workspace', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { object, calls, internals } = agent(true)
+      let exit: () => void = () => {}
+      internals.watching = new Promise<void>((resolve) => {
+        exit = resolve
+      })
+
+      const stopped = object.stopAgent().then(() => calls.push('stopped'))
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(calls).toEqual(['save', 'stop'])
+      exit()
+      await stopped
+
+      expect(calls).toEqual(['save', 'stop', 'cancelIdleCheck', 'stopped'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('drops the container of an agent being deleted without saving its workspace', async () => {
     const { object, calls, internals } = agent(true)
     internals.containerUp = async () => true
@@ -1446,13 +1467,13 @@ describe('AgentDurableObject and the pack of its workspace', () => {
   /** An agent whose container is up and stores a pack as it stops. */
   const stopping = () => {
     const agent = runningAgent(false)
-    const waited: Array<Promise<unknown>> = []
     const container = { running: true }
-    Object.assign(agent.ctx, { container, waitUntil: (work: Promise<unknown>) => void waited.push(work) })
+    Object.assign(agent.ctx, { container })
     agent.r2.seed(`${GENERATION}.tar.zst`, 'the pack', undefined, { prefix: PACKS })
     agent.r2.seed(`${GENERATION}.json`, '{"entries":[]}', undefined, { prefix: PACKS })
-    return { ...agent, container, waited }
+    return { ...agent, container }
   }
+  const packKeys = (r2: { bucket: { keys(): string[] } }) => r2.bucket.keys().filter((key) => key.startsWith(PACKS)).sort()
 
   it('stores and serves a pack beside the files, and serves no other name there', async () => {
     const { r2 } = runningAgent(false)
@@ -1477,6 +1498,34 @@ describe('AgentDurableObject and the pack of its workspace', () => {
     expect(kvOf(agent.ctx).get('workspace-pack')).toEqual({ generation: GENERATION, changed: ['media/launch.mp4'] })
   })
 
+  it('removes every other pack once a newer one is current: the one the start took, and one a failed stop never sealed', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = stopping()
+    const NEWER = '00000000-0000-4000-8000-000000000002'
+    agent.r2.seed(`${NEWER}.tar.zst`, 'the newer pack', undefined, { prefix: PACKS })
+    agent.r2.seed(`${NEWER}.json`, '{"entries":[]}', undefined, { prefix: PACKS })
+    agent.r2.seed('00000000-0000-4000-8000-000000000003.tar.zst', 'a pack never sealed', undefined, { prefix: PACKS })
+    await agent.object.sealPack(NEWER, [])
+
+    agent.container.running = false
+    internalsOf(agent.object).onContainerExit('code 0')
+
+    await vi.waitFor(() => expect(packKeys(agent.r2)).toEqual([`${PACKS}${NEWER}.json`, `${PACKS}${NEWER}.tar.zst`]))
+  })
+
+  it('forgets at a start a seal whose exit no instance saw, so a later clean exit does not make it current', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = stopping()
+    await agent.object.sealPack(GENERATION, [])
+    // The object restarts before that container exits, so no instance sees the exit. The next start copies the files one by one.
+    Object.assign(agent.object, { containerFetch: listingContainer(agent.object, async () => new Response('restored')) })
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+
+    internalsOf(agent.object).onContainerExit('code 0')
+
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+  })
+
   it('drops a sealed pack when the container did not exit cleanly: it may have saved more after it', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const agent = stopping()
@@ -1484,10 +1533,9 @@ describe('AgentDurableObject and the pack of its workspace', () => {
 
     agent.container.running = false
     internalsOf(agent.object).onContainerExit('Error: exit code 137')
-    await Promise.all(agent.waited)
 
     expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
-    expect(agent.r2.bucket.keys().filter((key) => key.startsWith(PACKS))).toEqual([])
+    await vi.waitFor(() => expect(packKeys(agent.r2)).toEqual([]))
   })
 
   it('refuses a seal from a container that is gone', async () => {
