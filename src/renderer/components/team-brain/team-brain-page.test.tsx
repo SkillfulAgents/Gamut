@@ -23,6 +23,11 @@ const { app, user } = vi.hoisted(() => ({
     /** Agents whose sessions Team Brain reads: what an earlier Start chat gave. */
     reads: new Set<string>(),
     drives: 0,
+    /** The org's Gamut drives, and what each attach was given. */
+    gamutDrives: [] as Array<{ id: string; name: string }>,
+    mounted: [] as Array<Record<string, unknown>>,
+    mountFailsOnce: false,
+    folderName: null as string | null,
     /** The next claim is answered as another admin's set-up would be: stale, with theirs saved. */
     otherAdmin: null as TeamBrainSetup | null,
     /** Another window records its own agent just before this one does. */
@@ -121,6 +126,13 @@ function claimRoute(method: string, url: string, body: Record<string, unknown>) 
 /** The app's own routes the set-up calls. */
 function appRoute(method: string, url: string, body: Record<string, unknown>) {
   let match: RegExpMatchArray | null
+  if (url.startsWith('/api/volume-types/platform/folders')) {
+    if (method === 'GET') return answer(200, { folders: app.gamutDrives })
+    const made = { id: 'vol_00000000-0000-0000-0000-0000000000aa', name: String(body.name) }
+    app.calls.push(`create gamut ${made.name}`)
+    app.gamutDrives = [made, ...app.gamutDrives]
+    return answer(200, { folder: made })
+  }
   if ((match = url.match(/^\/api\/volume-definitions\/([^/]+)\/agents$/))) {
     const attached = app.attached.get(match[1])
     if (!attached) return answer(404, { error: 'Drive not found' })
@@ -200,7 +212,9 @@ vi.mock('@renderer/hooks/use-mounts', () => ({
     refetch: app.recheck,
   }),
   useAddMount: () => ({
-    mutateAsync: async ({ agentSlug }: { agentSlug: string }) => {
+    mutateAsync: async ({ agentSlug, ...mount }: { agentSlug: string } & Record<string, unknown>) => {
+      if (app.mountFailsOnce) { app.mountFailsOnce = false; throw new Error('Could not attach the drive') }
+      app.mounted.push(mount)
       const volumeId = `vol${++app.drives}`
       app.calls.push(`make drive ${volumeId}`)
       app.attached.set(volumeId, new Set([agentSlug]))
@@ -228,9 +242,10 @@ vi.mock('./team-brain-overview', () => ({ TeamBrainOverview: ({ agent }: { agent
 // The drive's own set-up, reduced to its save.
 vi.mock('@renderer/components/volumes/volume-setup-registry', async (importOriginal) => {
   const { volumeSetupRegistry } = await importOriginal<typeof import('@renderer/components/volumes/volume-setup-registry')>()
+  // Like the real one, it fills the drive's name from the folder picked.
   const Setup = ({ initialDetails, onSubmit, error }: VolumeSetupProps) => (
     <>
-      <button type="button" data-testid="drive-save" onClick={() => void onSubmit(DRIVE, initialDetails)}>Save</button>
+      <button type="button" data-testid="drive-save" onClick={() => void onSubmit(DRIVE, { ...initialDetails, name: app.folderName ?? initialDetails.name })}>Save</button>
       {error && <p role="alert">{error}</p>}
     </>
   )
@@ -269,6 +284,7 @@ beforeEach(() => {
   resetTeamBrainState()
   Object.assign(app, {
     calls: [], agents: [agent('writer'), agent('planner')], setup: null, existing: new Set(), attached: new Map(), reads: new Set(), drives: 0,
+    gamutDrives: [], mounted: [], mountFailsOnce: false, folderName: null,
     otherAdmin: null, otherWindowAgent: null, finishedElsewhere: false, readyFails: false,
     instructions: '- **Brain location:** `{{brain_path}}`\n- **Maintenance schedule:** `{{schedule}}`',
     health: 'ok', pollFailed: false, skillsets: [{ id: DEFAULT_PUBLIC_SKILLSET.id }], skillsetsFailed: false,
@@ -290,6 +306,63 @@ async function saveDrive(clicker: ReturnType<typeof userEvent.setup>, opener = '
   await clicker.click(screen.getByTestId('team-brain-next'))
   await clicker.click(screen.getByTestId('drive-save'))
 }
+
+/** Choose Gamut drive, the default home, and go on to its screen. */
+async function openGamutDrive(clicker: ReturnType<typeof userEvent.setup>) {
+  await clicker.click(await screen.findByTestId('team-brain-start'))
+  await clicker.click(screen.getByTestId('team-brain-location-platform'))
+  await clicker.click(screen.getByTestId('team-brain-next'))
+  return screen.findByLabelText('New drive name')
+}
+
+describe('Team Brain on a Gamut drive', () => {
+  it('makes a new Gamut drive only after the claim and the agent, right before attaching it', async () => {
+    const clicker = userEvent.setup()
+    render(<TeamBrainPage />)
+    await openGamutDrive(clicker)
+    await clicker.click(screen.getByTestId('team-brain-drive-submit'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'agents'))
+    expect(made()).toEqual(['claim', 'install', 'record agent team-brain', 'create gamut Team Brain', 'make drive vol1', 'record drive vol1'])
+    expect(app.mounted).toEqual([expect.objectContaining({ type: 'platform', config: { volumeId: 'vol_00000000-0000-0000-0000-0000000000aa' }, name: 'Team Brain' })])
+  })
+
+  it('retries with the drive it already made when attaching it failed', async () => {
+    app.mountFailsOnce = true
+    const clicker = userEvent.setup()
+    render(<TeamBrainPage />)
+    await openGamutDrive(clicker)
+    await clicker.click(screen.getByTestId('team-brain-drive-submit'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not attach the drive')
+    // The name stays as asked, and the drive set-up made under it is listed now, so the button offers it.
+    expect(screen.getByLabelText('New drive name')).toHaveValue('Team Brain')
+    expect(screen.getByTestId('team-brain-drive-submit')).toHaveTextContent('Use drive')
+    await clicker.click(screen.getByTestId('team-brain-drive-submit'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'agents'))
+    expect(made().filter((call) => call.startsWith('create gamut'))).toEqual(['create gamut Team Brain'])
+    expect(app.mounted).toEqual([expect.objectContaining({ config: { volumeId: 'vol_00000000-0000-0000-0000-0000000000aa' } })])
+  })
+
+  it('names a drive from another storage Team Brain, whatever folder it picked', async () => {
+    app.folderName = 'Sales/Marketing'
+    const clicker = userEvent.setup()
+    render(<TeamBrainPage />)
+    await saveDrive(clicker)
+    await waitFor(() => expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'agents'))
+    expect(app.mounted).toEqual([expect.objectContaining({ type: 'googledrive', name: 'Team Brain' })])
+  })
+
+  it('uses a picked Gamut drive and makes none', async () => {
+    app.gamutDrives = [{ id: 'vol_00000000-0000-0000-0000-0000000000bb', name: 'Company Brain' }]
+    const clicker = userEvent.setup()
+    render(<TeamBrainPage />)
+    await openGamutDrive(clicker)
+    await clicker.click(screen.getByRole('radio', { name: 'Company Brain' }))
+    await clicker.click(screen.getByTestId('team-brain-drive-submit'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'agents'))
+    expect(made()).toEqual(['claim', 'install', 'record agent team-brain', 'make drive vol1', 'record drive vol1'])
+    expect(app.mounted).toEqual([expect.objectContaining({ config: { volumeId: 'vol_00000000-0000-0000-0000-0000000000bb' }, name: 'Team Brain' })])
+  })
+})
 
 describe('TeamBrainPage', () => {
   it('shows nothing while the agents load, so a reload never flashes the pitch before the home page', () => {

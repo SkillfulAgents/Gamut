@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { z } from 'zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { useOnboarding } from '@renderer/context/onboarding-context'
@@ -23,6 +24,7 @@ import { setTeamBrainReach, useGiveTeamBrain, useTakeTeamBrain } from './use-tea
 import { useStartOnboardingSession } from './use-start-onboarding-session'
 import { useAddSkillset } from './use-skillsets'
 import { useSaveVolumeDefinition } from './use-volume-definitions'
+import { useCreateVolumeFolder } from './use-volume-folders'
 
 const TEAM_BRAIN_TEMPLATE_PATH = 'agents/team-brain/'
 const SETUP_KEY = ['team-brain-setup']
@@ -80,6 +82,10 @@ async function removeDrive(volumeId: string): Promise<void> {
   await call(`/api/volume-definitions/${id}`, { method: 'DELETE' }, 'Could not remove the Team Brain drive')
 }
 
+/** A Gamut drive set-up still has to make: its name. */
+export const newGamutDriveSchema = z.object({ create: z.string().min(1) })
+export type NewGamutDrive = { type: 'platform' } & z.infer<typeof newGamutDriveSchema>
+
 /**
  * Team Brain set-up for the page that hosts the window. The page runs it
  * through the app's own routes, as any agent and drive are made; the server
@@ -101,6 +107,7 @@ export function useTeamBrainSetup() {
   const { data: agents } = useAgents()
   const install = useInstallAgentFromSkillset()
   const addMount = useAddMount()
+  const createGamutDrive = useCreateVolumeFolder({ type: 'platform', label: 'Gamut drive' })
   const giveTeamBrain = useGiveTeamBrain()
   const takeTeamBrain = useTakeTeamBrain()
   const saveVolume = useSaveVolumeDefinition()
@@ -192,7 +199,7 @@ export function useTeamBrainSetup() {
    * made. A set-up that has them already keeps its agent, and a new drive replaces its drive. False when the window now
    * shows another set-up instead.
    */
-  const prepare = async (source: VolumeSource, details: VolumeDetails): Promise<boolean> => {
+  const prepare = async (source: VolumeSource | NewGamutDrive, details: VolumeDetails): Promise<boolean> => {
     if (!template) throw new Error('The Team Brain template is not available yet. Try again in a moment.')
     try {
       // Claimed first: a tab closed from here on leaves a set-up to resume, not an agent and a drive no one knows of.
@@ -226,7 +233,9 @@ export function useTeamBrainSetup() {
         showView(current)
         await removeDrive(old)
       }
-      const mount = await addMount.mutateAsync({ agentSlug: slug, ...source, name: details.name, visibility: details.visibility, onlyNew: true })
+      // A new Gamut drive is made only now, claimed and with its agent, so a set-up that fails earlier makes none.
+      const drive: VolumeSource = 'create' in source ? { type: 'platform', config: { volumeId: (await createGamutDrive.mutateAsync({ query: {}, name: source.create })).id } } : source
+      const mount = await addMount.mutateAsync({ agentSlug: slug, ...drive, name: details.name, visibility: details.visibility, onlyNew: true })
       try {
         // Saving the drive is step 1 done: Resume opens past it.
         current = await send<TeamBrainSetupView>('PATCH', '', { setupId, drive: { volumeId: mount.volumeId, location: source.type, replaces: null }, step: 'agents' })
