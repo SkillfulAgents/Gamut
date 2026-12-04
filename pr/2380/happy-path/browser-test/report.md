@@ -1,0 +1,8 @@
+[TEST_FAIL]
+[REASON] Sent the "Open a browser and go to https://example.com. Tell me the page title." prompt to agent QA-20261204-202955-rw6q and checked that the reply mentions "Example Domain". The reply did, so the failure is a UI bug, not a functional one.
+[BUG_FOUND] Pressing Enter in the agent home composer did not send the message. The text stayed in the input, no turn appeared, and the Send button stayed enabled. Clicking Send worked. The composer placeholder says "Press cmd+enter to send", but the session composer shows "↵ Send", so the send-shortcut hint is inconsistent between the two views. Expected: Enter sends, or the placeholder matches the real shortcut. Actual: Enter did nothing and the hint contradicts the session view.
+[STEP] Step 1: Navigated to http://localhost:47891 — home page loaded (title "Gamut") with the sidebar listing QA-20261204-202955-rw6q and QA-20261204-202954-aevc. Screenshot taken.
+[STEP] Step 2: Clicked QA-20261204-202955-rw6q in the sidebar — agent page opened at /agents/qa-20261204-202955-rw6q-mv61cseu85 with the composer visible. Screenshot taken.
+[STEP] Step 3: Typed the prompt and pressed Enter — message was not sent (see BUG_FOUND). Clicked the Send button — message sent, a new session "Browser Page Title Check" started, and tool call cards appeared ("ToolSearch", then "Open Browser → https://example.com"). Screenshots taken.
+[STEP] Step 4: Waited up to 180 seconds for "Example Domain" — the text appeared and the wait returned. The turn showed "Worked for 10s · 3 tool calls · 165,049 tokens" and the agent status changed to idle.
+[STEP] Step 5: Verified the response — the agent replied "The page title is "Example Domain". The browser is closed now." The required text is present. Screenshot taken.
