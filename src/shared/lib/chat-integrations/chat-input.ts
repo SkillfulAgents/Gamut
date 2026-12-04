@@ -8,7 +8,7 @@ import { agents } from '../agent-actor'
 import { captureException } from '../error-reporting'
 import { chunksOf } from '../agent-actor/jsonl-files'
 import { heicUploadAsJpeg } from '@/api/routes/heic-jpeg'
-const MAX_FILE_DOWNLOAD_SIZE = 50 * 1024 * 1024
+export const MAX_FILE_DOWNLOAD_SIZE = 50 * 1024 * 1024
 type FetchAttachment = (url: string) => Promise<Response>
 const reportError = (err: unknown, operation: string, extra?: Record<string, unknown>, level?: 'error' | 'warning') =>
   captureException(err, { tags: { component: 'chat-integration', operation }, extra, level })

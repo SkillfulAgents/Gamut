@@ -3,7 +3,8 @@ import type { ChatAgentIntegration, IncomingMessage, ToolOutcome } from './chat-
 import type { AgentIntegrationRecord } from '../agent-integrations/types'
 import type { SessionActivity } from '../types/agent'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
-import { agents, WorkspaceFileError, workspaceBasename } from '../agent-actor'
+import { agents, readWorkspaceFile, WorkspaceFileError, workspaceBasename } from '../agent-actor'
+import { MAX_FILE_DOWNLOAD_SIZE } from './chat-input'
 import { NoImageError, segments, type ChatSegment, type VisualSegment } from './chat-visuals'
 import { getToolDefinition, getToolPresentation } from '@shared/lib/tools/registry'
 import { formatToolName } from '@shared/lib/tools/types'
@@ -670,14 +671,14 @@ async function sendDeliveredFile(
     // filePath is a workspace path as the agent wrote it (`/workspace/output.png`).
     // The actor keeps it inside the workspace: a path that would leave it —
     // through `..` or a link — is refused (status 400) before anything is read.
-    const fileData = await (await agents.require(managed.integration.agentSlug)).files.getDoc(filePath)
+    const fileData = await readWorkspaceFile((await agents.require(managed.integration.agentSlug)).files, filePath, MAX_FILE_DOWNLOAD_SIZE)
     if (fileData === null) {
       // Benign: the file isn't host-visible (e.g. a not-yet-flushed write across
       // the VM file-share). The text fallback below still reaches the user, so
       // don't page Sentry.
       console.error('[ChatAgentIntegration] Delivered file not found:', filePath)
     } else {
-      await managed.connector.sendFile(managed.chatId, Buffer.from(fileData), workspaceBasename(filePath), description, { workspacePath: filePath })
+      await managed.connector.sendFile(managed.chatId, fileData, workspaceBasename(filePath), description, { workspacePath: filePath })
       managed.connector.messagePosted(managed.chatId)
       return
     }

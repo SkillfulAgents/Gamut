@@ -261,8 +261,7 @@ export function createCloudflareFileOps(callContainer: ContainerFetch, sleeping:
     // As a local readSized: the range is cut at the size, a range past the end is empty, and size stays the whole file's.
     async readSized(path, options) {
       const rel = normalizeWorkspacePath(path)
-      const range = options?.range
-      if (!range) return contentStream(rel)
+      const range = options?.range ?? { start: 0, end: Infinity }
       const size = await fileSize(rel)
       const start = Math.max(0, range.start)
       const end = Math.min(range.end, size - 1)

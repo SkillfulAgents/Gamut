@@ -1399,6 +1399,27 @@ describe('deliver_file delivery', () => {
     expect(mock.sentMessages.length).toBe(0)
   })
 
+  it('does not send a file over the chat limit', async () => {
+    const fs = await import('fs')
+    const path = await import('path')
+    const big = path.join(workspaceDir, 'big.zip')
+    fs.writeFileSync(big, '')
+    fs.truncateSync(big, 50 * 1024 * 1024 + 1)
+    const { LocalFileOps } = await import('@shared/lib/agent-actor/local-file-ops')
+    const wholeRead = vi.spyOn(LocalFileOps.prototype, 'getDoc')
+
+    await processSSEEvent(managed, {
+      type: 'tool_result_ready',
+      toolName: DELIVER,
+      toolUseId: 't1',
+      filePath: '/workspace/big.zip',
+      isError: false,
+    })
+
+    expect(getMock(managed).sentFiles.length).toBe(0)
+    expect(wholeRead).not.toHaveBeenCalled()
+  })
+
   it('falls back to a text message (no throw) when a success result points at a missing host file', async () => {
     // Success result but the file isn't host-visible (benign ENOENT) — graceful fallback.
     await processSSEEvent(managed, {
