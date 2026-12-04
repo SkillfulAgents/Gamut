@@ -12,7 +12,7 @@ import { webFetchTool } from './tools/web/web-fetch'
 import { requestSecretTool } from './tools/request-secret'
 import { requestConnectedAccountTool } from './tools/request-connected-account'
 import { requestIntegrationSetupTool } from './tools/request-integration-setup'
-import { searchConnectionOptionsTool } from './tools/search-connection-options'
+import { registerSearchConnectionOptions } from './tools/search-connection-options'
 import { createRequestRemoteMcpTool, type RemoteMcpInjectionTarget } from './tools/request-remote-mcp'
 import {
   scheduleTaskTool,
@@ -90,11 +90,11 @@ export function createUserInputMcpServer(
   const includeWebhookEndpoints = webhookRelayAvailable()
   const includeComposioTriggers = includeWebhookEndpoints && process.env.COMPOSIO_PLATFORM_MODE === 'true'
 
-  return createSdkMcpServer({
+  const server = createSdkMcpServer({
     name: 'user-input',
     version: '1.0.0',
     tools: [
-      requestSecretTool, requestConnectedAccountTool, searchConnectionOptionsTool,
+      requestSecretTool, requestConnectedAccountTool,
       requestIntegrationSetupTool,
       createRequestRemoteMcpTool(getProcess),
       scheduleTaskTool, scheduleResumeTool, listScheduledTasksTool, updateScheduledTaskTool,
@@ -113,6 +113,8 @@ export function createUserInputMcpServer(
         : []),
     ],
   })
+  registerSearchConnectionOptions(server.instance)
+  return server
 }
 
 /**
