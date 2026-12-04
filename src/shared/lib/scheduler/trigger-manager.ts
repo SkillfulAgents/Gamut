@@ -22,12 +22,14 @@ import {
   getWebhookTriggersByComposioId,
   markTriggerFired,
   markTriggerFailed,
+  recordTriggerSkip,
   resolveTriggerPrincipal,
   getConnectedAccountOwnerUserId,
 } from '@shared/lib/services/webhook-trigger-service'
 import type { WebhookTrigger } from '@shared/lib/services/webhook-trigger-service'
 import { getSecretEnvVars } from '@shared/lib/services/secrets-service'
 import { agentExists } from '@shared/lib/services/agent-service'
+import { checkRunNeeded } from './run-check'
 import {
   getWebhookRelay,
   LOCAL_RELAY_SCOPE,
@@ -38,6 +40,7 @@ import {
 import {
   webhookEnvelopeSchema,
   CUSTOM_WEBHOOK_TRIGGER_TYPE,
+  readableEventBody,
 } from '@shared/lib/services/webhook-endpoint-schema'
 
 /**
@@ -279,10 +282,16 @@ class TriggerManager implements Service {
     return 'accepted'
   }
 
+  /** Run events the decision check skipped, as the trigger would have. Returns the new session id. */
+  rerunSkipped(trigger: WebhookTrigger, events: readonly RelayEvent[]): Promise<string | null> {
+    return this.spawnSessionForTrigger(trigger, events, { decisionCheck: false })
+  }
+
   private async spawnSessionForTrigger(
     trigger: WebhookTrigger,
-    events: readonly RelayEvent[]
-  ): Promise<void> {
+    events: readonly RelayEvent[],
+    { decisionCheck = trigger.decisionCheck }: { decisionCheck?: boolean } = {},
+  ): Promise<string | null> {
     // Attribute to the same user the poller claimed events under: prefer the
     // trigger creator, but fall back to the connected_account owner when the
     // creator has no platform member (SUP-226). If neither resolves to a
@@ -292,20 +301,31 @@ class TriggerManager implements Service {
       (await resolveTriggerPrincipal(trigger))?.userId ??
       trigger.createdByUserId ??
       (await getConnectedAccountOwnerUserId(trigger.connectedAccountId))
-    await runWithOptionalUser(ownerUserId, () => this.spawnSessionInner(trigger, events))
+    return runWithOptionalUser(ownerUserId, () => this.spawnSessionInner(trigger, events, decisionCheck))
   }
 
   private async spawnSessionInner(
     trigger: WebhookTrigger,
-    events: readonly RelayEvent[]
-  ): Promise<void> {
+    events: readonly RelayEvent[],
+    decisionCheck: boolean,
+  ): Promise<string | null> {
     // Verify agent still exists
     if (!(await agentExists(trigger.agentSlug))) {
       console.error(
         `[TriggerManager] Agent ${trigger.agentSlug} no longer exists, marking trigger as failed`
       )
       await markTriggerFailed(trigger.id, 'Agent no longer exists')
-      return
+      return null
+    }
+
+    // Before the container starts, so a skipped run costs nothing beyond the decision.
+    if (decisionCheck) {
+      if (!(await checkRunNeeded(trigger.prompt, events.map((e) => ({ type: e.type, body: readableEventBody(e) }))))) {
+        // The events as delivered, so a rerun starts the same session the trigger would have.
+        await recordTriggerSkip(trigger.id, JSON.stringify(events))
+        console.log(`[TriggerManager] Trigger ${trigger.id} skipped (${events.length} event(s))`)
+        return null
+      }
     }
 
     // Compose prompt with batched payloads
@@ -356,6 +376,7 @@ class TriggerManager implements Service {
       .catch((err) => {
         console.error('[TriggerManager] Failed to trigger notification:', err)
       }), { name: 'trigger-manager.notify-session-started' })
+    return sessionId
   }
 }
 

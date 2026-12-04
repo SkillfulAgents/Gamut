@@ -926,5 +926,15 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1796236426869,
     "hash": "59412ff69a01f325761b417bc6dd098bbe5eb2fa410156f86fae6d00fb635a4c"
+  },
+  {
+    "sql": [
+      "CREATE TABLE `webhook_trigger_skips` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`trigger_id` text NOT NULL,\n\t`skipped_at` integer NOT NULL,\n\t`events` text NOT NULL,\n\tFOREIGN KEY (`trigger_id`) REFERENCES `webhook_triggers`(`id`) ON UPDATE no action ON DELETE cascade\n);\n",
+      "\nCREATE INDEX `webhook_trigger_skips_trigger_skipped_at_idx` ON `webhook_trigger_skips` (`trigger_id`,`skipped_at`);",
+      "\nALTER TABLE `webhook_triggers` ADD `decision_check` integer DEFAULT true NOT NULL;"
+    ],
+    "bps": true,
+    "folderMillis": 1796560000000,
+    "hash": "eeff1eba7f25237494a5ca2e64534cbbd854305be1319c3299de2c276986742c"
   }
 ]

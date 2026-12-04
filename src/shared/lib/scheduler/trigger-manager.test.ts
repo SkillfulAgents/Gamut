@@ -65,6 +65,7 @@ vi.mock('@shared/lib/notifications/notification-manager', () => ({
 const mockGetWebhookTriggersByComposioId = vi.fn()
 const mockMarkTriggerFired = vi.fn().mockResolvedValue(undefined)
 const mockMarkTriggerFailed = vi.fn().mockResolvedValue(undefined)
+const mockRecordTriggerSkip = vi.fn().mockResolvedValue(undefined)
 const mockGetDistinctMemberIds = vi.fn(() => ['sub_test_member'])
 const mockGetSubscribedIds = vi.fn(() => ['ti_abc'])
 const mockResolveTriggerPrincipal =
@@ -75,8 +76,14 @@ vi.mock('@shared/lib/services/webhook-trigger-service', () => ({
   getWebhookTriggersByComposioId: (...args: unknown[]) => mockGetWebhookTriggersByComposioId(...args),
   markTriggerFired: (...args: unknown[]) => mockMarkTriggerFired(...args),
   markTriggerFailed: (...args: unknown[]) => mockMarkTriggerFailed(...args),
+  recordTriggerSkip: (...args: unknown[]) => mockRecordTriggerSkip(...args),
   resolveTriggerPrincipal: (trigger: unknown) => mockResolveTriggerPrincipal(trigger),
   getConnectedAccountOwnerUserId: () => null,
+}))
+
+const mockDecide = vi.fn()
+vi.mock('@shared/lib/decision/decide', () => ({
+  decide: (...args: unknown[]) => mockDecide(...args),
 }))
 
 const mockRegisterSession = vi.fn().mockResolvedValue(undefined)
@@ -471,6 +478,94 @@ describe('TriggerManager', () => {
         }),
       )
       expect(mockRunWithOptionalUser).toHaveBeenCalledWith('owner_user', expect.any(Function))
+      expect(mockCreateSession).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('decision check', () => {
+    const checkedTrigger = {
+      id: 'trigger_1',
+      agentSlug: 'test-agent',
+      composioTriggerId: 'ti_abc',
+      triggerType: 'GMAIL_NEW_EMAIL',
+      prompt: 'Reply to emails from customers. Ignore newsletters.',
+      status: 'active',
+      fireCount: 0,
+      decisionCheck: true,
+    }
+    const newsletter = { subject: 'This week in gardening', from: 'news@example.com' }
+    const newsletterEvent = event('whe_1', 'ti_abc', 'GMAIL_NEW_EMAIL', newsletter)
+
+    function decisionAnswers(run: unknown) {
+      mockDecide.mockResolvedValue({ source: 'decision-model', answers: { run } })
+    }
+
+    it('skips a confident no before the container starts, and records why', async () => {
+      mockGetWebhookTriggersByComposioId.mockResolvedValue([checkedTrigger])
+      decisionAnswers({ type: 'yesno', probability: 0.03 })
+
+      const results = await startAndDeliver([event('whe_1', 'ti_abc', 'GMAIL_NEW_EMAIL', newsletter)])
+
+      expect(mockDecide).toHaveBeenCalledWith(expect.objectContaining({
+        state: {
+          instructions: checkedTrigger.prompt,
+          events: [{ type: 'GMAIL_NEW_EMAIL', body: newsletter }],
+        },
+      }))
+      expect(mockEnsureRunning).not.toHaveBeenCalled()
+      expect(mockCreateSession).not.toHaveBeenCalled()
+      expect(mockMarkTriggerFired).not.toHaveBeenCalled()
+      expect(mockRecordTriggerSkip).toHaveBeenCalledWith('trigger_1', JSON.stringify([newsletterEvent]))
+      expect(results).toEqual(new Map([['whe_1', 'accepted']]))
+    })
+
+    it('runs when the decision is not sure', async () => {
+      mockGetWebhookTriggersByComposioId.mockResolvedValue([checkedTrigger])
+      decisionAnswers({ type: 'yesno', probability: 0.4 })
+
+      await startAndDeliver([event('whe_1', 'ti_abc', 'GMAIL_NEW_EMAIL', newsletter)])
+
+      expect(mockCreateSession).toHaveBeenCalledTimes(1)
+      expect(mockRecordTriggerSkip).not.toHaveBeenCalled()
+    })
+
+    it('runs when the model refuses to answer', async () => {
+      mockGetWebhookTriggersByComposioId.mockResolvedValue([checkedTrigger])
+      decisionAnswers({ type: 'refused' })
+
+      await startAndDeliver([event('whe_1', 'ti_abc', 'GMAIL_NEW_EMAIL', newsletter)])
+
+      expect(mockCreateSession).toHaveBeenCalledTimes(1)
+      expect(mockRecordTriggerSkip).not.toHaveBeenCalled()
+    })
+
+    it('runs when the decision fails', async () => {
+      mockGetWebhookTriggersByComposioId.mockResolvedValue([checkedTrigger])
+      mockDecide.mockRejectedValue(new Error('The summarizer returned no answer'))
+
+      await startAndDeliver([event('whe_1', 'ti_abc', 'GMAIL_NEW_EMAIL', newsletter)])
+
+      expect(mockCreateSession).toHaveBeenCalledTimes(1)
+      expect(mockRecordTriggerSkip).not.toHaveBeenCalled()
+    })
+
+    it('reruns skipped events without asking again', async () => {
+      await triggerManager.start()
+
+      const sessionId = await triggerManager.rerunSkipped(checkedTrigger as never, [newsletterEvent])
+
+      expect(mockDecide).not.toHaveBeenCalled()
+      expect(sessionId).toBe('session_123')
+      expect(mockCreateSession.mock.calls[0][0].initialMessage).toContain('"subject": "This week in gardening"')
+      expect(mockMarkTriggerFired).toHaveBeenCalledWith('trigger_1', 'session_123')
+    })
+
+    it('does not ask when the check is off', async () => {
+      mockGetWebhookTriggersByComposioId.mockResolvedValue([{ ...checkedTrigger, decisionCheck: false }])
+
+      await startAndDeliver([event('whe_1', 'ti_abc', 'GMAIL_NEW_EMAIL', newsletter)])
+
+      expect(mockDecide).not.toHaveBeenCalled()
       expect(mockCreateSession).toHaveBeenCalledTimes(1)
     })
   })
