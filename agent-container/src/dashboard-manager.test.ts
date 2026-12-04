@@ -592,13 +592,60 @@ describe('DashboardManager log stream lifecycle', () => {
       expect(nodeModulesUpToDate(path.join(testDir, slug))).toBe(true)
     })
 
-    it('boot start rebuilds when a source file is newer than dist', async () => {
+    it('boot start serves the old dist at once and rebuilds it in the background when a source is newer', async () => {
       const slug = await scaffoldTemplateDashboard({ distFresh: false })
       const spawns = recordSpawns()
 
-      await manager.startDashboard(slug, { forceInstall: false })
+      const info = await manager.startDashboard(slug, { forceInstall: false })
 
-      expect(spawns.map((s) => s.args)).toEqual([['run', 'start']])
+      expect(info.status).toBe('running')
+      await vi.waitFor(() => expect(spawns.map((s) => s.args)).toEqual([['run', 'serve.js'], ['run', 'build']]))
+      procs[1].exit(0)
+      expect(manager.getDashboardStatus(slug)).toBe('running')
+    })
+
+    it('a background rebuild after a cloud wake installs the build dependencies first', async () => {
+      const slug = await scaffoldTemplateDashboard({ distFresh: false })
+      await fs.promises.rm(path.join(testDir, slug, 'node_modules'), { recursive: true })
+      await fs.promises.mkdir(path.join(testDir, slug, 'node_modules'))
+      const spawns = recordSpawns()
+
+      const info = await manager.startDashboard(slug, { forceInstall: false })
+
+      expect(info.status).toBe('running')
+      await vi.waitFor(() => expect(spawns.map((s) => s.args)).toEqual([
+        ['run', 'serve.js'],
+        ['install', '--network-concurrency=8'],
+        ['run', 'build'],
+      ]))
+    })
+
+    it('a failed background rebuild keeps serving the previous dist', async () => {
+      const slug = await scaffoldTemplateDashboard({ distFresh: false })
+      const spawns = recordSpawns()
+      await manager.startDashboard(slug, { forceInstall: false })
+      await vi.waitFor(() => expect(spawns).toHaveLength(2))
+
+      procs[1].exit(1)
+
+      expect(procs[0].kill).not.toHaveBeenCalled()
+      expect(manager.getDashboardStatus(slug)).toBe('running')
+    })
+
+    it('an agent-initiated start stops a background rebuild before running its own build', async () => {
+      const slug = await scaffoldTemplateDashboard({ distFresh: false })
+      const spawns = recordSpawns()
+      await manager.startDashboard(slug, { forceInstall: false })
+      await vi.waitFor(() => expect(spawns).toHaveLength(2))
+      const rebuild = procs[1]
+
+      await manager.startDashboard(slug)
+
+      expect(rebuild.kill).toHaveBeenCalledWith('SIGTERM')
+      expect(spawns.map((s) => s.args).slice(2)).toEqual([
+        ['install', '--network-concurrency=8'],
+        ['run', 'start'],
+      ])
     })
 
     it('boot start rebuilds when dist is missing', async () => {
