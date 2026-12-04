@@ -73,6 +73,13 @@ export const TEMPLATE_BUILD_AND_SERVE_STARTS: ReadonlySet<string> = new Set([
   'bun run build && bun run serve.js',
 ])
 
+// The react-vite template's build script. Only this one takes Vite's --outDir,
+// so only it rebuilds beside the served dist/ (see rebuildInBackground).
+const TEMPLATE_VITE_BUILD = 'bunx --bun vite build'
+// A background rebuild writes here, then swaps it in for dist/.
+const NEXT_DIST_DIR = '.dist-next'
+const PREVIOUS_DIST_DIR = '.dist-previous'
+
 // Safety bound for the freshness walk; a dashboard tree bigger than this
 // rebuilds rather than risk an incomplete scan.
 const FRESHNESS_WALK_MAX_ENTRIES = 2000
@@ -81,6 +88,8 @@ const FRESHNESS_WALK_MAX_ENTRIES = 2000
 const FRESHNESS_WALK_EXCLUDES = new Set([
   'node_modules',
   'dist',
+  NEXT_DIST_DIR,
+  PREVIOUS_DIST_DIR,
   'dashboard.log',
   SCREENSHOT_FILENAME,
   'bun.lock',
@@ -381,9 +390,12 @@ class DashboardManager {
     // template's Vite build. Sources only change through agent-initiated starts
     // (which pass forceInstall and always run the full start script), so dist/
     // is usually fresh. When it is older than a source, or the freshness walk
-    // cannot tell, the old page stays up while dist/ rebuilds in the background.
-    const skipBuild = !forceInstall && this.hasBuiltTemplateDist(dashboardDir)
-    const rebuildDist = skipBuild && !this.distIsFresh(dashboardDir)
+    // cannot tell, the old page stays up while the template's Vite build
+    // rebuilds it in the background. A changed build script runs the full start.
+    const builtDist = !forceInstall && this.hasBuiltTemplateDist(dashboardDir)
+    const freshDist = builtDist && this.distIsFresh(dashboardDir)
+    const rebuildDist = builtDist && !freshDist && this.buildsWithTemplateVite(dashboardDir)
+    const skipBuild = freshDist || rebuildDist
     // The stock serve.js only imports Node built-ins and a sibling file, so it
     // needs no deps. Cloud VMs wake with an empty node_modules, where this
     // install was the whole wait. An edited serve.js may import packages.
@@ -587,18 +599,34 @@ class DashboardManager {
     return distStamp !== null && sourceStamp !== null && sourceStamp <= distStamp
   }
 
+  private buildsWithTemplateVite(dir: string): boolean {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf-8'))
+      return pkg?.scripts?.build === TEMPLATE_VITE_BUILD
+    } catch {
+      return false
+    }
+  }
+
   /**
-   * Builds a dashboard's dist/ again while its server keeps serving the old
-   * one. serve.js reads dist/ on every request, so the new page shows once the
-   * build has written it; a failed build leaves the old page up.
+   * Builds a dashboard's page again beside the dist/ its server keeps serving,
+   * then swaps the new build in. serve.js reads dist/ on every request, so the
+   * page stays up for the whole build; a failed build leaves the old page up.
    */
   private rebuildInBackground(slug: string, info: DashboardInfo, env: NodeJS.ProcessEnv): void {
     const dir = path.join(ARTIFACTS_DIR, slug)
+    const dist = path.join(dir, 'dist')
+    const next = path.join(dir, NEXT_DIST_DIR)
+    const previous = path.join(dir, PREVIOUS_DIST_DIR)
     const current = () => this.dashboards.get(slug) === info && info.status === 'running'
     void (async () => {
       await this.runBunInstallIfNeeded(dir, info.logStream ?? undefined, false, () => {})
       if (!current()) return
-      const build = spawn('bun', ['run', 'build'], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] })
+      const build = spawn('bun', ['run', 'build', '--outDir', NEXT_DIST_DIR, '--emptyOutDir'], {
+        cwd: dir,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
       info.rebuild = build
       if (info.logStream) {
         build.stdout?.pipe(info.logStream, { end: false })
@@ -608,11 +636,20 @@ class DashboardManager {
         build.on('error', () => resolve(null))
         build.on('close', (exitCode) => resolve(exitCode))
       })
-      if (info.rebuild !== build) return
+      const stopped = info.rebuild !== build
       info.rebuild = null
-      info.logStream?.write(code === 0
-        ? '[DashboardManager] background rebuild done, serving the new dist\n'
-        : `[DashboardManager] background rebuild failed (code ${code}), still serving the previous dist\n`)
+      if (stopped || code !== 0) {
+        await fs.promises.rm(next, { recursive: true, force: true })
+        if (!stopped) info.logStream?.write(`[DashboardManager] background rebuild failed (code ${code}), still serving the previous dist\n`)
+        return
+      }
+      // A directory cannot be renamed over a non-empty one, so dist/ is
+      // missing only between these two renames.
+      await fs.promises.rm(previous, { recursive: true, force: true })
+      await fs.promises.rename(dist, previous)
+      await fs.promises.rename(next, dist)
+      await fs.promises.rm(previous, { recursive: true, force: true })
+      info.logStream?.write('[DashboardManager] background rebuild done, serving the new dist\n')
     })().catch((error) => {
       console.error(`[DashboardManager] Background rebuild of ${slug} failed:`, error)
     })
