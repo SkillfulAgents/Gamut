@@ -1,0 +1,23 @@
+{
+  "storyId": "browser-test",
+  "passed": true,
+  "reason": "Ran the 5-step agent chat check: open the QA-20261204-192829-qe4y agent, ask it to open example.com and report the title, and confirm the reply says \"Example Domain\".",
+  "steps": [
+    "Step 1: Navigated to http://localhost:47891. The Gamut app loaded (page title \"Gamut\") and the sidebar listed both agents.",
+    "Step 2: Clicked \"QA-20261204-192829-qe4y\" in the sidebar. The agent page opened at /agents/qa-20261204-192829-qe4y-svlfyrsmx4 with status \"idle\" and the message composer visible.",
+    "Step 3: Typed \"Open a browser and go to https://example.com. Tell me the page title.\" and pressed Enter. The text stayed in the composer, so I clicked the Send button. The session then opened at /sessions/3a77cfc5-be87-4769-a170-7c2d2a8baeb4 with the message shown in the thread and the agent in \"Working...\" state. The composer placeholder on the home page says \"Press cmd+enter to send\", but the session composer footer says \"↵ Send\", so the Enter-key behavior is inconsistent between the two views.",
+    "Step 4: Waited up to 180 seconds for \"Example Domain\" to appear. It appeared well within the limit. The agent completed the turn (\"Worked for 5s · 3 tool calls · 165,060 tokens\"). The agent's tool calls included a ToolSearch call to load its browser tools, which shows as a \"ToolSearch\" card in the chat.",
+    "Step 5: The final reply reads: 'The page title is \"Example Domain\". The page loaded normally, and I closed the browser afterward.' The reply contains \"Example Domain\", and the session shows \"idle\" with the Send button disabled. I took the verification screenshot."
+  ],
+  "bugs": [],
+  "durationMs": 81154,
+  "sessionId": "4902246f-4b12-4759-8a03-82df5a13294f",
+  "cost": {
+    "inputTokens": 8029,
+    "outputTokens": 6491,
+    "cacheCreationTokens": 103128,
+    "cacheReadTokens": 751933,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.244587
+  }
+}

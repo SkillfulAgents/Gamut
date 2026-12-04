@@ -1,0 +1,24 @@
+{
+  "storyId": "agent-chat",
+  "passed": true,
+  "reason": "Opened agent QA-20261204-192828-z8ud, confirmed it was idle, sent \"Hello! What is 2+2?\", and verified the reply contains 4.",
+  "steps": [
+    "Step 1, navigated to http://localhost:47891 — the Gamut app loaded with the sidebar listing both QA agents, including QA-20261204-192828-z8ud.",
+    "Step 2, clicked QA-20261204-192828-z8ud in the sidebar — its agent page opened at /agents/qa-20261204-192828-z8ud-dp4ebyloco. Took a screenshot.",
+    "Step 3, verified agent status — the status indicator shows \"idle\", which satisfies the running-or-idle requirement.",
+    "Step 4, typed \"Hello! What is 2+2?\" into the message input and clicked Send — the page navigated to a new session titled \"Basic Arithmetic Question\" and the user message appeared in the chat.",
+    "Step 5, waited for a response — the activity indicator showed \"Working...\" briefly, and after about 15 seconds the response had arrived and the indicator had cleared. Well within the 3-minute limit.",
+    "Step 6, verified the response — the assistant replied \"2 + 2 = 4.\", which contains \"4\". Took a screenshot."
+  ],
+  "bugs": [],
+  "durationMs": 61634,
+  "sessionId": "3f958672-efc3-4ff3-8ead-b383e3c3fcac",
+  "cost": {
+    "inputTokens": 7827,
+    "outputTokens": 4866,
+    "cacheCreationTokens": 171751,
+    "cacheReadTokens": 553295,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.302175
+  }
+}
