@@ -132,4 +132,16 @@ describe('buildSettingsAuditDetails', () => {
 
     expect(buildSettingsAuditDetails(current, updated)).toBeUndefined()
   })
+
+  it('records a decision provider switch under Decision Model', () => {
+    const current = baseSettings()
+    current.decision = { provider: 'platform' }
+    const updated = baseSettings()
+    updated.decision = { provider: 'openai' }
+
+    const details = buildSettingsAuditDetails(current, updated)
+
+    expect(details?.sections).toEqual(['Decision Model'])
+    expect(details?.changes['decision.provider']).toEqual({ from: 'platform', to: 'openai' })
+  })
 })
