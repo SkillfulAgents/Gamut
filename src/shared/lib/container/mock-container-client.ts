@@ -2657,6 +2657,35 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
       ].join('\n'),
       'Here are the search results.'
     )],
+    // Results as Exa returns them since ~Oct 2026: most carry no favicon. Real hosts, so the card
+    // falls back to each one's /favicon.ico; changelog.com, techraptor.net and money365.market
+    // answer it with a 404, which puts the hosts whose icon loads first in the collapsed strip.
+    ['look up sources', new ToolUseScenario(
+      'mcp__web__web_search',
+      { query: 'iMessage API pricing compared' },
+      [
+        'Links: ' + JSON.stringify([
+          { title: 'The Changelog', url: 'https://changelog.com/news', published: '' },
+          { title: 'TechRaptor', url: 'https://techraptor.net/tech', published: '' },
+          { title: 'iMessage', url: 'https://en.wikipedia.org/wiki/IMessage', published: '' },
+          { title: 'Money365', url: 'https://money365.market/', published: '' },
+          { title: 'r/sysadmin', url: 'https://www.reddit.com/r/sysadmin/', published: '' },
+          { title: 'The GitHub Blog', url: 'https://github.blog/changelog/', published: '' },
+          { title: 'EDGAR full-text search', url: 'https://www.sec.gov/edgar/search/', published: '' },
+          { title: 'Yahoo Finance', url: 'https://finance.yahoo.com/', published: '' },
+        ]),
+        '',
+        '1. The Changelog', '   https://changelog.com/news', '   News and podcasts for developers.', '',
+        '2. TechRaptor', '   https://techraptor.net/tech', '   Technology news and reviews.', '',
+        '3. iMessage', '   https://en.wikipedia.org/wiki/IMessage', '   iMessage is an instant messaging service developed by Apple.', '',
+        '4. Money365', '   https://money365.market/', '   Market commentary.', '',
+        '5. r/sysadmin', '   https://www.reddit.com/r/sysadmin/', '   Messaging gateways compared.', '',
+        '6. The GitHub Blog', '   https://github.blog/changelog/', '   Product updates.', '',
+        '7. EDGAR full-text search', '   https://www.sec.gov/edgar/search/', '   Company filings.', '',
+        '8. Yahoo Finance', '   https://finance.yahoo.com/', '   Market data.', '',
+      ].join('\n'),
+      'Here are the sources I found.'
+    )],
     // Integration setup handed to the user
     ['ask integration setup', new UserInputRequestScenario([
       {

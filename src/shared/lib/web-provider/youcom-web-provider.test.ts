@@ -56,7 +56,7 @@ afterEach(async () => {
 it.each([false, true])('maps useful normalized hits over JSON/SSE (SSE=%s) without credentials', async (sse) => {
   const fetchMock = mockMcp({ sse })
   expect(await provider.search('current news', { numResults: 1 })).toEqual({ hits: [
-    { url: 'https://example.com/a', title: 'A', snippet: 'Useful excerpt' },
+    { url: 'https://example.com/a', title: 'A', snippet: 'Useful excerpt', favicon: 'https://you.com/favicon?domain=example.com' },
   ] })
   expect(await provider.getEffectiveApiKey()).toBeFalsy()
   for (const [url, init] of fetchMock.mock.calls) {

@@ -14,7 +14,7 @@ export interface WebSearchHit {
   title: string | null // present on every vendor; value may be null
   snippet: string // short relevant excerpt (for Exa, normalized from highlights)
   publishedDate?: string // ISO 8601; omitted where the vendor returns none
-  favicon?: string // the page's DECLARED icon URL; omitted where the vendor returns none
+  favicon?: string // the vendor's icon URL for the page (Exa: the page's declared icon; You.com: its icon service); omitted where the vendor returns none
 }
 
 export interface WebSearchResponse {
