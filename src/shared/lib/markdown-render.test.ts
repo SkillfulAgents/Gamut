@@ -22,6 +22,19 @@ describe('markdownToPlainText', () => {
   it('keeps the indentation of unfenced lines', () => {
     expect(markdownToPlainText('server:\n  port: 8080\n    deep: 1').text).toBe('server:\n  port: 8080\n    deep: 1')
   })
+
+  it('keeps continuation lines of a list item under its text, as in YAML that starts with a dash', () => {
+    expect(markdownToPlainText('- name: web\n  port: 8080\n- name: db\n  port: 5432').text).toBe('• name: web\n  port: 8080\n• name: db\n  port: 5432')
+    expect(markdownToPlainText('- a\n\n  para\n- b').text).toBe('• a\n\n  para\n• b')
+    expect(markdownToPlainText('- a\n  ```\n  x:\n    y\n  ```').text).toBe('• a\n  x:\n    y')
+    expect(markdownToPlainText('- top\n  - name: web\n    port: 8080').text).toBe('• top\n  • name: web\n    port: 8080')
+  })
+
+  it('moves decorations with the indent it adds', () => {
+    const { text, decorations } = markdownToPlainText('10. **name**: web\n    *port*: 8080')
+    expect(text).toBe('10. name: web\n    port: 8080')
+    expect(decorations.map(d => [d.type, text.slice(d.range.start, d.range.start + d.range.length)])).toEqual([['bold', 'name'], ['italic', 'port']])
+  })
 })
 
 describe('markdownToHtml', () => {

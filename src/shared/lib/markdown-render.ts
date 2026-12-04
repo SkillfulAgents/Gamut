@@ -88,6 +88,18 @@ export function markdownToPlainText(md: string, { previews = false } = {}): { te
     }
   }
 
+  // Lines after the first in a list item start under its text, as written; decorations move with them.
+  const hang = (from: number, pad: string) => {
+    const breaks = [...text.slice(from).matchAll(/\n(?=[^\n])/g)].map(m => from + m.index + 1)
+    if (!breaks.length) return
+    const shift = (at: number, inclusive: boolean) => at + breaks.filter(b => inclusive ? b <= at : b < at).length * pad.length
+    for (const d of decorations) {
+      const start = shift(d.range.start, true)
+      d.range = { start, length: shift(d.range.start + d.range.length, false) - start }
+    }
+    text = text.slice(0, from) + text.slice(from).replace(/\n(?=[^\n])/g, '\n' + pad)
+  }
+
   const list = (token: Tokens.List, indent: string) => {
     // An item's own line as shown: nested lists below it and link addresses inside it don't count.
     const shownLength = (item: Tokens.ListItem) => item.text.split('\n')[0].replace(/\]\([^)]*\)/g, ']').length
@@ -96,12 +108,18 @@ export function markdownToPlainText(md: string, { previews = false } = {}): { te
     for (const item of token.items) {
       const before = text.length
       if (shown > 0) text += gap
+      const lineStart = text.length
       text += indent + (token.ordered ? `${Number(token.start) + shown}. ` : '• ')
       const content = text.length
       item.tokens.forEach((child, j) => {
         if (isList(child)) { text += '\n'; list(child, indent + '  ') }
         else if (child.type === 'checkbox') inline([child])
-        else { if (j > 0 && item.tokens[j - 1].type !== 'checkbox') text += '\n'; blocks([child], indent) }
+        else {
+          const from = text.length
+          if (j > 0 && item.tokens[j - 1].type !== 'checkbox') text += '\n'
+          blocks([child], indent)
+          hang(from, ' '.repeat(content - lineStart))
+        }
       })
       // A nested list or paragraph left empty by moved-out links leaves no blank line in the item.
       if (previews) text = text.slice(0, content) + text.slice(content).replace(/\n+$/, '')
