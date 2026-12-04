@@ -156,6 +156,11 @@ function foldsIntoWork(item: { type: string }): boolean {
   return item.type === 'user' && !!classifyUserMessage(item as ApiMessage).foldsIntoWork
 }
 
+/** The transcript entry is this send, or a turn the runtime merged it into. */
+function carriesSend(item: { id: string; mergedSendUuids?: string[] }, uuid: string): boolean {
+  return item.id === uuid || !!item.mergedSendUuids?.includes(uuid)
+}
+
 /** A transcript entry carries `sent` (trimmed) as typed, or behind the sender prefix a shared agent receives. */
 function isSentText(transcriptText: string | undefined, sent: string): boolean {
   const text = transcriptText?.trim() ?? ''
@@ -315,7 +320,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       )
     }
     for (const pending of pendingUserMessages ?? []) {
-      let match = pending.uuid ? messages.find((m) => m.id === pending.uuid) : undefined
+      let match = pending.uuid ? messages.find((m) => carriesSend(m, pending.uuid!)) : undefined
       // Text fallback only where the uuid can't work: queued messages (CLI
       // re-ids them) and sends still awaiting their POST response.
       if (!match && (pending.queued || !pending.uuid)) {
@@ -343,7 +348,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
         removePeerUserMessage(sessionId, peer.uuid)
         continue
       }
-      let match = messages.find((m) => m.id === peer.uuid)
+      let match = messages.find((m) => carriesSend(m, peer.uuid))
       if (!match && peer.queued) {
         match = findTextMatch(peer.content, peer.receivedAt - 5000)
         if (match) claimed.add(match.id)
@@ -868,7 +873,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
           !messages?.some(
             (m) =>
               m.type === 'user' &&
-              (m.id === p.uuid ||
+              (carriesSend(m, p.uuid) ||
                 (p.queued &&
                   isSentText((m.content as { text?: string }).text, p.content.trim()) &&
                   new Date(m.createdAt).getTime() >= p.receivedAt - 5000))
@@ -883,7 +888,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // Text-fallback matches stay with the effect, which claims each persisted copy once.
   const visiblePendingMessages = useMemo(() => {
     if (!pendingUserMessages?.some((p) => p.uuid)) return pendingUserMessages
-    const ids = new Set(messages?.map((m) => m.id))
+    const ids = new Set(messages?.flatMap((m) => ('mergedSendUuids' in m && m.mergedSendUuids ? [m.id, ...m.mergedSendUuids] : [m.id])))
     return pendingUserMessages.filter((p) => !p.uuid || !ids.has(p.uuid))
   }, [pendingUserMessages, messages])
 

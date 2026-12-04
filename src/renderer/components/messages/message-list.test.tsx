@@ -1383,6 +1383,36 @@ describe('MessageList', () => {
     expect(onAppeared).not.toHaveBeenCalledWith('uuid-2')
   })
 
+  it('materializes every queued send the runtime merged into one turn', () => {
+    const onAppeared = vi.fn()
+    const sentAt = Date.now()
+
+    mockMessagesData.data = [
+      createUserMessage({
+        id: 'uuid-2',
+        content: { text: 'Try a size gate\nI mean a count gate' },
+        mergedSendUuids: ['uuid-1'],
+      }),
+    ]
+    mockStreamState.isActive = true
+
+    renderWithProviders(
+      <MessageList
+        sessionId="s-1"
+        agentSlug="agent-1"
+        pendingUserMessages={[
+          { localId: 'uuid-1', uuid: 'uuid-1', text: 'Try a size gate', sentAt, queued: true },
+          { localId: 'uuid-2', uuid: 'uuid-2', text: 'I mean a count gate', sentAt, queued: true },
+        ]}
+        onPendingMessageAppeared={onAppeared}
+      />
+    )
+
+    expect(onAppeared).toHaveBeenCalledWith('uuid-1')
+    expect(onAppeared).toHaveBeenCalledWith('uuid-2')
+    expect(screen.queryByTestId('queued-user-message')).not.toBeInTheDocument()
+  })
+
   it('does not text-fallback for non-queued pendings that already have their server uuid', () => {
     // A turn-starting send persists under its server-assigned uuid, so an
     // identical-text OLD message must never clear it (wrong-copy match).

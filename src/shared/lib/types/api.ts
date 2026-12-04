@@ -273,6 +273,11 @@ export interface ApiMessage {
   /** Copied into this session by a fork. The thread draws the fork point after the last one. */
   forked?: boolean
   /**
+   * Ids of the other sends the runtime delivered in this same user turn. A
+   * send whose id is here is delivered, the same as a match on `id`.
+   */
+  mergedSendUuids?: string[]
+  /**
    * Summarized extended-thinking blocks persisted in the session transcript,
    * in order. Absent when the turn had no thinking or the transcript predates
    * thinking-text persistence. `durationMs` is derived from transcript entry
