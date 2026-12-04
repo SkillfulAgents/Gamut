@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import {
   attachBrowserSession,
+  browserLossCheck,
   browserSessionOf,
   browserSessions,
   detachBrowserSession,
@@ -9,17 +10,8 @@ import {
   releaseBrowserSession,
   renameBrowserSession,
   resetBrowserState,
-  setBrowserState,
-  type LostBrowser,
-  browserLossCheck,
-  browserRestorePendingFor,
-  forgetLostSession,
-  getLostBrowser,
-  lostSessionOf,
-  noteBrowserRestored,
   setBrowserLossCheck,
-  setLostBrowser,
-  takeBrowserRestoreNotice,
+  setBrowserState,
 } from './browser-state'
 
 const ACTIVE = { active: true, cdpUrl: 'ws://127.0.0.1:9222/devtools/browser/x', location: 'container' } as const
@@ -156,109 +148,34 @@ describe('browser-state', () => {
     })
   })
 
-  describe('a browser that went away by itself', () => {
-    const lost = (): LostBrowser => ({
-      location: 'host',
-      lostAt: 1,
-      cause: 'ended',
-      pages: [
-        { targetId: 'A', url: 'https://a.example/', title: '' },
-        { targetId: 'B', url: 'https://b.example/', title: '' },
-        { targetId: 'C', url: 'https://c.example/', title: '' },
-      ],
-      sessions: [
-        { ids: ['s1', 's1-before'], opened: ['A', 'C'], current: 'A' },
-        { ids: ['s2'], opened: ['B'], current: 'B' },
-      ],
-    })
-
-    it('finds a session by any id it has had', () => {
-      setLostBrowser(lost())
-      expect(lostSessionOf('s1-before')?.ids[0]).toBe('s1')
-      expect(lostSessionOf('s2')?.current).toBe('B')
-      expect(lostSessionOf('s3')).toBeNull()
-    })
-
-    it('leaves out the pages of a session that lets go while another stays, as a live browser closes them', () => {
-      setLostBrowser(lost())
-      expect(forgetLostSession('s1')).toBe(true)
-      expect(getLostBrowser()?.pages.map(p => p.targetId)).toEqual(['B'])
-      expect(getLostBrowser()?.sessions.map(s => s.ids[0])).toEqual(['s2'])
-    })
-
-    it('keeps a page another session is on, even one the leaving session opened', () => {
-      const record = lost()
-      record.sessions[1].current = 'C'
-      setLostBrowser(record)
-      forgetLostSession('s1')
-      expect(getLostBrowser()?.pages.map(p => p.targetId)).toEqual(['B', 'C'])
-    })
-
-    it('keeps the last session\'s pages for whoever opens the browser next', () => {
-      setLostBrowser(lost())
-      forgetLostSession('s2')
-      expect(forgetLostSession('s1')).toBe(false)
-      expect(getLostBrowser()?.sessions).toEqual([])
-      expect(getLostBrowser()?.pages.map(p => p.targetId)).toEqual(['A', 'C'])
-    })
-
-    it('forgets a session that ends while its browser is lost', () => {
-      setLostBrowser(lost())
-      expect(releaseBrowserSession('s2')).toBe(false)
-      expect(lostSessionOf('s2')).toBeNull()
-      expect(released).not.toHaveBeenCalled()
-    })
-
-    it('follows a session that adopts a new id while its browser is lost', () => {
-      setLostBrowser(lost())
-      renameBrowserSession('s2', 's2-new')
-      expect(lostSessionOf('s2-new')?.ids).toEqual(['s2-new', 's2'])
-    })
-
-    it('has a lost session\'s next call bring it back, and has a live one wait for a check under way', async () => {
-      setLostBrowser(lost())
-      expect(browserRestorePendingFor('s1')).toBe(true)
-      expect(browserRestorePendingFor('s3')).toBe(false)
-
-      setLostBrowser(null)
-      setBrowserState({ ...ACTIVE })
-      attachBrowserSession('s3')
+  describe('a check of whether the browser went away', () => {
+    it('is there while it runs, and gone once it settles, either way', async () => {
       let finish!: () => void
       const check = new Promise<void>((resolve) => { finish = resolve })
       setBrowserLossCheck(check)
-      expect(browserRestorePendingFor('s3')).toBe(true)
-      expect(browserRestorePendingFor('s4')).toBe(false)
+      expect(browserLossCheck()).toBe(check)
       finish()
       await check
       await Promise.resolve()
       expect(browserLossCheck()).toBeNull()
-      expect(browserRestorePendingFor('s3')).toBe(false)
+
+      const failing = Promise.reject(new Error('host unreachable'))
+      setBrowserLossCheck(failing)
+      await failing.catch(() => {})
+      await Promise.resolve()
+      expect(browserLossCheck()).toBeNull()
     })
 
-    it('hands each restored session its notice once, under any of its ids', () => {
-      noteBrowserRestored(['s1', 's1-before'], () => 'first')
-      noteBrowserRestored(['s1'], () => 'second')
-      noteBrowserRestored(['s2'], () => 'for s2')
-      expect(takeBrowserRestoreNotice('s1-before')).toBeNull()
-      expect(takeBrowserRestoreNotice('s1')).toBe('second')
-      expect(takeBrowserRestoreNotice('s1')).toBeNull()
-      expect(takeBrowserRestoreNotice('s2')).toBe('for s2')
-    })
-
-    it('writes a notice when it is taken, so a session that calls later is told the time as of its call', () => {
-      const lostAt = 1_000_000
-      noteBrowserRestored(['s1'], (now) => `closed ${(now - lostAt) / 1000}s ago`)
-      noteBrowserRestored(['s2'], (now) => `closed ${(now - lostAt) / 1000}s ago`)
-      expect(takeBrowserRestoreNotice('s1', lostAt + 10_000)).toBe('closed 10s ago')
-      expect(takeBrowserRestoreNotice('s2', lostAt + 70_000)).toBe('closed 70s ago')
-    })
-
-    it('starts over with nothing lost', () => {
-      setLostBrowser(lost())
-      noteBrowserRestored(['s1'], () => 'notice')
-      resetBrowserState()
-      expect(getLostBrowser()).toBeNull()
-      expect(takeBrowserRestoreNotice('s1')).toBeNull()
+    it('leaves a newer check in place when an older one settles', async () => {
+      let finishOld!: () => void
+      const old = new Promise<void>((resolve) => { finishOld = resolve })
+      setBrowserLossCheck(old)
+      const newer = new Promise<void>(() => {})
+      setBrowserLossCheck(newer)
+      finishOld()
+      await old
+      await Promise.resolve()
+      expect(browserLossCheck()).toBe(newer)
     })
   })
 })

@@ -33,12 +33,7 @@ export async function mockBrowserStream(page: Page, width: number, height: numbe
   })
   // WebSocket routing is installed by an init script and needs a new document.
   await page.reload()
-  return {
-    messages,
-    send: (message: object) => socket?.send(JSON.stringify(message)),
-    /** The session the viewer's stream follows, from the stream's URL. */
-    sessionId: () => (socket ? URL.parse(socket.url())?.searchParams.get('sessionId') ?? null : null),
-  }
+  return { messages, send: (message: object) => socket?.send(JSON.stringify(message)) }
 }
 
 /** Checking hit testing avoids Playwright scrolling an offscreen button into view. */

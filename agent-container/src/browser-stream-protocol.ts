@@ -39,22 +39,3 @@ export interface BrowserViewportCommand {
   type: 'viewport';
   width: number;
 }
-
-/**
- * A browser that went away by itself (browser-watch.ts), as the user is told
- * of it: on the viewer's socket (`browser_lost`), on the session's stream
- * (`browser_active` with `lost`), and in /browser/status.
- */
-export interface BrowserLostSummary {
-  /** `ended`: the provider said its session ended; `exited`: the container's own Chrome is gone; `unreachable`: it stopped answering. */
-  cause: 'ended' | 'exited' | 'unreachable';
-  /** When it was seen to go (ISO 8601). */
-  lostAt: string;
-  /** The pages a restore opens again. */
-  tabs: number;
-}
-
-export interface BrowserLostMessage {
-  type: 'browser_lost';
-  lost: BrowserLostSummary;
-}

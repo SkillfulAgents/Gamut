@@ -154,44 +154,4 @@ test.describe('Browser Streaming', () => {
     await expect(page.getByTestId('tray-drawer')).not.toHaveAttribute('data-fullscreen')
     expect(remoteEscapes()).toHaveLength(1)
   })
-
-  test('offers to restore a browser that went away by itself, and streams it again once restored', async ({ page }) => {
-    const stream = await mockBrowserStream(page, 800, 450)
-    await sessionPage.sendMessage('browse data:text/html,<h1>Timed out</h1>')
-    await expect(page.getByTestId('browser-canvas')).toHaveAttribute('width', '800')
-    const sessionId = stream.sessionId()
-    expect(sessionId).toBeTruthy()
-
-    // The provider ends the browser's session (its timeout): the container says
-    // so on the viewer's socket, and its status names the lost browser.
-    const lost = { cause: 'ended', lostAt: new Date(Date.now() - 2 * 60_000).toISOString(), tabs: 2 }
-    let isLost = true
-    const restoreBodies: unknown[] = []
-    await page.route('**/api/agents/*/browser/status', (route) =>
-      isLost
-        ? route.fulfill({ json: { active: false, sessionIds: [], lost: { ...lost, sessionIds: [sessionId] } } })
-        : route.fallback(),
-    )
-    await page.route('**/api/agents/*/browser/restore', (route) => {
-      restoreBodies.push(route.request().postDataJSON())
-      isLost = false
-      return route.fulfill({ json: { restored: true } })
-    })
-    stream.send({ type: 'browser_lost', lost })
-
-    // No reconnect loop behind a preview that never paints: the drawer says what happened instead.
-    const panel = page.getByTestId('browser-lost-panel')
-    await expect(panel).toBeVisible()
-    await expect(panel).toContainText('The browser closed')
-    await expect(panel).toContainText("The browser provider ended this browser's session 2 minutes ago.")
-    await expect(panel).toContainText('Its 2 tabs can be reopened where they were')
-    await expect(page.getByTestId('browser-canvas')).toBeHidden()
-
-    await page.getByTestId('browser-lost-restore').click()
-
-    expect(restoreBodies).toEqual([{ sessionId }])
-    await expect(panel).toBeHidden()
-    await expect(page.getByTestId('browser-canvas')).toBeVisible()
-    await expect(page.getByTestId('browser-canvas')).toHaveAttribute('width', '800')
-  })
 })

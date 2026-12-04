@@ -12,12 +12,8 @@ vi.mock('@renderer/lib/env', () => ({
   getApiBaseUrl: () => 'http://localhost:47891',
 }))
 const clearBrowserActive = vi.fn()
-const setBrowserLost = vi.fn()
 vi.mock('@renderer/hooks/use-message-stream', () => ({
   clearBrowserActive: (...args: unknown[]) => clearBrowserActive(...args),
-  setBrowserLost: (...args: unknown[]) => setBrowserLost(...args),
-  browserLostFor: (lost: { sessionIds?: string[]; cause: string; lostAt: string; tabs: number } | null | undefined, sessionId: string) =>
-    lost?.sessionIds?.includes(sessionId) ? { cause: lost.cause, lostAt: lost.lostAt, tabs: lost.tabs } : null,
 }))
 vi.mock('@shared/lib/tools/requests/use-pending-requests', () => ({
   usePendingBrowserInputRequests: () => ({ requests: [], dismiss: vi.fn() }),
@@ -173,7 +169,6 @@ describe('useBrowserStream reconnect', () => {
     expect(FakeWebSocket.instances).toHaveLength(1)
     act(() => {
       FakeWebSocket.instances[0].completeHandshake()
-      FakeWebSocket.instances[0].emit({ type: 'tab_list', tabs: [], activeTargetId: 'T1' })
     })
     await settle()
 
@@ -199,7 +194,6 @@ describe('useBrowserStream reconnect', () => {
     // the first death happens before any teardown has run. Killing the socket
     // that a teardown produced is what tells the two apart.
     act(() => {
-      FakeWebSocket.instances[1].emit({ type: 'tab_list', tabs: [], activeTargetId: 'T1' })
       FakeWebSocket.instances[1].close()
     })
     await settle()
@@ -262,19 +256,18 @@ describe('useBrowserStream reconnect', () => {
     expect(clearBrowserActive).toHaveBeenCalledWith('s')
   })
 
-  it('forgives an isolated death — the attempt budget resets once a socket streams', async () => {
+  it('forgives an isolated death — the attempt budget resets once a socket opens', async () => {
     const canvasRef = createRef<HTMLCanvasElement | null>()
     renderHook(() => useBrowserStream(baseOpts(canvasRef)))
 
     await settle()
 
-    // Six separate deaths, each followed by a socket that streams fine. Without
+    // Six separate deaths, each followed by a socket that opens fine. Without
     // the reset this would exhaust the budget and close a working preview.
     for (let i = 0; i < 6; i++) {
       const latest = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]
       act(() => {
         latest.completeHandshake()
-        latest.emit({ type: 'tab_list', tabs: [], activeTargetId: 'T1' })
       })
       await settle()
       act(() => {
@@ -286,85 +279,6 @@ describe('useBrowserStream reconnect', () => {
 
     expect(FakeWebSocket.instances).toHaveLength(7)
     expect(clearBrowserActive).not.toHaveBeenCalled()
-  })
-})
-
-describe('useBrowserStream with a browser that went away by itself', () => {
-  const lost = { cause: 'ended', lostAt: '2026-12-01T10:00:00.000Z', tabs: 3 }
-
-  beforeEach(() => {
-    vi.clearAllMocks()
-    FakeWebSocket.instances = []
-    vi.stubGlobal('WebSocket', FakeWebSocket)
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-  })
-
-  afterEach(() => {
-    vi.useRealTimers()
-    vi.unstubAllGlobals()
-  })
-
-  it('offers the restore on browser_lost, and neither asks the server nor reconnects', async () => {
-    const { ws } = await openSocket()
-
-    act(() => {
-      ws.emit({ type: 'browser_lost', lost })
-      ws.close()
-    })
-    await settle()
-
-    expect(setBrowserLost).toHaveBeenCalledWith('s', lost)
-    expect(clearBrowserActive).not.toHaveBeenCalled()
-    expect(mockApiFetch).not.toHaveBeenCalled()
-    for (let i = 0; i < 3; i++) await advanceOneSecondAndOpenNewSockets()
-    expect(FakeWebSocket.instances).toHaveLength(1)
-  })
-
-  it('offers the restore when the status after a drop names this session\'s lost browser', async () => {
-    mockApiFetch.mockResolvedValue({
-      json: () => Promise.resolve({ active: false, sessionIds: [], lost: { ...lost, sessionIds: ['s'] } }),
-    })
-    const { ws } = await openSocket()
-
-    act(() => {
-      ws.close()
-    })
-    await settle()
-
-    expect(setBrowserLost).toHaveBeenCalledWith('s', lost)
-    expect(clearBrowserActive).not.toHaveBeenCalled()
-    await advanceOneSecondAndOpenNewSockets()
-    expect(FakeWebSocket.instances).toHaveLength(1)
-  })
-
-  it('stops reconnecting to a browser that opens a socket only to say it has no page', async () => {
-    // The death loop: the status keeps saying "active" while every socket
-    // opens, says there is nothing to stream, and closes.
-    mockApiFetch.mockResolvedValue({
-      json: () => Promise.resolve({ active: true, sessionIds: ['s'] }),
-    })
-    const canvasRef = createRef<HTMLCanvasElement | null>()
-    renderHook(() => useBrowserStream(baseOpts(canvasRef)))
-    await settle()
-
-    for (let i = 0; i < 12; i++) {
-      const latest = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]
-      act(() => {
-        latest.completeHandshake()
-        latest.emit({ type: 'error', message: 'No browser tab found — the page may still be loading' })
-        latest.close()
-      })
-      await settle()
-      await act(async () => {
-        vi.advanceTimersByTime(30_000)
-        await Promise.resolve()
-        await Promise.resolve()
-        await Promise.resolve()
-      })
-    }
-
-    expect(FakeWebSocket.instances).toHaveLength(6)
-    expect(clearBrowserActive).toHaveBeenCalledWith('s')
   })
 })
 

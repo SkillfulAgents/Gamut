@@ -15,7 +15,6 @@ import type { BackgroundTaskRef } from '@renderer/lib/background-task-label'
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { applySessionActivityStatus, invalidateAgentSessionLists } from '@renderer/lib/agent-cache'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
-import { browserStatusLostSchema, parseBrowserLost, type BrowserLost } from '@shared/lib/browser-lost'
 import { integrationMessageDisplaySchema, type IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
 import {
   providerErrorPresentationSchema,
@@ -74,8 +73,6 @@ interface StreamState {
   /** True after the first status snapshot or browser event. */
   browserStatusKnown?: boolean
   browserActive: boolean // Whether browser is running for this session
-  /** The session's browser went away by itself (a provider's timeout): the drawer offers to restore it. */
-  browserLost: BrowserLost | null
   computerUseApp: string | null // Name of the app the agent's computer use last acted in
   computerUseAppIcon: string | null // Base64 PNG icon of that app
   activeStartTime: number | null // Timestamp when session became active (for elapsed timer)
@@ -126,7 +123,6 @@ const EMPTY_STREAM_STATE: StreamState = {
   apiErrorCode: null,
   errorPresentation: null,
   browserActive: false,
-  browserLost: null,
   computerUseApp: null,
   computerUseAppIcon: null,
   activeStartTime: null,
@@ -526,14 +522,13 @@ function getOrCreateEventSource(
     const revision = ++browserStatusRevision
     fetch(`${baseUrl}/api/agents/${agentSlug}/browser/status`)
       .then((res) => res.json())
-      .then((status: { active?: boolean; sessionIds?: string[]; lost?: unknown }) => {
+      .then((status: { active?: boolean; sessionIds?: string[] }) => {
         if (revision !== browserStatusRevision || eventSources.get(key) !== es || typeof status.active !== 'boolean') return
         const latest = streamStates.get(sessionId)
         // Only mark browser active if THIS session is using it
         const activeForThisSession = (status.active ?? false) && (status.sessionIds ?? []).includes(sessionId)
-        const lostForThisSession = activeForThisSession ? null : browserLostFor(status.lost, sessionId)
-        if (latest && (!latest.browserStatusKnown || latest.browserActive !== activeForThisSession || !sameBrowserLost(latest.browserLost, lostForThisSession))) {
-          streamStates.set(sessionId, { ...latest, browserActive: activeForThisSession, browserLost: lostForThisSession, browserStatusKnown: true })
+        if (latest && (!latest.browserStatusKnown || latest.browserActive !== activeForThisSession)) {
+          streamStates.set(sessionId, { ...latest, browserActive: activeForThisSession, browserStatusKnown: true })
           streamListeners.get(sessionId)?.forEach((listener) => listener())
         }
       })
@@ -581,7 +576,6 @@ function getOrCreateEventSource(
           errorPresentation: null,
           browserStatusKnown: current?.browserStatusKnown,
           browserActive: current?.browserActive ?? false,
-          browserLost: current?.browserLost ?? null,
           computerUseApp: current?.computerUseApp ?? null,
           computerUseAppIcon: current?.computerUseAppIcon ?? null,
           activeStartTime: current?.activeStartTime ?? null,
@@ -705,7 +699,6 @@ function getOrCreateEventSource(
           errorPresentation: current?.errorPresentation ?? null,
           browserStatusKnown: current?.browserStatusKnown,
           browserActive: current?.browserActive ?? false,
-          browserLost: current?.browserLost ?? null,
           computerUseApp: current?.computerUseApp ?? null,
           computerUseAppIcon: current?.computerUseAppIcon ?? null,
           activeStartTime: null,
@@ -785,7 +778,6 @@ function getOrCreateEventSource(
           errorPresentation: providerErrorPresentationSchema.nullish().catch(null).parse(data.errorPresentation) ?? null,
           browserStatusKnown: current?.browserStatusKnown,
           browserActive: current?.browserActive ?? false,
-          browserLost: current?.browserLost ?? null,
           computerUseApp: current?.computerUseApp ?? null,
           computerUseAppIcon: current?.computerUseAppIcon ?? null,
           activeStartTime: null,
@@ -974,7 +966,6 @@ function getOrCreateEventSource(
           errorPresentation: null,
           browserStatusKnown: current?.browserStatusKnown,
           browserActive: current?.browserActive ?? false,
-          browserLost: current?.browserLost ?? null,
           computerUseApp: current?.computerUseApp ?? null,
           computerUseAppIcon: current?.computerUseAppIcon ?? null,
           activeStartTime: current?.activeStartTime ?? null,
@@ -1002,7 +993,6 @@ function getOrCreateEventSource(
           errorPresentation: current?.errorPresentation ?? null,
           browserStatusKnown: current?.browserStatusKnown,
           browserActive: current?.browserActive ?? false,
-          browserLost: current?.browserLost ?? null,
           computerUseApp: current?.computerUseApp ?? null,
           computerUseAppIcon: current?.computerUseAppIcon ?? null,
           activeStartTime: current?.activeStartTime ?? null,
@@ -1046,7 +1036,6 @@ function getOrCreateEventSource(
           errorPresentation: current?.errorPresentation ?? null,
           browserStatusKnown: current?.browserStatusKnown,
           browserActive: current?.browserActive ?? false,
-          browserLost: current?.browserLost ?? null,
           computerUseApp: current?.computerUseApp ?? null,
           computerUseAppIcon: current?.computerUseAppIcon ?? null,
           activeStartTime: current?.activeStartTime ?? null,
@@ -1090,7 +1079,6 @@ function getOrCreateEventSource(
           errorPresentation: current?.errorPresentation ?? null,
           browserStatusKnown: current?.browserStatusKnown,
           browserActive: current?.browserActive ?? false,
-          browserLost: current?.browserLost ?? null,
           computerUseApp: current?.computerUseApp ?? null,
           computerUseAppIcon: current?.computerUseAppIcon ?? null,
           activeStartTime: current?.activeStartTime ?? null,
@@ -1324,7 +1312,6 @@ function getOrCreateEventSource(
             ...current,
             browserStatusKnown: true,
             browserActive: data.active ?? false,
-            browserLost: data.active ? null : parseBrowserLost(data.lost),
           })
         }
       }
@@ -1713,40 +1700,10 @@ export function clearCompacting(sessionId: string): void {
 // Helper to clear browserActive state (used by BrowserPreview when stream disconnects)
 export function clearBrowserActive(sessionId: string): void {
   const current = streamStates.get(sessionId)
-  if (current && (current.browserActive || current.browserLost)) {
-    streamStates.set(sessionId, { ...current, browserActive: false, browserLost: null })
+  if (current && current.browserActive) {
+    streamStates.set(sessionId, { ...current, browserActive: false })
     streamListeners.get(sessionId)?.forEach((listener) => listener())
   }
-}
-
-/** The session's browser went away by itself: the drawer stays, offering to restore it. */
-export function setBrowserLost(sessionId: string, lost: BrowserLost): void {
-  const current = streamStates.get(sessionId)
-  if (current && (current.browserActive || !sameBrowserLost(current.browserLost, lost))) {
-    streamStates.set(sessionId, { ...current, browserActive: false, browserLost: lost, browserStatusKnown: true })
-    streamListeners.get(sessionId)?.forEach((listener) => listener())
-  }
-}
-
-/** The session's lost browser is back: the drawer streams it again. */
-export function setBrowserRestored(sessionId: string): void {
-  const current = streamStates.get(sessionId)
-  if (current && (!current.browserActive || current.browserLost)) {
-    streamStates.set(sessionId, { ...current, browserActive: true, browserLost: null, browserStatusKnown: true })
-    streamListeners.get(sessionId)?.forEach((listener) => listener())
-  }
-}
-
-/** /browser/status's lost browser, when the session was using it. */
-export function browserLostFor(statusLost: unknown, sessionId: string): BrowserLost | null {
-  const parsed = browserStatusLostSchema.safeParse(statusLost)
-  if (!parsed.success || !parsed.data.sessionIds.includes(sessionId)) return null
-  const { cause, lostAt, tabs } = parsed.data
-  return { cause, lostAt, tabs }
-}
-
-function sameBrowserLost(a: BrowserLost | null, b: BrowserLost | null): boolean {
-  return a === b || (a !== null && b !== null && a.cause === b.cause && a.lostAt === b.lostAt && a.tabs === b.tabs)
 }
 
 const EMPTY_SLASH_COMMANDS: SlashCommandInfo[] = []

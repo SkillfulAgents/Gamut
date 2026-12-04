@@ -15,8 +15,8 @@
  * are only agent-browser's (one per session, inside its daemon) and a
  * viewer's screencast (while someone watches). Its close is the signal
  * (server.ts checkBrowserLoss decides what it means). On it, the watch follows
- * the browser's pages with target discovery, so the tabs a lost browser had
- * are known without asking a browser that no longer answers.
+ * the browser's pages with target discovery, so the tabs a browser had when
+ * it went away are known without asking a browser that no longer answers.
  *
  * Whatever else must hear the browser for as long as it is open rides on the
  * same connection (`use`): the download watcher today. Each rider is handed

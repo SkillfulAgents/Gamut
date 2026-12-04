@@ -9,14 +9,7 @@ import {
   stripAnsi,
   extractScreenshotPath,
 } from './browser'
-import {
-  type LostBrowser,
-  attachBrowserSession,
-  noteBrowserRestored,
-  resetBrowserState,
-  setBrowserState,
-  setLostBrowser,
-} from '../browser-state'
+import { attachBrowserSession, resetBrowserState, setBrowserLossCheck, setBrowserState } from '../browser-state'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -574,115 +567,64 @@ describe('SUP-1265 tools', () => {
   })
 })
 
-describe('a browser that went away by itself', () => {
+describe('a browser call that failed', () => {
   afterEach(() => {
     resetBrowserState()
   })
 
-  const lostFor = (sessionId: string): LostBrowser => ({
-    location: 'host',
-    lostAt: Date.now() - 60_000,
-    cause: 'ended',
-    pages: [{ targetId: 'A', url: 'https://a.example/', title: '' }],
-    sessions: [{ ids: [sessionId], opened: ['A'], current: 'A' }],
-  })
-
-  /** The container's browser endpoints as the tools reach them: by name, in the order called. */
-  function stubEndpoints(answer: (endpoint: string, body: Record<string, unknown>) => { status?: number; body: Record<string, unknown> }) {
-    const calls: Array<{ endpoint: string; body: Record<string, unknown> }> = []
-    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+  /** The container's answers, by endpoint: what each call is told, in order. */
+  function container(answers: Record<string, () => Response>) {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => {
       const endpoint = String(url).split('/browser/')[1]
-      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-      calls.push({ endpoint, body })
-      const { status = 200, body: reply } = answer(endpoint, body)
-      return new Response(JSON.stringify(reply), { status, headers: { 'Content-Type': 'application/json' } })
+      calls.push(endpoint)
+      return (answers[endpoint] ?? (() => new Response(JSON.stringify({ success: true }), { status: 200 })))()
     }))
     return calls
   }
+  const failed = () => new Response(JSON.stringify({ error: 'Target page, context or browser has been closed' }), { status: 500 })
+  const clickTool = () => createBrowserTools(() => 'session-1').find(candidate => candidate.name === 'browser_click') as any
 
-  const readTool = (sessionId: string) => createBrowserTools(() => sessionId).find(candidate => candidate.name === 'browser_read') as any
+  it('settles whether the browser went away under it before answering, and answers with the call\'s own error', async () => {
+    setBrowserState({ active: true, cdpUrl: 'ws://127.0.0.1:9222/devtools/browser/x', location: 'container' })
+    attachBrowserSession('session-1')
+    const calls = container({ click: failed })
 
-  it('brings the browser back before the call, and the result says so first', async () => {
-    setLostBrowser(lostFor('session-lost'))
-    const calls = stubEndpoints((endpoint) => {
-      if (endpoint === 'restore') {
-        // What the server does: the browser is back, and the session has a notice.
-        setLostBrowser(null)
-        noteBrowserRestored(['session-lost'], () => '[Browser restored] reopened.')
-        return { body: { restored: true } }
-      }
-      return { body: { text: 'Inbox (3)' } }
-    })
+    const result = await clickTool().handler({ ref: '@e1' })
 
-    const result = await readTool('session-lost').handler({})
-
-    expect(calls.map(c => c.endpoint)).toEqual(['restore', 'read'])
-    expect(calls[0].body).toEqual({ sessionId: 'session-lost' })
-    expect(result.isError).toBeUndefined()
-    expect(result.content[0].text).toBe('[Browser restored] reopened.\n\nInbox (3)')
+    expect(calls).toEqual(['click', 'call-failed'])
+    expect(result.content[0].text).toContain('Target page, context or browser has been closed')
   })
 
-  it('answers with why the browser could not come back, without running the call', async () => {
-    setLostBrowser(lostFor('session-lost'))
-    const calls = stubEndpoints(() => ({ status: 500, body: { error: 'The browser closed by itself (the browser provider ended its session) and could not be reopened: quota exceeded' } }))
+  it('waits for a check under way even when the browser is already gone for the session', async () => {
+    setBrowserLossCheck(new Promise(() => {}))
+    const calls = container({ click: failed })
 
-    const result = await readTool('session-lost').handler({})
+    await clickTool().handler({ ref: '@e1' })
 
-    expect(calls.map(c => c.endpoint)).toEqual(['restore'])
-    expect(result.isError).toBe(true)
-    expect(result.content[0].text).toContain('could not be reopened: quota exceeded')
+    expect(calls).toEqual(['click', 'call-failed'])
   })
 
-  it('asks after a failed call whether the browser went away under it, and says so before the error', async () => {
-    setBrowserState({ active: true, cdpUrl: 'wss://cloud.example/session', location: 'host' })
-    attachBrowserSession('session-live')
-    const calls = stubEndpoints((endpoint, body) => {
-      if (endpoint === 'restore') {
-        expect(body).toEqual({ sessionId: 'session-live', afterFailure: true })
-        noteBrowserRestored(['session-live'], () => '[Browser restored] while this call ran.')
-        return { body: { restored: true } }
-      }
-      return { status: 500, body: { error: 'CDP connection closed' } }
-    })
+  it('asks nothing more after a call that worked, or with no browser and no check', async () => {
+    setBrowserState({ active: true, cdpUrl: 'ws://127.0.0.1:9222/devtools/browser/x', location: 'container' })
+    attachBrowserSession('session-1')
+    const worked = container({})
+    await clickTool().handler({ ref: '@e1' })
+    expect(worked).toEqual(['click'])
 
-    const result = await readTool('session-live').handler({})
-
-    expect(calls.map(c => c.endpoint)).toEqual(['read', 'restore'])
-    expect(result.isError).toBe(true)
-    expect(result.content[0].text).toBe('[Browser restored] while this call ran.\n\nError: CDP connection closed')
+    resetBrowserState()
+    const noBrowser = container({ click: () => new Response(JSON.stringify({ error: 'Browser is not active' }), { status: 400 }) })
+    await clickTool().handler({ ref: '@e1' })
+    expect(noBrowser).toEqual(['click'])
   })
 
-  it('calls nothing more for a session whose browser is there', async () => {
-    setBrowserState({ active: true, cdpUrl: 'wss://cloud.example/session', location: 'host' })
-    attachBrowserSession('session-live')
-    const calls = stubEndpoints(() => ({ body: { text: 'Hello' } }))
+  it('does not ask after browser_close', async () => {
+    setBrowserState({ active: true, cdpUrl: 'ws://127.0.0.1:9222/devtools/browser/x', location: 'container' })
+    attachBrowserSession('session-1')
+    const calls = container({ close: failed })
 
-    const result = await readTool('session-live').handler({})
+    await (createBrowserTools(() => 'session-1').find(candidate => candidate.name === 'browser_close') as any).handler({})
 
-    expect(calls.map(c => c.endpoint)).toEqual(['read'])
-    expect(result.content[0].text).toBe('Hello')
-  })
-
-  it('lets browser_close forget a lost browser rather than bring it back', async () => {
-    setLostBrowser(lostFor('session-lost'))
-    const calls = stubEndpoints(() => ({ body: { success: true, othersStay: false } }))
-
-    const closeTool = createBrowserTools(() => 'session-lost').find(candidate => candidate.name === 'browser_close') as any
-    await closeTool.handler({})
-
-    expect(calls.map(c => c.endpoint)).toEqual(['close'])
-  })
-
-  it('gives the notice of a restore another session\'s call made to this session\'s next call', async () => {
-    noteBrowserRestored(['session-other'], () => '[Browser restored] by another session.')
-    setBrowserState({ active: true, cdpUrl: 'wss://cloud.example/session', location: 'host' })
-    attachBrowserSession('session-other')
-    stubEndpoints(() => ({ body: { text: 'Cart' } }))
-
-    const first = await readTool('session-other').handler({})
-    const second = await readTool('session-other').handler({})
-
-    expect(first.content[0].text).toBe('[Browser restored] by another session.\n\nCart')
-    expect(second.content[0].text).toBe('Cart')
+    expect(calls).toEqual(['close'])
   })
 })

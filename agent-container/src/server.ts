@@ -772,15 +772,8 @@ import {
   detachBrowserSession,
   onBrowserSessionReleased,
   releaseBrowserSession,
-  type LostBrowser,
-  type LostSession,
   browserLossCheck,
-  forgetLostSession,
-  getLostBrowser,
-  lostSessionOf,
-  noteBrowserRestored,
   setBrowserLossCheck,
-  setLostBrowser,
 } from './browser-state';
 import {
   BROWSER_OPEN_LOCATIONS,
@@ -792,8 +785,8 @@ import {
 } from './browser-location';
 import { confirmNoPagesLeft, listPageTargetsExcept, readTabSources, recheckPageTarget } from './browser-liveness';
 import { BrowserWatch } from './browser-watch';
-import { formatRestoreNotice, isBlankPage as isEmptyPage, lossCauseText, planRestore } from './browser-restore';
-import { browserLostSummary, hostBrowserStateSchema, restoreRequestSchema, type BrowserLostSummary } from './browser-restore-schema';
+import { browserLossMessage, tabsOfSession, type BrowserLossCause } from './browser-loss';
+import { browserCallFailedSchema, hostBrowserStateSchema } from './browser-loss-schema';
 
 // Bumped each time /browser/open succeeds. External-close detection spans real
 // time (two target lookups 750ms apart, then a confirmation request); a browser
@@ -1411,16 +1404,8 @@ function broadcastBrowserEvent(active: boolean, s: BrowserSession): void {
 // GET /browser/status - Check if browser is running, and which sessions use
 // it. `generation` names this opening of it: a saved-session watch on the host
 // tells a browser closed and opened again between two of its looks.
-// `lost`: a browser that went away by itself, which the sessions it names can
-// restore (browser-restore.ts).
 app.get('/browser/status', (c) => {
-  const lost = getLostBrowser();
-  return c.json({
-    ..._getBrowserState(),
-    sessionIds: browserSessions().flatMap(s => s.ids()),
-    generation: browserOpenGeneration,
-    lost: lost ? { ...browserLostSummary(lost), sessionIds: lost.sessions.flatMap(s => s.ids) } : null,
-  });
+  return c.json({ ..._getBrowserState(), sessionIds: browserSessions().flatMap(s => s.ids()), generation: browserOpenGeneration });
 });
 
 /**
@@ -1488,7 +1473,7 @@ function openerOf(targetId: string): BrowserSession | undefined {
  * pages nobody opened; once a session has a tab of its own, they go
  * (closeLaunchTabs), so a session sees only the tabs that were opened for it.
  */
-async function launchBrowser(location: BrowserRuntimeLocation): Promise<{ closeLaunchTabs: (keep?: ReadonlySet<string>) => Promise<void> }> {
+async function launchBrowser(location: BrowserRuntimeLocation): Promise<{ closeLaunchTabs: () => Promise<void> }> {
   stopBrowserWatch();
   const hostBrowser = await launchHostBrowserIfNeeded(location);
   const profile = process.env.AGENT_BROWSER_PROFILE || '/workspace/.browser-profile';
@@ -1551,7 +1536,7 @@ async function launchBrowser(location: BrowserRuntimeLocation): Promise<{ closeL
   downloadWatcher?.start();
   await downloadWatcher?.ensure();
   const launchTabs = (await getAllPageTargets()).filter(t => isBlankPage(t.url)).map(t => t.id);
-  return { closeLaunchTabs: (keep) => closeTargets(launchTabs.filter(id => !keep?.has(id))) };
+  return { closeLaunchTabs: () => closeTargets(launchTabs) };
 }
 
 /**
@@ -1617,7 +1602,6 @@ async function noteOpenedTab(s: BrowserSession): Promise<void> {
   s.seenTabs = new Set(tabs.flatMap(t => (t.targetId ? [t.targetId] : [])));
   const current = tabs.find(t => t.active)?.targetId;
   if (current && !openerOf(current)) s.opened.add(current);
-  if (current) s.currentTab = current;
   s.tabCount = ownTabCount(tabs, s.opened);
 }
 
@@ -1759,10 +1743,10 @@ onBrowserSessionReleased((s, last) => {
 
 // ── A browser that goes away by itself ─────────────────────────────────────
 // A cloud browser's session ends at the provider's timeout, and the
-// container's Chrome can crash: the watch (browser-watch.ts) sees its
-// connection go, the check below decides whether the browser went with it,
-// and a lost browser is remembered until a restore (browser-restore.ts)
-// brings it back: the agent's next browser call, or the user's Restore.
+// container's Chrome can crash. The watch (browser-watch.ts) sees its
+// connection go, and the check below decides whether the browser went with
+// it. A browser that went is closed the way one the user closed is, and each
+// session that was on it is told which tabs it had (browser-loss.ts).
 
 let browserWatch: BrowserWatch | null = null;
 
@@ -1794,30 +1778,33 @@ function stopBrowserWatch(): void {
 const LOSS_RECHECK_DELAYS_MS = [0, 2_000, 5_000, 15_000];
 
 /**
- * Whether the browser went with the watch's connection. It is lost when the
- * provider says its session ended (the container's Chrome: when its endpoint,
- * on this machine, does not answer), or when it answers nobody for the whole
- * span above. A browser that answers again was a dropped socket. The browser
- * is left where it is either way: a restore launches through the host, which
- * reuses a session that still runs.
+ * Whether the browser went with the watch's connection. It went when the
+ * provider says its session ended (for the container's Chrome: when its
+ * endpoint, on this machine, does not answer), or when it answers nobody for
+ * the whole span above. A browser that answers again was a dropped socket.
  */
 async function checkBrowserLoss(watch: BrowserWatch, generation: number): Promise<void> {
+  const droppedAt = Date.now();
   const current = () => browserWatch === watch && browserOpenGeneration === generation && browserState.active;
-  for (const delay of LOSS_RECHECK_DELAYS_MS) {
-    if (delay > 0) await sleep(delay);
-    if (!current()) return;
-    if (await watch.reconnect()) {
-      console.log('[Browser] The watch connection dropped and came back: the browser is still there');
-      return;
+  try {
+    for (const delay of LOSS_RECHECK_DELAYS_MS) {
+      if (delay > 0) await sleep(delay);
+      if (!current()) return;
+      if (await watch.reconnect()) {
+        console.log('[Browser] The watch connection dropped and came back: the browser is still there');
+        return;
+      }
+      const verdict = current() ? await browserGoneVerdict(browserState.location) : 'unknown';
+      if (!current()) return;
+      if (verdict === 'gone') {
+        await browserWentAway(browserState.location === 'container' ? 'exited' : 'ended', droppedAt);
+        return;
+      }
     }
-    const verdict = current() ? await browserGoneVerdict(browserState.location) : 'unknown';
-    if (!current()) return;
-    if (verdict === 'gone') {
-      markBrowserLost(browserState.location === 'container' ? 'exited' : 'ended');
-      return;
-    }
+    if (current()) await browserWentAway('unreachable', droppedAt);
+  } catch (error) {
+    console.error('[Browser] Checking whether the browser went away failed:', error);
   }
-  if (current()) markBrowserLost('unreachable');
 }
 
 function hostRequestHeaders(): Record<string, string> {
@@ -1854,197 +1841,39 @@ async function browserGoneVerdict(location: BrowserRuntimeLocation | null): Prom
   }
 }
 
-/** Tell a session's subscribers its browser went away, and what can be brought back. */
-function broadcastBrowserLost(ids: string[], lost: BrowserLostSummary | null): void {
-  for (const sessionId of ids) {
-    sessionManager.broadcast(sessionId, {
-      type: 'browser_active',
-      active: false,
-      ...(lost ? { lost } : {}),
-      timestamp: new Date().toISOString(),
-    });
-  }
-}
-
 /**
- * The browser went away by itself. Its state goes as with any close (the
- * viewers, the instances, the requests only it could answer), and what it had
- * is kept for a restore: its pages, and each session's tabs. The browser
- * itself is not stopped: a cloud session that only stopped answering is still
- * the one a restore reconnects to.
+ * The browser went away by itself. It is closed the way one the user closed
+ * is: the viewers, the instances, the requests only it could answer, and a
+ * cloud session that may still run. Each session that was on it is then told,
+ * in its transcript and without a turn, what was seen and which tabs it had
+ * (browser-loss.ts). Whether, when and what to open again is the agent's.
  */
-function markBrowserLost(cause: LostBrowser['cause']): void {
-  const { location } = browserState;
+async function browserWentAway(cause: BrowserLossCause, droppedAt: number): Promise<void> {
   const watch = browserWatch;
+  const { location } = browserState;
   if (!browserState.active || !location || !watch) return;
-  const sessions = browserSessions();
-  const lost: LostBrowser = {
-    location,
-    lostAt: Date.now(),
-    cause,
-    pages: watch.openPages(),
-    sessions: sessions.map(s => ({ ids: s.ids(), opened: [...s.opened], current: s.currentTab })),
-  };
-  const summary = browserLostSummary(lost);
-  stopBrowserWatch();
+  const pages = watch.openPages();
+  const sessions = browserSessions().map(s => ({ sessionId: s.sessionId, opened: new Set(s.opened) }));
+  console.log(`[Browser] The ${location} browser went away by itself (${cause}) with ${pages.length} page(s), ${sessions.length} session(s) on it`);
   // Told before their sockets close, so they do not reconnect.
   for (const viewer of screencasts.values()) {
     if (viewer.clientWs.readyState === WebSocket.OPEN) {
-      viewer.clientWs.send(JSON.stringify({ type: 'browser_lost', lost: summary }));
+      viewer.clientWs.send(JSON.stringify({ type: 'browser_closed' }));
       viewer.clientWs.close();
     }
   }
-  cleanupCdpScreencast();
-  cleanupAgentBrowserDaemon();
-  _setBrowserState({ active: false, cdpUrl: null, location: null });
-  resetPerBrowserState();
-  rejectBrowserBoundInputs('The browser closed by itself before the user completed this request');
-  if (sessions.length === 0) {
-    // Gone while it launched, before a session was on it: nothing to restore,
-    // and the open that launched it fails. A cloud session that may still run is released.
-    console.log(`[Browser] The ${location} browser went away by itself (${cause}) before a session was on it`);
-    void stopHostBrowserIfNeeded(location);
-    return;
-  }
-  setLostBrowser(lost);
-  for (const s of sessions) broadcastBrowserLost(s.ids(), summary);
-  console.log(`[Browser] The ${location} browser went away by itself (${cause}); ${summary.tabs} tab(s) kept for a restore, ${sessions.length} session(s) on it`);
-}
-
-/** Forget a lost browser nobody will restore; a cloud session that may still run is released. */
-async function discardLostBrowser(): Promise<void> {
-  const lost = getLostBrowser();
-  if (!lost) return;
-  setLostBrowser(null);
-  for (const session of lost.sessions) broadcastBrowserLost(session.ids, null);
-  await stopHostBrowserIfNeeded(lost.location);
-}
-
-/** Open pages in tabs of their own, behind the sessions' tabs: lost page id → new target id. */
-async function openBackgroundTabs(pages: Array<{ targetId: string; url: string }>): Promise<Map<string, string>> {
-  const opened = new Map<string, string>();
-  if (pages.length === 0) return opened;
-  await withBrowserConnection(async (cdp) => {
-    for (const page of pages) {
-      const created = await cdp.send<{ targetId: string }>('Target.createTarget', { url: page.url, background: true }).catch((err: unknown) => {
-        console.error('[Browser] Could not open a restored tab:', err instanceof Error ? err.message : err);
-        return null;
-      });
-      if (created) opened.set(page.targetId, created.targetId);
-    }
-  });
-  return opened;
-}
-
-/** A restored session's tabs as its instance lists them: none of them is new to it. */
-async function noteRestoredTabs(s: BrowserSession): Promise<void> {
-  const tabs = await tabManager.queryTabs(s.key).catch(() => []);
-  s.seenTabs = new Set(tabs.flatMap(t => (t.targetId ? [t.targetId] : [])));
-  const current = tabs.find(t => t.active)?.targetId;
-  if (current) s.currentTab = current;
-  s.tabCount = ownTabCount(tabs, s.opened);
-}
-
-/**
- * Bring the lost browser back where it was, in the lifecycle's turn: launch it
- * (a cloud session that still runs comes back as it was), keep the pages still
- * open, open the others again, and put each session that was on it back on its
- * tab. Each restored session's next browser call is told (browser-restore.ts);
- * `requester` is told it happened `duringCall` when its own call failed on it.
- * False when nothing was lost.
- */
-function restoreLostBrowser(options: { requester?: string; duringCall?: boolean } = {}): Promise<boolean> {
-  return inBrowserLifecycle(async () => {
-    const lost = getLostBrowser();
-    if (!lost) return false;
-    let closeLaunchTabs: ((keep?: ReadonlySet<string>) => Promise<void>) | null = null;
+  await handleExternalBrowserClose(`went away by itself: ${cause}`, { stopHostBrowser: true });
+  // A browser gone while it launched, before a session was on it, has no one
+  // to tell: the open that launched it fails.
+  await Promise.all(sessions.map(async ({ sessionId, opened }) => {
+    const message = browserLossMessage(cause, droppedAt, tabsOfSession(pages, opened, sessions.length === 1));
     try {
-      if (!browserState.active) ({ closeLaunchTabs } = await launchBrowser(lost.location));
-      const openNow = (await getAllPageTargets()).map(t => ({ id: t.id, url: t.url }));
-      const plan = planRestore(lost, openNow);
-      const now = new Map(plan.kept);
-      for (const [lostId, id] of await openBackgroundTabs(plan.reopen)) now.set(lostId, id);
-
-      const restored: Array<{ s: BrowserSession; session: LostSession; url: string | null }> = [];
-      for (const { session, tab } of plan.sessions) {
-        // Back already (a restore that failed part way): it stays on the tab it has.
-        const back = session.ids.map(id => browserSessionOf(id)).find(s => s !== null);
-        if (back) {
-          restored.push({ s: back, session, url: null });
-          continue;
-        }
-        const s = await attachSession(session.ids[0]);
-        for (const former of session.ids.slice(1)) s.formerIds.add(former);
-        const attachTab = s.currentTab;
-        let url: string | null = null;
-        if (tab && 'kept' in tab) {
-          const switched = await execBrowser(['tab', tab.kept], s);
-          if (switched.exitCode === 0) {
-            url = openNow.find(page => page.id === tab.kept)?.url ?? null;
-            if (attachTab && attachTab !== tab.kept) {
-              s.opened.delete(attachTab);
-              await closeTargets([attachTab]);
-            }
-          }
-        } else if (tab && 'reopen' in tab) {
-          // A page that fails to load is still the session's tab, at Chrome's error page.
-          await execBrowser(['open', tab.reopen], s);
-          url = tab.reopen;
-          if (session.current && attachTab) now.set(session.current, attachTab);
-        }
-        for (const lostId of session.opened) {
-          const id = now.get(lostId);
-          if (id) s.opened.add(id);
-        }
-        restored.push({ s, session, url });
-      }
-      await closeLaunchTabs?.(new Set(now.values()));
-      for (const { s } of restored) await noteRestoredTabs(s);
-
-      setLostBrowser(null);
-      const live = lost.pages.filter(page => !isEmptyPage(page.url));
-      const counts = {
-        pages: live.filter(page => now.has(page.targetId)).length,
-        keptPages: live.filter(page => plan.kept.has(page.targetId)).length,
-      };
-      for (const { s, session, url } of restored) {
-        const duringCall = options.duringCall === true && options.requester !== undefined && session.ids.includes(options.requester);
-        noteBrowserRestored(s.ids(), (now) => formatRestoreNotice(lost, { ...counts, url }, { duringCall, now }));
-        broadcastBrowserEvent(true, s);
-      }
-      notifyBrowserAction();
-      console.log(`[Browser] Restored the ${lost.location} browser: ${counts.pages} tab(s) (${counts.keptPages} still open), ${restored.length} session(s)`);
-      return true;
+      await sessionManager.sendMessage(sessionId, message, undefined, { shouldQuery: false });
     } catch (error) {
-      // A browser launched for the restore, with no session on it. The lost
-      // browser stays remembered: the next call tries again.
-      if (closeLaunchTabs) await closeBrowser('The browser failed to reopen');
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`The browser closed by itself (${lossCauseText(lost.cause)}) and could not be reopened: ${message}`);
+      console.error(`[Browser] Could not tell session ${sessionId} its browser went away:`, error);
     }
-  });
-}
-
-/** After an action, the tab each session is on: where a restore puts it back. */
-let rememberTabsTimer: NodeJS.Timeout | null = null;
-function rememberCurrentTabsSoon(): void {
-  if (!browserWatch || rememberTabsTimer) return;
-  rememberTabsTimer = setTimeout(() => {
-    rememberTabsTimer = null;
-    void rememberCurrentTabs();
-  }, 500);
-  rememberTabsTimer.unref?.();
-}
-
-async function rememberCurrentTabs(): Promise<void> {
-  // An instance asked for its tabs in a browser with no page makes one (readTabSources).
-  if (!browserWatch?.connected || browserWatch.openPages().length === 0) return;
-  await Promise.all(browserSessions().map(async (s) => {
-    const current = (await tabManager.queryTabs(s.key).catch(() => [])).find(t => t.active)?.targetId;
-    if (current) s.currentTab = current;
   }));
 }
-
 
 /** A URL's #fragment, '' when it has none or does not parse. */
 function urlHash(url: string): string {
@@ -2067,10 +1896,10 @@ app.post('/browser/open', async (c) => {
       return c.json({ error: `location must be one of: ${BROWSER_OPEN_LOCATIONS.join(', ')}` }, 400);
     }
 
-    // A browser that went away by itself is still where the browser is.
+    // A browser whose watch just dropped may be gone: the check under way
+    // settles first, so the page opens in a browser that is there.
     await browserLossCheck();
-    const lostLocation = browserState.active ? null : getLostBrowser()?.location ?? null;
-    const location = resolveBrowserRuntimeLocation(body.location, browserState.location ?? lostLocation);
+    const location = resolveBrowserRuntimeLocation(body.location, browserState.location);
     if (shouldRefuseImplicitHostLoopback(body.url, body.location, location)) {
       return c.json({
         error:
@@ -2079,10 +1908,6 @@ app.post('/browser/open', async (c) => {
           'location="configured" to open the host browser\'s loopback interface. The current browser was left unchanged.',
       }, 400);
     }
-    // It comes back as it was before the page opens in it, whichever session
-    // opens it; a switch to another location would only close it again.
-    if (lostLocation === location) await restoreLostBrowser({ requester: body.sessionId });
-    else if (lostLocation) await discardLostBrowser();
     let switchedFrom: BrowserRuntimeLocation | null = null;
 
     let s = browserSessionOf(body.sessionId);
@@ -2110,7 +1935,7 @@ app.post('/browser/open', async (c) => {
         }
         const existing = browserSessionOf(body.sessionId);
         if (existing) return existing;
-        let closeLaunchTabs: ((keep?: ReadonlySet<string>) => Promise<void>) | null = null;
+        let closeLaunchTabs: (() => Promise<void>) | null = null;
         if (!browserState.active) ({ closeLaunchTabs } = await launchBrowser(location));
         try {
           const session = await attachSession(body.sessionId);
@@ -2230,15 +2055,6 @@ app.post('/browser/close', async (c) => {
     let downloads: DownloadReport[] = [];
     const othersStay = await inBrowserLifecycle(async () => {
       const s = browserSessionOf(body.sessionId);
-      // Its browser went away by itself: its tabs are not brought back, and
-      // with no other session to bring them back for, nothing is.
-      const lostSession = s ? null : lostSessionOf(body.sessionId);
-      if (lostSession) {
-        const othersLeft = forgetLostSession(body.sessionId);
-        broadcastBrowserLost(lostSession.ids, null);
-        if (!othersLeft) await discardLostBrowser();
-        return othersLeft;
-      }
       // Other sessions still use it: only this session lets go, and its tabs close.
       if (s && browserSessions().some(other => other !== s)) {
         await detachSession(s, reason);
@@ -2257,25 +2073,17 @@ app.post('/browser/close', async (c) => {
   }
 });
 
-// POST /browser/restore - Bring back a browser that went away by itself
-// (browser-restore.ts), for a session that was using it: its browser tools
-// before their next call, or the user's Restore in the viewer. With
-// `afterFailure` (a browser call of the session's just failed), the browser is
-// asked first whether it still answers: a socket can be gone without its close
-// arriving. Answers whether it restored one.
-app.post('/browser/restore', async (c) => {
-  const request = restoreRequestSchema.safeParse(await c.req.json().catch(() => null));
+// POST /browser/call-failed - A browser call of the session's just failed.
+// Whether the browser went away under it is settled before the call answers:
+// the browser is asked whether it still answers (a socket can be gone without
+// its close arriving), and a check under way is waited out. A browser that
+// went is closed by then, and the session has been told (browser-loss.ts).
+app.post('/browser/call-failed', async (c) => {
+  const request = browserCallFailedSchema.safeParse(await c.req.json().catch(() => null));
   if (!request.success) return c.json({ error: 'sessionId is required' }, 400);
-  const { sessionId, afterFailure } = request.data;
-  try {
-    if (afterFailure && browserSessionOf(sessionId) && browserWatch?.connected) await browserWatch.answers();
-    await browserLossCheck();
-    if (!lostSessionOf(sessionId)) return c.json({ restored: false });
-    return c.json({ restored: await restoreLostBrowser({ requester: sessionId, duringCall: afterFailure }) });
-  } catch (error: any) {
-    console.error('[Browser] Error restoring the browser:', error);
-    return c.json({ error: error.message || 'Failed to restore the browser' }, 500);
-  }
+  if (browserSessionOf(request.data.sessionId) && browserWatch?.connected) await browserWatch.answers();
+  await browserLossCheck();
+  return c.json({ success: true });
 });
 
 // POST /browser/release - The session stops using the browser without closing it.
@@ -4321,7 +4129,7 @@ function connectCdpToTarget(s: BrowserSession, targetId: string, wsUrl: string, 
       if (!target) {
         target = await recheckPageTarget(() => findActivePageTarget(s), sleep);
       }
-      if (!target && await viewerSawBrowserLost(s, clientWs)) return;
+      if (!target && await viewerFoundBrowserGone(s, clientWs)) return;
       if (target && screencasts.get(s) === state && clientWs.readyState === WebSocket.OPEN) {
         console.log('[CDP] Recovering from closed target, switching to', target.id);
         state.autoFollow = true;
@@ -4471,20 +4279,21 @@ async function broadcastTabList(s: BrowserSession, prefetched?: { allTargets: Pa
  */
 function notifyBrowserAction() {
   for (const viewer of screencasts.values()) followSession(viewer);
-  rememberCurrentTabsSoon();
 }
 
 /**
- * A viewer that found no page to stream while the watch is deciding whether
- * the browser went away: it waits for the answer. True when the browser is
- * lost (the viewer was told, browser_lost, and closed), so the caller stops.
+ * A viewer that found no page to stream while a check of whether the browser
+ * went away is under way: it waits for the answer. True when the session's
+ * browser is gone by then (the viewer was told, browser_closed, and closed),
+ * so the caller stops.
  */
-async function viewerSawBrowserLost(s: BrowserSession, clientWs: WebSocket): Promise<boolean> {
-  await browserLossCheck();
-  const lost = getLostBrowser();
-  if (!lost || browserState.active || !lost.sessions.some(session => s.ids().some(id => session.ids.includes(id)))) return false;
+async function viewerFoundBrowserGone(s: BrowserSession, clientWs: WebSocket): Promise<boolean> {
+  const check = browserLossCheck();
+  if (!check) return false;
+  await check;
+  if (browserSessionOf(s.sessionId) === s) return false;
   if (clientWs.readyState === WebSocket.OPEN) {
-    clientWs.send(JSON.stringify({ type: 'browser_lost', lost: browserLostSummary(lost) }));
+    clientWs.send(JSON.stringify({ type: 'browser_closed' }));
     clientWs.close();
   }
   return true;
@@ -4539,7 +4348,7 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
     if (!target) {
       target = await recheckPageTarget(() => findActivePageTarget(s), sleep);
     }
-    if (!target && await viewerSawBrowserLost(s, ws)) return;
+    if (!target && await viewerFoundBrowserGone(s, ws)) return;
     if (!target) {
       if (
         (await confirmNoPagesLeft(listPageTargetsStrict)) &&

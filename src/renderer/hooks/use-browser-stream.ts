@@ -3,8 +3,7 @@ import type { BrowserTabInfo, BrowserNavigateAction, BrowserViewportCommand } fr
 import { browserViewReducer, initialBrowserView } from '@renderer/lib/browser-stream-state'
 import { getApiBaseUrl } from '@renderer/lib/env'
 import { apiFetch } from '@renderer/lib/api'
-import { browserLostFor, clearBrowserActive, setBrowserLost } from '@renderer/hooks/use-message-stream'
-import { parseBrowserLost } from '@shared/lib/browser-lost'
+import { clearBrowserActive } from '@renderer/hooks/use-message-stream'
 import { usePendingBrowserInputRequests } from '@shared/lib/tools/requests/use-pending-requests'
 import { useUser } from '@renderer/context/user-context'
 
@@ -156,8 +155,6 @@ export function useBrowserStream({
         wsRef.current = null
         setConnected(false)
       }
-      // Its pages went with the browser: one that comes back (a restore) lists its own.
-      if (!browserActive) setTabs(prev => (prev.length > 0 ? [] : prev))
       return
     }
 
@@ -190,6 +187,7 @@ export function useBrowserStream({
     }
 
     ws.onopen = () => {
+      failedReconnectsRef.current = 0
       dispatchView({ type: 'reset' })
       setConnected(true)
     }
@@ -201,17 +199,12 @@ export function useBrowserStream({
         const resizing = isResizingWindowRef.current
 
         if (event.data instanceof Blob) {
-          failedReconnectsRef.current = 0
           if (!resizing) renderFrame(event.data)
           return
         }
 
         const data = typeof event.data === 'string' ? JSON.parse(event.data) : null
         if (!data) return
-
-        // A socket that opens and then says it has nothing to stream is a
-        // failed reconnect too: only a frame or the page list proves it serves.
-        if (data.type === 'metadata' || data.type === 'frame' || data.type === 'tab_list') failedReconnectsRef.current = 0
 
         if (data.type === 'metadata') {
           setPageSize(data.deviceWidth, data.deviceHeight)
@@ -260,13 +253,6 @@ export function useBrowserStream({
           // waiting on the status round-trip the socket close would trigger.
           browserGone = true
           clearBrowserActive(sessionId)
-        } else if (data.type === 'browser_lost') {
-          // The browser went away by itself (a provider's timeout): the drawer
-          // offers to restore it instead of reconnecting to nothing.
-          browserGone = true
-          const lost = parseBrowserLost(data.lost)
-          if (lost) setBrowserLost(sessionId, lost)
-          else clearBrowserActive(sessionId)
         }
       } catch {
         // Ignore parse errors for binary frames
@@ -278,16 +264,15 @@ export function useBrowserStream({
       setConnected(false)
       setPageLoading(false)
       dispatchView({ type: 'reset' })
-      // The frame before the close already said where the browser went.
-      if (browserGone) return
+      if (browserGone) {
+        clearBrowserActive(sessionId)
+        return
+      }
       apiFetch(`/api/agents/${agentSlug}/browser/status`)
         .then((res) => res.json())
-        .then((status: { active?: boolean; sessionIds?: string[]; lost?: unknown }) => {
+        .then((status: { active?: boolean; sessionIds?: string[] }) => {
           if (wsRef.current !== ws) return
-          const lost = browserLostFor(status.lost, sessionId)
-          if (lost) {
-            setBrowserLost(sessionId, lost)
-          } else if (!status.active || !(status.sessionIds ?? []).includes(sessionId)) {
+          if (!status.active || !(status.sessionIds ?? []).includes(sessionId)) {
             clearBrowserActive(sessionId)
           } else if (failedReconnectsRef.current >= MAX_FAILED_RECONNECTS) {
             clearBrowserActive(sessionId)

@@ -38,7 +38,6 @@ import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { isSyntheticPlaceholderMessage } from '@shared/lib/utils/synthetic-message'
 import { parseUserTags } from '@shared/lib/utils/mentions'
-import { parseBrowserLost } from '@shared/lib/browser-lost'
 import { stripMarkdownPreview } from '@shared/lib/markdown-preview'
 import type { SubagentCapture } from '@shared/lib/container/subagent-capture'
 import { appendInformationalEntry } from '@shared/lib/services/session-transcript-append'
@@ -1128,12 +1127,9 @@ export class LiveSession {
       case 'result':
         this.resultFrame(content)
         return
-      case 'browser_active': {
-        // A browser that went away by itself, which the viewer offers to restore.
-        const lost = parseBrowserLost(content.lost)
-        this.ctx.emit({ type: 'browser_active', active: content.active, ...(lost ? { lost } : {}) })
+      case 'browser_active':
+        this.ctx.emit({ type: 'browser_active', active: content.active })
         return
-      }
       case 'context_usage':
         this.contextUsageFrame(content)
         return
