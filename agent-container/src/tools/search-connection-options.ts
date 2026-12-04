@@ -7,9 +7,22 @@
  * so the full catalog never sits in context.
  */
 
-import { tool } from '@anthropic-ai/claude-agent-sdk'
+import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { callHost, textResult, XAgentError } from './agents/host-client'
+
+const queryUsage = 'Retry with your search term in `query`, or pass {} for the category index.'
+const searchInputSchema = z.strictObject({
+  query: z.string({ error: `The query must be a string. ${queryUsage}` })
+    .trim()
+    .min(1, { error: `The query is empty. ${queryUsage}` })
+    .optional()
+    .describe('One service name, category, or keyword. Omit for the category index.'),
+}, {
+  error: (issue) => issue.code === 'unrecognized_keys'
+    ? `Unexpected ${issue.keys.length === 1 ? 'parameter' : 'parameters'} ${issue.keys.map((key) => `\`${key}\``).join(', ')}. ${queryUsage}`
+    : queryUsage,
+})
 
 const assigned = z.string().optional()
 const serviceSchema = z.object({
@@ -65,25 +78,20 @@ function formatService(service: ConnectionService): string[] {
   return lines
 }
 
-export const searchConnectionOptionsTool = tool(
-  'search_connection_options',
-  `Search every way this host offers to connect a service, grouped by service: a connected account, a remote MCP server, an agent integration. Call it before requesting or setting up any of them, and to answer "can you connect to X?". Provide a term to match on service name, category, or what you need it to do; call with no term for a category index.
+const description = `Search every way this host offers to connect a service, grouped by service: a connected account, a remote MCP server, an agent integration. Call it before requesting or setting up any of them, and to answer "can you connect to X?". Pass {"query":"plaid"} to look up a service, or {} for a category index.
 
 Each entry lists the ways this host offers, marks the ones this agent already has [assigned], and says how to start the others:
 - Account: the user's own account. You call its API through the proxy, so scripts, dashboards and widgets can use it too. Request it with request_connected_account.
 - MCP: the user's own account through the provider's MCP server, whose tools you call directly. Request it with request_remote_mcp.
 - Integration: the agent's own identity on the service (a bot, an app, an inbox). People reach the agent through it and it acts under its own name. Set it up with add_agent_integration or hand it to the user with request_integration_setup, as list_available_integration_providers describes.
 
-When an entry has Guidance, follow it. Otherwise: act as the user through an account or an MCP, and as the agent through an integration. When an assigned MCP needs reconnecting and an account for the same service is assigned and active, use the account rather than asking the user to reconnect. A way missing from an entry is not offered here.`,
-  {
-    search: z
-      .string()
-      .optional()
-      .describe('Search term: a service name, a category, or what you need it to do. Omit to get a category index instead.'),
-  },
-  async (args) => {
+When an entry has Guidance, follow it. Otherwise: act as the user through an account or an MCP, and as the agent through an integration. When an assigned MCP needs reconnecting and an account for the same service is assigned and active, use the account rather than asking the user to reconnect. A way missing from an entry is not offered here.`
+
+export function registerSearchConnectionOptions(server: McpSdkServerConfigWithInstance['instance']) {
+  // The SDK's tool() helper takes a raw shape and strips unknown keys. MCP can validate the strict object itself.
+  server.registerTool('search_connection_options', { description, inputSchema: searchInputSchema }, async ({ query }) => {
     try {
-      const result = await callHost('connections/search', { search: args.search ?? '' }, searchResponseSchema)
+      const result = await callHost('connections/search', { search: query ?? '' }, searchResponseSchema)
       if (result.index) {
         if (result.total === 0) return textResult('No connection options are available on this host.')
         return textResult([
@@ -91,14 +99,14 @@ When an entry has Guidance, follow it. Otherwise: act as the user through an acc
           '',
           ...result.index.map(({ category, services }) => `- ${category} (${services})`),
           '',
-          'Search by category name, service name, or what you need it to do to see each service\'s ways in.',
+          'Pass a service name, category, or keyword in the "query" parameter. For example, {"query":"Finance"}.',
           '',
           MCP_DIRECTORY_NOTE,
         ].join('\n'))
       }
       const services = result.services ?? []
       if (services.length === 0) {
-        return textResult(`No services found matching "${args.search}". Call with no term for the category index.\n\n${MCP_DIRECTORY_NOTE}`)
+        return textResult(`No services found matching "${query}". Pass {} for the category index.\n\n${MCP_DIRECTORY_NOTE}`)
       }
       return textResult([
         `Found ${services.length} service(s):`,
@@ -110,5 +118,5 @@ When an entry has Guidance, follow it. Otherwise: act as the user through an acc
     } catch (error) {
       return textResult(`Failed to search connection options: ${error instanceof XAgentError ? error.message : String(error)}`, true)
     }
-  },
-)
+  })
+}
