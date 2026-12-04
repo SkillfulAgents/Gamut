@@ -1,6 +1,7 @@
 import { Table2, FileText } from 'lucide-react'
 import { memo, useMemo, useRef, useState, useCallback } from 'react'
 import { cn } from '@shared/lib/utils/cn'
+import { linkify, type LinkedUrl } from '@renderer/lib/linkify'
 import { parseCsv } from './csv-parse'
 import { TextRenderer } from './text-renderer'
 import type { FileContent } from './use-file-content'
@@ -14,6 +15,26 @@ interface CsvRendererProps {
 }
 
 const MAX_ROWS = 1000
+
+/**
+ * A URL in a cell. A click opens it; a drag across it selects its text to copy, so it is not draggable and the click
+ * that ends the drag does not open it.
+ */
+function cellLink({ href, text }: LinkedUrl, key: number) {
+  return (
+    <a
+      key={key}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      draggable={false}
+      onClick={e => { if (window.getSelection()?.isCollapsed === false) e.preventDefault() }}
+      className="text-blue-500 hover:underline"
+    >
+      {text}
+    </a>
+  )
+}
 
 interface CsvTableProps {
   rows: string[][]
@@ -36,7 +57,7 @@ const CsvTable = memo(function CsvTable({ rows, columnLabels, commentsEnabled }:
           {columnLabels.map((label, c) => (
             <th
               key={c}
-              className="sticky top-0 z-10 bg-muted px-3 py-1.5 text-left font-medium whitespace-nowrap border-b border-r border-border/40"
+              className="sticky top-0 z-10 bg-muted px-3 py-1.5 text-left font-medium whitespace-nowrap select-text border-b border-r border-border/40"
             >
               {label}
             </th>
@@ -56,11 +77,12 @@ const CsvTable = memo(function CsvTable({ rows, columnLabels, commentsEnabled }:
                   key={c}
                   data-comment-cell={`${rowNum}:${c}`}
                   className={cn(
-                    'relative px-3 py-1 align-top whitespace-pre-wrap break-words max-w-[28rem] border-b border-r border-border/30',
+                    // The app turns selection off everywhere; cells are content to copy. Comment markers drawn in a cell stay unselectable.
+                    'relative px-3 py-1 align-top whitespace-pre-wrap break-words max-w-[28rem] select-text [&_a]:select-text border-b border-r border-border/30',
                     commentsEnabled && 'cursor-pointer hover:bg-primary/5',
                   )}
                 >
-                  {value}
+                  {linkify(value, cellLink)}
                 </td>
               ))}
             </tr>
