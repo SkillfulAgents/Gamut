@@ -7,9 +7,11 @@ import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import type { EmbeddedImageAliases } from '@renderer/lib/parse-tool-result'
 import { MENTION_TAG, mentionOf, rehypeMentions } from '@renderer/lib/rehype-mentions'
-import { parseUserTags, plainUserTags, type Mention } from '@shared/lib/utils/mentions'
+import { ASK_ROW_TAG, askOf, rehypeAsks } from '@renderer/lib/rehype-asks'
+import { parseUserTags, plainAskTags, plainUserTags, type Mention } from '@shared/lib/utils/mentions'
 import { CodeCopyButton } from './code-copy-button'
 import { MentionChip } from './mention-chip'
+import { AskItem } from './ask-item'
 import { HtmlBlock } from './html-block'
 import { useBlockBreakout } from './use-block-breakout'
 
@@ -67,9 +69,15 @@ function MentionElement({ node, children }: { node?: Element; children?: ReactNo
   return lifted ? <MentionChip mention={lifted.mention} agentSlug={lifted.agentSlug} /> : <>{children}</>
 }
 
+/** The answer row rehypeAsks placed under a block that asks. */
+function AskElement({ node }: { node?: Element }) {
+  const ask = askOf(node)
+  return ask ? <AskItem {...ask} /> : null
+}
+
 const STREAMING_COMPONENTS: Components = {
   // Element names react-markdown does not know are drawn by name too.
-  ...({ [MENTION_TAG]: MentionElement } as Components),
+  ...({ [MENTION_TAG]: MentionElement, [ASK_ROW_TAG]: AskElement } as Components),
   // Style code blocks
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
   code: ({ children, className }) => {
@@ -205,22 +213,28 @@ export type AgentMarkdownProps = {
       link?: (href: string | undefined, children: ReactNode) => ReactNode | null
       /** Render ```html fences as live previews (the agent's own replies only). */
       htmlPreview?: boolean
+      /** Draw the agent's `ask:` questions with controls that answer into this session's composer. */
+      askSessionId?: string
     }
-  | { mode: 'streaming'; link?: never; htmlPreview?: never }
+  | { mode: 'streaming'; link?: never; htmlPreview?: never; askSessionId?: never }
 )
 
 // Memoized so a settled block parses once while later text streams in.
-export const AgentMarkdown = memo(function AgentMarkdown({ text, mode, agentSlug, folder, imageAliases, link, rehypePlugins, htmlPreview, mentions }: AgentMarkdownProps) {
+export const AgentMarkdown = memo(function AgentMarkdown({ text, mode, agentSlug, folder, imageAliases, link, rehypePlugins, htmlPreview, mentions, askSessionId }: AgentMarkdownProps) {
   // A tag draws as a person's chip. Text still streaming in holds back a tag it has not finished.
   const tagged = mentions ? { text, mentions } : mode === 'streaming' ? { text: plainUserTags(text, { streaming: true }), mentions: [] } : parseUserTags(text)
-  const plugins: MarkdownProps['rehypePlugins'] = tagged.mentions.length === 0 ? rehypePlugins : [[rehypeMentions, { mentions: tagged.mentions, agentSlug }], ...(rehypePlugins ?? [])]
+  const tagPlugins: NonNullable<MarkdownProps['rehypePlugins']> = []
+  if (tagged.mentions.length) tagPlugins.push([rehypeMentions, { mentions: tagged.mentions, agentSlug }])
+  if (askSessionId) tagPlugins.push([rehypeAsks, { sessionId: askSessionId }])
+  const plugins: MarkdownProps['rehypePlugins'] = tagPlugins.length === 0 ? rehypePlugins : [...tagPlugins, ...(rehypePlugins ?? [])]
   const base = htmlPreview ? HTML_PREVIEW_COMPONENTS : MODE_COMPONENTS[mode]
   const components = link
     ? { ...base, a: (props: Parameters<typeof MarkdownLink>[0]) => link(props.href, props.children) ?? <MarkdownLink {...props} /> }
     : base
+  // An ask not drawn with controls reads as its question and choices.
   return (
     <Markdown components={components} rehypePlugins={plugins} imageAliases={imageAliases} agentSlug={agentSlug} folder={folder}>
-      {tagged.text}
+      {askSessionId ? tagged.text : plainAskTags(tagged.text)}
     </Markdown>
   )
 })

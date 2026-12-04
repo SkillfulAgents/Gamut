@@ -102,4 +102,28 @@ describe('agent tags', () => {
     expect(plainUserTags('Look [@Mike Smith]', { streaming: false })).toBe('Look [@Mike Smith]')
     expect(plainUserTags('see [docs](https://x.dev)', { streaming: true })).toBe('see [docs](https://x.dev)')
   })
+
+  it('reads each ask as its question with its choices once, quoted either way, with code in the question, and leaves code and other links alone', () => {
+    const text = '1. [Push it?](ask:)\n2. [Where do reviewers test?](ask: "Staging build|Prod config")\n`[x](ask:)` and [docs](https://x.dev)'
+    expect(plainUserTags(text)).toBe('1. Push it?\n2. Where do reviewers test? (Staging build / Prod config)\n`[x](ask:)` and [docs](https://x.dev)')
+    expect(plainUserTags("[Where?](ask: 'Staging|Prod')")).toBe('Where? (Staging / Prod)')
+    expect(plainUserTags('[Where?](ask:"Staging|Prod")')).toBe('[Where?](ask:"Staging|Prod")')
+    expect(plainUserTags('[Rename `foo`?](ask: "Yes|Keep|Yes")')).toBe('Rename `foo`? (Yes / Keep)')
+    expect(plainUserTags('[Should `items[0]` be the default?](ask:)')).toBe('Should `items[0]` be the default?')
+  })
+
+  it('reads an ask still streaming in as its question, and leaves finished links and code alone', () => {
+    for (const tail of ['[Push it?](a', '[Push it?](ask', '[Push it?](ask: "Yes (now)|']) {
+      expect(plainUserTags(`Then ${tail}`, { streaming: true })).toBe('Then Push it?')
+    }
+    expect(plainUserTags('Then [Ship?](ask:yes) and the rest', { streaming: true })).toBe('Then [Ship?](ask:yes) and the rest')
+    expect(plainUserTags('`[q](ask: "A|B")` trailing', { streaming: true })).toBe('`[q](ask: "A|B")` trailing')
+  })
+
+  it('gives up quickly on text that never becomes an ask, streaming or not', () => {
+    const started = performance.now()
+    plainUserTags(`[${'`a` '.repeat(40)}\` unclosed`)
+    plainUserTags('['.repeat(5000) + 'q](ask: "' + ' '.repeat(5000) + '\nX', { streaming: true })
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
 })
