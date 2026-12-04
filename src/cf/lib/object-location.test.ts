@@ -12,6 +12,7 @@ function bindings(location?: string) {
       asked.push({ namespace: binding, name, options })
       return {}
     },
+    idFromName: (name: string) => ({ toString: () => `${binding}:${name}` }),
   })
   const env = { ...Object.fromEntries(NAMESPACES.map((binding) => [binding, namespace(binding)])), DB: { database: true }, STORAGE_LOCATION: location } as unknown as Env
   return { env, asked }
@@ -23,6 +24,12 @@ describe('nearStorage', () => {
     const near = nearStorage(env)
     for (const binding of NAMESPACES) near[binding].getByName('org')
     expect(asked).toEqual(NAMESPACES.map((namespace) => ({ namespace, name: 'org', options: { locationHint: 'wnam' } })))
+  })
+
+  it("gives a name the binding's own id, which no location changes", () => {
+    const { env, asked } = bindings('wnam')
+    expect(nearStorage(env).AGENT.idFromName('sales').toString()).toBe('AGENT:sales')
+    expect(asked).toEqual([])
   })
 
   it('leaves the other bindings as they are', () => {

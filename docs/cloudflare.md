@@ -69,7 +69,7 @@ container through the deploy.
 | `CONTAINER_SNAPSHOT` | variable | A container snapshot agents start from, as JSON (`id`, `name`, `size`). Unset: the image. |
 | `HOST_PUBLIC_URL` | variable | The public URL meeting providers call back, for example `https://agents.example.com`. Without it, meetings are not offered. |
 | `ANTHROPIC_API_KEY` | secret | A model provider key the wizard and Settings use as "Using environment variable" (see Model provider). |
-| `DEPLOY_TOKEN` | secret | Lets a deploy script call `POST /_deploy/prepare` with `Authorization: Bearer <token>` right after an upload, so the database is migrated before the new code serves a request. The call answers 503 while Cloudflare still runs the previous code; call it again. |
+| `DEPLOY_TOKEN` | secret | Lets a deploy script call `POST /_deploy/prepare` with `Authorization: Bearer <token>` right after an upload, so the database is migrated before the new code serves a request. The call answers 503 while Cloudflare still runs the previous code; call it again. The same token lets a script that copies agents' files in call `POST /_deploy/agent-ids` with `{"slugs": [...]}`; it answers each agent's object id, which names its folder `agents/<object id>/` in R2. |
 | `AUTH_PROVIDERS_JSON`, `PLATFORM_TOKEN` | secrets | Only for a deployment that Gamut Platform manages. |
 
 Wrangler serves the Worker on its `workers.dev` address and turns on Preview URLs (a public URL

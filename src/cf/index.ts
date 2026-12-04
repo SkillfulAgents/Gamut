@@ -89,6 +89,8 @@ const ARTIFACT_STREAM_PATH = /^\/api\/agents\/[^/]+\/artifacts\/[^/]+(\/|$)/
 const MEETING_FRAMES_PATH = /^\/api\/meeting-participant\/([^/]+)\/frames\/?$/
 /** What the deploy step calls right after an upload (wrangler.jsonc). */
 const DEPLOY_PATH = '/_deploy/prepare'
+/** Where a script that copies agents' files in from elsewhere learns each agent's R2 folder (serveAgentObjectIds). */
+const AGENT_IDS_PATH = '/_deploy/agent-ids'
 let deployPrepared = false
 
 export default {
@@ -105,6 +107,10 @@ export default {
         throw error
       }
       return Response.json({ version: env.VERSION?.id ?? null })
+    }
+    if (pathname === AGENT_IDS_PATH && request.method === 'POST') {
+      if (!(await deployAuthorized(request, env.DEPLOY_TOKEN))) return new Response('unauthorized', { status: 401 })
+      return await serveAgentObjectIds(request, env.AGENT)
     }
     if (!servedByApi(pathname)) return serveAppShell(request, env.ASSETS)
     try {
@@ -161,6 +167,20 @@ export async function deployAuthorized(request: Request, token: string | undefin
   let difference = 0
   for (let i = 0; i < expected.length; i++) difference |= sent[i] ^ expected[i]
   return difference === 0
+}
+
+/**
+ * The object id of each agent named in `{ slugs }`: its saved files are under agents/<object id>/ in
+ * R2 (lib/saved-workspace.ts). Computed from the slug, so no agent wakes, and a slug with no agent
+ * gets the id its agent would have.
+ */
+export async function serveAgentObjectIds(request: Request, agents: Pick<DurableObjectNamespace<unknown>, 'idFromName'>): Promise<Response> {
+  const body: unknown = await request.json().catch(() => null)
+  const slugs = (body as { slugs?: unknown } | null)?.slugs
+  if (!Array.isArray(slugs) || !slugs.every((slug): slug is string => typeof slug === 'string' && slug.length > 0)) {
+    return Response.json({ error: 'expected { "slugs": ["<agent slug>", ...] }' }, { status: 400 })
+  }
+  return Response.json({ ids: Object.fromEntries(slugs.map((slug) => [slug, agents.idFromName(slug).toString()])) })
 }
 
 /**

@@ -18,6 +18,8 @@ function hinted<T>(objects: DurableObjectNamespace<T>, location: string): Durabl
   if (!near) {
     near = {
       getByName: (name) => objects.getByName(name, { locationHint: location }),
+      // A name's id does not depend on where its object is.
+      idFromName: (name) => objects.idFromName(name),
       // By id: an object that exists, which no hint moves.
       idFromString: (id) => objects.idFromString(id),
       get: (id) => objects.get(id),

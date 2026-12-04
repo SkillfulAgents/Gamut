@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deployAuthorized, serveAppShell, servedByApi, withClientAddress, withoutClientAddress } from './index'
+import { deployAuthorized, serveAgentObjectIds, serveAppShell, servedByApi, withClientAddress, withoutClientAddress } from './index'
 
 describe('withClientAddress', () => {
   it("replaces the address a client sent with Cloudflare's", () => {
@@ -65,6 +65,26 @@ describe('deployAuthorized', () => {
   it('lets nobody in while no deploy secret is set', async () => {
     expect(await deployAuthorized(step('Bearer '), undefined)).toBe(false)
     expect(await deployAuthorized(step('Bearer '), '')).toBe(false)
+  })
+})
+
+describe('serveAgentObjectIds', () => {
+  const named: string[] = []
+  const agents = { idFromName: (name: string) => { named.push(name); return { toString: () => `object-of-${name}` } } }
+  const call = (body: string) => serveAgentObjectIds(new Request('https://org.example.com/_deploy/agent-ids', { method: 'POST', body }), agents)
+
+  it("answers each agent's object id, by slug", async () => {
+    const response = await call(JSON.stringify({ slugs: ['sales', 'support'] }))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ ids: { sales: 'object-of-sales', support: 'object-of-support' } })
+  })
+
+  it('refuses a body that is not a list of slugs', async () => {
+    named.length = 0
+    for (const body of ['', 'not json', '{}', '{"slugs":"sales"}', '{"slugs":["sales",7]}', '{"slugs":[""]}']) {
+      expect((await call(body)).status).toBe(400)
+    }
+    expect(named).toEqual([])
   })
 })
 

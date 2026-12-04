@@ -120,6 +120,8 @@ declare module 'cloudflare:workers' {
   export interface DurableObjectNamespace<T> {
     /** `locationHint`: where a new object is made (object-location.ts); an object that exists ignores it. */
     getByName(name: string, options?: { locationHint?: string }): DurableObjectStub<T>
+    /** The id `getByName(name)` reaches, computed without reaching the object. */
+    idFromName(name: string): DurableObjectId
     idFromString(id: string): DurableObjectId
     get(id: DurableObjectId): DurableObjectStub<T>
   }
