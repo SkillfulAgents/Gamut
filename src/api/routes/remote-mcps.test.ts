@@ -1018,6 +1018,25 @@ describe('SSRF protection', () => {
       ])
     })
 
+    it('offers the http loopback first for a catalog server marked loopbackRedirectFirst (Robinhood)', async () => {
+      mockInitiateNewServerOAuth.mockResolvedValue({
+        authorizationUrl: 'https://auth.example.com/auth',
+        state: 'state-xyz',
+      })
+
+      await app.request('http://localhost/api/remote-mcps/initiate-oauth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Robinhood', url: 'https://agent.robinhood.com/mcp/trading', electron: true }),
+      })
+
+      const [, , candidates] = mockInitiateNewServerOAuth.mock.calls[0]
+      expect(candidates).toEqual([
+        'http://localhost/api/remote-mcps/oauth-callback',
+        'superagent://mcp-oauth-callback',
+      ])
+    })
+
     it('offers only the http redirect for the web app', async () => {
       mockInitiateNewServerOAuth.mockResolvedValue({
         authorizationUrl: 'https://auth.example.com/auth',
