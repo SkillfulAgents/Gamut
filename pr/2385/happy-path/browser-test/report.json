@@ -1,0 +1,25 @@
+{
+  "storyId": "browser-test",
+  "passed": false,
+  "reason": "Sent \"Open a browser and go to https://example.com. Tell me the page title.\" to agent QA-20261204-224738-0121 and verified the reply names \"Example Domain\". The reply did, but the Enter-key submit did not send the message.\n  Bugs found:\n    - Pressing Enter after typing the message in the chat input (type with submit=true) did not send it. The text stayed in the input and the Send button became enabled. The message was only sent after clicking the Send button. Expected: Enter sends the message, as the placeholder \"Press cmd+enter to send\" and the Send hint suggest. Actual: Enter did nothing. Note: the placeholder says cmd+enter, so this may be harness-specific, but it is still an inconsistency with the UI hint.",
+  "steps": [
+    "1. Navigate to http://localhost:47891 — Gamut loaded with the \"QA-20261204-224738-0121\" agent listed in \"Your Agents\" in the sidebar. Screenshot not taken for this step; the snapshot shows the page.",
+    "2. Click the \"QA-20261204-224738-0121\" agent in the sidebar — Agent page opened at /agents/qa-20261204-224738-0121-0kq9wdokls with an empty message composer.",
+    "3. Send the message \"Open a browser and go to https://example.com. Tell me the page title.\" — Enter did not send it (see bug above). Clicking Send started a session \"Browser Page Title Check\" with status \"Working...\". The browser-use preview panel appeared showing \"Example Domain\" with the URL https://example.com/. The tool card \"Open Browser → https://example.com\" and the \"Browser agent actions\" list appeared. Screenshot taken: step3-message-sent.png.",
+    "4. Wait up to 3 minutes for a response — I waited for the \"Working...\" indicator to disappear rather than for \"Example Domain\" text, because the browser preview tab title already shows \"Example Domain\" and would have matched early. The indicator disappeared after about 5 seconds (\"Worked for 5s · 3 tool calls\"). The agent's status changed to idle.",
+    "5. Verify the response mentions \"Example Domain\" and take a screenshot — The reply reads: 'The page title is \"Example Domain\". I've closed the browser.' The text matches. The browser preview panel closed when the session ended, as the feature description expects. Screenshot taken: step5-response-verified.png."
+  ],
+  "bugs": [
+    "Pressing Enter after typing the message in the chat input (type with submit=true) did not send it. The text stayed in the input and the Send button became enabled. The message was only sent after clicking the Send button. Expected: Enter sends the message, as the placeholder \"Press cmd+enter to send\" and the Send hint suggest. Actual: Enter did nothing. Note: the placeholder says cmd+enter, so this may be harness-specific, but it is still an inconsistency with the UI hint."
+  ],
+  "durationMs": 65664,
+  "sessionId": "4e284072-ffb8-4f0e-95f8-3b81b9257570",
+  "cost": {
+    "inputTokens": 11832,
+    "outputTokens": 8821,
+    "cacheCreationTokens": 69263,
+    "cacheReadTokens": 817520,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.224268
+  }
+}
