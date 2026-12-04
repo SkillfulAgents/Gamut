@@ -30,9 +30,9 @@ beforeEach(() => {
 
 describe('AgentBanners: drives the agent started without', () => {
   it('offers Restart only where a restart can mount the drive, and only to someone who can use the agent', () => {
-    state.missingDrives = [{ name: 'Notes', reason: 'ready after a restart' }]
+    state.missingDrives = [{ name: 'Notes', reason: 'failed in the agent' }]
     const { rerender } = render(banners())
-    expect(screen.getByText('Notes is back. Restart the agent to mount it.')).toBeTruthy()
+    expect(screen.getByText("Notes didn't mount. Restart to try again.")).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
     expect(state.restart.mutate).toHaveBeenCalledWith('agent-a')
 
@@ -41,7 +41,7 @@ describe('AgentBanners: drives the agent started without', () => {
     expect(screen.getByText("Notes's folder no longer exists. Drives can't mount in this runtime.")).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Restart' })).toBeNull()
 
-    state.missingDrives = [{ name: 'Notes', reason: 'ready after a restart' }]
+    state.missingDrives = [{ name: 'Notes', reason: 'failed in the agent' }]
     state.canUseAgent = false
     rerender(banners())
     expect(screen.queryByRole('button', { name: 'Restart' })).toBeNull()
@@ -65,7 +65,7 @@ describe('AgentBanners: drives the agent started without', () => {
     dismiss()
     state.missingDrives = [{ name: 'Notes', reason: 'ready after a restart' }]
     rerender(banners())
-    expect(screen.getByText('Notes is back. Restart the agent to mount it.')).toBeTruthy()
+    expect(screen.getByText('Notes is back. Mounting it now.')).toBeTruthy()
   })
 
   it('shows a failed restart in the error banner, and clears it once the agent runs again', () => {

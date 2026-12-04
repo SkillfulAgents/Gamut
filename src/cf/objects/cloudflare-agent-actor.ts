@@ -155,6 +155,7 @@ export class CloudflareAgentActor implements AgentActor {
     keepAlive: this.rpc('container.keepAlive'),
     status: this.rpc('container.status'),
     invalidate: this.rpc('container.invalidate'),
+    syncDrives: this.rpc('container.syncDrives'),
     holdsDrives: this.rpc('container.holdsDrives'),
     noteDriveHealth: this.rpc('container.noteDriveHealth'),
     info: this.rpc('container.info'),

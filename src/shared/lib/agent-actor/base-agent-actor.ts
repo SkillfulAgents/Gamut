@@ -321,16 +321,13 @@ function createContainerOps(slug: AgentSlug, runtime: () => ContainerRuntime): C
     stop: (...args) => runtime().stopContainer(...args),
     keepAlive: async () => runtime().keepAlive(),
     status: async () => runtime().getCachedInfo(),
-    invalidate: async (options) => {
+    invalidate: async () => {
       if (!runtime().holdsDrives()) return 'not-running'
       // A start in flight is not torn down: it comes up stale instead.
-      if (!options?.restart || runtime().isStarting()) {
-        runtime().markStale()
-        return 'marked-stale'
-      }
-      await runtime().restartContainer()
-      return 'restarted'
+      runtime().markStale()
+      return 'marked-stale'
     },
+    syncDrives: () => runtime().syncDrives(),
     holdsDrives: async (options) => runtime().holdsDrives() || (!!options?.orStarting && runtime().isStarting()),
     noteDriveHealth: async (driveId, reason) => runtime().noteDriveHealth(driveId, reason),
     info: async () => (await client()).getInfo(),

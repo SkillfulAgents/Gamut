@@ -44,7 +44,7 @@ export async function runningAgentSlugs(): Promise<AgentSlug[]> {
   return (await running()).map((actor) => actor.slug)
 }
 
-/** Agents a drive change reaches only through a restart, and with `orStarting` every start not yet at its drive read too. */
+/** Agents a drive change reaches through a drive sync, and with `orStarting` every start not yet at its drive read too. */
 export async function agentsHoldingDrives(options?: { orStarting?: boolean }): Promise<AgentSlug[]> {
   const actors = await agents.list()
   const holding = await Promise.all(actors.map((actor) =>

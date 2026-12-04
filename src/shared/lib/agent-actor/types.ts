@@ -301,13 +301,17 @@ export interface ContainerOps {
   /** `containerManager.getCachedInfo` — the cached status; no runtime is queried. */
   status(): Promise<ContainerInfo>
   /**
-   * The container's environment or drives changed: a running container keeps
-   * the old ones until it restarts. `restart` restarts it now; otherwise it is
-   * marked stale (`AgentLiveSummary.container.stale`) for the user to restart.
+   * The container's environment changed: a running container keeps the old
+   * one until it restarts, so it is marked stale (`AgentLiveSummary.container.stale`) for the user to restart.
    */
-  invalidate(options?: { restart?: boolean }): Promise<'not-running' | 'marked-stale' | 'restarted'>
+  invalidate(): Promise<'not-running' | 'marked-stale'>
   /**
-   * Whether a change to the agent's drives reaches it only through a restart:
+   * The agent's drives changed: a running container mounts and unmounts to match,
+   * a start in flight does so once it runs, and a stopped one reads them at its next start.
+   */
+  syncDrives(): Promise<void>
+  /**
+   * Whether a change to the agent's drives reaches it only through a drive sync:
    * its container runs, or a start is past reading the drives. With
    * `orStarting`, any start in flight counts too.
    */

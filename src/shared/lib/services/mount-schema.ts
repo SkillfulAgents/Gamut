@@ -30,6 +30,8 @@ export const updateVolumeSchema = z.object({
   global: z.enum(['read', 'write']).nullable().optional(),
 }).strict()
 
+// `restart` is still sent by the iOS app. Drives now reach a running agent without one, so it changes nothing.
+// Remove it once the iOS app stops sending it.
 export const addMountSchema = z.union([
   z.object({ volumeId: z.string().min(1), readOnly: z.boolean().optional(), restart: z.boolean().optional() }).strict(),
   // `onlyNew`: a source that already has a drive is refused (Team Brain set-up makes its own).

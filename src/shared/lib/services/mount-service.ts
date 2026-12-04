@@ -208,9 +208,9 @@ export async function firstCopies(slug: string): Promise<void> {
   await Promise.all((await getMounts(slug)).map(row => instantiateVolume(row, slug)?.whenReady()))
 }
 
-/** `beforeRead` runs just before the drives are read: a change after it reaches a started agent only through a restart. */
+/** `beforeRead` runs just before the drives are read: a change after it reaches a started agent through a drive sync. */
 export async function listVolumes(slug: string, beforeRead?: () => void): Promise<{ volumes: ContainerVolume[]; notMounted: NotMountedVolume[] }> {
-  // A drive joins the container only when it starts, so a start right after adding one waits for its first copy.
+  // A drive mounts as soon as it is read, so a read right after adding one waits for its first copy.
   let timer: ReturnType<typeof setTimeout> | undefined
   await Promise.race([firstCopies(slug), new Promise<void>(resolve => { timer = setTimeout(resolve, FIRST_COPY_WAIT_MS) })])
   clearTimeout(timer)
