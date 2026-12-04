@@ -25,7 +25,7 @@ function fakeStore() {
   // tooLong: keys the store cannot hold. unmoved: new paths it does not move to, as if the source were gone.
   const state = { failSaves: 0, uploads: 0, tooLong: new Set<string>(), unmoved: new Set<string>() }
   // The packs and their manifests by name, and the seals of the containers that stored them.
-  const packs = new Map<string, Uint8Array>()
+  const packs = new Map<string, Uint8Array<ArrayBuffer>>()
   const seals: Array<{ generation: string; stale: string[] }> = []
   const fetch = async (input: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<Response> => {
     const { pathname } = new URL(input)
