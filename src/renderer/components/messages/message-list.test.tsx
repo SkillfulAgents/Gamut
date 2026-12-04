@@ -47,6 +47,7 @@ vi.mock('@renderer/hooks/use-messages', () => ({
   useDeleteMessage: () => ({ mutate: mockDeleteMessage }),
   useDeleteToolCall: () => ({ mutate: mockDeleteToolCall }),
   useCancelQueuedMessage: () => ({ mutateAsync: mockCancelQueued }),
+  useSendMessage: () => ({ mutate: vi.fn(), isPending: false }),
   // Real class so `error instanceof TranscriptNotFoundError` works in the component.
   TranscriptNotFoundError: class TranscriptNotFoundError extends Error {
     constructor() {
@@ -97,6 +98,7 @@ vi.mock('@renderer/hooks/use-platform-auth', () => ({
 
 // Mock useUser — default no user, override per test
 let mockCurrentUser: { id: string; name: string; email: string } | null = null
+let mockCanUseAgent = true
 vi.mock('@renderer/context/user-context', () => ({
   useUser: () => ({
     user: mockCurrentUser,
@@ -107,7 +109,7 @@ vi.mock('@renderer/context/user-context', () => ({
     mustChangePassword: false,
     rolesReady: true,
     canAccessAgent: () => true,
-    canUseAgent: () => true,
+    canUseAgent: () => mockCanUseAgent,
     canAdminAgent: () => false,
     agentRole: () => null,
     agentMemberCount: () => 0,
@@ -192,6 +194,7 @@ describe('MessageList', () => {
     mockMessagesData.isFetchingOlder = false
     mockIsOnline = true
     mockCurrentUser = null
+    mockCanUseAgent = true
     mockCancelResult = { cancelled: true }
     Object.assign(mockStreamState, {
       isActive: false,
@@ -253,6 +256,24 @@ describe('MessageList', () => {
 
     expect(mockToolRenders).not.toContain('Agent')
     expect(mockToolRenders).not.toContain('Bash')
+  })
+
+  it('shows an html form\'s Send bar only where the person can send: not a viewer, not behind a request card, not a read-only mirror', () => {
+    mockMessagesData.data = [createAssistantMessage({ content: { text: '```html\n<form><input name=a></form>\n```' } })]
+    const barShown = (props: Partial<React.ComponentProps<typeof MessageList>>) => {
+      const view = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" {...props} />)
+      const frame = screen.getByTitle('HTML preview') as HTMLIFrameElement
+      fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, data: { type: 'superagent:html-block-forms', count: 1 } }))
+      const shown = screen.queryByTestId('html-form-bar') !== null
+      view.unmount()
+      return shown
+    }
+    expect(barShown({})).toBe(true)
+    mockCanUseAgent = false
+    expect(barShown({})).toBe(false)
+    mockCanUseAgent = true
+    expect(barShown({ pendingRequestCount: 1 })).toBe(false)
+    expect(barShown({ readOnly: true })).toBe(false)
   })
 
   it('renders messages', () => {

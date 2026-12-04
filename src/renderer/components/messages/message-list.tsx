@@ -53,6 +53,7 @@ import type { ApiMessage, ApiCompactBoundary, ApiMemoryRecall, ApiInformational,
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { parseSenderPrefix } from '@shared/lib/utils/sender-prefix'
 import { useMessageListScroll } from './use-message-list-scroll'
+import { HtmlFormTargetProvider } from './html-block'
 import {
   collectEmbeddedImageAliases,
   reuseEqualEmbeddedImageAliases,
@@ -197,7 +198,10 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // the message up, so cancelling is no longer possible; the ghost will
   // materialize on the next refetch.
   const [pickedUpIds, setPickedUpIds] = useState<Set<string>>(new Set())
-  const { user } = useUser()
+  const { user, canUseAgent } = useUser()
+  // A preview's form sends as the person: not from a viewer's chat, a read-only mirror, or while a request card waits.
+  const canSend = !readOnly && canUseAgent(agentSlug) && pendingRequestCount === 0
+  const formTarget = useMemo(() => (canSend ? { sessionId, agentSlug } : null), [canSend, sessionId, agentSlug])
   // Imperative draft access for returning a never-ran message's text to the
   // composer (must not re-render this list on every composer keystroke).
   const draftsStore = useDraftsStore()
@@ -1037,7 +1041,8 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   }
 
   return (
-    // Under a floating header the transcript reaches up behind it (--header-overlap, globals.css).
+    <HtmlFormTargetProvider value={formTarget}>
+    {/* Under a floating header the transcript reaches up behind it (--header-overlap, globals.css). */}
     <div className="relative flex-1 min-h-0 overflow-hidden mt-[calc(-1*var(--header-overlap,0px))]">
       {/* A labelled, focusable scroll region is intentional: keyboard users
           need to be able to drive the transcript with its scroll keys. */}
@@ -1394,6 +1399,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       )}
 
     </div>
+    </HtmlFormTargetProvider>
   )
 }
 
