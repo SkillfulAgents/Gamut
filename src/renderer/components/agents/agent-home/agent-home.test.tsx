@@ -8,6 +8,7 @@ import { renderWithProviders } from '@renderer/test/test-utils'
 import type { ApiAgent } from '@renderer/hooks/use-agents'
 import type { AgentHomeAction } from '@renderer/context/nav-transient-context'
 import { agentHomeDraftKey, useDraftsStore, type ComposerDraft, type DraftsStore } from '@renderer/context/drafts-context'
+import { UNTITLED_AGENT_NAME } from '@renderer/lib/untitled-agent'
 
 // --- Mock data ---
 
@@ -854,7 +855,7 @@ describe('AgentHome', () => {
       try {
         mockCanAdminAgent = true
         renderWithProviders(
-          <AgentHome agent={{ ...testAgent, name: 'Untitled' }} onSessionCreated={onSessionCreated} />
+          <AgentHome agent={{ ...testAgent, name: UNTITLED_AGENT_NAME }} onSessionCreated={onSessionCreated} />
         )
         expect(renderCounts.AgentSettingsColumn).toBeGreaterThan(0)
         resetRenderCounts()

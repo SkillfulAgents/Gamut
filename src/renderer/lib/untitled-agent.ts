@@ -4,4 +4,4 @@
  * submit. Agent Home and the composer treat an Untitled agent with no
  * sessions as still being created.
  */
-export const UNTITLED_AGENT_NAME = 'Untitled'
+export const UNTITLED_AGENT_NAME = 'Gamut Agent'

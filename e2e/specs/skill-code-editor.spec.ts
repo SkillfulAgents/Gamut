@@ -53,7 +53,7 @@ test.describe('Local skill code editor', () => {
     await app.goto()
     await app.waitForAgentsLoaded()
     await new AgentPage(page).openEmptyAgent()
-    await expect(page.getByTestId('agent-breadcrumb')).toHaveText('Untitled')
+    await expect(page.getByTestId('agent-breadcrumb')).toHaveText('Gamut Agent')
 
     temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-code-editor-'))
     skillName = `editor-${Date.now()}`

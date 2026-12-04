@@ -203,7 +203,7 @@ test.describe('voice mode', () => {
     await appPage.waitForAgentsLoaded()
     // A new agent with no sessions yet: the only home that shows the card.
     await agentPage.openEmptyAgent()
-    await expect(page.getByTestId('agent-breadcrumb')).toHaveText('Untitled', { timeout: 10_000 })
+    await expect(page.getByTestId('agent-breadcrumb')).toHaveText('Gamut Agent', { timeout: 10_000 })
 
     await page.getByRole('button', { name: /Brainstorm with Voice/ }).click()
     await expect(page).toHaveURL(/\/sessions\//, { timeout: 15_000 })
