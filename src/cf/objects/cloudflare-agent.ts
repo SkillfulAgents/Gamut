@@ -27,7 +27,7 @@ import { checkedCall, restartIfOlder, type Checked, type Restarting } from '../l
 import { needsLiveConnections, serveInTaskManager } from './cloudflare-task-manager'
 import { captureException } from '@shared/lib/error-reporting'
 import { containerSnapshotFrom, snapshotStartCommand, type ContainerSnapshot } from '../lib/container-snapshot'
-import { SavedWorkspace, inPool, isSavedKey, type WorkspaceFile, type WorkspaceJob, type WorkspaceMove } from '../lib/saved-workspace'
+import { SavedWorkspace, inPool, isSavedKey, type ListedObject, type WorkspaceFile, type WorkspaceJob, type WorkspaceMove } from '../lib/saved-workspace'
 import { workspaceMoveSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
@@ -129,17 +129,22 @@ export function coldFiles(files: WorkspaceFile[], budget = DISK_BUDGET_BYTES): W
 }
 
 /**
- * The container's requests to http://workspace.internal: the bytes of the files it restores or
- * left in R2, and its saves of what changed. They run in the Worker (AgentContainerOutbound is a
- * Worker entrypoint), between the container and R2, never through the agent's object: a large
- * save neither fills its memory nor holds its one thread. Only removals and held changes reach
- * the object, as its pending jobs.
+ * The container's requests to http://workspace.internal: the pages of its listing of the saved
+ * files, the bytes of the files it restores or left in R2, and its saves of what changed. They run
+ * in the Worker (AgentContainerOutbound is a Worker entrypoint), between the container and R2, never
+ * through the agent's object: a large save neither fills its memory nor holds its one thread. Only
+ * removals and held changes reach the object, as its pending jobs.
  */
 export async function serveWorkspaceRequest(request: Request, env: Env, objectId: string): Promise<Response> {
-  const { pathname } = new URL(request.url)
+  const { pathname, searchParams } = new URL(request.url)
   if (pathname === '/warm' && request.method === 'GET') return new Response(null, { status: 204 })
   const workspace = new SavedWorkspace(env.WORKSPACES, objectId)
   const agentObject = () => env.AGENT.get(env.AGENT.idFromString(objectId))
+  if (pathname === '/list' && request.method === 'GET') {
+    const folder = searchParams.get('folder')
+    if (folder && !(folder.endsWith('/') && isSavedKey(folder))) return new Response('malformed folder', { status: 400 })
+    return Response.json(await workspace.page(folder, searchParams.get('cursor') ?? undefined))
+  }
   if (pathname === '/remove' && request.method === 'POST') {
     // The agent's own code can reach this endpoint: only keys inside the workspace are removed.
     const removal = workspaceRemovalSchema.safeParse(await request.json().catch(() => null))
@@ -803,7 +808,11 @@ export class AgentDurableObject extends DurableObject<Env> {
   private async restoreWorkspace(): Promise<void> {
     // The new container reads no file yet, so the jobs the last one left run first.
     await this.runJobs()
-    const files = await this.workspace.list()
+    // The container lists the saved files: this object waits on only 6 R2 requests at a time (a
+    // Cloudflare limit), while the container's run side by side.
+    const listing = await this.containerFetch(new Request('http://container/list', { method: 'POST' }), WORKSPACE_SERVER_PORT)
+    if (!listing.ok) throw new Error(`Workspace listing failed: ${await listing.text()}`)
+    const files = await this.workspace.list((await listing.json()) as ListedObject[])
     if (files.length === 0) return
     // The files the container will keep only in R2, and read there when the agent uses them.
     const cold = coldFiles(files)

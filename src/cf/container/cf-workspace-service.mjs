@@ -9,10 +9,12 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
-import { inPool, scan, seen, seenFolder, seenLink, unchanged, watchTree } from './workspace-scan.mjs'
+import { inPool, inQueue, scan, seen, seenFolder, seenLink, unchanged, watchTree } from './workspace-scan.mjs'
 
 // Top-level folders that are rebuilt, not kept.
 const EXCLUDED = new Set(['.bun-cache'])
+// How many store requests a start runs at once, to list and to copy: each one mostly waits on R2.
+const START_PARALLEL = 256
 // Changes are saved in batches, this long after the first change of a batch.
 const BATCH_MS = 2_000
 // A batch that failed is tried again after a wait that doubles up to this.
@@ -101,8 +103,31 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       // The time it was last changed, not the time of this restore: tools and the file list compare it.
       if (entry.mtimeMs) await fs.promises.utimes(abs, new Date(), new Date(entry.mtimeMs))
       remember(entry.path, { ...seen(await fs.promises.stat(abs)), version: entry.version, digest: hash.digest('hex') })
-    })
+    }, START_PARALLEL)
     return missing
+  }
+
+  // Every saved entry with its metadata, as the store's pages hold them. A page holds a few hundred
+  // entries, so past one page each folder is listed in requests of its own, many at once.
+  async function listSaved() {
+    const page = async (query) => {
+      const response = await fetch(`${STORE}/list?${new URLSearchParams(query)}`)
+      if (!response.ok) throw new Error(`listing the saved files: ${response.status} ${await response.text()}`)
+      return response.json()
+    }
+    const first = await page({})
+    if (!first.cursor) return first.objects
+    const objects = []
+    await inQueue([''], async (folder, add) => {
+      let cursor
+      do {
+        const next = await page(cursor ? { folder, cursor } : { folder })
+        objects.push(...next.objects)
+        add(next.folders)
+        cursor = next.cursor
+      } while (cursor)
+    }, START_PARALLEL)
+    return objects
   }
 
   // Leaves these files in the store: they show in the workspace, and their bytes are read when used.
@@ -552,11 +577,15 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     return path.join(WORKSPACE, rel)
   }
 
-  /** The server's requests: /state, /restore, /save, /launch and /append. */
+  /** The server's requests: /state, /list, /restore, /save, /launch and /append. */
   async function handle(req, res) {
     const route = `${req.method} ${new URL(req.url, 'http://local').pathname}`
     try {
       if (route === 'GET /state') return json(res, { launched: agent !== null })
+
+      // The start lists the saved files here: the requests of one call from the agent's object can
+      // wait on only 6 at a time (a Cloudflare limit), while each of the container's is a call of its own.
+      if (route === 'POST /list') return json(res, await listSaved())
 
       if (route === 'POST /restore') {
         if (agent) return end(res, 409, 'the agent is already running')
