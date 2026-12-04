@@ -120,6 +120,7 @@ export function PendingAgentReviews({ agentSlug, readOnly, onReviewResolved }: P
             ruleOutcomes={review.ruleOutcomes}
             ruleProposal={review.ruleProposal}
             sessionScoped={review.sessionScoped}
+            repeat={review.repeat}
             agentSlug={agentSlug}
             readOnly={readOnly}
             onComplete={onComplete}

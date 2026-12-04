@@ -2,6 +2,7 @@
  * What a proxy or x-agent review is about, and how it reads on a card. Pure
  * helpers: the review stores and their router both build on them.
  */
+import { z } from 'zod'
 import type { XAgentReview } from './x-agent-review'
 import type { ReviewRuleOutcome } from './rules/gate'
 import type { RuleProposalReview } from './rules/proposal-schema'
@@ -14,6 +15,10 @@ import type { ScopeDescriptor } from './scope-catalog'
  * request path (an MCP call that is not `tools/call` looks like an API path).
  */
 export type ProxyReviewType = 'api' | 'mcp'
+
+/** Requests to the same endpoint (or MCP tool) approved earlier this week: the card offers a rule for them. */
+export const reviewRepeatSchema = z.object({ count: z.number().int(), endpoint: z.string() })
+export type ReviewRepeat = z.infer<typeof reviewRepeatSchema>
 
 export interface ReviewDetails {
   agentSlug: string
@@ -40,6 +45,7 @@ export interface ReviewDetails {
   ruleOutcomes?: ReviewRuleOutcome[]
   /** Set when the review asks a person to confirm an agent's proxy rule. */
   ruleProposal?: RuleProposalReview
+  repeat?: ReviewRepeat
   // Optional: x-agent review fields.
   // When present, the UI renders a dedicated "Agent X wants to use Agent Y" prompt
   // with a read/invoke level selector. targetAgentSlug is the other agent being acted on.

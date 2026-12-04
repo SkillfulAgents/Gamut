@@ -20,6 +20,8 @@ export interface ScopeMatchResult {
   endpointDescription?: string
   /** Equally specific endpoints disagree on what the call does, so none is named. */
   endpointAmbiguous?: boolean
+  /** The one most specific catalog entry, as `METHOD pathPattern`. Absent when several tie, even when the body names one. */
+  endpoint?: string
 }
 
 /**
@@ -138,6 +140,8 @@ function matchProvider(
   // Keep the most specific matches (lowest wildcard score)
   const minWildcardScore = Math.min(...matches.map((m) => m.wildcardScore))
   let bestMatches = matches.filter((m) => m.wildcardScore === minWildcardScore)
+  // Named before the body narrows a tie: past approvals are matched without their bodies.
+  const winner = bestMatches.length === 1 ? bestMatches[0].entry : undefined
   // GraphQL providers list each operation on one path, described by its root field.
   const graphqlField = body && bestMatches.length > 1 ? graphqlRootField(body) : undefined
   const fieldMatches = graphqlField
@@ -170,6 +174,7 @@ function matchProvider(
     scopes: Array.from(scopeSet),
     descriptions,
     ...describeTie(bestMatches.map((m) => m.entry)),
+    ...(winner ? { endpoint: `${winner.method} ${winner.pathPattern}` } : {}),
   }
 }
 

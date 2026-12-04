@@ -360,6 +360,34 @@ describe('ProxyReviewRequestItem connection link', () => {
       expect(screen.queryByTestId('proxy-review-allow-session')).toBeNull()
     })
 
+    it('offers a rule second, keeping every other option, on a card approved before', async () => {
+      const user = userEvent.setup()
+      const { unmount } = renderCard({ matchedScopes: ['search'], sessionScoped: true, repeat: { count: 2, endpoint: 'POST /search' } })
+      expect(screen.getByTestId('proxy-review-rule-offer')).toHaveTextContent('Approved twice this week.')
+      await user.click(screen.getByTestId('proxy-review-always-allow-btn'))
+      await screen.findByTestId('proxy-review-allow-draft-rule')
+      const options = ['proxy-review-allow-session', 'proxy-review-allow-draft-rule', 'proxy-review-always-allow-all']
+        .map((testId) => screen.getByTestId(testId))
+      for (const [earlier, later] of [[options[0], options[1]], [options[1], options[2]]]) {
+        expect(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      }
+      unmount()
+
+      renderCard({ matchedScopes: ['search'], sessionScoped: true })
+      expect(screen.queryByTestId('proxy-review-rule-offer')).toBeNull()
+      await user.click(screen.getByTestId('proxy-review-always-allow-btn'))
+      expect(await screen.findByTestId('proxy-review-always-allow-all')).toBeInTheDocument()
+      expect(screen.queryByTestId('proxy-review-allow-draft-rule')).toBeNull()
+    })
+
+    it('offers no rule on a card shown to the whole agent', async () => {
+      renderCard({ matchedScopes: ['search'], repeat: { count: 2, endpoint: 'POST /search' } })
+      expect(screen.queryByTestId('proxy-review-rule-offer')).toBeNull()
+      await userEvent.setup().click(screen.getByTestId('proxy-review-always-allow-btn'))
+      await screen.findByTestId('proxy-review-always-allow-all')
+      expect(screen.queryByTestId('proxy-review-allow-draft-rule')).toBeNull()
+    })
+
     it('shows the server\'s refusal and stays open', async () => {
       mockApiFetch.mockResolvedValue(new Response('{"error":"This request can only be allowed once"}', { status: 400 }))
       renderCard({ matchedScopes: ['search'], sessionScoped: true })

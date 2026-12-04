@@ -13,6 +13,7 @@ import type { McpAccessResult, McpAuthorization, McpConnection, McpInvocation, M
 import { auditRuleOutcomes, decidingRuleVersionId, evaluateRulesForRequest, reportedRules, reviewRuleOutcomes } from '../proxy/rules/gate'
 import { buildMcpRuleInput } from '../proxy/rules/input'
 import { awaitReview } from '@shared/lib/proxy/review-request'
+import { repeatOf } from '@shared/lib/proxy/rule-suggestion'
 
 async function loadAssignedMcp(agentSlug: string, mcpId: string): Promise<RemoteMcpServer | null> {
   const [mapping] = await db.select({ mcp: remoteMcpServers }).from(agentRemoteMcps)
@@ -88,6 +89,9 @@ class AccountMcpConnection implements McpConnection {
     if ((gate?.decision ?? policyOutcome) === 'allow') return { ok: true, policyDecision: allowedAs, ruleOutcomes }
     const reviewOutcomes = gate ? reviewRuleOutcomes(gate.evaluations) : []
     const rules = gate ? reportedRules(gate) : []
+    const repeat = await repeatOf(this.agentSlug, {
+      kind: 'mcp', accountId: this.row.id, endpoint: toolName ?? undefined, callerSessionId: call.callerSessionId, ruleOutcomes: reviewOutcomes,
+    })
     try {
       const reviews = (await agents.require(this.agentSlug)).inputs.reviews
       const review = await awaitReview(reviews, (raise) => reviews.request({
@@ -95,6 +99,7 @@ class AccountMcpConnection implements McpConnection {
         targetPath: call.requestPath, matchedScopes: policy.matchedScopes,
         scopeDescriptions: policy.scopeDescriptions,
         ...(reviewOutcomes.length > 0 ? { ruleOutcomes: reviewOutcomes } : {}),
+        ...(repeat ? { repeat } : {}),
         callerSessionId: call.callerSessionId,
       }, raise), {
         signal: call.signal,

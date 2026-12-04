@@ -14,6 +14,8 @@ export interface PolicyResult {
   scopeDescriptions: Record<string, string>
   endpointDescription?: string
   endpointAmbiguous?: boolean
+  /** See `ScopeMatchResult.endpoint`. */
+  endpoint?: string
   resolvedFrom:
     | 'scope_policy'
     | 'account_label_default'
@@ -135,6 +137,7 @@ export async function resolveApiPolicy(
     scopeDescriptions: matchResult.descriptions,
     endpointDescription: matchResult.endpointDescription,
     endpointAmbiguous: matchResult.endpointAmbiguous,
+    endpoint: matchResult.endpoint,
     resolvedFrom,
   }
 }

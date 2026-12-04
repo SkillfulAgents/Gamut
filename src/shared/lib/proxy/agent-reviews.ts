@@ -6,7 +6,7 @@ import { requiresOneTimeXAgentReview, type XAgentFileTransfer, type XAgentPick, 
 import type { AgentSlug } from '@shared/lib/agent-actor/types'
 import type { AgentInputRequests } from '@shared/lib/tools/requests/agent-input-requests'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
-import { generateReviewDisplayText, type ReviewDetails } from './review-display'
+import { generateReviewDisplayText, reviewRepeatSchema, type ReviewDetails } from './review-display'
 import { heldByRequireRule, parseRuleProposal } from './rules/proposal-schema'
 import { getScopeLabel, type ScopeLabel } from './scope-metadata'
 import { getScopeDescriptors } from './scope-catalog'
@@ -97,6 +97,7 @@ function detailsOf(entry: ReviewRegistryEntry): ReviewDetails & { displayText: s
   const endpointDescription =
     typeof p.endpointDescription === 'string' ? p.endpointDescription : undefined
   const endpointAmbiguous = p.endpointAmbiguous === true
+  const repeat = reviewRepeatSchema.safeParse(p.repeat).data
   const displayText =
     typeof p.displayText === 'string' && p.displayText.length > 0
       ? p.displayText
@@ -122,6 +123,7 @@ function detailsOf(entry: ReviewRegistryEntry): ReviewDetails & { displayText: s
     ...(p.xAgent && typeof p.xAgent === 'object'
       ? { xAgent: p.xAgent as ReviewDetails['xAgent'] }
       : {}),
+    ...(repeat ? { repeat } : {}),
     displayText,
   }
 }
@@ -521,8 +523,12 @@ export class AgentReviews {
     this.syncAwaiting()
   }
 
-  pending(): Array<{ id: string; displayText: string } & ReviewDetails> {
-    return this.entries().map((entry) => ({ id: entry.id, ...detailsOf(entry) }))
+  pending(): Array<{ id: string; displayText: string; sessionId?: string } & ReviewDetails> {
+    return this.entries().map((entry) => ({
+      id: entry.id,
+      ...detailsOf(entry),
+      ...(entry.scope.sessionId ? { sessionId: entry.scope.sessionId } : {}),
+    }))
   }
 
   /**

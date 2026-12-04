@@ -115,3 +115,29 @@ export async function updateAgentPreferences(
   // The mutator always returns a document, so there is one afterwards.
   return updated ?? agentPreferencesSchema.parse({})
 }
+
+/**
+ * Mute a review card's rule suggestion (`mutedRuleSuggestions`) as of now, unless a mute younger than
+ * `windowMs` is already there. Mutes older than that are dropped in the same serialized write.
+ * True when this call wrote the mute.
+ */
+export async function muteRuleSuggestion(agentSlug: string, key: string, windowMs: number): Promise<boolean> {
+  let claimed = false
+  await updateConfigDoc((await agents.require(agentSlug)).config, 'preferences', (current) => {
+    const now = Date.now()
+    const kept = Object.entries(current?.mutedRuleSuggestions ?? {}).filter(([, mutedAt]) => now - mutedAt < windowMs)
+    claimed = !kept.some(([muted]) => muted === key)
+    if (!claimed) return current
+    return agentPreferencesSchema.parse({ ...current, mutedRuleSuggestions: { ...Object.fromEntries(kept), [key]: now } })
+  })
+  return claimed
+}
+
+/** Remove a rule suggestion's mute. */
+export async function unmuteRuleSuggestion(agentSlug: string, key: string): Promise<void> {
+  await updateConfigDoc((await agents.require(agentSlug)).config, 'preferences', (current) => {
+    if (current?.mutedRuleSuggestions?.[key] === undefined) return current
+    const rest = Object.entries(current.mutedRuleSuggestions).filter(([muted]) => muted !== key)
+    return agentPreferencesSchema.parse({ ...current, mutedRuleSuggestions: Object.fromEntries(rest) })
+  })
+}

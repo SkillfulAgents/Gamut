@@ -40,7 +40,8 @@ vi.mock('@renderer/components/agents/agent-dropdown', () => ({
   ),
 }))
 
-import { ProxyRulesSection, ruleRequestPrompt } from './proxy-rules-section'
+import { ruleRequestPrompt } from '@shared/lib/proxy/rules/proposal-schema'
+import { ProxyRulesSection } from './proxy-rules-section'
 
 function renderSection(props: { agentSlug?: string } = {}) {
   render(

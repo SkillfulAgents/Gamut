@@ -269,6 +269,7 @@ import { getInboundXAgentDetails } from '@shared/lib/services/inbound-x-agent-se
 import { isValidApiScope } from '@shared/lib/proxy/scope-matcher'
 import { isLabelDefaultKey } from '@shared/lib/proxy/policy-sentinels'
 import { cleanUserReason } from '@shared/lib/proxy/user-reason'
+import { allowWithRule } from '@shared/lib/proxy/rule-suggestion'
 import type { ScopeLabel } from '@shared/lib/proxy/scope-metadata'
 import {
   deletePolicy,
@@ -8446,6 +8447,19 @@ agents.post('/:id/proxy-review/:reviewId/session', AgentUser(), async (c) => {
   if (result === 'not_offered') {
     return c.json({ error: 'This request can only be allowed once' }, 400)
   }
+  return c.json({ ok: true })
+})
+
+// POST /api/agents/:id/proxy-review/:reviewId/make-rule - "Allow and let the agent draft a rule"
+// Allows the review and asks the agent, in a hidden message, to draft a rule
+// for requests like it. The rule itself still waits for its owner's approval,
+// so anyone who can decide the review can ask.
+agents.post('/:id/proxy-review/:reviewId/make-rule', AgentUser(), async (c) => {
+  const slug = getAgentId(c)
+  const review = await getResolvedAgent(c).inputs.reviews.get(c.req.param('reviewId'))
+  const result = review ? await allowWithRule(slug, review) : 'not_found'
+  if (result === 'not_found') return c.json({ error: 'Review not found or already resolved' }, 404)
+  if (result === 'not_offered') return c.json({ error: 'A rule is no longer suggested for this request' }, 400)
   return c.json({ ok: true })
 })
 
