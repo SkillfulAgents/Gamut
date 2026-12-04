@@ -1,23 +1,23 @@
 {
   "storyId": "browser-test",
   "passed": true,
-  "reason": "Browser-use smoke test: open the QA agent, ask it to open example.com and report the page title, and confirm the reply contains \"Example Domain\".",
+  "reason": "Sent the browser-task prompt to agent QA-20261204-230056-v9l4 and confirmed the reply reports the example.com page title as \"Example Domain\".",
   "steps": [
-    "Navigated to http://localhost:47891 — the Gamut home page loaded with the \"Your Agents\" sidebar listing QA-20261204-201106-f1p7 and QA-20261204-201105-w1hn. No errors.",
-    "Clicked the QA-20261204-201106-f1p7 agent in the sidebar — the agent page opened (URL /agents/qa-20261204-201106-f1p7-l6d0ynftat) showing an idle status and an empty message composer. Screenshot taken after the click.",
-    "Typed \"Open a browser and go to https://example.com. Tell me the page title.\" into the composer and clicked Send — a new session \"Check Example.com Page Title\" was created, the agent switched to \"working\", and the user message appeared in the transcript.",
-    "Waited up to 3 minutes for a response — the wait ended as soon as \"Example Domain\" was visible. The turn completed (\"Worked for 5s · 3 tool calls\") and the agent status returned to idle.",
-    "Verified the response and took a screenshot — the agent replied \"The page title is \"Example Domain\". I closed the browser afterward.\" The response contains the expected text."
+    "Step 1: Navigated to http://localhost:47891. The Gamut home page loaded with the \"Your Agents\" sidebar listing QA-20261204-230056-v9l4 and QA-20261204-230055-1qvl. PASS.",
+    "Step 2: Clicked QA-20261204-230056-v9l4 in the sidebar. The agent page opened at /agents/qa-20261204-230056-v9l4-2e8pq9yt10, showing an idle status and an empty message composer. PASS.",
+    "Step 3: Typed \"Open a browser and go to https://example.com. Tell me the page title.\" into the composer and clicked Send. A new session \"Browser Page Title Check\" started, the user message appeared in the thread, and the status changed to \"Working...\". PASS.",
+    "Step 4: Waited up to 3 minutes for a response. The reply appeared within seconds, the status returned to \"idle\", and the turn showed \"Worked for 4s · 3 tool calls\". PASS.",
+    "Step 5: Verified the response text reads \"The page title is \"Example Domain\". I've closed the browser.\" The text \"Example Domain\" is present, and a viewport screenshot was taken. PASS."
   ],
   "bugs": [],
-  "durationMs": 77582,
-  "sessionId": "ad7f4b41-e3d7-434f-8f78-be76b8a116a5",
+  "durationMs": 68504,
+  "sessionId": "7f079f84-a523-4c7e-a95c-03801f1bd6e8",
   "cost": {
-    "inputTokens": 8141,
-    "outputTokens": 5153,
-    "cacheCreationTokens": 136686,
-    "cacheReadTokens": 472024,
+    "inputTokens": 8112,
+    "outputTokens": 5644,
+    "cacheCreationTokens": 73897,
+    "cacheReadTokens": 674563,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.251966
+    "totalCostUsd": 0.19616
   }
 }

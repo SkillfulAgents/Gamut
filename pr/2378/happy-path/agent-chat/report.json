@@ -1,24 +1,24 @@
 {
   "storyId": "agent-chat",
   "passed": true,
-  "reason": "Opened agent QA-20261204-201105-w1hn, confirmed it was idle, sent \"Hello! What is 2+2?\", and verified the reply contains \"4\".",
+  "reason": "Sent \"Hello! What is 2+2?\" to agent QA-20261204-230055-1qvl in the Gamut UI and verified the reply contains \"4\".",
   "steps": [
-    "Step 1: Navigated to http://localhost:47891 — Gamut home page loaded with the sidebar listing QA-20261204-201105-w1hn.",
-    "Step 2: Clicked the QA-20261204-201105-w1hn entry in the sidebar — agent page opened at /agents/qa-20261204-201105-w1hn-fkkddsf39i.",
-    "Step 3: Checked agent status — the status indicator shows \"idle\" (screenshot step3-agent-status.png). Pass.",
-    "Step 4: Typed \"Hello! What is 2+2?\" into the composer. Pressing Enter only added a newline, as the composer placeholder (\"Press cmd+enter to send\") implies, so I clicked the Send button. The message was sent and the view switched to a new session.",
-    "Step 5: The reply \"2 + 2 = 4.\" was already rendered when I checked. A wait_for on that text returned immediately, and the activity indicator was gone. Well within the 3-minute window.",
-    "Step 6: Verified the response mentions \"4\" — it reads \"2 + 2 = 4.\" under the user message \"Hello! What is 2+2?\". Screenshot saved as step6-response.png."
+    "Step 1: Navigated to http://localhost:47891. The Gamut home page loaded with the sidebar listing QA-20261204-230056-v9l4 and QA-20261204-230055-1qvl. Screenshot taken.",
+    "Step 2: Clicked QA-20261204-230055-1qvl in the sidebar. The agent page opened at /agents/qa-20261204-230055-1qvl-y82tccknlr.",
+    "Step 3: Verified agent status. The status indicator in the top bar and the sidebar both read \"idle\". Screenshot taken.",
+    "Step 4: Typed \"Hello! What is 2+2?\" into the message input and clicked Send. A new session \"Basic Arithmetic Question Check\" opened, the message appeared in the chat, and the activity indicator showed \"Working...\".",
+    "Step 5: Waited up to 3 minutes for the response. The \"Working...\" indicator cleared and the agent status returned to \"idle\" well within the limit.",
+    "Step 6: The assistant replied \"2 + 2 = 4.\" and the response mentions \"4\". Screenshot taken."
   ],
   "bugs": [],
-  "durationMs": 49988,
-  "sessionId": "360eaec3-7af0-4ca2-b398-705ee582a826",
+  "durationMs": 67514,
+  "sessionId": "b8a435d0-165f-415e-b6e8-8a760bb4748b",
   "cost": {
-    "inputTokens": 7876,
-    "outputTokens": 6193,
-    "cacheCreationTokens": 138602,
-    "cacheReadTokens": 619519,
+    "inputTokens": 7678,
+    "outputTokens": 4621,
+    "cacheCreationTokens": 137822,
+    "cacheReadTokens": 560598,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.274045
+    "totalCostUsd": 0.25912
   }
 }
