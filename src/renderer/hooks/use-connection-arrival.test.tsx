@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { StrictMode } from 'react'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { SUPPORTED_PROVIDERS } from '@shared/lib/account-providers/service-catalog'
+import { getPendingGoogleAccess } from '@renderer/lib/google-access-consent'
 import { useConnectionArrival } from './use-connection-arrival'
 
 const router = vi.hoisted(() => ({ navigate: vi.fn(), search: {} as Record<string, string> }))
@@ -52,5 +54,24 @@ describe('useConnectionArrival (Shopify handoff to Connections)', () => {
     const { search, replace } = router.navigate.mock.calls[1][0]
     expect(search({ connectionView: 'logs' })).toEqual({ detail: 'account-shop-acc', connectionView: undefined })
     expect(replace).toBe(true)
+  })
+
+  // No Google service arrives this way today; one that does must not skip the notice.
+  it('holds an arriving Google grant until the person agrees', async () => {
+    const gmail = SUPPORTED_PROVIDERS.find((provider) => provider.slug === 'gmail')!
+    gmail.arrivalParam = 'mailbox'
+    try {
+      router.search = { mailbox: 'ada@example.com' }
+      mockInitiate.mockResolvedValue({ redirectUrl: 'https://login.test' })
+      renderHook(() => useConnectionArrival(), { wrapper: StrictMode })
+      expect(getPendingGoogleAccess()?.notice.name).toBe('Gmail')
+      expect(mockInitiate).not.toHaveBeenCalled()
+
+      act(() => getPendingGoogleAccess()!.agree())
+      await waitFor(() => expect(assign).toHaveBeenCalledWith('https://login.test'))
+      expect(mockInitiate).toHaveBeenCalledTimes(1)
+    } finally {
+      delete gmail.arrivalParam
+    }
   })
 })

@@ -55,7 +55,7 @@ export function AccountReauthRequestItem({
     const succeeded = await reconnect(accountId, toolkit)
     if (succeeded) {
       onComplete()
-    } else if (attempt === attemptRef.current) {
+    } else if (succeeded === false && attempt === attemptRef.current) {
       setError('Reconnection was not completed. Try again to continue the request.')
     }
   }

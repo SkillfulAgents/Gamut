@@ -7,6 +7,7 @@ import { renderWithProviders } from '@renderer/test/test-utils'
 import { NewIntegrationButton } from './connections-list'
 import { LOGIN_WINDOW_CANCEL_DELAY_MS } from '@renderer/hooks/use-login-window'
 import { useMcpOAuthListener } from '@renderer/hooks/use-mcp-oauth-listener'
+import { getPendingGoogleAccess } from '@renderer/lib/google-access-consent'
 
 const MOCK_ACCOUNT_ID = 'new-account-123'
 const MOCK_MCP_ID = 'new-mcp-123'
@@ -430,6 +431,20 @@ describe('NewIntegrationButton — post-OAuth policy editor', () => {
 
     await userEvent.click(screen.getByTestId('tool-policy-save'))
     await waitFor(() => expect(lastToolPoliciesPutBody).toEqual({ policies: [] }))
+  })
+
+  it('holds a Google MCP server until the person agrees to the notice', async () => {
+    window.electronAPI = undefined
+    const initiates = () => mockApiFetch.mock.calls.filter(([url]) => url === '/api/remote-mcps/initiate-oauth').length
+    renderWithProviders(<NewIntegrationButton />)
+    await userEvent.click(screen.getByTestId('connections-add-button'))
+    await userEvent.click(screen.getByTestId('directory-tab-mcps'))
+    await userEvent.click(screen.getByTestId('directory-connect-mcp-bigquery'))
+    await userEvent.click(screen.getByTestId('mcp-form-submit'))
+    expect(getPendingGoogleAccess()?.notice.name).toBe('BigQuery')
+    expect(initiates()).toBe(0)
+    await act(async () => getPendingGoogleAccess()!.agree())
+    expect(initiates()).toBe(1)
   })
 })
 

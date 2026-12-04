@@ -80,6 +80,7 @@ export function ConnectionDetailPage({ row, onBack, onViewLogs, backLabel = 'Con
             id={row.id}
             name={row.name}
             toolkit={row.toolkit}
+            mcpUrl={row.mcpUrl}
             mcpTools={row.mcpTools}
             accountStatus={row.accountStatus}
           />

@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { useInitiateConnection } from '@renderer/hooks/use-connected-accounts'
+import { afterGoogleAccessConsent } from '@renderer/lib/google-access-consent'
 import { isElectron } from '@renderer/lib/env'
 import { SUPPORTED_PROVIDERS } from '@shared/lib/account-providers/service-catalog'
 
@@ -32,20 +33,22 @@ export function useConnectionArrival() {
       search: (prev) => ({ ...prev, [param]: undefined }),
       replace: true,
     })
-    // No click to open a popup from, so a grant takes over this tab. The toast
-    // stays until the tab leaves; an error replaces it in place.
-    const toastId = toast.loading(`Opening ${identity}…`)
-    initiateConnection({ providerSlug: arrival.slug, identity, location: `${arrival.slug}_install` })
-      .then((result) => {
-        if ('redirectUrl' in result) return window.location.assign(result.redirectUrl)
-        toast.dismiss(toastId)
-        void navigate({
-          to: '/settings/$tab',
-          params: { tab: 'connections' },
-          search: (prev) => ({ ...prev, detail: `account-${result.accountId}`, connectionView: undefined }),
-          replace: true,
+    void afterGoogleAccessConsent({ toolkit: arrival.slug }, () => {
+      // No click to open a popup from, so a grant takes over this tab. The toast
+      // stays until the tab leaves; an error replaces it in place.
+      const toastId = toast.loading(`Opening ${identity}…`)
+      return initiateConnection({ providerSlug: arrival.slug, identity, location: `${arrival.slug}_install` })
+        .then((result) => {
+          if ('redirectUrl' in result) return window.location.assign(result.redirectUrl)
+          toast.dismiss(toastId)
+          void navigate({
+            to: '/settings/$tab',
+            params: { tab: 'connections' },
+            search: (prev) => ({ ...prev, detail: `account-${result.accountId}`, connectionView: undefined }),
+            replace: true,
+          })
         })
-      })
-      .catch((error: Error) => toast.error(error.message, { id: toastId }))
+        .catch((error: Error) => { toast.error(error.message, { id: toastId }) })
+    })
   }, [arrival, param, identity, initiateConnection, navigate])
 }

@@ -131,6 +131,25 @@ describe('AccountReauthRequestItem', () => {
     expect(onComplete).not.toHaveBeenCalled()
   })
 
+  it('reports no failure when the notice before a Google login is declined', async () => {
+    mockReconnect.mockResolvedValue(undefined)
+    const onComplete = vi.fn()
+    render(
+      <AccountReauthRequestItem
+        proxyRequestId="proxy-1"
+        accountId="account-1"
+        toolkit="gmail"
+        accountStatus="expired"
+        agentSlug="agent-1"
+        onComplete={onComplete}
+      />,
+    )
+    await act(async () => fireEvent.click(screen.getByTestId('account-reauth-reconnect-btn')))
+    expect(mockReconnect).toHaveBeenCalledOnce()
+    expect(onComplete).not.toHaveBeenCalled()
+    expect(screen.queryByText(/Reconnection was not completed/)).not.toBeInTheDocument()
+  })
+
   it('does not render a reconnect action in read-only mode', () => {
     render(
       <AccountReauthRequestItem

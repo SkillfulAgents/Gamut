@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { IntegrationRowActions } from './integration-row-actions'
 import { useAgentConnectedAccounts } from '@renderer/hooks/use-connected-accounts'
 import { renderWithProviders } from '@renderer/test/test-utils'
 import { isPublicAgentConnectedAccount } from '@shared/lib/agent-connections/public'
+import { getPendingGoogleAccess } from '@renderer/lib/google-access-consent'
+import { fakeLoginWindow } from '@renderer/test/fake-login-window'
+
+vi.mock('@renderer/lib/oauth-popup', () => import('@renderer/test/fake-login-window'))
 
 // Mock apiFetch so the real mutation hooks run end-to-end against a fake
 // network. This is the level of integration that exercises the cache-key
@@ -105,5 +109,20 @@ describe('IntegrationRowActions — delete account flow', () => {
       ([path, init]) => path === '/api/agents/test-agent/connected-accounts' && (init?.method ?? 'GET') === 'GET'
     )
     expect(agentAccountCalls.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('holds a Google MCP server\'s reconnect until the person agrees to the notice', async () => {
+    mockApiFetch.mockImplementation(async (path: string) => jsonResponse(
+      path.endsWith('/initiate-oauth') ? { redirectUrl: 'https://login.test', state: 's' } : { success: false, error: 'expired' },
+    ))
+    const initiates = () => mockApiFetch.mock.calls.filter(([path]) => path === '/api/remote-mcps/initiate-oauth').length
+    renderWithProviders(<IntegrationRowActions type="mcp" id="mcp-1" name="BigQuery" mcpUrl="https://bigquery.googleapis.com/mcp" />)
+    await userEvent.click(screen.getByRole('button', { name: /test connection/i }))
+    await userEvent.click(await screen.findByRole('button', { name: /reconnect/i }))
+    expect(getPendingGoogleAccess()?.notice.name).toBe('BigQuery')
+    expect(initiates()).toBe(0)
+    expect(fakeLoginWindow.prepare).not.toHaveBeenCalled()
+    await act(async () => getPendingGoogleAccess()!.agree())
+    expect(initiates()).toBe(1)
   })
 })

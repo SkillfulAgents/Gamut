@@ -488,7 +488,7 @@ function McpsPanel({ filter, onConnected, fallbackClose, embedded = false, onSee
             clientSecret: clientSecretOverride.length > 0 ? clientSecretOverride : undefined,
           })
           return result.redirectUrl
-        })
+        }, { service: { mcpUrl: valid.url, name: valid.name } })
         if (outcome === 'no-url') {
           setDraft(null)
           fallbackClose()

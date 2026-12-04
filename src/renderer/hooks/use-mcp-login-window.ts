@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
 import { useLoginWindow, type LoginWindowOutcome } from '@renderer/hooks/use-login-window'
+import type { LoginService } from '@renderer/lib/google-access-notice'
 import { useMcpOAuthListener, type McpOAuthResult } from '@renderer/hooks/use-mcp-oauth-listener'
 
 type McpLoginRequest = () => Promise<{ redirectUrl?: string | null; state?: string } | null>
@@ -8,7 +9,8 @@ type McpLoginRequest = () => Promise<{ redirectUrl?: string | null; state?: stri
  * A login window for MCP sign-in. `open` takes a request that returns the
  * initiate response instead of a bare URL; the completion listener arms once
  * the window is on the sign-in page with this attempt's state, so a callback
- * from another tab or from a cancelled attempt is ignored.
+ * from another tab or from a cancelled attempt is ignored. `service` names the
+ * server, so a Google one shows its notice first.
  */
 export function useMcpLoginWindow(onComplete: (result: McpOAuthResult) => void) {
   const loginWindow = useLoginWindow()
@@ -16,14 +18,14 @@ export function useMcpLoginWindow(onComplete: (result: McpOAuthResult) => void) 
   useMcpOAuthListener(loginWindow.waiting && state !== undefined, onComplete, state)
 
   const { open: openLoginWindow } = loginWindow
-  const open = useCallback(async (request: McpLoginRequest): Promise<LoginWindowOutcome> => {
-    setState(undefined)
+  const open = useCallback(async (request: McpLoginRequest, service: LoginService): Promise<LoginWindowOutcome> => {
     let attemptState: string | undefined
     const outcome = await openLoginWindow(async () => {
+      setState(undefined)
       const result = await request()
       attemptState = result?.state
       return result?.redirectUrl
-    })
+    }, { service })
     if (outcome === 'waiting') setState(attemptState)
     return outcome
   }, [openLoginWindow])

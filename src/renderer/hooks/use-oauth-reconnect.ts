@@ -25,18 +25,20 @@ export function useOAuthReconnect() {
     abortWaitRef.current?.()
   }, [close])
 
-  const reconnect = useCallback(async (accountId: string, toolkit: string) => {
-    // One window at a time: a reconnect still waiting is superseded, so its
-    // timeout cannot close the window this one is about to open.
-    abortWaitRef.current?.()
-    const latest = ++latestRef.current
-    setLaunchedAccountId(accountId)
+  /** Whether the account was reconnected, or undefined when the person declined the notice before a Google login. */
+  const reconnect = useCallback(async (accountId: string, toolkit: string): Promise<boolean | undefined> => {
+    let latest = 0
     let canceled = false
     // On the desktop, Cancel cannot close the external browser, so an earlier
     // sign-in can still finish. Only this reconnect's connection completes it.
     let connectionId: string | null = null
     try {
       const outcome = await open(async () => {
+        // One window at a time: a reconnect still waiting is superseded, so its
+        // timeout cannot close the window this one just opened.
+        abortWaitRef.current?.()
+        latest = ++latestRef.current
+        setLaunchedAccountId(accountId)
         const res = await apiFetch('/api/connected-accounts/initiate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -53,7 +55,8 @@ export function useOAuthReconnect() {
         }
         connectionId = data.connectionId ?? null
         return data.redirectUrl
-      })
+      }, { service: { toolkit } })
+      if (outcome === 'declined') return undefined
       if (outcome !== 'waiting') return false
 
       let reconnectSucceeded = false

@@ -6,6 +6,7 @@ import { RemoteMcpRequestItem } from './request'
 import { renderWithProviders } from '@renderer/test/test-utils'
 import { LOGIN_WINDOW_CANCEL_DELAY_MS } from '@renderer/hooks/use-login-window'
 import { fakeLoginWindow } from '@renderer/test/fake-login-window'
+import { getPendingGoogleAccess } from '@renderer/lib/google-access-consent'
 
 const mockApiFetch = vi.fn()
 const mockInitiateOAuthMutateAsync = vi.hoisted(() => vi.fn())
@@ -761,5 +762,18 @@ describe('RemoteMcpRequestItem', () => {
       expect(screen.queryByTestId('mcp-setup-guide')).toBeNull()
       expect(screen.getByTestId('mcp-request-advanced').hasAttribute('open')).toBe(false)
     })
+  })
+
+  it('holds a Google server an agent asked for until the person agrees to the notice', async () => {
+    mockServerListResponse([])
+    mockInitiateOAuthMutateAsync.mockResolvedValue({ redirectUrl: 'https://auth.example.com', state: 's' })
+    renderWithProviders(
+      <RemoteMcpRequestItem {...defaultProps} url="https://bigquery.googleapis.com/mcp" name="BigQuery" authHint="oauth" />,
+    )
+    await userEvent.click(await screen.findByRole('button', { name: /^Connect/ }))
+    expect(getPendingGoogleAccess()?.notice.name).toBe('BigQuery')
+    expect(mockInitiateOAuthMutateAsync).not.toHaveBeenCalled()
+    await act(async () => getPendingGoogleAccess()!.agree())
+    expect(mockInitiateOAuthMutateAsync).toHaveBeenCalledOnce()
   })
 })
