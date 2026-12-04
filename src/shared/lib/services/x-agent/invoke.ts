@@ -106,13 +106,15 @@ async function getAgentDisplayNameBestEffort(agentSlug: string): Promise<string>
 }
 
 /**
- * The model a new invoked session starts on: the caller's pick, checked
- * against the target agent's models and the member's plan, else the target's
- * default. Returns the pick for the start and what the card shows.
+ * The model a new invoked session starts on: the caller's pick, on the target
+ * agent's connection or one the attributed person could pick, checked against
+ * that connection's models and the person's plan, else the target's default.
+ * Returns the pick for the start and what the card shows.
  */
 async function invokeRuntime(
   targetSlug: string,
-  model: string | undefined,
+  choice: { model?: string; connection?: string },
+  userId: string | undefined,
   effort: EffortLevel | undefined,
   speed: SpeedLevel | undefined,
 ): Promise<{ error: string } | { pick: SessionRuntimePick; runtime?: XAgentRuntime }> {
@@ -120,7 +122,7 @@ async function invokeRuntime(
   const { agentPrefs, resolve } = await resolveSessionDefaults(settings, targetSlug)
   let bound: { model?: string; llmProviderId?: string }
   try {
-    bound = await bindAgentModelChoice(model, agentPrefs, settings)
+    bound = await bindAgentModelChoice(choice, agentPrefs, userId, settings)
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) }
   }
@@ -128,7 +130,7 @@ async function invokeRuntime(
   const resolved = await resolve(pick)
   // The resolve passes over a pick the member's plan cannot run.
   if (bound.model && (resolved.model !== bound.model || resolved.llmProviderId !== bound.llmProviderId)) {
-    return { error: `Model "${model}" is not available on this plan. Leave out model to use the agent's default.` }
+    return { error: "That model is not available on this plan. Leave out model to use the agent's default." }
   }
   // Only a catalog model is named to the person: without a connections setup the name is the agent's own text.
   if (!('connection' in resolved)) return { pick }
@@ -146,6 +148,7 @@ async function invokeRuntime(
       ...(shownEffort ? { effort: shownEffort } : {}),
       ...(shownSpeed ? { speed: shownSpeed } : {}),
       label: catalogModel.label,
+      ...(resolved.connection.name ? { account: resolved.connection.name } : {}),
     },
   }
 }
@@ -184,6 +187,7 @@ export interface InvokeInput {
   /** Paths in the calling agent's workspace; an agent caller only. */
   attachments?: string[]
   model?: string
+  connection?: string
   effort?: EffortLevel
   speed?: SpeedLevel
   /** Aborts an attachment transfer when the request goes away. */
@@ -222,6 +226,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
     sync,
     attachments = [],
     model,
+    connection,
     effort,
     speed,
     signal,
@@ -251,8 +256,8 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
   const savedDecision = targetSlug === callerSlug
     ? undefined
     : startPolicyRead(caller, 'invoke', targetSlug)
-  if (existingSessionId && (model || effort || speed)) {
-    return fail(400, 'model, effort and speed apply to new sessions only. Leave them out to continue session_id on its own model.')
+  if (existingSessionId && (model || connection || effort || speed)) {
+    return fail(400, 'model, connection, effort and speed apply to new sessions only. Leave them out to continue session_id on its own model.')
   }
   // Attachments are read from the calling agent's workspace; a user has none.
   if (caller.kind === 'user' && attachments.length > 0) {
@@ -314,7 +319,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
     }
     let checked: Awaited<ReturnType<typeof invokeRuntime>>
     try {
-      checked = await runWithOptionalUser(attributedUserId, () => invokeRuntime(targetSlug, model, effort, speed))
+      checked = await runWithOptionalUser(attributedUserId, () => invokeRuntime(targetSlug, { model, connection }, attributedUserId, effort, speed))
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       console.error('[x-agent] invoke failed', { ...callerLog, targetSlug, stage: 'resolve_model', error: message })
