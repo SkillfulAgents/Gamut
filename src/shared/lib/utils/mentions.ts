@@ -88,6 +88,12 @@ const USER_TAG = /(?<![\\!])\[@([^\]\n]+)\]\(user:([A-Za-z0-9_-]+)\)/g
 const CODE = /(```|~~~)[\s\S]*?(?:\1|$)|``[^`]*?``|`[^`\n]*`/g
 /** The end of text that may still become a tag: `[@Name`, `[@Name](us`, `[@Name](user:5bw7`. */
 const FORMING_TAG = /\[@[^\]\n]*(?:\](?:\((?:u(?:s(?:e(?:r(?::[A-Za-z0-9_-]*)?)?)?)?)?)?)?$/
+/** An agent marks a question the person must answer as `[question](ask:)`, with any choices in the title: `[question](ask: "A|B")`. The question may hold code spans; the two branches never match the same character, and the length cap keeps a line of unclosed brackets cheap. */
+const ASK_LINK = /(?<![\\!])\[((?:`[^`\n]*`|[^\]`\n]){1,500})\]\(\s*ask:(?:\s+(?:"([^"\n]*)"|'([^'\n]*)'))?\s*\)/.source
+/** Code first, so a tag shown in code stays as written, while code inside a question's own text is part of the tag. */
+const ASK_OR_CODE = new RegExp(`${CODE.source}|${ASK_LINK}`, 'gi')
+/** The end of text that may still become an ask: `[Ship it?](a`, `[Ship it?](ask: "Yes (now)|`. It reads as its question. */
+const FORMING_ASK = /\[([^\]\n]{0,500})\]\(\s*a(?:s(?:k(?::\s*(?:"[^"\n]*(?:"\s*)?|'[^'\n]*(?:'\s*)?)?)?)?)?$/i
 
 /**
  * An agent's message with each tag read as `@Name`, and the people it tags,
@@ -109,12 +115,26 @@ export function parseUserTags(text: string): { text: string; mentions: Extract<M
   return { text: plain + tag(text.slice(last)), mentions: [...byId.values()] }
 }
 
+/** The choices an ask's title lists, as `A|B`, each once. */
+export function askChoices(title = ''): string[] {
+  return [...new Set(title.split('|').map((choice) => choice.trim()).filter(Boolean))]
+}
+
+/** Each ask as its question, with its choices after it: `Where? (Staging / Prod)`. */
+export function plainAskTags(text: string): string {
+  return text.replace(ASK_OR_CODE, (match, _fence, question?: string, doubleQuoted?: string, singleQuoted?: string) => {
+    if (question === undefined) return match
+    const choices = askChoices(doubleQuoted ?? singleQuoted)
+    return choices.length ? `${question} (${choices.join(' / ')})` : question
+  })
+}
+
 /**
  * The message as it reads outside the chat (a bridge, an email, a stream):
- * each tag as `@Name`. Text still streaming in also holds back a tag it has
- * not finished writing.
+ * each tag as `@Name` and each ask as its question. Text still streaming in
+ * also holds back a tag or ask it has not finished writing.
  */
 export function plainUserTags(text: string, { streaming = false } = {}): string {
-  const plain = parseUserTags(text).text
-  return streaming ? plain.replace(FORMING_TAG, '') : plain
+  const plain = plainAskTags(parseUserTags(text).text)
+  return streaming ? plain.replace(FORMING_TAG, '').replace(FORMING_ASK, '$1') : plain
 }

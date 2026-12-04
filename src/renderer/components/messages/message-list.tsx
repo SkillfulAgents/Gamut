@@ -197,7 +197,9 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // the message up, so cancelling is no longer possible; the ghost will
   // materialize on the next refetch.
   const [pickedUpIds, setPickedUpIds] = useState<Set<string>>(new Set())
-  const { user } = useUser()
+  const { user, canUseAgent } = useUser()
+  // Answering an ask writes into the composer, so it needs one the person can send from: not a viewer's chat, and not while a request card hides it.
+  const answerAsks = !readOnly && canUseAgent(agentSlug) && pendingRequestCount === 0
   // Imperative draft access for returning a never-ran message's text to the
   // composer (must not re-render this list on every composer keystroke).
   const draftsStore = useDraftsStore()
@@ -1142,6 +1144,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
                       // to rows that read it keeps the other rows' memo.
                       activeSubagents={hasWorkflowCall(displayedMessage) ? activeSubagents : undefined}
                       completedSubagents={hasWorkflowCall(displayedMessage) ? completedSubagents : undefined}
+                      answerAsks={answerAsks}
                       onRemoveMessage={readOnly ? undefined : handleRemoveMessage}
                       onRemoveToolCall={readOnly ? undefined : handleRemoveToolCall}
                       workDetailClassName={

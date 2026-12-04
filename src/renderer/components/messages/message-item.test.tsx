@@ -6,6 +6,8 @@ import { parsePlatformErrorResponse } from '@shared/lib/llm-provider/platform-er
 import { createUserMessage, createAssistantMessage, createToolCall } from '@renderer/test/factories'
 import type { ApiMessage } from '@shared/lib/types/api'
 import { appendMentions } from '@shared/lib/utils/mentions'
+import { DraftsProvider, sessionDraftKey, useDraftsStore } from '@renderer/context/drafts-context'
+import { registerSessionComposerFocus } from './composer-focus'
 import * as orbVisibility from '@renderer/components/agents/agent-avatar/orb-visibility'
 
 // Mock SubAgentBlock and ToolCallItem to isolate MessageItem
@@ -156,6 +158,79 @@ describe('MessageItem', () => {
       render(<MessageItem message={createAssistantMessage({ content: { text: '[@Mike Smith](user:mike-id), please decide' } })} agentSlug="support01x" />)
       expect(screen.getByTestId('user-mention')).toHaveTextContent(/^@Mike Smith$/)
       expect(screen.getByTestId('message-assistant')).not.toHaveTextContent('user:')
+    })
+
+    let drafts: ReturnType<typeof useDraftsStore> | undefined
+    function DraftProbe() {
+      drafts = useDraftsStore()
+      return null
+    }
+
+    it("draws an agent's ask: questions with controls, and a click adds the answer to the composer", () => {
+      const text = '[Push it?](ask:) Then [[[user:u1|Bob]] where?](ask: "Staging build|Prod config")'
+      render(
+        <DraftsProvider>
+          <MessageItem message={createAssistantMessage({ content: { text } })} sessionId="s1" answerAsks />
+          <DraftProbe />
+        </DraftsProvider>,
+      )
+      const rows = screen.getAllByTestId('ask-item')
+      expect(rows).toHaveLength(2)
+      // The answers go under the paragraph that asks, so its sentence reads whole. Two asks in
+      // one paragraph share a grid, each row labeled with its question.
+      const group = rows[0].parentElement
+      expect(rows[1].parentElement).toBe(group)
+      expect(group?.parentElement?.lastElementChild).toBe(group)
+      expect(group?.parentElement?.textContent?.startsWith('Push it? Then [[user:u1|Bob]] where?')).toBe(true)
+      expect(screen.getByTestId('message-assistant')).not.toHaveTextContent('ask:')
+      fireEvent.click(screen.getByRole('button', { name: 'Answer Push it?: yes' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Answer [[user:u1|Bob]] where?: Staging build' }))
+      // Answers add to the draft in turn, and agent text cannot spell a composer chip.
+      expect(drafts?.get(sessionDraftKey('s1'))?.text).toBe('Push it? -> yes\n\n\\[\\[user:u1|Bob]] where? -> Staging build')
+    })
+
+    it('Reply adds the question ready to finish in words and moves to the composer', async () => {
+      const focus = vi.fn()
+      const unregister = registerSessionComposerFocus('s1', focus)
+      render(
+        <DraftsProvider>
+          <MessageItem message={createAssistantMessage({ content: { text: '[Push it?](ask:)' } })} sessionId="s1" answerAsks />
+          <DraftProbe />
+        </DraftsProvider>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Reply to Push it?' }))
+      await Promise.resolve()
+      expect(drafts?.get(sessionDraftKey('s1'))?.text).toBe('Push it? -> ')
+      expect(focus).toHaveBeenCalledOnce()
+      unregister()
+    })
+
+    it('puts an ask\'s row at the end of its own list item or heading, and draws none for a blank question or a person\'s message', () => {
+      const text = '# [Ship it?](ask:)\n\n- [Keep DMs?](ask:) They need webhooks.\n  - a detail\n- [ ](ask:) nothing to answer'
+      const { container, unmount } = render(
+        <DraftsProvider>
+          <MessageItem message={createAssistantMessage({ content: { text } })} sessionId="s1" answerAsks />
+        </DraftsProvider>,
+      )
+      const [heading, item] = screen.getAllByTestId('ask-item')
+      expect(screen.getAllByTestId('ask-item')).toHaveLength(2)
+      expect(heading.closest('h1')).not.toBeNull()
+      expect(item.closest('li')?.textContent?.startsWith('Keep DMs? They need webhooks.')).toBe(true)
+      expect(item.nextElementSibling?.tagName).toBe('UL')
+      expect(container.querySelectorAll('h1 [data-testid="ask-item"]')).toHaveLength(1)
+      unmount()
+      render(
+        <DraftsProvider>
+          <MessageItem message={createUserMessage({ content: { text: '[Ship it?](ask:)' } })} sessionId="s1" answerAsks />
+        </DraftsProvider>,
+      )
+      expect(screen.queryByTestId('ask-item')).toBeNull()
+    })
+
+    it('reads an ask as its question and choices where it cannot be answered', () => {
+      render(<MessageItem message={createAssistantMessage({ content: { text: '[Where?](ask: "Staging|Prod")' } })} sessionId="s1" />)
+      expect(screen.queryByTestId('ask-item')).toBeNull()
+      expect(screen.getByTestId('message-assistant')).toHaveTextContent('Where? (Staging / Prod)')
     })
 
     it('draws no chip for a user: link the server would not read as a tag, or in a person\'s message', () => {

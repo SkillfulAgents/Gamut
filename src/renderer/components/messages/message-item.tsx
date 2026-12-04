@@ -36,7 +36,7 @@ import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avat
 import { formatCompactDistance } from '@renderer/components/connections/utils'
 import { useMinuteClock } from '@renderer/hooks/use-minute-clock'
 import { format } from 'date-fns'
-import { parseUserTags, plainUserTags, type Mention } from '@shared/lib/utils/mentions'
+import { parseUserTags, plainAskTags, plainUserTags, type Mention } from '@shared/lib/utils/mentions'
 
 // Re-export for use by other components
 export type { ApiToolCall }
@@ -59,6 +59,8 @@ interface MarkdownBlockProps {
   htmlPreview?: boolean
   /** The people and agents a sent message mentions, drawn as chips where their names stand. */
   mentions?: readonly Mention[]
+  /** Draw the agent's `ask:` questions with controls that answer into this session's composer. */
+  askSessionId?: string
 }
 
 function spokenPlugins(spoken: boolean | undefined, offset: number | undefined): MarkdownProps['rehypePlugins'] {
@@ -67,7 +69,7 @@ function spokenPlugins(spoken: boolean | undefined, offset: number | undefined):
 
 const NO_MENTIONS: readonly Mention[] = []
 
-export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, htmlPreview, mentions = NO_MENTIONS }: MarkdownBlockProps) {
+export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, htmlPreview, mentions = NO_MENTIONS, askSessionId }: MarkdownBlockProps) {
   const rehypePlugins = useMemo(() => spokenPlugins(spoken, spokenOffset), [spoken, spokenOffset])
   return (
     <AgentMarkdown
@@ -78,6 +80,7 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAl
       imageAliases={embeddedImageAliases}
       agentSlug={agentSlug}
       mentions={mentions}
+      askSessionId={askSessionId}
     />
   )
 })
@@ -155,6 +158,8 @@ interface MessageItemProps {
   /** The temporary row of a reply still streaming. Its persisted message replaces it, so HTML previews wait for that row and run once. */
   isStreamingRow?: boolean
   highlighted?: boolean
+  /** The person can answer the agent's `ask:` questions here: the chat is theirs to write in, and no request card holds the composer. */
+  answerAsks?: boolean
 }
 
 function isSubagentTool(name: string): boolean {
@@ -206,7 +211,7 @@ function SenderAvatarGroup({ sender, children }: { sender: { id: string; name: s
   )
 }
 
-function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSessionActive, activeSubagents, completedSubagents, onRemoveMessage, onRemoveToolCall, workDetailClassName, revealedToolCallIds, embeddedImageAliases, suppressInlineError, isLatestAssistant, voiceReading, isStreamingRow, highlighted }: MessageItemProps) {
+function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSessionActive, activeSubagents, completedSubagents, onRemoveMessage, onRemoveToolCall, workDetailClassName, revealedToolCallIds, embeddedImageAliases, suppressInlineError, isLatestAssistant, voiceReading, isStreamingRow, highlighted, answerAsks }: MessageItemProps) {
   useRenderTracker('MessageItem')
   const isUser = message.type === 'user'
   const isAssistant = message.type === 'assistant'
@@ -234,7 +239,9 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
   const agentParts = useMemo(() => (isAssistant ? parseUserTags(textAfterNotifs) : null), [isAssistant, textAfterNotifs])
   const mentionList = userParts?.mentions ?? agentParts?.mentions ?? []
   const mentions = mentionList.length ? mentionList : undefined
-  const text = !agentParts ? textAfterNotifs : isStreaming ? plainUserTags(textAfterNotifs, { streaming: true }) : agentParts.text
+  // An ask the person can answer here keeps its tag for the row to draw; anywhere else (copy, read-aloud, a row it is not drawn in) it reads as its question and choices.
+  const drawsAsks = !!answerAsks && isAssistant && !isStreamingRow
+  const text = !agentParts ? textAfterNotifs : isStreaming ? plainUserTags(textAfterNotifs, { streaming: true }) : drawsAsks ? agentParts.text : plainAskTags(agentParts.text)
   const hasText = text && text.length > 0
   const toolCalls = message.toolCalls || []
   // Persisted extended-thinking blocks. Defensive shape check — this field
@@ -413,7 +420,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
         <SenderAvatarGroup sender={avatarSender}>
           {/* Message bubble - only show if there's text content */}
           {showMessageBubble && !bareUserRender && (
-            <MessageContextMenu text={text || ''} onRemove={onRemoveMessage ? () => onRemoveMessage(message.id) : undefined} readAloud={readAloudMenu}>
+            <MessageContextMenu text={drawsAsks ? plainAskTags(text) : text || ''} onRemove={onRemoveMessage ? () => onRemoveMessage(message.id) : undefined} readAloud={readAloudMenu}>
               <div
                 dir="auto"
                 // Assistant bubbles opt into table breakout and must not clip it.
@@ -477,6 +484,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
                         spoken={isBeingRead}
                         htmlPreview={isAssistant && !isStreamingRow}
                         mentions={mentions}
+                        askSessionId={drawsAsks ? sessionId : undefined}
                       />
                     )}
                     {isStreaming && (

@@ -97,6 +97,8 @@ vi.mock('@renderer/hooks/use-platform-auth', () => ({
 
 // Mock useUser — default no user, override per test
 let mockCurrentUser: { id: string; name: string; email: string } | null = null
+let mockCanUseAgent = true
+
 vi.mock('@renderer/context/user-context', () => ({
   useUser: () => ({
     user: mockCurrentUser,
@@ -107,7 +109,7 @@ vi.mock('@renderer/context/user-context', () => ({
     mustChangePassword: false,
     rolesReady: true,
     canAccessAgent: () => true,
-    canUseAgent: () => true,
+    canUseAgent: () => mockCanUseAgent,
     canAdminAgent: () => false,
     agentRole: () => null,
     agentMemberCount: () => 0,
@@ -192,6 +194,7 @@ describe('MessageList', () => {
     mockMessagesData.isFetchingOlder = false
     mockIsOnline = true
     mockCurrentUser = null
+    mockCanUseAgent = true
     mockCancelResult = { cancelled: true }
     Object.assign(mockStreamState, {
       isActive: false,
@@ -253,6 +256,26 @@ describe('MessageList', () => {
 
     expect(mockToolRenders).not.toContain('Agent')
     expect(mockToolRenders).not.toContain('Bash')
+  })
+
+  it('draws answer rows only where the person can send: not in a chat they can only view, not while a request card holds the composer, and not in a read-only mirror', () => {
+    mockMessagesData.data = [createAssistantMessage({ content: { text: '[Push it?](ask:)' } })]
+    const { unmount } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+    expect(screen.getByTestId('ask-item')).toBeInTheDocument()
+    unmount()
+
+    mockCanUseAgent = false
+    const viewer = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+    expect(screen.queryByTestId('ask-item')).toBeNull()
+    viewer.unmount()
+
+    mockCanUseAgent = true
+    const card = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" pendingRequestCount={1} />)
+    expect(screen.queryByTestId('ask-item')).toBeNull()
+    card.unmount()
+
+    renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" readOnly />)
+    expect(screen.queryByTestId('ask-item')).toBeNull()
   })
 
   it('renders messages', () => {
