@@ -62,7 +62,7 @@ const X_AGENT_SENTRY = { area: 'x-agent', op: 'invoke' } as const
  * In shared sessions this can differ from the session creator, so invocation
  * attribution must prefer the latest per-message author record.
  */
-async function getLatestMessageAuthorUserId(
+export async function getLatestMessageAuthorUserId(
   agentSlug: string,
   sessionId: string,
 ): Promise<string | undefined> {
@@ -85,6 +85,30 @@ async function getLatestMessageAuthorUserId(
     console.warn('[x-agent] failed to resolve triggering message author; continuing unattributed', {
       agentSlug,
       sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return undefined
+  }
+}
+
+/**
+ * Who a call from a caller session runs as: the triggering message's author.
+ * Session creator and caller owner remain compatibility fallbacks for old
+ * sessions without author rows.
+ */
+export async function attributedUser(
+  callerSlug: string,
+  triggeringUserId: string | undefined,
+  createdByUserId: string | null | undefined,
+): Promise<string | undefined> {
+  const known = triggeringUserId ?? createdByUserId ?? undefined
+  if (known || !isAuthMode()) return known
+  try {
+    return (await getOwnersOfAgent(callerSlug))[0]
+  } catch (error) {
+    // An attribution-only lookup: its failure leaves the call unattributed.
+    console.warn('[x-agent] failed to resolve caller owner for attribution; continuing unattributed', {
+      callerSlug,
       error: error instanceof Error ? error.message : String(error),
     })
     return undefined
@@ -286,23 +310,10 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
     return fail(403, 'Forbidden: caller has no user access to target agent')
   }
 
-  // Attribute to the triggering message author. Session creator and caller
-  // owner remain compatibility fallbacks for old sessions without author rows.
   // A user caller is attributed to themself.
-  let attributedUserId: string | undefined = caller.kind === 'user'
+  const attributedUserId = caller.kind === 'user'
     ? (isAuthMode() ? caller.userId : undefined)
-    : triggeringUserId ?? callerMeta?.createdByUserId
-  if (!attributedUserId && isAuthMode() && callerSlug) {
-    try {
-      attributedUserId = (await getOwnersOfAgent(callerSlug))[0]
-    } catch (error) {
-      // ACL checks already ran above; this second lookup is attribution-only.
-      console.warn('[x-agent] failed to resolve caller owner for attribution; continuing unattributed', {
-        callerSlug,
-        error: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }
+    : await attributedUser(caller.agentSlug, triggeringUserId, callerMeta?.createdByUserId)
 
   // A new session's model is checked and shown on the card before anyone
   // approves it. A blocked call is refused first, with no model lookup.
