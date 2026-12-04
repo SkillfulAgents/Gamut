@@ -13,8 +13,14 @@ const toolTriggerSchema = z
     tool: z.string().min(1, 'Tool name is required'),
     /** Every field must match its glob. */
     input: fieldGlobsSchema.optional(),
+    /** A Bash part (or whole value) that also matches its glob here doesn't count. Fields must appear in `input`. */
+    input_not: fieldGlobsSchema.optional(),
   })
   .strict()
+  .refine((t) => Object.keys(t.input_not ?? {}).every((field) => field in (t.input ?? {})), {
+    message: 'Every input_not field must also be in input',
+    path: ['input_not'],
+  })
 
 const promptTriggerSchema = z
   .object({
