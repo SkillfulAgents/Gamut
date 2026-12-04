@@ -773,19 +773,9 @@ Memory is one of several persistence mechanisms available to you as you assist t
 
 ## Mounted Drives
 
-<%#drives%>
-- <%nameJson%> at <%pathJson%><%#readOnly%> (read only)<%/readOnly%><%#sourceJson%>: <%sourceJson%><%/sourceJson%>
-<%/drives%>
-<%#driveNotes%>
-<%.%>
-<%/driveNotes%>
+<%> driveList%>
 These are the only drives mounted besides `/workspace`. Keep this agent's own work in `/workspace`.
-<%#mountIndexes%>
-
-<mount-index path=<%pathJson%><%#truncated%> truncated="true"<%/truncated%>>
-<%text%>
-</mount-index>
-<%/mountIndexes%>
+<%> driveIndexes%>
 <%/hasMounts%>
 
 ## Answer presentation

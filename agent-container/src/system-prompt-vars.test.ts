@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { buildSystemPromptVars, generateSystemPrompt } from './claude-code'
+import { buildSystemPromptVars, drivesChangedNote, drivesSeen, generateSystemPrompt } from './claude-code'
 import { BROWSER_USE_GUIDANCE_HINT } from './tools/browser'
 import { COMPUTER_USE_GUIDANCE_HINT } from './tools/computer-use'
 import { fitIndex, mountedDrives, mountedVolumeIndexes } from './volume-mounts'
@@ -699,7 +699,9 @@ describe('generateSystemPrompt rendering', () => {
     vi.mocked(mountedVolumeIndexes).mockReturnValueOnce([{ path: '/mounts/team', index: { text: '# Team', truncated: true } }])
     const vars = buildSystemPromptVars(['API_KEY'], 'be terse', ['hint'], 'exa') as Record<string, unknown>
 
+    const partials: Record<string, string> = { driveList: 'drive-list.md', driveIndexes: 'drive-indexes.md' }
     const template = readFileSync(__dirname + '/system-prompt.md', 'utf-8')
+      .replace(/<%> (\w+)%>\n/g, (_, name: string) => readFileSync(`${__dirname}/${partials[name]}`, 'utf-8'))
     const stack: Array<Record<string, unknown>> = [vars]
     const referenced = new Set<string>()
     const resolve = (name: string): { value: unknown; depth: number } | undefined => {
@@ -820,3 +822,33 @@ describe('subagent capability gating', () => {
     }
   })
 })
+
+describe('drive change note', () => {
+  const team = { name: 'Team', path: '/mounts/Team', readOnly: true }
+  const notes = { name: 'Notes', path: '/mounts/Notes', readOnly: false }
+  const drives = (list: typeof team[], indexes: { path: string; index: { text: string; truncated: boolean } }[] = []) => {
+    vi.mocked(mountedDrives).mockReturnValue(list)
+    vi.mocked(mountedVolumeIndexes).mockReturnValue(indexes)
+  }
+  afterEach(() => { vi.mocked(mountedDrives).mockReset(); vi.mocked(mountedVolumeIndexes).mockReset() })
+
+  it('says nothing while the drives are the ones the session saw', () => {
+    drives([team])
+    expect(drivesChangedNote(drivesSeen())).toBeUndefined()
+  })
+
+  it('lists the drives as the prompt does, with only the new drive\'s index', () => {
+    drives([team], [{ path: '/mounts/Team', index: { text: '# Team', truncated: false } }])
+    const seen = drivesSeen()
+    drives([team, notes], [{ path: '/mounts/Team', index: { text: '# Team', truncated: false } }, { path: '/mounts/Notes', index: { text: '# Notes', truncated: false } }])
+    expect(drivesChangedNote(seen)).toBe('<drives-changed>\n- "Team" at "/mounts/Team" (read only)\n- "Notes" at "/mounts/Notes"\n\n<mount-index path="/mounts/Notes">\n# Notes\n</mount-index>\n</drives-changed>')
+  })
+
+  it('says so when the last drive goes', () => {
+    drives([team])
+    const seen = drivesSeen()
+    drives([])
+    expect(drivesChangedNote(seen)).toBe('<drives-changed>\nNo drives are mounted besides `/workspace`.\n</drives-changed>')
+  })
+})
+

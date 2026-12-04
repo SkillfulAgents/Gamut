@@ -62,7 +62,14 @@ vi.mock('./tools/computer-use', () => ({ COMPUTER_USE_SERVER: 'agent-desktop', C
 vi.mock('./file-hooks', () => ({ fileHooks: {}, resolveToolFilePath: () => '' }))
 vi.mock('./input-manager', () => ({ inputManager: {}, HUMAN_INPUT_TTL_MS: 24 * 60 * 60 * 1000 }))
 
+vi.mock('./volume-mounts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./volume-mounts')>(),
+  mountedDrives: vi.fn(() => []),
+  mountedVolumeIndexes: vi.fn(() => []),
+}))
+
 import { ClaudeCodeProcess } from './claude-code'
+import { mountedDrives } from './volume-mounts'
 
 // The process zone is pinned and the instants carry its offset explicitly, so
 // the cases below straddle LOCAL midnight without straddling UTC midnight (and
@@ -125,5 +132,43 @@ describe('ClaudeCodeProcess system prompt date', () => {
     expect(warm).toEqual({ spawned: 1, claimed: 0, closed: 1 })
     expect(calls).toHaveLength(1)
     expect(calls[0].options.systemPrompt.prompt).toContain('Today is Friday, 2026-09-11')
+  })
+})
+
+// A drive mounted in a running container reaches an open session once, as a note. The host hands each send a
+// runtime, which renders the prompt again without a new query: that must not count as the session having seen it.
+type Hook = (input: unknown) => Promise<{ hookSpecificOutput?: { additionalContext?: string } }>
+const runtime = { llmProviderId: 'a', generation: 0, provider: 'generic', model: 'model', env: {},
+  browserModel: 'model', dashboardBuilderModel: 'model', modelPromptHints: [], subagentModels: [], modelContextWindows: {} }
+
+async function notes(event: 'UserPromptSubmit' | 'PreToolUse'): Promise<string[]> {
+  const matchers = (calls.at(-1)!.options.hooks as Record<string, { matcher?: string; hooks: Hook[] }[]>)[event]
+  const out: string[] = []
+  for (const matcher of matchers.filter((m) => !m.matcher)) {
+    for (const hook of matcher.hooks) {
+      const context = (await hook({ transcript_path: '/nonexistent', tool_name: 'Bash', tool_input: {} })).hookSpecificOutput?.additionalContext
+      if (context?.includes('<drives-changed>')) out.push(context)
+    }
+  }
+  return out
+}
+
+describe('drive change note', () => {
+  beforeEach(() => {
+    calls.length = 0
+    vi.mocked(mountedDrives).mockReturnValue([])
+  })
+
+  it('tells an open session of a drive mounted after its query started, once, though every send renders the prompt again', async () => {
+    const session = new ClaudeCodeProcess({ sessionId: 'drives', workingDirectory: '/tmp', llmRuntime: runtime })
+    await session.start()
+    await session.sendMessage('hi', undefined, { llmRuntime: runtime })
+    expect(await notes('UserPromptSubmit')).toEqual([])
+
+    vi.mocked(mountedDrives).mockReturnValue([{ name: 'Team', path: '/mounts/Team', readOnly: true }])
+    await session.sendMessage('which drives?', undefined, { llmRuntime: runtime })
+    expect(calls).toHaveLength(1)
+    expect(await notes('PreToolUse')).toEqual(['<drives-changed>\n- "Team" at "/mounts/Team" (read only)\n</drives-changed>'])
+    expect(await notes('UserPromptSubmit')).toEqual([])
   })
 })
