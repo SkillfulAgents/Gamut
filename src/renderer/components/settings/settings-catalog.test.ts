@@ -18,7 +18,7 @@ describe('settings catalog', () => {
       'App Settings': ['general', 'notifications', 'platform', 'experiments', 'team-directory', 'admin'],
       'Agent Capabilities': [
         'connections', 'mcp-server', 'volumes', 'logins', 'skillsets', 'web', 'browser',
-        'computer-use', 'capabilities', 'global-guidance', 'llm', 'voice',
+        'computer-use', 'capabilities', 'global-guidance', 'llm', 'voice', 'decision',
       ],
       'Agent Infrastructure': ['account-provider', 'runtime'],
       'Agent Activity': ['usage', 'audit-log'],
@@ -33,7 +33,7 @@ describe('settings catalog', () => {
       ],
       'Agent Capabilities': [
         'mobile', 'connections', 'mcp-server', 'volumes', 'logins', 'skillsets', 'web', 'browser',
-        'computer-use', 'capabilities', 'global-guidance', 'llm', 'voice',
+        'computer-use', 'capabilities', 'global-guidance', 'llm', 'voice', 'decision',
       ],
       'Agent Infrastructure': ['account-provider', 'runtime'],
       'Agent Activity': ['usage', 'audit-log'],

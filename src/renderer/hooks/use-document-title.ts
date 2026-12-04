@@ -68,6 +68,7 @@ const SETTINGS_TAB_TITLES = {
   'computer-use': 'Computer Use',
   'account-provider': 'Account Provider',
   voice: 'Voice',
+  decision: 'Decision Model',
   skillsets: 'Skillsets',
   analytics: 'Analytics',
   'audit-log': 'Audit Log',
