@@ -27,6 +27,7 @@ export interface UnifiedRow {
   /** Set on foreign rows only: the agent↔connection link id. */
   mappingId?: string
   toolkit?: string
+  mcpUrl?: string
   mcpTools?: Array<{ name: string; description?: string }>
   mcpStatus?: RemoteMcpServer['status']
   mcpErrorMessage?: string | null
@@ -142,6 +143,7 @@ export function buildUnifiedRows({
       type: 'mcp',
       date: mcp.createdAt,
       granted: grantOverrides?.[key] ?? serverGranted,
+      mcpUrl: mcp.url,
       mcpTools: mcp.tools,
       mcpStatus: mcp.status,
       mcpErrorMessage: mcp.errorMessage,

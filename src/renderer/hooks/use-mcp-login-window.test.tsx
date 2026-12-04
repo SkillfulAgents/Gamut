@@ -15,6 +15,8 @@ function postCallback(state: string) {
   })
 }
 
+const LINEAR = { mcpUrl: 'https://mcp.linear.app/mcp', name: 'Linear' }
+
 describe('useMcpLoginWindow', () => {
   it('completes only on this attempt\'s callback, ignoring another tab\'s', async () => {
     delete (window as { electronAPI?: unknown }).electronAPI
@@ -22,7 +24,7 @@ describe('useMcpLoginWindow', () => {
     const { result } = renderHook(() => useMcpLoginWindow(onComplete))
 
     await act(async () => {
-      await result.current.open(async () => ({ redirectUrl: 'https://auth.example.com', state: 'mine' }))
+      await result.current.open(async () => ({ redirectUrl: 'https://auth.example.com', state: 'mine' }), LINEAR)
     })
     postCallback('other-tab')
     expect(onComplete).not.toHaveBeenCalled()
@@ -37,7 +39,7 @@ describe('useMcpLoginWindow', () => {
     const { result } = renderHook(() => useMcpLoginWindow(onComplete))
 
     await act(async () => {
-      await result.current.open(async () => ({ redirectUrl: 'https://auth.example.com', state: 'A' }))
+      await result.current.open(async () => ({ redirectUrl: 'https://auth.example.com', state: 'A' }), LINEAR)
     })
     act(() => result.current.close())
 
@@ -45,7 +47,7 @@ describe('useMcpLoginWindow', () => {
     let landOnSignIn!: () => void
     fakeLoginWindow.navigate.mockImplementationOnce(() => new Promise<void>((resolve) => { landOnSignIn = resolve }))
     let retry!: Promise<unknown>
-    act(() => { retry = result.current.open(async () => ({ redirectUrl: 'https://auth.example.com', state: 'B' })) })
+    act(() => { retry = result.current.open(async () => ({ redirectUrl: 'https://auth.example.com', state: 'B' }), LINEAR) })
     await act(async () => {})
     postCallback('A')
     expect(onComplete).not.toHaveBeenCalled()

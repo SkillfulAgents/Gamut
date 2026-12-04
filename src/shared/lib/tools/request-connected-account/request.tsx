@@ -248,19 +248,19 @@ export function ConnectedAccountRequestItem({
       return
     }
     setError(null)
-    track('account_added', { slug: toolkit, location: 'session' })
-
-    // Track current account IDs before OAuth to detect new account later
-    accountIdsBeforeOAuth.current = new Set(accounts.map((a) => a.id))
-    isOAuthInitiator.current = true
-    attemptRef.current++
-    launchedConnectionIdRef.current = null
-    // A sign-in started here is the only thing allowed to select what it adds.
-    hasAutoSelected.current = true
 
     let connectionId: string | null = null
     try {
       const outcome = await openLoginWindow(async () => {
+        track('account_added', { slug: toolkit, location: 'session' })
+        // Track current account IDs before OAuth to detect new account later
+        accountIdsBeforeOAuth.current = new Set(accounts.map((a) => a.id))
+        isOAuthInitiator.current = true
+        attemptRef.current++
+        launchedConnectionIdRef.current = null
+        // A sign-in started here is the only thing allowed to select what it adds.
+        hasAutoSelected.current = true
+
         const response = await apiFetch('/api/connected-accounts/initiate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -275,7 +275,7 @@ export function ConnectedAccountRequestItem({
         const data = await response.json()
         connectionId = data.connectionId ?? null
         return data.redirectUrl
-      })
+      }, { service: { toolkit } })
       if (outcome === 'waiting') launchedConnectionIdRef.current = connectionId
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to connect account')

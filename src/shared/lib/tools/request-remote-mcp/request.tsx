@@ -266,6 +266,10 @@ export function RemoteMcpRequestItem({
     const connectionUrl = 'mcpId' in target
       ? servers.find((server) => server.id === target.mcpId)?.url ?? targetUrl
       : target.url
+    const serviceName = name.trim()
+      || servers.find((server) => server.id === mcpId)?.name
+      || COMMON_MCP_SERVERS.find((server) => server.url === connectionUrl)?.displayName
+      || 'Google'
     setError(null)
     setLaunchedMcpId(mcpId)
     oauthTargetUrlRef.current = connectionUrl
@@ -319,7 +323,7 @@ export function RemoteMcpRequestItem({
           return null
         }
         throw new Error(responseData.error || 'Failed to register MCP server')
-      })
+      }, { mcpUrl: connectionUrl, name: serviceName })
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to register MCP server')
       return

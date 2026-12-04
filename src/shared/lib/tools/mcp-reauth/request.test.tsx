@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { McpReauthRequestItem } from './request'
 import { fakeLoginWindow } from '@renderer/test/fake-login-window'
+import { getPendingGoogleAccess } from '@renderer/lib/google-access-consent'
 import { LOGIN_WINDOW_CANCEL_DELAY_MS } from '@renderer/hooks/use-login-window'
 
 vi.mock('../request-remote-mcp/request', () => ({
@@ -19,7 +20,7 @@ const mockApiFetch = vi.fn()
 const mockDismiss = vi.fn()
 let oauthComplete: ((result: { success: boolean; error?: string }) => void) | null = null
 let armedWithState: string | undefined
-let mockOwnMcps: { servers: Array<{ id: string }> } | undefined
+let mockOwnMcps: { servers: Array<{ id: string; url?: string }> } | undefined
 
 vi.mock('@renderer/hooks/use-remote-mcps', () => ({
   useInitiateMcpOAuth: () => ({ mutateAsync: (...args: unknown[]) => mockInitiateOAuth(...args) }),
@@ -204,5 +205,16 @@ describe('McpReauthRequestItem', () => {
 
     expect(await screen.findByText(/Request not found/)).toBeInTheDocument()
     expect(props.onComplete).not.toHaveBeenCalled()
+  })
+
+  it('holds a Google server\'s reconnect until the person agrees to the notice', async () => {
+    mockOwnMcps = { servers: [{ id: 'mcp-1', url: 'https://bigquery.googleapis.com/mcp' }] }
+    mockInitiateOAuth.mockResolvedValue({ redirectUrl: 'https://auth.example.com', state: 'state-1' })
+    renderItem({ mcpName: 'BigQuery' })
+    fireEvent.click(screen.getByTestId('mcp-reauth-reconnect-btn'))
+    expect(getPendingGoogleAccess()?.notice.name).toBe('BigQuery')
+    expect(mockInitiateOAuth).not.toHaveBeenCalled()
+    await act(async () => getPendingGoogleAccess()!.agree())
+    expect(mockInitiateOAuth).toHaveBeenCalledOnce()
   })
 })

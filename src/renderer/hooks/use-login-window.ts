@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { afterGoogleAccessConsent } from '@renderer/lib/google-access-consent'
+import type { LoginService } from '@renderer/lib/google-access-notice'
 import { prepareAuthSession, prepareOAuthPopup, type LoginWindow } from '@renderer/lib/oauth-popup'
 
 export const LOGIN_WINDOW_CANCEL_DELAY_MS = 10_000
@@ -7,9 +9,10 @@ export const LOGIN_WINDOW_CANCEL_DELAY_MS = 10_000
  * `waiting`: the window is on the login page and the site's own completion
  * signal ends the wait. `no-url`: the request succeeded without a login URL,
  * so there is nothing to wait for. `stale`: `close()` or a newer `open()` ran
- * first, and the site must not touch state for this attempt.
+ * first, and the site must not touch state for this attempt. `declined`: the
+ * person closed the notice before a Google login, so nothing was started.
  */
-export type LoginWindowOutcome = 'waiting' | 'no-url' | 'stale'
+export type LoginWindowOutcome = 'waiting' | 'no-url' | 'stale' | 'declined'
 
 /**
  * Owns a login window for its lifetime. `open` must be called synchronously
@@ -22,6 +25,11 @@ export type LoginWindowOutcome = 'waiting' | 'no-url' | 'stale'
  * sent to the login page, which is when a completion listener should start.
  * `canCancel` turns true once an attempt has been pending for 10 s.
  * `isLoginWindow` tells whether a message came from the open window.
+ *
+ * A login to a connected service names it in `service`. A Google one then first
+ * shows what Gamut will access, and the window opens from that dialog's Agree.
+ * `requestLoginUrl` runs only once the login starts, so state that belongs to
+ * the attempt is set there, not before `open`.
  *
  * With `authSession` the login is a sign-in sheet on the app's own window
  * instead of a browser window; closing the sheet ends the attempt.
@@ -46,16 +54,22 @@ export function useLoginWindow({ authSession = false }: { authSession?: boolean 
     setCanCancel(false)
   }, [])
 
-  useEffect(() => close, [close])
+  // The notice goes with the screen that asked. Not part of `close()`: an
+  // earlier login finishing must not take away a notice the person is reading.
+  const unmountRef = useRef<AbortController | null>(null)
+  useEffect(() => () => {
+    unmountRef.current?.abort()
+    close()
+  }, [close])
 
   const isLoginWindow = useCallback(
     (source: MessageEventSource | null) => popupRef.current?.isSource(source) ?? false,
     [],
   )
 
-  const open = useCallback(async (
+  const launch = useCallback(async (
     requestLoginUrl: () => Promise<string | null | undefined>,
-    { withApple = false }: { withApple?: boolean } = {},
+    withApple: boolean,
   ): Promise<LoginWindowOutcome> => {
     close()
     const attempt = attemptRef.current
@@ -83,6 +97,14 @@ export function useLoginWindow({ authSession = false }: { authSession?: boolean 
       throw err
     }
   }, [close, authSession])
+
+  const open = useCallback((
+    requestLoginUrl: () => Promise<string | null | undefined>,
+    { withApple = false, service }: { withApple?: boolean; service?: LoginService } = {},
+  ): Promise<LoginWindowOutcome> => {
+    unmountRef.current = new AbortController()
+    return afterGoogleAccessConsent(service, () => launch(requestLoginUrl, withApple), unmountRef.current.signal)
+  }, [launch])
 
   return { open, close, pending, waiting, canCancel, isLoginWindow }
 }

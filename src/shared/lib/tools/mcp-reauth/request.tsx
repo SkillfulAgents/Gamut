@@ -99,7 +99,7 @@ export function McpReauthRequestItem({
         await loginWindow.open(() => initiateOAuth.mutateAsync({
           mcpId,
           electron: !!window.electronAPI,
-        }))
+        }), { mcpUrl: ownMcps?.servers.find((server) => server.id === mcpId)?.url ?? '', name: mcpName })
       } catch (reconnectError) {
         setError(reconnectError instanceof Error ? reconnectError.message : 'MCP reconnection failed')
       }

@@ -45,6 +45,8 @@ export interface IntegrationRowActionsProps {
   name: string
   /** Composio toolkit slug. Required for `type === 'oauth'`. */
   toolkit?: string
+  /** The MCP server's address. Required for `type === 'mcp'`. */
+  mcpUrl?: string
   /** Tool catalog, listed in the MCP "Tools" dialog. */
   mcpTools?: Array<{ name: string; description?: string }>
   /** Account status for OAuth rows. Shows the Reconnect button when not active. */
@@ -57,7 +59,7 @@ export interface IntegrationRowActionsProps {
  * Tools for MCP servers. Per-agent access and scope/tool policies are managed
  * on the detail page itself, so there are no actions for them here.
  */
-export function IntegrationRowActions({ type, id, name, toolkit, mcpTools, accountStatus }: IntegrationRowActionsProps) {
+export function IntegrationRowActions({ type, id, name, toolkit, mcpUrl, mcpTools, accountStatus }: IntegrationRowActionsProps) {
   const fixedName = !!(toolkit && getProvider(toolkit)?.fixedName)
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameValue, setRenameValue] = useState(name)
@@ -146,7 +148,7 @@ export function IntegrationRowActions({ type, id, name, toolkit, mcpTools, accou
           electron: !!window.electronAPI,
         })
         return result.redirectUrl
-      })
+      }, { service: mcpUrl ? { mcpUrl, name } : undefined })
       // Non-OAuth MCP (or already authed) — re-test so the button updates.
       if (outcome === 'no-url') await runTestConnection()
     } catch (err) {
