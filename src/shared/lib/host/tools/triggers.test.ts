@@ -420,6 +420,21 @@ describe('list_triggers', () => {
     expect(value).not.toContain('Account:')
   })
 
+  it('returns the whole prompt', async () => {
+    const prompt = `Summarize each new email, ${'x'.repeat(120)}, and reply to anything urgent.`
+    mockListActiveWebhookTriggers.mockResolvedValue([
+      {
+        id: 't4', name: 'Inbox', triggerType: 'GMAIL_NEW_EMAIL',
+        connectedAccountId: 'ca_1', fireCount: 2, prompt,
+      },
+    ])
+
+    const { value } = resolvedOf(await listTriggers(request('list_triggers', 'tool-list-long', {})))
+
+    expect(value).toContain(`Prompt: ${prompt}`)
+    expect(value).not.toContain('...')
+  })
+
   it('resolves with empty message when no triggers', async () => {
     mockListActiveWebhookTriggers.mockResolvedValue([])
 

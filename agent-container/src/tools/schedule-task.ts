@@ -195,7 +195,7 @@ export const listScheduledTasksTool = tool(
   'list_scheduled_tasks',
   `List the scheduled tasks for this agent that are still on the schedule (pending or paused).
 
-Returns each task's ID, name, schedule type ("at" for one-time, "cron" for recurring), schedule expression, next execution time, and prompt. Use the returned task ID with update_scheduled_task to edit timing or instructions without losing history, or cancel_scheduled_task to remove it.
+Returns each task's ID, name, schedule type ("at" for one-time, "cron" for recurring), schedule expression, next execution time, and full prompt (or session-wake note). Use the returned task ID with update_scheduled_task to edit timing or instructions without losing history, or cancel_scheduled_task to remove it.
 
 This only shows tasks that are still scheduled — it does not include tasks that have already executed, failed, or been cancelled.`,
   {},
