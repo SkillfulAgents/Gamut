@@ -1,0 +1,23 @@
+{
+  "storyId": "browser-test",
+  "passed": true,
+  "reason": "Sent \"Open a browser and go to https://example.com. Tell me the page title.\" to agent QA-20261204-190215-d1mt and verified the reply mentions \"Example Domain\".",
+  "steps": [
+    "Step 1: Navigated to http://localhost:47891 — Gamut loaded with the sidebar listing QA-20261204-190215-d1mt and QA-20261204-190214-qbdk, both idle.",
+    "Step 2: Clicked QA-20261204-190215-d1mt in the sidebar — the agent page opened at /agents/qa-20261204-190215-d1mt-8hx28ec3ii, showing an empty chat input with status \"idle\".",
+    "Step 3: Typed the required message into the chat input — the text appeared correctly and the send button became enabled. I first clicked the \"Add files\" button by mistake because I used the wrong element ref. That opened a Files/Folder dialog, which I closed with Escape. I then clicked the real \"Send message\" button, and the session \"Check Example.com Page Title\" started with status \"working\".",
+    "Step 4: Waited for the response (wait limit 3 minutes) — the response appeared well within the limit, and the status changed from \"working\" to \"idle\".",
+    "Step 5: The agent replied: 'The page title is \"Example Domain\". The page loaded normally, and I've closed the browser.' The text \"Example Domain\" is present, so the check passes. Took a screenshot of the conversation showing the user message and the reply."
+  ],
+  "bugs": [],
+  "durationMs": 82223,
+  "sessionId": "be1b9ea7-a6b2-45f8-989b-14513c46a2e3",
+  "cost": {
+    "inputTokens": 8652,
+    "outputTokens": 8346,
+    "cacheCreationTokens": 82559,
+    "cacheReadTokens": 1012545,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.254835
+  }
+}
