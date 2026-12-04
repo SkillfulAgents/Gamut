@@ -6,14 +6,14 @@ import path from 'node:path'
 const PARALLEL = 32
 
 /**
- * Runs `fn` on every item, a few at a time. After a failure no further item starts, and the
+ * Runs `fn` on every item, `parallel` at a time. After a failure no further item starts, and the
  * failure is thrown only once the calls that were running have ended: a caller that tries again
  * never runs beside a call of the failed try (an upload still on its way to the store).
  */
-export async function inPool(items, fn) {
+export async function inPool(items, fn, parallel = PARALLEL) {
   let next = 0
   let failure
-  await Promise.all(Array.from({ length: Math.min(PARALLEL, items.length) }, async () => {
+  await Promise.all(Array.from({ length: Math.min(parallel, items.length) }, async () => {
     while (next < items.length && !failure) {
       try {
         await fn(items[next++])
@@ -22,6 +22,31 @@ export async function inPool(items, fn) {
       }
     }
   }))
+  if (failure) throw failure.error
+}
+
+/** As inPool, on a queue that grows: `fn(item, add)` can add items, which then run as the first ones do. */
+export async function inQueue(items, fn, parallel = PARALLEL) {
+  const queue = [...items]
+  let running = 0
+  let failure
+  await new Promise((resolve) => {
+    const next = () => {
+      while (!failure && running < parallel && queue.length > 0) {
+        running++
+        fn(queue.shift(), (more) => queue.push(...more))
+          .catch((error) => {
+            failure ??= { error }
+          })
+          .finally(() => {
+            running--
+            next()
+          })
+      }
+      if (running === 0) resolve()
+    }
+    next()
+  })
   if (failure) throw failure.error
 }
 

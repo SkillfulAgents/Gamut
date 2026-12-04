@@ -127,6 +127,31 @@ async function running(store = fakeStore(), mountCold?: (files: Array<{ path: st
 }
 
 describe('the cf-workspace-server', () => {
+  it.each([
+    { pageSize: 1000, folderRequests: 0 },
+    { pageSize: 2, folderRequests: 6 },
+  ])('lists every saved entry once, in one page as R2 answers it, or past one page folder by folder (%o)', async ({ pageSize, folderRequests }) => {
+    const bucket = memoryR2Bucket(pageSize)
+    const keys = ['AGENTS.md', 'notes/', 'notes/archive/2025.md', 'notes/mon.md', 'notes/tue.md', 'reports/q3.md']
+    for (const key of keys) await bucket.put(`agents/test/files/${key}`, 'x', { customMetadata: { mode: '644' } })
+    const workspace = new SavedWorkspace(bucket, 'test')
+    const asked: string[] = []
+    const store = storeWith(async (input) => {
+      const url = new URL(input)
+      if (url.pathname !== '/list') return undefined
+      asked.push(url.search)
+      return Response.json(await workspace.page(url.searchParams.get('folder'), url.searchParams.get('cursor') ?? undefined))
+    })
+    const { post } = await running(store)
+
+    const listed = (await (await post('/list')).json()) as Array<{ key: string; customMetadata: Record<string, string> }>
+
+    expect(listed.map((object) => object.key).sort()).toEqual(keys)
+    expect(listed[0].customMetadata).toEqual({ mode: '644' })
+    expect(asked[0]).toBe('')
+    expect(asked.filter((query) => query.includes('folder='))).toHaveLength(folderRequests)
+  })
+
   it('restores files, folders and links with their modes and times, and again after a restore that failed halfway', async () => {
     const store = fakeStore()
     store.files.set('reports/q3.md', { text: '# Q3 report' })

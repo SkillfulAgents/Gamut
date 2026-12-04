@@ -52,6 +52,9 @@ export type WorkspaceFile = {
 /** A saved entry's place under the files: its path, with `/` at the end for a folder. */
 export const savedKey = (file: Pick<WorkspaceFile, 'path' | 'kind'>): string => (file.kind === 'dir' ? `${file.path}/` : file.path)
 
+/** An object of a listing of the saved files, as the container sends it (page). */
+export type ListedObject = Pick<R2Object, 'key' | 'size' | 'version' | 'customMetadata'>
+
 /** A saved object's metadata: an octal mode and a time in ms, or a link's target. */
 function metadataOf(file: Pick<WorkspaceFile, 'mode' | 'mtimeMs' | 'kind' | 'target'>): Record<string, string> {
   if (file.kind === 'symlink') return { link: file.target ?? '' }
@@ -59,7 +62,7 @@ function metadataOf(file: Pick<WorkspaceFile, 'mode' | 'mtimeMs' | 'kind' | 'tar
 }
 
 /** The entry an object under the files stands for; `key` is its place there. */
-function savedFile(key: string, object: R2Object): WorkspaceFile {
+function savedFile(key: string, object: ListedObject): WorkspaceFile {
   const { mode, mtime, link } = object.customMetadata ?? {}
   if (link !== undefined) return { path: key, size: 0, mode: 0o777, kind: 'symlink', target: link, version: object.version }
   const folder = key.endsWith('/')
@@ -229,11 +232,32 @@ export class SavedWorkspace {
     return found
   }
 
-  /** Every saved entry, as a restore sends them to the container. */
-  async list(): Promise<WorkspaceFile[]> {
-    const objects: R2Object[] = []
-    for await (const page of this.pages(this.files)) objects.push(...page.objects)
+  /**
+   * Every saved entry, as a restore sends them to the container. `listed`: the objects of a listing
+   * the container made of pages (page), in place of one made here.
+   */
+  async list(listed?: ListedObject[]): Promise<WorkspaceFile[]> {
+    const objects: ListedObject[] = []
+    if (listed) {
+      // In key order, as one listing has them: coldFiles keeps that order among files of one size.
+      objects.push(...listed.map((object) => ({ ...object, key: this.files + object.key })).sort((a, b) => (a.key < b.key ? -1 : 1)))
+    } else {
+      for await (const page of this.pages(this.files)) objects.push(...page.objects)
+    }
     return (await this.withoutHidden(objects)).map((object) => savedFile(object.key.slice(this.files.length), object))
+  }
+
+  /**
+   * One page of a listing of the saved files, with keys under the files: of every entry, or with
+   * `folder` ('' for the top, else ending in `/`) of what is right under it, and its folders.
+   */
+  async page(folder: string | null, cursor?: string): Promise<{ objects: ListedObject[]; folders: string[]; cursor?: string }> {
+    const page = await this.bucket.list({ prefix: this.files + (folder ?? ''), cursor, delimiter: folder === null ? undefined : '/', include: ['customMetadata'] })
+    return {
+      objects: page.objects.map(({ key, size, version, customMetadata }) => ({ key: key.slice(this.files.length), size, version, customMetadata })),
+      folders: page.delimitedPrefixes.map((prefix) => prefix.slice(this.files.length)),
+      ...(page.truncated ? { cursor: page.cursor } : {}),
+    }
   }
 
   /**
@@ -243,9 +267,9 @@ export class SavedWorkspace {
    * folder under a file that is still there is incomplete. When a file replaced a folder, the file
    * is complete, as R2 stores an object whole. What is under the file is removed here, and left out.
    */
-  private async withoutHidden(objects: R2Object[]): Promise<R2Object[]> {
+  private async withoutHidden(objects: ListedObject[]): Promise<ListedObject[]> {
     const leaves = new Set(objects.filter((object) => !object.key.endsWith('/')).map((object) => object.key))
-    const hidden = (object: R2Object) => {
+    const hidden = (object: ListedObject) => {
       for (let slash = object.key.indexOf('/', this.files.length); slash !== -1; slash = object.key.indexOf('/', slash + 1)) {
         if (leaves.has(object.key.slice(0, slash))) return true
       }

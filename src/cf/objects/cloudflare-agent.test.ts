@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, coldFiles, serveWorkspaceRequest } from './cloudflare-agent'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { heldObjectActor, objectActor } from './object-actors'
-import { SavedWorkspace, linkTarget } from '../lib/saved-workspace'
+import { SavedWorkspace, linkTarget, type ListedObject } from '../lib/saved-workspace'
 import { createObjectSessionIndexStorage } from '../lib/object-session-index-storage'
 import type { Env } from '../index'
 import { captureException } from '@shared/lib/error-reporting'
@@ -84,6 +84,23 @@ const upload = (path: string, bytes: string, headers: Record<string, string> = {
 const jobsOf = (object: AgentDurableObject) =>
   (object as unknown as { jobs(): { exec(query: string): { toArray(): unknown[] } } }).jobs().exec('SELECT key, version, staged FROM workspace_jobs ORDER BY id').toArray()
 
+/**
+ * The container an agent's object restores to: it answers POST /list as the real one does, with
+ * every saved object, a page of the store at a time, and any other request with `rest`.
+ */
+const listingContainer = (object: AgentDurableObject, rest: (req: Request) => Promise<Response>) => async (req: Request) => {
+  if (new URL(req.url).pathname !== '/list') return rest(req)
+  const { workspace } = object as unknown as { workspace: SavedWorkspace }
+  const objects: ListedObject[] = []
+  let cursor: string | undefined
+  do {
+    const page = await workspace.page(null, cursor)
+    objects.push(...page.objects)
+    cursor = page.cursor
+  } while (cursor)
+  return Response.json(objects)
+}
+
 describe('serveWorkspaceRequest', () => {
   // The container's requests reach the agent's object for removals and held changes, while it runs.
   const serving = () => {
@@ -103,6 +120,27 @@ describe('serveWorkspaceRequest', () => {
     expect([whole.status, await whole.text()]).toEqual([200, '# Lead research'])
     expect([part.status, await part.text()]).toEqual([206, 'Lead'])
     expect((await serve(request('/files/research/other.md'))).status).toBe(404)
+  })
+
+  it('lists the saved files a page at a time: every entry, or what is right under one folder', async () => {
+    const { r2 } = runningAgent(false, 2)
+    const env = { WORKSPACES: r2.bucket }
+    for (const key of ['AGENTS.md', 'notes/', 'notes/archive/2025.md', 'notes/mon.md', 'notes/tue.md']) r2.seed(key, 'x', { mode: '644' })
+    type Page = { objects: Array<{ key: string; size: number; customMetadata?: Record<string, string> }>; folders: string[]; cursor?: string }
+    const list = async (query: string) => {
+      const response = await serveWorkspaceRequest(request(`/list${query}`), env as unknown as Env, OBJECT)
+      return response.status === 200 ? ((await response.json()) as Page) : response.status
+    }
+
+    const first = (await list('')) as Page
+    expect(first.objects).toEqual([{ key: 'AGENTS.md', size: 1, version: 'seeded', customMetadata: { mode: '644' } }, { key: 'notes/', size: 1, version: 'seeded', customMetadata: { mode: '644' } }])
+    expect(first.cursor).toEqual(expect.any(String))
+    expect(await list('?folder=')).toEqual({ objects: [expect.objectContaining({ key: 'AGENTS.md' })], folders: ['notes/'] })
+    const notes = (await list('?folder=notes/')) as Page
+    expect([notes.objects.map((object) => object.key), notes.folders]).toEqual([['notes/'], ['notes/archive/']])
+    const rest = (await list(`?folder=notes/&cursor=${encodeURIComponent(notes.cursor!)}`)) as Page
+    expect([rest.objects.map((object) => object.key), rest.folders, rest.cursor]).toEqual([['notes/mon.md', 'notes/tue.md'], [], undefined])
+    expect([await list('?folder=notes'), await list('?folder=../')]).toEqual([400, 400])
   })
 
   it('stores an uploaded file at its path, with its mode and time', async () => {
@@ -167,8 +205,7 @@ describe('serveWorkspaceRequest', () => {
     expect(jobsOf(object)).toHaveLength(2)
     expect(r2.text('a')).toBe('first')
     expect(r2.text('b')).toBe('second')
-    const restore = vi.fn(async () => new Response('restored'))
-    Object.assign(object, { containerFetch: restore })
+    Object.assign(object, { containerFetch: listingContainer(object, async () => new Response('restored')) })
     await (object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
     expect(r2.saved()).toEqual(['a/note', 'b/note', 'note'])
     expect(jobsOf(object)).toEqual([])
@@ -470,10 +507,10 @@ describe('AgentDurableObject with pending jobs on its saved files', () => {
   const restoring = (object: AgentDurableObject) => {
     let restored: Array<{ path: string; size: number; mode: number; mtimeMs?: number }> = []
     Object.assign(object, {
-      containerFetch: async (req: Request) => {
+      containerFetch: listingContainer(object, async (req: Request) => {
         restored = ((await req.json()) as { files: typeof restored }).files
         return new Response('restored')
-      },
+      }),
     })
     return () => restored
   }
@@ -1045,15 +1082,21 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     agent.r2.seed('drafts/', '', { mode: '700' }, { version: 'v2' })
     agent.r2.seed('latest.md', '', { link: 'AGENTS.md' }, { version: 'v3' })
     let restored: unknown[] = []
+    const asked: string[] = []
     Object.assign(agent.object, {
       containerFetch: async (req: Request) => {
-        restored = ((await req.json()) as { files: unknown[] }).files
-        return new Response('restored')
+        asked.push(new URL(req.url).pathname)
+        return listingContainer(agent.object, async (restore: Request) => {
+          restored = ((await restore.json()) as { files: unknown[] }).files
+          return new Response('restored')
+        })(req)
       },
     })
 
     await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
 
+    // The container lists the saved files, then restores them.
+    expect(asked).toEqual(['/list', '/restore'])
     expect(restored).toEqual([
       { path: 'AGENTS.md', size: 5, mode: 0o600, mtimeMs: Date.UTC(2026, 9, 22, 12), kind: 'file', version: 'v1' },
       { path: 'drafts', size: 0, mode: 0o700, kind: 'dir', version: 'v2' },
@@ -1068,16 +1111,28 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     agent.r2.seed('media/launch.mp4', 'the bytes of a launch video', undefined, { size: 7 * 1024 ** 3 })
     let restore: { files: Array<{ path: string }>; cold: string[] } = { files: [], cold: [] }
     Object.assign(agent.object, {
-      containerFetch: async (req: Request) => {
+      containerFetch: listingContainer(agent.object, async (req: Request) => {
         restore = (await req.json()) as typeof restore
         return new Response('restored')
-      },
+      }),
     })
 
     await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
 
     expect(restore.files.map((entry) => entry.path).sort()).toEqual(['AGENTS.md', 'media/launch.mp4'])
     expect(restore.cold).toEqual(['media/launch.mp4'])
+  })
+
+  it("takes the container's listing in any order as its own: in key order, and without what a file at a path hides", async () => {
+    const agent = runningAgent(false)
+    agent.r2.seed('reports', 'a file that replaced the folder')
+    agent.r2.seed('reports/q3.md', 'left from the folder')
+    agent.r2.seed('AGENTS.md', 'Answer in one sentence.')
+    const workspace = new SavedWorkspace(agent.r2.bucket, OBJECT)
+    const listed = (await workspace.page(null)).objects.reverse()
+
+    expect((await workspace.list(listed)).map((entry) => `${entry.kind} ${entry.path}`)).toEqual(['file AGENTS.md', 'file reports'])
+    expect(agent.r2.saved()).toEqual(['AGENTS.md', 'reports'])
   })
 })
 
