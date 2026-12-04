@@ -17,6 +17,7 @@ import type { AgentDurableObject } from './cloudflare-agent'
 import { callOnCurrentCode, type Checked, type Restarting } from '../lib/object-version'
 import type { Env } from '../index'
 import { heldObjectActor } from './object-actors'
+import { HELD_LOCK_TAKES, isHeldLockTake, LockWaiter, takeHeldLock, type HeldLockGrant, type HeldLockTake } from '../lib/held-lock'
 import { decodeActorError, encodeActorError, type ActorErrorData } from '@shared/lib/agent-actor/actor-error-codec'
 import {
   ACTOR_GROUPS,
@@ -315,10 +316,24 @@ export class CloudflareAgentActor implements AgentActor {
     read: this.rpc('config.read'),
     put: this.rpc('config.put'),
   }
+  /**
+   * Each lock this isolate holds in an agent's object, by token, until its holder releases it:
+   * dropping the last reference to its stub could let the lock go early.
+   */
+  private readonly heldLocks = new Map<string, Disposable>()
+  // The object holds a lock taken across RPC only until the taking request ends (held-lock.ts).
   readonly locks: LockOps = {
-    tryAcquire: this.rpc('locks.tryAcquire'),
-    acquire: this.rpc('locks.acquire'),
-    release: this.rpc('locks.release'),
+    tryAcquire: (key) => this.takeLock('heldLocks.tryAcquire', key),
+    acquire: async (key) => (await this.takeLock('heldLocks.acquire', key))!,
+    release: async (key, token) => {
+      const held = this.heldLocks.get(token)
+      this.heldLocks.delete(token)
+      try {
+        await this.call('locks.release', [key, token])
+      } finally {
+        held?.[Symbol.dispose]()
+      }
+    },
   }
   readonly widgets: WidgetOps = {
     refresh: this.rpc('widgets.refresh'),
@@ -340,6 +355,14 @@ export class CloudflareAgentActor implements AgentActor {
     begin: this.rpc('volumeUploads.begin'),
     end: this.rpc('volumeUploads.end'),
     allowDelete: this.rpc('volumeUploads.allowDelete'),
+  }
+
+  private async takeLock(take: HeldLockTake, key: string): Promise<string | null> {
+    if (servingAgentObject(this.slug)) return (await this.call(`locks.${HELD_LOCK_TAKES[take]}`, [key])) as string | null
+    const grant = (await this.call(take, [key, new LockWaiter()])) as HeldLockGrant | null
+    if (!grant) return null
+    this.heldLocks.set(grant.token, grant.held)
+    return grant.token
   }
 
   /** The op at `path`, as a call to the agent's object. */
@@ -415,6 +438,10 @@ async function runOp(actor: AgentActor, path: string, args: unknown[]): Promise<
     if (path === CONTAINER_FETCH) {
       const [target, request] = args as [string, Request | undefined]
       return { value: await actor.container.fetch(target, request && initOf(request)) }
+    }
+    if (isHeldLockTake(path)) {
+      const [key, waiter] = args as [string, LockWaiter]
+      return { value: await takeHeldLock(actor.locks, path, key, waiter) }
     }
     const op = lookupOp(actor, path)
     if (!op) throw new TypeError(`No actor op ${path}`)

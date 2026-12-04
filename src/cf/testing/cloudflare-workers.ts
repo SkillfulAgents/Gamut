@@ -6,6 +6,8 @@ export class DurableObject<Env = unknown> {
   ) {}
 }
 
+export class RpcTarget {}
+
 export class WorkerEntrypoint<Env = unknown> {
   constructor(
     protected readonly ctx: unknown,
