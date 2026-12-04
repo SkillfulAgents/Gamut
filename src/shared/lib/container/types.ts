@@ -191,9 +191,9 @@ export interface StartOptions {
    * the start when absent. Host-side only: never part of the container's env.
    */
   settings?: AppSettings
-  /** Sent as SUPERAGENT_VOLUMES with `volumeRunFlags()`, and dropped with them when the runtime refuses the flags. */
+  /** Sent as SUPERAGENT_VOLUMES. Every run carries `volumeRunFlags()`, and the list is dropped with them when the runtime refuses the flags. */
   volumes?: ContainerVolume[]
-  /** The runtime refused the volume flags, so the container started without its volumes. */
+  /** The runtime refused the volume flags, so the container started without its volumes and can mount none until a restart. */
   onVolumesDropped?: () => void
   /** The container was already running, so this start sent it nothing. */
   onAlreadyRunning?: () => void
