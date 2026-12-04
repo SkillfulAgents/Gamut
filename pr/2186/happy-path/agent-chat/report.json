@@ -1,24 +1,24 @@
 {
   "storyId": "agent-chat",
   "passed": true,
-  "reason": "Opened the QA-20261202-024134-c5cn agent, confirmed it was idle, sent \"Hello! What is 2+2?\", and verified the reply contains 4.",
+  "reason": "Sent \"Hello! What is 2+2?\" to agent QA-20261204-031228-7zx9 in the browser and confirmed the reply contains \"4\".",
   "steps": [
-    "Step 1: Navigated to http://localhost:47891 — the Gamut home page loaded with the sidebar listing both agents (QA-20261202-024136-i5t5 and QA-20261202-024134-c5cn). No errors.",
-    "Step 2: Clicked QA-20261202-024134-c5cn in the sidebar — the agent landing page at /agents/qa-20261202-024134-c5cn-nb4hpyoxzr opened with the agent name in the header.",
-    "Step 3: Checked agent status — the header status indicator reads \"idle\" (also \"Idle\" in the sidebar card). Status is idle, which satisfies the running-or-idle requirement.",
-    "Step 4: Typed \"Hello! What is 2+2?\" into the message input and clicked the Send message button — the app navigated to a new session (Basic Arithmetic Question Check) and the user message appeared in the chat.",
-    "Step 5: Waited for a response — the assistant reply \"2 + 2 = 4.\" appeared in the message list well within the 3-minute window, and the sidebar showed the agent as idle again with \"Last active less than a minute ago\".",
-    "Step 6: Verified the response mentions \"4\" — \"2 + 2 = 4.\" is present in the chat. Screenshot taken of the conversation showing the user message and the reply."
+    "1. Navigated to http://localhost:47891 — the Gamut home page loaded with the sidebar listing agents QA-20261204-031229-so2u and QA-20261204-031228-7zx9.",
+    "2. Clicked QA-20261204-031228-7zx9 in the sidebar — the agent page opened at /agents/qa-20261204-031228-7zx9-zfjeguggb2. Screenshot taken (step2-agent-selected.png).",
+    "3. Verified status — the header and sidebar both show \"idle\", which satisfies the running-or-idle requirement.",
+    "4. Typed \"Hello! What is 2+2?\" in the message input and clicked Send — a new session \"Basic Arithmetic Question\" was created, the user message appeared, and the activity indicator showed \"Working...\".",
+    "5. Waited up to 3 minutes for the response — \"Working...\" cleared and the status returned to \"idle\" with the reply \"2 + 2 = 4.\" visible. The wait took the full 180s timeout before the page reached that state.",
+    "6. Verified the response mentions \"4\" — \"2 + 2 = 4.\" is shown in the message list. Screenshot taken (step6-response-verified.png)."
   ],
   "bugs": [],
-  "durationMs": 45637,
-  "sessionId": "124a30c0-8e5b-4f63-8130-01c02e5cd600",
+  "durationMs": 73900,
+  "sessionId": "582c47a9-6864-493a-952c-cd267ff3e1cb",
   "cost": {
-    "inputTokens": 7764,
-    "outputTokens": 5215,
-    "cacheCreationTokens": 59183,
-    "cacheReadTokens": 585044,
+    "inputTokens": 7861,
+    "outputTokens": 3971,
+    "cacheCreationTokens": 60264,
+    "cacheReadTokens": 705829,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.166322
+    "totalCostUsd": 0.173629
   }
 }

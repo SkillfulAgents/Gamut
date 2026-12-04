@@ -1,23 +1,23 @@
 {
   "storyId": "browser-test",
   "passed": true,
-  "reason": "Sent a browser task to agent QA-20261202-024136-i5t5 and checked that the reply reports the example.com page title as \"Example Domain\".",
+  "reason": "Opened the QA-20261204-031229-so2u agent, sent the example.com title request, and confirmed the agent's reply names \"Example Domain\".",
   "steps": [
-    "Navigated to http://localhost:47891 — Gamut home loaded; the QA-20261202-024136-i5t5 agent is listed in the sidebar.",
-    "Clicked QA-20261202-024136-i5t5 in the sidebar — agent page opened at /agents/qa-20261202-024136-i5t5-8ok4sh3xhn with an empty chat input.",
-    "Typed \"Open a browser and go to https://example.com. Tell me the page title.\" into the message box and sent it — a new session \"Check Example.com Page Title\" opened, showing \"Working...\" and the sidebar entry changed to \"Working on…\".",
-    "Waited for the response (wait limit 3 minutes) — the reply appeared after about 5s of work (\"Worked for 5s · 3 tool calls · 165,251 tokens\"), and the agent returned to idle.",
-    "Verified the response and took a screenshot — the reply reads: \"The page title at https://example.com is \"Example Domain\". I've closed the browser.\" The text \"Example Domain\" is present, so the check passes."
+    "Navigated to http://localhost:47891 — page loaded with title \"Gamut\" and the sidebar listing QA-20261204-031229-so2u and QA-20261204-031228-7zx9.",
+    "Clicked the QA-20261204-031229-so2u agent in the sidebar — agent page opened at /agents/qa-20261204-031229-so2u-jjn5n9i8yz, status \"idle\", with an empty message input (screenshot step2-agent-opened.png).",
+    "Typed \"Open a browser and go to https://example.com. Tell me the page title.\" and sent it — the message was accepted and a new session \"Check Example.com Page Title\" started, showing \"Working...\". My first send attempt was a misclick on the \"Other ways to get started\" text, which did nothing; I then clicked the enabled Send button and the message went through.",
+    "Waited for the response — \"Example Domain\" appeared within the 90-second wait, and the agent reported \"Worked for 6s · 3 tool calls\" with the status back to idle.",
+    "Verified the response and took a screenshot (step5-response-verified.png) — the reply reads: The page title is \"Example Domain\". I've closed the browser."
   ],
   "bugs": [],
-  "durationMs": 73615,
-  "sessionId": "dca44613-81fe-4861-aac9-1be4b19f22a2",
+  "durationMs": 84585,
+  "sessionId": "8b8874a2-f9b6-4bff-afeb-c178d264d2d6",
   "cost": {
-    "inputTokens": 8414,
-    "outputTokens": 4696,
-    "cacheCreationTokens": 76276,
-    "cacheReadTokens": 764169,
+    "inputTokens": 7864,
+    "outputTokens": 4945,
+    "cacheCreationTokens": 59942,
+    "cacheReadTokens": 762530,
     "model": "claude-haiku-5-5",
-    "totalCostUsd": 0.203656
+    "totalCostUsd": 0.18377
   }
 }
