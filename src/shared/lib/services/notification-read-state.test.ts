@@ -36,6 +36,7 @@ import { markSessionUnread } from './session-unread-service'
 import { notificationReadAgentSlugs, notificationReadState } from './notification-read-state'
 import notificationsRouter from '../../../api/routes/notifications'
 import { notificationReadResponseSchema } from '../notifications/read-state-schema'
+import { notificationCountsSchema } from '../notifications/notification-filters'
 
 const app = new Hono().route('/api/notifications', notificationsRouter)
 async function create(body: string, options: { agentSlug?: string; sessionId?: string; type?: 'session_complete' | 'session_waiting' | 'session_mention'; recipientUserId?: string } = {}) {
@@ -78,7 +79,7 @@ describe('notification read confirmations', () => {
     })
     const counts = await app.request('/api/notifications/unread-count')
     expect(counts.status).toBe(200)
-    expect(await counts.json()).toEqual({ count: 1, mentions: 0, types: result.readState?.types })
+    expect(notificationCountsSchema.parse(await counts.json())).toEqual({ count: 1, mentions: 0, types: result.readState?.types })
   })
 
   it('clears notification previews while retaining personal reminders and a live needs-input state', async () => {

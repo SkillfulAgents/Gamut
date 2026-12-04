@@ -26,7 +26,6 @@ export class ClientBroadcastChannel implements NotificationChannel {
       // The SSE route sends a targeted frame to its recipient only.
       ...(event.recipientUserId ? { recipientUserId: event.recipientUserId } : {}),
       ...(event.messageUuid ? { messageUuid: event.messageUuid } : {}),
-      ...event.extra,
     })
   }
 }

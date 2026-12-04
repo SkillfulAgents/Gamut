@@ -16,7 +16,6 @@ const notificationSettingsSchema = z.object({
   enabled: z.boolean().default(true),
   sessionComplete: z.boolean().default(true),
   sessionWaiting: z.boolean().default(true),
-  sessionScheduled: z.boolean().default(true),
   platformNotification: z.boolean().default(true),
   notifyWhenUnfocused: z.boolean().default(false),
 })
@@ -153,7 +152,6 @@ export const userSettingsSchema = z.object({
     enabled: true,
     sessionComplete: true,
     sessionWaiting: true,
-    sessionScheduled: true,
     platformNotification: true,
     notifyWhenUnfocused: false,
   }),
@@ -275,7 +273,6 @@ async function seedFromAppSettings(): Promise<UserSettingsData> {
           enabled: appPrefs.notifications.enabled ?? true,
           sessionComplete: appPrefs.notifications.sessionComplete ?? true,
           sessionWaiting: appPrefs.notifications.sessionWaiting ?? true,
-          sessionScheduled: appPrefs.notifications.sessionScheduled ?? true,
           platformNotification: appPrefs.notifications.platformNotification ?? true,
           notifyWhenUnfocused: appPrefs.notifications.notifyWhenUnfocused ?? false,
         }

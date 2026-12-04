@@ -52,7 +52,7 @@ vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
 
 vi.mock('@shared/lib/notifications/notification-manager', () => ({
   notificationManager: {
-    triggerWebhookSessionStarted: vi.fn().mockResolvedValue(undefined),
+    signalAutomationRun: vi.fn(),
   },
 }))
 

@@ -574,16 +574,17 @@ export const notifications = sqliteTable('notifications', {
   title: text('title').notNull(),
   body: text('body').notNull(),
   isRead: integer('is_read', { mode: 'boolean' }).notNull().default(false),
-  // NOTE: most notifications are agent/session-scoped, NOT per-user. Read state
-  // is shared across everyone with access to the agent (a teammate
-  // acknowledging a "session waiting"/"session complete" item clears it for the
-  // team), and those rows leave `recipient_user_id` null. Cross-agent isolation
-  // is enforced by getAccessibleAgentSlugs() in the service layer and by
-  // HasNotificationAccess on the by-id routes.
+  // A shared row is for everyone with access to the agent: its read state is
+  // shared (a teammate acknowledging it clears it for the team) and it leaves
+  // `recipient_user_id` null. Chat-integration events, and a session's
+  // completion or wait when no member has written in the session, are shared.
+  // Cross-agent isolation is enforced by getAccessibleAgentSlugs() in the
+  // service layer and by HasNotificationAccess on the by-id routes.
   //
-  // A targeted row (`session_mention`: one per person tagged in a message) names
-  // its recipient, so its read state is that person's alone and nobody else
-  // sees it. Every read applies `recipient_user_id IS NULL OR = me`. Plain text
+  // A targeted row names its recipient, so its read state is that person's
+  // alone and nobody else sees it: `session_mention` (one per person tagged in
+  // a message), and a session's completion or wait (one per member who wrote in
+  // it). Every read applies `recipient_user_id IS NULL OR = me`. Plain text
   // with no FK, like `session_unread_marks.user_id`.
   recipientUserId: text('recipient_user_id'),
   /** The transcript message a targeted row points at (the mention). */

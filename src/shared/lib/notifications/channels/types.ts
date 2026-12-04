@@ -1,4 +1,4 @@
-import type { NotificationEvent } from '../notification-event'
+import type { NotificationEvent, SessionSignal } from '../notification-event'
 
 /**
  * A delivery backend for notifications.
@@ -19,4 +19,6 @@ import type { NotificationEvent } from '../notification-event'
 export interface NotificationChannel {
   readonly id: string
   deliver(event: NotificationEvent): Promise<void>
+  /** Carry a signal silently. Only a channel with a silent form has one. */
+  signal?(signal: SessionSignal): Promise<void>
 }

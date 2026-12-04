@@ -14,6 +14,7 @@ import type { ApiAgentWidget } from '@shared/lib/widgets/widget-schema'
 import type { UnansweredReason } from '@shared/lib/tools/types'
 import type { IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
 import type { AgentAvatar } from './agent-avatar'
+import type { NotificationTypeName } from '@shared/lib/notifications/notification-filters'
 
 export type { ApiAgentWidget }
 
@@ -504,7 +505,7 @@ export interface ApiScheduledTask extends StoredRuntimeOptions {
  */
 export interface ApiNotification {
   id: string
-  type: 'session_complete' | 'session_waiting' | 'session_scheduled' | 'session_webhook' | 'session_chat_integration' | 'session_mention'
+  type: NotificationTypeName
   sessionId: string
   agentSlug: string
   title: string

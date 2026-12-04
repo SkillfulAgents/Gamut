@@ -345,7 +345,6 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
           enabled: true,
           sessionComplete: true,
           sessionWaiting: true,
-          sessionScheduled: true,
           notifyWhenUnfocused: true,
         },
       },
@@ -1413,6 +1412,25 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['agents'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['my-agent-roles'] })
+  })
+
+  it.each([
+    ['scheduled_task_ran', { taskId: 'task-1' }, [['scheduled-task', 'task-1'], ['scheduled-task-sessions', 'task-1']]],
+    ['webhook_trigger_fired', { triggerId: 'trigger-1' }, [['webhook-trigger', 'trigger-1'], ['webhook-trigger-sessions', 'trigger-1']]],
+  ])('%s reads only that automation and its runs again', (type, ids, keys) => {
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <GlobalNotificationHandler />
+      </QueryClientProvider>
+    )
+
+    // Producer contract: the scheduler, a wake and the trigger manager send this on every run.
+    simulateSSEMessage(getLatestEventSource(), { type, agentSlug: 'agent-one', ...ids })
+
+    // Runs can come often: never the agents list or the agent's automation list.
+    expect(invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey)).toEqual(keys)
   })
 
   it('refetches everything the feed keeps current on each connected, and nothing on open', () => {
