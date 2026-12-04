@@ -64,6 +64,7 @@ export function useNewSessionComposer({
     initial: inheritedOptions,
     agentDefault: agentDefaultRuntimeOptions(agentPrefs),
     agentKey: agentSlug,
+    agentSlug,
     agentDefaultsReady: waitForAgentDefaults ? isFetched : undefined,
     followDefaults,
     draftKey,

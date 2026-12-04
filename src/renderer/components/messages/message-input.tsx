@@ -117,6 +117,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
     followDefaults: !sessionId,
     agentDefault: agentDefaultRuntimeOptions(agentPrefs),
     agentKey: agentSlug,
+    agentSlug,
     agentDefaultsReady: agentPrefsFetched,
     draftKey,
   })

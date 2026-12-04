@@ -17,6 +17,8 @@ const state = vi.hoisted(() => ({
   starting: new Set<string>(),
   // Agents the person may read but not use.
   viewerOf: new Set<string>(),
+  // The agent each connections read was scoped to.
+  connectionsAsked: [] as (string | undefined)[],
 }))
 
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
@@ -30,6 +32,12 @@ vi.mock('@renderer/context/user-context', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@renderer/context/user-context')>()
   return { ...actual, useUser: () => ({ ...actual.useUser(), canUseAgent: (slug: string) => !state.viewerOf.has(slug) }) }
 })
+vi.mock('@renderer/hooks/use-llm-connections', () => ({
+  useLlmConnections: (agentSlug?: string) => {
+    state.connectionsAsked.push(agentSlug)
+    return { data: undefined }
+  },
+}))
 vi.mock('@renderer/hooks/use-user-settings', () => ({ useUserSettings: () => ({ data: undefined }) }))
 vi.mock('@renderer/hooks/use-todos', () => ({
   useTodos: () => ({ data: state.todos, isPending: false, error: null }),
@@ -82,6 +90,7 @@ beforeEach(() => {
   state.rename.mockReset().mockResolvedValue(undefined)
   state.viewerOf = new Set()
   state.starting = new Set()
+  state.connectionsAsked = []
 })
 
 describe('TodoBoard', () => {
@@ -461,6 +470,23 @@ describe('TodoBoard', () => {
     fireEvent.click(screen.getByTestId('todo-assign-agent'))
     fireEvent.click(screen.getByRole('option', { name: 'Ops' }))
     await waitFor(() => expect(state.update).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'n', agentSlug: 'ops', newAgent: false })))
+  })
+
+  it('offers a new agent the app\'s connections, and an agent its own', () => {
+    state.todos = [todo({ id: 'n', column: 'drafts', agentSlug: null })]
+    renderWithProviders(<TodoBoard />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open Task n' }))
+
+    fireEvent.click(screen.getByTestId('todo-assign-agent'))
+    fireEvent.click(screen.getByRole('option', { name: 'New Agent' }))
+    expect(screen.getByTestId('composer-options-trigger')).toBeInTheDocument()
+    // An agent that does not exist yet has no connections to read: asking for one fails, leaving none.
+    expect(state.connectionsAsked.at(-1)).toBeUndefined()
+
+    fireEvent.click(screen.getByTestId('todo-assign-agent'))
+    fireEvent.click(screen.getByRole('option', { name: 'Ops' }))
+    expect(state.connectionsAsked.at(-1)).toBe('ops')
+    expect(state.connectionsAsked.every((slug) => slug === undefined || slug === 'ops')).toBe(true)
   })
 
   it('saves a draft and closes with Save draft', async () => {
