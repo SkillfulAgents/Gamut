@@ -2,7 +2,7 @@ import { requestQuestions, type RequestQuestion } from '@shared/lib/tools/reques
 
 export type EmailQuestion = RequestQuestion
 
-export function escape(text: string) {
+function escape(text: string) {
   return text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 }
 const lines = (text: string) => escape(text).replace(/\r?\n/g, '<br>')
