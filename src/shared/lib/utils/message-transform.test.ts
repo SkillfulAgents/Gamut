@@ -1258,6 +1258,28 @@ describe('transformMessages', () => {
       expect(toolCall.subagent?.report).toBe(report)
     })
 
+    it('reads the whole saved report when the CLI stores no notes before it (2.1.335+)', () => {
+      // CLI 2.1.335 stopped opening the saved content with the tools-used
+      // block; the parent model still sees that list in its tool result.
+      const handBack = '  <tools-used-before-summary>Bash, Read</tools-used-before-summary>\n[Subagent hand-back] Relay the result to the user.'
+      const report = 'REPORT-LINE-A\nREPORT-LINE-B'
+      const toolUseResult = {
+        stdout: handBack, stderr: '', interrupted: false, isImage: false,
+        agentId: 'audit', status: 'completed', harnessNoteCount: 0, harnessTailCount: 0, totalToolUseCount: 2,
+        content: [{ type: 'text', text: report }],
+      }
+      const entries = [
+        createAssistantMessage('uuid-1', 'msg-1', [
+          { type: 'tool_use', id: 'launch', name: 'Agent', input: {} },
+        ]),
+        createUserMessage('uuid-2', [{ type: 'tool_result', tool_use_id: 'launch', content: handBack }], undefined, { toolUseResult }),
+      ]
+
+      const toolCall = asMessage(transformMessages(entries)[0]).toolCalls[0]
+      expect(toolCall.result).toBe(handBack)
+      expect(toolCall.subagent?.report).toBe(report)
+    })
+
     it('does not extract subagent metadata from non-Task tools', () => {
       const entries: JsonlMessageEntry[] = [
         createAssistantMessage('uuid-1', 'msg-1', [
