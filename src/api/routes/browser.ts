@@ -9,6 +9,7 @@ import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import type { z } from 'zod'
 import { DownloadTooLargeError, DownloadsUnsupportedError, SessionNotOwnedError } from '../../main/host-browser/downloads'
+import type { HostBrowserSessionState } from '../../main/host-browser/types'
 import { hostBrowserRequestSchema, hostBrowserDownloadRequestSchema, hostBrowserDownloadsRequestSchema, browserLaunchErrorReportSchema } from './browser-schema'
 
 const browser = new Hono()
@@ -130,6 +131,18 @@ browser.post('/debug-info', IsAgent(), async (c) => {
     console.error('[Browser] Failed to get debug info:', message)
     return c.json({ error: message }, 500)
   }
+})
+
+// POST /api/browser/host-browser-state - Whether the provider's session of the
+// agent's browser still runs: { state: 'running' | 'ended' | 'unknown' }. The
+// container asks when its connection to a cloud browser dropped, to tell a
+// session the provider ended (its timeout) from a dropped socket.
+browser.post('/host-browser-state', IsAgent(), async (c) => {
+  const resolved = await resolveTokenBoundAgentId(c)
+  if ('error' in resolved) return resolved.error
+  const provider = await getActiveProvider()
+  const state: HostBrowserSessionState = provider?.sessionState ? await provider.sessionState(resolved.agentId) : 'unknown'
+  return c.json({ state })
 })
 
 // The files the agent's cloud browser downloaded. A cloud browser saves a

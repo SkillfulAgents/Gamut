@@ -335,3 +335,63 @@ describe('stopAll', () => {
     expect(await second.isRunning('agent-b')).toBe(true)
   })
 })
+
+describe('sessionState', () => {
+  it('says the agent\'s browser runs while the provider runs its session, whichever process launched it', async () => {
+    const cloud = fakeCloud()
+    await new FakeCloudProvider(cloud).launch('agent-a', {}, 'agent-a')
+
+    expect(await new FakeCloudProvider(cloud).sessionState('agent-a')).toBe('running')
+  })
+
+  it('says it ended once the provider ended the session (its timeout)', async () => {
+    const cloud = fakeCloud()
+    await new FakeCloudProvider(cloud).launch('agent-a', {}, 'agent-a')
+    cloud.state.set('sess-1', 'ended')
+
+    expect(await new FakeCloudProvider(cloud).sessionState('agent-a')).toBe('ended')
+  })
+
+  it('cannot tell while the provider cannot say what became of the session', async () => {
+    const cloud = fakeCloud()
+    await new FakeCloudProvider(cloud).launch('agent-a', {}, 'agent-a')
+    cloud.state.set('sess-1', 'unknown')
+
+    expect(await new FakeCloudProvider(cloud).sessionState('agent-a')).toBe('unknown')
+  })
+
+  it('says a browser ended when its record names only sessions still to release, without asking the provider', async () => {
+    const cloud = fakeCloud()
+    await defineLiveSessions('steel').write('agent-a', { sessionId: null, unreleased: ['old-sess'] }, null)
+
+    expect(await new FakeCloudProvider(cloud).sessionState('agent-a')).toBe('ended')
+    expect(cloud.log).toEqual([])
+  })
+
+  it('cannot tell once a stop left no record: a restart forgets records the same way', async () => {
+    const cloud = fakeCloud()
+    const provider = new FakeCloudProvider(cloud)
+    await provider.launch('agent-a', {}, 'agent-a')
+    await provider.stop('agent-a')
+
+    expect(await provider.sessionState('agent-a')).toBe('unknown')
+    expect(await new FakeCloudProvider(cloud, true).sessionState('agent-a')).toBe('ended')
+  })
+
+  it('with no record, asks a provider that can look the agent\'s session up, and cannot tell for one that cannot', async () => {
+    const cloud = fakeCloud()
+    cloud.unrecorded.set('agent-a', 'old-sess')
+    cloud.state.set('old-sess', 'running')
+
+    expect(await new FakeCloudProvider(cloud, true).sessionState('agent-a')).toBe('running')
+    expect(await new FakeCloudProvider(cloud, true).sessionState('agent-b')).toBe('ended')
+    expect(await new FakeCloudProvider(cloud, false).sessionState('agent-a')).toBe('unknown')
+  })
+
+  it('cannot tell without an account', async () => {
+    const provider = new FakeCloudProvider(fakeCloud())
+    provider.configured = false
+
+    expect(await provider.sessionState('agent-a')).toBe('unknown')
+  })
+})

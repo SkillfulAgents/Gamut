@@ -60,6 +60,11 @@ export function TrayManager({
   const viewed = useRef<string | null>(null)
   const onPagesChange = useCallback((pages: BrowserPages | null) => {
     if (!pages) return
+    if (pages.lost) {
+      viewed.current = null
+      tray.browserLost()
+      return
+    }
     viewed.current = pages.viewingTargetId ?? pages.tabs.find(page => page.active)?.targetId ?? null
     tray.syncBrowser(pages.tabs, viewed.current)
   }, [tray])

@@ -127,6 +127,20 @@ export class SessionTray {
       this.replaceBrowserPages([placeholder])
     }
   }
+  /**
+   * The browser went away by itself and can be restored: one Browser tab
+   * stands for its pages, where the first of them was, until it is back.
+   */
+  browserLost = () => {
+    this.viewedBrowserPage = null
+    const { tabs, selected, hidden } = this.state
+    const at = tabs.findIndex(tab => tab.kind === 'browser')
+    if (at < 0 || tabs.every(tab => tab.kind !== 'browser' || tab.key === placeholder.key)) return
+    const next: TrayEntry[] = tabs.filter(tab => tab.kind !== 'browser')
+    next.splice(at, 0, placeholder)
+    const frontWasBrowser = tabs.some(tab => tab.key === selected && tab.kind === 'browser')
+    this.update({ tabs: next, selected: frontWasBrowser ? placeholder.key : selected, hidden })
+  }
   syncBrowser = (pages: BrowserTabInfo[], viewingTargetId: string | null) => {
     if (!pages.length) return
     const next: BrowserEntry[] = pages.map(page => ({ kind: 'browser', key: `browser:${page.targetId}`, page }))

@@ -2,6 +2,7 @@ import { useEffect, useRef, type MutableRefObject } from 'react'
 import { BrowserViewport } from './browser-viewport'
 import { BrowserToolbar } from './browser-toolbar'
 import { BrowserActivityLog } from './browser-activity-log'
+import { BrowserLostPanel } from './browser-lost-panel'
 import type { BrowserTabInfo } from './browser-tab-bar'
 import { FollowAgentToggle } from './follow-agent-toggle'
 import { useBrowserStream } from '@renderer/hooks/use-browser-stream'
@@ -28,6 +29,8 @@ import {
 export interface BrowserPages {
   tabs: BrowserTabInfo[]
   viewingTargetId: string | null
+  /** The browser went away by itself: its pages are gone until it is restored. */
+  lost?: boolean
 }
 
 /** What the strip can ask of the browser: view a page, or close one. */
@@ -59,7 +62,7 @@ export function BrowserTrayContent({
   onPagesChange,
   actionsRef,
 }: BrowserTrayContentProps) {
-  const { browserActive, isActive } = useMessageStream(sessionId, agentSlug, ['browserActive', 'isActive'])
+  const { browserActive, browserLost, isActive } = useMessageStream(sessionId, agentSlug, ['browserActive', 'browserLost', 'isActive'])
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
 
@@ -74,9 +77,10 @@ export function BrowserTrayContent({
 
   // The drawer's strip lists these pages beside its other tabs.
   const { tabs, viewingTargetId, handleTabClick, handleCloseTab } = stream
+  const lost = browserLost !== null && !browserActive
   useEffect(() => {
-    onPagesChange({ tabs, viewingTargetId })
-  }, [onPagesChange, tabs, viewingTargetId])
+    onPagesChange(lost ? { tabs: [], viewingTargetId: null, lost } : { tabs, viewingTargetId })
+  }, [onPagesChange, tabs, viewingTargetId, lost])
   useEffect(() => {
     actionsRef.current = { select: handleTabClick, close: handleCloseTab }
   })
@@ -134,24 +138,31 @@ export function BrowserTrayContent({
           style={isExpanded ? { maxWidth: maxCardWidth } : undefined}
           data-testid="browser-tray-card"
         >
-          <BrowserToolbar
-            url={pageUrl}
-            canGoBack={stream.canGoBack}
-            canGoForward={stream.canGoForward}
-            connected={stream.connected}
-            isViewOnly={stream.isViewOnly}
-            loading={stream.pageLoading}
-            needsAttention={stream.needsAttention}
-            onNavigate={stream.navigate}
-          />
+          {lost && browserLost ? (
+            // Gone by itself (a provider's timeout): nothing to stream, and a restore to offer.
+            <BrowserLostPanel agentSlug={agentSlug} sessionId={sessionId} lost={browserLost} />
+          ) : (
+            <>
+              <BrowserToolbar
+                url={pageUrl}
+                canGoBack={stream.canGoBack}
+                canGoForward={stream.canGoForward}
+                connected={stream.connected}
+                isViewOnly={stream.isViewOnly}
+                loading={stream.pageLoading}
+                needsAttention={stream.needsAttention}
+                onNavigate={stream.navigate}
+              />
 
-          <BrowserViewport
-            viewportRef={viewportRef}
-            canvasRef={canvasRef}
-            stream={stream}
-            isActive={isActive}
-            isExpanded={isExpanded}
-          />
+              <BrowserViewport
+                viewportRef={viewportRef}
+                canvasRef={canvasRef}
+                stream={stream}
+                isActive={isActive}
+                isExpanded={isExpanded}
+              />
+            </>
+          )}
 
           {/* Action bar */}
           {stream.needsAttention && latestRequest && (

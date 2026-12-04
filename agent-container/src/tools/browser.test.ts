@@ -9,6 +9,14 @@ import {
   stripAnsi,
   extractScreenshotPath,
 } from './browser'
+import {
+  type LostBrowser,
+  attachBrowserSession,
+  noteBrowserRestored,
+  resetBrowserState,
+  setBrowserState,
+  setLostBrowser,
+} from '../browser-state'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -563,5 +571,118 @@ describe('SUP-1265 tools', () => {
     const names = createBrowserTools(() => 's').map(t => t.name)
     expect(names).toContain('browser_read')
     expect(names).toContain('browser_capture_traffic')
+  })
+})
+
+describe('a browser that went away by itself', () => {
+  afterEach(() => {
+    resetBrowserState()
+  })
+
+  const lostFor = (sessionId: string): LostBrowser => ({
+    location: 'host',
+    lostAt: Date.now() - 60_000,
+    cause: 'ended',
+    pages: [{ targetId: 'A', url: 'https://a.example/', title: '' }],
+    sessions: [{ ids: [sessionId], opened: ['A'], current: 'A' }],
+  })
+
+  /** The container's browser endpoints as the tools reach them: by name, in the order called. */
+  function stubEndpoints(answer: (endpoint: string, body: Record<string, unknown>) => { status?: number; body: Record<string, unknown> }) {
+    const calls: Array<{ endpoint: string; body: Record<string, unknown> }> = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const endpoint = String(url).split('/browser/')[1]
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      calls.push({ endpoint, body })
+      const { status = 200, body: reply } = answer(endpoint, body)
+      return new Response(JSON.stringify(reply), { status, headers: { 'Content-Type': 'application/json' } })
+    }))
+    return calls
+  }
+
+  const readTool = (sessionId: string) => createBrowserTools(() => sessionId).find(candidate => candidate.name === 'browser_read') as any
+
+  it('brings the browser back before the call, and the result says so first', async () => {
+    setLostBrowser(lostFor('session-lost'))
+    const calls = stubEndpoints((endpoint) => {
+      if (endpoint === 'restore') {
+        // What the server does: the browser is back, and the session has a notice.
+        setLostBrowser(null)
+        noteBrowserRestored(['session-lost'], () => '[Browser restored] reopened.')
+        return { body: { restored: true } }
+      }
+      return { body: { text: 'Inbox (3)' } }
+    })
+
+    const result = await readTool('session-lost').handler({})
+
+    expect(calls.map(c => c.endpoint)).toEqual(['restore', 'read'])
+    expect(calls[0].body).toEqual({ sessionId: 'session-lost' })
+    expect(result.isError).toBeUndefined()
+    expect(result.content[0].text).toBe('[Browser restored] reopened.\n\nInbox (3)')
+  })
+
+  it('answers with why the browser could not come back, without running the call', async () => {
+    setLostBrowser(lostFor('session-lost'))
+    const calls = stubEndpoints(() => ({ status: 500, body: { error: 'The browser closed by itself (the browser provider ended its session) and could not be reopened: quota exceeded' } }))
+
+    const result = await readTool('session-lost').handler({})
+
+    expect(calls.map(c => c.endpoint)).toEqual(['restore'])
+    expect(result.isError).toBe(true)
+    expect(result.content[0].text).toContain('could not be reopened: quota exceeded')
+  })
+
+  it('asks after a failed call whether the browser went away under it, and says so before the error', async () => {
+    setBrowserState({ active: true, cdpUrl: 'wss://cloud.example/session', location: 'host' })
+    attachBrowserSession('session-live')
+    const calls = stubEndpoints((endpoint, body) => {
+      if (endpoint === 'restore') {
+        expect(body).toEqual({ sessionId: 'session-live', afterFailure: true })
+        noteBrowserRestored(['session-live'], () => '[Browser restored] while this call ran.')
+        return { body: { restored: true } }
+      }
+      return { status: 500, body: { error: 'CDP connection closed' } }
+    })
+
+    const result = await readTool('session-live').handler({})
+
+    expect(calls.map(c => c.endpoint)).toEqual(['read', 'restore'])
+    expect(result.isError).toBe(true)
+    expect(result.content[0].text).toBe('[Browser restored] while this call ran.\n\nError: CDP connection closed')
+  })
+
+  it('calls nothing more for a session whose browser is there', async () => {
+    setBrowserState({ active: true, cdpUrl: 'wss://cloud.example/session', location: 'host' })
+    attachBrowserSession('session-live')
+    const calls = stubEndpoints(() => ({ body: { text: 'Hello' } }))
+
+    const result = await readTool('session-live').handler({})
+
+    expect(calls.map(c => c.endpoint)).toEqual(['read'])
+    expect(result.content[0].text).toBe('Hello')
+  })
+
+  it('lets browser_close forget a lost browser rather than bring it back', async () => {
+    setLostBrowser(lostFor('session-lost'))
+    const calls = stubEndpoints(() => ({ body: { success: true, othersStay: false } }))
+
+    const closeTool = createBrowserTools(() => 'session-lost').find(candidate => candidate.name === 'browser_close') as any
+    await closeTool.handler({})
+
+    expect(calls.map(c => c.endpoint)).toEqual(['close'])
+  })
+
+  it('gives the notice of a restore another session\'s call made to this session\'s next call', async () => {
+    noteBrowserRestored(['session-other'], () => '[Browser restored] by another session.')
+    setBrowserState({ active: true, cdpUrl: 'wss://cloud.example/session', location: 'host' })
+    attachBrowserSession('session-other')
+    stubEndpoints(() => ({ body: { text: 'Cart' } }))
+
+    const first = await readTool('session-other').handler({})
+    const second = await readTool('session-other').handler({})
+
+    expect(first.content[0].text).toBe('[Browser restored] by another session.\n\nCart')
+    expect(second.content[0].text).toBe('Cart')
   })
 })

@@ -16,7 +16,7 @@ import {
 } from '../browser-location'
 import { hostAuthHeaders } from '../host-auth'
 import { tabManager } from '../tab-manager'
-import { browserSessionOf } from '../browser-state'
+import { browserRestorePendingFor, browserSessionOf, takeBrowserRestoreNotice } from '../browser-state'
 import { formatUrlDigest, formatUrlDigestBrief, formatFillReadback, formatScrollDigest, type UrlDigest, type ScrollInfo } from '../browser-digest'
 import { parseObservation, EMPTY_OBSERVATION } from '../page-observer'
 import { landedElsewhere, pageWarnings } from '../page-status'
@@ -93,7 +93,7 @@ export function createBrowserTools(getSessionId: () => string | null) {
     return session ? tabManager.formatTabWarning(session.tabCount) : ''
   }
 
-  async function browserFetch(
+  async function post(
     endpoint: string,
     body: Record<string, unknown>
   ): Promise<{ success: boolean; data?: unknown; error?: string }> {
@@ -113,6 +113,29 @@ export function createBrowserTools(getSessionId: () => string | null) {
     } catch (error: any) {
       return { success: false, error: error.message || 'Request failed' }
     }
+  }
+
+  /**
+   * One browser call. A browser that went away by itself (a cloud provider's
+   * timeout) comes back first, as it was, and the call runs in it; a call that
+   * failed asks whether the browser went away under it, and brings it back if
+   * so. Either way the tool's result says so first (withRestoreNotice).
+   * browser_open brings it back before itself; browser_close only forgets it.
+   */
+  async function browserFetch(
+    endpoint: string,
+    body: Record<string, unknown>
+  ): Promise<{ success: boolean; data?: unknown; error?: string }> {
+    const sessionId = getSessionId()
+    if (sessionId !== null && endpoint !== 'open' && endpoint !== 'close' && browserRestorePendingFor(sessionId)) {
+      const restored = await post('restore', {})
+      if (!restored.success) return restored
+    }
+    const result = await post(endpoint, body)
+    if (!result.success && sessionId !== null && endpoint !== 'close' && browserSessionOf(sessionId) !== null) {
+      await post('restore', { afterFailure: true })
+    }
+    return result
   }
 
   const browserOpenTool = tool(
@@ -913,7 +936,34 @@ The recording has no Cookie or Set-Cookie headers and none of the headers the br
     browserRunTool,
     browserGetStateTool,
     browserCaptureTrafficTool,
-  ].map(withRedactedResults)
+  ].map((definition) => withRestoreNotice(definition, getSessionId)).map(withRedactedResults)
+}
+
+/**
+ * A restore (browser-restore.ts) leaves each session it put back on its tab a
+ * notice: that session's next browser tool result starts with it, whichever
+ * session's call brought the browser back.
+ */
+export function withRestoreNotice<T extends { handler: (...args: any[]) => Promise<any> }>(definition: T, getSessionId: () => string | null): T {
+  const handler = definition.handler
+  return {
+    ...definition,
+    handler: (async (...args: unknown[]) => {
+      const result = await handler(...args)
+      const sessionId = getSessionId()
+      const notice = sessionId ? takeBrowserRestoreNotice(sessionId) : null
+      return notice ? prependNotice(result, notice) : result
+    }) as T['handler'],
+  }
+}
+
+function prependNotice(result: { content?: Array<{ type: string; text?: string }> }, notice: string) {
+  const content = result.content ?? []
+  const first = content[0]
+  if (first?.type === 'text' && typeof first.text === 'string') {
+    return { ...result, content: [{ ...first, text: `${notice}\n\n${first.text}` }, ...content.slice(1)] }
+  }
+  return { ...result, content: [{ type: 'text' as const, text: notice }, ...content] }
 }
 
 /**

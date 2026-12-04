@@ -1,4 +1,4 @@
-import type { BrowserConnectionInfo, BrowserDebugInfo, BrowserDownloadRef, HostBrowserProviderId, HostBrowserProviderStatus, StoredDownload } from './types'
+import type { BrowserConnectionInfo, BrowserDebugInfo, BrowserDownloadRef, HostBrowserProviderId, HostBrowserProviderStatus, HostBrowserSessionState, StoredDownload } from './types'
 
 /** A browser an agent's container drives over CDP: on this machine (Chrome) or in a provider's cloud (`CloudBrowserProvider`). */
 export abstract class HostBrowserProvider {
@@ -33,4 +33,11 @@ export abstract class HostBrowserProvider {
 
   /** Check if a browser instance is running (with no instance: whether any is) */
   abstract isRunning(instanceId?: string): Promise<boolean>
+
+  /**
+   * Whether the provider's session of the instance's browser still runs, as
+   * the provider says: the container asks when its connection to the browser
+   * dropped. `unknown` when the provider cannot tell (or cannot be asked).
+   */
+  sessionState?(instanceId: string): Promise<HostBrowserSessionState>
 }

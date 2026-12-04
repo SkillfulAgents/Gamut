@@ -293,17 +293,37 @@ describe.each(PROVIDERS)('$name', ({ make, signIn, signOut }) => {
       expect(bb.running()).toEqual(['sess-2'])
     })
 
-    it('is replaced when the account no longer has it', async () => {
+    it('is replaced, and not released, when the account no longer has it', async () => {
       await make().launch('agent-a', {}, 'agent-a')
-      // Another account's key: this one has never heard of sess-1, and refuses to release it.
+      // Ended and dropped (the platform proxy's answer once a session ends),
+      // or another account's: either way there is nothing this account can release.
       bb.sessions.delete('sess-1')
-      bb.releaseAnswers.push(404)
 
       expect(await make().launch('agent-a', {}, 'agent-a')).toEqual({ cdpUrl: 'wss://debug.test/sess-2', sessionId: 'sess-2' })
       await make().stop('agent-a')
 
-      expect(bb.releaseAsked).toEqual(['sess-1', 'sess-2'])
+      expect(bb.releaseAsked).toEqual(['sess-2'])
       expect(bb.running()).toEqual([])
+    })
+  })
+
+  describe('sessionState', () => {
+    it('reads the recorded session as running, then ended once it ends', async () => {
+      await make().launch('agent-a', {}, 'agent-a')
+      expect(await make().sessionState!('agent-a')).toBe('running')
+
+      bb.sessions.set('sess-1', 'TIMED_OUT')
+      expect(await make().sessionState!('agent-a')).toBe('ended')
+    })
+
+    it('reads a session the provider no longer has as ended, and one it cannot read as unknown', async () => {
+      await make().launch('agent-a', {}, 'agent-a')
+      bb.readBroken.add('sess-1')
+      expect(await make().sessionState!('agent-a')).toBe('unknown')
+
+      bb.readBroken.delete('sess-1')
+      bb.sessions.delete('sess-1')
+      expect(await make().sessionState!('agent-a')).toBe('ended')
     })
   })
 

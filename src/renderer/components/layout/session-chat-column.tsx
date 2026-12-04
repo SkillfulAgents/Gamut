@@ -70,7 +70,9 @@ export function SessionChatColumn({
   pendingWakeSummary,
   messageTarget,
 }: SessionChatColumnProps) {
-  const { isActive, browserActive, browserStatusKnown, isWaitingBackground } = useMessageStream(sessionId, agentSlug, ['isActive', 'browserActive', 'browserStatusKnown', 'isWaitingBackground'])
+  const { isActive, browserActive, browserLost, browserStatusKnown, isWaitingBackground } = useMessageStream(sessionId, agentSlug, ['isActive', 'browserActive', 'browserLost', 'browserStatusKnown', 'isWaitingBackground'])
+  // A browser that went away by itself keeps its drawer, which offers to restore it.
+  const browserShown = browserActive || browserLost !== null
   const voiceModeActive = useIsVoiceModeActive(sessionId)
   // Who the composer's message only notifies, said in place of the key hints.
   const [notifiesOnly, setNotifiesOnly] = useState<string | null>(null)
@@ -101,7 +103,7 @@ export function SessionChatColumn({
     <SessionThread
       sessionId={sessionId}
       agentSlug={agentSlug}
-      browserActive={browserActive || browserStatusKnown ? browserActive : null}
+      browserActive={browserShown || browserStatusKnown ? browserShown : null}
       pendingUserMessages={pendingUserMessages}
       pendingRequestCount={pendingRequestCount}
       onPendingMessageAppeared={onPendingMessageAppeared}

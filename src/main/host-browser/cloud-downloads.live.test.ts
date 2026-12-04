@@ -1,8 +1,8 @@
 /**
  * LIVE: click-started downloads in a real Browserbase or Steel browser reach
  * the agent's downloads folder, through every real piece: one host opens the
- * session, another resumes it, the container's download watcher holds the browser
- * connection, the page saves files, the watcher asks the real
+ * session, another resumes it, the container's download watcher listens on the
+ * browser watch's connection, the page saves files, the watcher asks the real
  * `/api/browser/downloads` and `/api/browser/download-file` routes over HTTP,
  * and the provider reads its copy.
  *
@@ -84,6 +84,7 @@ import { SteelProvider } from './steel-provider'
 import type { HostBrowserProvider } from './host-browser-provider'
 import { CdpConnection } from '../../../agent-container/src/login-cdp'
 import { DownloadWatcher, hostDownloads, type DownloadReport } from '../../../agent-container/src/download-watcher'
+import { BrowserWatch } from '../../../agent-container/src/browser-watch'
 import { runBrowserDownload } from '../../../agent-container/src/browser-download'
 
 const BROWSERBASE_API = 'https://api.browserbase.com/v1'
@@ -105,8 +106,9 @@ for (const { name, key, create } of providers) {
     let cdpUrl: string
     let sessionId: string
     let dir: string
+    let watch: BrowserWatch
     let watcher: DownloadWatcher
-    /** The watcher's live socket, to drop it as a network blip would. */
+    /** The watch's live socket, which the watcher listens on, to drop it as a network blip would. */
     let watcherSocket: CdpConnection | null = null
     let driver: CdpConnection
     let targetId: string
@@ -171,8 +173,15 @@ for (const { name, key, create } of providers) {
       providerRef.current = create()
 
       dir = fs.mkdtempSync(path.join(os.tmpdir(), `${name.toLowerCase()}-live-downloads-`))
-      watcher = new DownloadWatcher({
+      // The container's watch holds the browser connection; the download watcher listens on it.
+      watch = new BrowserWatch({
         connectBrowser: async () => (watcherSocket = await CdpConnection.openBrowser(cdpUrl, { callTimeoutMs: 15_000 })),
+        // The server's loss check reconnects after a drop; here the test does, when it wants the socket back.
+        onDrop: () => {},
+      })
+      await watch.start()
+      watcher = new DownloadWatcher({
+        link: watch,
         host: hostDownloads(sessionId, { HOST_APP_URL: hostUrl, PROXY_TOKEN: 'tok-a', AGENT_ID: 'agent-a' }),
         downloadsDir: dir,
       })
@@ -188,6 +197,7 @@ for (const { name, key, create } of providers) {
     afterAll(async () => {
       driver?.close()
       await watcher?.close()
+      watch?.stop()
       if (launcher) {
         await useSessionState()
         await launcher.stop('agent-a')
@@ -279,6 +289,7 @@ for (const { name, key, create } of providers) {
       await inPage(saveScript(`'data:text/plain,while%20nobody%20listened'`, 'unheard.txt'))
       await new Promise((resolve) => setTimeout(resolve, 6_000)) // the provider stores it meanwhile
       const before = new Set(fs.readdirSync(dir))
+      expect(await watch.reconnect()).toBe(true)
       await watcher.ensure()
       let caught: string | undefined
       const deadline = Date.now() + 30_000

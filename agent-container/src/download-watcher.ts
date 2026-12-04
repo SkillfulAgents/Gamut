@@ -6,10 +6,11 @@
  * Chrome tells of a download only over CDP, and the page's name for the file
  * is only there. The one CDP client that hears it already is agent-browser,
  * which reports it nowhere we read (0.45.0: `wait --download` answers
- * `{ completed: true }`, no guid or name). So the watcher holds a
- * browser-level connection of its own while the browser is open: one idle
- * socket, nothing per action. On it, it sets the download behaviour with
- * events on, and follows each download to its end.
+ * `{ completed: true }`, no guid or name). So the watcher listens on the
+ * container's auxiliary connection to the browser, the one the browser watch
+ * holds while the browser is open (browser-watch.ts): no socket of its own,
+ * nothing per action. On it, it sets the download behaviour with events on,
+ * and follows each download to its end.
  *
  * Two kinds of browser need one:
  * - A cloud browser (Browserbase, Steel) saves a download on the provider's
@@ -36,9 +37,9 @@
  *   sets its own, and once it has left the watcher hears of no download until
  *   it sets the behaviour again: it does, after each (`reapply`).
  *
- * A cloud browser's watcher can lose its socket. The provider still keeps
- * what the browser downloads meanwhile, so whenever the watcher connects
- * again, and when the browser closes, it lists the session's files
+ * The connection can drop, and the watch bring it back. The provider still
+ * keeps what a cloud browser downloads meanwhile, so whenever the watcher is
+ * handed a connection again, and when the browser closes, it lists the session's files
  * (`catchUp`) and fetches any it never heard of (it keeps the provider's name
  * for it), and any it heard begin but never heard finish (a new connection
  * hears nothing of a download begun before it). The first listing, as the
@@ -74,8 +75,6 @@ const POLL_MS = 1_000
 /** One host read may move up to the download cap. */
 const HOST_READ_TIMEOUT_MS = 120_000
 const HOST_LIST_TIMEOUT_MS = 30_000
-/** After a failed connection, how long actions go on without trying again (each try may wait out a timeout). */
-const RECONNECT_BACKOFF_MS = 30_000
 
 /** A download, as an action's result names it. */
 export interface DownloadReport {
@@ -112,15 +111,25 @@ export interface RemoteDownloadsHost {
   list(): Promise<HostListAnswer>
 }
 
+/**
+ * The connection the watcher listens on: the browser watch's (browser-watch.ts),
+ * which owns it and brings it back when it drops.
+ */
+export interface BrowserLink {
+  /** Call `rider` with the connection now, if there is one, and with each one after; returns the stop. */
+  use(rider: (connection: CdpConnection) => void): () => void
+  /** Connect, when there is no connection and nothing is bringing one back. */
+  ensure(): Promise<void>
+}
+
 export interface DownloadWatcherDeps {
-  connectBrowser: () => Promise<CdpConnection>
+  link: BrowserLink
   /** A cloud browser's: where its files are read from. Absent: the browser saves into `downloadsDir` itself. */
   host?: RemoteDownloadsHost
   /** Defaults to /workspace/downloads. */
   downloadsDir?: string
   fetchWaitMs?: number
   pollMs?: number
-  reconnectBackoffMs?: number
 }
 
 interface Tracked {
@@ -173,11 +182,13 @@ async function saveHostFile(dir: string, filename: string, body: ReadableStream<
 }
 
 export class DownloadWatcher {
+  /** The link's connection the watcher listens on now. */
   private connection: CdpConnection | null = null
-  private connecting: Promise<void> | null = null
-  private connectedOnce = false
-  /** No connection is tried before this (a failed one backs off). */
-  private retryAt = 0
+  private heardOnce = false
+  /** Setting the behaviour on the latest connection. */
+  private attaching: Promise<void> = Promise.resolve()
+  private stopListening: () => void = () => {}
+  private readonly leaveLink: () => void
   private readonly downloads = new Map<string, Tracked>()
   /** Stored names (guids) handled or found already there: a catch-up fetches only others. */
   private readonly known = new Set<string>()
@@ -188,7 +199,9 @@ export class DownloadWatcher {
   private readonly explicitDownloadFrames = new Set<string>()
   private closed = false
 
-  constructor(private readonly deps: DownloadWatcherDeps) {}
+  constructor(private readonly deps: DownloadWatcherDeps) {
+    this.leaveLink = deps.link.use((connection) => this.attach(connection))
+  }
 
   private get downloadsDir(): string {
     return this.deps.downloadsDir ?? DOWNLOADS_DIR
@@ -204,45 +217,38 @@ export class DownloadWatcher {
     void this.catchUp()
   }
 
-  /** Hold the connection and the behaviour; connect again (and catch up) when the socket has gone. */
-  ensure(): Promise<void> {
-    if (this.closed || (this.connection && !this.connection.isClosed)) return Promise.resolve()
-    if (!this.connecting && Date.now() < this.retryAt) return Promise.resolve()
-    this.connecting ??= this.connect()
-      .catch((error: unknown) => {
-        this.retryAt = Date.now() + (this.deps.reconnectBackoffMs ?? RECONNECT_BACKOFF_MS)
-        throw error
-      })
-      .finally(() => { this.connecting = null })
-    return this.connecting
+  /** Before an action that may start a download: a connection to listen on, with the behaviour set. Never rejects. */
+  async ensure(): Promise<void> {
+    if (this.closed) return
+    await this.deps.link.ensure()
+    await this.attaching
   }
 
-  private async connect(): Promise<void> {
-    const connection = await this.deps.connectBrowser()
-    try {
-      if (this.closed) throw new Error('closed')
-      connection.onEvent((event) => this.onEvent(event))
-      await connection.send('Browser.setDownloadBehavior', this.behavior)
-      if (this.closed) throw new Error('closed')
-    } catch (error) {
-      connection.close()
-      if (this.closed) return
-      throw error
-    }
+  /**
+   * A connection the link made: listen on it, and set the behaviour, which
+   * lasts while it is open. After the first, catch up on what the browser
+   * downloaded while nobody listened.
+   */
+  private attach(connection: CdpConnection): void {
+    if (this.closed) return
+    this.stopListening()
+    this.stopListening = connection.onEvent((event) => this.onEvent(event))
     this.connection = connection
-    // After a drop: what the browser downloaded while nobody listened.
-    // Not awaited: the action that asked goes on; its own downloads come by events.
-    if (this.connectedOnce) void this.catchUp()
-    this.connectedOnce = true
+    const again = this.heardOnce
+    this.heardOnce = true
+    this.attaching = connection.send('Browser.setDownloadBehavior', this.behavior).then(
+      // Not awaited: the action that asked goes on; its own downloads come by events.
+      () => { if (again && !this.closed) void this.catchUp() },
+      (error: unknown) => console.error("[Browser] Could not set the browser's download behaviour:", message(error)),
+    )
   }
 
   /** Set the behaviour again: a Playwright connection that came and went reset it. */
   async reapply(): Promise<void> {
-    if (this.connection && !this.connection.isClosed) {
-      await this.connection.send('Browser.setDownloadBehavior', this.behavior)
-      return
-    }
-    await this.ensure()
+    const connection = this.connection
+    if (this.closed) return
+    if (!connection || connection.isClosed) return this.ensure()
+    await connection.send('Browser.setDownloadBehavior', this.behavior)
   }
 
   /** Events on this socket can arrive after browser_download has already closed its temporary tab. */
@@ -267,7 +273,8 @@ export class DownloadWatcher {
    * Stop watching, and hand over what was not named yet. First, up to
    * `drainMs`: downloads being fetched land, and the session's files are
    * checked for any the watcher never heard of. The host can still read the
-   * session after the browser stops; this is the last chance to look.
+   * session after the browser stops; this is the last chance to look. The
+   * connection is the link's, and stays open.
    */
   async close(drainMs = 0): Promise<DownloadReport[]> {
     if (drainMs > 0 && !this.closed) {
@@ -275,7 +282,8 @@ export class DownloadWatcher {
       await within(Promise.all([...fetching.map((t) => t.settled), this.catchUp()]), drainMs)
     }
     this.closed = true
-    this.connection?.close()
+    this.leaveLink()
+    this.stopListening()
     this.connection = null
     return drainMs > 0 ? this.take(() => true, Number.POSITIVE_INFINITY) : []
   }
