@@ -1,4 +1,7 @@
-import type { ByteRange, OpenFile } from './types'
+import { UploadTooLargeError } from '@shared/lib/utils/chunked-upload'
+import { chunksOf } from './jsonl-files'
+import type { ByteRange, FileOps, OpenFile } from './types'
+import { WorkspaceFileError } from './workspace-path'
 
 /**
  * A whole file's size and its bytes from one open file, the stream bounded
@@ -22,4 +25,27 @@ export async function readSized(opening: Promise<OpenFile>, range?: ByteRange): 
     await file.close().catch(() => {})
     throw error
   }
+}
+
+/**
+ * A workspace file's bytes, read confined (a path or link that leaves the
+ * workspace is refused), or null when it is missing. A file over `maxBytes`
+ * is refused before any byte is read, so a file the destination cannot take
+ * never costs the host its size in memory.
+ */
+export async function readWorkspaceFile(files: Pick<FileOps, 'readSized'>, path: string, maxBytes: number): Promise<Buffer | null> {
+  const opened = await files.readSized(path, { confined: true }).catch((err: unknown) => {
+    if (err instanceof WorkspaceFileError && err.code === 'not-found') return null
+    throw err
+  })
+  if (!opened) return null
+  if (opened.size > maxBytes) {
+    await opened.stream.cancel()
+    throw new UploadTooLargeError(opened.size, maxBytes)
+  }
+  // Filled in place: the size is known, so the bytes are held once, not as chunks and a copy.
+  const bytes = Buffer.allocUnsafe(opened.size)
+  let filled = 0
+  for await (const chunk of chunksOf(opened.stream)) { bytes.set(chunk, filled); filled += chunk.length }
+  return bytes.subarray(0, filled)
 }

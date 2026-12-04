@@ -20,7 +20,7 @@ vi.mock('./setup-preview', () => ({ describeEmailSetup: async () => ({ emailDoma
 vi.mock('../db', () => ({ get db() { return testDb } }))
 vi.mock('../auth/mode', () => ({ isAuthMode: () => platform.auth }))
 vi.mock('../services/platform-auth-service', () => ({ getPlatformAccessToken: () => platform.connected ? 'test-token' : null, getPlatformAuthStatus: () => ({ email: platform.email }) }))
-vi.mock('../agent-actor', () => ({ agents: { require: vi.fn() } }))
+vi.mock('../agent-actor', async importOriginal => ({ ...await importOriginal<typeof import('../agent-actor')>(), agents: { require: vi.fn() } }))
 vi.mock('../error-reporting', () => ({ captureException: vi.fn() }))
 const config: EmailConfig = emailConfigSchema.parse({ localPart: 'helper', displayName: 'Agent Name', mailboxId: '00000000-0000-4000-8000-000000000001', address: 'helper@company.ongamut.so', platformOrgId: 'org-1', platformMemberId: 'member-1' })
 function message(overrides: Partial<EmailMessage> = {}): EmailMessage {
@@ -221,7 +221,7 @@ describe('email lifecycle and delivery', () => {
     const { sendToolEmail, emailToolSchema } = await import('./outbound')
     const { EmailGatewayClient } = await import('./gateway-client')
     const { agents } = await import('../agent-actor')
-    vi.mocked(agents.require).mockResolvedValue({ files: { getDoc: async () => Buffer.from('Attachment') } } as never)
+    vi.mocked(agents.require).mockResolvedValue({ files: { readSized: async () => ({ size: 10, stream: new Response('Attachment').body }) } } as never)
     const upload = vi.spyOn(EmailGatewayClient.prototype, 'request').mockResolvedValue(new Response(JSON.stringify({ id: '00000000-0000-4000-8000-000000000004' })))
     const execute = vi.fn().mockRejectedValueOnce(new Error('network timeout')).mockResolvedValue(message({ direction: 'outbound' }))
     const tool = { name: 'send_email', description: '', inputSchema: {}, execute }
@@ -235,7 +235,7 @@ describe('email lifecycle and delivery', () => {
   })
   it('attaches validated deliver_file output once even without final text', async () => {
     const { agents } = await import('../agent-actor')
-    vi.mocked(agents.require).mockResolvedValue({ files: { getDoc: async () => Buffer.from('File contents') } } as never)
+    vi.mocked(agents.require).mockResolvedValue({ files: { readSized: async () => ({ size: 13, stream: new Response('File contents').body }) } } as never)
     const upload = vi.spyOn(connector, 'uploadAttachment')
     const context = { integration: record, externalId: 'thread-1', sessionId: 'session-1', replyTarget: { messageId: connector.incoming.id } }
     for (let i = 0; i < 2; i++) await connector.deliver(context, { type: 'runtime', event: { type: 'tool_result_ready', toolName: 'mcp__user-input__deliver_file', filePath: '/workspace/report.txt', isError: false } })

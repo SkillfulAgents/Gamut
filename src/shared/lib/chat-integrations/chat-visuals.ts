@@ -1,5 +1,6 @@
 import { Marked, type Token, type Tokens } from 'marked'
-import { agents, WorkspaceFileError, workspaceBasename } from '../agent-actor'
+import { agents, readWorkspaceFile, WorkspaceFileError, workspaceBasename } from '../agent-actor'
+import { UploadTooLargeError } from '../utils/chunked-upload'
 import { splitStreamingMarkdown } from '../split-streaming-markdown'
 import { getFileExtension } from '../utils/mime'
 import { localFilePath } from '../utils/workspace-file-url'
@@ -95,24 +96,12 @@ function workspaceImagePath(url: string): string | null {
   return path?.startsWith('/workspace/') && isChatImage(path) ? path : null
 }
 
-/**
- * A workspace file's bytes, read confined: a path or link that leaves the workspace is refused.
- * A file over `maxBytes` is refused before it is read.
- */
-async function readWorkspaceFile(agentSlug: string, path: string, maxBytes: number): Promise<Buffer> {
-  const { size, stream } = await (await agents.require(agentSlug)).files.readSized(path, { confined: true })
-  if (size > maxBytes) {
-    await stream.cancel()
-    throw new WorkspaceFileError('not-accessible', `${path} is over ${maxBytes} bytes`)
-  }
-  return Buffer.from(await new Response(stream).arrayBuffer())
-}
-
 async function workspaceImage(agentSlug: string, path: string, alt: string) {
-  const data = await readWorkspaceFile(agentSlug, path, MAX_INLINE_IMAGE_BYTES).catch((err: unknown) => {
-    // Missing, outside the workspace, not a file, or too large: the link stays, as it did before.
-    throw err instanceof WorkspaceFileError ? new NoImageError(err.message) : err
+  const data = await readWorkspaceFile((await agents.require(agentSlug)).files, path, MAX_INLINE_IMAGE_BYTES).catch((err: unknown) => {
+    // Outside the workspace, not a file, or too large: the link stays, as it did before.
+    throw err instanceof WorkspaceFileError || err instanceof UploadTooLargeError ? new NoImageError(err.message) : err
   })
+  if (!data) throw new NoImageError('File not found')
   return { data, filename: workspaceBasename(path), alt: alt || undefined, workspacePath: path }
 }
 

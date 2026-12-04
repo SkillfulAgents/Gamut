@@ -1,7 +1,8 @@
 import { CHAT_DIRECTORY_CAPABILITIES } from './definitions'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { agents } from '../agent-actor'
+import { agents, readWorkspaceFile } from '../agent-actor'
+import { UploadTooLargeError } from '../utils/chunked-upload'
 import { captureException } from '../error-reporting'
 import { isAuthMode } from '../auth/mode'
 import { resolveInternetAppBaseUrl, withSessionUrl, type AppLinkContext } from '../agent-integrations/app-link'
@@ -416,16 +417,18 @@ export class TeamsConnector extends ChatAgentIntegration {
       let uploaded = card.uploaded
       if (!uploaded) {
         const agent = await agents.require(context.integration.agentSlug)
-        const file = await agent.files.getDoc(card.path)
+        // A file that grew since the card was posted is refused unread, as changed.
+        const file = await readWorkspaceFile(agent.files, card.path, card.size)
+          .catch((err: unknown) => { if (err instanceof UploadTooLargeError) return null; throw err })
         assertCurrent()
-        if (!file || file.length !== card.size || fileDigest(Buffer.from(file)) !== card.sha256) {
+        if (!file || file.length !== card.size || fileDigest(file) !== card.sha256) {
           await this.edit(row.externalId, row.activityId, textActivity(`The file ${card.filename} changed. Ask the agent to share a new copy.`))
           await this.cardStore.forget(row.externalId, row.token)
           return true
         }
         if (!(await this.isAllowed(context)) || !(await this.cardStore.get(row.token, row.externalId))) return true
         assertCurrent()
-        await uploadTeamsFile(info.uploadUrl, Buffer.from(file))
+        await uploadTeamsFile(info.uploadUrl, file)
         uploaded = { uniqueId: info.uniqueId, fileType: info.fileType, contentUrl: info.contentUrl }
         if (!(await this.cardStore.uploaded(row.externalId, row.token, uploaded))) return true
       }
