@@ -6,7 +6,7 @@
 import { Readable } from 'stream'
 import type { Context } from 'hono'
 import { z } from 'zod'
-import { decodeMediaRef, type AgentActor, type SubagentTranscriptRef } from '@shared/lib/agent-actor'
+import { decodeMediaRef, type AgentOperations, type SubagentTranscriptRef } from '@shared/lib/agent-actor'
 import { MESSAGES_PAGE_MAX_LIMIT, capMessagesPageLimit, clampMessagesPageBytes } from '@shared/lib/messages-page'
 import type { TransformedItem } from '@shared/lib/utils/message-transform'
 
@@ -66,7 +66,7 @@ export function* messagesPageJsonChunks(page: {
 /** Answers a page or delta query on the session's transcript, or with `subagent` on that transcript inside it. */
 export async function pagedMessagesResponse(
   c: Context,
-  actor: AgentActor,
+  actor: AgentOperations,
   sessionId: string,
   query: MessagesListQuery,
   annotate: (items: TransformedItem[]) => Promise<void>,
@@ -96,6 +96,7 @@ export async function pagedMessagesResponse(
       messages: delta.messages,
       anchor: delta.anchor,
       ...(delta.resync ? { resync: true as const } : {}),
+      ...(delta.beyondTail ? { beyondTail: true as const } : {}),
     })
   }
   // Without `max_bytes` no budget is passed and the reader's default
@@ -125,7 +126,7 @@ export async function pagedMessagesResponse(
 /** The bytes of the media ref in the `ref` param, read from the session's transcript or `subagent`'s inside it. */
 export async function mediaResponse(
   c: Context,
-  actor: AgentActor,
+  actor: AgentOperations,
   sessionId: string,
   subagent?: SubagentTranscriptRef,
 ): Promise<Response> {

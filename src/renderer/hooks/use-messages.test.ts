@@ -272,6 +272,30 @@ describe('useMessages forward delta', () => {
     await waitFor(() => expect(result.current.data?.map((m) => m.id)).toEqual(['u9']))
   })
 
+  it('keeps loaded older pages when the anchor lies beyond the server tail', async () => {
+    const wrapper = createWrapper()
+    const { result } = renderHook(() => useMessages('s1', 'agent-1'), { wrapper })
+    await settleInitialPage(wrapper, result, [user('u1'), assistant('a1')])
+
+    act(() => {
+      void result.current.fetchOlder()
+    })
+    await waitFor(() => expect(inflight).toHaveLength(2))
+    inflight[1].resolve({ messages: [user('u0')], nextCursor: null })
+    await waitFor(() => expect(result.current.data?.map((m) => m.id)).toEqual(['u0', 'u1', 'a1']))
+
+    act(() => {
+      void wrapper.queryClient.invalidateQueries({ queryKey: ['messages', 's1'] })
+    })
+    await waitFor(() => expect(inflight).toHaveLength(3))
+    inflight[2].resolve({ messages: [], anchor: null, resync: true, beyondTail: true })
+
+    await waitFor(() => expect(inflight).toHaveLength(4))
+    expect(inflight[3].url).toBe('/api/agents/agent-1/sessions/s1/messages?limit=300&media=ref')
+    inflight[3].resolve({ messages: [user('u1'), assistant('a1'), assistant('a2')], nextCursor: 'older-cursor' })
+    await waitFor(() => expect(result.current.data?.map((m) => m.id)).toEqual(['u0', 'u1', 'a1', 'a2']))
+  })
+
   it('treats a plain page response (pre-delta server) as the full fetch', async () => {
     const wrapper = createWrapper()
     const { result } = renderHook(() => useMessages('s1', 'agent-1'), { wrapper })

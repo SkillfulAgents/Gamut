@@ -870,8 +870,11 @@ async function readTransformedTail(
   transformed: TransformedItem[]
   entries: (JsonlMessageEntry | JsonlSystemEntry)[]
   reachedStart: boolean
+  /** The line limit, not the byte limit, ended the read before the file start. */
+  lineCapped: boolean
 }> {
   const { lines, offsets, reachedStart } = await readTailLines(store.files, jsonlPath, maxLines, signal, maxBytes)
+  const lineCapped = !reachedStart && lines.length >= maxLines
   // An abort landing on the last chunk read still saves the parse/transform
   // below — on large transcripts that is seconds of synchronous work.
   signal?.throwIfAborted()
@@ -894,7 +897,8 @@ async function readTransformedTail(
       entries.push(normalized)
     }
   }
-  return { transformed: transformMessages(entries), entries, reachedStart: reachedStart || !!forkRows?.ownStart }
+  const ownStart = reachedStart || !!forkRows?.ownStart
+  return { transformed: transformMessages(entries), entries, reachedStart: ownStart, lineCapped: lineCapped && !ownStart }
 }
 
 /** tool_use ids of tool_result blocks recorded after the anchor entry — new
@@ -1649,6 +1653,10 @@ export interface SessionMessagesDelta {
    * retention cleanup, or the anchor is deeper than a live tail can be):
    * the client must fall back to a full page fetch. */
   resync?: true
+  /** With `resync`: the anchor lies before the bounded tail, so the
+   * transcript may be unchanged. The client refreshes its trailing page and
+   * keeps the older pages it loaded. Without it, the transcript was rewritten. */
+  beyondTail?: true
 }
 
 const DELTA_INITIAL_TAIL_LINES = 128
@@ -1699,13 +1707,10 @@ export async function getTranscriptMessagesDelta(
   const { after, signal } = opts
   let maxLines = DELTA_INITIAL_TAIL_LINES
   let maxBytes = DELTA_INITIAL_TAIL_BYTES
-  const grow = () => {
-    maxLines = Math.min(DELTA_MAX_TAIL_LINES, maxLines * 2)
-    maxBytes = Math.min(DELTA_MAX_TAIL_BYTES, maxBytes * 2)
-  }
+  const beyondTail: SessionMessagesDelta = { messages: [], anchor: null, resync: true, beyondTail: true }
 
   for (let attempt = 0; attempt < 32; attempt++) {
-    const { transformed, entries, reachedStart } = await readTransformedTail(
+    const { transformed, entries, reachedStart, lineCapped } = await readTransformedTail(
       store,
       jsonlPath,
       maxLines,
@@ -1714,7 +1719,13 @@ export async function getTranscriptMessagesDelta(
       file.subagent ? new ForkOwnRows() : undefined,
       maxBytes
     )
-    const canGrow = !reachedStart && maxLines < DELTA_MAX_TAIL_LINES && maxBytes < DELTA_MAX_TAIL_BYTES
+    // Only the limit that ended the read can let more of the file in: many
+    // short rows stop at the line limit long before the byte limit.
+    const canGrow = !reachedStart && (lineCapped ? maxLines < DELTA_MAX_TAIL_LINES : maxBytes < DELTA_MAX_TAIL_BYTES)
+    const grow = () => {
+      if (lineCapped) maxLines = Math.min(DELTA_MAX_TAIL_LINES, maxLines * 2)
+      else maxBytes = Math.min(DELTA_MAX_TAIL_BYTES, maxBytes * 2)
+    }
 
     const idx = transformed.findIndex((item) => item.id === after)
     if (idx === -1) {
@@ -1722,7 +1733,7 @@ export async function getTranscriptMessagesDelta(
         grow()
         continue
       }
-      return { messages: [], anchor: null, resync: true }
+      return reachedStart ? { messages: [], anchor: null, resync: true } : beyondTail
     }
 
     const windowStart = findDeltaWindowStart(transformed)
@@ -1770,7 +1781,7 @@ export async function getTranscriptMessagesDelta(
         grow()
         continue
       }
-      return { messages: [], anchor: null, resync: true }
+      return beyondTail
     }
 
     return {
