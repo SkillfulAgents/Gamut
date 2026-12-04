@@ -87,6 +87,11 @@ const BYTE_RANGE = /^bytes=(\d+)-(\d+)$/
 // R2 until the agent uses them (container/cold-files.mjs). Of the instance's 16 GB disk about
 // 13 GiB is free: the rest is room for what a session writes.
 const DISK_BUDGET_BYTES = 6 * 1024 ** 3
+// Of the files the agent does not read at its start, the container copies at most this many. Each
+// file is one request to R2, about 120 a second, so a workspace with many small files (a package
+// cache of 20,000) kept its agent from answering for four minutes. Most agents have fewer files
+// than this, and their starts copy what they copied before.
+const DISK_BUDGET_FILES = 200
 // What the agent reads when it starts: its settings, skills, memory and session records (.claude),
 // its dashboards (artifacts), and the files named here. A start copies these before any other
 // file, so that it reads none of them over the network.
@@ -112,18 +117,25 @@ const IDLE_CHECK_RETRY_MAX_MS = 15 * 60_000
 /**
  * The files a start leaves in R2 (its cold files). The container copies the others to its disk:
  * first the files the agent reads at its start, then the smallest first, while they fit `budget`
- * bytes. The disk holds the same number of bytes whichever files are picked, so the smallest leave
- * the fewest files that are read over the network later.
+ * bytes, and of those other files no more than `fileBudget`. The disk holds the same number of
+ * bytes whichever files are picked, so the smallest leave the fewest files that are read over the
+ * network later.
  */
-export function coldFiles(files: WorkspaceFile[], budget = DISK_BUDGET_BYTES): WorkspaceFile[] {
+export function coldFiles(files: WorkspaceFile[], budget = DISK_BUDGET_BYTES, fileBudget = DISK_BUDGET_FILES): WorkspaceFile[] {
   const cold: WorkspaceFile[] = []
   let used = 0
+  let others = 0
   const copyOrder = files
     .filter((file) => (file.kind ?? 'file') === 'file')
     .sort((a, b) => Number(readAtStart(b.path)) - Number(readAtStart(a.path)) || a.size - b.size)
   for (const file of copyOrder) {
-    if (used + file.size > budget) cold.push(file)
-    else used += file.size
+    const other = !readAtStart(file.path)
+    if (used + file.size > budget || (other && others >= fileBudget)) {
+      cold.push(file)
+      continue
+    }
+    used += file.size
+    if (other) others += 1
   }
   return cold
 }

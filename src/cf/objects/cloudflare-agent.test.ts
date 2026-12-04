@@ -785,6 +785,29 @@ describe('coldFiles', () => {
     expect(paths(coldFiles(files, 95))).toEqual(['data/leads.csv', 'docs/AGENTS.md'])
   })
 
+  it('leaves in R2 the other files over the file budget, and none of the files the agent reads at its start', () => {
+    const files = [sized('.bun-cache/react/index.js', 1), sized('.bun-cache/react/package.json', 2), sized('.bun-cache/zod/index.js', 3), sized('AGENTS.md', 40), sized('.claude/settings.json', 30)]
+
+    // Both files the agent reads at its start, and the one smallest other file.
+    expect(paths(coldFiles(files, 1000, 1))).toEqual(['.bun-cache/react/package.json', '.bun-cache/zod/index.js'])
+  })
+
+  it('copies every file of a workspace that has fewer files than the file budget', () => {
+    const files = Array.from({ length: 90 }, (_, index) => sized(`notes/day-${index}.md`, 100))
+
+    expect(coldFiles(files)).toEqual([])
+  })
+
+  it('copies 200 of the other files of a large workspace, and every file the agent reads at its start', () => {
+    const cache = Array.from({ length: 20_000 }, (_, index) => sized(`.bun-cache/package-${index}/index.js`, 100))
+    const sessions = Array.from({ length: 300 }, (_, index) => sized(`.claude/projects/-workspace/session-${index}.jsonl`, 100))
+
+    const cold = paths(coldFiles([...cache, ...sessions]))
+
+    expect(cold).toHaveLength(20_000 - 200)
+    expect(cold.filter((path) => path.startsWith('.claude/'))).toEqual([])
+  })
+
   it('leaves in R2 a file the agent reads at its start when it does not fit the budget', () => {
     const files = [sized('.claude/skills/lead-research/assets/model.bin', 80), sized('AGENTS.md', 20), sized('notes.md', 5)]
 
