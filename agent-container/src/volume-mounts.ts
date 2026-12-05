@@ -4,7 +4,7 @@ import * as http from 'http';
 import * as path from 'path';
 import { promisify } from 'util';
 import { z } from 'zod';
-import { volumesEnvSchema, type ContainerMount } from './volume-mounts-schema';
+import { vfsItemSchema, volumesEnvSchema, type ContainerMount } from './volume-mounts-schema';
 import { withinStopDeadline } from './stop-deadline';
 import { createVolumeCache, preserveVolumeCache } from './volume-recovery';
 
@@ -14,6 +14,8 @@ const MOUNTS_DIR = '/mounts';
 const MOUNT_TIMEOUT_MS = 10_000;
 const INDEX_MAX_CHARS = 20_000;
 const INJECT_END = '<!-- inject:end -->';
+// Same budget as a stop gives its drain.
+const REMOVE_DRAIN_MS = 15_000;
 
 /** A folder's root INDEX.md as the system prompt shows it. */
 export interface VolumeIndex {
@@ -158,6 +160,8 @@ async function mountVolume(volume: ContainerMount): Promise<(typeof mounted)[num
   try {
     await fs.promises.mkdir(mountPath, { recursive: true });
     const cache = await createVolumeCache(volume);
+    // A killed rclone leaves its control socket behind, and a new one for the same drive could not bind it.
+    await fs.promises.rm(controlSocket(volumeId), { force: true });
     const unmountedDev = (await fs.promises.stat(mountPath)).dev;
     const hostApiUrl = process.env.SUPERAGENT_HOST_API_URL ?? '';
     const token = process.env.PROXY_TOKEN ?? '';
@@ -247,36 +251,46 @@ export async function waitForUploads(uploads: () => Promise<string[]>, deadline:
   return pending;
 }
 
+function drainUploads(volumeId: string, deadline: number): Promise<boolean> {
+  let empty = 0;
+  return waitForUploads(async () => {
+    const queue = await startQueuedUploads(volumeId);
+    empty = queue.length === 0 ? empty + 1 : 0;
+    return empty >= 2 ? [] : queue.length ? queue : ['checking uploads'];
+  }, deadline).then((pending) => pending.length === 0);
+}
+
 export async function drainVolumeUploads(deadline: number): Promise<boolean> {
   // A sync in flight changes what is mounted: let it land first.
   await syncing;
-  const queues = await Promise.all(mounted.map(({ volumeId }) => {
-    let empty = 0;
-    return waitForUploads(async () => {
-      const queue = await startQueuedUploads(volumeId);
-      empty = queue.length === 0 ? empty + 1 : 0;
-      return empty >= 2 ? [] : queue.length ? queue : ['checking uploads'];
-    }, deadline);
-  }));
-  return queues.every(queue => queue.length === 0);
+  const drained = await Promise.all(mounted.map(({ volumeId }) => drainUploads(volumeId, deadline)));
+  return drained.every(Boolean);
+}
+
+// Freeze the cache before moving it: a late upload must not remove the
+// preserved copy. Killing rclone also prevents any further FUSE writes.
+async function stopRclone(rclone: ChildProcess): Promise<void> {
+  if (rclone.exitCode !== null || rclone.signalCode !== null) return;
+  await new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, 1_000);
+    rclone.once('exit', () => { clearTimeout(timer); resolve(); });
+    rclone.kill('SIGKILL');
+  });
+}
+
+async function settleCache(cache: string, drained: boolean): Promise<'removed' | 'recovered'> {
+  if (drained) { await fs.promises.rm(cache, { recursive: true, force: true }); return 'removed'; }
+  await preserveVolumeCache(cache);
+  return 'recovered';
 }
 
 export function finishVolumeStop(drained: boolean): Promise<{ drained: boolean; recovered: number; recoveryErrors: number }> {
   return finished ??= (async () => {
     const result = { drained, recovered: 0, recoveryErrors: 0 };
     await Promise.all(mounted.map(async ({ rclone, cache }) => {
-      // Freeze the cache before moving it: a late upload must not remove the
-      // preserved copy. Killing rclone also prevents any further FUSE writes.
-      if (rclone.exitCode === null && rclone.signalCode === null) {
-        await new Promise<void>(resolve => {
-          const timer = setTimeout(resolve, 1_000);
-          rclone.once('exit', () => { clearTimeout(timer); resolve(); });
-          rclone.kill('SIGKILL');
-        });
-      }
+      await stopRclone(rclone);
       try {
-        if (drained) await fs.promises.rm(cache, { recursive: true, force: true });
-        else { await preserveVolumeCache(cache); result.recovered++; }
+        if (await settleCache(cache, drained) === 'recovered') result.recovered++;
       } catch (error) {
         // The original cache is already durable in /workspace/.volume-cache.
         result.recoveryErrors++;
@@ -294,22 +308,67 @@ export async function unmountVolumes(deadline: number): Promise<void> {
   if (!result.drained) console.error('[volumes] Unfinished uploads preserved in the workspace:', result);
 }
 
+// rclone records each cached file it has not finished uploading as dirty. Read once it has exited, so nothing changes under the read.
+// Anything unreadable counts as unsent.
+export async function cacheHoldsUnsent(cache: string): Promise<boolean> {
+  const meta = path.join(cache, 'vfsMeta');
+  let files: string[];
+  try {
+    files = (await fs.promises.readdir(meta, { recursive: true, withFileTypes: true }))
+      .filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name));
+  } catch (error) {
+    return !(error instanceof Error && 'code' in error && error.code === 'ENOENT');
+  }
+  for (const file of files) {
+    let item: unknown;
+    try {
+      item = JSON.parse(await fs.promises.readFile(file, 'utf8'));
+    } catch {
+      return true;
+    }
+    const parsed = vfsItemSchema.safeParse(item);
+    if (!parsed.success || parsed.data.Dirty) return true;
+  }
+  return false;
+}
+
+// A live removal keeps the agent's sessions running, so a write can land after the drain: rclone's own record decides once it has stopped.
+async function removeVolume(volume: (typeof mounted)[number]): Promise<void> {
+  const mountPath = path.join(MOUNTS_DIR, volume.name);
+  // rclone's control socket can stop answering. The deadline holds then too, and the cache is kept.
+  const drained = await withinStopDeadline(drainUploads(volume.volumeId, Date.now() + REMOVE_DRAIN_MS), AbortSignal.timeout(REMOVE_DRAIN_MS)).catch(() => false);
+  await stopRclone(volume.rclone);
+  await execFileAsync('fusermount3', ['-uz', mountPath]).catch(() => {});
+  try {
+    await settleCache(volume.cache, drained && !(await cacheHoldsUnsent(volume.cache)));
+  } catch (error) {
+    console.error(`[volumes] Could not finalize ${mountPath}'s cache; it remains in the workspace:`, error);
+  }
+  // An empty folder left here would take writes that never reach the volume.
+  await fs.promises.rmdir(mountPath).catch(() => {});
+}
+
 let syncing: Promise<unknown> = Promise.resolve();
 
 /**
- * Mounts each drive in `volumes` the container does not hold yet, and updates what the agent is told about the ones
- * it holds. Drives already mounted stay as they are. One sync runs at a time. Returns whether anything the agent sees changed.
+ * Mounts and unmounts so the container holds `volumes`, and keeps what it has mounted for an id in `leave`.
+ * One sync runs at a time. Returns whether anything the agent sees changed.
  */
-export function syncVolumes(volumes: ContainerMount[]): Promise<boolean> {
-  const run = syncing.then(() => addVolumes(volumes));
+export function syncVolumes(volumes: ContainerMount[], leave: string[]): Promise<boolean> {
+  const run = syncing.then(() => reconcile(volumes, new Set(leave)));
   syncing = run.catch(() => {});
   return run;
 }
 
-async function addVolumes(volumes: ContainerMount[]): Promise<boolean> {
+async function reconcile(volumes: ContainerMount[], leave: Set<string>): Promise<boolean> {
   const before = JSON.stringify(mountedDrives());
   const wanted = new Map(volumes.map((v) => [v.volumeId, v]));
-  mounted = mounted.map((m) => {
+  const drop = mounted.filter((m) => {
+    if (leave.has(m.volumeId)) return false;
+    return !wanted.has(m.volumeId);
+  });
+  await Promise.all(drop.map(removeVolume));
+  mounted = mounted.filter((m) => !drop.includes(m)).map((m) => {
     const want = wanted.get(m.volumeId);
     return want ? { ...want, rclone: m.rclone, cache: m.cache, index: m.index } : m;
   });

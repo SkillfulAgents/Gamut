@@ -564,6 +564,7 @@ vi.mock('@shared/lib/services/mount-service', () => ({
   getMountsWithHealth: vi.fn(async () => []),
   addMount: vi.fn(),
   attachMount: vi.fn(async () => ({ id: 'm1', volumeId: 'v1', volumeName: 'code' })),
+  canRemoveMount: vi.fn(async () => true),
   removeMount: vi.fn(async () => true),
   getMounts: vi.fn(async () => [{ id: 'm1', volumeId: 'v1' }]),
   setMountReadOnly: vi.fn(async () => true),
@@ -953,7 +954,7 @@ import type { ApiAgent } from '@shared/lib/types/api'
 import { getAgent, getAgentRecord, getAgentWithListing, getAgentWithStatus, listAgentsToList, listAgentsWithStatus, updateAgentAvatar } from '@shared/lib/services/agent-service'
 import { countMembersWithMinRole, countOtherMembers, listAgentMembers } from '@shared/lib/services/agent-members-service'
 import { loginFillAccountSchema } from '../../../agent-container/src/login-schema'
-import { attachMount, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
+import { attachMount, canRemoveMount, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { appendMentions } from '@shared/lib/utils/mentions'
 import { appendComputerUseNote } from '@shared/lib/utils/computer-use-note'
@@ -12837,13 +12838,23 @@ describe('drive changes on a running agent', () => {
     expect(mockRestartContainer).not.toHaveBeenCalled()
   })
 
+  it('lets a running agent upload and unmount a drive before removing it', async () => {
+    holdingDrives.add('drives-release')
+    expect((await changes[2][1](createApp(), 'drives-release')).ok).toBe(true)
+    expect(mockSyncDrives.mock.calls).toEqual([['drives-release', { release: ['m1'] }], ['drives-release', { restore: ['m1'] }]])
+    const removal = vi.mocked(removeMount).mock.invocationCallOrder.at(-1)!
+    expect(mockSyncDrives.mock.invocationCallOrder[0]).toBeLessThan(removal)
+    expect(removal).toBeLessThan(mockSyncDrives.mock.invocationCallOrder[1])
+  })
+
   it('adds a drive read-only when asked', async () => {
     expect((await postJson(createApp(), '/api/agents/drives-read-only/mounts', { volumeId: 'v1', readOnly: true })).ok).toBe(true)
     expect(attachMount).toHaveBeenLastCalledWith('drives-read-only', 'v1', expect.anything(), { readOnly: true })
   })
 
-  it('answers 404 to removing a drive the agent has no own copy of, and syncs nothing', async () => {
-    vi.mocked(removeMount).mockResolvedValueOnce(false)
+  it('answers 404 to removing a drive the caller may not remove, and lets nothing go', async () => {
+    holdingDrives.add('drives-global')
+    vi.mocked(canRemoveMount).mockResolvedValueOnce(false)
     expect((await changes[2][1](createApp(), 'drives-global')).status).toBe(404)
     expect(mockSyncDrives).not.toHaveBeenCalled()
   })

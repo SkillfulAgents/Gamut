@@ -183,7 +183,7 @@ import {
   storeUploadChunk,
 } from '@shared/lib/utils/chunked-upload'
 import { MAX_UPLOAD_CHUNKS, uploadIdSchema } from '@shared/lib/utils/chunked-upload-schema'
-import { getMountsWithHealth, addMount, attachMount, removeMount, setMountReadOnly, volumeSummary, resolveMountPath } from '@shared/lib/services/mount-service'
+import { getMountsWithHealth, addMount, attachMount, canRemoveMount, removeMount, setMountReadOnly, volumeSummary, resolveMountPath } from '@shared/lib/services/mount-service'
 import { isMountPath } from '@shared/lib/utils/workspace-path'
 import { isSecretsDocumentPath, SECRETS_FILE_OWNER_ONLY } from '@shared/lib/agent-actor/config-schema'
 import { serveVolumeFile, volumeFailure } from '../lib/volume-file'
@@ -1633,8 +1633,7 @@ agents.delete('/:id', ResolveAgent(), AgentAdmin(), async (c) => {
 
     // Turning Team Brain off: no other agent keeps reading a brain that no longer syncs. The drive and its files stay.
     const teamBrain = await getTeamBrain()
-    // Running agents drop it on their next start.
-    if (teamBrain?.agentSlug === slug) await changeDrives(() => releaseVolume(teamBrain.volumeId, slug))
+    if (teamBrain?.agentSlug === slug) await changeDrives(() => releaseVolume(teamBrain.volumeId, slug), { removes: (row, agent) => row.volumeId === teamBrain.volumeId && agent !== slug })
 
     // Clean up all peripheral data (triggers, integrations, tasks, ACLs, etc.).
     // This runs BEFORE the irreversible workspace removal: if any peripheral
@@ -7039,11 +7038,11 @@ agents.delete('/:id/mounts/:mountId', AgentUser(), async (c) => {
     const agentSlug = getAgentId(c)
     const mountId = c.req.param('mountId')
 
-    if (!(await removeMount(agentSlug, mountId, volumeViewer(c), getAuthorizedAgentRole(c)))) {
-      return c.json({ error: 'Drive not found' }, 404)
-    }
-
-    await afterMountChange(agentSlug)
+    const viewer = volumeViewer(c)
+    const role = getAuthorizedAgentRole(c)
+    if (!(await canRemoveMount(agentSlug, mountId, viewer, role))) return c.json({ error: 'Drive not found' }, 404)
+    const removed = await changeDrives(() => removeMount(agentSlug, mountId, viewer, role), { removes: (row, agent) => agent === agentSlug && row.id === mountId })
+    if (!removed) return c.json({ error: 'Drive not found' }, 404)
 
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'mount', objectId: `${agentSlug}/${mountId}`, action: 'deleted' })
     return c.json({ success: true })

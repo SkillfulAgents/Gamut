@@ -3,9 +3,10 @@ import { agents } from '@shared/lib/agent-actor/agent-catalog'
 import { agentsWithVolume, getMounts, listVolumes } from '@shared/lib/services/mount-service'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 
+type MountRow = Awaited<ReturnType<typeof getMounts>>[number]
 
-async function syncDrives(agentSlug: string): Promise<void> {
-  await (await agents.require(agentSlug)).container.syncDrives()
+async function syncDrives(agentSlug: string, change?: { release?: string[]; restore?: string[] }): Promise<void> {
+  await (await agents.require(agentSlug)).container.syncDrives(change)
 }
 
 /** A running agent mounts the change at once. Every window shows the change. */
@@ -39,9 +40,9 @@ export async function recheckAgentDrives(): Promise<void> {
 }
 
 /** Each agent's drives, or null for one that could not be read, which is then left out rather than the rest. */
-async function heldMounts(options?: { orStarting?: boolean }): Promise<Map<string, string | null>> {
+async function heldMounts(options?: { orStarting?: boolean }): Promise<Map<string, MountRow[] | null>> {
   const slugs = await agentsHoldingDrives(options)
-  const reads = await Promise.allSettled(slugs.map(async slug => JSON.stringify(await getMounts(slug))))
+  const reads = await Promise.allSettled(slugs.map(slug => getMounts(slug)))
   return new Map(reads.map((read, i) => {
     if (read.status === 'fulfilled') return [slugs[i], read.value]
     console.error(`[volumes] Could not read ${slugs[i]}'s drives:`, read.reason)
@@ -55,13 +56,33 @@ async function heldMounts(options?: { orStarting?: boolean }): Promise<Map<strin
  * values, or a change an agent's own attachment overrides, syncs none. The
  * first read includes starts not yet at their drive read, so one that reads
  * during the change is compared too. Only a start that begins during the change reads the drives itself.
+ *
+ * `removes` picks each agent's drives the change takes away. Agents holding them let them go first,
+ * so their last writes upload while the app still serves them. A change that fails gives them back.
  */
-export async function changeDrives<T>(change: () => Promise<T>, { accessChanged = false } = {}): Promise<T> {
+export async function changeDrives<T>(change: () => Promise<T>, { accessChanged = false, removes }: { accessChanged?: boolean; removes?: (row: MountRow, agentSlug: string) => boolean } = {}): Promise<T> {
   const before = await heldMounts({ orStarting: true })
-  const result = await change()
+  const releasing = new Map([...before].flatMap(([slug, mounts]) => {
+    const ids = removes && mounts ? mounts.filter(row => removes(row, slug)).map(row => row.id) : []
+    return ids.length > 0 ? [[slug, ids] as const] : []
+  }))
+  const settle = async (works: Promise<void>[]) => {
+    for (const result of await Promise.allSettled(works)) {
+      if (result.status === 'rejected') console.error('[volumes] Could not release or restore a drive on an agent:', result.reason)
+    }
+  }
+  await settle([...releasing].map(([slug, ids]) => syncDrives(slug, { release: ids })))
+  let result: T
+  try {
+    result = await change()
+  } finally {
+    // Done or refused, the released drives leave the list of what to keep out: gone from the agent, or given back.
+    await settle([...releasing].map(([slug, ids]) => syncDrives(slug, { restore: ids })))
+  }
   // Older clients refresh their drive lists too. ACL-aware clients also recheck files and sharing.
   globalFeed.publish({ type: 'volume_attention_changed', ...(accessChanged && { accessChanged: true }) })
   const after = await heldMounts()
-  await syncAll([...after].filter(([slug, mounts]) => mounts !== null && before.get(slug) !== null && before.get(slug) !== mounts).map(([slug]) => slug))
+  const same = (slug: string, mounts: MountRow[]) => JSON.stringify(before.get(slug)) === JSON.stringify(mounts)
+  await syncAll([...after].filter(([slug, mounts]) => mounts !== null && before.get(slug) !== null && !releasing.has(slug) && !same(slug, mounts)).map(([slug]) => slug))
   return result
 }

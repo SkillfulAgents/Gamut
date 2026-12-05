@@ -37,8 +37,8 @@ import { endComputerUseSessions } from '@shared/lib/computer-use/executor'
 import { captureException, captureMessage } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { resolveTimezoneForAgent } from '@shared/lib/services/timezone-resolver'
-import { firstCopies, getMounts, listVolumes, remounted } from '@shared/lib/services/mount-service'
-import type { ContainerVolume, NotMountedReason, NotMountedVolume } from '@shared/lib/types/mount'
+import { firstCopies, getMounts, listVolumes, remounted, remountedRows } from '@shared/lib/services/mount-service'
+import type { ContainerVolume, MountedVolume, NotMountedReason, NotMountedVolume } from '@shared/lib/types/mount'
 import { isPlatformComposioActiveFrom } from '@shared/lib/composio/client'
 import { getDefaultAccountProvider } from '@shared/lib/account-providers/provider-factory'
 import { getAgentOfferedProviders } from '@shared/lib/account-providers/service-catalog'
@@ -124,6 +124,10 @@ async function readUnmounted(client: ContainerClient, volumes: ContainerVolume[]
 export class ContainerRuntime {
   /** The drives last sent to the container, at its start or a sync: a later list is compared with it to spot a remount. */
   private sentVolumes: ContainerVolume[] = []
+  /** The attachments at the last sync, so one gone since (a global drive an own attachment replaced) still has its record reset. */
+  private syncedRows: MountedVolume[] = []
+  /** Attachments a change is about to remove, left out of every sync until it has run. */
+  private readonly releasing = new Set<string>()
   private driveSync: Promise<void> | null = null
   private driveSyncOwed = false
   private client: ContainerClient | null = null
@@ -425,6 +429,9 @@ export class ContainerRuntime {
       this.stale = false
       this.missingDrives = []
       this.sentVolumes = []
+      this.syncedRows = []
+      // A release a change never restored ends with the container it was for, however it stopped.
+      this.releasing.clear()
       this.agent.containerWatch.stopHealth()
     }
   }
@@ -446,8 +453,12 @@ export class ContainerRuntime {
    * Brings the container's drives in line with the agent's, with no restart. A start
    * past its drive read syncs once it runs; one before it reads the drives itself.
    * One sync runs at a time, the latest list wins, and a stop or a later start ends it.
+   * `release` names attachments a change is about to remove: every sync leaves them out
+   * until the change's caller `restore`s them, so the drive can upload before it goes.
    */
-  syncDrives(): Promise<void> {
+  syncDrives(change: { release?: string[]; restore?: string[] } = {}): Promise<void> {
+    for (const id of change.release ?? []) this.releasing.add(id)
+    for (const id of change.restore ?? []) this.releasing.delete(id)
     if (!this.holdsDrives()) return Promise.resolve()
     this.driveSyncOwed = true
     return this.driveSync ??= (async () => {
@@ -466,36 +477,40 @@ export class ContainerRuntime {
   private async syncDrivesOnce(lifecycle: number): Promise<void> {
     const slug = this.slug
     const listed = await listVolumes(slug)
-    const attached = new Set((await getMounts(slug)).map((row) => row.id))
+    const rows = await getMounts(slug)
     const client = await this.getClient()
     if (lifecycle !== this.lifecycle) return
+    const volumes = listed.volumes.filter((v) => !this.releasing.has(v.volumeId))
     if (client.volumeRunFlags() === null) {
-      this.missingDrives = [...listed.notMounted, ...notMountedAll(listed.volumes, 'not supported here')]
+      this.missingDrives = [...listed.notMounted, ...notMountedAll(volumes, 'not supported here')]
       globalFeed.publish({ type: 'agent_updated', agentSlug: slug })
       return
     }
-    // A running container only takes on drives. One gone from the agent, or whose mount changed
-    // (read only, its folder name), keeps what it has until a restart.
+    // A drive still attached whose source is unwell stays as it is mounted.
+    const leave = rows.map((row) => row.id).filter((id) => !this.releasing.has(id) && !volumes.some((v) => v.volumeId === id))
     const sent = new Map(this.sentVolumes.map((v) => [v.volumeId, v]))
-    const remount = listed.volumes.filter((v) => sent.has(v.volumeId) && mountShape(sent.get(v.volumeId)!) !== mountShape(v))
-    const send = listed.volumes.map((v) => remount.includes(v) ? sent.get(v.volumeId)! : v)
-    const mounted = await this.postDrives(client, send, lifecycle)
+    const replaced = volumes.filter((v) => sent.has(v.volumeId) && mountShape(sent.get(v.volumeId)!) !== mountShape(v))
+    // A replaced drive comes out first, so its per-mount state resets between its old mount and its new one.
+    if (replaced.length > 0 && !await this.postDrives(client, rows, volumes.filter((v) => !replaced.includes(v)), leave, lifecycle)) return
+    const mounted = await this.postDrives(client, rows, volumes, leave, lifecycle)
     if (!mounted) return
-    // The container keeps a drive gone from the agent, so its reply still lists it.
-    if (remount.length > 0 || mounted.some((id) => !attached.has(id))) this.markStale()
-    // What it still holds keeps the shape it was mounted with.
-    this.sentVolumes = [...send, ...this.sentVolumes.filter((v) => mounted.includes(v.volumeId) && !send.some((w) => w.volumeId === v.volumeId))]
-    this.missingDrives = [...listed.notMounted, ...notMountedAll(send.filter((v) => !mounted.includes(v.volumeId)), 'failed in the agent')]
+    this.sentVolumes = [...volumes, ...this.sentVolumes.filter((v) => leave.includes(v.volumeId))]
+    this.missingDrives = [...listed.notMounted, ...notMountedAll(volumes.filter((v) => !mounted.includes(v.volumeId)), 'failed in the agent')]
     globalFeed.publish({ type: 'agent_updated', agentSlug: slug })
   }
 
   /** The ids mounted after the container took the list, or null when it could not: the agent is then marked for a restart. */
-  private async postDrives(client: ContainerClient, volumes: ContainerVolume[], lifecycle: number): Promise<string[] | null> {
+  private async postDrives(client: ContainerClient, rows: MountedVolume[], volumes: ContainerVolume[], leave: string[], lifecycle: number): Promise<string[] | null> {
     for (let attempt = 1; ; attempt++) {
       if (lifecycle !== this.lifecycle) return null
       try {
-        const mounted = await syncVolumes(client, volumes)
-        return lifecycle === this.lifecycle ? mounted : null
+        const mounted = await syncVolumes(client, volumes, leave)
+        if (lifecycle !== this.lifecycle) return null
+        // A drive the reply does not list has no mount: its record is reset, so no later mount reads or keeps an old one's.
+        const seen = new Map([...this.syncedRows, ...rows].map((row) => [row.id, row]))
+        remountedRows(this.slug, [...seen.values()].filter((row) => !mounted.includes(row.id)))
+        this.syncedRows = rows
+        return mounted
       } catch (error) {
         if (lifecycle !== this.lifecycle) return null
         // Only a request that got no answer is asked again: an answer would be the same.
@@ -943,7 +958,7 @@ export class ContainerRuntime {
       this.sentVolumes = []
       return client
     }
-    await remounted(slug)
+    this.syncedRows = await remounted(slug)
     this.sentVolumes = volumesDropped ? [] : volumes
     let failed: NotMountedVolume[] = []
     if (volumesDropped) {

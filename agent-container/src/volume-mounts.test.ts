@@ -5,7 +5,7 @@ import * as path from 'path'
 import * as http from 'http'
 import { spawn } from 'child_process'
 import { EventEmitter } from 'events'
-import { fitIndex, mountVolumes, mountedVolumeIds, parseVolumes, readIndex, rcloneMountArgs, untilMountAnswers, volumeAnswers, waitForUploads } from './volume-mounts'
+import { cacheHoldsUnsent, fitIndex, mountVolumes, mountedVolumeIds, parseVolumes, readIndex, rcloneMountArgs, untilMountAnswers, volumeAnswers, waitForUploads } from './volume-mounts'
 
 vi.mock('child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('child_process')>()),
@@ -265,3 +265,26 @@ describe('a mount that fails', () => {
     expect(mountedVolumeIds()).toEqual([])
   })
 })
+
+describe('cacheHoldsUnsent', () => {
+  const dirs: string[] = []
+  afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }) })
+  function cache(meta: Record<string, string>): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cache-'))
+    dirs.push(dir)
+    for (const [name, text] of Object.entries(meta)) {
+      fs.mkdirSync(path.dirname(path.join(dir, 'vfsMeta', name)), { recursive: true })
+      fs.writeFileSync(path.join(dir, 'vfsMeta', name), text)
+    }
+    return dir
+  }
+
+  it('is false only when every cached file says it was sent', async () => {
+    await expect(cacheHoldsUnsent(cache({}))).resolves.toBe(false)
+    await expect(cacheHoldsUnsent(cache({ 'remote/a.md': '{"Dirty":false}' }))).resolves.toBe(false)
+    await expect(cacheHoldsUnsent(cache({ 'remote/a.md': '{"Dirty":false}', 'remote/sub/b.md': '{"Dirty":true}' }))).resolves.toBe(true)
+    await expect(cacheHoldsUnsent(cache({ 'remote/a.md': '{"Size":3}' }))).resolves.toBe(true)
+    await expect(cacheHoldsUnsent(cache({ 'remote/a.md': '{"Dirty":fal' }))).resolves.toBe(true)
+  })
+})
+

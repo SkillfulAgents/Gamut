@@ -147,22 +147,31 @@ function selectableAttachment(viewer: VolumeViewer) {
   return inArray(agentVolumes.volumeId, db.select({ id: volumeDefinitions.id }).from(volumeDefinitions).where(selectableVolumes(viewer)))
 }
 
-/** False when the agent has no such mount. Like attach and remove, the mount takes the change on the next start. */
+/** False when the agent has no such mount. Like attach and remove, a running agent takes the change through a drive sync. */
 export async function setMountReadOnly(slug: string, mountId: string, readOnly: boolean, viewer: VolumeViewer): Promise<boolean> {
   const result = await db.update(agentVolumes).set({ readOnly })
     .where(and(attachmentOnAgent(slug, mountId), selectableAttachment(viewer))).run()
   return changesOf(result) > 0
 }
 
-/** False when the agent has no such attachment, including a global drive. */
-export async function removeMount(slug: string, mountId: string, viewer: VolumeViewer, agentRole?: AgentRole | null): Promise<boolean> {
+function removableAttachment(slug: string, mountId: string, viewer: VolumeViewer, agentRole?: AgentRole | null) {
   // Middleware can authorize a workspace admin as 'owner'. Only an actual owner
-  // of this agent may detach a drive they cannot access. Check at the write.
+  // of this agent may detach a drive they cannot access.
   const ownsAgent = agentRole === 'owner' && viewer.userId
     ? exists(db.select({ id: agentAcl.id }).from(agentAcl).where(and(
       eq(agentAcl.agentSlug, slug), eq(agentAcl.userId, viewer.userId), eq(agentAcl.role, 'owner'),
     ))) : undefined
-  const result = await db.delete(agentVolumes).where(and(attachmentOnAgent(slug, mountId), or(ownsAgent, selectableAttachment(viewer)))).run()
+  return and(attachmentOnAgent(slug, mountId), or(ownsAgent, selectableAttachment(viewer)))
+}
+
+/** Whether `removeMount` would remove it now, read before the agent lets the drive go. */
+export async function canRemoveMount(slug: string, mountId: string, viewer: VolumeViewer, agentRole?: AgentRole | null): Promise<boolean> {
+  return (await db.select({ id: agentVolumes.id }).from(agentVolumes).where(removableAttachment(slug, mountId, viewer, agentRole)).get()) !== undefined
+}
+
+/** False when the agent has no such attachment, including a global drive. Checks again at the write. */
+export async function removeMount(slug: string, mountId: string, viewer: VolumeViewer, agentRole?: AgentRole | null): Promise<boolean> {
+  const result = await db.delete(agentVolumes).where(removableAttachment(slug, mountId, viewer, agentRole)).run()
   return changesOf(result) > 0
 }
 
@@ -198,9 +207,16 @@ async function judgeVolumes(slug: string) {
   return Promise.all((await getMounts(slug)).map(async row => ({ row, reason: await volumeProblem(row, slug) })))
 }
 
-/** The agent's container just started, so each of its drives is mounted with an empty cache. */
-export async function remounted(slug: string): Promise<void> {
-  for (const row of await getMounts(slug)) instantiateVolume(row, slug)?.remounted()
+/** The agent's container just mounted its drives, each with an empty cache. Returns the attachments it read. */
+export async function remounted(slug: string): Promise<MountedVolume[]> {
+  const rows = await getMounts(slug)
+  remountedRows(slug, rows)
+  return rows
+}
+
+/** The same for mounts already read, with no await between the caller's check and the reset. */
+export function remountedRows(slug: string, rows: MountedVolume[]): void {
+  for (const row of rows) instantiateVolume(row, slug)?.remounted()
 }
 
 /** Settles once each of the agent's drives that is copied first has a copy, or has stopped trying for now. */
