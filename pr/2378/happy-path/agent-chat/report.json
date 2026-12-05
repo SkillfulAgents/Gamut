@@ -1,0 +1,24 @@
+{
+  "storyId": "agent-chat",
+  "passed": true,
+  "reason": "Opened agent QA-20261205-002154-m6gp, confirmed it was idle, sent \"Hello! What is 2+2?\" and checked the reply contains 4.",
+  "steps": [
+    "Step 1: Navigated to http://localhost:47891 — the Gamut app loaded with the sidebar listing \"QA-20261205-002154-m6gp\" under Your Agents.",
+    "Step 2: Clicked \"QA-20261205-002154-m6gp\" in the sidebar — the agent page opened at /agents/qa-20261205-002154-m6gp-36k5qmvjh9 (screenshot step2-agent-selected.png).",
+    "Step 3: Checked the agent status — the header shows \"idle\", which satisfies the running-or-idle requirement.",
+    "Step 4: Typed \"Hello! What is 2+2?\" in the message box. Pressing Enter only left the text in the box, so I clicked the Send button. A new session \"Basic Arithmetic Question Check\" opened with the message shown in the chat (screenshot step4-message-sent.png). The input placeholder says \"Press cmd+enter to send\", so plain Enter not submitting is consistent with the UI.",
+    "Step 5: Waited for a response — the reply \"2 + 2 = 4.\" was already in the message list by the time of the next check, and the sidebar and header show the agent back to \"idle\". No activity indicator was seen during the wait.",
+    "Step 6: Verified the response contains \"4\" (\"2 + 2 = 4.\") and took a screenshot (step4-message-sent.png) showing the reply."
+  ],
+  "bugs": [],
+  "durationMs": 48356,
+  "sessionId": "e751d430-209b-4651-9e65-d9a904268666",
+  "cost": {
+    "inputTokens": 8159,
+    "outputTokens": 6054,
+    "cacheCreationTokens": 142035,
+    "cacheReadTokens": 422631,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.258236
+  }
+}
