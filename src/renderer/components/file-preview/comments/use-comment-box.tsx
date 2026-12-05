@@ -33,7 +33,7 @@ function visibleTop(el: HTMLElement | null): number {
 const OWN_UI = '[data-comment-overlay], [data-comment-marker]'
 
 /** The text selected in the file, outside the comment box. */
-function selectionIn(container: HTMLElement | null): SelectionAt | null {
+export function selectionIn(container: HTMLElement | null): SelectionAt | null {
   const selection = window.getSelection()
   if (!container || !selection || selection.isCollapsed || !selection.rangeCount) return null
   const range = selection.getRangeAt(0)

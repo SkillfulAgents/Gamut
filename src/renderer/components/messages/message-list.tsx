@@ -13,6 +13,7 @@ import {
 import { isTurnStartingUserMessage, type PendingMessage } from './pending-message'
 import { classifyUserMessage, classifyUserText } from './user-message-kinds'
 import { MessageItem, hasWorkflowCall } from './message-item'
+import { ReactionSelectionBar } from './message-context-menu'
 import { GhostMessageItem } from './ghost-message-item'
 import { currentRoutedProviderError } from '@renderer/components/provider-error/provider-error-placement'
 import { ToolCallItem, StreamingToolCallItem } from './tool-call-item'
@@ -1046,6 +1047,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     <HtmlFormTargetProvider value={formTarget}>
     {/* Under a floating header the transcript reaches up behind it (--header-overlap, globals.css). */}
     <div className="relative flex-1 min-h-0 overflow-hidden mt-[calc(-1*var(--header-overlap,0px))]">
+      {canReact && <ReactionSelectionBar sessionId={sessionId} bottomInset={bottomInset} />}
       {/* A labelled, focusable scroll region is intentional: keyboard users
           need to be able to drive the transcript with its scroll keys. */}
       {/* eslint-disable jsx-a11y/no-noninteractive-tabindex */}

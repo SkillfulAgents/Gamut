@@ -177,6 +177,7 @@ vi.mock('./fork-boundary', async (importOriginal) => ({
 vi.mock('./message-context-menu', () => ({
   MessageContextMenu: ({ children }: any) => <>{children}</>,
   ReactionHint: () => null,
+  ReactionSelectionBar: () => null,
 }))
 
 vi.mock('@renderer/components/ui/tooltip', () => ({
