@@ -4,7 +4,8 @@ import type { AgentIntegrationRecord } from '../../agent-integrations/types'
 import type { IntegrationRelayAttachment } from '../../agent-integrations/transport'
 import { integrationMcpName } from '../../agent-integrations/mcp'
 import { relayAcceptResult } from '../../agent-integrations/relay-transport'
-import { getWebhookRelay, type RelayAcceptResult, type RelayEvent } from '../../webhook-relay'
+import type { RelayAcceptResult, RelayEvent } from '../../webhook-relay'
+import { webhookRelayAccess } from '../../webhook-relay/relay-access'
 import { getAgentIntegrationSession } from '../../services/agent-integration-session-service'
 import { getPlatformAccessToken } from '../../services/platform-auth-service'
 import { background } from '../../background'
@@ -18,7 +19,7 @@ import { githubTaskEvent, readGitHubWebhook } from './relay-events'
 import { checkGitHubMcp } from './mcp'
 
 export class GitHubAgentIntegration extends TaskManagerAgentIntegration {
-  static override async isAvailable(): Promise<boolean> { return !!(await getPlatformAccessToken()) && getWebhookRelay().snapshot().available }
+  static override async isAvailable(): Promise<boolean> { return !!(await getPlatformAccessToken()) && (await webhookRelayAccess().snapshot()).available }
   readonly provider = 'github'
   readonly definition = githubDefinition
   private readonly client: GitHubClient
