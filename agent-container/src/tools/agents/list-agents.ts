@@ -8,7 +8,7 @@ export const makeListAgentsTool = (getCallerSessionId: () => string) => tool(
 
 Use this before invoke_agent to discover available agents. The list excludes yourself.
 
-In auth mode, the list is filtered to agents the workspace owner has access to.`,
+In auth mode, the list is filtered to agents your owners have access to, and agents you were allowed to message by name.`,
   {},
   async () => {
     try {

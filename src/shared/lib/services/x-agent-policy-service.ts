@@ -222,11 +222,34 @@ export async function evaluate(
   operation: XAgentOperation,
   targetSlug: string | null,
 ): Promise<XAgentDecision> {
+  return (await evaluateWithScope(callerSlug, operation, targetSlug)).decision
+}
+
+/**
+ * Which step of `evaluate`'s precedence decided: a row naming the target
+ * (`agent`, step 1), the caller's row for all agents (`all`, step 2), or no
+ * row (`default`, steps 3 and 4).
+ */
+export type XAgentDecisionScope = 'agent' | 'all' | 'default'
+export interface ScopedXAgentDecision { decision: XAgentDecision; scope: XAgentDecisionScope }
+
+/**
+ * `evaluate`, and which step decided. An allow on the target itself was saved
+ * by someone with a role on both agents (every route that writes one checks
+ * that); an allow for all agents names no target, so it carries no one's
+ * access to this one. Same one statement.
+ */
+export async function evaluateWithScope(
+  callerSlug: string,
+  operation: XAgentOperation,
+  targetSlug: string | null,
+): Promise<ScopedXAgentDecision> {
   if (targetSlug === null) {
-    return (await getPolicy(callerSlug, operation, null))?.decision ?? 'review'
+    const row = await getPolicy(callerSlug, operation, null)
+    return row ? { decision: row.decision, scope: 'all' } : { decision: 'review', scope: 'default' }
   }
   const rows = await db
-    .select({ decision: xAgentPolicies.decision })
+    .select({ decision: xAgentPolicies.decision, targetSlug: xAgentPolicies.targetAgentSlug })
     .from(xAgentPolicies)
     .where(
       and(
@@ -240,8 +263,8 @@ export async function evaluate(
     .orderBy(sql`${xAgentPolicies.targetAgentSlug} is null`, desc(xAgentPolicies.updatedAt))
     .limit(1)
     .all()
-  if (rows[0]) return rows[0].decision
-  return decisionWithoutPolicy(operation, targetSlug)
+  if (rows[0]) return { decision: rows[0].decision, scope: rows[0].targetSlug === null ? 'all' : 'agent' }
+  return { decision: await decisionWithoutPolicy(operation, targetSlug), scope: 'default' }
 }
 
 /** Steps 3 and 4 of `evaluate`: what applies to a caller with no stored row. The same for every caller. */
@@ -273,17 +296,27 @@ export function evaluatorForTarget(
   operation: XAgentOperation,
   targetSlug: string,
 ): (callerSlug: string) => Promise<XAgentDecision> {
-  let stored: Promise<Map<string, XAgentDecision>> | undefined
-  let withoutPolicy: Promise<XAgentDecision> | undefined
+  const scoped = scopedEvaluatorForTarget(operation, targetSlug)
+  return async (callerSlug) => (await scoped(callerSlug)).decision
+}
+
+/** `evaluatorForTarget`, answering as `evaluateWithScope` does. */
+export function scopedEvaluatorForTarget(
+  operation: XAgentOperation,
+  targetSlug: string,
+): (callerSlug: string) => Promise<ScopedXAgentDecision> {
+  let stored: Promise<Map<string, ScopedXAgentDecision>> | undefined
+  let withoutPolicy: Promise<ScopedXAgentDecision> | undefined
   return async (callerSlug) => {
     stored ??= storedDecisionsForTarget(operation, targetSlug)
-    return (await stored).get(callerSlug) ?? (withoutPolicy ??= decisionWithoutPolicy(operation, targetSlug))
+    return (await stored).get(callerSlug)
+      ?? (withoutPolicy ??= decisionWithoutPolicy(operation, targetSlug).then((decision) => ({ decision, scope: 'default' as const })))
   }
 }
 
-async function storedDecisionsForTarget(operation: XAgentOperation, targetSlug: string): Promise<Map<string, XAgentDecision>> {
+async function storedDecisionsForTarget(operation: XAgentOperation, targetSlug: string): Promise<Map<string, ScopedXAgentDecision>> {
   const rows = await db
-    .select({ callerSlug: xAgentPolicies.callerAgentSlug, decision: xAgentPolicies.decision })
+    .select({ callerSlug: xAgentPolicies.callerAgentSlug, decision: xAgentPolicies.decision, targetSlug: xAgentPolicies.targetAgentSlug })
     .from(xAgentPolicies)
     .where(
       and(
@@ -294,9 +327,11 @@ async function storedDecisionsForTarget(operation: XAgentOperation, targetSlug: 
     // The order `evaluate` reads one caller's rows in, so each caller's first row is the one it picks.
     .orderBy(sql`${xAgentPolicies.targetAgentSlug} is null`, desc(xAgentPolicies.updatedAt))
     .all()
-  const decisions = new Map<string, XAgentDecision>()
+  const decisions = new Map<string, ScopedXAgentDecision>()
   for (const row of rows) {
-    if (!decisions.has(row.callerSlug)) decisions.set(row.callerSlug, row.decision)
+    if (!decisions.has(row.callerSlug)) {
+      decisions.set(row.callerSlug, { decision: row.decision, scope: row.targetSlug === null ? 'all' : 'agent' })
+    }
   }
   return decisions
 }

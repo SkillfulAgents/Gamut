@@ -46,7 +46,7 @@ export function AgentShareRows({ agentSlug }: { agentSlug: string }) {
               <SelectValue>{agent.role === 'user' ? 'User' : 'Viewer'}</SelectValue>
             </SelectTrigger>
             <SelectContent align="end">
-              <SelectItem value="user" disabled={!agent.canMessage}>User</SelectItem>
+              <SelectItem value="user">User</SelectItem>
               <SelectItem value="viewer">Viewer</SelectItem>
               <SelectSeparator />
               <SelectItem value="remove" className="text-destructive">Remove</SelectItem>

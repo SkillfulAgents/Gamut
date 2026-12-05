@@ -12,15 +12,16 @@
 import type { XAgentFileTransfer, XAgentPick, XAgentRuntime } from '@shared/lib/proxy/x-agent-review'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 
-import { and, eq } from 'drizzle-orm'
+import { and, eq, isNotNull } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/sqlite-core'
 import { db } from '@shared/lib/db'
-import { agentAcl } from '@shared/lib/db/schema'
+import { agentAcl, xAgentPolicies } from '@shared/lib/db/schema'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { hasMinRole, type AgentRole } from '@shared/lib/types/agent'
 import { agents } from '@shared/lib/agent-actor'
 import {
   evaluate as evaluatePolicy,
+  evaluateWithScope,
   type XAgentDecision,
   type XAgentOperation,
 } from '@shared/lib/services/x-agent-policy-service'
@@ -147,14 +148,55 @@ async function callerOwnerHasRoleOnTarget(
 }
 
 /**
+ * What an agent's invoke of another agent comes to. Its owners' role on the
+ * target does not gate it; the policy says how far it counts:
+ * - Allowed on the target itself: allowed. That allow was saved by someone
+ *   with a User role on both agents, so it grants the access whoever runs the
+ *   caller's session lacks.
+ * - Allowed for all agents: allowed when an owner of the caller is a User of
+ *   the target, as before. That allow names no target, so it brings no access
+ *   of its own: without the owner's, it asks.
+ * - Block: blocked. Review, or no policy: asks, and whoever allows the card
+ *   needs a role on both agents (canAllowXAgentCard in the agents routes).
+ * In non-auth mode the policy alone decides.
+ */
+export async function agentInvokeDecision(callerSlug: string, targetSlug: string): Promise<XAgentDecision> {
+  // Read together: the owner check is a statement only in auth mode.
+  const [{ decision, scope }, ownerIsUser] = await Promise.all([
+    evaluateWithScope(callerSlug, 'invoke', targetSlug),
+    callerOwnerHasRoleOnTarget(callerSlug, targetSlug, 'user'),
+  ])
+  if (decision !== 'allow' || scope === 'agent') return decision
+  return ownerIsUser ? 'allow' : 'review'
+}
+
+/**
+ * Explicitly allowed invoke targets of an agent: the rows naming a target, not
+ * the allow for all agents. They are listed even where no owner of the caller
+ * can see the target, as agentInvokeDecision lets them through.
+ */
+async function explicitlyInvokableSlugs(callerSlug: string): Promise<string[]> {
+  const rows = await db
+    .select({ targetSlug: xAgentPolicies.targetAgentSlug })
+    .from(xAgentPolicies)
+    .where(and(
+      eq(xAgentPolicies.callerAgentSlug, callerSlug),
+      eq(xAgentPolicies.operation, 'invoke'),
+      eq(xAgentPolicies.decision, 'allow'),
+      isNotNull(xAgentPolicies.targetAgentSlug),
+    ))
+  return rows.flatMap((row) => (row.targetSlug ? [row.targetSlug] : []))
+}
+
+/**
  * In auth mode, return the set of agent slugs the caller's owner(s) can
- * see (any role). In non-auth mode, returns null (= no filter).
+ * see (any role), and the targets it is explicitly allowed to invoke. In
+ * non-auth mode, returns null (= no filter).
  */
 async function visibleAgentSlugs(callerSlug: string): Promise<Set<string> | null> {
   if (!isAuthMode()) return null
-  const callerOwners = await getOwnersOfAgent(callerSlug)
-  if (callerOwners.length === 0) return new Set()
-  const owned = new Set<string>()
+  const [callerOwners, granted] = await Promise.all([getOwnersOfAgent(callerSlug), explicitlyInvokableSlugs(callerSlug)])
+  const owned = new Set<string>(granted)
   for (const userId of callerOwners) {
     const rows = await db
       .select({ agentSlug: agentAcl.agentSlug })
@@ -203,12 +245,19 @@ export async function checkAgentPolicy(
   // Only the first read: a card's re-evaluations below always read again.
   savedDecision?: Promise<XAgentDecision>,
   runtime?: XAgentRuntime,
+  // What the operation comes to when it is not the saved policy alone (invoke:
+  // agentInvokeDecision). Read for every decision savedDecision does not give.
+  decideAgain?: () => Promise<XAgentDecision>,
 ): Promise<PolicyOutcome> {
   // An agent acting on its own sessions crosses no agent boundary: no policy
   // applies and nobody is asked.
   if (targetSlug === callerSlug) return { allowed: true }
+  // 'create' is never saved: it always asks, and nothing decides it again.
+  const decide = (): Promise<XAgentDecision> => decideAgain ? decideAgain()
+    : operation === 'create' ? Promise.resolve('review')
+    : evaluatePolicy(callerSlug, operation, targetSlug)
   if (operation !== 'create') {
-    const decision = await (savedDecision ?? evaluatePolicy(callerSlug, operation, targetSlug))
+    const decision = await (savedDecision ?? decide())
     if (decision === 'allow') return { allowed: true }
     if (decision === 'block') return { allowed: false, reason: 'Blocked by policy' }
     // 'review' → fall through to interactive prompt
@@ -223,7 +272,7 @@ export async function checkAgentPolicy(
       // When an "always" decision on another card changes the policy, this
       // request is decided again rather than released.
       reevaluate: async () => {
-        const decision = await evaluatePolicy(callerSlug, operation, targetSlug)
+        const decision = await decide()
         return decision === 'block' ? 'deny' : decision
       },
     })
@@ -231,7 +280,7 @@ export async function checkAgentPolicy(
       return { allowed: false, reason: withUserReason('Denied by user.', review.reason) }
     }
     // A Block set while the card was open beats the approval.
-    if (operation !== 'create' && await evaluatePolicy(callerSlug, operation, targetSlug) === 'block') {
+    if (operation !== 'create' && await decide() === 'block') {
       return { allowed: false, reason: 'Blocked by policy' }
     }
     return { allowed: true, pick: review.pick }
@@ -286,6 +335,8 @@ export function checkCallerPolicy(
     fileTransfer?: XAgentFileTransfer
     savedDecision?: Promise<XAgentDecision>
     runtime?: XAgentRuntime
+    /** What the operation comes to beyond the saved policy (invoke: agentInvokeDecision). */
+    decideAgain?: () => Promise<XAgentDecision>
   } = {},
 ): Promise<PolicyOutcome> {
   if (caller.kind !== 'agent') return Promise.resolve({ allowed: true })
@@ -299,5 +350,6 @@ export function checkCallerPolicy(
     caller.sessionId,
     options.savedDecision,
     options.runtime,
+    options.decideAgain,
   )
 }

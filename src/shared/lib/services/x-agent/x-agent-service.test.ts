@@ -45,6 +45,8 @@ const { mockEvaluatePolicy, mockRequestXAgent } = vi.hoisted(() => ({
 }))
 vi.mock('@shared/lib/services/x-agent-policy-service', () => ({
   evaluate: (...args: unknown[]) => mockEvaluatePolicy(...args),
+  // As a row naming the target: these tests are not about the owners' role on it.
+  evaluateWithScope: async (...args: unknown[]) => ({ decision: await mockEvaluatePolicy(...args), scope: 'agent' }),
 }))
 
 vi.mock('@shared/lib/services/agent-service', () => ({
@@ -523,7 +525,7 @@ describe('toListedAgent', () => {
         refreshingWidgets: [],
       },
       people,
-      [{ slug: OTHER, name: 'Other', avatar: { color: 'tonal-red', shape: 'squircle' }, role: 'user', canMessage: true, readDecision: 'allow' }],
+      [{ slug: OTHER, name: 'Other', avatar: { color: 'tonal-red', shape: 'squircle' }, role: 'user', readDecision: 'allow' }],
       ['gmail'],
     )
     expect(agent.members).toHaveLength(25)

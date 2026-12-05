@@ -8,7 +8,6 @@ const memberAgentSchema = z.object({
   name: z.string(),
   avatar: agentAvatarSchema,
   role: memberAgentRoleSchema,
-  canMessage: z.boolean(),
   readDecision: z.enum(['allow', 'review', 'block']),
 })
 export type MemberAgent = z.infer<typeof memberAgentSchema>

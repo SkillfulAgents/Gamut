@@ -6,7 +6,7 @@ import { UserAvatarStack } from './user-avatar-stack'
 
 const person = { id: 'u1', name: 'Ada Lovelace', email: 'ada@example.com' }
 const agent = (slug: string, color: MemberAgent['avatar']['color'], shape: MemberAgent['avatar']['shape']): MemberAgent => (
-  { slug, name: slug, avatar: { color, shape }, role: 'user', canMessage: true, readDecision: 'allow' }
+  { slug, name: slug, avatar: { color, shape }, role: 'user', readDecision: 'allow' }
 )
 
 describe('UserAvatarStack', () => {
