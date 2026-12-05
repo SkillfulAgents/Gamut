@@ -115,6 +115,8 @@ function loadPrompt(filename: string): string {
 }
 
 const SYSTEM_PROMPT = loadPrompt('system-prompt.md');
+const DRIVE_PARTIALS = { driveList: loadPrompt('drive-list.md'), driveIndexes: loadPrompt('drive-indexes.md') };
+const DRIVES_CHANGED = '<drives-changed>\n<%#hasMounts%>\n<%> driveList%>\n<%/hasMounts%>\n<%^hasMounts%>\nNo drives are mounted besides `/workspace`.\n<%/hasMounts%>\n<%> driveIndexes%>\n</drives-changed>';
 const WEB_BROWSER_AGENT_PROMPT = loadPrompt('web-browser-agent-prompt.md');
 const COMPUTER_USE_AGENT_PROMPT = loadPrompt('computer-use-agent-prompt.md');
 const DASHBOARD_BUILDER_AGENT_PROMPT = loadPrompt('dashboard-builder-agent-prompt.md');
@@ -422,7 +424,6 @@ export function buildSystemPromptVars(
   const remoteMcps = remoteMcpViews();
   const envVars = agentEnvVars(availableEnvVars);
   const userInstructions = userSystemPrompt?.trim() || '';
-  const drives = mountedDrives();
   const today = promptDate();
   return {
     CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR || PROMPT_ENV_DEFAULTS.CLAUDE_CONFIG_DIR,
@@ -456,15 +457,34 @@ export function buildSystemPromptVars(
     remoteMcps,
     hasEnvVars: envVars.length > 0,
     envVars,
+    ...driveVars(),
+    globalInstructions: globalInstructions?.trim() || '',
+    userInstructions,
+  };
+}
+
+function driveVars(): Pick<SystemPromptVars, 'hasMounts' | 'drives' | 'driveNotes' | 'mountIndexes'> {
+  const drives = mountedDrives();
+  return {
     hasMounts: drives.length > 0,
     // Names, paths and sources render as JSON string literals. All are user bytes, and
     // a raw newline or `#` in them would read as prompt structure.
     drives: drives.map((d) => ({ nameJson: JSON.stringify(d.name), pathJson: JSON.stringify(d.path), readOnly: d.readOnly, sourceJson: d.sourceLabel && JSON.stringify(d.sourceLabel) })),
     driveNotes: [...new Set(drives.flatMap((d) => d.agentNote ?? []))],
     mountIndexes: mountedVolumeIndexes().map(({ path: mountPath, index }) => ({ pathJson: JSON.stringify(mountPath), ...index })),
-    globalInstructions: globalInstructions?.trim() || '',
-    userInstructions,
   };
+}
+
+/** The drive rows a session's prompt or last note gave it. */
+export function drivesSeen(): string {
+  return renderPrompt(DRIVE_PARTIALS.driveList, driveVars());
+}
+
+/** The drives now, for a session told of others: the same rows as the prompt, and the index of each drive not in the rows it saw. */
+export function drivesChangedNote(seen: string): string | undefined {
+  const vars = driveVars();
+  if (renderPrompt(DRIVE_PARTIALS.driveList, vars) === seen) return undefined;
+  return renderPrompt(DRIVES_CHANGED, { ...vars, mountIndexes: vars.mountIndexes.filter((m) => !seen.includes(m.pathJson)) }, DRIVE_PARTIALS);
 }
 
 /**
@@ -496,7 +516,7 @@ export function generateSystemPrompt(
     availableIntegrationFamilies,
     autoMemoryEnabled,
   );
-  return renderPrompt(SYSTEM_PROMPT, vars);
+  return renderPrompt(SYSTEM_PROMPT, vars, DRIVE_PARTIALS);
 }
 
 /**
@@ -644,6 +664,9 @@ export class ClaudeCodeProcess extends EventEmitter {
   // refresh a stale query before the next message is delivered; a remote-MCP
   // change is pushed into the live query instead (see applyRemoteMcpServers).
   private connectedAccountsSnapshot = '';
+  // Drives change in a running container. A query keeps the drive list its prompt had, and a note carries the change.
+  // Taken when the query is built: the prompt is also rendered without a new query (a runtime adopted on every send).
+  private drivesSeen = '';
   private remoteMcpsSnapshot = '';
   // The in-process (SDK) MCP servers handed to the live query. Kept so a
   // dynamic setMcpServers() call can name the same instances: the SDK leaves
@@ -784,6 +807,12 @@ export class ClaudeCodeProcess extends EventEmitter {
     this.modelPromptHints = options.llmRuntime?.modelPromptHints ?? options.modelPromptHints;
     this.globalInstructions = options.globalInstructions;
     this.refreshSystemPrompt();
+  }
+
+  private driveNote(): string | undefined {
+    const note = drivesChangedNote(this.drivesSeen);
+    if (note) this.drivesSeen = drivesSeen();
+    return note;
   }
 
   /**
@@ -1130,6 +1159,7 @@ export class ClaudeCodeProcess extends EventEmitter {
     if (this.requiresConnectionRuntime && !this.llmRuntime) throw new Error('LLM provider runtime is required');
     const remoteMcpConfigs = this.buildRemoteMcpServers();
     const remoteMcpToolPatterns = Object.keys(remoteMcpConfigs).map(name => `mcp__${name}__*`);
+    this.drivesSeen = drivesSeen();
     this.connectedAccountsSnapshot = connectedAccountsSnapshot();
     this.remoteMcpsSnapshot = remoteMcpsSnapshot();
 
@@ -1529,10 +1559,27 @@ export class ClaudeCodeProcess extends EventEmitter {
               },
             ],
           },
+          {
+            hooks: [
+              async () => {
+                const note = this.driveNote();
+                return note ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit' as const, additionalContext: note } } : {};
+              },
+            ],
+          },
           ...this.hintHooks.UserPromptSubmit,
         ],
         PreToolUse: [
           ...this.hintHooks.PreToolUse,
+          {
+            // Whichever comes first, the next message or the next tool call, tells the agent its drives changed.
+            hooks: [
+              async () => {
+                const note = this.driveNote();
+                return note ? { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, additionalContext: note } } : {};
+              },
+            ],
+          },
           {
             matcher: 'mcp__user-input__.*',
             hooks: [
