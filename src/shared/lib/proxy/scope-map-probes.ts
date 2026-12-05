@@ -475,6 +475,11 @@ export const SCOPE_MAP_PROBES: Record<string, ScopeMapProbe[]> = {
     { method: "GET", path: "/999999999/dashboard.json", expectScopes: [], note: "unknown route matches nothing" },
     { method: "DELETE", path: "/999999999/todos/1069479336.json", expectScopes: [], note: "no DELETE on to-dos: trashing goes through recordings/status" },
   ],
+  "bitbucket": [
+    { method: "GET", path: "/2.0/repositories/ws/repo/pullrequests", expectScopes: ["pullrequest"], note: "patterns carry the /2.0 base path the proxy sends" },
+    { method: "DELETE", path: "/2.0/repositories/ws/repo", expectScopes: ["repository:delete"] },
+    { method: "GET", path: "/repositories/ws/repo/pullrequests", expectScopes: [], note: "without /2.0 the call is not Bitbucket's API" },
+  ],
   "blackbaud": [
     { method: "GET", path: "/constituent/v1/constituents", expectScopes: ["constituents.read"] },
     { method: "GET", path: "/constituent/v1/constituents/search", expectScopes: ["constituents.read"], note: "literal search beats constituents/*" },
@@ -1678,6 +1683,10 @@ export const SCOPE_MAP_PROBES: Record<string, ScopeMapProbe[]> = {
     { method: "GET", path: "/api/v2/unknownresource", expectScopes: [] },
     { method: "GET", path: "/api/v1/users", expectScopes: [], note: "retired v1 path" },
   ],
+  "discord": [
+    { method: "GET", path: "/api/v10/users/@me", expectScopes: ["identify"] },
+    { method: "PATCH", path: "/api/v10/users/@me", expectScopes: [], note: "a user token cannot modify the user, so a read key must not govern it" },
+  ],
   "discordbot": [
     { method: "GET", path: "/api/v10/users/@me", expectScopes: ["users.read"], note: "bot user, literal beats users/*" },
     { method: "GET", path: "/api/v10/users/1400000000000000004", expectScopes: ["users.read"] },
@@ -2685,6 +2694,11 @@ export const SCOPE_MAP_PROBES: Record<string, ScopeMapProbe[]> = {
     { method: "DELETE", path: "/events/account/ABC123/events/callbacks/2001", host: "api.freshbooks.com", expectScopes: ["webhooks.write"], note: "Delete Webhook" },
     { method: "POST", path: "/auth/oauth/token", host: "api.freshbooks.com", expectScopes: [], note: "token exchange is not mapped" },
     { method: "GET", path: "/accounting/account/ABC123/invoices", host: "api.freshbooks.com", expectScopes: [], note: "wrong segment count matches nothing" },
+  ],
+  "gitlab": [
+    { method: "GET", path: "/api/v4/projects/123/issues", expectScopes: ["api",  "read_api"], note: "patterns carry the /api/v4 base path the proxy sends" },
+    { method: "DELETE", path: "/api/v4/projects/123", expectScopes: ["api"] },
+    { method: "GET", path: "/projects/123/issues", expectScopes: [] },
   ],
   "gong": [
     { method: "GET", path: "/v2/calls", expectScopes: ["api:calls:read:basic"], note: "list calls (query string stripped)" },
@@ -3756,6 +3770,11 @@ export const SCOPE_MAP_PROBES: Record<string, ScopeMapProbe[]> = {
     { method: "POST", path: "/api/containers/me/my-image/paths-info", expectScopes: ["repos.read"] },
     { method: "POST", path: "/api/kernels/access-request/approve", expectScopes: [], note: "HF-side approval of kernel publishing: not mapped" },
   ],
+  "intercom": [
+    { method: "GET", path: "/admins/1", expectScopes: ["admins.read"] },
+    { method: "PUT", path: "/admins/1/away", expectScopes: ["admins.write"], note: "setting away mode changes the admin, so it needs a write key" },
+    { method: "DELETE", path: "/admins/1", expectScopes: [] },
+  ],
   "jira": [
     { method: "GET", path: "/rest/api/3/issue/PROJ-123", expectScopes: ["read:jira-work"], note: "get an issue on the site host" },
     { method: "GET", path: "/ex/jira/11223344-a1b2-3b33-c444-def123456789/rest/api/3/issue/PROJ-123", host: "api.atlassian.com", expectScopes: ["read:jira-work"], note: "3LO path through api.atlassian.com reduces to the site path" },
@@ -4004,6 +4023,14 @@ export const SCOPE_MAP_PROBES: Record<string, ScopeMapProbe[]> = {
     { method: "GET", path: "/v3/subscribers", expectScopes: [], note: "API V3 lives on api.convertkit.com, which the proxy does not allow for kit; not mapped" },
     { method: "DELETE", path: "/v4/subscribers/1001", expectScopes: [], note: "Kit's API has no subscriber delete; unsubscribe is POST /v4/subscribers/{id}/unsubscribe" },
     { method: "DELETE", path: "/v4/snippets/12", expectScopes: [], note: "No snippet delete is documented" },
+  ],
+  "linkedin": [
+    { method: "GET", path: "/rest/posts", expectScopes: ["r_member_social",  "r_organization_social"], note: "q=author is a query parameter; the path alone decides" },
+    { method: "POST", path: "/rest/posts", expectScopes: ["w_member_social",  "w_organization_social"] },
+    { method: "POST", path: "/rest/images", expectScopes: ["w_member_social",  "w_organization_social"], note: "?action=initializeUpload is not part of the path" },
+    { method: "GET", path: "/v2/adCampaignsV2", expectScopes: ["r_ads"] },
+    { method: "GET", path: "/v2/me", expectScopes: ["r_basicprofile",  "r_liteprofile"] },
+    { method: "GET", path: "/v2/unknownResource", expectScopes: [] },
   ],
   "linkhut": [
     { method: "GET", path: "/v1/posts/update", expectScopes: ["posts:read"] },
@@ -5241,6 +5268,15 @@ export const SCOPE_MAP_PROBES: Record<string, ScopeMapProbe[]> = {
     { method: "GET", path: "/v2/permanents/ujpah72o0sjAoRtnM0jc_threads", expectScopes: [], note: "undocumented SMS thread reads; left to the account default" },
     { method: "POST", path: "/oauth2/token", expectScopes: [], note: "token exchange is not an agent call" },
   ],
+  "quickbooks": [
+    { method: "GET", path: "/v3/company/123/query", expectScopes: ["accounting.read"], note: "the SQL is in ?query=, so the path alone decides" },
+    { method: "POST", path: "/v3/company/123/invoice", expectScopes: ["accounting.delete",  "accounting.write"], expectAmbiguous: true, note: "create, update, delete and void share the path; ?operation= is not part of it, so both keys must agree" },
+    { method: "POST", path: "/v3/company/123/customer", expectScopes: ["accounting.write"], expectAmbiguous: false, note: "customers are made inactive, not deleted" },
+    { method: "POST", path: "/v3/company/123/payment", expectScopes: ["payment.delete",  "payment.write"], expectAmbiguous: true },
+    { method: "POST", path: "/v3/company/123/batch", expectScopes: ["accounting.delete",  "accounting.write",  "payment.delete"], expectAmbiguous: true, note: "a batch can delete" },
+    { method: "GET", path: "/v3/company/123/cdc", expectScopes: ["accounting.read"] },
+    { method: "GET", path: "/v3/company/123/unknownentity/1", expectScopes: [] },
+  ],
   "reddit": [
     { method: "GET", path: "/r/python/hot", expectScopes: ["read"], note: "REDDIT_RETRIEVE_REDDIT_POST / REDDIT_GET_RANDOM" },
     { method: "GET", path: "/r/python/top.json", expectScopes: ["read"], note: ".json form of a subreddit listing" },
@@ -5543,6 +5579,17 @@ export const SCOPE_MAP_PROBES: Record<string, ScopeMapProbe[]> = {
     { method: "GET", path: "/v2/chat.list", expectScopes: [], note: "no v2 API" },
     { method: "POST", path: "/v1/app.uninstall", expectScopes: [], note: "v0-only endpoint" },
     { method: "GET", path: "/v1/oauth.authorize", expectScopes: [], note: "OAuth flow is not mapped" },
+  ],
+  "salesforce": [
+    { method: "PUT", path: "/services/data/v59.0/analytics/dashboards/01Z000000000001", expectScopes: ["analytics.write",  "api"], note: "refreshing a dashboard is a PUT on the dashboard itself" },
+    { method: "GET", path: "/services/data/v59.0/analytics/dashboards/01Z000000000001/status", expectScopes: ["analytics.read",  "api"] },
+    { method: "PATCH", path: "/services/data/v59.0/jobs/query/750000000000001", expectScopes: ["api",  "sobjects.write"], note: "aborting a query job changes it, so a read key must not govern it" },
+    { method: "GET", path: "/services/data/v59.0/unknown/thing", expectScopes: [] },
+  ],
+  "sentry": [
+    { method: "GET", path: "/api/0/organizations/acme/", expectScopes: ["org:read"], note: "patterns carry the /api/0 base path the proxy sends, trailing slash included" },
+    { method: "PUT", path: "/api/0/organizations/acme/", expectScopes: ["org:write"] },
+    { method: "GET", path: "/organizations/acme/", expectScopes: [] },
   ],
   "servicem8": [
     { method: "GET", path: "/api_1.0/job.json", expectScopes: ["read_jobs", "manage_jobs"], note: "list jobs ($filter is in the query string)" },
