@@ -48,6 +48,7 @@ import { MESSAGES_PAGE_MAX_LIMIT, capMessagesPageLimit, clampMessagesPageBytes }
 import { streamJsonArrayResponse } from '../stream-json-array'
 import { readLimitedJsonBody } from '../lib/read-limited-json-body'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
+import { UploadFormError, readUploadForm, type UploadForm } from '../lib/upload-form'
 import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
 import {
   listAgentsToList,
@@ -181,6 +182,7 @@ import {
   UploadTooLargeError,
   formatUploadTooLargeMessage,
   storeUploadChunk,
+  type UploadChunkBytes,
 } from '@shared/lib/utils/chunked-upload'
 import { MAX_UPLOAD_CHUNKS, uploadIdSchema } from '@shared/lib/utils/chunked-upload-schema'
 import { getMountsWithHealth, addMount, attachMount, removeMount, setMountReadOnly, volumeSummary, resolveMountPath } from '@shared/lib/services/mount-service'
@@ -1023,9 +1025,9 @@ agents.route('/member-agents', agentShareStacks)
 // (paths like /import-template would otherwise match as :id)
 // ============================================================
 
-// Per-request body cap for the multipart upload routes (files, templates, skills). formData() buffers the whole
-// multipart body in memory, so without this any client (curl, proxies) could
-// POST a single multi-GB body and the server would hold it all in RAM. The web
+// Per-request body cap for the multipart upload routes (files, templates, skills). A `file` part, and a
+// chunk whose size the form does not say first, is held in memory, so without this any client (curl, proxies)
+// could POST a single multi-GB body and the server would hold it all in RAM. The web
 // client splits files above 50MB into chunks, so no legitimate request body
 // exceeds ~50MB plus multipart framing; 64MB leaves comfortable headroom.
 // Content-Length requests are rejected from the header alone; bodies without a
@@ -1042,17 +1044,17 @@ const uploadRequestBodyLimit = bodyLimit({
 // POST /api/agents/import-template - Import agent from uploaded ZIP
 // Supports both single-request (file field) and chunked upload (chunk field)
 agents.post('/import-template', uploadRequestBodyLimit, async (c) => {
+  let form: UploadForm | undefined
   try {
-    const formData = await c.req.formData()
+    form = await readUploadForm(c.req.raw)
+    const { fields: formData, chunk, file } = form
 
     // Check if this is a chunked upload
-    const chunk = formData.get('chunk') as File | null
     if (chunk) {
       return await handleChunkedImport(c, formData, chunk)
     }
 
     // Legacy single-request upload
-    const file = formData.get('file') as File | null
     if (!file) {
       return c.json({ error: 'No file or chunk provided' }, 400)
     }
@@ -1072,10 +1074,15 @@ agents.post('/import-template', uploadRequestBodyLimit, async (c) => {
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
     }
+    if (error instanceof UploadFormError) {
+      return c.json({ error: error.message }, 400)
+    }
     const message = error instanceof Error ? error.message : 'Failed to import template'
     console.error('Failed to import template:', error)
     captureException(error, { tags: { component: 'agents', operation: 'import-template' } })
     return c.json({ error: message }, 500)
+  } finally {
+    await form?.end()
   }
 })
 
@@ -1107,7 +1114,7 @@ function parseChunkFields(formData: FormData): ParsedChunkFields {
   return { ok: true, uploadId, chunkIndex, totalChunks }
 }
 
-async function handleChunkedImport(c: Context, formData: FormData, chunk: File) {
+async function handleChunkedImport(c: Context, formData: FormData, chunk: UploadChunkBytes) {
   const parsed = parseChunkFields(formData)
   if (!parsed.ok) return c.json({ error: parsed.error }, 400)
 
@@ -1117,7 +1124,7 @@ async function handleChunkedImport(c: Context, formData: FormData, chunk: File) 
     target: 'template-import',
     chunkIndex: parsed.chunkIndex,
     totalChunks: parsed.totalChunks,
-    chunk: Buffer.from(await chunk.arrayBuffer()),
+    chunk,
     maxTotalBytes: MAX_COMPRESSED_SIZE,
   }, async (assembled) => {
     if (assembled.size > MAX_COMPRESSED_SIZE) {
@@ -6536,11 +6543,12 @@ agents.delete('/:id/skills/:dir', AgentAdmin(), async (c) => {
 // POST /api/agents/:id/skills/import-zip - Import a skill from uploaded ZIP
 // Supports both single-request (file field) and chunked upload (chunk field)
 agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, async (c) => {
+  let form: UploadForm | undefined
   try {
     const agentSlug = getAgentId(c)
-    const formData = await c.req.formData()
+    form = await readUploadForm(c.req.raw)
+    const { fields: formData, chunk, file } = form
 
-    const chunk = formData.get('chunk') as File | null
     if (chunk) {
       const parsed = parseChunkFields(formData)
       if (!parsed.ok) return c.json({ error: parsed.error }, 400)
@@ -6550,7 +6558,7 @@ agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, asyn
         target: `skill-import:${agentSlug}`,
         chunkIndex: parsed.chunkIndex,
         totalChunks: parsed.totalChunks,
-        chunk: Buffer.from(await chunk.arrayBuffer()),
+        chunk,
         maxTotalBytes: SKILL_MAX_COMPRESSED_SIZE,
       }, async (assembled) => {
         if (assembled.size > SKILL_MAX_COMPRESSED_SIZE) {
@@ -6564,7 +6572,6 @@ agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, asyn
       return stored.result
     }
 
-    const file = formData.get('file') as File | null
     if (!file) {
       return c.json({ error: 'No file or chunk provided' }, 400)
     }
@@ -6579,9 +6586,14 @@ agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, asyn
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
     }
+    if (error instanceof UploadFormError) {
+      return c.json({ error: error.message }, 400)
+    }
     const message = error instanceof Error ? error.message : 'Failed to import skill'
     console.error('Failed to import skill:', error)
     return c.json({ error: message }, 500)
+  } finally {
+    await form?.end()
   }
 })
 
@@ -6808,22 +6820,22 @@ type ChunkedFileUploadOutcome = {
   uploadResult?: { success: boolean; path: string; filename: string; size: number }
 }
 
-async function handleChunkedFileUpload(c: Context, agentSlug: string, formData: FormData, chunk: File): Promise<ChunkedFileUploadOutcome> {
+async function handleChunkedFileUpload(c: Context, agentSlug: string, formData: FormData, chunk: UploadChunkBytes): Promise<ChunkedFileUploadOutcome> {
   const parsed = parseChunkFields(formData)
   if (!parsed.ok) return { pending: c.json({ error: parsed.error }, 400) }
 
   const filename = (formData.get('filename') as string | null) || 'upload'
-  const relativePath = formData.get('relativePath') as string | null
-
   const result = await storeUploadChunk({
     ownerId: getCurrentUserId(c),
     uploadId: parsed.uploadId,
     target: `agent:${agentSlug}`,
     chunkIndex: parsed.chunkIndex,
     totalChunks: parsed.totalChunks,
-    chunk: Buffer.from(await chunk.arrayBuffer()),
+    chunk,
     maxTotalBytes: MAX_UPLOAD_TOTAL_SIZE,
   }, async ({ stream }) => {
+    // Read only now: a field after the chunk is there once the chunk is stored.
+    const relativePath = formData.get('relativePath') as string | null
     const uploadPath = resolveUploadDestPath(filename, relativePath || undefined)
     // Straight from the chunks into the workspace. A read that fails fails the
     // write, which leaves nothing behind.
@@ -6842,12 +6854,13 @@ async function handleChunkedFileUpload(c: Context, agentSlug: string, formData: 
 // field) so files above Cloudflare's 100MB request-body limit go through in
 // <100MB slices.
 async function respondUploadFile(c: Context) {
+  let form: UploadForm | undefined
   try {
     const agentSlug = getAgentId(c)
     if (!agentSlug) return c.json({ error: 'Missing agent id' }, 400)
-    const formData = await c.req.formData()
+    form = await readUploadForm(c.req.raw)
+    const { fields: formData, chunk, file } = form
 
-    const chunk = formData.get('chunk') as File | null
     if (chunk) {
       const outcome = await handleChunkedFileUpload(c, agentSlug, formData, chunk)
       if (outcome.pending) return outcome.pending
@@ -6856,7 +6869,6 @@ async function respondUploadFile(c: Context) {
       return c.json(result)
     }
 
-    const file = formData.get('file') as File | null
     const relativePath = formData.get('relativePath') as string | null
     if (!file) {
       return c.json({ error: 'No file provided' }, 400)
@@ -6872,9 +6884,14 @@ async function respondUploadFile(c: Context) {
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
     }
+    if (error instanceof UploadFormError) {
+      return c.json({ error: error.message }, 400)
+    }
     console.error('Failed to upload file:', error)
     captureException(error, { tags: { component: 'agents', operation: 'upload-file' }, extra: { agentSlug: getAgentId(c) } })
     return c.json({ error: 'Failed to upload file' }, 500)
+  } finally {
+    await form?.end()
   }
 }
 
