@@ -28,7 +28,7 @@ import { needsLiveConnections, serveInTaskManager } from './cloudflare-task-mana
 import { captureException } from '@shared/lib/error-reporting'
 import { containerSnapshotFrom, snapshotStartCommand, type ContainerSnapshot } from '../lib/container-snapshot'
 import { SavedWorkspace, inPool, isSavedKey, type ListedObject, type WorkspaceFile, type WorkspaceJob, type WorkspaceMove } from '../lib/saved-workspace'
-import { workspaceMoveSchema, workspacePackPlanSchema, workspacePackSealSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
+import { workspaceMoveSchema, workspacePackManifestSchema, workspacePackPlanSchema, workspacePackSealSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { nearStorage } from '../lib/object-location'
@@ -870,6 +870,9 @@ export class AgentDurableObject extends DurableObject<Env> {
         console.error(`[AgentDurableObject ${this.agentName()}] restoring from pack ${pack.generation} failed; copying the files one by one:`, error)
         captureException(error, { tags: { component: 'agent-object', operation: 'restore-pack' }, extra: { agent: this.agentName() } })
         return false
+      } finally {
+        // The restore has read the pack, or failed and copies the files one by one: no start reads it again.
+        this.dropOldPacks()
       }
     }
     await this.restoreFileByFile()
@@ -883,9 +886,12 @@ export class AgentDurableObject extends DurableObject<Env> {
   private async coldAfterPack(pack: PackRecord, changedFiles: WorkspaceFile[]): Promise<string[]> {
     const object = await this.workspace.packBytes(`${pack.generation}.json`)
     if (!object) throw new Error(`The manifest of pack ${pack.generation} is missing`)
-    const { entries } = (await new Response(object.body).json()) as { entries: Array<WorkspaceFile & { packed: boolean }> }
+    const { entries } = workspacePackManifestSchema.parse(await new Response(object.body).json())
     const changed = (path: string) => pack.changed.some((rel) => path === rel || path.startsWith(`${rel}/`))
-    return coldFiles([...entries.filter((entry) => !changed(entry.path)), ...changedFiles]).map((file) => file.path)
+    const kept = entries.flatMap((entry) => (entry.kind === 'file' && !changed(entry.path)
+      ? [{ path: entry.path, size: entry.size, mode: entry.mode ?? 0o644, kind: 'file' as const }]
+      : []))
+    return coldFiles([...kept, ...changedFiles]).map((file) => file.path)
   }
 
   private async restoreFileByFile(): Promise<void> {
@@ -935,14 +941,20 @@ export class AgentDurableObject extends DurableObject<Env> {
   /**
    * On the container's exit: after a clean one, the pack it stored is the next start's. Any other
    * exit leaves no pack: what that container saved after its pack (if any) would not be in it.
-   * Every other pack is removed: the one this start took, and any a failed stop left unsealed. The
-   * container that sealed is the one exiting, so no start is reading a pack meanwhile.
+   * On every exit, every other pack is removed: the one its start took, and any a failed stop left
+   * unsealed. Only the exiting container writes packs, and no start is reading one meanwhile.
    */
   private settlePack(clean: boolean): void {
     const pending = this.ctx.storage.kv.get<PackRecord>(PACK_PENDING_KEY)
-    if (!pending) return
-    this.ctx.storage.kv.delete(PACK_PENDING_KEY)
-    if (clean) this.ctx.storage.kv.put(PACK_KEY, pending)
+    if (pending) {
+      this.ctx.storage.kv.delete(PACK_PENDING_KEY)
+      if (clean) this.ctx.storage.kv.put(PACK_KEY, pending)
+    }
+    this.dropOldPacks()
+  }
+
+  /** Removes every pack in R2 but the current one. */
+  private dropOldPacks(): void {
     const current = this.ctx.storage.kv.get<PackRecord>(PACK_KEY)?.generation ?? null
     void this.workspace.dropPacksExcept(current).catch((error: unknown) => console.error(`[AgentDurableObject ${this.agentName()}] removing old packs failed:`, error))
   }

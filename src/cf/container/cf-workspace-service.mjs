@@ -170,8 +170,8 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
    * Restores the workspace from the pack `generation` instead of file by file. `changed` names the
    * paths whose saved entries changed since the pack was made, and `files` are the saved entries at
    * and under them now: those come from the store, not from the pack. `cold` names the files the
-   * agent's object leaves in the store (coldFiles), as for a restore file by file; a file the pack
-   * does not hold stays there too.
+   * agent's object leaves in the store (coldFiles), as for a restore file by file; any other file
+   * the pack does not hold comes from the store.
    */
   async function restoreFromPack({ generation, changed, files, cold: coldPaths }) {
     const manifest = await (await fetchOk(`${STORE}/pack/${generation}.json`, 'reading the pack manifest')).json()
@@ -179,10 +179,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     const named = new Set(coldPaths)
     const entries = manifest.entries.filter((entry) => !isChanged(entry.path))
     const unpacked = entries.filter((entry) => entry.packed && !named.has(entry.path))
-    const leave = [
-      ...entries.filter((entry) => entry.kind === 'file' && (!entry.packed || named.has(entry.path))),
-      ...files.filter((file) => (file.kind ?? 'file') === 'file' && named.has(file.path)),
-    ]
+    const leave = [...entries, ...files].filter((file) => (file.kind ?? 'file') === 'file' && named.has(file.path))
     const left = new Set(leave.map((file) => file.path))
     // The mount comes first: what is unpacked then lands on the local disk above it.
     if (leave.length) await keepCold(leave)
@@ -194,7 +191,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       if (entry.kind === 'symlink') return remember(entry.path, { ...seenLink(entry.target), ...version })
       remember(entry.path, { ...seen(await fs.promises.lstat(path.join(WORKSPACE, entry.path))), ...version })
     }, START_PARALLEL)
-    const fromStore = files.filter((file) => !left.has(file.path))
+    const fromStore = [...files, ...entries.filter((entry) => !entry.packed)].filter((file) => !left.has(file.path))
     const missing = await restore(fromStore)
     restoredFromPack = true
     return { unpacked: unpacked.length, fromStore: fromStore.length - missing.length, cold: leave.length, missing }
@@ -208,16 +205,21 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   async function packAndSeal() {
     const generation = randomUUID()
     const { entries, stale } = packManifest(saved, cold, EXCLUDED)
-    // The pack holds what the next start keeps on its disk, as the agent's object picks it (coldFiles).
-    const files = entries.filter((entry) => entry.kind === 'file' && entry.packed)
-    const plan = await fetch(`${STORE}/pack/plan`, { method: 'POST', body: JSON.stringify({ files: files.map(({ path, size, mtimeMs }) => ({ path, size, mtimeMs })) }) })
+    // The pack holds what the next start keeps on its disk, as the agent's object picks it (coldFiles)
+    // from every saved file: the cold and stale ones take their part of the disk at a start too.
+    const files = [...saved]
+      .filter(([rel, entry]) => entry.kind === 'file' && !EXCLUDED.has(rel.split('/')[0]))
+      .map(([rel, { size, mtimeMs }]) => ({ path: rel, size, mtimeMs }))
+    const plan = await fetch(`${STORE}/pack/plan`, { method: 'POST', body: JSON.stringify({ files }) })
     if (!plan.ok) {
       await plan.body?.cancel()
       throw new Error(`planning the pack: ${plan.status}`)
     }
     const leave = new Set((await plan.json()).cold)
-    for (const entry of files) if (leave.has(entry.path)) entry.packed = false
+    for (const entry of entries) if (entry.kind === 'file' && leave.has(entry.path)) entry.packed = false
     const { stream, done } = packStream(WORKSPACE, entries.filter((entry) => entry.packed).map((entry) => entry.path))
+    // tar can fail before the store answers the PUT: its error is read after the answer, below.
+    done.catch(() => {})
     const stored = await fetch(`${STORE}/pack/${generation}.tar.zst`, { method: 'PUT', body: Readable.toWeb(stream), duplex: 'half' })
     await stored.body?.cancel()
     if (!stored.ok) throw new Error(`storing the pack: ${stored.status}`)

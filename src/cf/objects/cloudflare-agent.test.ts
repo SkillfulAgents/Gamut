@@ -1538,6 +1538,16 @@ describe('AgentDurableObject and the pack of its workspace', () => {
     await vi.waitFor(() => expect(packKeys(agent.r2)).toEqual([]))
   })
 
+  it('removes the pack its start took on an exit with no seal', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = stopping()
+
+    agent.container.running = false
+    internalsOf(agent.object).onContainerExit('Error: exit code 137')
+
+    await vi.waitFor(() => expect(packKeys(agent.r2)).toEqual([]))
+  })
+
   it('refuses a seal from a container that is gone', async () => {
     const agent = runningAgent(false)
 
@@ -1593,6 +1603,8 @@ describe('AgentDurableObject and the pack of its workspace', () => {
     expect(asked).toEqual(['/restore-pack'])
     expect(sent).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports'], files: [{ path: 'notes.md', size: 10, mode: 0o644, kind: 'file', version: 'v9' }], cold: ['media/launch.mp4'] })
     expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+    // The pack this start took is removed once the restore has read it.
+    await vi.waitFor(() => expect(packKeys(agent.r2)).toEqual([]))
     // The next start has no pack: it copies the files one by one.
     expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
     expect(asked).toEqual(['/restore-pack', '/restore'])
@@ -1608,5 +1620,21 @@ describe('AgentDurableObject and the pack of its workspace', () => {
 
     expect(captureException).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ tags: { component: 'agent-object', operation: 'restore-pack' } }))
     expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+  })
+
+  it('takes no pack whose manifest does not parse: the start goes on with a fresh container', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const agent = runningAgent(false)
+    agent.r2.seed(`${GENERATION}.json`, JSON.stringify({ entries: [{ path: 'notes.md', kind: 'file', mode: 420, packed: true }] }), undefined, { prefix: PACKS })
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: [] })
+    const asked: string[] = []
+    Object.assign(agent.object, { containerFetch: async (req: Request) => {
+      asked.push(new URL(req.url).pathname)
+      return new Response('restored')
+    } })
+
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(false)
+
+    expect(asked).toEqual([])
   })
 })

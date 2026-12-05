@@ -1027,7 +1027,8 @@ describe('the cf-workspace-server with a pack', () => {
     store.files.set('latest.md', { text: '', link: 'reports/q3.md', version: 'v-link' })
     store.files.set('drafts/', { text: '', version: 'v-drafts' })
     store.files.set('reports/', { text: '', version: 'v-reports' })
-    const changedAt = Date.UTC(2026, 9, 22, 12)
+    // A time with milliseconds: the pack keeps it whole, as a restore file by file does.
+    const changedAt = Date.UTC(2026, 9, 22, 12) + 345
     const first = await running(store)
     await first.post('/restore', { files: [
       { path: 'reports', size: 0, mode: 0o755, kind: 'dir', version: 'v-reports' },
@@ -1108,6 +1109,62 @@ describe('the cf-workspace-server with a pack', () => {
     expect(await readFile(join(root, 'data/leads.csv'), 'utf8')).toBe(video)
     expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# Notes v2')
     await expect(lstat(join(root, 'reports'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('plans the pack over every saved file, and restores from the store a file the pack does not hold that this start keeps on the disk', async () => {
+    const store = fakeStore()
+    const video = 'the bytes of a launch video'
+    store.files.set('notes.md', { text: '# Notes', version: 'v-notes' })
+    store.files.set('media/launch.mp4', { text: video, version: 'v-video' })
+    let planned: string[] = []
+    const planning = { ...store, fetch: async (input: string, init?: Parameters<typeof store.fetch>[1]) => {
+      if (new URL(input).pathname === '/pack/plan') planned = (JSON.parse(String(init?.body)) as { files: Array<{ path: string }> }).files.map((file) => file.path)
+      return store.fetch(input, init)
+    } }
+    // This container keeps the video in the store.
+    const first = await running(planning, writeMounted([], video))
+    await first.post('/restore', { cold: ['media/launch.mp4'], files: [
+      { path: 'notes.md', size: 7, mode: 0o644, kind: 'file', version: 'v-notes' },
+      { path: 'media/launch.mp4', size: video.length, mode: 0o644, kind: 'file', version: 'v-video' },
+    ] })
+    await first.post('/launch')
+    service!.stop('SIGTERM')
+    await vi.waitFor(() => expect(first.exits).toEqual([0]), { timeout: 10_000 })
+    // The video takes its part of the disk in the plan, as it does at a start.
+    expect(planned.sort()).toEqual(['media/launch.mp4', 'notes.md'])
+    const manifest = JSON.parse(Buffer.from(store.packs.get(`${store.seals[0].generation}.json`)!).toString()) as { entries: Array<{ path: string; packed: boolean }> }
+    expect(manifest.entries.filter((entry) => !entry.packed).map((entry) => entry.path)).toEqual(['media/launch.mp4'])
+
+    // The next start keeps the video on the disk: it comes from the store, not through the mount.
+    const mounted: string[] = []
+    const next = await nextContainer(store, writeMounted(mounted, 'the bytes of the mount'))
+    const restored = await next.post('/restore-pack', { generation: store.seals[0].generation, changed: [], files: [], cold: [] })
+
+    expect(await restored.text()).toBe('unpacked 2 entries; restored 1 from the store; kept 0 in the store')
+    expect(mounted).toEqual([])
+    expect(await readFile(join(root, 'media/launch.mp4'), 'utf8')).toBe(video)
+  })
+
+  it('leaves out of the unpack cold files whose names end in a space or hold a line break', async () => {
+    const store = fakeStore()
+    store.files.set('draft ', { text: '# Draft', version: 'v-draft' })
+    store.files.set('two\nlines.md', { text: '# Two', version: 'v-two' })
+    store.files.set('notes.md', { text: '# Notes', version: 'v-notes' })
+    const first = await running(store)
+    await first.post('/restore', { files: [
+      { path: 'draft ', size: 7, mode: 0o644, kind: 'file', version: 'v-draft' },
+      { path: 'two\nlines.md', size: 5, mode: 0o644, kind: 'file', version: 'v-two' },
+      { path: 'notes.md', size: 7, mode: 0o644, kind: 'file', version: 'v-notes' },
+    ] })
+    await first.post('/launch')
+    service!.stop('SIGTERM')
+    await vi.waitFor(() => expect(first.exits).toEqual([0]), { timeout: 10_000 })
+
+    const next = await nextContainer(store, writeMounted([], 'the bytes of the mount'))
+    const restored = await next.post('/restore-pack', { generation: store.seals[0].generation, changed: [], files: [], cold: ['draft ', 'notes.md', 'two\nlines.md'] })
+
+    expect(await restored.text()).toBe('unpacked 0 entries; restored 0 from the store; kept 3 in the store')
+    for (const name of ['draft ', 'notes.md', 'two\nlines.md']) expect(await readFile(join(root, name), 'utf8')).toBe('the bytes of the mount')
   })
 
   it('leaves out of the pack a changed cold file, whose version the store gives only after the exit', async () => {

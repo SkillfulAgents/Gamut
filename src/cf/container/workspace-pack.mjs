@@ -51,7 +51,8 @@ export function packManifest(saved, cold, excluded) {
  */
 export function packStream(workspace, paths) {
   // Each path is a name, never an option, and a folder brings only itself: the list names what is packed.
-  const tar = spawn('tar', ['-c', '-f', '-', '-C', workspace, '--null', '--verbatim-files-from', '--no-recursion', '-T', '-'], { stdio: ['pipe', 'pipe', 'pipe'] })
+  // posix keeps each file's time to the nanosecond (gnu only whole seconds); atime and ctime are not restored, so not kept.
+  const tar = spawn('tar', ['-c', '-f', '-', '-C', workspace, '--format=posix', '--pax-option=delete=atime,delete=ctime', '--null', '--verbatim-files-from', '--no-recursion', '-T', '-'], { stdio: ['pipe', 'pipe', 'pipe'] })
   let stderr = ''
   tar.stderr.on('data', (chunk) => {
     stderr += chunk
@@ -73,10 +74,12 @@ export async function unpack(body, workspace, skip) {
   const args = ['-x', '-f', '-', '-C', workspace, '-p', '--no-same-owner']
   let list = null
   if (skip.length > 0) {
-    if (skip.some((rel) => rel.includes('\n'))) throw new Error('a path to leave out has a line break')
+    // tar reads --exclude-from by lines and strips each line's trailing spaces (--null does not change
+    // that), so a path that ends in whitespace or holds a line break goes on the command line as it is.
+    const odd = (rel) => /\s$|\n/.test(rel)
     list = path.join(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pack-')), 'skip')
-    await fs.promises.writeFile(list, skip.map((rel) => `${rel}\n`).join(''))
-    args.push('--anchored', '--no-wildcards', '--exclude-from', list)
+    await fs.promises.writeFile(list, skip.filter((rel) => !odd(rel)).map((rel) => `${rel}\n`).join(''))
+    args.push('--anchored', '--no-wildcards', '--exclude-from', list, ...skip.filter(odd).map((rel) => `--exclude=${rel}`))
   }
   try {
     const tar = spawn('tar', args, { stdio: ['pipe', 'ignore', 'pipe'] })
