@@ -122,6 +122,7 @@ describe('email lifecycle and delivery', () => {
   it('advertises how to send a new email without exposing inbox credentials', async () => {
     const inventory = await listAgentIntegrationInventory('agent-a')
     expect(inventory[0].instructions).toContain('email: {to:')
+    expect(inventory[0].instructions).toContain('rendered as Markdown')
     expect(inventory[0].instructions).toContain('No existing session or conversation is required')
     expect(inventory[0]).toMatchObject({ address: 'helper@company.ongamut.so' })
     expect(inventory[0]).not.toHaveProperty('config')
