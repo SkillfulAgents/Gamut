@@ -389,6 +389,24 @@ describe('BrowserActivityLog renders', () => {
     expect(screen.queryByText('Show earlier activity')).toBeNull()
   })
 
+  it('leaves the reader at the top when earlier activity loads above the newest row', async () => {
+    server.messages = [task('m-task', 'sub-1')]
+    server.olderSubagents['sub-1'] = [assistant('s-0', [browserCall('sub-early')])]
+    server.subagents['sub-1'] = [assistant('s-1', [browserCall('sub-late')])]
+    await mount()
+    await waitFor(() => expect(rowLabels().some((label) => label?.includes('sub-late'))).toBe(true))
+    const showEarlier = await screen.findByText('Show earlier activity')
+    resetProbes()
+
+    await act(async () => {
+      fireEvent.click(showEarlier)
+    })
+
+    await waitFor(() => expect(rowLabels().some((label) => label?.includes('sub-early'))).toBe(true))
+    expect(rowLabels().at(-1)).toContain('sub-late')
+    expect(scrollIntoView).not.toHaveBeenCalled()
+  })
+
   it('offers a subagent\'s earlier call that displaces the oldest of 80 main-agent calls', async () => {
     server.messages = [
       ...Array.from({ length: 80 }, (_, i) => assistant(`m-${i}`, [browserCall(`main-${i}`)])),

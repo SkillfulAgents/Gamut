@@ -226,6 +226,9 @@ function useTranscriptMessages({ queryKey, url, refetchInterval, deleted = NONE_
   // so a caller that walks pages stops before it asks again.
   const [olderFailed, setOlderFailed] = useState(false)
   const prevLatestRef = useRef<ApiMessageOrBoundary[]>(EMPTY_MESSAGES)
+  // The cursor that came with the page in prevLatestRef: where the history
+  // older than that page starts, or null when the page began the transcript.
+  const prevNextCursorRef = useRef<string | null | undefined>(undefined)
   const lastResyncRef = useRef<number | undefined>(undefined)
   // Bumped whenever older-history state is reset (session switch, resync).
   // An in-flight fetchOlder from a previous generation must not commit — it
@@ -248,10 +251,12 @@ function useTranscriptMessages({ queryKey, url, refetchInterval, deleted = NONE_
     setOlderCursor(undefined)
     setOlderFailed(false)
     prevLatestRef.current = EMPTY_MESSAGES
+    prevNextCursorRef.current = undefined
     lastResyncRef.current = undefined
   }, [url])
 
   const latestMessages = latest.data?.messages ?? EMPTY_MESSAGES
+  const latestNextCursor = latest.data?.nextCursor
   const resyncedAt = latest.data?.resyncedAt
 
   // A resync full fetch means the transcript was rewritten server-side: items
@@ -266,6 +271,7 @@ function useTranscriptMessages({ queryKey, url, refetchInterval, deleted = NONE_
     olderAbortRef.current = null
     pagedCursorsRef.current = new Set()
     prevLatestRef.current = EMPTY_MESSAGES
+    prevNextCursorRef.current = undefined
     setOlder([])
     setOlderCursor(undefined)
     setOlderFailed(false)
@@ -273,7 +279,9 @@ function useTranscriptMessages({ queryKey, url, refetchInterval, deleted = NONE_
 
   useLayoutEffect(() => {
     const prev = prevLatestRef.current
+    const prevNextCursor = prevNextCursorRef.current
     prevLatestRef.current = latestMessages
+    prevNextCursorRef.current = latestNextCursor
     if (prev.length === 0) return
     const nextIds = new Set(latestMessages.map((m) => m.id))
     // Only items that sat BEFORE the new page's first item can have slid off
@@ -291,7 +299,17 @@ function useTranscriptMessages({ queryKey, url, refetchInterval, deleted = NONE_
       const seen = new Set(cur.map((m) => m.id))
       return [...cur, ...slidOff.filter((m) => !seen.has(m.id))]
     })
-  }, [latestMessages, deleted])
+    // What slid off is still shown, so the history left to load starts where
+    // it did before the page moved, not at the new page's start. The new
+    // page's own cursor points into items already on screen: it would offer
+    // older history for a transcript shown from its first item, and an older
+    // walk from it would fetch the pages on screen again. Only when the new
+    // page continues the old one: after a jump the items in between were
+    // never loaded, and the new page's cursor is the way to them.
+    if (boundary >= 0 && prevNextCursor !== undefined) {
+      setOlderCursor((cur) => (cur === undefined ? prevNextCursor : cur))
+    }
+  }, [latestMessages, latestNextCursor, deleted])
 
   const data = useMemo(() => {
     if (!latest.data && older.length === 0) return undefined
@@ -299,8 +317,7 @@ function useTranscriptMessages({ queryKey, url, refetchInterval, deleted = NONE_
     return [...older.filter((m) => !latestIds.has(m.id) && !deleted.has(m.id)), ...latestMessages.filter((m) => !deleted.has(m.id))]
   }, [latest.data, older, latestMessages, deleted])
 
-  const hasOlder =
-    olderCursor !== undefined ? olderCursor !== null : latest.data?.nextCursor != null
+  const hasOlder = olderCursor !== undefined ? olderCursor !== null : latestNextCursor != null
 
   const fetchOlder = useCallback(async (onBeforePrepend?: () => void): Promise<boolean> => {
     if (!url || isFetchingOlder || !hasOlder) return false
