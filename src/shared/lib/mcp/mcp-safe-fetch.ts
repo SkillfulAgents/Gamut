@@ -11,9 +11,18 @@ import {
   type DiscoveryHostPolicy,
 } from '@shared/lib/utils/url-safety'
 import { background } from '@shared/lib/background'
+import { APP_VERSION } from '@shared/lib/config/version'
 
 const MAX_REDIRECTS = 5
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308])
+const USER_AGENT = `Gamut/${APP_VERSION}`
+
+/** A Worker's fetch sends no User-Agent (Node's sends `node`), and some MCP hosts refuse requests without one. */
+function withUserAgent(init?: RequestInit): RequestInit {
+  const headers = new Headers(init?.headers)
+  if (!headers.has('user-agent')) headers.set('User-Agent', USER_AGENT)
+  return { ...init, headers }
+}
 
 type FetchWithDispatcher = (
   input: string,
@@ -80,7 +89,7 @@ export async function mcpSafeFetch(
   options?: { followRedirects?: boolean },
 ): Promise<Response> {
   let currentUrl = url
-  let currentInit = init
+  let currentInit: RequestInit | undefined = withUserAgent(init)
   let response = await pinnedFetch(currentUrl, currentInit, policy)
   let redirects = 0
   if (options?.followRedirects === false) return response
