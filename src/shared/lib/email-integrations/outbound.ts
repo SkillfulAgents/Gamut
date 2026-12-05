@@ -14,7 +14,7 @@ export const emailToolSchema = z.object({
 const intents = new Map<string, { hash: string; input: z.infer<typeof emailSendSchema> }>()
 const pending = new Map<string, Promise<unknown>>()
 /** Bounded process-local upload reuse. The gateway owns send idempotency. */
-export async function sendToolEmail(record: AgentIntegrationRecord, input: z.infer<typeof emailToolSchema>, text: string, tool: IntegrationTool) {
+export async function sendToolEmail(record: AgentIntegrationRecord, input: z.infer<typeof emailToolSchema>, text: string, tool: Pick<IntegrationTool, 'execute'>) {
   const key = `send:${createHash('sha256').update(input.idempotency_key).digest('hex')}`
   const lock = `${record.id}:${key}`
   const previous = pending.get(lock) ?? Promise.resolve()
