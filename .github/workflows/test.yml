@@ -72,6 +72,11 @@ jobs:
       - name: Run lint
         run: npm run lint
 
+      # Every account type needs a permission map with labeled keys; see
+      # .claude/skills/permission-maps/SKILL.md.
+      - name: Check permission maps
+        run: npm run check:permission-maps
+
   # The full suite with coverage measured 202s on 8 cores and 75s on 32, so
   # the runner size is the speed-up here. No sharding, which would mean
   # merging coverage across jobs.

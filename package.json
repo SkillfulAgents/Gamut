@@ -34,6 +34,7 @@
     "typecheck": "node node_modules/typescript-native/bin/tsc --noEmit",
     "lint": "eslint src e2e perf --ext .ts,.tsx",
     "lint:e2e": "eslint e2e --ext .ts",
+    "check:permission-maps": "tsx scripts/permission-maps/check-coverage.ts",
     "test": "vitest",
     "test:run": "vitest run",
     "test:coverage": "vitest run --coverage",
