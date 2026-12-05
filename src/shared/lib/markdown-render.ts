@@ -10,6 +10,26 @@ export interface TextDecoration {
 const textMarked = new Marked({ async: false, gfm: true })
 const isList = (token: Token): token is Tokens.List => token.type === 'list'
 const isTable = (token: Token): token is Tokens.Table => token.type === 'table'
+const FENCE = /^ {0,3}(`{3,}|~{3,})/
+const UNDERLINE = /^( {0,3})([-=])(?=[-=]* *$)/
+/**
+ * A line of only dashes or equals signs right under text stays text, so an email signature
+ * (`Thanks` / `--` / `Alex`) doesn't turn the line above into a heading. Agents write headings
+ * with `#`; a divider still needs a blank line above it. Fenced code is left as written.
+ */
+function keepUnderlinesAsText(md: string): string {
+  let fence: string | null = null
+  let previous = ''
+  return md.split('\n').map(line => {
+    const open = line.match(FENCE)?.[1]
+    if (fence) { if (open && open[0] === fence[0] && open.length >= fence.length && !line.trim().slice(open.length)) fence = null }
+    else if (open) fence = open
+    else if (previous.trim() && !FENCE.test(previous) && !/^ {0,3}#{1,6}(?:\s|$)/.test(previous) && UNDERLINE.test(line)) line = line.replace(UNDERLINE, '$1\\$2')
+    previous = line
+    return line
+  }).join('\n')
+}
+
 /** Past about one phone line, an item wraps to the bubble's left edge, so its list needs a blank line between items to read. */
 const LONG_LIST_ITEM = 50
 
@@ -128,7 +148,7 @@ export function markdownToPlainText(md: string, { previews = false } = {}): { te
     }
   }
 
-  blocks(textMarked.lexer(md), '')
+  blocks(textMarked.lexer(keepUnderlinesAsText(md)), '')
   return { text, decorations, links }
 }
 
@@ -170,7 +190,7 @@ htmlMarked.use({
  * Pure JS with no DOM, so it runs on Node, Electron and Workers.
  */
 export function markdownToHtml(md: string): string {
-  return (htmlMarked.parse(md) as string)
+  return (htmlMarked.parse(keepUnderlinesAsText(md)) as string)
     .replace(/<table>/g, '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:12px 0">')
     .replace(/<th(?=[ >])/g, `<th style="${CELL};background:#f6f8fa"`)
     .replace(/<td(?=[ >])/g, `<td style="${CELL}"`)

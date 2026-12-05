@@ -37,6 +37,34 @@ describe('markdownToPlainText', () => {
   })
 })
 
+describe('underlines under text', () => {
+  it('keeps a signature delimiter as its own line instead of making a heading', () => {
+    expect(markdownToPlainText('Thanks\n--\nAlex')).toEqual({ text: 'Thanks\n--\nAlex', decorations: [], links: [] })
+    expect(markdownToHtml('Thanks\n--\nAlex')).toBe('<p>Thanks<br>--<br>Alex</p>\n')
+  })
+
+  it('keeps any line of dashes or equals signs under text as text', () => {
+    for (const line of ['-', '---', '=', '===', '  ----']) {
+      expect(markdownToPlainText(`Title\n${line}\nbody`).text).toBe(`Title\n${line}\nbody`)
+      expect(markdownToHtml(`Title\n${line}\nbody`)).not.toMatch(/<h\d|<hr/)
+    }
+  })
+
+  it('still renders # headings and a divider after a blank line', () => {
+    expect(markdownToPlainText('# Plan\n\ntext')).toEqual({ text: 'Plan\n\ntext', decorations: [{ type: 'bold', range: { start: 0, length: 4 } }], links: [] })
+    expect(markdownToHtml('# Plan\n\ntext')).toMatch(/^<h1 [^>]*>Plan<\/h1>\n<p>text<\/p>\n$/)
+    expect(markdownToPlainText('Thanks\n\n---\n\nAlex').text).toBe('Thanks\n\nAlex')
+    expect(markdownToHtml('Thanks\n\n---\n\nAlex')).toBe('<p>Thanks</p>\n<hr>\n<p>Alex</p>\n')
+    expect(markdownToHtml('## Plan\n---')).toMatch(/<\/h2>\n<hr>/)
+  })
+
+  it('leaves dashes inside fenced code alone', () => {
+    const md = '```yaml\na: 1\n---\nb: 2\n```'
+    expect(markdownToPlainText(md).text).toBe('a: 1\n---\nb: 2')
+    expect(markdownToHtml(md)).toContain('>a: 1\n---\nb: 2\n</code>')
+  })
+})
+
 describe('markdownToHtml', () => {
   it('keeps line breaks and escapes text', () => {
     expect(markdownToHtml('Here is the update.\nIt costs 5 & ships when a < b.')).toBe('<p>Here is the update.<br>It costs 5 &amp; ships when a &lt; b.</p>\n')
