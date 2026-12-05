@@ -35,8 +35,10 @@ vi.mock('./sent-attachment-chip', async (importOriginal) => ({
 
 // Mock MessageContextMenu to render children, plus its read-aloud item as a plain button
 vi.mock('./message-context-menu', () => ({
-  MessageContextMenu: ({ children, readAloud }: { children: React.ReactNode; readAloud?: { active: boolean; onToggle: () => void } }) => (
+  ReactionHint: () => null,
+  MessageContextMenu: ({ children, readAloud, reactSessionId }: { children: React.ReactNode; readAloud?: { active: boolean; onToggle: () => void }; reactSessionId?: string }) => (
     <>
+      {reactSessionId && <span data-testid="reactions-for" data-session={reactSessionId} />}
       {children}
       {readAloud && (
         <button type="button" data-testid="context-read-aloud" data-active={String(readAloud.active)} onClick={readAloud.onToggle}>
@@ -241,6 +243,25 @@ describe('MessageItem', () => {
         expect(warnings).toEqual([])
       } finally {
         consoleError.mockRestore()
+      }
+    })
+  })
+
+  describe('reactions', () => {
+    it('offers reactions on a settled reply only, and only when the person can write to the draft', () => {
+      const reply = createAssistantMessage({ content: { text: 'Ready to submit.' } })
+      const cases = [
+        { name: 'settled reply', el: <MessageItem message={reply} sessionId="s1" canReact />, offered: true },
+        { name: 'cannot react', el: <MessageItem message={reply} sessionId="s1" canReact={false} />, offered: false },
+        { name: 'streaming', el: <MessageItem message={reply} sessionId="s1" canReact isStreaming />, offered: false },
+        { name: 'streaming row', el: <MessageItem message={reply} sessionId="s1" canReact isStreamingRow />, offered: false },
+        { name: 'person message', el: <MessageItem message={createUserMessage({ content: { text: 'Hi' } })} sessionId="s1" canReact />, offered: false },
+      ]
+      for (const { name, el, offered } of cases) {
+        const { container, unmount } = render(el)
+        expect(screen.queryByTestId('reactions-for') !== null, name).toBe(offered)
+        expect(container.querySelector('[data-reactions]') !== null, name).toBe(offered)
+        unmount()
       }
     })
   })

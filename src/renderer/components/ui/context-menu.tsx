@@ -81,11 +81,15 @@ const ContextMenuTrigger = React.forwardRef<
       // shorter hold, dispatch a synthetic `contextmenu` at the press point. Radix
       // opens from that and clears its own (slower) timer, so the menu follows the
       // press-feedback without the extra wait. (iOS default Haptic Touch ≈ 500ms.)
-      const el = e.currentTarget
+      // It fires from the pressed element, so a menu reads what was pressed from
+      // the event's target, as it does for a right-click.
+      const trigger = e.currentTarget
+      const pressed = e.target instanceof Element ? e.target : trigger
       const { clientX, clientY } = e
       clearLongPress()
       longPressTimer.current = window.setTimeout(() => {
-        el.dispatchEvent(
+        // A pressed node replaced during the hold (a streaming block) no longer reaches the trigger.
+        ;(trigger.contains(pressed) ? pressed : trigger).dispatchEvent(
           new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX, clientY }),
         )
       }, 400)
@@ -194,8 +198,10 @@ const ContextMenuMoreButton = React.forwardRef<
     label: string
     anchor?: 'below' | 'beside'
     iconClassName?: string
+    /** Drawn in place of the three dots. */
+    icon?: React.ComponentType<{ className?: string }>
   }
->(({ label, anchor = 'below', className, iconClassName, onClick, onKeyDown, ...props }, ref) => {
+>(({ label, anchor = 'below', className, iconClassName, icon: Icon = MoreHorizontal, onClick, onKeyDown, ...props }, ref) => {
   const open = React.useContext(ContextMenuOpenContext)
   if (open === null) throw new Error('ContextMenuMoreButton must be rendered inside a <ContextMenu>')
 
@@ -243,7 +249,7 @@ const ContextMenuMoreButton = React.forwardRef<
       onKeyDown={handleKeyDown}
       {...props}
     >
-      <MoreHorizontal className={cn('h-4 w-4', iconClassName)} />
+      <Icon className={cn('h-4 w-4', iconClassName)} />
     </button>
   )
 })

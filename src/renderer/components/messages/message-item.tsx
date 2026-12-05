@@ -10,7 +10,8 @@ import { WorkflowBlock } from './workflow-block'
 import { WorkflowResultCard } from './workflow-result-card'
 import { DashboardCommentContext } from './dashboard-comment-context'
 import { parseTaskNotifications } from '@shared/lib/utils/task-notifications'
-import { MessageContextMenu } from './message-context-menu'
+import { MessageContextMenu, ReactionHint } from './message-context-menu'
+import { REACTIONS_ROOT } from './reactions'
 import { MessageErrorBoundary } from './message-error-boundary'
 import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
 import { classifyUserMessage } from './user-message-kinds'
@@ -155,6 +156,8 @@ interface MessageItemProps {
   /** The temporary row of a reply still streaming. Its persisted message replaces it, so HTML previews wait for that row and run once. */
   isStreamingRow?: boolean
   highlighted?: boolean
+  /** The person can add to this session's draft: a settled reply's items take reactions. */
+  canReact?: boolean
 }
 
 function isSubagentTool(name: string): boolean {
@@ -206,10 +209,11 @@ function SenderAvatarGroup({ sender, children }: { sender: { id: string; name: s
   )
 }
 
-function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSessionActive, activeSubagents, completedSubagents, onRemoveMessage, onRemoveToolCall, workDetailClassName, revealedToolCallIds, embeddedImageAliases, suppressInlineError, isLatestAssistant, voiceReading, isStreamingRow, highlighted }: MessageItemProps) {
+function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSessionActive, activeSubagents, completedSubagents, onRemoveMessage, onRemoveToolCall, workDetailClassName, revealedToolCallIds, embeddedImageAliases, suppressInlineError, isLatestAssistant, voiceReading, isStreamingRow, highlighted, canReact }: MessageItemProps) {
   useRenderTracker('MessageItem')
   const isUser = message.type === 'user'
   const isAssistant = message.type === 'assistant'
+  const reactSessionId = canReact && isAssistant && !isStreaming && !isStreamingRow ? sessionId : undefined
 
   const rawText = message.content.text
   // User bubbles: lift the attached-files / mounted-folders blocks into pills,
@@ -413,7 +417,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
         <SenderAvatarGroup sender={avatarSender}>
           {/* Message bubble - only show if there's text content */}
           {showMessageBubble && !bareUserRender && (
-            <MessageContextMenu text={text || ''} onRemove={onRemoveMessage ? () => onRemoveMessage(message.id) : undefined} readAloud={readAloudMenu}>
+            <MessageContextMenu text={text || ''} onRemove={onRemoveMessage ? () => onRemoveMessage(message.id) : undefined} readAloud={readAloudMenu} reactSessionId={reactSessionId}>
               <div
                 dir="auto"
                 // Assistant bubbles opt into table breakout and must not clip it.
@@ -444,7 +448,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
 
                 {/* Text content */}
                 {hasText && !CustomUserRender && !isProviderErrorMessage && (
-                  <div ref={proseRef} dir="auto" className={cn(PROSE_CLASS, isBeingRead && 'read-aloud-prose')}>
+                  <div ref={proseRef} dir="auto" className={cn(PROSE_CLASS, isBeingRead && 'read-aloud-prose', reactSessionId && '[&_[data-reaction-target]]:rounded-sm [&_[data-reaction-target]]:bg-foreground/[0.05]')} {...(reactSessionId && { [REACTIONS_ROOT]: '' })}>
                     {streamingSplit ? (
                       <>
                         {streamingSplit.settled.map((block, i) => (
@@ -482,6 +486,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
                     {isStreaming && (
                       <span className="inline-block w-2 h-4 bg-current ml-0.5 animate-pulse" />
                     )}
+                    {reactSessionId && <ReactionHint />}
                   </div>
                 )}
 

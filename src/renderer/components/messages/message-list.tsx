@@ -13,6 +13,7 @@ import {
 import { isTurnStartingUserMessage, type PendingMessage } from './pending-message'
 import { classifyUserMessage, classifyUserText } from './user-message-kinds'
 import { MessageItem, hasWorkflowCall } from './message-item'
+import { ReactionSelectionBar } from './message-context-menu'
 import { GhostMessageItem } from './ghost-message-item'
 import { currentRoutedProviderError } from '@renderer/components/provider-error/provider-error-placement'
 import { ToolCallItem, StreamingToolCallItem } from './tool-call-item'
@@ -33,6 +34,7 @@ import { collectDeliveries, collectTurnDeliveredFiles, type DeliveredFile } from
 import { useCheckDeliveredFiles } from '@renderer/components/file-preview/use-reload-when-changed'
 import { useIsOnline } from '@renderer/context/connectivity-context'
 import { useUser } from '@renderer/context/user-context'
+import { useExperiment } from '@renderer/hooks/use-experiment'
 import { appendToSessionDraft, useDraftsStore } from '@renderer/context/drafts-context'
 import { useQueryClient } from '@tanstack/react-query'
 import { resolveRouteAgentId, type ApiAgent } from '@renderer/hooks/use-agents'
@@ -202,6 +204,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // A preview's form sends as the person: not from a viewer's chat, a read-only mirror, or while a request card waits.
   const canSend = !readOnly && canUseAgent(agentSlug) && pendingRequestCount === 0
   const formTarget = useMemo(() => (canSend ? { sessionId, agentSlug } : null), [canSend, sessionId, agentSlug])
+  const canReact = useExperiment('reactions') && canSend
   // Imperative draft access for returning a never-ran message's text to the
   // composer (must not re-render this list on every composer keystroke).
   const draftsStore = useDraftsStore()
@@ -1044,6 +1047,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     <HtmlFormTargetProvider value={formTarget}>
     {/* Under a floating header the transcript reaches up behind it (--header-overlap, globals.css). */}
     <div className="relative flex-1 min-h-0 overflow-hidden mt-[calc(-1*var(--header-overlap,0px))]">
+      {canReact && <ReactionSelectionBar sessionId={sessionId} bottomInset={bottomInset} />}
       {/* A labelled, focusable scroll region is intentional: keyboard users
           need to be able to drive the transcript with its scroll keys. */}
       {/* eslint-disable jsx-a11y/no-noninteractive-tabindex */}
@@ -1162,6 +1166,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
                       embeddedImageAliases={embeddedImageAliases}
                       suppressInlineError={item.id === currentRoutedError?.messageId}
                       highlighted={item.id === ringId}
+                      canReact={canReact}
                     />
                   </MessageErrorBoundary>
                   {turnDeliveredFiles.has(item.id) && item.id !== deferredElapsedMessageId && (

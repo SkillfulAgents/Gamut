@@ -246,6 +246,11 @@ export function serializeComposerMarkdown(doc: ProseMirrorNode): string {
     .replaceAll(CARET_SENTINEL, '')
 }
 
+/** Plain text as composer markdown, escaped the way typed text is, so none of it reads back as formatting or a chip. */
+export function composerText(text: string): string {
+  return serializeComposerMarkdown(markdownSchema.node('doc', null, [markdownSchema.node('paragraph', null, text ? [markdownSchema.text(text)] : [])]))
+}
+
 /**
  * markdown-it runs no inline rules inside code, so a marker there reaches the
  * document as text. Code has no escapes, so any marker in it is a chip.
