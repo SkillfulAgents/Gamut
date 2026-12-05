@@ -8,9 +8,9 @@ import { hasMinRole } from '@shared/lib/types/agent'
 import type { InboundXAgentDetails, InboundXAgentSession } from '@shared/lib/types/inbound-x-agent-schema'
 import { listAgentsWithStatus } from './agent-service'
 import {
-  evaluate as evaluateXAgentPolicy,
-  evaluatorForTarget,
-  type XAgentDecision,
+  evaluateWithScope,
+  scopedEvaluatorForTarget,
+  type ScopedXAgentDecision,
 } from './x-agent-policy-service'
 
 interface AgentAclRow {
@@ -27,7 +27,7 @@ interface BuildInboundXAgentDetailsInput {
   viewerUserId?: string
   viewerCanAccessAll?: boolean
   aclRows: AgentAclRow[]
-  evaluatePolicy?: (callerSlug: string, targetSlug: string) => XAgentDecision | Promise<XAgentDecision>
+  evaluatePolicy?: (callerSlug: string, targetSlug: string) => ScopedXAgentDecision | Promise<ScopedXAgentDecision>
 }
 
 /**
@@ -43,7 +43,7 @@ export async function buildInboundXAgentDetails({
   viewerUserId,
   viewerCanAccessAll = false,
   aclRows,
-  evaluatePolicy = (callerSlug, target) => evaluateXAgentPolicy(callerSlug, 'invoke', target),
+  evaluatePolicy = (callerSlug, target) => evaluateWithScope(callerSlug, 'invoke', target),
 }: BuildInboundXAgentDetailsInput): Promise<InboundXAgentDetails> {
   const agentBySlug = new Map(agents.map((agent) => [agent.slug, agent]))
   const sessions = Object.entries(metadata)
@@ -99,13 +99,15 @@ export async function buildInboundXAgentDetails({
   const callers = (await Promise.all(agents
     .filter((agent) => agent.slug !== targetSlug)
     .map(async (agent) => {
-      if (authMode) {
+      const { decision, scope } = await evaluatePolicy(agent.slug, targetSlug)
+      if (decision === 'block') return []
+      // An allow naming this agent lets the caller in whatever its owners'
+      // role here (agentInvokeDecision); any other caller is listed when an
+      // owner of it is a User of this agent.
+      if (authMode && !(decision === 'allow' && scope === 'agent')) {
         const callerOwners = ownerUsersByAgent.get(agent.slug)
         if (!callerOwners || ![...callerOwners].some((userId) => targetUsers.has(userId))) return []
       }
-
-      const decision = await evaluatePolicy(agent.slug, targetSlug)
-      if (decision === 'block') return []
       return [{
         slug: agent.slug,
         displaySlug: agent.displaySlug,
@@ -142,7 +144,7 @@ export async function getInboundXAgentDetails(
     : []
 
   // One policy read for every caller, not one per other agent.
-  const evaluatePolicy = evaluatorForTarget('invoke', targetSlug)
+  const evaluatePolicy = scopedEvaluatorForTarget('invoke', targetSlug)
   return buildInboundXAgentDetails({
     targetSlug,
     metadata,
