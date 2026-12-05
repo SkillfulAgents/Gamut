@@ -28,7 +28,7 @@ import { needsLiveConnections, serveInTaskManager } from './cloudflare-task-mana
 import { captureException } from '@shared/lib/error-reporting'
 import { containerSnapshotFrom, snapshotStartCommand, type ContainerSnapshot } from '../lib/container-snapshot'
 import { SavedWorkspace, inPool, isSavedKey, type ListedObject, type WorkspaceFile, type WorkspaceJob, type WorkspaceMove } from '../lib/saved-workspace'
-import { workspaceMoveSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
+import { workspaceMoveSchema, workspacePackManifestSchema, workspacePackPlanSchema, workspacePackSealSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { nearStorage } from '../lib/object-location'
@@ -44,8 +44,12 @@ const WORKSPACE_SERVER = ['/opt/gamut/cloudflare/cf-workspace-start.sh']
 // How often a boot checks whether a port in the starting container answers, and for how long.
 const PORT_POLL_MS = 50
 const PORT_WAIT_MS = 120_000
-// How long a stop waits for the container to exit after asking it to.
+// How long a start waits for a container it destroyed to exit.
 const EXIT_WAIT_MS = 30_000
+// How long a stop waits for the container to exit after asking it to: the container's own limits
+// (container/cf-workspace-service.mjs) for the agent's exit (10 s) and the last save and pack
+// (5 min), with a margin. A start or a write in the meantime waits for the stop.
+const STOP_WAIT_MS = 6 * 60_000
 // How long a failed start waits for its container to say where it ran, for the report.
 const LOCATION_WAIT_MS = 2_000
 // How often and how far apart a container is asked whether it launched the agent, before its silence counts as no answer.
@@ -104,6 +108,16 @@ const WORKSPACE_SERVER_THREADPOOL = '128'
 // of its cold files, which wait until no container is up.
 const JOBS_TABLE = 'workspace_jobs'
 const JOBS_SCHEMA = `CREATE TABLE IF NOT EXISTS ${JOBS_TABLE} (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, version TEXT, staged TEXT, target TEXT, target_version TEXT)`
+// The workspace's pack (container/workspace-pack.mjs): the one the next start may restore from, with
+// the paths changed in the saved files since it was made; and the one a container stored on its way
+// out, which becomes current only once it has exited cleanly.
+const PACK_KEY = 'workspace-pack'
+const PACK_PENDING_KEY = 'workspace-pack-pending'
+// Past this many changed paths a pack saves too little: the next start copies the files one by one.
+const PACK_CHANGED_MAX = 500
+// The container's requests for a pack and its manifest, by generation.
+const PACK = /^\/pack\/([0-9a-f-]{36}\.(?:tar\.zst|json))$/
+type PackRecord = { generation: string; changed: string[] }
 // The first idle check after a launch; from then on the agent's idle alarm sets each next one.
 const FIRST_IDLE_CHECK_MS = 60_000
 // A failed idle check is tried again after a wait that doubles up to this.
@@ -150,6 +164,27 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
     const removal = workspaceRemovalSchema.safeParse(await request.json().catch(() => null))
     if (!removal.success) return new Response('malformed entries', { status: 400 })
     await agentObject().removeSaved(removal.data.entries.map(({ key, version }) => ({ key, version: version ?? null })), removal.data.afterExit)
+    return new Response(null, { status: 204 })
+  }
+  const pack = PACK.exec(pathname)
+  if (pack && request.method === 'PUT' && request.body) {
+    await workspace.savePack(pack[1], request.body)
+    return new Response(null, { status: 204 })
+  }
+  if (pack && request.method === 'GET') {
+    const object = await workspace.packBytes(pack[1])
+    return object ? new Response(object.body) : new Response(null, { status: 404 })
+  }
+  if (pathname === '/pack/plan' && request.method === 'POST') {
+    // The pack holds what the next start keeps on its disk: the same pick as a start's.
+    const plan = workspacePackPlanSchema.safeParse(await request.json().catch(() => null))
+    if (!plan.success) return new Response('malformed files', { status: 400 })
+    return Response.json({ cold: coldFiles(plan.data.files.map((file) => ({ ...file, mode: 0o644, kind: 'file' as const }))).map((file) => file.path) })
+  }
+  if (pathname === '/pack/seal' && request.method === 'POST') {
+    const seal = workspacePackSealSchema.safeParse(await request.json().catch(() => null))
+    if (!seal.success) return new Response('malformed seal', { status: 400 })
+    await agentObject().sealPack(seal.data.generation, seal.data.stale)
     return new Response(null, { status: 204 })
   }
   if (pathname === '/move' && request.method === 'POST') {
@@ -437,6 +472,7 @@ export class AgentDurableObject extends DurableObject<Env> {
   private onContainerExit(outcome: string): void {
     this.launched = false
     console.log(`[AgentDurableObject ${this.agentName()}] container exited (${outcome})`)
+    this.settlePack(outcome === 'code 0')
     // The actor's cached status still says running. An object that ran the actor reads it again
     // now, so an agent whose container went away by itself does not go on showing as running.
     this.statusSynced = undefined
@@ -486,7 +522,13 @@ export class AgentDurableObject extends DurableObject<Env> {
       await this.destroy()
     }
     await this.startContainer(envVars)
-    await this.withStore(() => this.restoreWorkspace())
+    if (!(await this.withStore(() => this.restoreWorkspace()))) {
+      // The pack failed part way: a fresh container copies the files one by one.
+      await this.destroy()
+      await this.containerExit()
+      await this.startContainer(envVars)
+      await this.withStore(() => this.restoreWorkspace())
+    }
     await this.containerFetch(new Request('http://container/launch', { method: 'POST' }), WORKSPACE_SERVER_PORT)
     await this.waitForPort(CONTAINER_INTERNAL_PORT)
     this.launched = true
@@ -508,7 +550,7 @@ export class AgentDurableObject extends DurableObject<Env> {
     this.launched = false
     await this.stop()
     // The exiting container still answers /state as launched, so wait until it is gone.
-    await this.containerExit()
+    await this.containerExit(STOP_WAIT_MS)
     await this.cancelIdleCheck()
   }
 
@@ -518,10 +560,10 @@ export class AgentDurableObject extends DurableObject<Env> {
     await this.cancelIdleCheck()
   }
 
-  // Settles when the watched container exits, or at once when none is watched; gives up after EXIT_WAIT_MS.
-  private async containerExit(): Promise<void> {
+  // Settles when the watched container exits, or at once when none is watched; gives up after `waitMs`.
+  private async containerExit(waitMs = EXIT_WAIT_MS): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([this.watching, new Promise((resolve) => { timer = setTimeout(resolve, EXIT_WAIT_MS) })])
+    await Promise.race([this.watching, new Promise((resolve) => { timer = setTimeout(resolve, waitMs) })])
     clearTimeout(timer)
   }
 
@@ -568,12 +610,12 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   /** False when the agent is running: the write has to go to its container. */
   storedWrite(rel: string, bytes: Uint8Array, mode?: number): Promise<boolean | StoredRefusal> {
-    return refusedAs(this.storeChange(() => this.workspace.write(rel, bytes, mode)))
+    return refusedAs(this.storeChange(rel, () => this.workspace.write(rel, bytes, mode)))
   }
 
   /** As storedWrite, for a file too large to hold whole: its bytes stream into R2. False leaves the stream unread. */
   storedWriteStream(rel: string, body: ReadableStream<Uint8Array>, mode?: number): Promise<boolean | StoredRefusal> {
-    return refusedAs(this.storeChange(() => this.workspace.writeStream(rel, body, mode)))
+    return refusedAs(this.storeChange(rel, () => this.workspace.writeStream(rel, body, mode)))
   }
 
   /**
@@ -594,7 +636,7 @@ export class AgentDurableObject extends DurableObject<Env> {
       }
       if (Array.isArray(await this.workspace.entry(rel))) return 'not-a-file'
       // False: the agent started meanwhile, so the bytes go to its container.
-      const appended = await refusedAs(this.storeChange(() => this.workspace.append(rel, bytes)))
+      const appended = await refusedAs(this.storeChange(rel, () => this.workspace.append(rel, bytes)))
       if (appended === true) return 'done'
       if (appended) return appended
     }
@@ -603,12 +645,12 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   /** Keeps an empty folder, unless something is already at the path or under it. False when the agent is running. */
   storedMkdir(rel: string): Promise<boolean | StoredRefusal> {
-    return refusedAs(this.storeChange(() => this.workspace.mkdir(rel)))
+    return refusedAs(this.storeChange(rel, () => this.workspace.mkdir(rel)))
   }
 
   /** Removes a file, or a folder with everything under it. False when the agent is running. */
   storedRemove(rel: string): Promise<boolean> {
-    return this.storeChange(async () => this.removeAsJobs(await this.workspace.objectsAt(rel)))
+    return this.storeChange(rel, async () => this.removeAsJobs(await this.workspace.objectsAt(rel)))
   }
 
   /** Deletes the agent's saved workspace, after the agent is deleted. */
@@ -626,6 +668,8 @@ export class AgentDurableObject extends DurableObject<Env> {
         }
       })
       this.jobsTable = false
+      // The purge removed the packs with everything else the agent saved.
+      for (const key of [PACK_KEY, PACK_PENDING_KEY]) this.ctx.storage.kv.delete(key)
       const { dropObjectSessionIndex } = await import('../lib/object-session-index-storage')
       dropObjectSessionIndex(this.sessionIndexSql())
     })
@@ -805,9 +849,52 @@ export class AgentDurableObject extends DurableObject<Env> {
     }
   }
 
-  private async restoreWorkspace(): Promise<void> {
+  /** False when restoring from the pack failed part way: the container's workspace is then not usable. */
+  private async restoreWorkspace(): Promise<boolean> {
     // The new container reads no file yet, so the jobs the last one left run first.
     await this.runJobs()
+    // A seal this container did not make: its container's exit was never seen, and the files saved since are not in it.
+    this.ctx.storage.kv.delete(PACK_PENDING_KEY)
+    // A pack is taken once: from here this container may change the saved files, which the pack would not show.
+    const pack = this.ctx.storage.kv.get<PackRecord>(PACK_KEY)
+    if (pack) {
+      this.ctx.storage.kv.delete(PACK_KEY)
+      try {
+        const files = (await inPool(pack.changed, (rel) => this.workspace.entriesAt(rel), 6)).flat()
+        const cold = await this.coldAfterPack(pack, files)
+        const response = await this.containerFetch(new Request('http://container/restore-pack', { method: 'POST', body: JSON.stringify({ generation: pack.generation, changed: pack.changed, files, cold }) }), WORKSPACE_SERVER_PORT)
+        if (!response.ok) throw new Error(`restore-pack returned ${response.status}: ${await response.text()}`)
+        console.log(`[AgentDurableObject ${this.agentName()}] restored from pack ${pack.generation}: ${await response.text()}`)
+        return true
+      } catch (error) {
+        console.error(`[AgentDurableObject ${this.agentName()}] restoring from pack ${pack.generation} failed; copying the files one by one:`, error)
+        captureException(error, { tags: { component: 'agent-object', operation: 'restore-pack' }, extra: { agent: this.agentName() } })
+        return false
+      } finally {
+        // The restore has read the pack, or failed and copies the files one by one: no start reads it again.
+        this.dropOldPacks()
+      }
+    }
+    await this.restoreFileByFile()
+    return true
+  }
+
+  /**
+   * The files a start from `pack` leaves in R2, picked as for a start file by file (coldFiles): the
+   * pack's files with the entries changed since in their place.
+   */
+  private async coldAfterPack(pack: PackRecord, changedFiles: WorkspaceFile[]): Promise<string[]> {
+    const object = await this.workspace.packBytes(`${pack.generation}.json`)
+    if (!object) throw new Error(`The manifest of pack ${pack.generation} is missing`)
+    const { entries } = workspacePackManifestSchema.parse(await new Response(object.body).json())
+    const changed = (path: string) => pack.changed.some((rel) => path === rel || path.startsWith(`${rel}/`))
+    const kept = entries.flatMap((entry) => (entry.kind === 'file' && !changed(entry.path)
+      ? [{ path: entry.path, size: entry.size, mode: entry.mode ?? 0o644, kind: 'file' as const }]
+      : []))
+    return coldFiles([...kept, ...changedFiles]).map((file) => file.path)
+  }
+
+  private async restoreFileByFile(): Promise<void> {
     // The container lists the saved files: this object waits on only 6 R2 requests at a time (a
     // Cloudflare limit), while the container's run side by side.
     const listing = await this.containerFetch(new Request('http://container/list', { method: 'POST' }), WORKSPACE_SERVER_PORT)
@@ -820,7 +907,8 @@ export class AgentDurableObject extends DurableObject<Env> {
     if (!response.ok) throw new Error(`Workspace restore failed: ${await response.text()}`)
   }
 
-  private async storeChange(change: () => Promise<void>): Promise<boolean> {
+  /** Changes the saved files at `rel` while the agent sleeps; false when it is running. */
+  private async storeChange(rel: string, change: () => Promise<void>): Promise<boolean> {
     for (;;) {
       if (this.stopping) await this.stopping
       if (this.starting) await this.starting.catch(() => {})
@@ -831,11 +919,55 @@ export class AgentDurableObject extends DurableObject<Env> {
         if (this.ctx.container?.running) throw new Error(`The container of agent ${this.agentName()} is up but does not answer, so its saved files are not changed`)
         // First the jobs the last container left: run later, they would undo this change.
         await this.finishJobs()
+        // Before the change: one that fails part way may still have changed the saved files.
+        this.packChanged(rel)
         await change()
         return 'done'
       })
       if (outcome !== 'retry') return outcome === 'done'
     }
+  }
+
+  /**
+   * The pack the container stored as it stops (container/workspace-pack.mjs): it becomes the
+   * current one only once the container has exited cleanly (settlePack). `stale`: files whose
+   * version the store gives only after the exit, which the next start reads from the store.
+   */
+  async sealPack(generation: string, stale: string[]): Promise<void> {
+    this.refuseWithoutContainer()
+    this.ctx.storage.kv.put(PACK_PENDING_KEY, { generation, changed: stale } satisfies PackRecord)
+  }
+
+  /**
+   * On the container's exit: after a clean one, the pack it stored is the next start's. Any other
+   * exit leaves no pack: what that container saved after its pack (if any) would not be in it.
+   * On every exit, every other pack is removed: the one its start took, and any a failed stop left
+   * unsealed. Only the exiting container writes packs, and no start is reading one meanwhile.
+   */
+  private settlePack(clean: boolean): void {
+    const pending = this.ctx.storage.kv.get<PackRecord>(PACK_PENDING_KEY)
+    if (pending) {
+      this.ctx.storage.kv.delete(PACK_PENDING_KEY)
+      if (clean) this.ctx.storage.kv.put(PACK_KEY, pending)
+    }
+    this.dropOldPacks()
+  }
+
+  /** Removes every pack in R2 but the current one. */
+  private dropOldPacks(): void {
+    const current = this.ctx.storage.kv.get<PackRecord>(PACK_KEY)?.generation ?? null
+    void this.workspace.dropPacksExcept(current).catch((error: unknown) => console.error(`[AgentDurableObject ${this.agentName()}] removing old packs failed:`, error))
+  }
+
+  /** A change of the saved files at `rel` while the agent sleeps: the next start reads it from the store, not the pack. */
+  private packChanged(rel: string): void {
+    const pack = this.ctx.storage.kv.get<PackRecord>(PACK_KEY)
+    if (!pack || pack.changed.includes(rel)) return
+    if (pack.changed.length >= PACK_CHANGED_MAX) {
+      this.ctx.storage.kv.delete(PACK_KEY)
+      return
+    }
+    this.ctx.storage.kv.put(PACK_KEY, { ...pack, changed: [...pack.changed, rel] })
   }
 
   /**

@@ -322,6 +322,27 @@ describe('AgentDurableObject stop', () => {
     expect(calls).toEqual(['save', 'stop', 'cancelIdleCheck', 'stopped'])
   })
 
+  it('waits past half a minute for a container that still saves and packs its workspace', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { object, calls, internals } = agent(true)
+      let exit: () => void = () => {}
+      internals.watching = new Promise<void>((resolve) => {
+        exit = resolve
+      })
+
+      const stopped = object.stopAgent().then(() => calls.push('stopped'))
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(calls).toEqual(['save', 'stop'])
+      exit()
+      await stopped
+
+      expect(calls).toEqual(['save', 'stop', 'cancelIdleCheck', 'stopped'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('drops the container of an agent being deleted without saving its workspace', async () => {
     const { object, calls, internals } = agent(true)
     internals.containerUp = async () => true
@@ -430,7 +451,10 @@ function storage() {
       return { toArray: () => rows, rowsWritten }
     },
   }
-  return { sql, transactionSync: <T>(run: () => T) => db.transaction(run)() }
+  // The object's key-value storage, synchronous as the SQLite-backed one is.
+  const values = new Map<string, unknown>()
+  const kv = { get: (key: string) => values.get(key), put: (key: string, value: unknown) => void values.set(key, value), delete: (key: string) => values.delete(key) }
+  return { sql, kv, transactionSync: <T>(run: () => T) => db.transaction(run)() }
 }
 
 /** An agent's object with the real saved workspace over R2 in memory; `running`: its agent is up. */
@@ -1431,5 +1455,186 @@ describe("SavedWorkspace saving a container's file that is too large for one put
     expect(r2.staged()).toEqual([])
     expect(r2.text('media/launch.mp4')).toBe('the final cut of the launch video')
     expect(r2.metadata('media/launch.mp4')).toEqual({ mode: '600' })
+  })
+})
+
+describe('AgentDurableObject and the pack of its workspace', () => {
+  const GENERATION = '00000000-0000-4000-8000-000000000001'
+  const PACKS = `agents/${OBJECT}/pack/`
+  type Internals = { onContainerExit(outcome: string): void; restoreWorkspace(): Promise<boolean>; storeLock: Promise<unknown> }
+  const internalsOf = (object: AgentDurableObject) => object as unknown as Internals
+  const kvOf = (ctx: object) => (ctx as { storage: { kv: { get(key: string): unknown; put(key: string, value: unknown): void } } }).storage.kv
+  /** An agent whose container is up and stores a pack as it stops. */
+  const stopping = () => {
+    const agent = runningAgent(false)
+    const container = { running: true }
+    Object.assign(agent.ctx, { container })
+    agent.r2.seed(`${GENERATION}.tar.zst`, 'the pack', undefined, { prefix: PACKS })
+    agent.r2.seed(`${GENERATION}.json`, '{"entries":[]}', undefined, { prefix: PACKS })
+    return { ...agent, container }
+  }
+  const packKeys = (r2: { bucket: { keys(): string[] } }) => r2.bucket.keys().filter((key) => key.startsWith(PACKS)).sort()
+
+  it('stores and serves a pack beside the files, and serves no other name there', async () => {
+    const { r2 } = runningAgent(false)
+    const serve = (req: Request) => serveWorkspaceRequest(req, { WORKSPACES: r2.bucket } as unknown as Env, OBJECT)
+
+    expect((await serve(request(`/pack/${GENERATION}.tar.zst`, { method: 'PUT', body: 'the pack' }))).status).toBe(204)
+
+    expect(await (await serve(request(`/pack/${GENERATION}.tar.zst`))).text()).toBe('the pack')
+    expect((await serve(request('/pack/notes.tar.zst'))).status).toBe(404)
+    expect(r2.bucket.keys()).toEqual([`${PACKS}${GENERATION}.tar.zst`])
+  })
+
+  it("makes a sealed pack the next start's once the container has exited cleanly", async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = stopping()
+    await agent.object.sealPack(GENERATION, ['media/launch.mp4'])
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+
+    agent.container.running = false
+    internalsOf(agent.object).onContainerExit('code 0')
+
+    expect(kvOf(agent.ctx).get('workspace-pack')).toEqual({ generation: GENERATION, changed: ['media/launch.mp4'] })
+  })
+
+  it('removes every other pack once a newer one is current: the one the start took, and one a failed stop never sealed', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = stopping()
+    const NEWER = '00000000-0000-4000-8000-000000000002'
+    agent.r2.seed(`${NEWER}.tar.zst`, 'the newer pack', undefined, { prefix: PACKS })
+    agent.r2.seed(`${NEWER}.json`, '{"entries":[]}', undefined, { prefix: PACKS })
+    agent.r2.seed('00000000-0000-4000-8000-000000000003.tar.zst', 'a pack never sealed', undefined, { prefix: PACKS })
+    await agent.object.sealPack(NEWER, [])
+
+    agent.container.running = false
+    internalsOf(agent.object).onContainerExit('code 0')
+
+    await vi.waitFor(() => expect(packKeys(agent.r2)).toEqual([`${PACKS}${NEWER}.json`, `${PACKS}${NEWER}.tar.zst`]))
+  })
+
+  it('forgets at a start a seal whose exit no instance saw, so a later clean exit does not make it current', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = stopping()
+    await agent.object.sealPack(GENERATION, [])
+    // The object restarts before that container exits, so no instance sees the exit. The next start copies the files one by one.
+    Object.assign(agent.object, { containerFetch: listingContainer(agent.object, async () => new Response('restored')) })
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+
+    internalsOf(agent.object).onContainerExit('code 0')
+
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+  })
+
+  it('drops a sealed pack when the container did not exit cleanly: it may have saved more after it', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = stopping()
+    await agent.object.sealPack(GENERATION, [])
+
+    agent.container.running = false
+    internalsOf(agent.object).onContainerExit('Error: exit code 137')
+
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+    await vi.waitFor(() => expect(packKeys(agent.r2)).toEqual([]))
+  })
+
+  it('removes the pack its start took on an exit with no seal', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = stopping()
+
+    agent.container.running = false
+    internalsOf(agent.object).onContainerExit('Error: exit code 137')
+
+    await vi.waitFor(() => expect(packKeys(agent.r2)).toEqual([]))
+  })
+
+  it('refuses a seal from a container that is gone', async () => {
+    const agent = runningAgent(false)
+
+    await expect(agent.object.sealPack(GENERATION, [])).rejects.toThrow('is not running')
+  })
+
+  it('names each path changed while the agent sleeps, so the next start reads it from the store', async () => {
+    const agent = runningAgent(false)
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: [] })
+
+    await agent.object.storedWrite('notes.md', new TextEncoder().encode('# Notes v2'))
+    await agent.object.storedRemove('reports')
+    await agent.object.storedWrite('notes.md', new TextEncoder().encode('# Notes v3'))
+
+    expect(kvOf(agent.ctx).get('workspace-pack')).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports'] })
+  })
+
+  it('picks what a pack plans to hold as a start does: what does not fit the disk is left out', async () => {
+    const { r2 } = runningAgent(false)
+    const serve = (req: Request) => serveWorkspaceRequest(req, { WORKSPACES: r2.bucket } as unknown as Env, OBJECT)
+    const files = [{ path: 'AGENTS.md', size: 23 }, { path: 'media/launch.mp4', size: 7 * 1024 ** 3 }]
+
+    const plan = await serve(request('/pack/plan', { method: 'POST', body: JSON.stringify({ files }) }))
+
+    expect(await plan.json()).toEqual({ cold: ['media/launch.mp4'] })
+    expect((await serve(request('/pack/plan', { method: 'POST', body: JSON.stringify({ files: [{ path: '../notes.md', size: 1 }] }) }))).status).toBe(400)
+  })
+
+  it('restores from the pack with the changed paths as the store holds them now, and takes a pack only once', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = runningAgent(false)
+    agent.r2.seed('notes.md', '# Notes v2', { mode: '644' }, { version: 'v9' })
+    agent.r2.seed('AGENTS.md', 'Answer in one sentence.')
+    // The pack's files: one that no longer fits the disk next to the changed notes.md is left cold.
+    agent.r2.seed(`${GENERATION}.json`, JSON.stringify({ entries: [
+      { path: 'AGENTS.md', kind: 'file', mode: 420, size: 23, packed: true },
+      { path: 'notes.md', kind: 'file', mode: 420, size: 7, packed: true },
+      { path: 'media/launch.mp4', kind: 'file', mode: 420, size: 7 * 1024 ** 3, packed: false },
+    ] }), undefined, { prefix: PACKS })
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: ['notes.md', 'reports'] })
+    const asked: string[] = []
+    let sent: unknown
+    Object.assign(agent.object, {
+      containerFetch: listingContainer(agent.object, async (req: Request) => {
+        asked.push(new URL(req.url).pathname)
+        if (new URL(req.url).pathname === '/restore-pack') sent = await req.json()
+        return new Response('restored')
+      }),
+    })
+
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+
+    expect(asked).toEqual(['/restore-pack'])
+    expect(sent).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports'], files: [{ path: 'notes.md', size: 10, mode: 0o644, kind: 'file', version: 'v9' }], cold: ['media/launch.mp4'] })
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+    // The pack this start took is removed once the restore has read it.
+    await vi.waitFor(() => expect(packKeys(agent.r2)).toEqual([]))
+    // The next start has no pack: it copies the files one by one.
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+    expect(asked).toEqual(['/restore-pack', '/restore'])
+  })
+
+  it('answers false and reports it when the restore from the pack fails, so the start goes on with a fresh container', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const agent = runningAgent(false)
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: [] })
+    Object.assign(agent.object, { containerFetch: async () => new Response('tar exited with 2', { status: 500 }) })
+
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(false)
+
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ tags: { component: 'agent-object', operation: 'restore-pack' } }))
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+  })
+
+  it('takes no pack whose manifest does not parse: the start goes on with a fresh container', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const agent = runningAgent(false)
+    agent.r2.seed(`${GENERATION}.json`, JSON.stringify({ entries: [{ path: 'notes.md', kind: 'file', mode: 420, packed: true }] }), undefined, { prefix: PACKS })
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: [] })
+    const asked: string[] = []
+    Object.assign(agent.object, { containerFetch: async (req: Request) => {
+      asked.push(new URL(req.url).pathname)
+      return new Response('restored')
+    } })
+
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(false)
+
+    expect(asked).toEqual([])
   })
 })

@@ -23,9 +23,31 @@ function fakeStore() {
   const deferred: Array<Array<{ key: string; version?: string }>> = []
   const moves: Array<{ from: string; fromVersion: string; to: string; toVersion: string | null; keepSource: boolean }> = []
   // tooLong: keys the store cannot hold. unmoved: new paths it does not move to, as if the source were gone.
-  const state = { failSaves: 0, uploads: 0, tooLong: new Set<string>(), unmoved: new Set<string>() }
+  // planCold: files the agent's object leaves out of a pack (coldFiles).
+  const state = { failSaves: 0, uploads: 0, tooLong: new Set<string>(), unmoved: new Set<string>(), planCold: new Set<string>() }
+  // The packs and their manifests by name, and the seals of the containers that stored them.
+  const packs = new Map<string, Uint8Array<ArrayBuffer>>()
+  const seals: Array<{ generation: string; stale: string[] }> = []
   const fetch = async (input: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<Response> => {
     const { pathname } = new URL(input)
+    if (pathname === '/pack/plan') {
+      const { files: planned } = JSON.parse(String(init.body)) as { files: Array<{ path: string }> }
+      return Response.json({ cold: planned.map((file) => file.path).filter((path) => state.planCold.has(path)) })
+    }
+    if (pathname === '/pack/seal') {
+      seals.push(JSON.parse(String(init.body)))
+      return new Response(null, { status: 204 })
+    }
+    if (pathname.startsWith('/pack/')) {
+      const name = pathname.slice('/pack/'.length)
+      if (init.method !== 'PUT') return packs.has(name) ? new Response(packs.get(name)) : new Response(null, { status: 404 })
+      packs.set(name, new Uint8Array(await new Response(init.body as BodyInit).arrayBuffer()))
+      return new Response(null, { status: 204 })
+    }
+    if (pathname === '/list') {
+      const objects = [...files].map(([key, stored]) => ({ key, size: stored.text.length, version: stored.version, customMetadata: {} }))
+      return Response.json({ objects, folders: [] })
+    }
     const saved = /^\/(files|held)\/(.+)$/.exec(pathname)
     if (saved && init.method !== 'PUT') {
       const stored = files.get(decodeURIComponent(saved[2]))
@@ -75,7 +97,7 @@ function fakeStore() {
     files.set(decodeURIComponent(saved[2]), { text, mode: headers['x-mode'], mtime: headers['x-mtime'], link, version })
     return new Response(null, { status: 204, headers: { 'x-version': version } })
   }
-  return { fetch, files, held, removals, deferred, moves, state }
+  return { fetch, files, held, removals, deferred, moves, state, packs, seals }
 }
 
 /** The store with some requests answered by `answer`; the store answers a request it returns nothing for. */
@@ -980,5 +1002,198 @@ describe('the cf-workspace-server appending to a file', () => {
 
     const saved = (await readFile(join(root, 'session.jsonl'), 'utf8')).split('\n').filter(Boolean)
     expect(saved.sort()).toEqual(lines.map((line) => line.trim()).sort())
+  })
+})
+
+describe('the cf-workspace-server with a pack', () => {
+  // The next container, on a disk of its own and the same store.
+  async function nextContainer(...args: Parameters<typeof running>) {
+    service?.close()
+    await new Promise((resolve) => (server ? server.close(resolve) : resolve(undefined)))
+    await rm(root, { recursive: true, force: true })
+    return running(...args)
+  }
+  const writeMounted = (paths: string[], bytes: string) => async (files: Array<{ path: string }>) => {
+    for (const file of files) {
+      paths.push(file.path)
+      await mkdir(dirname(join(root, file.path)), { recursive: true })
+      await writeFile(join(root, file.path), bytes)
+    }
+  }
+
+  it('packs the workspace on a clean stop, and the next container restores it from the pack without reading a file from the store', async () => {
+    const store = fakeStore()
+    store.files.set('reports/q3.md', { text: '# Q3 report', version: 'v-q3' })
+    store.files.set('latest.md', { text: '', link: 'reports/q3.md', version: 'v-link' })
+    store.files.set('drafts/', { text: '', version: 'v-drafts' })
+    store.files.set('reports/', { text: '', version: 'v-reports' })
+    // A time with milliseconds: the pack keeps it whole, as a restore file by file does.
+    const changedAt = Date.UTC(2026, 9, 22, 12) + 345
+    const first = await running(store)
+    await first.post('/restore', { files: [
+      { path: 'reports', size: 0, mode: 0o755, kind: 'dir', version: 'v-reports' },
+      { path: 'reports/q3.md', size: 11, mode: 0o600, mtimeMs: changedAt, kind: 'file', version: 'v-q3' },
+      { path: 'latest.md', size: 0, mode: 0o777, kind: 'symlink', target: 'reports/q3.md', version: 'v-link' },
+      { path: 'drafts', size: 0, mode: 0o755, kind: 'dir', version: 'v-drafts' },
+    ] })
+    await first.post('/launch')
+    await writeFile(join(root, 'notes.md'), '# Notes')
+    await vi.waitFor(() => expect(store.files.get('notes.md')?.text).toBe('# Notes'), { timeout: 5_000 })
+
+    service!.stop('SIGTERM')
+    await vi.waitFor(() => expect(first.exits).toEqual([0]), { timeout: 10_000 })
+    expect(store.seals).toEqual([{ generation: expect.any(String), stale: [] }])
+
+    let filesRead = 0
+    const counting = { ...store, fetch: async (input: string, init?: Parameters<typeof store.fetch>[1]) => {
+      if (new URL(input).pathname.startsWith('/files/') && (init?.method ?? 'GET') === 'GET') filesRead++
+      return store.fetch(input, init)
+    } }
+    const next = await nextContainer(counting)
+    const restored = await next.post('/restore-pack', { generation: store.seals[0].generation, changed: [], files: [], cold: [] })
+
+    expect(await restored.text()).toBe('unpacked 5 entries; restored 0 from the store; kept 0 in the store')
+    expect(filesRead).toBe(0)
+    expect(await readFile(join(root, 'reports/q3.md'), 'utf8')).toBe('# Q3 report')
+    expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# Notes')
+    const q3 = await stat(join(root, 'reports/q3.md'))
+    expect([q3.mode & 0o777, q3.mtimeMs]).toEqual([0o600, changedAt])
+    expect(await readlink(join(root, 'latest.md'))).toBe('reports/q3.md')
+    expect((await lstat(join(root, 'drafts'))).isDirectory()).toBe(true)
+    // Once launched, the pack is checked against the store, and a save finds nothing to store.
+    const uploads = store.state.uploads
+    await next.post('/launch')
+    await vi.waitFor(async () => expect(await (await fetch(`${next.origin}/pack-check`)).json()).toEqual({ checked: 5, differences: 0, sample: [] }), { timeout: 5_000 })
+    await next.post('/save')
+    expect(store.state.uploads).toBe(uploads)
+  })
+
+  it('packs only what the agent object keeps on the disk, takes the changed paths from the store, and leaves in it what the object names cold', async () => {
+    const store = fakeStore()
+    const video = 'the bytes of a launch video'
+    store.files.set('notes.md', { text: '# Notes', version: 'v-notes' })
+    store.files.set('reports/q3.md', { text: '# Q3 report', version: 'v-q3' })
+    store.files.set('data/leads.csv', { text: 'name\nDana\n', version: 'v-leads' })
+    store.files.set('media/launch.mp4', { text: video, version: 'v-video' })
+    // The agent's object leaves the video out of the pack.
+    store.state.planCold.add('media/launch.mp4')
+    const first = await running(store)
+    await first.post('/restore', { files: [
+      { path: 'notes.md', size: 7, mode: 0o644, kind: 'file', version: 'v-notes' },
+      { path: 'reports/q3.md', size: 11, mode: 0o644, kind: 'file', version: 'v-q3' },
+      { path: 'data/leads.csv', size: 10, mode: 0o644, kind: 'file', version: 'v-leads' },
+      { path: 'media/launch.mp4', size: video.length, mode: 0o644, kind: 'file', version: 'v-video' },
+    ] })
+    await first.post('/launch')
+    service!.stop('SIGTERM')
+    await vi.waitFor(() => expect(first.exits).toEqual([0]), { timeout: 10_000 })
+    const manifest = JSON.parse(Buffer.from(store.packs.get(`${store.seals[0].generation}.json`)!).toString()) as { entries: Array<{ path: string; packed: boolean }> }
+    expect(manifest.entries.filter((entry) => !entry.packed).map((entry) => entry.path)).toEqual(['media/launch.mp4'])
+    // While the agent sleeps, notes.md is uploaded again and reports is removed.
+    store.files.set('notes.md', { text: '# Notes v2', version: 'v-asleep' })
+    store.files.delete('reports/q3.md')
+
+    const mounted: string[] = []
+    const next = await nextContainer(store, writeMounted(mounted, video))
+    // This start the object also leaves leads.csv in the store, although the pack holds it.
+    const restored = await next.post('/restore-pack', {
+      generation: store.seals[0].generation,
+      changed: ['notes.md', 'reports'],
+      files: [{ path: 'notes.md', size: 10, mode: 0o644, kind: 'file', version: 'v-asleep' }],
+      cold: ['data/leads.csv', 'media/launch.mp4'],
+    })
+
+    expect(await restored.text()).toBe('unpacked 2 entries; restored 1 from the store; kept 2 in the store')
+    expect(mounted).toEqual(['data/leads.csv', 'media/launch.mp4'])
+    // The mount's bytes, not the pack's: the unpack left the file out.
+    expect(await readFile(join(root, 'data/leads.csv'), 'utf8')).toBe(video)
+    expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# Notes v2')
+    await expect(lstat(join(root, 'reports'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('plans the pack over every saved file, and restores from the store a file the pack does not hold that this start keeps on the disk', async () => {
+    const store = fakeStore()
+    const video = 'the bytes of a launch video'
+    store.files.set('notes.md', { text: '# Notes', version: 'v-notes' })
+    store.files.set('media/launch.mp4', { text: video, version: 'v-video' })
+    let planned: string[] = []
+    const planning = { ...store, fetch: async (input: string, init?: Parameters<typeof store.fetch>[1]) => {
+      if (new URL(input).pathname === '/pack/plan') planned = (JSON.parse(String(init?.body)) as { files: Array<{ path: string }> }).files.map((file) => file.path)
+      return store.fetch(input, init)
+    } }
+    // This container keeps the video in the store.
+    const first = await running(planning, writeMounted([], video))
+    await first.post('/restore', { cold: ['media/launch.mp4'], files: [
+      { path: 'notes.md', size: 7, mode: 0o644, kind: 'file', version: 'v-notes' },
+      { path: 'media/launch.mp4', size: video.length, mode: 0o644, kind: 'file', version: 'v-video' },
+    ] })
+    await first.post('/launch')
+    service!.stop('SIGTERM')
+    await vi.waitFor(() => expect(first.exits).toEqual([0]), { timeout: 10_000 })
+    // The video takes its part of the disk in the plan, as it does at a start.
+    expect(planned.sort()).toEqual(['media/launch.mp4', 'notes.md'])
+    const manifest = JSON.parse(Buffer.from(store.packs.get(`${store.seals[0].generation}.json`)!).toString()) as { entries: Array<{ path: string; packed: boolean }> }
+    expect(manifest.entries.filter((entry) => !entry.packed).map((entry) => entry.path)).toEqual(['media/launch.mp4'])
+
+    // The next start keeps the video on the disk: it comes from the store, not through the mount.
+    const mounted: string[] = []
+    const next = await nextContainer(store, writeMounted(mounted, 'the bytes of the mount'))
+    const restored = await next.post('/restore-pack', { generation: store.seals[0].generation, changed: [], files: [], cold: [] })
+
+    expect(await restored.text()).toBe('unpacked 2 entries; restored 1 from the store; kept 0 in the store')
+    expect(mounted).toEqual([])
+    expect(await readFile(join(root, 'media/launch.mp4'), 'utf8')).toBe(video)
+  })
+
+  it('leaves out of the unpack cold files whose names end in a space or hold a line break', async () => {
+    const store = fakeStore()
+    store.files.set('draft ', { text: '# Draft', version: 'v-draft' })
+    store.files.set('two\nlines.md', { text: '# Two', version: 'v-two' })
+    store.files.set('notes.md', { text: '# Notes', version: 'v-notes' })
+    const first = await running(store)
+    await first.post('/restore', { files: [
+      { path: 'draft ', size: 7, mode: 0o644, kind: 'file', version: 'v-draft' },
+      { path: 'two\nlines.md', size: 5, mode: 0o644, kind: 'file', version: 'v-two' },
+      { path: 'notes.md', size: 7, mode: 0o644, kind: 'file', version: 'v-notes' },
+    ] })
+    await first.post('/launch')
+    service!.stop('SIGTERM')
+    await vi.waitFor(() => expect(first.exits).toEqual([0]), { timeout: 10_000 })
+
+    const next = await nextContainer(store, writeMounted([], 'the bytes of the mount'))
+    const restored = await next.post('/restore-pack', { generation: store.seals[0].generation, changed: [], files: [], cold: ['draft ', 'notes.md', 'two\nlines.md'] })
+
+    expect(await restored.text()).toBe('unpacked 0 entries; restored 0 from the store; kept 3 in the store')
+    for (const name of ['draft ', 'notes.md', 'two\nlines.md']) expect(await readFile(join(root, name), 'utf8')).toBe('the bytes of the mount')
+  })
+
+  it('leaves out of the pack a changed cold file, whose version the store gives only after the exit', async () => {
+    const store = fakeStore()
+    const video = 'the bytes of a launch video'
+    const { post, exits } = await running(store, writeMounted([], video))
+    await post('/restore', { cold: ['media/launch.mp4'], files: [{ path: 'media/launch.mp4', size: video.length, mode: 0o644, kind: 'file', version: 'v-video' }] })
+    await post('/launch')
+    await writeFile(join(root, 'media/launch.mp4'), 'a new cut')
+    await vi.waitFor(() => expect(store.held.get('media/launch.mp4')?.text).toBe('a new cut'), { timeout: 5_000 })
+
+    service!.stop('SIGTERM')
+    await vi.waitFor(() => expect(exits).toEqual([0]), { timeout: 10_000 })
+
+    expect(store.seals[0].stale).toEqual(['media/launch.mp4'])
+    const manifest = JSON.parse(Buffer.from(store.packs.get(`${store.seals[0].generation}.json`)!).toString()) as { entries: Array<{ path: string }> }
+    expect(manifest.entries.map((entry) => entry.path)).toEqual(['media'])
+  })
+
+  it('exits cleanly without a seal when the pack cannot be stored', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const store = storeWith((input, init) => (init.method === 'PUT' && new URL(input).pathname.endsWith('.tar.zst') ? new Response('R2 is away', { status: 503 }) : undefined))
+    const { post, exits } = await running(store)
+    await post('/launch')
+
+    service!.stop('SIGTERM')
+
+    await vi.waitFor(() => expect(exits).toEqual([0]), { timeout: 10_000 })
+    expect(store.seals).toEqual([])
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('packing the workspace failed'), expect.objectContaining({ message: 'storing the pack: 503' }))
   })
 })
