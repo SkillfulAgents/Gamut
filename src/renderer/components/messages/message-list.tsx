@@ -33,6 +33,7 @@ import { collectDeliveries, collectTurnDeliveredFiles, type DeliveredFile } from
 import { useCheckDeliveredFiles } from '@renderer/components/file-preview/use-reload-when-changed'
 import { useIsOnline } from '@renderer/context/connectivity-context'
 import { useUser } from '@renderer/context/user-context'
+import { useExperiment } from '@renderer/hooks/use-experiment'
 import { appendToSessionDraft, useDraftsStore } from '@renderer/context/drafts-context'
 import { useQueryClient } from '@tanstack/react-query'
 import { resolveRouteAgentId, type ApiAgent } from '@renderer/hooks/use-agents'
@@ -202,6 +203,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // A preview's form sends as the person: not from a viewer's chat, a read-only mirror, or while a request card waits.
   const canSend = !readOnly && canUseAgent(agentSlug) && pendingRequestCount === 0
   const formTarget = useMemo(() => (canSend ? { sessionId, agentSlug } : null), [canSend, sessionId, agentSlug])
+  const canReact = useExperiment('reactions') && canSend
   // Imperative draft access for returning a never-ran message's text to the
   // composer (must not re-render this list on every composer keystroke).
   const draftsStore = useDraftsStore()
@@ -1162,6 +1164,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
                       embeddedImageAliases={embeddedImageAliases}
                       suppressInlineError={item.id === currentRoutedError?.messageId}
                       highlighted={item.id === ringId}
+                      canReact={canReact}
                     />
                   </MessageErrorBoundary>
                   {turnDeliveredFiles.has(item.id) && item.id !== deferredElapsedMessageId && (
