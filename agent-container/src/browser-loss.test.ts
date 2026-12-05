@@ -26,7 +26,7 @@ describe('tabsOfSession', () => {
 describe('browserLossMessage', () => {
   it("says what was seen and when, and lists the session's tabs, as a hidden system message", () => {
     expect(browserLossMessage('ended', AT, [page('A', 'https://mail.example.com/inbox'), page('C', 'https://example.com/settings')])).toBe(
-      '[SYSTEM] The browser closed by itself at 2026-12-04T18:32:05Z: the browser provider ended its session.\n' +
+      '[SYSTEM] The browser closed at 2026-12-04T18:32:05Z: the browser provider ended its session.\n' +
       "This session's tabs in it, at their last URLs:\n" +
       '- https://mail.example.com/inbox\n' +
       '- https://example.com/settings\n' +
@@ -35,8 +35,12 @@ describe('browserLossMessage', () => {
   })
 
   it('names each cause by what was seen', () => {
-    expect(browserLossMessage('exited', AT, [])).toContain('The browser closed by itself at 2026-12-04T18:32:05Z: its process exited.')
+    expect(browserLossMessage('exited', AT, [])).toContain('The browser closed at 2026-12-04T18:32:05Z: its process exited.')
     expect(browserLossMessage('unreachable', AT, [])).toContain('The browser stopped answering at 2026-12-04T18:32:05Z and was closed.')
+    expect(browserLossMessage('no-pages', AT, [])).toBe(
+      '[SYSTEM] The browser was closed at 2026-12-04T18:32:05Z: no page was left open in it.\n' +
+      'Its pages, and refs from earlier snapshots, are gone. browser_open starts a new browser.',
+    )
   })
 
   it('says so when the session had no pages', () => {

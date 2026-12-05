@@ -59,7 +59,6 @@ vi.mock('./google-passkey-recovery', () => ({ GooglePasskeyRecovery: class { wat
 const providerRef: { current: unknown } = { current: null }
 vi.mock('../../main/host-browser', () => ({
   getActiveProvider: async () => providerRef.current,
-  setOnExternalClose: () => {},
 }))
 vi.mock('@shared/lib/proxy/token-store', () => ({
   validateProxyToken: async (token: string) => ({ 'tok-a': 'agent-a', 'tok-b': 'agent-b' } as Record<string, string>)[token] ?? null,

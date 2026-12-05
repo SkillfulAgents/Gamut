@@ -1,20 +1,17 @@
 /**
- * Noticing that the agent's browser went away by itself, and what it had open
- * when it did.
+ * Noticing that the agent's browser went away without the agent closing it,
+ * and what it had open when it did.
  *
  * A cloud browser (Browserbase, Steel, ...) ends its session at the
- * provider's timeout — five minutes on Browserbase's free plan — and the
- * container's own Chrome can crash. Nothing told the container: its state kept
- * saying "active", the viewer kept reconnecting to a browser that was gone,
- * and the agent's next browser call failed with a connection error. Chrome on
- * the host is not watched here: the host sees its process exit and posts
- * /browser/notify-closed, and a person closing it meant to.
+ * provider's timeout (five minutes on Browserbase's free plan), the
+ * container's own Chrome can crash, and the user can quit the Chrome on their
+ * computer. The same watch notices each of them.
  *
  * The watch holds the container's one auxiliary connection to the browser: a
  * browser-level CDP connection, open while the browser is. Besides it there
  * are only agent-browser's (one per session, inside its daemon) and a
- * viewer's screencast (while someone watches). Its close is the signal
- * (server.ts checkBrowserLoss decides what it means). On it, the watch follows
+ * viewer's screencast (while someone watches). Its close is the signal, and
+ * browser-loss-check.ts decides what it means. On it, the watch follows
  * the browser's pages with target discovery, so the tabs a browser had when
  * it went away are known without asking a browser that no longer answers.
  *
@@ -144,6 +141,17 @@ export class BrowserWatch {
       this.drop(connection)
       return false
     }
+  }
+
+  /**
+   * After a drop that a check left open (the browser did not answer, but
+   * nobody said it is gone): `ensure` connects again before the next action,
+   * as it does after a first connect that failed.
+   */
+  rearm(): void {
+    if (this.stopped || this.connected) return
+    this.droppedAt = null
+    this.retryAt = 0
   }
 
   /** The pages the browser had open as last seen, in the order they opened. */

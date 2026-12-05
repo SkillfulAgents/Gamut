@@ -18,7 +18,6 @@ vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
 let activeProvider: { sessionState?: (instanceId: string) => Promise<string> } | null = null
 vi.mock('../../main/host-browser', () => ({
   getActiveProvider: () => activeProvider,
-  setOnExternalClose: vi.fn(),
 }))
 
 vi.mock('@shared/lib/config/settings', () => ({
