@@ -272,6 +272,30 @@ describe('useMessages forward delta', () => {
     await waitFor(() => expect(result.current.data?.map((m) => m.id)).toEqual(['u9']))
   })
 
+  it('keeps loaded older pages when the anchor lies beyond the server tail', async () => {
+    const wrapper = createWrapper()
+    const { result } = renderHook(() => useMessages('s1', 'agent-1'), { wrapper })
+    await settleInitialPage(wrapper, result, [user('u1'), assistant('a1')])
+
+    act(() => {
+      void result.current.fetchOlder()
+    })
+    await waitFor(() => expect(inflight).toHaveLength(2))
+    inflight[1].resolve({ messages: [user('u0')], nextCursor: null })
+    await waitFor(() => expect(result.current.data?.map((m) => m.id)).toEqual(['u0', 'u1', 'a1']))
+
+    act(() => {
+      void wrapper.queryClient.invalidateQueries({ queryKey: ['messages', 's1'] })
+    })
+    await waitFor(() => expect(inflight).toHaveLength(3))
+    inflight[2].resolve({ messages: [], anchor: null, resync: true, beyondTail: true })
+
+    await waitFor(() => expect(inflight).toHaveLength(4))
+    expect(inflight[3].url).toBe('/api/agents/agent-1/sessions/s1/messages?limit=300&media=ref')
+    inflight[3].resolve({ messages: [user('u1'), assistant('a1'), assistant('a2')], nextCursor: 'older-cursor' })
+    await waitFor(() => expect(result.current.data?.map((m) => m.id)).toEqual(['u0', 'u1', 'a1', 'a2']))
+  })
+
   it('treats a plain page response (pre-delta server) as the full fetch', async () => {
     const wrapper = createWrapper()
     const { result } = renderHook(() => useMessages('s1', 'agent-1'), { wrapper })
@@ -638,6 +662,110 @@ describe('useMessages forward delta', () => {
     }
   })
 
+  // A long watch: the periodic full fetch brings a trailing page that starts
+  // later than the one before it.
+  async function movePage(
+    wrapper: ReturnType<typeof createWrapper>,
+    result: { current: { isFetching: boolean } },
+    page: { messages: unknown[]; nextCursor: string | null }
+  ) {
+    const before = inflight.length
+    vi.setSystemTime(Date.now() + MESSAGES_FULL_REFETCH_INTERVAL_MS + 1000)
+    act(() => {
+      void wrapper.queryClient.invalidateQueries({ queryKey: ['messages', 's1'] })
+    })
+    await waitFor(() => expect(inflight).toHaveLength(before + 1))
+    inflight[before].resolve(page)
+    await waitFor(() => expect(result.current.isFetching).toBe(false))
+  }
+
+  it('offers no older history when the page moves on in a transcript shown from its start', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const wrapper = createWrapper()
+      const { result } = renderHook(() => useMessages('s1', 'agent-1'), { wrapper })
+      await waitFor(() => expect(inflight).toHaveLength(1))
+      inflight[0].resolve({ messages: [user('u1'), assistant('a1'), user('u2'), assistant('a2')], nextCursor: null })
+      await waitFor(() => expect(result.current.isFetching).toBe(false))
+      expect(result.current.hasOlder).toBe(false)
+
+      await movePage(wrapper, result, {
+        messages: [user('u2'), assistant('a2'), user('u3'), assistant('a3')],
+        nextCursor: 'u2',
+      })
+      await waitFor(() =>
+        expect(result.current.data?.map((m) => m.id)).toEqual(['u1', 'a1', 'u2', 'a2', 'u3', 'a3'])
+      )
+
+      // u1 and a1 are still shown: there is nothing older to load.
+      expect(result.current.hasOlder).toBe(false)
+      const requests = inflight.length
+      await act(async () => {
+        expect(await result.current.fetchOlder()).toBe(false)
+      })
+      expect(inflight).toHaveLength(requests)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('pages older history from before the items that slid off, not from the new page', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const wrapper = createWrapper()
+      const { result } = renderHook(() => useMessages('s1', 'agent-1'), { wrapper })
+      await settleInitialPage(wrapper, result, [user('u1'), assistant('a1'), user('u2'), assistant('a2')])
+
+      await movePage(wrapper, result, {
+        messages: [user('u2'), assistant('a2'), user('u3'), assistant('a3')],
+        nextCursor: 'u2',
+      })
+      await waitFor(() => expect(result.current.data).toHaveLength(6))
+      expect(result.current.hasOlder).toBe(true)
+
+      const requests = inflight.length
+      let olderDone: Promise<boolean>
+      act(() => {
+        olderDone = result.current.fetchOlder()
+      })
+      await waitFor(() => expect(inflight).toHaveLength(requests + 1))
+      expect(inflight[requests].url).toContain('cursor=older-cursor')
+      inflight[requests].resolve({ messages: [user('u0'), assistant('a0')], nextCursor: null })
+      await act(async () => {
+        expect(await olderDone).toBe(true)
+      })
+      expect(result.current.data?.map((m) => m.id)).toEqual(['u0', 'a0', 'u1', 'a1', 'u2', 'a2', 'u3', 'a3'])
+      expect(result.current.hasOlder).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('pages from the new page when it starts past everything that was loaded', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const wrapper = createWrapper()
+      const { result } = renderHook(() => useMessages('s1', 'agent-1'), { wrapper })
+      await waitFor(() => expect(inflight).toHaveLength(1))
+      inflight[0].resolve({ messages: [user('u1'), assistant('a1')], nextCursor: null })
+      await waitFor(() => expect(result.current.isFetching).toBe(false))
+
+      // u2 and a2 were written and paged out between the two fetches.
+      await movePage(wrapper, result, { messages: [user('u3'), assistant('a3')], nextCursor: 'u3' })
+      await waitFor(() => expect(result.current.data?.map((m) => m.id)).toEqual(['u1', 'a1', 'u3', 'a3']))
+      expect(result.current.hasOlder).toBe(true)
+
+      const requests = inflight.length
+      act(() => {
+        void result.current.fetchOlder()
+      })
+      await waitFor(() => expect(inflight).toHaveLength(requests + 1))
+      expect(inflight[requests].url).toContain('cursor=u3')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('falls back to a full fetch when the delta window predates the cache', async () => {
     const wrapper = createWrapper()
     const { result } = renderHook(() => useMessages('s1', 'agent-1'), { wrapper })
@@ -661,7 +789,7 @@ describe('sibling queryFns abort wiring', () => {
     renderHook(() => useSubagentMessages('s1', 'agent-1', 'sub-1'), { wrapper })
 
     await waitFor(() => expect(inflight).toHaveLength(1))
-    expect(inflight[0].url).toBe('/api/agents/agent-1/sessions/s1/subagent/sub-1/messages')
+    expect(inflight[0].url).toBe('/api/agents/agent-1/sessions/s1/subagent/sub-1/messages?limit=300&media=ref')
     expect(inflight[0].init?.signal).toBeInstanceOf(AbortSignal)
   })
 
@@ -679,7 +807,65 @@ describe('sibling queryFns abort wiring', () => {
     renderHook(() => useWorkflowAgentMessages('s1', 'agent-1', 'run-1', 'agent-3'), { wrapper })
 
     await waitFor(() => expect(inflight).toHaveLength(1))
-    expect(inflight[0].url).toBe('/api/agents/agent-1/sessions/s1/workflows/run-1/agents/agent-3/messages')
+    expect(inflight[0].url).toBe('/api/agents/agent-1/sessions/s1/workflows/run-1/agents/agent-3/messages?limit=300&media=ref')
     expect(inflight[0].init?.signal).toBeInstanceOf(AbortSignal)
+  })
+})
+
+describe('subagent transcript pages', () => {
+  const item = (id: string, type: 'user' | 'assistant') => ({
+    id,
+    type,
+    content: { text: id },
+    toolCalls: [],
+    createdAt: '2026-01-01T00:00:00Z',
+  })
+
+  it('reads a bare transcript array from an older server as a page, on first load and on refetch', async () => {
+    const wrapper = createWrapper()
+    const { result } = renderHook(() => useSubagentMessages('s1', 'agent-1', 'sub-1'), { wrapper })
+
+    await waitFor(() => expect(inflight).toHaveLength(1))
+    inflight[0].resolve([item('u1', 'user'), item('a1', 'assistant')])
+    await waitFor(() => expect(result.current.data?.map((m) => m.id)).toEqual(['u1', 'a1']))
+    expect(result.current.hasOlder).toBe(false)
+
+    act(() => {
+      void wrapper.queryClient.invalidateQueries({ queryKey: ['subagent-messages', 's1'] })
+    })
+    await waitFor(() => expect(inflight).toHaveLength(2))
+    inflight[1].resolve([item('u1', 'user'), item('a1', 'assistant'), item('u2', 'user')])
+
+    await waitFor(() => expect(result.current.data?.map((m) => m.id)).toEqual(['u1', 'a1', 'u2']))
+    expect(result.current.error).toBeNull()
+  })
+
+  it('reports a failed older page in the render that ends the fetch', async () => {
+    const wrapper = createWrapper()
+    const seen: Array<{ isFetchingOlder: boolean; olderFailed: boolean }> = []
+    const { result } = renderHook(() => {
+      const transcript = useSubagentMessages('s1', 'agent-1', 'sub-1')
+      seen.push({ isFetchingOlder: transcript.isFetchingOlder, olderFailed: transcript.olderFailed })
+      return transcript
+    }, { wrapper })
+
+    await waitFor(() => expect(inflight).toHaveLength(1))
+    inflight[0].resolve({ messages: [item('u2', 'user')], nextCursor: 'u2' })
+    await waitFor(() => expect(result.current.hasOlder).toBe(true))
+
+    let more: boolean | undefined
+    act(() => {
+      void result.current.fetchOlder().then((value) => { more = value })
+    })
+    await waitFor(() => expect(inflight).toHaveLength(2))
+    expect(inflight[1].url).toContain('cursor=u2')
+    await act(async () => { inflight[1].fail() })
+
+    await waitFor(() => expect(more).toBe(false))
+    expect(result.current.olderFailed).toBe(true)
+    expect(result.current.hasOlder).toBe(true)
+    // No render saw the fetch over without the failure.
+    const ended = seen.findIndex((s, i) => i > 0 && seen[i - 1].isFetchingOlder && !s.isFetchingOlder)
+    expect(seen[ended].olderFailed).toBe(true)
   })
 })
