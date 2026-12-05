@@ -1,9 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from 'react'
+import { Check } from 'lucide-react'
 import { useIsDark } from '@renderer/hooks/use-theme'
+import { useSendMessage } from '@renderer/hooks/use-messages'
+import { useMessageStream } from '@renderer/hooks/use-message-stream'
+import { appendToSessionDraft, useDraftsStore } from '@renderer/context/drafts-context'
+import { Button } from '@renderer/components/ui/button'
+import { focusSessionComposer } from './composer-focus'
 import { htmlPreviewBodyStyle, htmlPreviewDocument } from '@shared/lib/html-preview'
 
 const HEIGHT_MESSAGE = 'superagent:html-block-height'
 const WHEEL_MESSAGE = 'superagent:html-block-wheel'
+const FORMS_MESSAGE = 'superagent:html-block-forms'
+const READ_MESSAGE = 'superagent:html-block-read-forms'
+const VALUES_MESSAGE = 'superagent:html-block-form-values'
+// How long the app waits for the preview's answer to its own read.
+const READ_TIMEOUT_MS = 3000
+// A message longer than this is cut, so one preview can't fill the agent's context.
+const MAX_FORM_TEXT = 8000
 const INITIAL_HEIGHT = 160
 const MAX_HEIGHT = 3000
 const MAX_REMEMBERED_HEIGHTS = 200
@@ -67,7 +80,57 @@ const FRAME_SCRIPT = `(() => {
     const canScroll = event.deltaY < 0 ? root.scrollTop > 0 : root.scrollTop < root.scrollHeight - root.clientHeight - 1
     if (root.style.overflowY !== 'auto' || !canScroll) parent.postMessage({ type: '${WHEEL_MESSAGE}', deltaY: event.deltaY }, '*')
   }, { passive: false })
+  // Forms get the app's Send bar. Their values go to the app only when it asks, after a click on that bar.
+  // Every named field is listed, empty ones too, so an unanswered field reads as unanswered.
+  // An invalid form shows the browser's own message and answers nothing.
+  addEventListener('load', () => parent.postMessage({ type: '${FORMS_MESSAGE}', count: document.forms.length }, '*'))
+  const unnamed = ['submit', 'button', 'reset', 'image', 'file', 'fieldset', 'output']
+  addEventListener('message', (event) => {
+    if (event.source !== parent || event.data?.type !== '${READ_MESSAGE}') return
+    const all = [...document.forms]
+    const invalid = !all.every((form) => form.reportValidity())
+    const forms = invalid ? [] : all.map((form) => {
+      const values = new FormData(form)
+      const names = [...new Set([...form.elements].filter((el) => el.name && !el.matches(':disabled') && !unnamed.includes(el.type)).map((el) => el.name))]
+      return {
+        name: form.getAttribute('aria-label') || form.getAttribute('name') || '',
+        fields: names.map((name) => [name, values.getAll(name).filter((value) => typeof value === 'string')]),
+      }
+    })
+    parent.postMessage({ type: '${VALUES_MESSAGE}', nonce: event.data.nonce, invalid, forms }, '*')
+  })
 })()`
+
+/** The session a preview's form may send to or write a draft for; null (the default) where nobody can send. */
+export type HtmlFormTarget = { sessionId: string; agentSlug: string }
+const HtmlFormTargetContext = createContext<HtmlFormTarget | null>(null)
+export const HtmlFormTargetProvider = HtmlFormTargetContext.Provider
+
+/** A preview's form values as the message the person sends: one block per form, one line per field. Null when there is no form. */
+export function formText(forms: unknown): string | null {
+  if (!Array.isArray(forms)) return null
+  const blocks: string[] = []
+  for (const form of forms) {
+    if (typeof form !== 'object' || form === null || !('fields' in form) || !Array.isArray(form.fields)) continue
+    const name = 'name' in form && typeof form.name === 'string' ? oneLine(form.name) : ''
+    blocks.push([`From preview${name ? `: ${name}` : ''}`, ...form.fields.flatMap(fieldLine)].join('\n'))
+  }
+  if (!blocks.length) return null
+  // A form with no fields counts only when no form has any, so a decorative form doesn't pad a real answer.
+  const filled = blocks.filter((block) => block.includes('\n'))
+  const text = (filled.length ? filled : blocks).join('\n\n')
+  return text.length > MAX_FORM_TEXT ? `${text.slice(0, MAX_FORM_TEXT)}\n(cut at ${MAX_FORM_TEXT} characters)` : text
+}
+
+// "(none)" is a group with nothing checked, "(empty)" a field left blank. Later lines of a value are indented under it.
+function fieldLine(field: unknown): string[] {
+  if (!Array.isArray(field) || typeof field[0] !== 'string' || !Array.isArray(field[1])) return []
+  const values = field[1].filter((value): value is string => typeof value === 'string')
+  const shown = values.length ? values.map((value) => (value.trim() ? value : '(empty)')).join(', ') : '(none)'
+  return [`- ${oneLine(field[0])}: ${shown.replace(/\r\n?|\n/g, '\n  ')}`]
+}
+
+const oneLine = (text: string) => text.replace(/\s+/g, ' ')
 
 /** The document as the chat renders it: policy, theme, and frame script come before authored markup. */
 function renderHtmlBlockDocument(source: string, scheme: 'light' | 'dark'): string {
@@ -82,12 +145,15 @@ export function HtmlBlock({ source, fallback }: { source: string; fallback: Reac
   const heightRef = useRef(height)
   const loadedDoc = useRef<string | null>(null)
   const [navigatedAway, setNavigatedAway] = useState(false)
+  const target = useContext(HtmlFormTargetContext)
+  const [hasForm, setHasForm] = useState(false)
 
   // The CSP can't stop the frame loading another page into itself, and that page has no CSP.
   // A second load of the same document means it did, so show the source instead.
   // A new document (theme switch) starts fresh, even if it matches one whose load never finished.
   useEffect(() => {
     loadedDoc.current = null
+    setHasForm(false)
   }, [srcDoc])
   const onLoad = useCallback((event: SyntheticEvent<HTMLIFrameElement>) => {
     const doc = event.currentTarget.srcdoc
@@ -99,7 +165,11 @@ export function HtmlBlock({ source, fallback }: { source: string; fallback: Reac
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current
       if (!frame || event.source !== frame.contentWindow) return
-      const data = event.data as { type?: unknown; height?: unknown; deltaY?: unknown; followsFrame?: unknown } | null
+      const data = event.data as { type?: unknown; height?: unknown; deltaY?: unknown; followsFrame?: unknown; count?: unknown } | null
+      if (data?.type === FORMS_MESSAGE) {
+        setHasForm(typeof data.count === 'number' && data.count > 0)
+        return
+      }
       if (data?.type === WHEEL_MESSAGE && typeof data.deltaY === 'number' && Number.isFinite(data.deltaY)) {
         // A script can post these on its own; only scroll the chat while the pointer is on the preview.
         if (frame.matches(':hover')) frame.dispatchEvent(new WheelEvent('wheel', { deltaY: data.deltaY, bubbles: true }))
@@ -131,6 +201,59 @@ export function HtmlBlock({ source, fallback }: { source: string; fallback: Reac
         style={{ height, colorScheme: scheme }}
         className="block w-full border-0 bg-transparent"
       />
+      {hasForm && target && <HtmlFormBar frameRef={frameRef} target={target} />}
+    </div>
+  )
+}
+
+/** The app's own buttons under a preview's form. Only a click here asks the preview for its values. */
+function HtmlFormBar({ frameRef, target }: { frameRef: RefObject<HTMLIFrameElement | null>; target: HtmlFormTarget }) {
+  const drafts = useDraftsStore()
+  const { mutate: sendMessage, isPending } = useSendMessage()
+  const { isActive } = useMessageStream(target.sessionId, target.agentSlug, ['isActive'])
+  const [sent, setSent] = useState(false)
+  // Only the answer to the app's own request, after a click on these buttons, counts.
+  const pendingRead = useRef<{ nonce: string; mode: 'send' | 'reply'; at: number } | null>(null)
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const pending = pendingRead.current
+      const data = event.data as { type?: unknown; nonce?: unknown; invalid?: unknown; forms?: unknown } | null
+      if (!pending || event.source !== frameRef.current?.contentWindow || data?.type !== VALUES_MESSAGE) return
+      if (data.nonce !== pending.nonce || performance.now() - pending.at > READ_TIMEOUT_MS) return
+      pendingRead.current = null
+      if (data.invalid === true) return
+      const text = formText(data.forms)
+      if (text === null) return
+      if (pending.mode === 'send') {
+        if (isActive || isPending) return
+        sendMessage({ sessionId: target.sessionId, agentSlug: target.agentSlug, content: text }, { onSuccess: () => setSent(true) })
+      } else {
+        appendToSessionDraft(drafts, target.sessionId, text, { prepend: false })
+        queueMicrotask(() => focusSessionComposer(target.sessionId))
+      }
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [frameRef, target, drafts, sendMessage, isActive, isPending])
+
+  useEffect(() => {
+    if (!sent) return
+    const reset = setTimeout(() => setSent(false), 2000)
+    return () => clearTimeout(reset)
+  }, [sent])
+
+  const readForms = (mode: 'send' | 'reply') => {
+    pendingRead.current = { nonce: crypto.randomUUID(), mode, at: performance.now() }
+    frameRef.current?.contentWindow?.postMessage({ type: READ_MESSAGE, nonce: pendingRead.current.nonce }, '*')
+  }
+
+  return (
+    <div className="mt-2 flex gap-2" data-testid="html-form-bar">
+      <Button size="sm" onClick={() => readForms('send')} disabled={isPending || isActive || sent}>
+        {sent ? <><Check />Sent</> : 'Send to agent'}
+      </Button>
+      <Button size="sm" variant="soft" onClick={() => readForms('reply')}>Add to reply</Button>
     </div>
   )
 }

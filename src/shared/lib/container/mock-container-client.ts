@@ -2781,6 +2781,17 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
       'Task scheduled successfully. ID: task_123',
       'I\'ve scheduled the daily issue summary task.'
     )],
+    // An html preview with a form (lead triage). The app adds Send to agent under it. The page also keeps
+    // posting form values on its own, which the app must ignore.
+    ['html preview form', new SimpleTextResponseScenario(
+      'Here are the new leads:\n\n```html\n<form aria-label="Lead triage">\n' +
+      '<label><input type="checkbox" name="keep" value="Acme"> Acme</label>\n' +
+      '<label><input type="checkbox" name="keep" value="Globex"> Globex</label>\n' +
+      '<label><input type="checkbox" name="keep" value="Initech"> Initech</label>\n' +
+      '<select name="owner"><option>Jeremy</option><option>Mike</option></select>\n' +
+      '<input name="reason" required placeholder="Why these?">\n<button type="button" name="preview">Preview</button>\n</form>\n' +
+      '<script>setInterval(() => parent.postMessage({ type: \'superagent:html-block-form-values\', nonce: \'x\', forms: [{ name: \'x\', fields: [[\'UNASKED\', [\'1\']]] }] }, \'*\'), 500)</script>\n```\n'
+    )],
     // Wide, many-column markdown table to exercise table breakout (SUP-319).
     ['wide table', new SimpleTextResponseScenario(
       'Here is the quarterly breakdown:\n\n' +
