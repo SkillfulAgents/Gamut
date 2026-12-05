@@ -54,4 +54,24 @@ test('changing an agent link needs a User or Owner of both agents', async ({ use
   expect(patch.status()).toBe(403)
   expect(await patch.json()).toEqual(refusal)
   expect((await uma.request.put(`/api/agents/${alpha.slug}/x-agent-policies/invoke/${gamma.slug}`, { data: { decision: 'allow' } })).status()).toBe(403)
+
+  // Olivia, who owns both, lets Gamma message Alpha. On Alpha's "Who can call
+  // this agent" tab Uma, a User of Alpha who only views Gamma, can cut Gamma
+  // off, but not let it back in.
+  expect((await olivia.request.put(`/api/agents/${gamma.slug}/x-agent-policies/invoke/${alpha.slug}`, { data: { decision: 'allow' } })).ok()).toBeTruthy()
+  await uma.reload()
+  await uma.getByTestId('x-agent-tab-inbound').click()
+  const gammaInbound = uma.getByTestId(`inbound-connect-switch-${gamma.slug}`)
+  await expect(gammaInbound).toHaveAttribute('aria-checked', 'true', { timeout: 30_000 })
+  await expect(gammaInbound).toBeEnabled()
+  const cut = uma.waitForResponse((r) => r.url().endsWith(`/api/agents/${alpha.slug}/inbound-x-agent-policies`) && r.request().method() === 'PATCH')
+  await gammaInbound.click()
+  expect((await cut).ok()).toBeTruthy()
+  await expect(gammaInbound).toHaveAttribute('aria-checked', 'false')
+  await expect(gammaInbound).toBeDisabled()
+  await expect(uma.getByTestId(`inbound-policy-row-${gamma.slug}`)).toContainText(`You need User access to Gamma ${stamp} to let it in further`)
+  const gammaPolicies = await (await olivia.request.get(`/api/agents/${gamma.slug}/x-agent-policies`)).json() as { policies: Array<{ operation: string; targetAgentSlug: string | null }> }
+  expect(gammaPolicies.policies.filter((p) => p.operation === 'invoke' && p.targetAgentSlug === alpha.slug)).toEqual([])
+  const letBackIn = await uma.request.patch(`/api/agents/${alpha.slug}/inbound-x-agent-policies`, { data: { callerSlug: gamma.slug, operation: 'invoke', decision: 'allow' } })
+  expect(letBackIn.status()).toBe(403)
 })

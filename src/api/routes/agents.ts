@@ -266,6 +266,8 @@ import { annotateMessageAuthors } from '@shared/lib/services/message-author-anno
 import { isHiddenAutomatedSession } from '@shared/lib/services/session-visibility'
 import { withSessionStatus } from '@shared/lib/session-status'
 import { getInboundXAgentDetails } from '@shared/lib/services/inbound-x-agent-service'
+import { changeInboundPolicy, getInboundXAgentPolicies, type InboundPoliciesViewer } from '@shared/lib/services/inbound-x-agent-policies-service'
+import { inboundPolicyChangeSchema } from '@shared/lib/types/inbound-x-agent-policies-schema'
 import { isValidApiScope } from '@shared/lib/proxy/scope-matcher'
 import { isLabelDefaultKey } from '@shared/lib/proxy/policy-sentinels'
 import { cleanUserReason } from '@shared/lib/proxy/user-reason'
@@ -8661,19 +8663,50 @@ agents.post('/:id/proxy-review/:reviewId/always', AgentUser(), async (c) => {
 // the viewing user cannot open that caller agent.
 agents.get('/:id/inbound-x-agent', AgentRead(), async (c) => {
   try {
-    const authMode = isAuthMode()
-    const viewer = authMode
-      ? c.get('user' as never) as { role?: string } | undefined
-      : undefined
-    return c.json(await getInboundXAgentDetails(getAgentId(c), {
-      authMode,
-      viewerUserId: authMode ? getCurrentUserId(c) : undefined,
-      viewerCanAccessAll: viewer?.role === 'admin',
-    }))
+    return c.json(await getInboundXAgentDetails(getAgentId(c), inboundViewer(c)))
   } catch (error) {
     console.error('Failed to fetch inbound x-agent activity:', error)
     return c.json({ error: 'Failed to fetch calls from other agents' }, 500)
   }
+})
+
+/** Who is looking at an agent's inbound permissions, as the inbound routes read it. */
+function inboundViewer(c: Context): InboundPoliciesViewer {
+  const authMode = isAuthMode()
+  if (!authMode) return { authMode }
+  const viewer = c.get('user' as never) as { role?: string } | undefined
+  return { authMode, viewerUserId: getCurrentUserId(c), viewerCanAccessAll: viewer?.role === 'admin' }
+}
+
+// GET /api/agents/:id/inbound-x-agent-policies - Every other agent's read and
+// invoke policy on this one, as each applies today ("Who can call this agent").
+agents.get('/:id/inbound-x-agent-policies', AgentRead(), async (c) => {
+  return c.json(await getInboundXAgentPolicies(getAgentId(c), inboundViewer(c)))
+})
+
+// PATCH /api/agents/:id/inbound-x-agent-policies - Change one caller's policy on
+// this agent from this agent's side. A User of this agent can narrow it; letting
+// the caller in further needs a User role on the caller too (changeInboundPolicy).
+agents.patch('/:id/inbound-x-agent-policies', AgentUser(), async (c) => {
+  const target = getAgentId(c)
+  const parsed = inboundPolicyChangeSchema.safeParse(await c.req.json().catch(() => ({})))
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid policy payload', details: parsed.error.format() }, 400)
+  }
+  const { callerSlug } = parsed.data
+  if (callerSlug === target) {
+    return c.json({ error: 'Cannot set a policy targeting the same agent' }, 400)
+  }
+  // Only a caller the tab lists: one that does not exist and one the viewer may
+  // not learn of get the same 404.
+  const { callers } = await getInboundXAgentPolicies(target, inboundViewer(c))
+  if (!callers.some((caller) => caller.slug === callerSlug)) {
+    return c.json({ error: 'Agent not found' }, 404)
+  }
+  const result = await changeInboundPolicy(target, parsed.data, await canUseAgent(c, callerSlug))
+  if (!result.ok) return c.json({ error: result.error }, result.status)
+  if (result.changed) await notifyAgentMembersChanged(target)
+  return c.json({ ok: true })
 })
 
 // GET /api/agents/:id/x-agent-policies - List policies where this agent is the caller

@@ -134,6 +134,7 @@ export function PolicyDecisionDropdown({
   className,
   includeDefault = true,
   disabled = false,
+  disabledValues = [],
   inheritedValue,
   inheritedLabel,
 }: {
@@ -148,6 +149,8 @@ export function PolicyDecisionDropdown({
   includeDefault?: boolean
   /** Prevent another write for this policy while its current change is saving. */
   disabled?: boolean
+  /** Menu items shown but not offered, e.g. what this person may not grant. */
+  disabledValues?: PolicyDecision[]
   /** What applies when `value` is 'default'. Shown muted, as on the toggle. */
   inheritedValue?: Exclude<PolicyDecision, 'default'>
   /** Where `inheritedValue` comes from, e.g. "from Global". */
@@ -193,12 +196,13 @@ export function PolicyDecisionDropdown({
               type="button"
               data-testid={`policy-menu-${opt.value}`}
               data-active={value === opt.value}
+              disabled={disabledValues.includes(opt.value)}
               onClick={() => {
                 onChange(opt.value)
                 setOpen(false)
               }}
               className={cn(
-                'flex w-full items-center gap-2 rounded-item px-2 py-1.5 text-xs hover:bg-muted',
+                'flex w-full items-center gap-2 rounded-item px-2 py-1.5 text-xs hover:bg-muted disabled:pointer-events-none disabled:opacity-50',
                 value === opt.value && 'bg-muted',
               )}
             >
@@ -211,11 +215,12 @@ export function PolicyDecisionDropdown({
           <button
             type="button"
             data-testid="policy-menu-default"
+            disabled={disabledValues.includes('default')}
             onClick={() => {
               onChange('default')
               setOpen(false)
             }}
-            className="flex w-full items-center gap-2 rounded-item px-2 py-1.5 text-xs hover:bg-muted"
+            className="flex w-full items-center gap-2 rounded-item px-2 py-1.5 text-xs hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
           >
             <RotateCcw className="h-3.5 w-3.5 text-muted-foreground" />
             Reset to default
