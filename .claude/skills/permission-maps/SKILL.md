@@ -20,6 +20,17 @@ A provider with no map gets none of that: the editor offers only the account-wid
 
 `scope-metadata.test.ts` requires the metadata keys of a provider to equal its `allScopes` exactly, each with a description and a valid label.
 
+CI's lint job runs `npm run check:permission-maps` (`scripts/permission-maps/check-coverage.ts`). It fails when:
+
+- an account type in `SUPPORTED_PROVIDERS` has no map;
+- a key has no description or label;
+- an endpoint names an undeclared key;
+- a read key governs a DELETE, PUT, or PATCH;
+- a pattern has a query string or `{param}`;
+- no entry of a map sits under its `basePath`.
+
+A new account type therefore lands with its map.
+
 ### The keys: what the user sets policies on
 
 Keys are Gamut's, not the token's. Nothing compares a key with the scopes the OAuth token was granted: OAuth consent decides what the provider will authorize, and keys decide what the agent may do without asking. So existing connections get new controls without reconnecting, and a key may be a name Gamut defines. Pick the **key model** per provider:
@@ -71,6 +82,7 @@ Read `matchProvider()` in `scope-matcher.ts` once; these are its rules.
    ```bash
    npx tsx scripts/permission-maps/assemble.ts <slug> [...more]
    npx vitest run src/shared/lib/proxy/ src/shared/lib/tools/bash/service-call.test.ts
+   npm run check:permission-maps
    npm run typecheck
    ```
    To change a map later, edit `scope-maps.ts` / `scope-metadata.ts` / `scope-map-probes.ts` directly, or edit the spec and re-assemble — the assembler replaces the provider's blocks in place.
