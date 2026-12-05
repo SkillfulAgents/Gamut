@@ -1,6 +1,7 @@
 import { TOOLKIT_ALLOWED_HOSTS, isHostAllowed } from '@shared/lib/proxy/allowed-hosts'
 import { SCOPE_MAPS } from '@shared/lib/proxy/scope-maps'
 import { getProviderDisplayName } from '@shared/lib/account-providers/service-catalog'
+import { SERVICE_DEFINITIONS } from '@shared/lib/connection-catalog/service-definitions'
 
 /** Built-in platform services, named by capability unless the brand is the subject. */
 const BUILT_IN_SERVICES = {
@@ -43,7 +44,15 @@ function toolkitFor(host: string, path: string): string | null {
     const basePath = SCOPE_MAPS[toolkit]?.basePath
     return !!basePath && basePath !== '/' && (path === basePath || path.startsWith(`${basePath}/`))
   })
-  return byPath.length === 1 ? byPath[0] : null
+  if (byPath.length === 1) return byPath[0]
+  return serviceAccount(byPath.length > 0 ? byPath : byHost)
+}
+
+/** A bot account calls its service's API (Slack Bot on slack.com): the tie names the service's own account. */
+function serviceAccount(toolkits: string[]): string | null {
+  if (toolkits.length < 2) return null
+  const service = SERVICE_DEFINITIONS.find((definition) => toolkits.every((toolkit) => definition.accounts?.includes(toolkit)))
+  return service && toolkits.includes(service.service) ? service.service : null
 }
 
 /**

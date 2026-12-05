@@ -76,3 +76,6 @@ perf-results.txt
 
 # Wrangler's local state
 .wrangler/
+
+# permission-map specs staged by the backfill (scripts/permission-maps/)
+scripts/.permission-specs/
