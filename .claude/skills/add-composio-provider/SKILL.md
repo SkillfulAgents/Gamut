@@ -43,36 +43,13 @@ googleslides: ['slides.googleapis.com', 'www.googleapis.com'],
 ### 4. `src/shared/lib/proxy/allowed-hosts.test.ts`
 Add the slug to the `expectedToolkits` array in the "has entries for all expected toolkits" test, so we don't silently drop providers from the allowlist.
 
-### 5. `src/shared/lib/proxy/scope-maps.ts`
-Add an entry mapping HTTP method + path patterns → sufficient OAuth scopes. The proxy uses this to compute which scope a request needs, and the scope-policy editor uses `allScopes` for the consent UI.
-```ts
-"googleslides": {
-  provider: "googleslides",
-  apiHost: "slides.googleapis.com",
-  basePath: "",
-  allScopes: ["drive", "drive.file", "drive.readonly", "presentations", "presentations.readonly"],
-  scopeMap: [
-    { method: "POST", pathPattern: "/v1/presentations", sufficientScopes: ["drive", "drive.file", "presentations"], description: "Creates a blank presentation..." },
-    // … one entry per endpoint we expect agents to hit
-  ],
-},
-```
-Pull endpoint paths + scope requirements from the provider's REST reference (e.g. `developers.google.com/workspace/slides/api/reference/rest/v1/...`).
+### 5–6. Permission map: `scope-maps.ts`, `scope-metadata.ts`, `scope-map-probes.ts`
+Follow the **`permission-maps`** skill (`.claude/skills/permission-maps/SKILL.md`). It researches the provider's scopes and endpoints, writes a spec, validates it against the real matcher, and assembles three entries:
+- `src/shared/lib/proxy/scope-maps.ts` — method + path pattern → the keys that govern the call. The proxy uses it to decide which policy applies; the permissions editor lists its `allScopes`.
+- `src/shared/lib/proxy/scope-metadata.ts` — a description and a `read` / `write` / `destructive` label for **every** key in `allScopes` (`scope-metadata.test.ts` enforces the 1:1 match).
+- `src/shared/lib/proxy/scope-map-probes.ts` — requests the map must classify, run by `scope-map-probes.test.ts`.
 
-### 6. `src/shared/lib/proxy/scope-descriptions.ts`
-Add an entry to `SCOPE_DESCRIPTIONS` with end-user-friendly text for **every** scope listed in `allScopes` from step 5. The structural test (`scope-descriptions.test.ts`) enforces a 1:1 match — both directions:
-- every scope in `allScopes` has a description here
-- no description keys reference scopes outside `allScopes`
-
-```ts
-"googleslides": {
-  "drive": "See, edit, create, and delete all of your Google Drive files",
-  "drive.file": "...",
-  "drive.readonly": "...",
-  "presentations": "See, edit, create, and delete all your Google Slides presentations",
-  "presentations.readonly": "View your Google Slides presentations",
-},
-```
+Without a map the account works, but its permissions editor offers only an account-wide default.
 
 ### 7. Agent discovery (no file)
 The agent's `search_connection_options` tool reads `SUPPORTED_PROVIDERS` from the host, so the entry from step 1 (with its `category`) is all it needs. If the service also has a remote MCP server or an agent integration under a different slug, or one way in should be preferred over another, add it to `src/shared/lib/connection-catalog/service-definitions.ts`.
@@ -106,11 +83,11 @@ npx eslint 'src/shared/lib/composio/**/*.ts' 'src/shared/lib/proxy/**/*.ts' 'scr
 npx vitest run src/shared/lib/proxy/
 ```
 
-The proxy test suite includes the structural contract tests on `SCOPE_DESCRIPTIONS` ↔ `SCOPE_MAPS` and the toolkit-allowlist coverage check — both will fail loudly if any of steps 4 / 5 / 6 are out of sync.
+The proxy test suite includes the structural contract tests on `SCOPE_METADATA` ↔ `SCOPE_MAPS`, the probe tests, and the toolkit-allowlist coverage check — they fail loudly if any of steps 4 / 5 / 6 are out of sync.
 
 ## Sanity checklist
 
 Before reporting done, confirm `git status` shows:
-- 9 modified `.ts` / `.tsx` / `.md` files (steps 1–9)
+- 10 modified `.ts` / `.tsx` / `.md` files (steps 1–9, with steps 5–6 touching three files)
 - 1 new `.svg` file under `src/renderer/public/service-icons/`
 - **no other SVGs touched** — if you see them, you accidentally ran the full icon-download script; `git restore src/renderer/public/service-icons/` and redo step 10 manually.
