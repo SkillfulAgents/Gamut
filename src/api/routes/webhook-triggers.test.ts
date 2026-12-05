@@ -79,6 +79,7 @@ const trigger: WebhookTrigger = {
   lastFiredAt: null,
   fireCount: 0,
   lastSessionId: null,
+  decisionCheck: true,
   createdBySessionId: null,
   createdByUserId: 'owner-private-id',
   mintedByMemberId: 'sub_member-private-id',

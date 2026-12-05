@@ -155,6 +155,30 @@ export const webhookEnvelopeSchema = z
 export type WebhookEnvelope = z.infer<typeof webhookEnvelopeSchema>
 
 /**
+ * The body a person would recognize: the HTTP body for a custom endpoint
+ * (its headers can carry signatures, so they are left out), the event
+ * payload for a Composio trigger.
+ */
+export function readableEventBody(event: { type: string; payload: unknown }): unknown {
+  if (event.type !== CUSTOM_WEBHOOK_TRIGGER_TYPE) return event.payload
+  const envelope = webhookEnvelopeSchema.safeParse(event.payload)
+  if (!envelope.success || envelope.data.body === undefined) return null
+  const { body, body_encoding } = envelope.data
+  if (body_encoding === 'base64') return body
+  try {
+    return JSON.parse(body)
+  } catch {
+    return body
+  }
+}
+
+/** The readable bodies of a delivery as pretty JSON: one body alone, several as a list. */
+export function readableEventBodiesText(events: readonly { type: string; payload: unknown }[]): string {
+  const bodies = events.map(readableEventBody)
+  return JSON.stringify(bodies.length === 1 ? bodies[0] : bodies, null, 2) ?? 'null'
+}
+
+/**
  * One stored delivery as the proxy's inspection route returns it
  * (GET /v1/webhook-endpoints/{id}/events). Bodies are previews (capped
  * proxy-side); lenient so proxy evolution never breaks inspection.

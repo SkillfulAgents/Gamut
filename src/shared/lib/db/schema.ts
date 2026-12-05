@@ -1103,6 +1103,9 @@ export const webhookTriggers = sqliteTable('webhook_triggers', {
   fireCount: integer('fire_count').notNull().default(0),
   lastSessionId: text('last_session_id'),
 
+  // Before each run, ask the decision model whether the event needs the agent.
+  decisionCheck: integer('decision_check', { mode: 'boolean' }).notNull().default(true),
+
   // Ownership
   createdBySessionId: text('created_by_session_id'),
   createdByUserId: text('created_by_user_id'),
@@ -1121,6 +1124,18 @@ export const webhookTriggers = sqliteTable('webhook_triggers', {
   agentSlugIdx: index('webhook_triggers_agent_slug_idx').on(table.agentSlug),
   statusIdx: index('webhook_triggers_status_idx').on(table.status),
   composioTriggerIdx: index('webhook_triggers_composio_idx').on(table.composioTriggerId),
+}))
+
+// Webhook trigger runs the decision check skipped, with the events as
+// delivered, so a person can see what did not run and run it after all.
+export const webhookTriggerSkips = sqliteTable('webhook_trigger_skips', {
+  id: text('id').primaryKey(),
+  triggerId: text('trigger_id').notNull().references(() => webhookTriggers.id, { onDelete: 'cascade' }),
+  skippedAt: integer('skipped_at', { mode: 'timestamp_ms' }).notNull(),
+  // JSON of the skipped relay events.
+  events: text('events').notNull(),
+}, (table) => ({
+  triggerSkippedAtIdx: index('webhook_trigger_skips_trigger_skipped_at_idx').on(table.triggerId, table.skippedAt),
 }))
 
 // Chat integrations - external messaging connections (Telegram, Slack, etc.)
@@ -1440,6 +1455,7 @@ export type XAgentPolicy = typeof xAgentPolicies.$inferSelect
 export type NewXAgentPolicy = typeof xAgentPolicies.$inferInsert
 export type WebhookTrigger = typeof webhookTriggers.$inferSelect
 export type NewWebhookTrigger = typeof webhookTriggers.$inferInsert
+export type WebhookTriggerSkip = typeof webhookTriggerSkips.$inferSelect
 export type ChatIntegration = typeof chatIntegrations.$inferSelect
 export type NewChatIntegration = typeof chatIntegrations.$inferInsert
 export type AgentIntegrationSession = typeof chatIntegrationSessions.$inferSelect

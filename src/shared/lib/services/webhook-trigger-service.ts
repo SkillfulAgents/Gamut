@@ -11,12 +11,14 @@ import { db } from '@shared/lib/db'
 import { changesOf } from '@shared/lib/db/batch'
 import {
   webhookTriggers,
+  webhookTriggerSkips,
   connectedAccounts,
   authAccount,
   type WebhookTrigger,
   type NewWebhookTrigger,
+  type WebhookTriggerSkip,
 } from '@shared/lib/db/schema'
-import { eq, and, inArray, isNotNull, sql, count, desc } from 'drizzle-orm'
+import { eq, and, inArray, isNotNull, lt, sql, count, desc } from 'drizzle-orm'
 import { captureException, captureMessage } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { trackServerEvent } from '../analytics/server-analytics'
@@ -440,6 +442,43 @@ export async function markTriggerFired(
     .where(eq(webhookTriggers.id, triggerId))
 }
 
+export async function recordTriggerSkip(triggerId: string, events: string): Promise<void> {
+  await db.insert(webhookTriggerSkips).values({
+    id: crypto.randomUUID(),
+    triggerId,
+    skippedAt: new Date(),
+    events,
+  })
+}
+
+/** Skipped runs of the agent's triggers from before `cutoff`, removed on the same schedule as old sessions. */
+export async function deleteTriggerSkipsBefore(agentSlug: string, cutoff: Date): Promise<void> {
+  const agentTriggerIds = db
+    .select({ id: webhookTriggers.id })
+    .from(webhookTriggers)
+    .where(eq(webhookTriggers.agentSlug, agentSlug))
+  await db
+    .delete(webhookTriggerSkips)
+    .where(and(inArray(webhookTriggerSkips.triggerId, agentTriggerIds), lt(webhookTriggerSkips.skippedAt, cutoff)))
+}
+
+export async function getTriggerSkip(skipId: string): Promise<WebhookTriggerSkip | null> {
+  const rows = await db.select().from(webhookTriggerSkips).where(eq(webhookTriggerSkips.id, skipId)).limit(1)
+  return rows[0] ?? null
+}
+
+export async function deleteTriggerSkip(skipId: string): Promise<void> {
+  await db.delete(webhookTriggerSkips).where(eq(webhookTriggerSkips.id, skipId))
+}
+
+export async function listTriggerSkips(triggerId: string): Promise<WebhookTriggerSkip[]> {
+  return db
+    .select()
+    .from(webhookTriggerSkips)
+    .where(eq(webhookTriggerSkips.triggerId, triggerId))
+    .orderBy(desc(webhookTriggerSkips.skippedAt))
+}
+
 export async function markTriggerFailed(triggerId: string, _error: string): Promise<void> {
   await db
     .update(webhookTriggers)
@@ -707,6 +746,21 @@ export async function updateWebhookTriggerRuntimeOptions(
   const result = await db
     .update(webhookTriggers)
     .set(updates)
+    .where(eq(webhookTriggers.id, triggerId))
+
+  return changesOf(result) > 0
+}
+
+export async function updateWebhookTriggerDecisionCheck(
+  triggerId: string,
+  decisionCheck: boolean,
+): Promise<boolean> {
+  const trigger = await getWebhookTrigger(triggerId)
+  if (!trigger || trigger.status === 'cancelled') return false
+
+  const result = await db
+    .update(webhookTriggers)
+    .set({ decisionCheck })
     .where(eq(webhookTriggers.id, triggerId))
 
   return changesOf(result) > 0
