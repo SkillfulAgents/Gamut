@@ -94,13 +94,14 @@ export class BrowserbaseProvider extends BrowserbaseHostProvider {
 
   /** A recorded session while it runs: a fresh debug browser URL for the CDP connection. */
   private async connectTo(sessionId: string, apiKey: string): Promise<RecordedSessionState<CloudConnection>> {
-    let status: string
+    let session: BrowserbaseSession | null
     try {
-      status = (await this.fetchSession(sessionId, apiKey)).status
+      session = await this.fetchSession(sessionId, apiKey)
     } catch {
       return { state: 'unknown' }
     }
-    const state = browserbaseSessionState(status)
+    if (!session) return { state: 'ended' }
+    const state = browserbaseSessionState(session.status)
     if (state !== 'running') return { state }
     const debugUrl = await this.getDebugBrowserUrl(sessionId, apiKey)
     return debugUrl ? { state: 'running', connection: { cdpUrl: debugUrl, watchable: true } } : { state: 'unknown' }
@@ -267,11 +268,13 @@ export class BrowserbaseProvider extends BrowserbaseHostProvider {
     }
   }
 
-  private async fetchSession(sessionId: string, apiKey: string): Promise<BrowserbaseSession> {
+  /** The session, or null when the account has none by that id (another account's, or one Browserbase no longer keeps). */
+  private async fetchSession(sessionId: string, apiKey: string): Promise<BrowserbaseSession | null> {
     const response = await fetch(`${BROWSERBASE_API_BASE}/sessions/${sessionId}`, {
       headers: { 'X-BB-API-Key': apiKey },
     })
 
+    if (response.status === 404) return null
     if (!response.ok) {
       throw new Error(`Failed to get session: ${response.status}`)
     }

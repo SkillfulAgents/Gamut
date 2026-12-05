@@ -58,6 +58,7 @@ export class CdpConnection {
   private readonly children = new Map<string, string>()
   private readonly childWaiters = new Map<string, Array<(sessionId: string) => void>>()
   private readonly listeners = new Set<(event: CdpEvent) => void>()
+  private readonly closeListeners = new Set<() => void>()
   private closed = false
   /** The page's session, or undefined when the socket is the page's own. */
   pageSession: string | undefined
@@ -71,7 +72,11 @@ export class CdpConnection {
     ws.on('message', (raw) => this.onMessage(raw.toString()))
     // Closed from the other end: later calls fail at once instead of each
     // waiting out its timeout on a socket that drops what it is sent.
-    ws.on('close', () => { this.closed = true; this.failAll('CDP connection closed') })
+    ws.on('close', () => {
+      this.closed = true
+      this.failAll('CDP connection closed')
+      this.notifyClosed()
+    })
     ws.on('error', () => this.failAll('CDP connection failed'))
   }
 
@@ -136,6 +141,18 @@ export class CdpConnection {
     return () => { this.listeners.delete(listener) }
   }
 
+  /** Call `listener` once when the socket goes, closed by either end; returns the unsubscribe. */
+  onClose(listener: () => void): () => void {
+    this.closeListeners.add(listener)
+    return () => { this.closeListeners.delete(listener) }
+  }
+
+  private notifyClosed(): void {
+    const listeners = [...this.closeListeners]
+    this.closeListeners.clear()
+    for (const listener of listeners) listener()
+  }
+
   /** The session of an out-of-process frame that has already attached. */
   knownChild(frameId: string): string | undefined {
     return this.children.get(frameId)
@@ -162,6 +179,7 @@ export class CdpConnection {
     this.closed = true
     this.failAll('CDP connection closed')
     this.ws.close()
+    this.notifyClosed()
     afterClose?.()
   }
 

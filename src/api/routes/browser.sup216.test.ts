@@ -32,7 +32,6 @@ const mockProvider = {
 const mockGetActiveProvider = vi.fn<() => typeof mockProvider | null>(() => mockProvider)
 vi.mock('../../main/host-browser', () => ({
   getActiveProvider: () => mockGetActiveProvider(),
-  setOnExternalClose: vi.fn(),
 }))
 
 vi.mock('@shared/lib/config/settings', () => ({

@@ -80,15 +80,3 @@ export async function stopAllProviders(): Promise<void> {
     tabtenderProvider.stopAll(),
   ])
 }
-
-/**
- * Wire up the onExternalClose callback on all providers that support it.
- */
-export function setOnExternalClose(callback: (instanceId: string) => void): void {
-  chromeProvider.onExternalClose = callback
-  // The cloud providers don't fire external close events, but wire up for consistency
-  browserbaseProvider.onExternalClose = callback
-  platformBrowserProvider.onExternalClose = callback
-  steelProvider.onExternalClose = callback
-  tabtenderProvider.onExternalClose = callback
-}

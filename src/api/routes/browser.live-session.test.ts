@@ -52,13 +52,13 @@ vi.mock('../../main/host-browser/google-passkey-recovery', () => ({
 }))
 // Not under test, and their imports reach for this machine's Chrome and other accounts.
 vi.mock('../../main/host-browser/chrome-provider', () => ({
-  ChromeProvider: class { id = 'chrome'; name = 'Chrome'; onExternalClose = null; isRunning = () => false; stop = async () => {}; stopAll = async () => {} },
+  ChromeProvider: class { id = 'chrome'; name = 'Chrome'; isRunning = () => false; stop = async () => {}; stopAll = async () => {} },
 }))
 vi.mock('../../main/host-browser/steel-provider', () => ({
-  SteelProvider: class { id = 'steel'; name = 'Steel'; onExternalClose = null; isRunning = () => false; stop = async () => {}; stopAll = async () => {} },
+  SteelProvider: class { id = 'steel'; name = 'Steel'; isRunning = () => false; stop = async () => {}; stopAll = async () => {} },
 }))
 vi.mock('../../main/host-browser/tabtender-provider', () => ({
-  TabtenderProvider: class { id = 'tabtender'; name = 'Tab Tender'; onExternalClose = null; isRunning = () => false; stop = async () => {}; stopAll = async () => {} },
+  TabtenderProvider: class { id = 'tabtender'; name = 'Tab Tender'; isRunning = () => false; stop = async () => {}; stopAll = async () => {} },
 }))
 
 vi.mock('@shared/lib/container/container-host', async () => {

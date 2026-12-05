@@ -91,10 +91,7 @@ import {
   unsupportedBuiltinCommands,
   withPushedCommandNames,
 } from './slash-commands';
-
-// Prefix for system-injected user messages that should be hidden in the UI.
-// Keep in sync with SYSTEM_MESSAGE_PREFIX in src/shared/lib/utils/system-message.ts
-const SYSTEM_MESSAGE_PREFIX = '[SYSTEM] ';
+import { SYSTEM_MESSAGE_PREFIX } from './system-message';
 
 // Upper bound on how long a message waits for freshly (re)connected remote MCP
 // servers to finish their handshake. Comfortably inside the 5-minute interactive

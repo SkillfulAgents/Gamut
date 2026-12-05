@@ -16,7 +16,7 @@ import {
 } from '../browser-location'
 import { hostAuthHeaders } from '../host-auth'
 import { tabManager } from '../tab-manager'
-import { browserSessionOf } from '../browser-state'
+import { browserLossCheck, browserSessionOf } from '../browser-state'
 import { formatUrlDigest, formatUrlDigestBrief, formatFillReadback, formatScrollDigest, type UrlDigest, type ScrollInfo } from '../browser-digest'
 import { parseObservation, EMPTY_OBSERVATION } from '../page-observer'
 import { landedElsewhere, pageWarnings } from '../page-status'
@@ -93,7 +93,25 @@ export function createBrowserTools(getSessionId: () => string | null) {
     return session ? tabManager.formatTabWarning(session.tabCount) : ''
   }
 
+  /**
+   * One browser call. After a call that failed, whether the browser went away
+   * under it is settled before the call answers (/browser/call-failed). A
+   * browser that went has been closed by then, and this session has been told
+   * in its transcript (browser-loss.ts), which the agent reads with the result.
+   */
   async function browserFetch(
+    endpoint: string,
+    body: Record<string, unknown>
+  ): Promise<{ success: boolean; data?: unknown; error?: string }> {
+    const result = await post(endpoint, body)
+    const sessionId = getSessionId()
+    if (!result.success && endpoint !== 'close' && sessionId !== null && (browserSessionOf(sessionId) !== null || browserLossCheck() !== null)) {
+      await post('call-failed', {})
+    }
+    return result
+  }
+
+  async function post(
     endpoint: string,
     body: Record<string, unknown>
   ): Promise<{ success: boolean; data?: unknown; error?: string }> {

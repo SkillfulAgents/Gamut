@@ -77,13 +77,14 @@ export class PlatformBrowserProvider extends BrowserbaseHostProvider {
 
   /** A recorded session while it runs: a fresh debug browser URL for the CDP connection. */
   private async connectTo(sessionId: string, token: string): Promise<RecordedSessionState<CloudConnection>> {
-    let status: string
+    let session: BrowserbaseSession | null
     try {
-      status = (await this.fetchSession(sessionId, token)).status
+      session = await this.fetchSession(sessionId, token)
     } catch {
       return { state: 'unknown' }
     }
-    const state = browserbaseSessionState(status)
+    if (!session) return { state: 'ended' }
+    const state = browserbaseSessionState(session.status)
     if (state !== 'running') return { state }
     const debugUrl = await this.getDebugBrowserUrl(sessionId, token)
     return debugUrl ? { state: 'running', connection: { cdpUrl: debugUrl, watchable: true } } : { state: 'unknown' }
@@ -246,11 +247,16 @@ export class PlatformBrowserProvider extends BrowserbaseHostProvider {
     }
   }
 
-  private async fetchSession(sessionId: string, token: string): Promise<BrowserbaseSession> {
+  /**
+   * The session, or null when the proxy has none by that id: it answers 404
+   * for a session once it has ended (measured 2026-12-04, a released one).
+   */
+  private async fetchSession(sessionId: string, token: string): Promise<BrowserbaseSession | null> {
     const response = await fetch(`${this.proxyBase()}/sessions/${sessionId}`, {
       headers: this.authHeaders(token),
     })
 
+    if (response.status === 404) return null
     if (!response.ok) {
       throw new Error(`Failed to get session: ${response.status}`)
     }
