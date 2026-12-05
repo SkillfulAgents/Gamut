@@ -127,6 +127,6 @@ export type NotMountedReason =
 export interface NotMountedVolume {
   name: string
   reason: NotMountedReason
-  /** The drive, when the host judged it. Reasons from inside the container change only at a restart. */
+  /** The drive, when the host judged it. Reasons from inside the container change at a restart or a drive sync. */
   driveId?: string
 }

@@ -41,19 +41,16 @@ vi.mock('@shared/lib/services/mount-service', async (original) => {
     return actual.getMounts(slug)
   } }
 })
-// Agents as the container sees them: a running one is marked stale, a stopped one is left alone.
-const containers = vi.hoisted(() => ({ running: new Set<string>(), starting: new Set<string>(), stale: new Set<string>(), calls: [] as string[] }))
+// Agents as the container sees them: a running one syncs its drives, a stopped one is left alone.
+const containers = vi.hoisted(() => ({ running: new Set<string>(), starting: new Set<string>(), synced: new Set<string>(), calls: [] as string[] }))
 vi.mock('@shared/lib/agent-actor/agent-catalog', () => ({
   isAgentRegistryInitialized: () => false,
   agents: {
     require: (slug: string) => ({
       container: {
-        invalidate: async (options?: { restart?: boolean }) => {
+        syncDrives: async () => {
           containers.calls.push(slug)
-          if (options?.restart) throw new Error('a drive change never restarts an agent itself')
-          if (!containers.running.has(slug)) return 'not-running'
-          containers.stale.add(slug)
-          return 'marked-stale'
+          if (containers.running.has(slug)) containers.synced.add(slug)
         },
       },
     }),
@@ -82,7 +79,7 @@ beforeEach(async () => {
   handle = await createTestDatabase()
   containers.running.clear()
   containers.starting.clear()
-  containers.stale.clear()
+  containers.synced.clear()
   containers.calls.length = 0
   feed.publish.mockClear()
   running.read.mockClear()
@@ -129,7 +126,7 @@ describe('volume definition API', () => {
     feed.publish.mockClear()
     expect((await request(`/${id}`, 'PATCH', { visibility: 'private' }, 'admin')).status).toBe(200)
     expect(feed.publish.mock.calls).toEqual([[{ type: 'volume_attention_changed', accessChanged: true }]])
-    expect(containers.stale.size).toBe(0)
+    expect(containers.synced.size).toBe(0)
     expect(await (await request('', 'GET', undefined, 'bob')).json()).toEqual([])
     expect(await (await request('', 'GET', undefined, 'alice')).json()).toMatchObject([{ id, visibility: 'private', canManage: true, attachmentCount: 1 }])
   })
@@ -206,14 +203,14 @@ describe('volume definition API', () => {
     expect((await request(`/${id}/reconnect`, 'POST', { path: folder, name: 'x' })).status).toBe(400)
     expect((await request(`/${id}/reconnect`, 'POST', { path: 7 })).status).toBe(400)
   })
-  it('marks the running agents that have the drive stale once its folder is chosen again, and only then', async () => {
+  it('syncs the running agents that have the drive once its folder is chosen again, and only then', async () => {
     await handle.db.insert(agents).values(['stopped', 'other'].map(slug => ({ slug, name: slug, createdAt: new Date() }))).run()
     const { id } = await (await request('', 'POST', input())).json()
     await attachMount('agent', id, { userId: 'alice', admin: false })
     await attachMount('stopped', id, { userId: 'alice', admin: false })
     containers.running = new Set(['agent', 'other'])
 
-    // A refused pick changes nothing, so no agent is told to restart.
+    // A refused pick changes nothing, so no agent is synced.
     expect((await request(`/${id}/reconnect`, 'POST', { path: folder }, 'bob')).status).toBe(404)
     const other = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'volume-api-other-')))
     try {
@@ -225,9 +222,9 @@ describe('volume definition API', () => {
 
     expect((await request(`/${id}/reconnect`, 'POST', { path: folder })).status).toBe(200)
     expect(containers.calls).toEqual(['agent'])
-    expect([...containers.stale]).toEqual(['agent'])
+    expect([...containers.synced]).toEqual(['agent'])
   })
-  it('marks every running agent stale for a global drive, attached or not', async () => {
+  it('syncs every running agent for a global drive, attached or not', async () => {
     await handle.db.insert(agents).values(['other', 'stopped'].map(slug => ({ slug, name: slug, createdAt: new Date() }))).run()
     const { id } = await (await request('', 'POST', { ...input(), visibility: 'public' }, 'admin')).json()
     expect((await request(`/${id}`, 'PATCH', { global: 'read' }, 'admin')).status).toBe(200)
@@ -235,9 +232,9 @@ describe('volume definition API', () => {
     containers.running = new Set(['agent', 'other'])
     expect((await request(`/${id}/reconnect`, 'POST', { path: folder }, 'admin')).status).toBe(200)
     expect(containers.calls.sort()).toEqual(['agent', 'other'])
-    expect([...containers.stale].sort()).toEqual(['agent', 'other'])
+    expect([...containers.synced].sort()).toEqual(['agent', 'other'])
   })
-  it('marks only the running agents whose drives a change alters, and tells every client', async () => {
+  it('syncs only the running agents whose drives a change alters, and tells every client', async () => {
     await handle.db.insert(agents).values({ slug: 'other', name: 'other', createdAt: new Date() }).run()
     const { id } = await (await request('', 'POST', { ...input(), visibility: 'public' }, 'admin')).json()
     await attachMount('agent', id, { userId: 'admin', admin: true })
@@ -250,32 +247,31 @@ describe('volume definition API', () => {
     expect((await request(`/${id}`, 'PATCH', { name: 'Notes', visibility: 'public' }, 'admin')).status).toBe(200)
     expect(containers.calls).toEqual([])
     expect((await request(`/${id}`, 'PATCH', { name: 'Team notes' }, 'admin')).status).toBe(200)
-    expect([...containers.stale]).toEqual(['agent'])
+    expect([...containers.synced]).toEqual(['agent'])
     expect(feed.publish.mock.calls).toEqual([
       [{ type: 'volume_attention_changed' }],
       [{ type: 'volume_attention_changed', accessChanged: true }],
       [{ type: 'volume_attention_changed' }],
-      [{ type: 'agent_updated', agentSlug: 'agent' }],
     ])
 
     // Its own attachment gives `agent` the same mount whether or not the drive is global.
-    containers.stale.clear()
+    containers.synced.clear()
     expect((await request(`/${id}`, 'PATCH', { global: 'read' }, 'admin')).status).toBe(200)
-    expect([...containers.stale]).toEqual(['other'])
-    containers.stale.clear()
+    expect([...containers.synced]).toEqual(['other'])
+    containers.synced.clear()
     expect((await request(`/${id}`, 'PATCH', { name: 'Shared notes' }, 'admin')).status).toBe(200)
-    expect([...containers.stale].sort()).toEqual(['agent', 'other'])
-    containers.stale.clear()
+    expect([...containers.synced].sort()).toEqual(['agent', 'other'])
+    containers.synced.clear()
     expect((await request(`/${id}`, 'PATCH', { global: null }, 'admin')).status).toBe(200)
-    expect([...containers.stale]).toEqual(['other'])
+    expect([...containers.synced]).toEqual(['other'])
   })
-  it('marks every running agent stale when a global drive is deleted', async () => {
+  it('syncs every running agent when a global drive is deleted', async () => {
     await handle.db.insert(agents).values({ slug: 'stopped', name: 'stopped', createdAt: new Date() }).run()
     const { id } = await (await request('', 'POST', { ...input(), visibility: 'public' }, 'admin')).json()
     expect((await request(`/${id}`, 'PATCH', { global: 'read' }, 'admin')).status).toBe(200)
     containers.running = new Set(['agent'])
     expect((await request(`/${id}`, 'DELETE', undefined, 'admin')).status).toBe(200)
-    expect([...containers.stale]).toEqual(['agent'])
+    expect([...containers.synced]).toEqual(['agent'])
     expect(containers.calls).toEqual(['agent'])
   })
 })
@@ -412,15 +408,15 @@ describe('changeDrives', () => {
       containers.running.clear()
     }
     await readsDuringChange('Notes')
-    expect(containers.stale.size).toBe(0)
+    expect(containers.synced.size).toBe(0)
     await readsDuringChange('Renamed')
-    expect([...containers.stale]).toEqual(['agent'])
+    expect([...containers.synced]).toEqual(['agent'])
   })
-  it('marks a start that begins during the change, since its drive read is unknown', async () => {
+  it('syncs a start that begins during the change, since its drive read is unknown', async () => {
     await changeDrives(async () => { containers.running.add('agent') })
-    expect([...containers.stale]).toEqual(['agent'])
+    expect([...containers.synced]).toEqual(['agent'])
   })
-  it('marks nothing when the change is refused', async () => {
+  it('syncs nothing when the change is refused', async () => {
     containers.running = new Set(['agent'])
     await expect(changeDrives(() => Promise.reject(new Error('conflict')))).rejects.toThrow('conflict')
     expect(containers.calls).toEqual([])
@@ -432,24 +428,24 @@ describe('changeDrives', () => {
     expect((await request(`/${id}`, 'PATCH', { global: 'read' }, 'admin')).status).toBe(200)
     containers.running = new Set(['agent', 'other'])
     for (const [failBefore, name] of [[true, 'Renamed'], [false, 'Renamed again']] as const) {
-      containers.stale.clear()
+      containers.synced.clear()
       if (failBefore) reads.fail = 'agent'
       await changeDrives(async () => {
         await updateVolumeDefinition(id, { name }, { userId: 'admin', admin: true })
         if (!failBefore) reads.fail = 'agent'
       })
-      expect([...containers.stale]).toEqual(['other'])
+      expect([...containers.synced]).toEqual(['other'])
     }
   })
   it('tells every window about an agent\'s own drive change, running or not', async () => {
     await afterMountChange('agent')
     expect(feed.publish.mock.calls).toEqual([[{ type: 'volume_attention_changed' }]])
-    expect(containers.stale.size).toBe(0)
+    expect(containers.synced.size).toBe(0)
   })
 })
 
 describe('turning Team Brain off', () => {
-  it('marks the running agents that lose the drive, never the Team Brain agent that keeps it', async () => {
+  it('syncs the running agents that lose the drive, never the Team Brain agent that keeps it', async () => {
     await handle.db.insert(agents).values(['brain', 'reader', 'other'].map(slug => ({ slug, name: slug, createdAt: new Date() }))).run()
     const { id } = await (await request('', 'POST', { ...input(), visibility: 'public' }, 'admin')).json()
     await attachMount('brain', id, { userId: 'admin', admin: true })
@@ -458,6 +454,6 @@ describe('turning Team Brain off', () => {
     containers.running = new Set(['brain', 'reader', 'other'])
 
     await changeDrives(() => releaseVolume(id, 'brain'))
-    expect([...containers.stale].sort()).toEqual(['other', 'reader'])
+    expect([...containers.synced].sort()).toEqual(['other', 'reader'])
   })
 })

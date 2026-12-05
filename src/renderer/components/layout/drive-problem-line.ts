@@ -4,14 +4,14 @@ import type { NotMountedVolume } from '@shared/lib/types/mount'
 export function driveProblemLine({ name, reason }: NotMountedVolume): { text: string; restart: boolean } {
   switch (reason) {
     case 'ready after a restart':
-      return { text: `${name} is back. Restart the agent to mount it.`, restart: true }
+      return { text: `${name} is back. Mounting it now.`, restart: false }
     case 'unreadable':
     case 'failed in the agent':
     case 'not confirmed':
     case 'start failed with folders':
       return { text: `${name} didn't mount. Restart to try again.`, restart: true }
     case 'not accessible':
-      return { text: `${name} can't be reached. Check its account or folder access, then restart.`, restart: false }
+      return { text: `${name} can't be reached. Check its account or folder access.`, restart: false }
     case 'not found':
       return { text: `${name}'s folder no longer exists.`, restart: false }
     case 'pick the folder again':
@@ -23,6 +23,6 @@ export function driveProblemLine({ name, reason }: NotMountedVolume): { text: st
     default:
       // A first copy still running or failed. A reason added later fails to compile here until it has a line.
       reason satisfies 'preparing' | `preparing: ${string}`
-      return { text: `${name} is still copying. It mounts after a restart once it's ready.`, restart: false }
+      return { text: `${name} is still copying. It mounts once it's ready.`, restart: false }
   }
 }

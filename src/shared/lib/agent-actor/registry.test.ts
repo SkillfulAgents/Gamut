@@ -893,20 +893,14 @@ describe('createAgentRegistry', () => {
   })
 
   describe('a read → decide → write is one op', () => {
-    it('container.invalidate marks a container holding its drives stale, restarts a running one when asked, and leaves the rest', async () => {
+    it('container.invalidate marks a container holding its drives stale and leaves the rest', async () => {
       const actor = createAgentRegistry(fake.deps).get('a')
       const runtime = fake.containerHost.runtime('a')
       expect(await actor.container.invalidate()).toBe('marked-stale')
       expect(runtime.markStale).toHaveBeenCalledOnce()
-      expect(await actor.container.invalidate({ restart: true })).toBe('restarted')
-      expect(runtime.restartContainer).toHaveBeenCalledOnce()
-      // A start past its drive read comes up stale rather than being torn down.
-      runtime.isStarting.mockReturnValue(true)
-      expect(await actor.container.invalidate({ restart: true })).toBe('marked-stale')
-      expect(runtime.restartContainer).toHaveBeenCalledOnce()
       runtime.holdsDrives.mockReturnValue(false)
-      expect(await actor.container.invalidate({ restart: true })).toBe('not-running')
-      expect(runtime.restartContainer).toHaveBeenCalledOnce()
+      expect(await actor.container.invalidate()).toBe('not-running')
+      expect(runtime.markStale).toHaveBeenCalledOnce()
     })
 
     it('inputs.register unlessRecentlyResolved does not park again a request just decided', async () => {

@@ -242,6 +242,7 @@ const mockClientWarmSession = vi.fn()
 const mockClientGetSession = vi.fn(async (..._args: unknown[]): Promise<unknown> => null)
 const mockGetCachedInfo = vi.fn(() => ({ status: 'running', port: 8080 }))
 const mockRestartContainer = vi.fn()
+const mockSyncDrives = vi.fn(async (..._args: unknown[]) => {})
 // The actor reaches the client through getClient after start(), so the
 // create-session fake lives here rather than on ensureRunning's resolved value.
 const mockClientCreateSession = vi.fn()
@@ -267,6 +268,7 @@ vi.mock('@shared/lib/container/container-host', async () => {
     ensureRunning: (...args: unknown[]) => mockEnsureRunning(...args),
     getCachedInfo: () => mockGetCachedInfo(),
     restartContainer: (...args: unknown[]) => mockRestartContainer(...args),
+    syncDrives: (...args: unknown[]) => mockSyncDrives(...args),
     removeClient: vi.fn(),
     clearClients: vi.fn(),
     keepAlive: (...args: unknown[]) => mockKeepAlive(...args),
@@ -503,9 +505,12 @@ vi.mock('@shared/lib/services/agent-service', () => ({
 // ResolveAgent() resolves the :id param through the agent catalog. Delegate to
 // the existing agentExists mock so the legacy 404-on-missing behavior is
 // preserved: returns the slug verbatim when it "exists", else null.
+// The agents a drive change reaches: the ones a test names here.
+const holdingDrives = vi.hoisted(() => new Set<string>())
 vi.mock('@shared/lib/agent-actor/agent-catalog', () => ({
   agents: {
     require: async (slug: string) => agentRegistry.get(slug),
+    list: async () => [...holdingDrives].map((slug) => agentRegistry.get(slug)),
     resolve: async (slug: string) => ((await mockAgentExists(slug)) ? slug : null),
   },
   identityFromInstructions: () => ({}),
@@ -560,6 +565,7 @@ vi.mock('@shared/lib/services/mount-service', () => ({
   addMount: vi.fn(),
   attachMount: vi.fn(async () => ({ id: 'm1', volumeId: 'v1', volumeName: 'code' })),
   removeMount: vi.fn(async () => true),
+  getMounts: vi.fn(async () => [{ id: 'm1', volumeId: 'v1' }]),
   setMountReadOnly: vi.fn(async () => true),
   volumeSummary: () => ({ type: 'local', name: 'code' }),
   resolveMountPath: vi.fn(async () => null),
@@ -12804,30 +12810,31 @@ describe('files in the agent\'s drives, by mount path', () => {
 
 describe('drive changes on a running agent', () => {
   const changes = [
-    ['attach', (app: Hono, slug: string, restart?: boolean) => postJson(app, `/api/agents/${slug}/mounts`, { volumeId: 'v1', ...(restart ? { restart } : {}) })],
+    ['attach', (app: Hono, slug: string) => postJson(app, `/api/agents/${slug}/mounts`, { volumeId: 'v1' })],
     ['read-only toggle', (app: Hono, slug: string) => patchJson(app, `/api/agents/${slug}/mounts/m1`, { readOnly: true })],
-    ['remove', (app: Hono, slug: string, restart?: boolean) => deleteReq(app, `/api/agents/${slug}/mounts/m1${restart ? '?restart=true' : ''}`)],
+    ['remove', (app: Hono, slug: string) => deleteReq(app, `/api/agents/${slug}/mounts/m1`)],
   ] as const
 
-  beforeEach(() => mockGetCachedInfo.mockReturnValue({ status: 'running', port: 8080 }))
-
-  it.each(changes)('%s marks a running agent stale', async (name, change) => {
-    const slug = `drives-running-${name}`
-    expect((await change(createApp(), slug)).ok).toBe(true)
-    expect((await agentRegistry.get(slug).live()).container.stale).toBe(true)
+  beforeEach(() => {
+    mockGetCachedInfo.mockReturnValue({ status: 'running', port: 8080 })
+    mockSyncDrives.mockClear()
+    holdingDrives.clear()
   })
 
-  it.each(changes)('%s leaves a stopped agent unmarked', async (name, change) => {
-    mockGetCachedInfo.mockReturnValue({ status: 'stopped', port: 0 })
-    const slug = `drives-stopped-${name}`
+  it.each(changes)('%s brings the agent its drives, with no restart', async (name, change) => {
+    const slug = `drives-running-${name}`
+    holdingDrives.add(slug)
     expect((await change(createApp(), slug)).ok).toBe(true)
+    expect(mockSyncDrives).toHaveBeenCalled()
+    expect(mockSyncDrives.mock.calls.every(([agent]) => agent === slug)).toBe(true)
+    expect(mockRestartContainer).not.toHaveBeenCalled()
     expect((await agentRegistry.get(slug).live()).container.stale).toBe(false)
   })
 
-  it('restarts instead of marking when the change asks for a restart', async () => {
-    expect((await changes[0][1](createApp(), 'drives-restart', true)).ok).toBe(true)
-    expect(mockRestartContainer).toHaveBeenCalledOnce()
-    expect((await agentRegistry.get('drives-restart').live()).container.stale).toBe(false)
+  it('takes an older client\'s restart flag and still restarts nothing', async () => {
+    expect((await postJson(createApp(), '/api/agents/drives-restart/mounts', { volumeId: 'v1', restart: true })).ok).toBe(true)
+    expect(mockSyncDrives).toHaveBeenCalledOnce()
+    expect(mockRestartContainer).not.toHaveBeenCalled()
   })
 
   it('adds a drive read-only when asked', async () => {
@@ -12835,10 +12842,10 @@ describe('drive changes on a running agent', () => {
     expect(attachMount).toHaveBeenLastCalledWith('drives-read-only', 'v1', expect.anything(), { readOnly: true })
   })
 
-  it('answers 404 to removing a drive the agent has no own copy of, and leaves it unmarked', async () => {
+  it('answers 404 to removing a drive the agent has no own copy of, and syncs nothing', async () => {
     vi.mocked(removeMount).mockResolvedValueOnce(false)
     expect((await changes[2][1](createApp(), 'drives-global')).status).toBe(404)
-    expect((await agentRegistry.get('drives-global').live()).container.stale).toBe(false)
+    expect(mockSyncDrives).not.toHaveBeenCalled()
   })
 })
 
