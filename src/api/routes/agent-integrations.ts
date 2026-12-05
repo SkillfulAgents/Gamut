@@ -30,7 +30,7 @@ import {
 } from '@shared/lib/services/chat-integration-access-service'
 import type { ChatAccessStatus } from '@shared/lib/services/chat-integration-access-service'
 import { listAgentIntegrationSessions, archiveAgentIntegrationSession, getAgentIntegrationSessionById, getAgentIntegrationSessionBySessionId, deleteAgentIntegrationSessionsByIntegration } from '@shared/lib/services/agent-integration-session-service'
-import { agentIntegrationManager } from '@shared/lib/agent-integrations/agent-integration-manager'
+import { integrationConnections } from '@shared/lib/agent-integrations/integration-connections'
 import { cleanupIntegrationResource } from '@shared/lib/agent-integrations/cleanup'
 import { listAgentIntegrationsHandler } from './agent-integration-list'
 import { assertIntegrationAvailable, decodeIcon, getIntegrationSetup, integrationSetupContext, prepareIntegrationSetup, testIntegrationCredentials, setupError } from '@shared/lib/agent-integrations/setup'
@@ -72,7 +72,7 @@ async function completeAuthorization(c: Context) {
     const installed = await getAgentIntegration(result.integrationId)
     if (installed?.provider !== c.req.param('provider')) throw new Error('Authorization belongs to another provider')
     if (installed) clearCompletedChannel(toPublicAgentIntegration(installed))
-    try { await agentIntegrationManager.resumeIntegration(result.integrationId) }
+    try { await integrationConnections().resumeIntegration(result.integrationId) }
     catch (error) {
       captureException(error, { tags: { component: 'agent-integration', operation: 'initial-connect' } })
       return c.html('<h1>Account authorized</h1><p>Event delivery is temporarily unavailable and will retry automatically. You can close this window and return to Gamut.</p>')
@@ -284,7 +284,7 @@ async function createIntegration(c: Parameters<MiddlewareHandler>[0]) {
 
     // Providers may require authorization before their runtime can connect.
     try {
-      if (!prepared.status || prepared.status === 'active') await agentIntegrationManager.addIntegration(id)
+      if (!prepared.status || prepared.status === 'active') await integrationConnections().addIntegration(id)
     } catch (err) {
       // Integration was created but failed to connect — update status to error
       const errMsg = err instanceof Error ? err.message : String(err)
@@ -299,7 +299,7 @@ async function createIntegration(c: Parameters<MiddlewareHandler>[0]) {
     // Outside the connect try/catch: a contact-card failure is cosmetic and must
     // never surface as a connect error. Not awaited either — the upload has its
     // own 30s timeout and setup must not block on it.
-    background(agentIntegrationManager.integrationCreated(id), { name: 'agent-integrations-route.integration-created' })
+    background(integrationConnections().integrationCreated(id), { name: 'agent-integrations-route.integration-created' })
 
     const integration = await getAgentIntegration(id)
     if (!integration) throw new Error('Agent integration disappeared after creation')
@@ -335,7 +335,7 @@ agentIntegrationsRouter.post('/:integrationId/authorize', IntegrationAgentRole('
     const result = await authorization.run(row, input, context)
     // Validation, credential lookup and attempt persistence may fail. Keep the
     // current account running until the provider has a usable authorization URL.
-    await agentIntegrationManager.pauseIntegration(row.id)
+    await integrationConnections().pauseIntegration(row.id)
     return c.json(result)
   } catch (error) {
     const failure = setupError(error)
@@ -379,15 +379,10 @@ agentIntegrationsRouter.post('/:integrationId/tools/:tool', IntegrationAgentRole
     const parsed = toolInvocationSchema.safeParse(await c.req.json().catch(() => ({})))
     if (!parsed.success) return c.json({ error: 'Invalid tool input' }, 400)
     if (integration.status === 'paused') return c.json({ error: 'This integration is paused' }, 409)
-    let connector = agentIntegrationManager.getConnector(integration.id)
-    if (!connector) {
-      try { await agentIntegrationManager.addIntegration(integration.id) } catch { /* reported by the manager */ }
-      connector = agentIntegrationManager.getConnector(integration.id)
-    }
-    if (!connector) return c.json({ error: 'This integration is not connected' }, 409)
-    const tool = connector.getTools({ integration, externalId: '' }).find(tool => tool.name === toolName)
-    if (!tool || (tool.exposure !== 'management' && tool.exposure !== 'both')) return c.json({ error: 'Unknown tool' }, 404)
-    const result = await tool.execute(parsed.data.input, { source: 'management', userId: getCurrentUserId(c) })
+    if (!await integrationConnections().ensureConnected(integration.id)) return c.json({ error: 'This integration is not connected' }, 409)
+    const tool = await integrationConnections().findTool(integration.id, toolName, { source: 'management', userId: getCurrentUserId(c) })
+    if (!tool) return c.json({ error: 'Unknown tool' }, 404)
+    const result = await tool.execute(parsed.data.input)
     return c.json({ result: result ?? null })
   } catch (error) {
     if (error instanceof z.ZodError) return c.json({ error: error.issues[0]?.message ?? 'Invalid tool input' }, 400)
@@ -434,15 +429,15 @@ agentIntegrationsRouter.patch('/:integrationId', IntegrationAgentRole('user'), R
 
     // Step 2: Handle lifecycle changes (pause/resume/reconnect)
     if (status === 'paused') {
-      await agentIntegrationManager.pauseIntegration(id)
+      await integrationConnections().pauseIntegration(id)
     } else if (status === 'active') {
-      await agentIntegrationManager.resumeIntegration(id)
+      await integrationConnections().resumeIntegration(id)
     } else if ((config !== undefined || settingsChange?.reconnect) && provisionedAppOf(integration.config)?.installed !== false) {
       // A provisioned app receives its credentials at installation. Until then, only save its settings.
-      await agentIntegrationManager.removeIntegration(id)
+      await integrationConnections().removeIntegration(id)
       if (integration.status !== 'paused') {
         try {
-          await agentIntegrationManager.addIntegration(id)
+          await integrationConnections().addIntegration(id)
         } catch (err) {
           // The change is saved either way; a connection it can't make yet
           // (e.g. a secret still to paste) is what the row's status reports.
@@ -502,7 +497,7 @@ agentIntegrationsRouter.patch('/:integrationId/require-approval', IntegrationAge
     // Secure-by-default: enabling approval must gate already-running sessions whose
     // chat is not explicitly allowed (previously-public conversations).
     if (requireApproval === true) {
-      await agentIntegrationManager.reconcileAccess(id)
+      await integrationConnections().reconcileAccess(id)
     }
     const updated = await getAgentIntegration(id)
     if (!updated) throw new Error('Agent integration disappeared after approval update')
@@ -549,7 +544,7 @@ agentIntegrationsRouter.post('/:integrationId/test', IntegrationAgentRole('user'
     }
 
     // Test by attempting to connect and immediately disconnect
-    const isConnected = agentIntegrationManager.isIntegrationConnected(integration.id)
+    const isConnected = await integrationConnections().isIntegrationConnected(integration.id)
     return c.json({ connected: isConnected, provider: integration.provider })
   } catch (error) {
     console.error('Failed to test agent integration:', error)
@@ -566,12 +561,12 @@ agentIntegrationsRouter.get('/:integrationId/status', IntegrationAgentRole('view
       return c.json({ error: 'Agent integration not found' }, 404)
     }
 
-    const connected = agentIntegrationManager.isIntegrationConnected(integration.id)
+    const connected = await integrationConnections().isIntegrationConnected(integration.id)
     return c.json({
       status: publicIntegrationStatus(integration),
       connected,
       // What the running connection uses, not what the next one would.
-      transport: agentIntegrationManager.integrationTransport(integration.id),
+      transport: await integrationConnections().integrationTransport(integration.id),
       provider: integration.provider,
     })
   } catch (error) {
@@ -614,7 +609,7 @@ agentIntegrationsRouter.delete('/:integrationId/sessions/:sessionId', Integratio
       return c.json({ error: 'This integration keeps one session per work item' }, 400)
     }
     // Notify the manager to clean up SSE subscriptions
-    await agentIntegrationManager.clearSessionById(sessionId)
+    await integrationConnections().clearSessionById(sessionId)
 
     // Archive the session mapping (keeps it visible in sidebar as archived)
     await archiveAgentIntegrationSession(sessionId)
@@ -665,8 +660,8 @@ for (const verb of ['approve', 'deny', 'revoke'] as const) {
       const ok = await accessActions[verb](accessId, getCurrentUserId(c))
       if (ok) {
         await logAuditEvent({ userId: getCurrentUserId(c), object: 'chat_integration', objectId: integrationId, action: 'updated', details: { access: verb, accessId } })
-        if (verb === 'approve') background(agentIntegrationManager.notifyAccessApproved(integrationId, row.externalChatId), { name: 'agent-integrations-route.notify-access-approved' })
-        if (verb === 'revoke' || verb === 'deny') await agentIntegrationManager.releaseExternalSession(integrationId, row.externalChatId)
+        if (verb === 'approve') background(integrationConnections().notifyAccessApproved(integrationId, row.externalChatId), { name: 'agent-integrations-route.notify-access-approved' })
+        if (verb === 'revoke' || verb === 'deny') await integrationConnections().releaseExternalSession(integrationId, row.externalChatId)
       }
       return c.json({ ok })
     } catch (error) {
