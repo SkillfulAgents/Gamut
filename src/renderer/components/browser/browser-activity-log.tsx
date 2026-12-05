@@ -135,9 +135,12 @@ export function BrowserActivityLog({ sessionId, agentSlug }: BrowserActivityLogP
   // By id: the tool's object is replaced with every delta of its input, and
   // each replacement would start another smooth scroll.
   const streamingBrowserToolId = streamingBrowserTool?.id
+  // By the newest row, not the count: an earlier page adds rows above it, and
+  // whoever asked for that page is reading the top of the log.
+  const newestKey = flatItems[flatItems.length - 1]?.key
   useEffect(() => {
     bottomSentinelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [flatItems.length, streamingBrowserToolId])
+  }, [newestKey, streamingBrowserToolId])
 
   // One position for the watcher in both states below: remounting it would drop what it last reported.
   return (
