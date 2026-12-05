@@ -1,0 +1,23 @@
+{
+  "storyId": "browser-test",
+  "passed": true,
+  "reason": "Ran steps 1-5 of the browser-use chat check: opened the Gamut app, selected agent QA-20261205-012655-g0gj, sent the example.com page-title request, and confirmed the agent's reply names \"Example Domain\".",
+  "steps": [
+    "Navigated to http://localhost:47891 — the Gamut app loaded (title \"Gamut\") with the \"Your Agents\" sidebar listing QA-20261205-012655-g0gj.",
+    "Clicked QA-20261205-012655-g0gj in the sidebar — its agent page opened at /agents/qa-20261205-012655-g0gj-o5xx86cqkt, showing the status \"idle\" and an empty message input.",
+    "Typed \"Open a browser and go to https://example.com. Tell me the page title.\" and sent it — a new session \"Check Example.com Page Title\" was created and the message appeared in the chat. An \"Open Browser\" tool card appeared with a spinner and a \"Working...\" indicator.",
+    "Waited for the response — \"Example Domain\" appeared within a few seconds, well inside the 3-minute window. The turn finished as \"Worked for 4s · 3 tool calls\", and the agent status returned to idle.",
+    "Verified the response — the agent replied: 'The page title is \"Example Domain\". The page at https://example.com loaded with HTTP 200, and I've closed the browser.' The text matches the expected \"Example Domain\", and a screenshot of the response was taken."
+  ],
+  "bugs": [],
+  "durationMs": 68968,
+  "sessionId": "f7b8c1f5-a0ae-475f-9627-0390219c6c2e",
+  "cost": {
+    "inputTokens": 8301,
+    "outputTokens": 5835,
+    "cacheCreationTokens": 70424,
+    "cacheReadTokens": 765852,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.202091
+  }
+}
