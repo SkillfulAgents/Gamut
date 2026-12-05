@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { inPool, inQueue, scan, seen, seenFolder, seenLink, unchanged, watchTree } from './workspace-scan.mjs'
-import { PACK_FILE_MAX_BYTES, packManifest, packStream, unpack } from './workspace-pack.mjs'
+import { packManifest, packStream, unpack } from './workspace-pack.mjs'
 
 // Top-level folders that are rebuilt, not kept.
 const EXCLUDED = new Set(['.bun-cache'])
@@ -41,9 +41,9 @@ const parent = (rel) => rel.slice(0, Math.max(rel.lastIndexOf('/'), 0))
  * `workspace` is the folder restored and saved, `store` the origin its files go to.
  * `launch` starts the agent and returns its process, and `exit` ends this one. A test passes its
  * own `fetch` as the store and a short `batchMs`. `mountCold` shows files in the workspace without
- * copying them (cold-files.mjs). `packFileMax`: the largest file a pack holds (workspace-pack.mjs).
+ * copying them (cold-files.mjs).
  */
-export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, launch, exit, mountCold, fetch = globalThis.fetch, batchMs = BATCH_MS, packFileMax = PACK_FILE_MAX_BYTES }) {
+export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, launch, exit, mountCold, fetch = globalThis.fetch, batchMs = BATCH_MS }) {
   let agent = null
   // Set once the container is told to stop: the agent's exit then waits for the last changes to be saved.
   let stopping = false
@@ -169,23 +169,26 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   /**
    * Restores the workspace from the pack `generation` instead of file by file. `changed` names the
    * paths whose saved entries changed since the pack was made, and `files` are the saved entries at
-   * and under them now: those come from the store, not from the pack. A file the pack left out
-   * stays in the store (cold), and so does a changed file too large for a pack.
+   * and under them now: those come from the store, not from the pack. `cold` names the files the
+   * agent's object leaves in the store (coldFiles), as for a restore file by file; a file the pack
+   * does not hold stays there too.
    */
-  async function restoreFromPack({ generation, changed, files }) {
+  async function restoreFromPack({ generation, changed, files, cold: coldPaths }) {
     const manifest = await (await fetchOk(`${STORE}/pack/${generation}.json`, 'reading the pack manifest')).json()
     const isChanged = (rel) => changed.some((p) => rel === p || rel.startsWith(`${p}/`))
+    const named = new Set(coldPaths)
     const entries = manifest.entries.filter((entry) => !isChanged(entry.path))
+    const unpacked = entries.filter((entry) => entry.packed && !named.has(entry.path))
     const leave = [
-      ...entries.filter((entry) => entry.kind === 'file' && !entry.packed),
-      ...files.filter((file) => (file.kind ?? 'file') === 'file' && file.size > packFileMax),
+      ...entries.filter((entry) => entry.kind === 'file' && (!entry.packed || named.has(entry.path))),
+      ...files.filter((file) => (file.kind ?? 'file') === 'file' && named.has(file.path)),
     ]
     const left = new Set(leave.map((file) => file.path))
     // The mount comes first: what is unpacked then lands on the local disk above it.
     if (leave.length) await keepCold(leave)
     const pack = await fetchOk(`${STORE}/pack/${generation}.tar.zst`, 'reading the pack')
-    await unpack(pack.body, WORKSPACE, changed)
-    await inPool(entries.filter((entry) => entry.packed), async (entry) => {
+    await unpack(pack.body, WORKSPACE, [...changed, ...entries.filter((entry) => entry.packed && named.has(entry.path)).map((entry) => entry.path)])
+    await inPool(unpacked, async (entry) => {
       const version = entry.version ? { version: entry.version } : {}
       if (entry.kind === 'dir') return remember(entry.path, { ...seenFolder(entry.mode), ...version })
       if (entry.kind === 'symlink') return remember(entry.path, { ...seenLink(entry.target), ...version })
@@ -194,7 +197,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     const fromStore = files.filter((file) => !left.has(file.path))
     const missing = await restore(fromStore)
     restoredFromPack = true
-    return { unpacked: entries.filter((entry) => entry.packed).length, fromStore: fromStore.length - missing.length, cold: leave.length, missing }
+    return { unpacked: unpacked.length, fromStore: fromStore.length - missing.length, cold: leave.length, missing }
   }
 
   /**
@@ -204,7 +207,16 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
    */
   async function packAndSeal() {
     const generation = randomUUID()
-    const { entries, stale } = packManifest(saved, cold, EXCLUDED, packFileMax)
+    const { entries, stale } = packManifest(saved, cold, EXCLUDED)
+    // The pack holds what the next start keeps on its disk, as the agent's object picks it (coldFiles).
+    const files = entries.filter((entry) => entry.kind === 'file' && entry.packed)
+    const plan = await fetch(`${STORE}/pack/plan`, { method: 'POST', body: JSON.stringify({ files: files.map(({ path, size, mtimeMs }) => ({ path, size, mtimeMs })) }) })
+    if (!plan.ok) {
+      await plan.body?.cancel()
+      throw new Error(`planning the pack: ${plan.status}`)
+    }
+    const leave = new Set((await plan.json()).cold)
+    for (const entry of files) if (leave.has(entry.path)) entry.packed = false
     const { stream, done } = packStream(WORKSPACE, entries.filter((entry) => entry.packed).map((entry) => entry.path))
     const stored = await fetch(`${STORE}/pack/${generation}.tar.zst`, { method: 'PUT', body: Readable.toWeb(stream), duplex: 'half' })
     await stored.body?.cancel()

@@ -23,12 +23,17 @@ function fakeStore() {
   const deferred: Array<Array<{ key: string; version?: string }>> = []
   const moves: Array<{ from: string; fromVersion: string; to: string; toVersion: string | null; keepSource: boolean }> = []
   // tooLong: keys the store cannot hold. unmoved: new paths it does not move to, as if the source were gone.
-  const state = { failSaves: 0, uploads: 0, tooLong: new Set<string>(), unmoved: new Set<string>() }
+  // planCold: files the agent's object leaves out of a pack (coldFiles).
+  const state = { failSaves: 0, uploads: 0, tooLong: new Set<string>(), unmoved: new Set<string>(), planCold: new Set<string>() }
   // The packs and their manifests by name, and the seals of the containers that stored them.
   const packs = new Map<string, Uint8Array<ArrayBuffer>>()
   const seals: Array<{ generation: string; stale: string[] }> = []
   const fetch = async (input: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<Response> => {
     const { pathname } = new URL(input)
+    if (pathname === '/pack/plan') {
+      const { files: planned } = JSON.parse(String(init.body)) as { files: Array<{ path: string }> }
+      return Response.json({ cold: planned.map((file) => file.path).filter((path) => state.planCold.has(path)) })
+    }
     if (pathname === '/pack/seal') {
       seals.push(JSON.parse(String(init.body)))
       return new Response(null, { status: 204 })
@@ -131,11 +136,11 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function running(store = fakeStore(), mountCold?: (files: Array<{ path: string }>) => Promise<void>, batchMs = 20, packFileMax?: number) {
+async function running(store = fakeStore(), mountCold?: (files: Array<{ path: string }>) => Promise<void>, batchMs = 20) {
   root = await mkdtemp(join(tmpdir(), 'cf-workspace-'))
   const agent = new FakeAgent()
   const exits: number[] = []
-  service = createWorkspaceService({ workspace: root, store: 'http://workspace.internal', launch: () => agent, exit: (code: number) => void exits.push(code), mountCold, fetch: store.fetch as unknown as typeof fetch, batchMs, packFileMax })
+  service = createWorkspaceService({ workspace: root, store: 'http://workspace.internal', launch: () => agent, exit: (code: number) => void exits.push(code), mountCold, fetch: store.fetch as unknown as typeof fetch, batchMs })
   server = http.createServer(service.handle)
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -1044,7 +1049,7 @@ describe('the cf-workspace-server with a pack', () => {
       return store.fetch(input, init)
     } }
     const next = await nextContainer(counting)
-    const restored = await next.post('/restore-pack', { generation: store.seals[0].generation, changed: [], files: [] })
+    const restored = await next.post('/restore-pack', { generation: store.seals[0].generation, changed: [], files: [], cold: [] })
 
     expect(await restored.text()).toBe('unpacked 5 entries; restored 0 from the store; kept 0 in the store')
     expect(filesRead).toBe(0)
@@ -1062,35 +1067,45 @@ describe('the cf-workspace-server with a pack', () => {
     expect(store.state.uploads).toBe(uploads)
   })
 
-  it('takes from the store the paths changed since the pack, and leaves in the store a file too large for a pack', async () => {
+  it('packs only what the agent object keeps on the disk, takes the changed paths from the store, and leaves in it what the object names cold', async () => {
     const store = fakeStore()
     const video = 'the bytes of a launch video'
     store.files.set('notes.md', { text: '# Notes', version: 'v-notes' })
     store.files.set('reports/q3.md', { text: '# Q3 report', version: 'v-q3' })
+    store.files.set('data/leads.csv', { text: 'name\nDana\n', version: 'v-leads' })
     store.files.set('media/launch.mp4', { text: video, version: 'v-video' })
-    const first = await running(store, undefined, 20, 16)
+    // The agent's object leaves the video out of the pack.
+    store.state.planCold.add('media/launch.mp4')
+    const first = await running(store)
     await first.post('/restore', { files: [
       { path: 'notes.md', size: 7, mode: 0o644, kind: 'file', version: 'v-notes' },
       { path: 'reports/q3.md', size: 11, mode: 0o644, kind: 'file', version: 'v-q3' },
+      { path: 'data/leads.csv', size: 10, mode: 0o644, kind: 'file', version: 'v-leads' },
       { path: 'media/launch.mp4', size: video.length, mode: 0o644, kind: 'file', version: 'v-video' },
     ] })
     await first.post('/launch')
     service!.stop('SIGTERM')
     await vi.waitFor(() => expect(first.exits).toEqual([0]), { timeout: 10_000 })
+    const manifest = JSON.parse(Buffer.from(store.packs.get(`${store.seals[0].generation}.json`)!).toString()) as { entries: Array<{ path: string; packed: boolean }> }
+    expect(manifest.entries.filter((entry) => !entry.packed).map((entry) => entry.path)).toEqual(['media/launch.mp4'])
     // While the agent sleeps, notes.md is uploaded again and reports is removed.
     store.files.set('notes.md', { text: '# Notes v2', version: 'v-asleep' })
     store.files.delete('reports/q3.md')
 
     const mounted: string[] = []
-    const next = await nextContainer(store, writeMounted(mounted, video), 20, 16)
+    const next = await nextContainer(store, writeMounted(mounted, video))
+    // This start the object also leaves leads.csv in the store, although the pack holds it.
     const restored = await next.post('/restore-pack', {
       generation: store.seals[0].generation,
       changed: ['notes.md', 'reports'],
       files: [{ path: 'notes.md', size: 10, mode: 0o644, kind: 'file', version: 'v-asleep' }],
+      cold: ['data/leads.csv', 'media/launch.mp4'],
     })
 
-    expect(await restored.text()).toBe('unpacked 1 entries; restored 1 from the store; kept 1 in the store')
-    expect(mounted).toEqual(['media/launch.mp4'])
+    expect(await restored.text()).toBe('unpacked 2 entries; restored 1 from the store; kept 2 in the store')
+    expect(mounted).toEqual(['data/leads.csv', 'media/launch.mp4'])
+    // The mount's bytes, not the pack's: the unpack left the file out.
+    expect(await readFile(join(root, 'data/leads.csv'), 'utf8')).toBe(video)
     expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# Notes v2')
     await expect(lstat(join(root, 'reports'))).rejects.toMatchObject({ code: 'ENOENT' })
   })

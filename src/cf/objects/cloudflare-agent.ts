@@ -28,7 +28,7 @@ import { needsLiveConnections, serveInTaskManager } from './cloudflare-task-mana
 import { captureException } from '@shared/lib/error-reporting'
 import { containerSnapshotFrom, snapshotStartCommand, type ContainerSnapshot } from '../lib/container-snapshot'
 import { SavedWorkspace, inPool, isSavedKey, type ListedObject, type WorkspaceFile, type WorkspaceJob, type WorkspaceMove } from '../lib/saved-workspace'
-import { workspaceMoveSchema, workspacePackSealSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
+import { workspaceMoveSchema, workspacePackPlanSchema, workspacePackSealSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { nearStorage } from '../lib/object-location'
@@ -174,6 +174,12 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
   if (pack && request.method === 'GET') {
     const object = await workspace.packBytes(pack[1])
     return object ? new Response(object.body) : new Response(null, { status: 404 })
+  }
+  if (pathname === '/pack/plan' && request.method === 'POST') {
+    // The pack holds what the next start keeps on its disk: the same pick as a start's.
+    const plan = workspacePackPlanSchema.safeParse(await request.json().catch(() => null))
+    if (!plan.success) return new Response('malformed files', { status: 400 })
+    return Response.json({ cold: coldFiles(plan.data.files.map((file) => ({ ...file, mode: 0o644, kind: 'file' as const }))).map((file) => file.path) })
   }
   if (pathname === '/pack/seal' && request.method === 'POST') {
     const seal = workspacePackSealSchema.safeParse(await request.json().catch(() => null))
@@ -855,7 +861,8 @@ export class AgentDurableObject extends DurableObject<Env> {
       this.ctx.storage.kv.delete(PACK_KEY)
       try {
         const files = (await inPool(pack.changed, (rel) => this.workspace.entriesAt(rel), 6)).flat()
-        const response = await this.containerFetch(new Request('http://container/restore-pack', { method: 'POST', body: JSON.stringify({ generation: pack.generation, changed: pack.changed, files }) }), WORKSPACE_SERVER_PORT)
+        const cold = await this.coldAfterPack(pack, files)
+        const response = await this.containerFetch(new Request('http://container/restore-pack', { method: 'POST', body: JSON.stringify({ generation: pack.generation, changed: pack.changed, files, cold }) }), WORKSPACE_SERVER_PORT)
         if (!response.ok) throw new Error(`restore-pack returned ${response.status}: ${await response.text()}`)
         console.log(`[AgentDurableObject ${this.agentName()}] restored from pack ${pack.generation}: ${await response.text()}`)
         return true
@@ -867,6 +874,18 @@ export class AgentDurableObject extends DurableObject<Env> {
     }
     await this.restoreFileByFile()
     return true
+  }
+
+  /**
+   * The files a start from `pack` leaves in R2, picked as for a start file by file (coldFiles): the
+   * pack's files with the entries changed since in their place.
+   */
+  private async coldAfterPack(pack: PackRecord, changedFiles: WorkspaceFile[]): Promise<string[]> {
+    const object = await this.workspace.packBytes(`${pack.generation}.json`)
+    if (!object) throw new Error(`The manifest of pack ${pack.generation} is missing`)
+    const { entries } = (await new Response(object.body).json()) as { entries: Array<WorkspaceFile & { packed: boolean }> }
+    const changed = (path: string) => pack.changed.some((rel) => path === rel || path.startsWith(`${rel}/`))
+    return coldFiles([...entries.filter((entry) => !changed(entry.path)), ...changedFiles]).map((file) => file.path)
   }
 
   private async restoreFileByFile(): Promise<void> {

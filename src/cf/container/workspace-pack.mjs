@@ -11,18 +11,16 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 
-// A file larger than this stays out of the pack: the next start leaves it in the store, and the
-// agent reads it there when it uses it.
-export const PACK_FILE_MAX_BYTES = 64 * 1024 ** 2
 const ZSTD_LEVEL = 3
 
 /**
- * What a pack holds, from the saved entries of a container that saved everything: each entry with
- * what a restore needs, and `packed` when its bytes are in the pack. `stale` names the files whose
- * version the store gives only once the container has exited (changes held at the paths of cold
- * files): the next start reads those from the store.
+ * What a pack can hold, from the saved entries of a container that saved everything: each entry with
+ * what a restore needs, and `packed` unless it is a file this container reads from the store (a cold
+ * file: packing it would download it). The agent's object then leaves more files out (packAndSeal).
+ * `stale` names the files whose version the store gives only once the container has exited (changes
+ * held at the paths of cold files): the next start reads those from the store.
  */
-export function packManifest(saved, cold, excluded, fileMax = PACK_FILE_MAX_BYTES) {
+export function packManifest(saved, cold, excluded) {
   const entries = []
   const stale = []
   for (const [rel, entry] of saved) {
@@ -31,7 +29,7 @@ export function packManifest(saved, cold, excluded, fileMax = PACK_FILE_MAX_BYTE
       stale.push(rel)
       continue
     }
-    const packed = entry.kind !== 'file' || (!cold.has(rel) && entry.size <= fileMax)
+    const packed = entry.kind !== 'file' || !cold.has(rel)
     entries.push({
       path: rel,
       kind: entry.kind,

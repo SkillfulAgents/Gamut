@@ -26,6 +26,18 @@ export const workspaceMoveSchema = z.object({
 })
 
 /**
+ * The container's `POST /pack/plan`: the files it can pack as it stops, so the agent's object picks
+ * those the next start keeps on its disk (coldFiles).
+ */
+export const workspacePackPlanSchema = z.object({
+  files: z.array(z.object({
+    path: z.string().refine(isWorkspacePath, 'not a path inside the workspace'),
+    size: z.number().int().nonnegative(),
+    mtimeMs: z.number().optional(),
+  })),
+})
+
+/**
  * The container's `POST /pack/seal`: the pack it stored as its last act (container/workspace-pack.mjs),
  * and the files whose version the store gives only once it has exited.
  */

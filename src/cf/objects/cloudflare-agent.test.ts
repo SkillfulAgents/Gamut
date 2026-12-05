@@ -1555,11 +1555,28 @@ describe('AgentDurableObject and the pack of its workspace', () => {
     expect(kvOf(agent.ctx).get('workspace-pack')).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports'] })
   })
 
+  it('picks what a pack plans to hold as a start does: what does not fit the disk is left out', async () => {
+    const { r2 } = runningAgent(false)
+    const serve = (req: Request) => serveWorkspaceRequest(req, { WORKSPACES: r2.bucket } as unknown as Env, OBJECT)
+    const files = [{ path: 'AGENTS.md', size: 23 }, { path: 'media/launch.mp4', size: 7 * 1024 ** 3 }]
+
+    const plan = await serve(request('/pack/plan', { method: 'POST', body: JSON.stringify({ files }) }))
+
+    expect(await plan.json()).toEqual({ cold: ['media/launch.mp4'] })
+    expect((await serve(request('/pack/plan', { method: 'POST', body: JSON.stringify({ files: [{ path: '../notes.md', size: 1 }] }) }))).status).toBe(400)
+  })
+
   it('restores from the pack with the changed paths as the store holds them now, and takes a pack only once', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const agent = runningAgent(false)
     agent.r2.seed('notes.md', '# Notes v2', { mode: '644' }, { version: 'v9' })
     agent.r2.seed('AGENTS.md', 'Answer in one sentence.')
+    // The pack's files: one that no longer fits the disk next to the changed notes.md is left cold.
+    agent.r2.seed(`${GENERATION}.json`, JSON.stringify({ entries: [
+      { path: 'AGENTS.md', kind: 'file', mode: 420, size: 23, packed: true },
+      { path: 'notes.md', kind: 'file', mode: 420, size: 7, packed: true },
+      { path: 'media/launch.mp4', kind: 'file', mode: 420, size: 7 * 1024 ** 3, packed: false },
+    ] }), undefined, { prefix: PACKS })
     kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: ['notes.md', 'reports'] })
     const asked: string[] = []
     let sent: unknown
@@ -1574,7 +1591,7 @@ describe('AgentDurableObject and the pack of its workspace', () => {
     expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
 
     expect(asked).toEqual(['/restore-pack'])
-    expect(sent).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports'], files: [{ path: 'notes.md', size: 10, mode: 0o644, kind: 'file', version: 'v9' }] })
+    expect(sent).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports'], files: [{ path: 'notes.md', size: 10, mode: 0o644, kind: 'file', version: 'v9' }], cold: ['media/launch.mp4'] })
     expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
     // The next start has no pack: it copies the files one by one.
     expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
