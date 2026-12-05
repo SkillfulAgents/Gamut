@@ -1,0 +1,25 @@
+{
+  "storyId": "browser-test",
+  "passed": false,
+  "reason": "Ran the 5-step agent chat check: open QA-20261205-003445-wuev, send the \"Open a browser and go to https://example.com\" prompt, wait for the reply, and verify it names \"Example Domain\". The reply was correct; one minor send-key issue was found.\n  Bugs found:\n    - Minor: pressing Enter in the chat composer on the agent home view did not send the message. It inserted a line break instead, and the message was only sent after clicking the Send button. Expected: Enter sends, or the placeholder and footer hints match the actual key behaviour. Actual: the placeholder reads \"Press cmd+enter to send\" while the working-state footer reads \"↵ Send · ⇧↵ New line\". The two hints conflict, and Enter behaves differently from both. Screenshot: step3-message-sent.png.",
+  "steps": [
+    "Step 1: Navigated to http://localhost:47891 — the Gamut home page loaded with the sidebar listing QA-20261205-003445-wuev and QA-20261205-003445-8dg1 (no errors).",
+    "Step 2: Clicked the QA-20261205-003445-wuev agent link — the agent page opened at /agents/qa-20261205-003445-wuev-l3werhp7jd, status \"idle\".",
+    "Step 3: Typed \"Open a browser and go to https://example.com. Tell me the page title.\" and pressed Enter — text was entered but Enter inserted a newline and did not send. Clicked the Send button — message sent. The user message appeared in the chat, a new session \"Browser Page Title Check\" was created, and the agent went to \"Working…\". Tool cards showed ToolSearch and \"Open Browser → https://example.com\". Screenshot taken.",
+    "Step 4: Waited up to 180 seconds for \"Example Domain\" to appear — it appeared; the agent finished (\"Worked for 4s · 3 tool calls\") and went back to idle.",
+    "Step 5: Verified the response reads \"The page title is \"Example Domain\". I've closed the browser.\" — matches the expected title. Screenshot taken (step5-response-verified.png)."
+  ],
+  "bugs": [
+    "Minor: pressing Enter in the chat composer on the agent home view did not send the message. It inserted a line break instead, and the message was only sent after clicking the Send button. Expected: Enter sends, or the placeholder and footer hints match the actual key behaviour. Actual: the placeholder reads \"Press cmd+enter to send\" while the working-state footer reads \"↵ Send · ⇧↵ New line\". The two hints conflict, and Enter behaves differently from both. Screenshot: step3-message-sent.png."
+  ],
+  "durationMs": 78418,
+  "sessionId": "86a4cb12-7037-4ac9-a078-0635951f0e03",
+  "cost": {
+    "inputTokens": 7640,
+    "outputTokens": 6511,
+    "cacheCreationTokens": 103672,
+    "cacheReadTokens": 527689,
+    "model": "claude-haiku-5-5",
+    "totalCostUsd": 0.222554
+  }
+}
