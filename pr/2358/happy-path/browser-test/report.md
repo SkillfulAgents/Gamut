@@ -1,0 +1,7 @@
+[TEST_PASS]
+[REASON] Ran the 5-step smoke test: open Gamut, select agent QA-20261205-024738-0kqf, send the "example.com page title" prompt, wait for a reply, and confirm it mentions "Example Domain".
+[STEP] Step 1 (navigate to http://localhost:47891) — Gamut loaded at the home page with the sidebar listing "QA-20261205-024738-0kqf" and "QA-20261205-024737-00ts". No errors.
+[STEP] Step 2 (click the QA-20261205-024738-0kqf agent in the sidebar) — The agent page opened at /agents/qa-20261205-024738-0kqf-9hsxa858o6, showing the idle status and an empty message box. Screenshot step1-agent-selected.png was taken.
+[STEP] Step 3 (send "Open a browser and go to https://example.com. Tell me the page title.") — The message was typed into the input and sent. A new session opened (titled "Browser Page Title Check") and the agent switched to "working".
+[STEP] Step 4 (wait up to 3 minutes for a response) — The reply was already present when checked, with status back to "idle". The wait completed well inside the 3-minute limit. The response text reads: 'The page title is "Example Domain". The page loaded fine, and I've closed the browser.' The turn summary shows "Worked for 4s · 3 tool calls".
+[STEP] Step 5 (verify the response mentions "Example Domain" and take a screenshot) — The response contains "Example Domain". Screenshot step5-response-example-domain.png was taken and shows the user message, the completed turn, and the assistant reply.
