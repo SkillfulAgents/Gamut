@@ -1,5 +1,5 @@
 /**
- * An agent's html preview with a form gets the app's Send to agent and Add to reply buttons. The
+ * An agent's html preview with a form gets the app's Submit and Add to reply buttons. The
  * 'html preview form' mock scenario renders a lead-triage form whose page also keeps posting
  * values on its own, which must never reach the chat.
  */
@@ -27,10 +27,10 @@ test('an html form reaches the agent as the person\'s message only from the app\
   await preview.locator('select[name="owner"]').selectOption('Mike')
 
   // A required field left blank: the browser flags it and nothing is sent.
-  await page.getByRole('button', { name: 'Send to agent' }).click()
+  await page.getByRole('button', { name: 'Submit' }).click()
   await expect(page.getByText('From preview: Lead triage')).toHaveCount(0)
   await preview.locator('input[name="reason"]').fill('Fit our ICP')
-  await page.getByRole('button', { name: 'Send to agent' }).click()
+  await page.getByRole('button', { name: 'Submit' }).click()
   await expect(page.getByText('From preview: Lead triage')).toBeVisible()
   await expect(page.getByText('keep: Acme, Initech')).toBeVisible()
   await expect(page.getByText('reason: Fit our ICP')).toBeVisible()

@@ -5,8 +5,9 @@ import { useSendMessage } from '@renderer/hooks/use-messages'
 import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { appendToSessionDraft, useDraftsStore } from '@renderer/context/drafts-context'
 import { Button } from '@renderer/components/ui/button'
+import { cn } from '@shared/lib/utils/cn'
 import { focusSessionComposer } from './composer-focus'
-import { htmlPreviewBodyStyle, htmlPreviewDocument } from '@shared/lib/html-preview'
+import { htmlPreviewBodyStyle, htmlPreviewControlStyle, htmlPreviewDocument } from '@shared/lib/html-preview'
 
 const HEIGHT_MESSAGE = 'superagent:html-block-height'
 const WHEEL_MESSAGE = 'superagent:html-block-wheel'
@@ -32,7 +33,7 @@ function rememberHeight(source: string, height: number): void {
 
 const THEME_TOKENS = [
   'background', 'foreground', 'card', 'card-foreground', 'primary', 'primary-foreground',
-  'muted', 'muted-foreground', 'accent', 'destructive', 'border', 'ring', 'radius',
+  'muted', 'muted-foreground', 'accent', 'destructive', 'border', 'input', 'ring', 'radius', 'brand', 'control-radius-ratio',
   'chart-1', 'chart-2', 'chart-3', 'chart-4', 'chart-5',
 ]
 
@@ -47,7 +48,10 @@ function themeStyle(): string {
     htmlPreviewBodyStyle(fontFamily) +
     // Focus rings follow the app's ring color; mouse clicks show none.
     ':focus-visible{outline:2px solid hsl(var(--ring))!important;outline-offset:2px}' +
-    ':focus:not(:focus-visible){outline:none!important}'
+    ':focus:not(:focus-visible){outline:none!important}' +
+    htmlPreviewControlStyle() +
+    // A field shows focus on every click, so its ring is Input's: one pixel, on the border.
+    ':where(input:not([type=checkbox],[type=radio],[type=range]),select,textarea):focus-visible{outline-width:1px!important;outline-offset:-1px!important}'
   )
 }
 
@@ -84,6 +88,97 @@ const FRAME_SCRIPT = `(() => {
   // Every named field is listed, empty ones too, so an unanswered field reads as unanswered.
   // An invalid form shows the browser's own message and answers nothing.
   addEventListener('load', () => parent.postMessage({ type: '${FORMS_MESSAGE}', count: document.forms.length }, '*'))
+  // A slider's track fills up to its thumb (the base style reads --fill).
+  const fill = (el) => {
+    const min = el.min === '' ? 0 : Number(el.min)
+    const max = el.max === '' ? 100 : Number(el.max)
+    el.style.setProperty('--fill', (max > min ? ((Number(el.value) - min) / (max - min)) * 100 : 0) + '%')
+  }
+  addEventListener('load', () => document.querySelectorAll('input[type=range]').forEach(fill))
+  document.addEventListener('input', (event) => { if (event.target.matches?.('input[type=range]')) fill(event.target) }, true)
+  // An <ol data-reorder="name"> is a list the person drags into order (Alt+Up/Down from the keyboard). Each item
+  // carries a hidden field of that name, so the form's values list the items in their order.
+  // Positions come from offsetTop, which ignores the transforms used to animate, so a move mid-slide still lands right.
+  const ITEM = 'ol[data-reorder] > li'
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
+  const slide = (el, from) => {
+    const delta = from - el.offsetTop
+    if (!delta || calm) return
+    el.style.transition = 'none'
+    el.style.transform = 'translateY(' + delta + 'px)'
+    el.getBoundingClientRect()
+    el.style.transition = 'transform 150ms ease'
+    el.style.transform = ''
+  }
+  const move = (li, before) => {
+    const others = [...li.parentElement.children].filter((el) => el !== li)
+    const tops = others.map((el) => el.offsetTop)
+    li.parentElement.insertBefore(li, before)
+    others.forEach((el, i) => slide(el, tops[i]))
+  }
+  addEventListener('DOMContentLoaded', () => {
+    for (const list of document.querySelectorAll('ol[data-reorder]')) {
+      const name = list.getAttribute('data-reorder')
+      for (const li of list.children) {
+        if (li.tagName !== 'LI') continue
+        li.tabIndex = 0
+        li.setAttribute('aria-description', 'Drag, or hold Alt and press an arrow key, to move')
+        if (!name) continue
+        const field = document.createElement('input')
+        field.type = 'hidden'
+        field.name = name
+        field.value = li.dataset.value || li.textContent.trim().replace(/\\s+/g, ' ')
+        li.append(field)
+      }
+    }
+  })
+  let drag = null
+  document.addEventListener('pointerdown', (event) => {
+    const li = event.button === 0 && event.target.closest?.(ITEM)
+    if (!li) return
+    const list = li.parentElement
+    drag = { li, list, grab: event.clientY - list.getBoundingClientRect().top - li.offsetTop }
+    li.setPointerCapture(event.pointerId)
+    li.style.transition = 'none'
+    li.setAttribute('data-dragging', '')
+  })
+  document.addEventListener('pointermove', (event) => {
+    if (!drag) return
+    const { li, list, grab } = drag
+    const top = Math.max(0, Math.min(event.clientY - list.getBoundingClientRect().top - grab, list.clientHeight - li.offsetHeight))
+    const center = top + li.offsetHeight / 2
+    for (;;) {
+      const prev = li.previousElementSibling
+      const next = li.nextElementSibling
+      if (prev && center < prev.offsetTop + prev.offsetHeight / 2) move(li, prev)
+      else if (next && center > next.offsetTop + next.offsetHeight / 2) move(li, next.nextElementSibling)
+      else break
+    }
+    li.style.transform = 'translateY(' + (top - li.offsetTop) + 'px)'
+  })
+  const drop = () => {
+    if (!drag) return
+    const { li } = drag
+    drag = null
+    li.style.transition = calm ? 'none' : 'transform 150ms ease'
+    li.style.transform = ''
+    li.removeAttribute('data-dragging')
+  }
+  document.addEventListener('pointerup', drop)
+  document.addEventListener('pointercancel', drop)
+  document.addEventListener('keydown', (event) => {
+    const li = event.target.closest?.(ITEM)
+    if (!li || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
+    event.preventDefault()
+    const up = event.key === 'ArrowUp'
+    const other = up ? li.previousElementSibling : li.nextElementSibling
+    if (!other) return
+    if (!event.altKey) return other.focus()
+    const from = li.offsetTop
+    move(li, up ? other : other.nextElementSibling)
+    slide(li, from)
+    li.focus()
+  })
   const unnamed = ['submit', 'button', 'reset', 'image', 'file', 'fieldset', 'output']
   addEventListener('message', (event) => {
     if (event.source !== parent || event.data?.type !== '${READ_MESSAGE}') return
@@ -147,6 +242,9 @@ export function HtmlBlock({ source, fallback }: { source: string; fallback: Reac
   const [navigatedAway, setNavigatedAway] = useState(false)
   const target = useContext(HtmlFormTargetContext)
   const [hasForm, setHasForm] = useState(false)
+  // Read from the source too, so a form's card is there from the first paint instead of appearing on load.
+  const sourceHasForm = useMemo(() => /<form[\s>]/i.test(source), [source])
+  const isForm = hasForm || sourceHasForm
 
   // The CSP can't stop the frame loading another page into itself, and that page has no CSP.
   // A second load of the same document means it did, so show the source instead.
@@ -189,7 +287,8 @@ export function HtmlBlock({ source, fallback }: { source: string; fallback: Reac
   if (navigatedAway) return fallback
 
   return (
-    <div className="my-3" data-testid="html-block">
+    // A preview holding a form is a card like the question card's, on a lighter shadow, with the app's buttons inside it.
+    <div className={cn('my-3', isForm && 'rounded-dialog border bg-card p-4 shadow-sm')} data-testid="html-block">
       <iframe
         ref={frameRef}
         srcDoc={srcDoc}
@@ -249,11 +348,18 @@ function HtmlFormBar({ frameRef, target }: { frameRef: RefObject<HTMLIFrameEleme
   }
 
   return (
-    <div className="mt-2 flex gap-2" data-testid="html-form-bar">
-      <Button size="sm" onClick={() => readForms('send')} disabled={isPending || isActive || sent}>
-        {sent ? <><Check />Sent</> : 'Send to agent'}
-      </Button>
+    // End-aligned, the primary action last, as on a request card.
+    <div className="mt-4 flex justify-end gap-2" data-testid="html-form-bar">
       <Button size="sm" variant="soft" onClick={() => readForms('reply')}>Add to reply</Button>
+      <Button size="sm" onClick={() => readForms('send')} disabled={isPending || isActive || sent}>
+        {/* Both labels hold the button's width, so Sent doesn't shift Add to reply. */}
+        <span className="grid">
+          <span className={cn('col-start-1 row-start-1', sent && 'invisible')} aria-hidden={sent}>Submit</span>
+          <span className={cn('col-start-1 row-start-1 inline-flex items-center justify-center gap-1', !sent && 'invisible')} aria-hidden={!sent}>
+            <Check />Sent
+          </span>
+        </span>
+      </Button>
     </div>
   )
 }
