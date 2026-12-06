@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  browserOpenLocationError,
   isLoopbackBrowserUrl,
   requiresBrowserLocationSwitch,
   resolveBrowserRuntimeLocation,
-  shouldRefuseImplicitHostLoopback,
 } from './browser-location'
 
 describe('resolveBrowserRuntimeLocation', () => {
@@ -56,14 +56,34 @@ describe('isLoopbackBrowserUrl', () => {
   })
 })
 
-describe('shouldRefuseImplicitHostLoopback', () => {
+describe('browserOpenLocationError', () => {
   it('refuses an omitted-location loopback open that would target the host', () => {
-    expect(shouldRefuseImplicitHostLoopback('http://localhost:5000', undefined, 'host')).toBe(true)
+    expect(browserOpenLocationError('http://localhost:5000', undefined, 'host')).toContain('loopback')
   })
 
-  it('allows loopback in container Chromium and explicit host-loopback requests', () => {
-    expect(shouldRefuseImplicitHostLoopback('http://localhost:5000', undefined, 'container')).toBe(false)
-    expect(shouldRefuseImplicitHostLoopback('http://localhost:5000', 'configured', 'host')).toBe(false)
-    expect(shouldRefuseImplicitHostLoopback('http://localhost:5000', 'container', 'container')).toBe(false)
+  it.each([
+    'file:///workspace/uploads/bakery/v5a/index.html',
+    'file://localhost/work%73pace/My%20Site/index.html?preview=1#menu',
+    'file:////workspace/site/index.html',
+    'file:///workspace',
+  ])('directs an implicit host open of %s to the same file in container Chromium', url => {
+    expect(browserOpenLocationError(url, undefined, 'host')).toContain('same file URL with location="container"')
+  })
+
+  it.each(['http://localhost:5000', 'file:///workspace/site/index.html'])('allows %s in the container and honors an explicit provider', url => {
+    expect(browserOpenLocationError(url, undefined, 'container')).toBeNull()
+    expect(browserOpenLocationError(url, 'container', 'container')).toBeNull()
+    expect(browserOpenLocationError(url, 'configured', 'host')).toBeNull()
+  })
+
+  it.each([
+    'https://example.com/workspace/site.html',
+    'file:///workspace-backup/site.html',
+    'file:///workspace/../Users/alice/site.html',
+    'file://fileserver/workspace/site.html',
+    'file:///work%ZZspace/site.html',
+    'not a url',
+  ])('leaves other URLs to the configured provider: %s', url => {
+    expect(browserOpenLocationError(url, undefined, 'host')).toBeNull()
   })
 })
