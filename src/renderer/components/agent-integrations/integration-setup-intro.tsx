@@ -269,9 +269,9 @@ export const INTEGRATION_SETUP_INTROS: Record<string, IntegrationSetupIntro> = {
     Preview: SlackPreview,
   },
   teams: {
-    headline: 'Give this agent its own Teams app.',
-    subline: 'Chat directly or mention it in a channel.',
-    body: 'Connect a bot from your Microsoft tenant. Your team can message the agent by name and bring it into a conversation with an @mention.',
+    headline: 'Add this agent to Teams',
+    subline: 'as a teammate.',
+    body: 'Your team can chat with it or mention it in any channel. Everything it posts comes from its own app, not your account.',
     Preview: TeamsPreview,
   },
   imessage: {
