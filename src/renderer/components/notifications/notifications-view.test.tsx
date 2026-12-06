@@ -34,8 +34,6 @@ const mockUseNotificationsCalls: { limit: number; offset: number; types?: readon
 const ZERO_TYPE_COUNTS = {
   session_complete: { total: 0, unread: 0 },
   session_waiting: { total: 0, unread: 0 },
-  session_scheduled: { total: 0, unread: 0 },
-  session_webhook: { total: 0, unread: 0 },
   session_chat_integration: { total: 0, unread: 0 },
   session_mention: { total: 0, unread: 0 },
 }
@@ -372,7 +370,7 @@ describe('NotificationsView', () => {
   it('enables mark-all-read when unread rows are types the badge count skips', () => {
     mockUnreadCount = 0
     mockNotificationsData = {
-      items: [makeNotification({ id: '1', type: 'session_scheduled', isRead: false })],
+      items: [makeNotification({ id: '1', type: 'session_chat_integration', isRead: false })],
       total: 1,
     }
     renderWithProviders(<NotificationsView />)
@@ -381,7 +379,7 @@ describe('NotificationsView', () => {
 
   it('enables mark-all-read for unread automations beyond the loaded page', () => {
     mockNotificationsData = { items: makeNotifications(15).map(n => ({ ...n, isRead: true })), total: 16 }
-    mockTypeCounts = { session_scheduled: { total: 1, unread: 1 } }
+    mockTypeCounts = { session_chat_integration: { total: 1, unread: 1 } }
     renderWithProviders(<NotificationsView />)
     expect(screen.getByTestId('notifications-mark-all-read')).toBeEnabled()
   })
@@ -635,12 +633,11 @@ describe('NotificationsView', () => {
       expect(screen.getByLabelText('2 unread')).toBeTruthy()
     })
 
-    it('sums the unread count of every type a tab covers', () => {
+    it('counts the unread rows of the types a tab covers', () => {
       mockNotificationsData = { items: [], total: 0 }
       mockTypeCounts = {
-        session_scheduled: { total: 4, unread: 1 },
-        session_webhook: { total: 2, unread: 2 },
-        session_chat_integration: { total: 1, unread: 0 },
+        session_complete: { total: 5, unread: 5 },
+        session_chat_integration: { total: 4, unread: 3 },
       }
       renderWithProviders(<NotificationsView />)
       expect(screen.getByTestId('notifications-filter-automations')).toHaveTextContent('Automations3')
@@ -683,15 +680,11 @@ describe('NotificationsView', () => {
       expect(screen.queryByText('Big news')).toBeNull()
     })
 
-    it('Automations covers scheduled, webhook and chat-integration rows', () => {
+    it('Automations covers chat-integration rows', () => {
       mockSearch = { filter: 'automations' }
       mockNotificationsData = { items: [], total: 0 }
       renderWithProviders(<NotificationsView />)
-      expect(mockUseNotificationsCalls.at(-1)?.types).toEqual([
-        'session_scheduled',
-        'session_webhook',
-        'session_chat_integration',
-      ])
+      expect(mockUseNotificationsCalls.at(-1)?.types).toEqual(['session_chat_integration'])
     })
 
     it('Announcements shows platform rows only and skips the agent fetch', () => {

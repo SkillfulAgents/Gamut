@@ -18,7 +18,8 @@ vi.mock('../services/agent-integration-session-service', () => ({
   createAgentIntegrationSession: (mapping: Omit<NonNullable<typeof runtime.mapping>, 'id'>) => { runtime.mapping = { id: 'mapping', ...mapping } },
   getAgentIntegrationSession: () => runtime.mapping, touchAgentIntegrationSession: async () => {},
 }))
-vi.mock('../agent-actor', () => ({ agentRegistry: { get: () => ({
+vi.mock('../agent-actor', () => ({ agents: {
+  require: () => ({
   container: { start: async () => {} },
   sessions: { create: runtime.create, register: async () => {}, updateMetadata: async () => {}, markActive: () => {},
     attach: async () => {},
@@ -30,7 +31,8 @@ vi.mock('../agent-actor', () => ({ agentRegistry: { get: () => ({
       return { status: 'sent', queued: true }
     },
   },
-}) } }))
+}),
+} }))
 vi.mock('../services/agent-service', () => ({ agentExists: async () => true }))
 vi.mock('../config/settings', () => ({ getSettings: () => ({}), getEffectiveModels: () => ({ agentModel: 'test-model' }), effectiveModelsFrom: () => ({ agentModel: 'test-model' }) }))
 vi.mock('../services/agent-preferences-service', () => ({ readAgentPreferences: async () => ({}) }))

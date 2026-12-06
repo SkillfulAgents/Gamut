@@ -17,6 +17,7 @@ import { getAccountProviderUserId } from '@shared/lib/config/settings'
 import { Authenticated, OwnsAccount, IsAdmin, Or } from '../middleware/auth'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 import { background } from '@shared/lib/background'
+import { recheckAgentDrives } from '../lib/mount-change'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
 import { countActiveTriggersPerAccount, cancelTriggersForConnectedAccount } from '@shared/lib/services/webhook-trigger-service'
 import {
@@ -141,6 +142,10 @@ async function nameFinishedGrant(
   if (adapter?.afterConnect) return adapter.afterConnect({ c, connectionId })
   const displayName = await accountProvider.getAccountDisplayName(connectionId, toolkitSlug, fallbackName)
   return { displayName, reconnectAccountId }
+}
+
+function reconnectedName(saved: string, lookedUp: string, serviceName: string): string {
+  return saved === serviceName ? lookedUp : saved
 }
 
 /**
@@ -285,11 +290,11 @@ connectedAccountsRouter.post('/complete', async (c) => {
       return c.json({ error: `Connection status: ${connection.status}` }, 400)
     }
     const serviceProvider = getProvider(toolkitSlug)
-    const fallbackName = serviceProvider?.displayName || toolkit
+    const fallbackName = connection.displayName || serviceProvider?.displayName || toolkit
 
     const named = await nameFinishedGrant(c, accountProvider, connectionId, toolkitSlug, fallbackName, reconnectAccountId)
     if ('error' in named) return c.json({ error: named.error }, 502)
-    const { displayName } = named
+    let { displayName } = named
     reconnectAccountId = named.reconnectAccountId
 
     const now = new Date()
@@ -304,6 +309,7 @@ connectedAccountsRouter.post('/complete', async (c) => {
           providerName: connectedAccounts.providerName,
           toolkitSlug: connectedAccounts.toolkitSlug,
           userId: connectedAccounts.userId,
+          displayName: connectedAccounts.displayName,
         })
         .from(connectedAccounts)
         .where(eq(connectedAccounts.id, reconnectAccountId))
@@ -316,6 +322,7 @@ connectedAccountsRouter.post('/complete', async (c) => {
       }
 
       // Reconnecting: update existing record to preserve agent mappings and scope policies
+      displayName = reconnectedName(oldRecord.displayName, displayName, fallbackName)
       await db.update(connectedAccounts)
         .set({
           providerConnectionId: connectionId,
@@ -331,6 +338,7 @@ connectedAccountsRouter.post('/complete', async (c) => {
       // ACTIVE above. Resume every proxy request parked on this account before
       // the best-effort runtime refresh, which is unrelated to proxy tokens.
       await resumeAccountReauthWaits(id)
+      background(recheckAgentDrives(), { name: 'connected-accounts.recheck-agent-drives' })
 
       // Clean up the old remote connection (fire-and-forget)
       deleteReplacedConnection(oldRecord, providerName, connectionId)
@@ -422,13 +430,13 @@ connectedAccountsRouter.get('/callback', async (c) => {
       )
     }
     const serviceProvider = getProvider(toolkitSlug)
-    const fallbackName = serviceProvider?.displayName || toolkit
+    const fallbackName = connection.displayName || serviceProvider?.displayName || toolkit
 
     const named = await nameFinishedGrant(c, accountProvider, connectionId, toolkitSlug, fallbackName, reconnectAccountId)
     if ('error' in named) {
       return c.html(generateCallbackHtml({ success: false, error: named.error }))
     }
-    const { displayName } = named
+    let { displayName } = named
     reconnectAccountId = named.reconnectAccountId
 
     const now = new Date()
@@ -441,6 +449,7 @@ connectedAccountsRouter.get('/callback', async (c) => {
           providerName: connectedAccounts.providerName,
           toolkitSlug: connectedAccounts.toolkitSlug,
           userId: connectedAccounts.userId,
+          displayName: connectedAccounts.displayName,
         })
         .from(connectedAccounts)
         .where(eq(connectedAccounts.id, reconnectAccountId))
@@ -454,6 +463,7 @@ connectedAccountsRouter.get('/callback', async (c) => {
         )
       }
 
+      displayName = reconnectedName(oldRecord.displayName, displayName, fallbackName)
       await db.update(connectedAccounts)
         .set({
           providerConnectionId: connectionId,
@@ -466,6 +476,7 @@ connectedAccountsRouter.get('/callback', async (c) => {
       id = reconnectAccountId
 
       await resumeAccountReauthWaits(id)
+      background(recheckAgentDrives(), { name: 'connected-accounts.recheck-agent-drives' })
 
       deleteReplacedConnection(oldRecord, providerName, connectionId)
 

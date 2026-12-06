@@ -2,7 +2,9 @@ import type { RuntimeOptions } from './runtime-options'
 import type { ContainerVolume } from '@shared/lib/types/mount'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 import type { ObserveUnexpectedDeathInput, RuntimeFatalKind, UnexpectedDeathPlan } from './runtime-death'
+import type { RuntimeContext } from './context-breakdown-schema'
 import type { AppSettings } from '@shared/lib/config/settings'
+import type { ContainerSessionOwner } from './agent-sessions-access'
 
 /** The container has the route but the session is gone (HTTP 404 + JSON). */
 export class ContainerNotFoundError extends Error {
@@ -56,6 +58,7 @@ export const CONTAINER_RUNNER_IDS = [
   'wsl2',
   'kubernetes',
   'lambda-microvm',
+  'cloudflare-container',
 ] as const
 export type ContainerRunner = (typeof CONTAINER_RUNNER_IDS)[number]
 
@@ -80,6 +83,7 @@ export interface ContainerInfo {
 
 export interface ContainerConfig {
   agentId: string
+  sessionOwner?: ContainerSessionOwner
   envVars?: Record<string, string>
   /** Called when a connection error is detected (ECONNREFUSED, etc.) */
   onConnectionError?: () => void
@@ -264,6 +268,11 @@ export interface ContainerClient {
   start(options?: StartOptions): Promise<ContainerInfo | void>
   stop(options?: StopOptions): Promise<StopResult>
   stopSync(): void // Synchronous stop for exit handlers
+  /**
+   * True when the runner hears this container exit itself, where the container
+   * is held: the agent's actor then polls neither its status nor its health.
+   */
+  readonly reportsExits?: boolean
 
   // Run flags that let the container mount its volumes with FUSE, or null when this runtime can't.
   volumeRunFlags(): string | null
@@ -302,7 +311,7 @@ export interface ContainerClient {
   // reads it on its first request and keeps it.
   getHostAuthHeaders(): Promise<Record<string, string>>
 
-  getWebSocketBaseUrl(port: number): string
+  getWebSocketBaseUrl(port: number, path?: string): string
   getHostApiBaseUrl(): string | Promise<string>
 
   // Health checks
@@ -343,6 +352,9 @@ export interface ContainerClient {
   // Stop one background task by its SDK task id. false = the container could
   // not (session not live, or a build that predates the endpoint).
   stopTask(sessionId: string, taskId: string): Promise<boolean>
+  // The session's full context breakdown. null = the session is not live, or a
+  // container build that predates the endpoint.
+  getContextBreakdown(sessionId: string): Promise<RuntimeContext>
 
   // Default settles (today's session_error). Overrides must be safe on a live runtime (queued re-run).
   onFatalResult(kind: RuntimeFatalKind): 'settle' | 'defer_for_recovery'

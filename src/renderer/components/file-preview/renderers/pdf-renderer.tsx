@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { Document, Page, pdfjs } from 'react-pdf'
-import { ChevronLeft, ChevronRight, Loader2, AlertCircle } from 'lucide-react'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useCommentBox } from '../comments/use-comment-box'
+import { FileLoadError, LAZY_FALLBACK } from './file-renderer'
 
 import 'react-pdf/dist/Page/AnnotationLayer.css'
 import 'react-pdf/dist/Page/TextLayer.css'
@@ -71,17 +72,8 @@ export function PdfRenderer({
         file={url}
         onLoadSuccess={handleLoadSuccess}
         onLoadError={() => setLoadError(true)}
-        loading={
-          <div className="flex items-center justify-center py-12">
-            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-          </div>
-        }
-        error={
-          <div className="flex items-center gap-2 p-4 text-sm text-destructive">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>Failed to load PDF</span>
-          </div>
-        }
+        loading={LAZY_FALLBACK}
+        error={<FileLoadError error={null} fallback="Failed to load PDF" />}
       >
         {!loadError && currentPage !== null && (
           <Page

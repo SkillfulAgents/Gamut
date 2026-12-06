@@ -3,6 +3,9 @@ import { vi } from 'vitest'
 import { volumeContract, type VolumeContractFixture } from './testing/volume-contract'
 import { MemoryVolumeTree, type MemoryEntry } from './testing/memory-volume-tree'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent'))
+
 const { forward, lookup } = vi.hoisted(() => ({ forward: vi.fn(), lookup: vi.fn() }))
 vi.mock('@shared/lib/db', () => ({ db: { select: () => ({ from: () => ({ where: () => ({ get: lookup }) }) }) } }))
 vi.mock('@shared/lib/account-providers/provider-factory', () => ({ getAccountProviderByName: () => ({ makeApiCall: forward }) }))

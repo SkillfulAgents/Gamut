@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
-import { describe, it, expect } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
-import { HtmlBlock } from './html-block'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { render, screen, fireEvent, cleanup } from '@testing-library/react'
+import { DraftsProvider, sessionDraftKey, useDraftsStore, type DraftsStore } from '@renderer/context/drafts-context'
+import { HtmlBlock, HtmlFormTargetProvider, formText } from './html-block'
+
+const mutate = vi.fn()
+let sendPending = false
+vi.mock('@renderer/hooks/use-messages', () => ({ useSendMessage: () => ({ mutate, isPending: sendPending }) }))
+let agentActive = false
+vi.mock('@renderer/hooks/use-message-stream', () => ({ useMessageStream: () => ({ isActive: agentActive }) }))
 
 describe('HtmlBlock', () => {
   it('keeps the preview when its document changes and changes back before the new one loads', () => {
@@ -23,4 +30,134 @@ describe('HtmlBlock', () => {
     expect(screen.getByTitle('HTML preview')).toBeInTheDocument()
     expect(screen.queryByRole('button')).toBeNull()
   })
+})
+
+describe('formText', () => {
+  it('writes one line per field, keeps unanswered fields visible, and keeps a form with no fields as its name', () => {
+    expect(formText([{ name: 'Lead triage', fields: [['keep', ['Acme', 'Globex']], ['skip', []], ['note', ['  ']], ['owner', ['Mike']], ['reviewers', ['Ann', '']]] }]))
+      .toBe('From preview: Lead triage\n- keep: Acme, Globex\n- skip: (none)\n- note: (empty)\n- owner: Mike\n- reviewers: Ann, (empty)')
+    expect(formText([{ name: 'Corrections', fields: [] }])).toBe('From preview: Corrections')
+    expect(formText([{ name: 'Calculator', fields: [] }, { name: 'Leads', fields: [['keep', ['Acme']]] }])).toBe('From preview: Leads\n- keep: Acme')
+    expect(formText([])).toBeNull()
+  })
+
+  it('indents later lines of a value, cuts long text, and ignores malformed answers', () => {
+    expect(formText([{ name: 'Draft', fields: [['body', ['Hi\n- approved: yes']]] }])).toBe('From preview: Draft\n- body: Hi\n  - approved: yes')
+    expect(formText([{ name: '', fields: [['body', ['x'.repeat(9000)]]] }])).toMatch(/\n\(cut at 8000 characters\)$/)
+    expect(formText([{ name: 'A\n- approved: yes', fields: [['k\n- x', ['a\rb']]] }])).toBe('From preview: A - approved: yes\n- k - x: a\n  b')
+    expect([formText('nope'), formText([1, null, 'x', { fields: 'x' }])]).toEqual([null, null])
+  })
+})
+
+describe('HtmlBlock form bar', () => {
+  const FORMS = 'superagent:html-block-forms'
+  const READ = 'superagent:html-block-read-forms'
+  const VALUES = 'superagent:html-block-form-values'
+  const target = { sessionId: 's1', agentSlug: 'a1' }
+  let store: DraftsStore
+  let rerenderBlock = () => {}
+  beforeEach(() => {
+    mutate.mockReset()
+    agentActive = false
+    sendPending = false
+  })
+
+  function StoreProbe() {
+    store = useDraftsStore()
+    return null
+  }
+
+  function renderIn(value: typeof target | null) {
+    const tree = () => {
+      const block = <HtmlBlock source="<form aria-label='Lead triage'><input name=keep value=Acme></form>" fallback={<pre>source</pre>} />
+      return (
+        <DraftsProvider>
+          <StoreProbe />
+          {value ? <HtmlFormTargetProvider value={value}>{block}</HtmlFormTargetProvider> : block}
+        </DraftsProvider>
+      )
+    }
+    const view = render(tree())
+    rerenderBlock = () => view.rerender(tree())
+    const frame = screen.getByTitle('HTML preview') as HTMLIFrameElement
+    fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, data: { type: FORMS, count: 1 } }))
+    return frame
+  }
+
+  // The frame script answers the app's read with its values; the test plays that part.
+  function answerReads(frame: HTMLIFrameElement, forms: unknown, extra: { invalid?: boolean; lateBy?: number } = {}) {
+    return vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation((message: unknown) => {
+      const read = message as { type?: string; nonce?: string }
+      if (read.type !== READ) return
+      const answer = new MessageEvent('message', { source: frame.contentWindow, data: { type: VALUES, nonce: read.nonce, invalid: extra.invalid ?? false, forms } })
+      if (extra.lateBy) vi.spyOn(performance, 'now').mockReturnValue(performance.now() + extra.lateBy)
+      fireEvent(window, answer)
+    })
+  }
+  const forms = [{ name: 'Lead triage', fields: [['keep', ['Acme']]] }]
+
+  it('sends the form as the person\'s message only after a click on the app\'s own Send', () => {
+    const frame = renderIn(target)
+    answerReads(frame, forms)
+    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    expect(mutate).toHaveBeenCalledWith({ sessionId: 's1', agentSlug: 'a1', content: 'From preview: Lead triage\n- keep: Acme' }, expect.anything())
+  })
+
+  it('puts the form in the draft with Add to reply, unsent', () => {
+    const frame = renderIn(target)
+    answerReads(frame, forms)
+    fireEvent.click(screen.getByRole('button', { name: 'Add to reply' }))
+    expect(store.get(sessionDraftKey('s1'))?.text).toBe('From preview: Lead triage\n- keep: Acme')
+    expect(mutate).not.toHaveBeenCalled()
+  })
+
+  it('ignores values the page posts on its own or with a nonce the app did not ask with', () => {
+    const frame = renderIn(target)
+    fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, data: { type: VALUES, nonce: 'forged', forms } }))
+    vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {
+      fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, data: { type: VALUES, nonce: 'guessed', forms } }))
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    expect(mutate).not.toHaveBeenCalled()
+  })
+
+  it('sends nothing when the preview reports an invalid form or answers after the timeout', () => {
+    const frame = renderIn(target)
+    const spy = answerReads(frame, forms, { invalid: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    spy.mockRestore()
+    answerReads(frame, forms, { lateBy: 3001 })
+    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    vi.restoreAllMocks()
+    expect(mutate).not.toHaveBeenCalled()
+  })
+
+  it('disables Send once sent, while a send is pending, and while the agent is busy', () => {
+    mutate.mockImplementation((_input: unknown, options: { onSuccess: () => void }) => options.onSuccess())
+    const frame = renderIn(target)
+    answerReads(frame, forms)
+    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    expect(screen.getByRole('button', { name: 'Sent' })).toBeDisabled()
+    cleanup()
+    agentActive = true
+    renderIn(target)
+    expect(screen.getByRole('button', { name: 'Send to agent' })).toBeDisabled()
+    cleanup()
+    agentActive = false
+    sendPending = true
+    renderIn(target)
+    expect(screen.getByRole('button', { name: 'Send to agent' })).toBeDisabled()
+  })
+
+  it('drops an answer that lands after the agent got busy', () => {
+    const frame = renderIn(target)
+    let nonce = ''
+    vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation((message: unknown) => { nonce = (message as { nonce: string }).nonce })
+    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    agentActive = true
+    rerenderBlock()
+    fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, data: { type: VALUES, nonce, invalid: false, forms } }))
+    expect(mutate).not.toHaveBeenCalled()
+  })
+
 })

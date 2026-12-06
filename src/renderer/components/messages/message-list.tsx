@@ -12,7 +12,8 @@ import {
 } from '@renderer/hooks/use-message-stream'
 import { isTurnStartingUserMessage, type PendingMessage } from './pending-message'
 import { classifyUserMessage, classifyUserText } from './user-message-kinds'
-import { MessageItem, readsSubagentState } from './message-item'
+import { MessageItem, hasWorkflowCall } from './message-item'
+import { GhostMessageItem } from './ghost-message-item'
 import { currentRoutedProviderError } from '@renderer/components/provider-error/provider-error-placement'
 import { ToolCallItem, StreamingToolCallItem } from './tool-call-item'
 import { ThinkingBlockItem } from './thinking-block-item'
@@ -36,7 +37,7 @@ import { appendToSessionDraft, useDraftsStore } from '@renderer/context/drafts-c
 import { useQueryClient } from '@tanstack/react-query'
 import { resolveRouteAgentId, type ApiAgent } from '@renderer/hooks/use-agents'
 import { draftFromAgentText } from './composer-chips'
-import { useWorkflow } from '@renderer/context/workflow-context'
+import { useOpenWorkflow } from '@renderer/context/workflow-context'
 import { useRenderTracker } from '@renderer/lib/perf'
 import {
   useEffect,
@@ -52,6 +53,7 @@ import type { ApiMessage, ApiCompactBoundary, ApiMemoryRecall, ApiInformational,
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { parseSenderPrefix } from '@shared/lib/utils/sender-prefix'
 import { useMessageListScroll } from './use-message-list-scroll'
+import { HtmlFormTargetProvider } from './html-block'
 import {
   collectEmbeddedImageAliases,
   reuseEqualEmbeddedImageAliases,
@@ -63,7 +65,8 @@ const TURN_WORK_REVEAL_CLASS = 'animate-in fade-in-0 slide-in-from-top-2 duratio
 
 interface CompletedTurn {
   id: string
-  startMessageId: string
+  /** Null when the turn started in older, unloaded history: its numbers cover only the loaded part. */
+  startMessageId: string | null
   /** The final textual response for this visual work phase. */
   answerMessageIds: ReadonlySet<string>
   /** Tool cards on the answer message that appear only after expansion. */
@@ -83,10 +86,12 @@ function TurnSummaryRow({
   expanded: boolean
   onToggle: () => void
 }) {
+  const partial = turn.startMessageId === null
+  const more = partial ? '+' : ''
   const pieces = [
-    `Worked for ${formatElapsed(turn.elapsedMs)}`,
-    `${turn.toolCallCount} ${turn.toolCallCount === 1 ? 'tool call' : 'tool calls'}`,
-    ...(turn.hasTokenUsage ? [`${turn.tokenCount.toLocaleString('en-US')} tokens`] : []),
+    `Worked for ${formatElapsed(turn.elapsedMs)}${more}`,
+    `${turn.toolCallCount}${more} ${turn.toolCallCount === 1 && !partial ? 'tool call' : 'tool calls'}`,
+    ...(turn.hasTokenUsage ? [`${turn.tokenCount.toLocaleString('en-US')}${more} tokens`] : []),
   ]
   return (
     <div className="flex items-center gap-3 border-b border-border text-muted-foreground">
@@ -152,6 +157,11 @@ function foldsIntoWork(item: { type: string }): boolean {
   return item.type === 'user' && !!classifyUserMessage(item as ApiMessage).foldsIntoWork
 }
 
+/** The transcript entry is this send, or a turn the runtime merged it into. */
+function carriesSend(item: { id: string; mergedSendUuids?: string[] }, uuid: string): boolean {
+  return item.id === uuid || !!item.mergedSendUuids?.includes(uuid)
+}
+
 /** A transcript entry carries `sent` (trimmed) as typed, or behind the sender prefix a shared agent receives. */
 function isSentText(transcriptText: string | undefined, sent: string): boolean {
   const text = transcriptText?.trim() ?? ''
@@ -188,7 +198,10 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // the message up, so cancelling is no longer possible; the ghost will
   // materialize on the next refetch.
   const [pickedUpIds, setPickedUpIds] = useState<Set<string>>(new Set())
-  const { user } = useUser()
+  const { user, canUseAgent } = useUser()
+  // A preview's form sends as the person: not from a viewer's chat, a read-only mirror, or while a request card waits.
+  const canSend = !readOnly && canUseAgent(agentSlug) && pendingRequestCount === 0
+  const formTarget = useMemo(() => (canSend ? { sessionId, agentSlug } : null), [canSend, sessionId, agentSlug])
   // Imperative draft access for returning a never-ran message's text to the
   // composer (must not re-render this list on every composer keystroke).
   const draftsStore = useDraftsStore()
@@ -263,9 +276,10 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // Auto-open the drawer to a workflow the moment it launches (once per run, only while
   // still active). On reload there's no workflow_started replay, so completed runs won't
   // re-pop — the user opens those from the inline block.
-  const { openWorkflow } = useWorkflow()
+  const openWorkflow = useOpenWorkflow()
   const autoOpenedWorkflowsRef = useRef<Set<string>>(new Set())
   useEffect(() => {
+    if (!openWorkflow) return
     for (const w of workflows ?? []) {
       if (!w.completedAt && w.runId && !autoOpenedWorkflowsRef.current.has(w.runId)) {
         autoOpenedWorkflowsRef.current.add(w.runId)
@@ -310,7 +324,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       )
     }
     for (const pending of pendingUserMessages ?? []) {
-      let match = pending.uuid ? messages.find((m) => m.id === pending.uuid) : undefined
+      let match = pending.uuid ? messages.find((m) => carriesSend(m, pending.uuid!)) : undefined
       // Text fallback only where the uuid can't work: queued messages (CLI
       // re-ids them) and sends still awaiting their POST response.
       if (!match && (pending.queued || !pending.uuid)) {
@@ -338,7 +352,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
         removePeerUserMessage(sessionId, peer.uuid)
         continue
       }
-      let match = messages.find((m) => m.id === peer.uuid)
+      let match = messages.find((m) => carriesSend(m, peer.uuid))
       if (!match && peer.queued) {
         match = findTextMatch(peer.content, peer.receivedAt - 5000)
         if (match) claimed.add(match.id)
@@ -429,10 +443,10 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     }
   }, [isCompacting, boundaryCount, sessionId])
 
-  // The one row (streaming or persisted) whose provider error a ProviderErrorPlacement shows right now.
+  // Read-only transcripts have no composer or banner to take over a provider error.
   const currentRoutedError = useMemo(
-    () => currentRoutedProviderError({ isActive, error: streamError, apiErrorCode, errorPresentation }, messages),
-    [isActive, streamError, apiErrorCode, errorPresentation, messages],
+    () => readOnly ? null : currentRoutedProviderError({ isActive, error: streamError, apiErrorCode, errorPresentation }, messages),
+    [readOnly, isActive, streamError, apiErrorCode, errorPresentation, messages],
   )
 
   // Voice mode reading this session: subscribed once here and handed to
@@ -624,17 +638,17 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     const turns: CompletedTurn[] = []
     const byItemId = new Map<string, CompletedTurn>()
     const collapsedById = new Map<string, ApiMessage>()
-    let actualTurnStartIndex: number | null = null
+    // A page can be cut mid-turn: fold its head like a turn whose start is still unloaded.
+    let actualTurnStartIndex: number | null = hasOlder ? 0 : null
 
     const finishWorkPhase = (
       startIndex: number,
       endIndex: number,
       isTerminalPhase: boolean,
     ) => {
-      if (endIndex <= startIndex + 1) return
       const items = visibleMessages.slice(startIndex, endIndex)
       const start = items[0]
-      if (!start || start.type !== 'user') return
+      if (!start) return
 
       const assistantMessages = items.filter(
         (item): item is ApiMessage => item.type === 'assistant'
@@ -710,7 +724,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       const endTime = new Date(finalAssistant.createdAt).getTime()
       const turn: CompletedTurn = {
         id: start.id,
-        startMessageId: start.id,
+        startMessageId: start.type !== 'user' || foldsIntoWork(start) ? null : start.id,
         answerMessageIds,
         revealedToolCallIds,
         elapsedMs:
@@ -728,7 +742,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     const finishActualTurn = (endIndex: number) => {
       if (
         actualTurnStartIndex === null ||
-        endIndex <= actualTurnStartIndex + 1
+        endIndex <= actualTurnStartIndex
       ) return
 
       let phaseStartIndex = actualTurnStartIndex
@@ -758,7 +772,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       completedTurnByItemId: byItemId,
       collapsedMessageById: collapsedById,
     }
-  }, [visibleMessages, isActive, hasTurnStartingPendingMessage])
+  }, [visibleMessages, isActive, hasTurnStartingPendingMessage, hasOlder])
 
   // Landing opens the message's turn and keeps it open once the URL drops the request.
   const targetIndex = useMemo(
@@ -863,7 +877,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
           !messages?.some(
             (m) =>
               m.type === 'user' &&
-              (m.id === p.uuid ||
+              (carriesSend(m, p.uuid) ||
                 (p.queued &&
                   isSentText((m.content as { text?: string }).text, p.content.trim()) &&
                   new Date(m.createdAt).getTime() >= p.receivedAt - 5000))
@@ -878,7 +892,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // Text-fallback matches stay with the effect, which claims each persisted copy once.
   const visiblePendingMessages = useMemo(() => {
     if (!pendingUserMessages?.some((p) => p.uuid)) return pendingUserMessages
-    const ids = new Set(messages?.map((m) => m.id))
+    const ids = new Set(messages?.flatMap((m) => ('mergedSendUuids' in m && m.mergedSendUuids ? [m.id, ...m.mergedSendUuids] : [m.id])))
     return pendingUserMessages.filter((p) => !p.uuid || !ids.has(p.uuid))
   }, [pendingUserMessages, messages])
 
@@ -930,16 +944,12 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   }) => (
     <MessageErrorBoundary key={ghost.key} kind="message" raw={ghost} itemId={`ghost-${ghost.key}`}>
       <div className={ghost.queued ? 'opacity-60' : undefined} data-testid={ghost.testId}>
-        <MessageItem
-          message={{
-            id: ghost.key,
-            type: 'user',
-            content: { text: ghost.text },
-            toolCalls: [],
-            createdAt: new Date(ghost.sentAt),
-            sender: ghost.sender,
-            integration: ghost.integration,
-          }}
+        <GhostMessageItem
+          id={ghost.key}
+          text={ghost.text}
+          sentAt={ghost.sentAt}
+          sender={ghost.sender}
+          integration={ghost.integration}
           agentSlug={agentSlug}
         />
         {ghost.queued ? (
@@ -1004,6 +1014,10 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     )
   }
 
+  if (error && !(error instanceof TranscriptNotFoundError) && !messages && !isActive && !hasPendingMessages) {
+    return <p role="alert" className="p-4 text-sm text-muted-foreground">Could not load this conversation.</p>
+  }
+
   // The transcript file is gone (e.g. removed by the CLI's retention cleanup)
   // while the session still appears in the nav. Don't show this during the
   // new-session window: the composer's client has a pendingUserMessage then,
@@ -1027,7 +1041,9 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   }
 
   return (
-    <div className="relative flex-1 min-h-0 overflow-hidden">
+    <HtmlFormTargetProvider value={formTarget}>
+    {/* Under a floating header the transcript reaches up behind it (--header-overlap, globals.css). */}
+    <div className="relative flex-1 min-h-0 overflow-hidden mt-[calc(-1*var(--header-overlap,0px))]">
       {/* A labelled, focusable scroll region is intentional: keyboard users
           need to be able to drive the transcript with its scroll keys. */}
       {/* eslint-disable jsx-a11y/no-noninteractive-tabindex */}
@@ -1054,7 +1070,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
         <div ref={contentRef} className="mx-auto w-full max-w-[720px] px-4">
         <div
           ref={contentBodyRef}
-          className={`space-y-4 ${readOnly ? 'pt-3' : 'pt-[100px]'}`}
+          className={`space-y-4 ${readOnly ? 'pt-[calc(12px+var(--header-overlap,0px))]' : 'pt-[calc(100px+var(--header-overlap,0px))]'}`}
           role="log"
           aria-relevant="additions"
           aria-busy={isStreaming || undefined}
@@ -1107,7 +1123,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
             } else if (item.type === 'compact_boundary') {
               renderedItem = <CompactBoundaryItem boundary={item as ApiCompactBoundary} />
             } else if (item.type === 'informational') {
-              renderedItem = <InformationalItem item={item as ApiInformational} />
+              renderedItem = <InformationalItem item={item as ApiInformational} agentSlug={agentSlug} />
             } else if (item.type === 'monitor_event') {
               renderedItem = <MonitorEventItem item={item as ApiMonitorEvent} />
             } else {
@@ -1129,8 +1145,8 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
                       isSessionActive={canHaveRunningToolCalls.has(item.id)}
                       // Subagent state changes identity on every subagent event; passing it only
                       // to rows that read it keeps the other rows' memo.
-                      activeSubagents={readsSubagentState(displayedMessage) ? activeSubagents : undefined}
-                      completedSubagents={readsSubagentState(displayedMessage) ? completedSubagents : undefined}
+                      activeSubagents={hasWorkflowCall(displayedMessage) ? activeSubagents : undefined}
+                      completedSubagents={hasWorkflowCall(displayedMessage) ? completedSubagents : undefined}
                       onRemoveMessage={readOnly ? undefined : handleRemoveMessage}
                       onRemoveToolCall={readOnly ? undefined : handleRemoveToolCall}
                       workDetailClassName={
@@ -1282,8 +1298,6 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
                   sessionId={sessionId}
                   agentSlug={agentSlug}
                   isSessionActive={isActive}
-                  activeSubagent={activeSubagents?.find(s => s.parentToolId === tool.id) ?? null}
-                  isCompleted={completedSubagents?.has(tool.id) ?? false}
                 />
               )
             } else if (tool.name === 'Workflow') {
@@ -1385,6 +1399,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       )}
 
     </div>
+    </HtmlFormTargetProvider>
   )
 }
 

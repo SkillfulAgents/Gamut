@@ -6,7 +6,7 @@
  * notification summaries skip them.
  *
  * The container keeps its own copy of this constant because it is a separate
- * package. Keep in sync with SYSTEM_MESSAGE_PREFIX in agent-container/src/claude-code.ts.
+ * package. Keep in sync with SYSTEM_MESSAGE_PREFIX in agent-container/src/system-message.ts.
  */
 export const SYSTEM_MESSAGE_PREFIX = '[SYSTEM] '
 

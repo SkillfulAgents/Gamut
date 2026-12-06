@@ -1,6 +1,6 @@
 import * as fs from 'fs'
 import * as path from 'path'
-import { test, expect } from '@playwright/test'
+import { test, expect, type Locator } from '@playwright/test'
 import { AppPage } from '../pages/app.page'
 import { AgentPage } from '../pages/agent.page'
 import { SessionPage } from '../pages/session.page'
@@ -20,6 +20,31 @@ function markdown(page: import('@playwright/test').Page) {
 
 function fileTab(page: import('@playwright/test').Page, fileName: string) {
   return page.getByTestId('file-tab').filter({ hasText: fileName })
+}
+
+function wordReviewDocument() {
+  const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+  const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
+  const secondTitle = '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="006D77"/><w:sz w:val="36"/></w:rPr><w:t>Second review</w:t></w:r></w:p>'
+  const table = '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/><w:shd w:fill="006D77"/></w:tcPr>' + paragraph('Approved') + '</w:tc></w:tr></w:tbl>'
+  const section = (landscape: boolean) => `<w:sectPr><w:pgSz ${landscape ? 'w:w="15840" w:h="12240" w:orient="landscape"' : 'w:w="12240" w:h="15840"'}/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>`
+  const appendix = Array.from({ length: 10 }, (_, i) => `<w:p>${i ? '<w:pPr><w:pageBreakBefore/></w:pPr>' : ''}<w:r><w:t>Appendix ${i + 1}</w:t></w:r></w:p>`).join('')
+  return zipSync({
+    '[Content_Types].xml': strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
+    '_rels/.rels': strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${office}/officeDocument" Target="word/document.xml"/></Relationships>`),
+    'word/document.xml': strToU8(`<w:document xmlns:w="${w}"><w:body>${paragraph('First review')}${paragraph('Shared language')}${secondTitle}${paragraph('Shared language')}${table}<w:p><w:pPr>${section(false)}</w:pPr></w:p>${appendix}${section(true)}</w:body></w:document>`),
+  })
+}
+
+async function selectFileTab(page: import('@playwright/test').Page, name: string) {
+  const direct = fileTab(page, name).getByTestId('file-tab-select')
+  if (await direct.isVisible()) {
+    await direct.click()
+    return
+  }
+  await page.getByRole('button', { name: /All tabs/ }).click()
+  await page.getByTestId('tray-tab-all-item').filter({ hasText: name }).click()
 }
 
 async function rightEdge(locator: import('@playwright/test').Locator): Promise<number> {
@@ -73,7 +98,7 @@ test.describe('File Preview', () => {
 
     await filePill.click()
 
-    await expect(page.getByTestId('file-preview-header')).toBeVisible({ timeout: 5000 })
+    await expect(page.getByTestId('tray-controls')).toBeVisible({ timeout: 5000 })
     await expect(markdown(page).getByRole('heading', { name: 'Test Report' })).toBeVisible({ timeout: 10000 })
 
     // On a wide Session View, the preview participates in the row layout rather
@@ -137,6 +162,134 @@ test.describe('File Preview', () => {
     await expect(composer).toBeFocused()
   })
 
+  test('Word pages preserve layout, selected text and page-specific pins after navigation and resize', async ({ page }) => {
+    await agentPage.createAgent(`Word review ${Date.now()}`)
+    const slug = await getLatestAgentSlug(page)
+    seedWorkspaceFile(slug, 'review.docx', Buffer.from(wordReviewDocument()))
+    seedWorkspaceFile(slug, 'broken.docx', 'Damaged file')
+    seedWorkspaceFile(slug, 'large.docx', '')
+    fs.truncateSync(path.join(e2eDataDir, 'agents', slug, 'workspace/large.docx'), 32 * 1024 * 1024 + 1)
+    const response = await page.request.put(`/api/agents/${slug}/bookmarks`, { data: [
+      { name: 'Word review', file: '/workspace/review.docx' },
+      { name: 'Damaged Word file', file: '/workspace/broken.docx' },
+      { name: 'Large Word file', file: '/workspace/large.docx' },
+    ] })
+    expect(response.ok()).toBeTruthy()
+    await page.reload()
+    await page.getByRole('button', { name: 'Word review', exact: true }).click()
+    const doc = page.getByTestId('docx-renderer')
+    const pageNumber = doc.getByRole('spinbutton', { name: 'Go to page' })
+    await expect(pageNumber).toHaveValue('1')
+    await expect(pageNumber).toHaveAttribute('max', '12')
+    const paper = doc.getByTestId('docx-page')
+    await doc.getByRole('button', { name: 'Next page' }).click()
+    await expect(pageNumber).toHaveValue('2')
+
+    // Select the repeated phrase on the second page through its browser text layer.
+    const phrase = 'Shared language'
+    const phraseBounds = () => paper.evaluate((el, words) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      const nodes: { node: Node; start: number }[] = []
+      let text = ''
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        nodes.push({ node, start: text.length })
+        text += node.textContent
+      }
+      const start = text.indexOf(words)
+      if (start < 0) throw new Error('Missing text layer: ' + text)
+      const a = nodes.filter(n => n.start <= start).pop()!
+      const b = nodes.filter(n => n.start < start + words.length).pop()!
+      const range = document.createRange()
+      range.setStart(a.node, start - a.start)
+      range.setEnd(b.node, start + words.length - b.start)
+      const rects = Array.from(range.getClientRects()).filter(r => r.width > 0)
+      return { x1: rects[0].left + 0.2, x2: rects.at(-1)!.right - 0.2, y: (rects[0].top + rects[0].bottom) / 2, bottom: rects[0].bottom }
+    }, phrase)
+    const selected = await phraseBounds()
+    await page.mouse.move(selected.x1, selected.y)
+    await page.mouse.down()
+    await page.mouse.move(selected.x2, selected.y, { steps: 10 })
+    await page.mouse.up()
+    await page.locator('[data-comment-overlay]').getByRole('button', { name: 'Comment' }).click()
+    await page.getByPlaceholder('Add your comment...').fill('Clarify this phrase')
+    await page.locator('[data-comment-overlay]').getByRole('button', { name: 'Add' }).click()
+    const pin = paper.getByText('1', { exact: true })
+    await expect(pin).toBeVisible()
+    const saved = await pin.getAttribute('style')
+    await doc.getByRole('button', { name: 'Previous page' }).click()
+    await expect(pageNumber).toHaveValue('1')
+    await expect(pin).toHaveCount(0)
+    await page.setViewportSize({ width: 760, height: 520 })
+    const canvas = paper.locator('canvas')
+    const dimensions = () => canvas.evaluate(el => ({
+      landscape: el.clientWidth > el.clientHeight,
+      fits: Math.abs(el.clientWidth - el.closest('[data-testid="docx-page"]')!.parentElement!.clientWidth) <= 1,
+    }))
+    await expect.poll(dimensions).toEqual({ landscape: false, fits: true })
+    const scroller = page.getByTestId('file-preview-content')
+    await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    await pageNumber.fill('12')
+    await pageNumber.press('Enter')
+    await expect(pageNumber).toHaveValue('12')
+    await expect(paper).toContainText('Appendix 10')
+    await expect(doc.getByRole('button', { name: 'Next page' })).toBeDisabled()
+    await expect.poll(dimensions).toEqual({ landscape: true, fits: true })
+    await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBe(0)
+    await expect(pin).toHaveCount(0)
+    await pageNumber.fill('2')
+    await pageNumber.press('Enter')
+    await expect.poll(dimensions).toEqual({ landscape: false, fits: true })
+    await expect(pin).toHaveAttribute('style', saved!)
+    await expect.poll(async () => {
+      const bounds = await phraseBounds()
+      const mark = await pin.boundingBox()
+      return mark ? Math.hypot(mark.x + mark.width / 2 - bounds.x1, mark.y + mark.height / 2 - bounds.bottom) : Infinity
+    }).toBeLessThan(3)
+    await page.getByTestId('file-preview-tray').getByRole('button', { name: 'Submit' }).click()
+    const composer = page.getByTestId('home-message-input')
+    await expect(composer).toContainText('Page 2')
+    await expect(composer).toContainText(phrase)
+    await expect(composer).toContainText('Clarify this phrase')
+    await page.getByTestId('file-tab-close').click()
+    await page.getByRole('button', { name: 'Damaged Word file' }).click()
+    await expect(doc.getByRole('alert')).toContainText('Unable to preview')
+    await page.getByTestId('file-tab-close').click()
+    await page.getByRole('button', { name: 'Large Word file' }).click()
+    await expect(doc.getByRole('alert')).toContainText('32 MB preview limit')
+  })
+
+  test('changing a Word page inside a ZIP preserves the archive scroll position', async ({ page }) => {
+    await agentPage.createAgent(`Archived Word review ${Date.now()}`)
+    const slug = await getLatestAgentSlug(page)
+    seedWorkspaceFile(slug, 'review.zip', Buffer.from(zipSync({ 'review.docx': wordReviewDocument() })))
+    const response = await page.request.put(`/api/agents/${slug}/bookmarks`, {
+      data: [{ name: 'Archived review', file: '/workspace/review.zip' }],
+    })
+    expect(response.ok()).toBeTruthy()
+    await page.reload()
+    await page.getByRole('button', { name: 'Archived review' }).click()
+    const archive = page.getByTestId('archive-renderer')
+    await archive.locator('[data-entry-path="review.docx"]').click()
+    const number = archive.getByRole('spinbutton', { name: 'Go to page' })
+    await expect(number).toHaveValue('1')
+    await page.setViewportSize({ width: 760, height: 520 })
+
+    // Give the archive and the Word page independent overflow, then navigate using the focused control.
+    await archive.evaluate(el => { el.style.height = 'calc(100% + 120px)' })
+    const outer = page.getByTestId('file-preview-content').filter({ has: archive })
+    const inner = archive.getByTestId('file-preview-content')
+    await number.fill('2')
+    await outer.evaluate(el => { el.scrollTop = 32 })
+    await inner.evaluate(el => { el.scrollTop = 48 })
+    expect(await outer.evaluate(el => el.scrollTop)).toBe(32)
+    expect(await inner.evaluate(el => el.scrollTop)).toBe(48)
+    await page.keyboard.press('Enter')
+    await expect(archive.getByTestId('docx-page')).toContainText('Second review')
+    await expect.poll(() => inner.evaluate(el => el.scrollTop)).toBe(0)
+    expect(await outer.evaluate(el => el.scrollTop)).toBe(32)
+  })
+
   test('folder bookmark traverses lazily and opens files while preserving tree state', async ({ page }) => {
     await agentPage.createAgent(`FolderPreview ${Date.now()}`)
     const agentSlug = await getLatestAgentSlug(page)
@@ -158,7 +311,7 @@ test.describe('File Preview', () => {
     await expect(page.locator(
       '[data-testid="folder-entry"][data-entry-path="/workspace/reports"]',
     )).toBeVisible({ timeout: 5000 })
-    await page.getByRole('button', { name: 'Hide files panel' }).click()
+    await page.getByRole('button', { name: 'Hide panel' }).click()
 
     await page.getByRole('button', { name: 'Reports' }).click()
     await expect(page.getByTestId('folder-browser')).toBeVisible({ timeout: 5000 })
@@ -168,10 +321,10 @@ test.describe('File Preview', () => {
     )
     await expect(year).toHaveAttribute('aria-expanded', 'false')
     await year.click({ button: 'right' })
-    await expect(page.getByRole('menuitem', { name: 'Bookmark' })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Pin' })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: 'Rename' })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: 'Delete' })).toBeVisible()
-    await page.getByRole('menuitem', { name: 'Bookmark' }).click()
+    await page.getByRole('menuitem', { name: 'Pin' }).click()
     await expect.poll(async () => {
       const response = await page.request.get(`/api/agents/${agentSlug}/bookmarks`)
       return await response.json()
@@ -186,7 +339,7 @@ test.describe('File Preview', () => {
     await july.click()
     await expect(markdown(page).getByRole('heading', { name: 'July Report' })).toBeVisible({ timeout: 10000 })
 
-    await fileTab(page, 'reports').click()
+    await selectFileTab(page, 'reports')
     await expect(year).toHaveAttribute('aria-expanded', 'true')
     await expect(july).toBeVisible()
 
@@ -195,7 +348,7 @@ test.describe('File Preview', () => {
     )
     await overview.click({ button: 'right' })
     await expect(page.getByRole('menuitem', { name: 'Copy contents' })).toBeVisible()
-    await expect(page.getByRole('menuitem', { name: 'Bookmark' })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: 'Pin' })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: 'Rename' })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: 'Delete' })).toBeVisible()
 
@@ -216,7 +369,7 @@ test.describe('File Preview', () => {
     await summary.click()
     await expect(markdown(page).getByRole('heading', { name: 'Reports Overview' })).toBeVisible({ timeout: 10000 })
 
-    await fileTab(page, 'reports').click()
+    await selectFileTab(page, 'reports')
     await summary.click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Delete' }).click()
     const deleteDialog = page.getByRole('alertdialog')
@@ -253,7 +406,7 @@ test.describe('File Preview', () => {
     await expect(filePill).toBeVisible({ timeout: 10000 })
     await filePill.click()
 
-    const trayHeader = page.getByTestId('file-preview-header')
+    const trayHeader = page.getByTestId('tray-controls')
     await expect(trayHeader).toBeVisible({ timeout: 5000 })
 
     const tabButton = fileTab(page, 'report.md')
@@ -349,7 +502,7 @@ test.describe('File Preview', () => {
     await expect(filePill).toBeVisible({ timeout: 10000 })
     await filePill.click()
 
-    await expect(page.getByTestId('file-preview-header')).toBeVisible({ timeout: 5000 })
+    await expect(page.getByTestId('tray-controls')).toBeVisible({ timeout: 5000 })
     const csv = page.getByTestId('csv-renderer')
     await expect(csv).toBeVisible({ timeout: 10000 })
 
@@ -362,6 +515,58 @@ test.describe('File Preview', () => {
     await expect(csv.getByRole('columnheader', { name: 'Email' })).not.toBeVisible()
     await csv.getByRole('button', { name: 'Table' }).click()
     await expect(csv.getByRole('columnheader', { name: 'Email' })).toBeVisible()
+  })
+
+  test('links URLs in CSV cells and leaves cell text selectable to copy', async ({ page }) => {
+    await agentPage.createAgent(`CsvSelect ${Date.now()}`)
+    const agentSlug = await getLatestAgentSlug(page)
+    seedWorkspaceFile(agentSlug, 'output/data.csv', 'Name,Site\nSalon NV,https://www.salonnvhair.com/\n')
+
+    await sessionPage.sendMessage('deliver csv')
+    await sessionPage.waitForResponse(15000)
+    await getDeliveredFileRow(page, 'data.csv').first().click()
+    const csv = page.getByTestId('csv-renderer')
+    await expect(csv).toBeVisible({ timeout: 10000 })
+
+    const link = csv.getByRole('link', { name: 'https://www.salonnvhair.com/' })
+    await expect(link).toHaveAttribute('href', 'https://www.salonnvhair.com/')
+    await expect(link).toHaveAttribute('target', '_blank')
+
+    // Drag across each value: the text is selected, no comment box opens, and the link is not followed.
+    const overlay = page.locator('[data-comment-overlay]')
+    // The drawer slides in: read a box once it has stopped moving.
+    const settledBox = async (target: Locator) => {
+      let last = ''
+      await expect.poll(async () => {
+        const box = JSON.stringify(await target.boundingBox())
+        const still = box === last
+        last = box
+        return still
+      }).toBe(true)
+      return (await target.boundingBox())!
+    }
+    const dragAcross = async (box: { x: number; y: number; width: number; height: number }) => {
+      const y = box.y + box.height / 2
+      await page.mouse.move(box.x + 1, y)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width / 2, y, { steps: 5 })
+      await page.mouse.move(box.x + box.width - 1, y, { steps: 5 })
+      await page.mouse.up()
+    }
+    const selected = () => page.evaluate(() => window.getSelection()?.toString() ?? '')
+
+    await dragAcross(await settledBox(csv.getByText('Salon NV', { exact: true })))
+    await expect.poll(selected).toBe('Salon NV')
+    await expect(page.getByPlaceholder('Add your comment...')).toHaveCount(0)
+    // The selection offers a comment the way a text file does, without taking it.
+    await expect(overlay.getByRole('button', { name: 'Comment' })).toBeVisible()
+
+    await page.keyboard.press('Escape')
+    const pages = page.context().pages().length
+    await dragAcross(await settledBox(link))
+    await expect.poll(selected).toBe('https://www.salonnvhair.com/')
+    await expect(page.getByPlaceholder('Add your comment...')).toHaveCount(0)
+    expect(page.context().pages()).toHaveLength(pages)
   })
 
   test('pins a comment to a CSV cell and focuses feedback in a narrow composer without sending', async ({ page }) => {
@@ -459,7 +664,7 @@ test.describe('File Preview', () => {
     await sessionPage.sendMessage('deliver file')
     await sessionPage.waitForResponse(15000)
     await getDeliveredFileRow(page, 'report.md').first().click()
-    await expect(page.getByTestId('file-preview-header')).toBeVisible({ timeout: 5000 })
+    await expect(page.getByTestId('tray-controls')).toBeVisible({ timeout: 5000 })
 
     const picker = page.getByTestId('composer-options-trigger')
     const controls = [
@@ -525,7 +730,7 @@ test.describe('File Preview', () => {
     await expect(filePill).toBeVisible({ timeout: 10000 })
     await filePill.click()
 
-    await expect(page.getByTestId('file-preview-header')).toBeVisible({ timeout: 5000 })
+    await expect(page.getByTestId('tray-controls')).toBeVisible({ timeout: 5000 })
     await expect(page.getByTestId('video-renderer')).toBeVisible({ timeout: 10000 })
     await expect(page.getByTestId('video-element')).toBeVisible()
 
@@ -675,7 +880,7 @@ test.describe('File Preview', () => {
       await expect(filePill).toBeVisible({ timeout: 10000 })
       await filePill.click()
 
-      const header = page.getByTestId('file-preview-header')
+      const header = page.getByTestId('tray-controls')
       await expect(header).toBeVisible({ timeout: 5000 })
       // The compact overlay covers the chat outright, so the slide-over dim stays hidden.
       await expect(page.getByTestId('tray-drawer-scrim')).toHaveCSS('display', 'none')
@@ -685,7 +890,7 @@ test.describe('File Preview', () => {
       const viewportWidth = page.viewportSize()!.width
       await expect(async () => {
         const title = page.getByTestId('file-preview-title')
-        for (const control of [header.getByTitle('Close file preview'), title.getByLabel('Download file')]) {
+        for (const control of [header.getByTitle('Close panel'), title.getByLabel('Download file')]) {
           await expect(control).toBeVisible()
           const box = await control.boundingBox()
           expect(box).not.toBeNull()
@@ -1061,7 +1266,7 @@ test.describe('File Preview', () => {
     const reportPill = getDeliveredFileRow(page, 'report.md').first()
     await expect(reportPill).toBeVisible({ timeout: 10000 })
     await reportPill.click()
-    await expect(page.getByTestId('file-preview-header')).toBeVisible({ timeout: 5000 })
+    await expect(page.getByTestId('tray-controls')).toBeVisible({ timeout: 5000 })
     await expect(markdown(page).getByRole('heading', { name: 'Report Content' })).toBeVisible({ timeout: 10000 })
 
     // Deliver while the split preview remains open, then open the image file →

@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import type { InMemoryFileOps } from '@shared/lib/agent-actor/testing/in-memory-file-ops'
+import { InMemoryFileOps } from '@shared/lib/agent-actor/testing/in-memory-file-ops'
 
 const state = vi.hoisted(() => ({
   slugs: [] as string[],
-  files: new Map<string, unknown>(),
+  files: new Map<string, InMemoryFileOps>(),
   // provider → whether an installed record is still valid; a thrown error
   // is the provider failing, which the reconcile treats as "keep".
   isInstalledValid: vi.fn((_provider: string | undefined, _meta: unknown): boolean => true),
@@ -31,28 +31,16 @@ vi.mock('@shared/lib/skillset-provider', () => ({
 // Every agent the catalog lists gets an in-memory workspace.
 vi.mock('@shared/lib/agent-actor', async () => {
   const workspacePath = await import('@shared/lib/agent-actor/workspace-path')
-  const { InMemoryFileOps } = await import('@shared/lib/agent-actor/testing/in-memory-file-ops')
-  const filesFor = (slug: string) => {
-    let files = state.files.get(slug)
-    if (!files) {
-      files = new InMemoryFileOps()
-      state.files.set(slug, files)
-    }
-    return files
-  }
   return {
     ...workspacePath,
-    agentCatalog: {
-      list: async () => [...state.slugs],
+    agents: {
+      list: async () => [...state.slugs].map((slug) => ({ slug, files: workspaceOf(slug) })),
       exists: async (slug: string) => state.slugs.includes(slug),
-    },
-    agentRegistry: {
-      get: (slug: string) => ({ slug, files: filesFor(slug) }),
+      require: (slug: string) => ({ slug, files: workspaceOf(slug) }),
     },
   }
 })
 
-import { agentRegistry } from '@shared/lib/agent-actor'
 import { getSettings, mutateSettings } from '@shared/lib/config/settings'
 import {
   pruneInstalledSkillIfInvalid,
@@ -63,7 +51,12 @@ import {
 } from './skillset-reconcile'
 
 function workspaceOf(slug: string): InMemoryFileOps {
-  return agentRegistry.get(slug).files as InMemoryFileOps
+  let files = state.files.get(slug)
+  if (!files) {
+    files = new InMemoryFileOps()
+    state.files.set(slug, files)
+  }
+  return files
 }
 
 async function seedSkill(slug: string, dir: string, meta: unknown, extra: Record<string, string> = {}): Promise<void> {

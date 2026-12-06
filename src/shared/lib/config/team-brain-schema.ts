@@ -48,7 +48,7 @@ export const teamBrainSetupSchema = teamBrainChoicesSchema.extend({
   agentSlug: z.string().nullable(),
   volumeId: z.string().nullable(),
   location: z.enum(TEAM_BRAIN_LOCATION_IDS).nullable(),
-  /** Whether the drive's folder was made for this set-up or was there already. Unset before a drive, and on a set-up from before the question was asked. */
+  /** Set-up's first answer, saved with the drive: a new folder for Team Brain, or the one the company already keeps. Unset before a drive, and on a set-up from before the question was asked. */
   origin: z.enum(TEAM_BRAIN_ORIGINS).optional(),
 }).strict()
 export type TeamBrainSetup = z.infer<typeof teamBrainSetupSchema>

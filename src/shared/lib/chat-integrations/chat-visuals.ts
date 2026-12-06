@@ -1,5 +1,6 @@
 import { Marked, type Token, type Tokens } from 'marked'
-import { agentRegistry, WorkspaceFileError, workspaceBasename } from '../agent-actor'
+import { agents, readWorkspaceFile, WorkspaceFileError, workspaceBasename } from '../agent-actor'
+import { UploadTooLargeError } from '../utils/chunked-upload'
 import { splitStreamingMarkdown } from '../split-streaming-markdown'
 import { getFileExtension } from '../utils/mime'
 import { localFilePath } from '../utils/workspace-file-url'
@@ -14,7 +15,7 @@ interface PlacedToken {
 }
 
 /** A visual's image, given up on at `deadline` (epoch ms). Throws when there is none. */
-type Draw = (agentSlug: string, deadline?: number) => Promise<{ data: Buffer; filename: string; alt?: string }>
+type Draw = (agentSlug: string, deadline?: number) => Promise<{ data: Buffer; filename: string; alt?: string; workspacePath?: string }>
 
 /** A kind of visual the app draws and a chat shows as an image. */
 interface ChatVisual {
@@ -95,25 +96,13 @@ function workspaceImagePath(url: string): string | null {
   return path?.startsWith('/workspace/') && isChatImage(path) ? path : null
 }
 
-/**
- * A workspace file's bytes, read confined: a path or link that leaves the workspace is refused.
- * A file over `maxBytes` is refused before it is read.
- */
-async function readWorkspaceFile(agentSlug: string, path: string, maxBytes: number): Promise<Buffer> {
-  const { size, stream } = await agentRegistry.get(agentSlug).files.readSized(path, { confined: true })
-  if (size > maxBytes) {
-    await stream.cancel()
-    throw new WorkspaceFileError('not-accessible', `${path} is over ${maxBytes} bytes`)
-  }
-  return Buffer.from(await new Response(stream).arrayBuffer())
-}
-
-async function workspaceImage(agentSlug: string, path: string, alt: string): Promise<{ data: Buffer; filename: string; alt?: string }> {
-  const data = await readWorkspaceFile(agentSlug, path, MAX_INLINE_IMAGE_BYTES).catch((err: unknown) => {
-    // Missing, outside the workspace, not a file, or too large: the link stays, as it did before.
-    throw err instanceof WorkspaceFileError ? new NoImageError(err.message) : err
+async function workspaceImage(agentSlug: string, path: string, alt: string) {
+  const data = await readWorkspaceFile((await agents.require(agentSlug)).files, path, MAX_INLINE_IMAGE_BYTES).catch((err: unknown) => {
+    // Outside the workspace, not a file, or too large: the link stays, as it did before.
+    throw err instanceof WorkspaceFileError || err instanceof UploadTooLargeError ? new NoImageError(err.message) : err
   })
-  return { data, filename: workspaceBasename(path), alt: alt || undefined }
+  if (!data) throw new NoImageError('File not found')
+  return { data, filename: workspaceBasename(path), alt: alt || undefined, workspacePath: path }
 }
 
 const image: ChatVisual = {
@@ -132,7 +121,7 @@ const RENDER_TIMEOUT_MS = 20_000
 
 /** The PNG the owning agent's container draws for a fence. Never wakes the agent. */
 async function renderInContainer(agentSlug: string, kind: FenceKind, source: string, deadline = Infinity): Promise<Buffer> {
-  const { container } = agentRegistry.get(agentSlug)
+  const { container } = await agents.require(agentSlug)
   if ((await container.status()).status !== 'running') throw new NoImageError('Agent is not running')
   const wait = Math.min(RENDER_TIMEOUT_MS, deadline - Date.now())
   if (wait <= 0) throw new NoImageError('No time left to render')

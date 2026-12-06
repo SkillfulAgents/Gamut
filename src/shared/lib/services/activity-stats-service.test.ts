@@ -1,3 +1,5 @@
+import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
+import '@shared/lib/agent-actor/local-agent-registry'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import path from 'path'
 import Database from 'better-sqlite3'
@@ -179,7 +181,7 @@ describe('activity stats data pathways', () => {
       },
     })
 
-    const result = await getAgentActivityStats('agent-a', { days: 2, now: NOW, cronSlots: 2 })
+    const result = await getAgentActivityStats(agentFixture('agent-a'), { days: 2, now: NOW, cronSlots: 2 })
 
     expect(result.cronByTaskId['cron-a']).toEqual([
       { scheduledAt: '2026-07-09T10:00:00.000Z', status: 'succeeded' },
@@ -218,7 +220,7 @@ describe('activity stats data pathways', () => {
       cron: { isScheduledExecution: true, createdAt: '2026-07-09T11:00:00.000Z' },
     })
 
-    const result = await getAgentActivityStats('agent-a', { days: 2, now: NOW, cronSlots: 2 })
+    const result = await getAgentActivityStats(agentFixture('agent-a'), { days: 2, now: NOW, cronSlots: 2 })
 
     // Like x-agent calls, this series counts invocations when they start.
     expect(result.inboundXAgent).toEqual({
@@ -256,7 +258,7 @@ describe('activity stats data pathways', () => {
       { id: 'mcp-b-call', agentSlug: 'shared-agent', remoteMcpId: 'mcp-b-private', remoteMcpName: 'mcp-b', method: 'POST', requestPath: '/tools/call', statusCode: 200, createdAt: NOW },
     ])
 
-    const result = await getAgentActivityStats('shared-agent', {
+    const result = await getAgentActivityStats(agentFixture('shared-agent'), {
       days: 1,
       ownerId: 'owner-a',
       now: NOW,
@@ -400,7 +402,7 @@ describe('activity stats data pathways', () => {
       },
     })
 
-    const result = await getAgentActivityStats('agent-a', {
+    const result = await getAgentActivityStats(agentFixture('agent-a'), {
       days: 1,
       now: NOW,
       cronSlots: 2,
@@ -442,7 +444,7 @@ describe('activity stats data pathways', () => {
       },
     })
 
-    const result = await getAgentActivityStats('agent-a', {
+    const result = await getAgentActivityStats(agentFixture('agent-a'), {
       days: 1,
       now: NOW,
       cronSlots: 2,

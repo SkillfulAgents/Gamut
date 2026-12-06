@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { ScheduledTask } from '@shared/lib/services/scheduled-task-service'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-one'))
+
 const mockGetScheduledTask = vi.fn()
 const mockMarkTaskExecuted = vi.fn()
 
@@ -59,7 +62,7 @@ const mockTriggerScheduledSessionResumed = vi.fn()
 
 vi.mock('@shared/lib/notifications/notification-manager', () => ({
   notificationManager: {
-    triggerScheduledSessionResumed: (...args: unknown[]) =>
+    signalAutomationRun: (...args: unknown[]) =>
       mockTriggerScheduledSessionResumed(...args),
   },
 }))
@@ -147,7 +150,8 @@ describe('deliverSessionWake', () => {
       { lastWake: { taskId: 'wake-task-1', executionAt: wakeExecutionAt.toISOString() } }
     )
     expect(mockMarkTaskExecuted).toHaveBeenCalledWith('wake-task-1', 'sleeping-session-1')
-    expect(mockTriggerScheduledSessionResumed).toHaveBeenCalled()
+    expect(mockTriggerScheduledSessionResumed).toHaveBeenCalledWith('session_scheduled', 'sleeping-session-1', 'agent-one')
+    expect(mockPublishGlobal).toHaveBeenCalledWith({ type: 'scheduled_task_ran', taskId: 'wake-task-1', agentSlug: 'agent-one' })
     expect(mockPublishGlobal).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'session_updated', sessionId: 'sleeping-session-1' })
     )

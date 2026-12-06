@@ -1,5 +1,20 @@
+import type { SessionOps } from '@shared/lib/agent-actor/types'
+import type { AgentPreferences } from '@shared/lib/types/agent-preferences'
 import type { CoalescedUserMessage } from './runtime-death'
-import type { ContainerClient } from './types'
+import type { ContainerClient, ContainerConfig } from './types'
+
+/** The session and preference operations a client uses to bind a turn to its provider. */
+export interface ContainerSessionOwner {
+  readonly sessions: Pick<SessionOps, 'metadata' | 'updateMetadata' | 'recordRuntime'>
+  readonly config: { get(id: 'preferences'): Promise<AgentPreferences | null> }
+}
+
+/** Runtime clients receive their owner directly. A standalone client resolves it by slug. */
+export async function containerSessionOwner(config: ContainerConfig): Promise<ContainerSessionOwner> {
+  if (config.sessionOwner) return config.sessionOwner
+  const { agents } = await import('@shared/lib/agent-actor')
+  return agents.require(config.agentId)
+}
 
 /**
  * What a container runtime needs from its agent's live sessions. The sessions
@@ -27,30 +42,4 @@ export interface RuntimeSessions {
   markAllInactive(options?: { settleRecovering?: boolean }): void
   hasActive(): boolean
   hasAwaitingInput(): boolean
-}
-
-/**
- * The way from the container layer to the agents' live sessions. Attached to
- * the container host by the agent registry when it is created, like
- * `AgentWorkspaceAccess`.
- */
-export interface AgentSessionsAccess {
-  /** The agent's live sessions, when its actor is held. An agent with none has nothing live. */
-  peek(slug: string): RuntimeSessions | undefined
-}
-
-/** The sessions of an agent that has none live. */
-export const NO_LIVE_SESSIONS: RuntimeSessions = {
-  claimMidTurnForRecovery: () => [],
-  settleRecovering: () => {},
-  markRecovered: () => {},
-  takeCoalesced: () => [],
-  isRecovering: () => false,
-  isSubscribed: () => false,
-  subscribe: async () => {},
-  inDeliveryTurn: (_sessionId, work) => work(),
-  markAllStopped: () => {},
-  markAllInactive: () => {},
-  hasActive: () => false,
-  hasAwaitingInput: () => false,
 }

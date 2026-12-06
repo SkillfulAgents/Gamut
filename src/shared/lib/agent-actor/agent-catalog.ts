@@ -10,6 +10,8 @@
  * the app runs is not picked up. A row placed elsewhere is the only record of
  * its workspace handle.
  */
+import { agentReference } from './agent-reference'
+import { releaseAgentHandle } from './registry'
 import { randomUUID } from 'node:crypto'
 import { batch } from '@shared/lib/db/batch'
 import { agentCreationReceiptSchema } from '@shared/lib/app-records/record-schemas'
@@ -17,14 +19,12 @@ import { serializeRecordValue } from '@shared/lib/app-records/records'
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
-import { agentAcl, agents, appRecords, type AgentRow } from '@shared/lib/db/schema'
+import { agentAcl, agents as agentRows, appRecords, type AgentRow } from '@shared/lib/db/schema'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
 import { randomAgentAvatar } from './agent-avatar'
 import { AGENT_ID_LENGTH, directoryExists, getAgentDir } from '@shared/lib/utils/file-storage'
 import { LOCAL_RUNTIME } from './agent-directories'
-import { removeAgentWorkspace } from './workspace-removal'
-import { dropDbSessionIndex } from './db-session-index-storage'
-import type { AgentCatalog, AgentIdentityChanges, AgentRecord, AgentSlug } from './types'
+import type { AgentCatalog, AgentIdentityChanges, AgentReference, AgentSlug } from './types'
 import type { AgentRole } from '@shared/lib/types/agent'
 
 // Built on first use rather than at import: suites that stub file-storage
@@ -52,15 +52,15 @@ function randomSlug(length: number): string {
   return result
 }
 
-function toRecord(row: AgentRow): AgentRecord {
-  return {
+function toReference(row: AgentRow): AgentReference {
+  return agentReference({
     slug: row.slug,
     name: row.name,
     avatar: agentAvatarSchema.parse({ color: row.avatarColor, shape: row.avatarShape }),
     ...(row.description === null ? {} : { description: row.description }),
     createdAt: row.createdAt,
     placement: { runtime: row.runtime, workspaceHandle: row.workspaceHandle },
-  }
+  })
 }
 
 // An exact match is a bare minted slug or a legacy compound folder name. Otherwise the slug is the
@@ -81,23 +81,23 @@ function firstNamed<T>(slugs: readonly string[], rows: readonly T[], slugOf: (ro
 }
 
 /**
- * `agentCatalog.resolveRecord()` and one user's role on the agent it finds, in
+ * `agents.resolveRecord()` and one user's role on the agent it finds, in
  * one statement: the request path reads both on every agent route, and the role
  * is keyed on the slug the resolution produces. `role` is null when the user has
  * no `agent_acl` row for the agent; the result is null when no agent is named.
  */
-export async function resolveAgentRecordWithRole(input: string, userId: string): Promise<{ agent: AgentRecord; role: AgentRole | null } | null> {
+export async function resolveAgentRecordWithRole(input: string, userId: string): Promise<{ agent: AgentReference; role: AgentRole | null } | null> {
   const slugs = slugsNamedBy(input)
   if (slugs.length === 0) return null
   // At most one role row per agent: agent_acl is unique on (user_id, agent_slug).
   const rows = await db
-    .select({ agent: agents, role: agentAcl.role })
-    .from(agents)
-    .leftJoin(agentAcl, and(eq(agentAcl.agentSlug, agents.slug), eq(agentAcl.userId, userId)))
-    .where(slugs.length === 1 ? eq(agents.slug, slugs[0]) : inArray(agents.slug, slugs))
+    .select({ agent: agentRows, role: agentAcl.role })
+    .from(agentRows)
+    .leftJoin(agentAcl, and(eq(agentAcl.agentSlug, agentRows.slug), eq(agentAcl.userId, userId)))
+    .where(slugs.length === 1 ? eq(agentRows.slug, slugs[0]) : inArray(agentRows.slug, slugs))
     .all()
   const row = firstNamed(slugs, rows, (candidate) => candidate.agent.slug)
-  return row === undefined ? null : { agent: toRecord(row.agent), role: row.role }
+  return row === undefined ? null : { agent: toReference(row.agent), role: row.role }
 }
 
 /**
@@ -108,13 +108,13 @@ export async function resolveAgentRecordWithRole(input: string, userId: string):
  */
 export function existingAgentSlugsQuery(slugs: readonly string[]) {
   return db
-    .select({ slug: agents.slug })
-    .from(agents)
-    .where(inList(agents.slug, slugs))
+    .select({ slug: agentRows.slug })
+    .from(agentRows)
+    .where(inList(agentRows.slug, slugs))
 }
 
 /**
- * `agentCatalog.resolve()` for many inputs, in one statement however many
+ * `agents.resolve()` for many inputs, in one statement however many
  * there are: each input, in the order first given, with the slug `resolve()`
  * gives it or null. No statement when no input could name an agent.
  */
@@ -129,18 +129,23 @@ export async function resolveAgentSlugs(inputs: readonly string[]): Promise<Map<
 
 export function createAgentCatalog(): AgentCatalog {
   const rowFor = async (slug: AgentSlug): Promise<AgentRow | undefined> =>
-    db.select().from(agents).where(eq(agents.slug, slug)).get()
+    db.select().from(agentRows).where(eq(agentRows.slug, slug)).get()
+
+  const get = async (slug: AgentSlug) => {
+    const row = await rowFor(slug)
+    return row === undefined ? null : toReference(row)
+  }
 
   const resolveRow = async (input: string): Promise<AgentRow | undefined> => {
     const slugs = slugsNamedBy(input)
     if (slugs.length === 0) return undefined
     if (slugs.length === 1) return rowFor(slugs[0])
-    const rows = await db.select().from(agents).where(inArray(agents.slug, slugs)).all()
+    const rows = await db.select().from(agentRows).where(inArray(agentRows.slug, slugs)).all()
     return firstNamed(slugs, rows, (row) => row.slug)
   }
 
-  const records = async (): Promise<AgentRecord[]> =>
-    (await db.select().from(agents).orderBy(desc(agents.createdAt), agents.slug).all()).map(toRecord)
+  const list = async (): Promise<AgentReference[]> =>
+    (await db.select().from(agentRows).orderBy(desc(agentRows.createdAt), agentRows.slug).all()).map(toReference)
 
   const mint = async (): Promise<AgentSlug> => {
     // Checked against the table and against every directory, legacy folders
@@ -158,27 +163,28 @@ export function createAgentCatalog(): AgentCatalog {
   }
 
   return {
-    list: async () => (await records()).map((record) => record.slug),
-    records,
-    get: async (slug) => {
-      const row = await rowFor(slug)
-      return row === undefined ? null : toRecord(row)
+    list,
+    get,
+    require: async (slug) => {
+      const agent = await get(slug)
+      if (!agent) throw new Error(`Agent not found: ${slug}`)
+      return agent
     },
     getMany: async (slugs) => {
       if (slugs.length === 0) return []
       const rows = await db
         .select()
-        .from(agents)
-        .where(inArray(agents.slug, slugs))
-        .orderBy(desc(agents.createdAt), agents.slug)
+        .from(agentRows)
+        .where(inList(agentRows.slug, slugs))
+        .orderBy(desc(agentRows.createdAt), agentRows.slug)
         .all()
-      return rows.map(toRecord)
+      return rows.map(toReference)
     },
     exists: async (slug) => (await rowFor(slug)) !== undefined,
     mint,
     insert: async ({ slug, name, description, avatar: chosen, createdAt }, request) => {
       const avatar = chosen ? agentAvatarSchema.parse(chosen) : randomAgentAvatar()
-      const insertAgent = db.insert(agents).values({
+      const insertAgent = db.insert(agentRows).values({
         slug,
         name,
         avatarColor: avatar.color,
@@ -202,7 +208,7 @@ export function createAgentCatalog(): AgentCatalog {
       } else {
         await insertAgent.run()
       }
-      return toRecord((await rowFor(slug))!)
+      return toReference((await rowFor(slug))!)
     },
     update: async (slug, changes: AgentIdentityChanges) => {
       const values: Partial<AgentRow> = {}
@@ -214,29 +220,30 @@ export function createAgentCatalog(): AgentCatalog {
         values.avatarShape = avatar.shape
       }
       if (Object.keys(values).length > 0) {
-        await db.update(agents).set(values).where(eq(agents.slug, slug)).run()
+        await db.update(agentRows).set(values).where(eq(agentRows.slug, slug)).run()
       }
       const row = await rowFor(slug)
-      return row === undefined ? null : toRecord(row)
+      return row === undefined ? null : toReference(row)
     },
     resolve: async (input) => (await resolveRow(input))?.slug ?? null,
+    resolveMany: async (inputs) => {
+      const named = new Map(inputs.map((input) => [input, slugsNamedBy(input)]))
+      const slugs = [...new Set([...named.values()].flat())]
+      const rows = slugs.length ? await db.select().from(agentRows).where(inList(agentRows.slug, slugs)).all() : []
+      const references = new Map(rows.map((row) => [row.slug, toReference(row)]))
+      return new Map([...named].map(([input, candidates]) => [
+        input, candidates.map((slug) => references.get(slug)).find((agent) => agent !== undefined) ?? null,
+      ]))
+    },
     resolveRecord: async (input) => {
       const row = await resolveRow(input)
-      return row === undefined ? null : toRecord(row)
+      return row === undefined ? null : toReference(row)
     },
     remove: async (slug) => {
-      const row = await rowFor(slug)
-      if (row === undefined) return
-      // The workspace goes first: a removal that fails (a busy mount, a
-      // permission) leaves the row, so the agent still exists and the delete
-      // can be retried, instead of a workspace on disk that nothing lists.
-      if (row.runtime === LOCAL_RUNTIME) await removeAgentWorkspace(slug)
-      // Its session index goes with it: a later agent that is given the
-      // slug must not inherit the sessions.
-      await dropDbSessionIndex(slug)
-      await db.delete(agents).where(eq(agents.slug, slug)).run()
+      await db.delete(agentRows).where(eq(agentRows.slug, slug)).run()
+      await releaseAgentHandle(slug)
     },
   }
 }
 
-export const agentCatalog: AgentCatalog = createAgentCatalog()
+export const agents: AgentCatalog = createAgentCatalog()

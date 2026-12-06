@@ -1,15 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PendingUserInputRequest, UserInputRequestOutcome } from '@shared/lib/tools/requests/request-schema'
-import { userInputRequestManager } from '@shared/lib/tools/requests/request-manager'
-import { ReviewManager } from '@shared/lib/proxy/review-manager'
-import { AccountReauthManager } from '@shared/lib/proxy/account-reauth-manager'
-import { McpReauthManager } from '@shared/lib/proxy/mcp-reauth-manager'
-import { ComputerUsePermissionManager } from '@shared/lib/computer-use/permission-manager'
-import type { AgentSessionsAccess } from '@shared/lib/container/agent-sessions-access'
-import { createAgentRegistry } from './registry'
+import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
+import { reviewManager } from '@shared/lib/agent-actor/testing/routers/review-manager'
+import type { RuntimeAgent } from '@shared/lib/container/container-runtime'
+import { syncAgentConnectionEnvironment } from '@shared/lib/container/connection-runtime-sync'
+import { appendAssistantEntry } from '@shared/lib/services/session-transcript-append'
+import { recordSessionActivity } from '@shared/lib/services/session-activity'
+import * as usageService from '@shared/lib/services/usage-service'
+import * as sessionService from '@shared/lib/services/session-service'
+import { getAgentWorkspaceDir } from '@shared/lib/utils/file-storage'
+import * as transcriptOps from './local-transcript-ops'
+import {
+  _resetAgentRegistryForTest,
+  agentRegistry,
+  createAgentRegistry as createRegistryOver,
+  initializeAgentActors,
+  isAgentRegistryInitialized,
+  reinstallAgentRegistry,
+  type CreateAgentActor,
+} from './registry'
 import { LiveSessions } from './live/live-sessions'
 import type { AgentState } from './agent-state'
-import type { LocalActorDeps, LocalAgentActor } from './local-agent-actor'
+import { LocalAgentActor, type LocalActorParts } from './local-agent-actor'
 import type { SessionStore } from './session-store'
 import type { SessionIndexStorage } from './session-index'
 import { backgroundSettled } from '@shared/lib/background'
@@ -17,16 +29,29 @@ import { taskManager } from '@shared/lib/background-work'
 import { createInMemorySessionIndexStorage } from './testing/in-memory-session-index-storage'
 import { createRecordingHostPort } from './testing/recording-host-port'
 
-// The singleton registry wires the real container host. These tests build
-// their own registry from fakes, so that module is stubbed to keep the
-// import side-effect free. The per-agent stores (input requests, reviews,
-// re-auth waits, computer-use grants) and the routers over them are real:
-// they are the actor's own and are what the tests below exercise.
-vi.mock('@shared/lib/container/container-host', () => ({ containerHost: { attachAgentWorkspaces: () => {}, attachAgentSessions: () => {}, attachAgentIdleAlarms: () => {} } }))
+// The registry's default for tests makes actors over the real container
+// host. These tests make theirs over a fake one, so that module is stubbed to
+// keep the import side-effect free. The actor's own code is replaced where a
+// test stands in for it (the session service, the transcript reads, usage),
+// module by module, since the actor imports it. The per-agent stores (input
+// requests, reviews, re-auth waits, computer-use grants) and the routers over
+// them are real: they are the actor's own and are what the tests below exercise.
+vi.mock('@shared/lib/container/container-host', () => ({ containerHost: {} }))
+// Where an agent's index entries are stored: the app database, unless a test says otherwise.
+const indexStorage = vi.hoisted(() => ({ use: null as null | ((slug: string) => unknown) }))
+vi.mock('./db-session-index-storage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./db-session-index-storage')>()
+  return {
+    ...actual,
+    createDbSessionIndexStorage: (slug: string) => (indexStorage.use ?? actual.createDbSessionIndexStorage)(slug),
+  }
+})
 vi.mock('@shared/lib/config/settings', () => ({ getSettings: () => ({}), mutateSettings: vi.fn() }))
 vi.mock('@shared/lib/services/session-service', () => ({
   getSessionMetadata: vi.fn(async () => null),
   readAgentSlashCommands: vi.fn(async () => []),
+  deleteSession: vi.fn(),
+  deleteSessionsBatch: vi.fn(),
 }))
 vi.mock('@shared/lib/services/session-transcript-append', () => ({
   appendInformationalEntry: vi.fn(),
@@ -64,32 +89,13 @@ type FakeRequest = {
 }
 
 /**
- * The routers the registry attaches to, spied so a test can see what the
- * registry attached, and the transitions the stores reported to their
- * agents' live sessions, which is how the wire hears of them.
+ * The process's registry over this test's fakes: actors as desktop makes
+ * them, from the two parts an actor is given. The routers read the same
+ * registry, as they do in the app.
  */
-function routers() {
-  const inputManager = userInputRequestManager
-  vi.spyOn(inputManager, 'attachAgents')
-  const transitions = vi.spyOn(LiveSessions.prototype, 'requestTransition')
-  const reviewManager = new ReviewManager()
-  vi.spyOn(reviewManager, 'attachAgents')
-  const accountReauthManager = new AccountReauthManager()
-  vi.spyOn(accountReauthManager, 'attachAgents')
-  const mcpReauthManager = new McpReauthManager()
-  vi.spyOn(mcpReauthManager, 'attachAgents')
-  const computerUsePermissionManager = new ComputerUsePermissionManager()
-  vi.spyOn(computerUsePermissionManager, 'attachAgents')
-  return {
-    inputManager: inputManager as typeof inputManager & {
-      attachAgents: ReturnType<typeof vi.fn>
-    },
-    transitions,
-    reviewManager,
-    accountReauthManager,
-    mcpReauthManager,
-    computerUsePermissionManager,
-  }
+function createAgentRegistry(parts: LocalActorParts, survivingStates?: Map<string, AgentState>) {
+  _resetAgentRegistryForTest((slug) => new LocalAgentActor(slug, parts, survivingStates))
+  return agentRegistry
 }
 
 function fakeDeps() {
@@ -100,8 +106,9 @@ function fakeDeps() {
     getWebSocketBaseUrl: vi.fn().mockReturnValue('ws://127.0.0.1:4321'),
     releaseSession: vi.fn(async (_sessionId: string) => true),
     deleteSession: vi.fn(async (_sessionId: string) => true),
+    isDefinitelyStopped: vi.fn(async () => false),
   }
-  // One fake runtime per slug, created the way the real host creates them: on first use.
+  // One fake runtime per slug, made when the agent's actor first asks for it.
   const fakeRuntime = (slug: string) => ({
     slug,
     getClient: vi.fn().mockResolvedValue(client),
@@ -111,11 +118,21 @@ function fakeDeps() {
     noteSessionActivity: vi.fn(),
     idleSince: vi.fn<() => number | null>().mockReturnValue(null),
     getHealthWarnings: vi.fn().mockReturnValue([]),
+    getMissingDrives: vi.fn().mockReturnValue([]),
     isStale: vi.fn().mockReturnValue(false),
     holdsDrives: vi.fn().mockReturnValue(true),
     isStarting: vi.fn().mockReturnValue(false),
     markStale: vi.fn(),
     restartContainer: vi.fn().mockResolvedValue(undefined),
+    runHealthCheck: vi.fn().mockResolvedValue(undefined),
+    syncAgentStatus: vi.fn().mockResolvedValue({ status: 'running', port: 4321 }),
+    isStopping: vi.fn().mockReturnValue(false),
+    hasClient: vi.fn().mockReturnValue(true),
+    markAsStopped: vi.fn(),
+    // Dropped: the actor's next use makes a new one.
+    dispose: vi.fn(() => {
+      runtimes.delete(slug)
+    }),
   })
   const runtimes = new Map<string, ReturnType<typeof fakeRuntime>>()
   const containerHost = {
@@ -127,65 +144,54 @@ function fakeDeps() {
       }
       return runtime
     }),
-    getRunningAgentIds: vi.fn().mockReturnValue([]),
-    dropRuntime: vi.fn(),
-    clearRuntimes: vi.fn(),
-    attachAgentWorkspaces: vi.fn(),
-    attachAgentSessions: vi.fn(),
-    attachAgentIdleAlarms: vi.fn(),
+    createRuntime: vi.fn((slug: string, _agent: RuntimeAgent) => containerHost.runtime(slug)),
   }
-  const { inputManager, transitions, reviewManager, accountReauthManager, mcpReauthManager, computerUsePermissionManager } =
-    routers()
-  const loadDailyUsageData = vi.fn().mockResolvedValue([])
-  const loadSessionUsageTotals = vi.fn().mockResolvedValue({ totalCost: 0, totalTokens: 0, priceMissing: false })
-  const syncAgentConnectionEnvironment = vi.fn().mockResolvedValue(true)
+  // The transitions the stores reported to their agents' live sessions, which is how the wire hears of them.
+  const transitions = vi.spyOn(LiveSessions.prototype, 'requestTransition')
+  // The actor's own code, replaced module by module (see the mocks above): each starts every test with these answers.
+  const answering = <T extends (...args: never[]) => unknown>(fn: T, answer?: ReturnType<T>) => {
+    const mocked = vi.mocked(fn)
+    mocked.mockReset()
+    if (answer !== undefined) mocked.mockReturnValue(answer as never)
+    return mocked
+  }
+  const loadDailyUsageData = answering(usageService.loadDailyUsageData, Promise.resolve([]) as never)
+  const loadSessionUsageTotals = answering(usageService.loadSessionUsageTotals, Promise.resolve({ totalCost: 0, totalTokens: 0, priceMissing: false }) as never)
+  const syncConnectionEnvironment = answering(syncAgentConnectionEnvironment, Promise.resolve(true))
   const transcripts = {
-    listSubagents: vi.fn().mockResolvedValue([{ id: 'sub-1', toolUseId: 'tu-1' }]),
-    readSubagentTranscript: vi.fn().mockResolvedValue([]),
-    readWorkflowTree: vi.fn().mockResolvedValue(null),
-    readWorkflowAgentTranscript: vi.fn().mockResolvedValue([]),
-    copyDerivedSessionFiles: vi.fn().mockResolvedValue(undefined),
-    streamRawEntries: vi.fn(),
-    openRawLog: vi.fn().mockResolvedValue(null),
-    openMedia: vi.fn().mockResolvedValue(undefined),
+    listSubagents: answering(transcriptOps.listSubagents, Promise.resolve([{ id: 'sub-1', toolUseId: 'tu-1' }]) as never),
+    readSubagentTranscript: answering(transcriptOps.readSubagentTranscript, Promise.resolve([]) as never),
+    readWorkflowTree: answering(transcriptOps.readWorkflowTree, Promise.resolve(null) as never),
+    readWorkflowAgentTranscript: answering(transcriptOps.readWorkflowAgentTranscript, Promise.resolve([]) as never),
+    copyDerivedSessionFiles: answering(transcriptOps.copyDerivedSessionFiles, Promise.resolve(undefined) as never),
+    openRawLog: answering(transcriptOps.openRawLog, Promise.resolve(null) as never),
+    openMedia: answering(transcriptOps.openMedia, Promise.resolve(undefined) as never),
   }
-  const appendAssistantEntry = vi.fn()
-  const recordSessionActivity = vi.fn()
+  const appendAssistant = answering(appendAssistantEntry)
+  const recordActivity = answering(recordSessionActivity)
+  answering(sessionService.deleteSession)
+  answering(sessionService.deleteSessionsBatch)
+  vi.mocked(getAgentWorkspaceDir).mockReset().mockImplementation((slug: string) => `/workspaces/${slug}`)
+  indexStorage.use = null
   // What the agents' live sessions send the host (request events, notifications).
   const host = createRecordingHostPort()
-  const deps = {
-    containerHost,
-    host: host.port,
-    userInputRequestManager: inputManager,
-    reviewManager,
-    accountReauthManager,
-    computerUsePermissionManager,
-    mcpReauthManager,
-    sessionService: {},
-    transcripts,
-    appendInformationalEntry: vi.fn(),
-    appendAssistantEntry,
-    recordSessionActivity,
-    getAgentWorkspaceDir: vi.fn((slug: string) => `/workspaces/${slug}`),
-    syncAgentConnectionEnvironment,
-    loadDailyUsageData,
-    loadSessionUsageTotals,
-  }
+  // The two parts an actor is given.
+  const deps: LocalActorParts = { containers: containerHost as unknown as LocalActorParts['containers'], host: host.port }
   return {
-    deps: deps as unknown as LocalActorDeps,
+    deps,
     containerHost,
     runtimes,
     client,
     host,
     reviewManager,
-    inputManager,
+    inputManager: userInputRequestManager,
     transitions,
     loadDailyUsageData,
     loadSessionUsageTotals,
-    syncAgentConnectionEnvironment,
+    syncAgentConnectionEnvironment: syncConnectionEnvironment,
     transcripts,
-    appendAssistantEntry,
-    recordSessionActivity,
+    appendAssistantEntry: appendAssistant,
+    recordSessionActivity: recordActivity,
   }
 }
 
@@ -206,8 +212,8 @@ describe('createAgentRegistry', () => {
     expect(a.slug).toBe('a')
     expect(registry.get('a')).toBe(a)
     expect(registry.get('b')).not.toBe(a)
-    // A handle does not touch the container host until an op runs.
-    expect(fake.containerHost.runtime).not.toHaveBeenCalled()
+    // A handle reads its container, and starts it only when an op asks.
+    for (const runtime of fake.runtimes.values()) expect(runtime.ensureRunning).not.toHaveBeenCalled()
   })
 
 
@@ -227,45 +233,140 @@ describe('createAgentRegistry', () => {
     expect(resolveB).toHaveBeenCalledTimes(1)
     expect(a.memories).toBe(registry.get('a').memories)
     expect(a.memories).not.toBe(b.memories)
-    expect(fake.containerHost.runtime).not.toHaveBeenCalled()
+    for (const runtime of fake.runtimes.values()) expect(runtime.ensureRunning).not.toHaveBeenCalled()
   })
-  it('gives the container host a way into each agent workspace through the actors', async () => {
+  it('hands its runtime the agent\'s own live sessions, idle alarm, watch and instructions', async () => {
     const registry = createAgentRegistry(fake.deps)
-    expect(fake.containerHost.attachAgentWorkspaces).toHaveBeenCalledTimes(1)
-    const access = fake.containerHost.attachAgentWorkspaces.mock.calls[0][0] as {
-      instructions: (slug: string) => Promise<string | null>
-    }
+    const actor = registry.get('a') as LocalAgentActor
+    actor.state.runtime()
+    expect(fake.containerHost.createRuntime).toHaveBeenCalledTimes(1)
+    const [slug, agent] = fake.containerHost.createRuntime.mock.calls[0]
+    expect(slug).toBe('a')
+    expect(agent.sessions).toBe(actor.state.sessions)
+    expect(agent.idleAlarm).toBe(actor.state.idleAlarm)
+    expect(agent.containerWatch).toBe(actor.state.containerWatch)
     // Instructions are the actor's config document.
-    const getDoc = vi.spyOn(registry.get('a').config, 'get').mockResolvedValue('---\nname: A\n---\n')
-    expect(await access.instructions('a')).toBe('---\nname: A\n---\n')
+    const getDoc = vi.spyOn(actor.config, 'get').mockResolvedValue('---\nname: A\n---\n')
+    expect(await agent.instructions()).toBe('---\nname: A\n---\n')
     expect(getDoc).toHaveBeenCalledWith('instructions')
   })
 
-  describe('the container host reaches the held agents\' live sessions', () => {
-    const attached = () => {
-      expect(fake.containerHost.attachAgentSessions).toHaveBeenCalledTimes(1)
-      return fake.containerHost.attachAgentSessions.mock.calls[0][0] as AgentSessionsAccess
-    }
-
-    it('peeking never creates a handle', () => {
-      createAgentRegistry(fake.deps)
-      expect(attached().peek('a')).toBeUndefined()
-      expect(attached().peek('a')).toBeUndefined()
+  describe('what is asked of every agent goes through the registry\'s actors', () => {
+    it('lists the actors made so far, and never makes one to list them', async () => {
+      const registry = createAgentRegistry(fake.deps)
+      expect(registry.held()).toEqual([])
+      const a = registry.get('a')
+      expect(registry.held()).toEqual([a])
+      await registry.evict('a')
+      expect(registry.held()).toEqual([])
     })
 
-    it('peeking a held agent answers its actor\'s live sessions', () => {
+    it('an actor is ready once it has read its container', async () => {
+      const registry = createAgentRegistry(fake.deps)
+      await registry.get('a').ready()
+      expect(fake.runtimes.get('a')?.syncAgentStatus).toHaveBeenCalledTimes(1)
+    })
+
+    it('a runtime that asks its agent to forget it is dropped: the actor makes a new one on its next use', () => {
       const registry = createAgentRegistry(fake.deps)
       const a = registry.get('a') as LocalAgentActor
-      const b = registry.get('b') as LocalAgentActor
-      expect(attached().peek('a')).toBe(a.state.sessions)
-      expect(attached().peek('b')).toBe(b.state.sessions)
+      const first = a.state.runtime()
+      const [, agent] = fake.containerHost.createRuntime.mock.calls[0]
+      agent.forgetRuntime()
+      expect(first.dispose).toHaveBeenCalledTimes(1)
+      expect(a.state.runtime()).not.toBe(first)
     })
 
-    it('an evicted agent has no live sessions to peek', async () => {
+    it('the container that stops takes the agent\'s computer-use app with it', async () => {
       const registry = createAgentRegistry(fake.deps)
-      registry.get('a')
+      const a = registry.get('a') as LocalAgentActor
+      a.state.runtime()
+      a.state.computerUse.setActiveApp('s1', 'Safari')
+      const [, agent] = fake.containerHost.createRuntime.mock.calls[0]
+      agent.clearComputerUseApp()
+      expect(a.state.computerUse.activeApp('s1')).toBeUndefined()
+    })
+  })
+
+  describe('the actor checks its own container', () => {
+    const watchOf = (registry: ReturnType<typeof createAgentRegistry>) => (registry.get('a') as LocalAgentActor).state.containerWatch
+    const firstRead = (registry: ReturnType<typeof createAgentRegistry>) => (registry.get('a') as LocalAgentActor).firstRead
+    const seenStopped = () => {
+      const runtime = fake.containerHost.runtime('a')
+      runtime.syncAgentStatus.mockResolvedValue({ status: 'stopped', port: null })
+      runtime.getCachedInfo.mockReturnValue({ status: 'stopped', port: null })
+      return runtime
+    }
+
+    it('reads its container once when it is made, and keeps reading one that runs', async () => {
+      const registry = createAgentRegistry(fake.deps)
+      await firstRead(registry)
+      expect(fake.runtimes.get('a')?.syncAgentStatus).toHaveBeenCalledTimes(1)
+      expect(watchOf(registry).isWatching()).toBe(true)
+    })
+
+    it('only reads on its first read, and stops reading once the next pass confirms the container stopped', async () => {
+      vi.useFakeTimers()
+      try {
+        const isDefinitelyStopped = vi.fn(async () => true)
+        seenStopped().getClient.mockResolvedValue({ isDefinitelyStopped })
+        const registry = createAgentRegistry(fake.deps)
+        await firstRead(registry)
+        expect(isDefinitelyStopped).not.toHaveBeenCalled()
+        expect(watchOf(registry).isWatching()).toBe(true)
+
+        await vi.advanceTimersByTimeAsync(300_000)
+        expect(isDefinitelyStopped).toHaveBeenCalledTimes(1)
+        expect(watchOf(registry).isWatching()).toBe(false)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('keeps reading a container read as stopped that the runner does not confirm stopped', async () => {
+      vi.useFakeTimers()
+      try {
+        const isDefinitelyStopped = vi.fn(async () => false)
+        seenStopped().getClient.mockResolvedValue({ isDefinitelyStopped })
+        const registry = createAgentRegistry(fake.deps)
+        await firstRead(registry)
+        await vi.advanceTimersByTimeAsync(300_000)
+        expect(isDefinitelyStopped).toHaveBeenCalledTimes(1)
+        expect(watchOf(registry).isWatching()).toBe(true)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('marks the container stopped, and keeps reading, when the status cannot be read', async () => {
+      const runtime = fake.containerHost.runtime('a')
+      runtime.syncAgentStatus.mockRejectedValue(new Error('runtime gone'))
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const registry = createAgentRegistry(fake.deps)
+      await firstRead(registry)
+      expect(runtime.markAsStopped).toHaveBeenCalledTimes(1)
+      expect(watchOf(registry).isWatching()).toBe(true)
+    })
+
+    it('checks the health of its running container every 30 s', async () => {
+      vi.useFakeTimers()
+      try {
+        const registry = createAgentRegistry(fake.deps)
+        watchOf(registry).startHealth()
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(fake.runtimes.get('a')?.runHealthCheck).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('an evicted agent\'s watch stops', async () => {
+      const registry = createAgentRegistry(fake.deps)
+      const watch = watchOf(registry)
+      await firstRead(registry)
+      expect(watch.isWatching()).toBe(true)
       await registry.evict('a')
-      expect(attached().peek('a')).toBeUndefined()
+      expect(watch.isWatching()).toBe(false)
     })
   })
 
@@ -273,10 +374,13 @@ describe('createAgentRegistry', () => {
     const registry = createAgentRegistry(fake.deps)
     const a = registry.get('a')
     const b = registry.get('b')
+    ;(a as LocalAgentActor).state.runtime()
+    ;(b as LocalAgentActor).state.runtime()
 
     await registry.evict('a')
 
-    expect(fake.containerHost.dropRuntime).toHaveBeenCalledWith('a')
+    expect((a as LocalAgentActor).state.peekRuntime()).toBeUndefined()
+    expect((b as LocalAgentActor).state.peekRuntime()).toBeDefined()
     expect(registry.get('b')).toBe(b)
     expect(registry.get('a')).not.toBe(a)
   })
@@ -286,21 +390,25 @@ describe('createAgentRegistry', () => {
     const a = registry.get('a')
     const b = registry.get('b')
 
+    ;(a as LocalAgentActor).state.runtime()
+    ;(b as LocalAgentActor).state.runtime()
+
     await registry.evictAll()
 
-    expect(fake.containerHost.clearRuntimes).toHaveBeenCalledTimes(1)
+    expect((a as LocalAgentActor).state.peekRuntime()).toBeUndefined()
+    expect((b as LocalAgentActor).state.peekRuntime()).toBeUndefined()
     expect(registry.get('a')).not.toBe(a)
     expect(registry.get('b')).not.toBe(b)
   })
 
   it('evictAll stores the session activity its agents recorded and had not stored yet', async () => {
     const touched: Array<[string, Map<string, number>]> = []
-    const sessionIndexStorage = (slug: string): SessionIndexStorage => {
+    indexStorage.use = (slug: string): SessionIndexStorage => {
       const storage = createInMemorySessionIndexStorage()
       return { ...storage, touch: async (activity) => { touched.push([slug, new Map(activity)]); return storage.touch(activity) } }
     }
-    const registry = createAgentRegistry({ ...fake.deps, sessionIndexStorage } as LocalActorDeps)
-    fake.recordSessionActivity.mockImplementation((store: SessionStore, sessionId: string, at: number) => store.index.recordActivity(sessionId, at))
+    const registry = createAgentRegistry(fake.deps)
+    fake.recordSessionActivity.mockImplementation((store: SessionStore, sessionId: string, at?: number | Date) => store.index.recordActivity(sessionId, at as number))
     // The session's first write is stored as it is recorded; the next waits for the index's wakeup.
     await registry.get('a').sessions.recordActivity('s1', 1234)
     await backgroundSettled()
@@ -318,7 +426,7 @@ describe('createAgentRegistry', () => {
 
   it('evictAll releases every agent even when one\'s recorded activity cannot be stored', async () => {
     let closed = false
-    const sessionIndexStorage = (): SessionIndexStorage => {
+    indexStorage.use = (): SessionIndexStorage => {
       const storage = createInMemorySessionIndexStorage()
       return {
         ...storage,
@@ -329,8 +437,8 @@ describe('createAgentRegistry', () => {
       }
     }
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const registry = createAgentRegistry({ ...fake.deps, sessionIndexStorage } as LocalActorDeps)
-    fake.recordSessionActivity.mockImplementation((store: SessionStore, sessionId: string, at: number) => store.index.recordActivity(sessionId, at))
+    const registry = createAgentRegistry(fake.deps)
+    fake.recordSessionActivity.mockImplementation((store: SessionStore, sessionId: string, at?: number | Date) => store.index.recordActivity(sessionId, at as number))
     const a = registry.get('a')
     // The first write is stored as it is recorded; the second is what the release finds.
     await a.sessions.recordActivity('s1', 1234)
@@ -342,7 +450,6 @@ describe('createAgentRegistry', () => {
 
     await expect(registry.evictAll()).resolves.toBeUndefined()
 
-    expect(fake.containerHost.clearRuntimes).toHaveBeenCalledTimes(1)
     expect(registry.get('a')).not.toBe(a)
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('recorded session activity of a'), expect.any(Error))
   })
@@ -351,7 +458,7 @@ describe('createAgentRegistry', () => {
     it('container.start resolves to nothing even though ensureRunning returns the client', async () => {
       const actor = createAgentRegistry(fake.deps).get('a')
       await expect(actor.container.start()).resolves.toBeUndefined()
-      expect(fake.containerHost.runtime).toHaveBeenCalledWith('a')
+      expect(fake.containerHost.createRuntime).toHaveBeenCalledWith('a', expect.anything())
       expect(fake.runtimes.get('a')?.ensureRunning).toHaveBeenCalledTimes(1)
     })
 
@@ -373,7 +480,6 @@ describe('createAgentRegistry', () => {
 
     it('container.webSocketTarget targets this agent\'s container and adds its auth headers last', async () => {
       const actor = createAgentRegistry(fake.deps).get('a')
-      expect(fake.containerHost.runtime).not.toHaveBeenCalled()
 
       expect(await actor.container.webSocketTarget('/browser/stream', {
         search: '?since=1',
@@ -385,7 +491,7 @@ describe('createAgentRegistry', () => {
         headers: { 'x-forwarded': 'yes', 'x-host': '1' },
       })
       expect(fake.runtimes.get('a')?.getCachedInfo).toHaveBeenCalledTimes(1)
-      expect(fake.client.getWebSocketBaseUrl).toHaveBeenCalledWith(4321)
+      expect(fake.client.getWebSocketBaseUrl).toHaveBeenCalledWith(4321, '/browser/stream')
     })
 
     it('container.webSocketTarget has none while the container is not running', async () => {
@@ -576,56 +682,86 @@ describe('createAgentRegistry', () => {
     })
   })
 
-  describe('the registry attaches the routers to the handles\' stores', () => {
-    it('gives every router a directory that reads through the handles and creates none of its own', async () => {
+  describe('the routers read the actors\' stores through the registry', () => {
+    it('a read makes no actor, a write makes the agent\'s like any first use, and an evicted agent is gone from them', async () => {
       const registry = createAgentRegistry(fake.deps)
-      for (const router of [
-        fake.inputManager,
-        fake.reviewManager,
-        fake.deps.accountReauthManager,
-        fake.deps.mcpReauthManager,
-        fake.deps.computerUsePermissionManager,
-      ]) {
-        expect(router.attachAgents).toHaveBeenCalledTimes(1)
-      }
-      const directory = fake.inputManager.attachAgents.mock.calls[0]![0] as {
-        get: (slug: string) => unknown
-        peek: (slug: string) => unknown
-        all: () => unknown[]
-      }
-      expect(directory.all()).toEqual([])
-      expect(directory.peek('a')).toBeUndefined()
-      // A router's `get` is a first use like any other: it creates the handle.
-      const store = directory.get('a')
-      expect(store).toBe((registry.get('a') as LocalAgentActor).state.inputRequests)
-      expect(directory.peek('a')).toBe(store)
-      expect(directory.all()).toEqual([store])
+      // Nothing is held: a read finds nothing and makes nothing.
+      expect(userInputRequestManager.getOpenRequestsForAgent('a')).toEqual([])
+      expect(userInputRequestManager.stats.open).toBe(0)
+      expect(registry.held()).toEqual([])
+
+      // A router's write is a first use like any other: it makes the actor.
+      userInputRequestManager.register({ id: 'q1', kind: 'question', scope: { agentSlug: 'a', sessionId: 's' }, blocking: true, payload: {} } as never)
+      const actor = registry.get('a') as LocalAgentActor
+      expect(registry.held()).toEqual([actor])
+      expect(actor.state.inputRequests.getOpenRequest('q1')?.id).toBe('q1')
+      expect(userInputRequestManager.getOpenRequest('a', 'q1')?.id).toBe('q1')
+      expect(userInputRequestManager.stats.open).toBe(1)
+
       await registry.evict('a')
-      expect(directory.all()).toEqual([])
+      expect(userInputRequestManager.stats.open).toBe(0)
+      expect(userInputRequestManager.getOpenRequest('a', 'q1')).toBeNull()
     })
   })
 
-  describe('a registry built over an earlier registry\'s state (a dev-server reload)', () => {
-    it('wraps every surviving state in a fresh handle, visible to the routers at once', async () => {
+  describe('an actor made over the state an earlier one left (a dev-server reload)', () => {
+    it('takes that state up, and the routers see it through the new registry', async () => {
       const states = new Map<string, AgentState>()
-      const before = createAgentRegistry(fake.deps, { states })
+      // The registry of the code before the reload: no longer the process's.
+      const before = createRegistryOver((slug) => new LocalAgentActor(slug, fake.deps, states))
       const actor = before.get('a') as LocalAgentActor
       await actor.inputs.register({ id: 'q1', kind: 'question', scope: { sessionId: 's' }, blocking: true, payload: {} } as never)
       expect(states.get('a')).toBe(actor.state)
 
-      const after = createAgentRegistry(fake.deps, { states })
+      const after = createAgentRegistry(fake.deps, states)
       const rebuilt = after.get('a') as LocalAgentActor
       expect(rebuilt).not.toBe(actor)
       expect(rebuilt.state).toBe(actor.state)
       expect((await rebuilt.inputs.get('q1'))?.id).toBe('q1')
-      // The new registry's directory sees the rebuilt handle without a `get`:
-      // the last attach is the new registry's.
-      const directory = fake.inputManager.attachAgents.mock.calls.at(-1)![0] as { all: () => unknown[] }
-      expect(directory.all()).toEqual([rebuilt.state.inputRequests])
+      expect(userInputRequestManager.getOpenRequestsForAgent('a').map((request) => request.id)).toEqual(['q1'])
 
       await after.evict('a')
       expect(states.has('a')).toBe(false)
       expect(await after.get('a').inputs.get('q1')).toBeNull()
+    })
+
+    it('an actor given no such map starts with none, and leaves none behind', async () => {
+      const registry = createAgentRegistry(fake.deps)
+      const first = registry.get('a') as LocalAgentActor
+      await registry.evict('a')
+      expect((registry.get('a') as LocalAgentActor).state).not.toBe(first.state)
+    })
+
+    it('the registry is reinstalled when only the code that makes the actors was re-evaluated', async () => {
+      const states = new Map<string, AgentState>()
+      // As the dev server boots: the registry over the code that makes the actors.
+      const before: CreateAgentActor = (slug) => new LocalAgentActor(slug, fake.deps, states)
+      _resetAgentRegistryForTest()
+      initializeAgentActors(before)
+      const actor = agentRegistry.get('a') as LocalAgentActor
+      await actor.inputs.register({ id: 'q1', kind: 'question', scope: { sessionId: 's' }, blocking: true, payload: {} } as never)
+
+      // An edit re-evaluated that code and not the registry module: the same job, done by a new function.
+      const edited: CreateAgentActor = (slug) => new LocalAgentActor(slug, fake.deps, states)
+      expect(isAgentRegistryInitialized()).toBe(true)
+      expect(isAgentRegistryInitialized(before)).toBe(true)
+      expect(isAgentRegistryInitialized(edited)).toBe(false)
+      // The entry point's call is not what swaps it: a repeat call does nothing.
+      initializeAgentActors(edited)
+      expect(isAgentRegistryInitialized(edited)).toBe(false)
+
+      reinstallAgentRegistry(edited)
+
+      expect(isAgentRegistryInitialized(edited)).toBe(true)
+      expect(isAgentRegistryInitialized(before)).toBe(false)
+      const rebuilt = agentRegistry.get('a') as LocalAgentActor
+      expect(rebuilt).not.toBe(actor)
+      // The earlier actor was forgotten, not disposed: what the agent held is still held.
+      expect(rebuilt.state).toBe(actor.state)
+      expect((await rebuilt.inputs.get('q1'))?.id).toBe('q1')
+
+      await agentRegistry.evict('a')
+      _resetAgentRegistryForTest()
     })
   })
 
@@ -674,7 +810,7 @@ describe('createAgentRegistry', () => {
       expect(syncAwaiting).toHaveBeenCalled()
       // The live sessions are released with it: their streams and timers go.
       expect(dispose).toHaveBeenCalledTimes(1)
-      expect(fake.containerHost.dropRuntime).toHaveBeenCalledWith('a')
+      expect(actor.state.peekRuntime()).toBeUndefined()
 
       // Nothing survives into the next handle for the slug.
       const fresh = registry.get('a') as LocalAgentActor
@@ -704,9 +840,9 @@ describe('createAgentRegistry', () => {
 
       await expect(reviewA).resolves.toBe('timeout')
       await expect(reviewB).resolves.toBe('timeout')
-      // The host forgets the runtimes its own way (a starting one is kept).
-      expect(fake.containerHost.dropRuntime).not.toHaveBeenCalled()
-      expect(fake.containerHost.clearRuntimes).toHaveBeenCalledTimes(1)
+      // Each actor drops its runtime with its state.
+      expect((a as LocalAgentActor).state.peekRuntime()).toBeUndefined()
+      expect((b as LocalAgentActor).state.peekRuntime()).toBeUndefined()
       expect(registry.get('a')).not.toBe(a)
       expect(registry.get('b')).not.toBe(b)
     })
@@ -726,7 +862,7 @@ describe('createAgentRegistry', () => {
 
       const live = await actor.live()
 
-      expect(live.container).toEqual({ status: 'running', port: 4321, healthWarnings: [{ checkName: 'disk', status: 'warning' }], stale: true, idleSince: null })
+      expect(live.container).toEqual({ status: 'running', port: 4321, healthWarnings: [{ checkName: 'disk', status: 'warning' }], missingDrives: [], stale: true, idleSince: null })
       expect(live.activeSessionIds).toEqual(['s-busy'])
       expect(live.awaitingSessionIds).toEqual(['s-busy'])
       // Without payloads: a status view has no use for them.
@@ -883,10 +1019,9 @@ describe('createAgentRegistry', () => {
     })
 
     it('deleting sessions lets go of the container and the stream before the files; a batch keeps a session running now', async () => {
-      const sessionService = fake.deps.sessionService as unknown as Record<string, unknown>
       const order: string[] = []
-      sessionService.deleteSession = vi.fn(async () => { order.push('delete'); return true })
-      sessionService.deleteSessionsBatch = vi.fn(async (_store: unknown, ids: string[]) => { order.push(`delete-batch ${ids.join(',')}`); return ids })
+      vi.mocked(sessionService.deleteSession).mockImplementation(async () => { order.push('delete'); return true })
+      vi.mocked(sessionService.deleteSessionsBatch).mockImplementation(async (_store: unknown, ids: string[]) => { order.push(`delete-batch ${ids.join(',')}`); return ids })
       fake.client.releaseSession.mockImplementation(async (sessionId) => { order.push(`release ${sessionId}`); return true })
       fake.client.deleteSession.mockImplementation(async (sessionId) => { order.push(`forget ${sessionId}`); return true })
       const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
@@ -905,8 +1040,7 @@ describe('createAgentRegistry', () => {
     })
 
     it('deleting a session mid-turn tells its viewers and the feed the turn ended, then ends their wires', async () => {
-      const sessionService = fake.deps.sessionService as unknown as Record<string, unknown>
-      sessionService.deleteSession = vi.fn(async () => true)
+      vi.mocked(sessionService.deleteSession).mockResolvedValue(true)
       const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
       actor.state.sessions.markActive('s1')
       const wire = (await actor.messages.follow('s1', {})).getReader()

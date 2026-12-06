@@ -10,7 +10,7 @@ import {
   TableHeader,
   TableRow,
 } from '@renderer/components/ui/table'
-import type { RequestLogEntry } from '@shared/lib/types/request-log'
+import type { RequestLogDecider, RequestLogEntry } from '@shared/lib/types/request-log'
 
 export const REQUEST_LOG_PAGE_SIZE = 15
 
@@ -73,6 +73,7 @@ function PolicyBadge({ decision }: { decision: string | null }) {
     allow: 'text-green-700 bg-green-100 dark:text-green-300 dark:bg-green-900/40',
     approved_by_user: 'text-blue-700 bg-blue-100 dark:text-blue-300 dark:bg-blue-900/40',
     allowed_by_rule: 'text-green-700 bg-green-100 dark:text-green-300 dark:bg-green-900/40',
+    allowed_for_session: 'text-blue-700 bg-blue-100 dark:text-blue-300 dark:bg-blue-900/40',
     block: 'text-red-700 bg-red-100 dark:text-red-300 dark:bg-red-900/40',
     denied_by_user: 'text-red-700 bg-red-100 dark:text-red-300 dark:bg-red-900/40',
     review_timeout: 'text-orange-700 bg-orange-100 dark:text-orange-300 dark:bg-orange-900/40',
@@ -81,6 +82,7 @@ function PolicyBadge({ decision }: { decision: string | null }) {
     allow: 'auto-allowed',
     approved_by_user: 'user-approved',
     allowed_by_rule: 'rule-allowed',
+    allowed_for_session: 'session-allowed',
     block: 'auto-blocked',
     denied_by_user: 'user-denied',
     review_timeout: 'timeout',
@@ -93,6 +95,11 @@ function PolicyBadge({ decision }: { decision: string | null }) {
       {labels[decision] ?? decision}
     </span>
   )
+}
+
+/** The person who decided a review, as the table names them; a removed user keeps only an id. */
+function deciderName(decider: RequestLogDecider): string {
+  return decider.name || decider.email || 'Removed user'
 }
 
 interface RuleOutcomeLogEntry { versionId: string; version: number; effect: string; name: string; restatement: string; result: string }
@@ -164,6 +171,19 @@ function EntryDetails({
       <DetailRow label="Method" value={entry.method} />
       <DetailRow label="Status" value={entry.statusCode ?? '—'} />
       {entry.policyDecision && <DetailRow label="Policy" value={<PolicyBadge decision={entry.policyDecision} />} />}
+      {entry.decidedBy && (
+        <DetailRow
+          label="Decided by"
+          value={
+            <span data-testid="request-log-decided-by">
+              {deciderName(entry.decidedBy)}
+              {entry.decidedBy.email && entry.decidedBy.name && (
+                <span className="text-muted-foreground"> ({entry.decidedBy.email})</span>
+              )}
+            </span>
+          }
+        />
+      )}
       {ruleOutcomes.length > 0 && (
         <DetailRow
           label="Rules"
@@ -291,6 +311,15 @@ export function RequestLogsTable({
                   <TableCell><StatusBadge status={entry.statusCode} /></TableCell>
                   <TableCell className="whitespace-nowrap">
                     {entry.policyDecision ? <PolicyBadge decision={entry.policyDecision} /> : null}
+                    {entry.decidedBy && (
+                      <span
+                        className="ml-1.5 inline-block max-w-[140px] truncate align-middle text-muted-foreground"
+                        title={entry.decidedBy.email ?? deciderName(entry.decidedBy)}
+                        data-testid="request-log-decider"
+                      >
+                        by {deciderName(entry.decidedBy)}
+                      </span>
+                    )}
                   </TableCell>
                   {columns.toolkit && (
                     <TableCell className="max-w-[120px]">

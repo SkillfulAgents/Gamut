@@ -18,6 +18,7 @@ import { auditSessionCreated, resolveSessionCreationMethod } from './session-aud
 import { getGenericOAuthProviderConfigs, type GenericOAuthProviderConfig } from './provider-config'
 import { lazyGenericOAuth } from './lazy-generic-oauth'
 import { oidcIssuerPolicy } from './oidc-issuer-policy'
+import { MCP_OAUTH_DISABLED_PATHS, mcpOAuthPlugins } from '@shared/lib/mcp-server/oauth/oauth-plugins'
 
 // Re-export isAuthMode from its own file (no better-auth imports)
 // so consumers that only need the check don't pull in ESM deps.
@@ -84,13 +85,21 @@ export function resetAuth() {
  * read on the instance it had: an instance built from older settings still
  * writes with them (a session due for refresh gets its expiry from that
  * instance's lifetime), even when the answer is thrown away.
+ *
+ * The instance comes back ready: its context (`$context`, which Better Auth
+ * starts building with the instance) has settled. A caller that only reads
+ * `options` would otherwise leave that work to finish after its request, and
+ * on Cloudflare Workers a promise left pending by a request that has ended
+ * never settles, so every later caller of the instance in that isolate fails.
  */
 export async function getAuth() {
   const inputs = await loadAuthInputs()
   const key = inputsKey(inputs)
   // Building is synchronous, so concurrent callers with the same inputs share one instance.
   if (current?.key !== key) current = { key, auth: createAuthInstance(inputs) }
-  return current.auth
+  const { auth } = current
+  await auth.$context
+  return auth
 }
 
 function createAuthInstance({ authSettings, trustedOrigins, baseURL, oauthProviders, secret }: AuthInputs) {
@@ -109,6 +118,15 @@ function createAuthInstance({ authSettings, trustedOrigins, baseURL, oauthProvid
         session: schema.authSession,
         account: schema.authAccount,
         verification: schema.verification,
+        // The MCP authorization server (mcp-server/oauth/oauth-plugins.ts).
+        jwks: schema.jwks,
+        oauthClient: schema.oauthClient,
+        oauthResource: schema.oauthResource,
+        oauthClientResource: schema.oauthClientResource,
+        oauthRefreshToken: schema.oauthRefreshToken,
+        oauthAccessToken: schema.oauthAccessToken,
+        oauthConsent: schema.oauthConsent,
+        oauthClientAssertion: schema.oauthClientAssertion,
       },
     }),
     // A session is read with its user in one query (the relations are in db/schema.ts).
@@ -184,7 +202,13 @@ function createAuthInstance({ authSettings, trustedOrigins, baseURL, oauthProvid
       // Run after genericOAuth's before hook so recovered discovery is checked
       // on the same request, before authorization or identity provisioning.
       ...(oauthPlugin ? [oauthPlugin, oidcIssuerPolicy()] : []),
+      // This deployment as the MCP OAuth authorization server. None when the
+      // base URL cannot be one (plain http off loopback).
+      ...mcpOAuthPlugins(baseURL),
     ],
+    // Endpoints of the MCP OAuth plugins this deployment does not serve
+    // (oauth-plugins.ts). Disabled even when the plugins are not added.
+    disabledPaths: MCP_OAUTH_DISABLED_PATHS,
     secret,
     baseURL,
     // When trustedOrigins is explicitly configured, use that list.

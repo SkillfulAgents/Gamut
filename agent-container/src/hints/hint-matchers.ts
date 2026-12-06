@@ -57,7 +57,12 @@ function candidates(toolName: string, field: string, value: string): string[] {
 }
 
 function compileToolTrigger(trigger: HintToolTrigger): HintMatcher {
-  const fields = Object.entries(trigger.input ?? {}).map(([field, glob]) => [field, compileGlob(glob)] as const)
+  const excluded = trigger.input_not ?? {}
+  const fields = Object.entries(trigger.input ?? {}).map(([field, glob]) => {
+    const matches = compileGlob(glob)
+    const not = excluded[field] === undefined ? undefined : compileGlob(excluded[field])
+    return [field, not ? (part: string) => matches(part) && !not(part) : matches] as const
+  })
   return (input) => {
     if (!('toolName' in input) || input.toolName !== trigger.tool) return false
     const toolInput = (input.toolInput ?? {}) as Record<string, unknown>

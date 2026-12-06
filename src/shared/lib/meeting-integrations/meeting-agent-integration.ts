@@ -6,7 +6,7 @@ import type {
   IntegrationRoute, IntegrationSessionContext, IntegrationTool, IntegrationToolInvocation, PreparedIntegrationInput,
 } from '../agent-integrations/types'
 import { resolveInternetAppBaseUrl } from '../agent-integrations/app-link'
-import { agentCatalog } from '../agent-actor'
+import { agents } from '../agent-actor'
 import { workspaceBasename } from '../agent-actor/workspace-path'
 import { publicWorkspaceFileUrl } from '../utils/workspace-file-url'
 import { captureException } from '../error-reporting'
@@ -112,7 +112,7 @@ export abstract class MeetingAgentIntegration extends AgentIntegration {
     const meeting = await getMeeting(payload.meetingId)
     if (!meeting) return { text: '', skip: true }
     if (payload.kind === 'ended') return { text: meetingEndedNotice(payload.reason) }
-    const agent = await agentCatalog.get(context.integration.agentSlug)
+    const agent = await agents.get(context.integration.agentSlug)
     return {
       text: meetingJoinBrief(meeting, agent?.name ?? meeting.botName),
       systemPrompt: meetingSessionSystemPrompt(this.configuredSettings().instructions, meeting.mode,
@@ -247,7 +247,7 @@ export abstract class MeetingAgentIntegration extends AgentIntegration {
     // creator, else the agent's owner (an agent that set itself up has no creator).
     const createdByUserId = invocation?.userId ?? current.createdByUserId ?? await getAgentOwnerUserId(current.agentSlug)
     if (isAuthMode() && !createdByUserId) throw new MeetingPolicyError('This agent has no owner for the meeting bot to act for.')
-    const agent = await agentCatalog.get(current.agentSlug)
+    const agent = await agents.get(current.agentSlug)
     const settings = this.configuredSettings()
     const botName = settings.botName ?? agent?.name ?? current.name ?? 'Gamut'
     const token = mintParticipantToken()

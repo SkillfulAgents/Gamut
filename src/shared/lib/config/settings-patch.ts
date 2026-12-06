@@ -24,12 +24,12 @@ import { customEnvVarsSchema } from '../container/reserved-env-vars'
 import { modelCatalogSettingsSchema } from '../llm-provider/model-catalog-schema'
 import { LLM_PROVIDER_IDS, type LlmProviderId } from '../llm-provider/provider-types'
 import { WEB_PROVIDER_IDS } from '../web-provider/types'
+import { authNumberSettingsSchema } from './auth-number-settings'
 
 const notificationSettingsSchema = z.object({
   enabled: z.boolean(),
   sessionComplete: z.boolean(),
   sessionWaiting: z.boolean(),
-  sessionScheduled: z.boolean(),
   platformNotification: z.boolean().optional(),
   notifyWhenUnfocused: z.boolean().optional(),
 }).strict()
@@ -133,6 +133,7 @@ export const apiKeySettingsPatchSchema = z.object({
   nangoSecretKey: z.string(),
   accountProviderUserId: z.string(),
   exaApiKey: z.string(),
+  ydcApiKey: z.string(),
 }).partial().strict()
 
 const modelSettingsPatchSchema = z.object({
@@ -157,12 +158,25 @@ export const providerSettingsPatchSchema = z.object({
   modelPricing: globalModelPricingPatchSchema,
 }).partial().strict()
 
+// null clears a limit back to its default (JSON cannot carry undefined, so an absent key means "unchanged").
 const agentLimitsPatchSchema = z.object({
-  maxOutputTokens: z.number(),
-  maxThinkingTokens: z.number(),
-  maxTurns: z.number(),
-  maxBudgetUsd: z.number(),
+  maxOutputTokens: z.number().nullable(),
+  maxThinkingTokens: z.number().nullable(),
+  maxTurns: z.number().nullable(),
+  maxBudgetUsd: z.number().nullable(),
 }).partial().strict()
+
+function applyAgentLimitsPatch(
+  before: AppSettings['agentLimits'],
+  patch: z.infer<typeof agentLimitsPatchSchema>,
+): AppSettings['agentLimits'] {
+  const next: Record<string, number | undefined> = { ...before }
+  for (const [limit, value] of Object.entries(patch)) {
+    if (value === null) delete next[limit]
+    else if (value !== undefined) next[limit] = value
+  }
+  return next
+}
 
 const authSettingsPatchSchema = z.object({
   trustedOrigins: z.array(z.string()),
@@ -172,14 +186,9 @@ const authSettingsPatchSchema = z.object({
   defaultUserRole: z.enum(['member', 'admin']),
   allowLocalAuth: z.boolean(),
   allowSocialAuth: z.boolean(),
-  passwordMinLength: z.number(),
   passwordMaxLength: z.number(),
   passwordRequireComplexity: z.boolean(),
-  sessionMaxLifetimeHrs: z.number(),
-  sessionIdleTimeoutMin: z.number(),
-  maxConcurrentSessions: z.number(),
-  accountLockoutThreshold: z.number(),
-  accountLockoutDurationMin: z.number(),
+  ...authNumberSettingsSchema.shape,
 }).partial().strict()
 
 const voiceSettingsPatchSchema = z.object({
@@ -479,7 +488,7 @@ export const generalSettingsComponent = {
       ...before,
       agentLimits:
         patch.agentLimits !== undefined
-          ? { ...before.agentLimits, ...patch.agentLimits }
+          ? applyAgentLimitsPatch(before.agentLimits, patch.agentLimits)
           : before.agentLimits,
       customEnvVars:
         patch.customEnvVars !== undefined ? patch.customEnvVars : before.customEnvVars,

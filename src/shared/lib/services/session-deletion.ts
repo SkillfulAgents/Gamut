@@ -1,8 +1,9 @@
 import { and, eq } from 'drizzle-orm'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { messageAuthor } from '@shared/lib/db/schema'
+import { dropSessionGrants } from '@shared/lib/proxy/session-grants'
 import { deleteNotificationsBySessionIds } from './notification-service'
 import { cancelPendingWakeForSession } from './scheduled-task-service'
 import { deleteSessionUnreadMarks } from './session-unread-service'
@@ -18,7 +19,7 @@ import { unlinkTodosFromSessions } from './todo-service'
  * neither existed, in which case nothing else is touched.
  */
 export async function deleteSessionAndRecords(agentSlug: string, sessionId: string): Promise<boolean> {
-  if (!(await agentRegistry.get(agentSlug).sessions.delete(sessionId))) return false
+  if (!(await (await agents.require(agentSlug)).sessions.delete(sessionId))) return false
 
   // A pending wake targeting this session would otherwise fire into nothing
   // and be marked failed — cancel it alongside the session.
@@ -48,4 +49,9 @@ export async function deleteSessionRecords(agentSlug: string, sessionIds: string
   await deleteSessionUnreadMarks(agentSlug, sessionIds)
   // A Todo board item started in one goes back to Drafts (or, if finished, keeps its place).
   await unlinkTodosFromSessions(agentSlug, sessionIds)
+  // "Allow for this session" grants: they would expire unread, and a failure
+  // to drop them must not fail the delete.
+  await Promise.all(sessionIds.map((sessionId) => dropSessionGrants(agentSlug, sessionId).catch((error: unknown) => {
+    console.warn('Failed to drop session grants for deleted session:', error)
+  })))
 }

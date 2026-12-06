@@ -493,6 +493,8 @@ describe('DashboardManager log stream lifecycle', () => {
 
   describe('build skip semantics', () => {
     const TEMPLATE_START = 'bun run build && bun run serve.js'
+    const TEMPLATE_BUILD = 'bunx --bun vite build'
+    const REBUILD = ['run', 'build', '--outDir', '.dist-next', '--emptyOutDir']
     const PLUGIN_DIR = path.resolve(__dirname, '..', 'plugin')
     const TEMPLATE_SERVE_JS = path.join(PLUGIN_DIR, 'skills', 'dashboards', 'templates', 'react-vite', 'serve.js')
 
@@ -520,11 +522,14 @@ describe('DashboardManager log stream lifecycle', () => {
     /** Template-shaped dashboard: template start script, serve.js, built dist. */
     async function scaffoldTemplateDashboard(opts?: {
       start?: string
+      build?: string
       dist?: boolean
       distFresh?: boolean
       serveJs?: string
     }): Promise<string> {
-      const slug = await scaffoldDashboard({ scripts: { start: opts?.start ?? TEMPLATE_START } })
+      const slug = await scaffoldDashboard({
+        scripts: { start: opts?.start ?? TEMPLATE_START, build: opts?.build ?? TEMPLATE_BUILD },
+      })
       const dir = path.join(testDir, slug)
       await fs.promises.writeFile(
         path.join(dir, 'serve.js'),
@@ -592,13 +597,85 @@ describe('DashboardManager log stream lifecycle', () => {
       expect(nodeModulesUpToDate(path.join(testDir, slug))).toBe(true)
     })
 
-    it('boot start rebuilds when a source file is newer than dist', async () => {
+    it('boot start serves the old dist at once and rebuilds it in the background when a source is newer', async () => {
       const slug = await scaffoldTemplateDashboard({ distFresh: false })
+      const spawns = recordSpawns()
+
+      const info = await manager.startDashboard(slug, { forceInstall: false })
+
+      expect(info.status).toBe('running')
+      await vi.waitFor(() => expect(spawns.map((s) => s.args)).toEqual([['run', 'serve.js'], REBUILD]))
+      const dir = path.join(testDir, slug)
+      await fs.promises.mkdir(path.join(dir, '.dist-next'))
+      await fs.promises.writeFile(path.join(dir, '.dist-next', 'index.html'), '<html>new</html>')
+      // While the build runs, the served page is still the old one.
+      expect(await fs.promises.readFile(path.join(dir, 'dist', 'index.html'), 'utf-8')).toBe('<html></html>')
+
+      procs[1].exit(0)
+
+      await vi.waitFor(async () =>
+        expect(await fs.promises.readFile(path.join(dir, 'dist', 'index.html'), 'utf-8')).toBe('<html>new</html>'))
+      expect(fs.existsSync(path.join(dir, '.dist-next'))).toBe(false)
+      expect(fs.existsSync(path.join(dir, '.dist-previous'))).toBe(false)
+      expect(manager.getDashboardStatus(slug)).toBe('running')
+    })
+
+    it('boot start with a changed build script runs the full start when dist is stale', async () => {
+      const slug = await scaffoldTemplateDashboard({ distFresh: false, build: 'bunx --bun vite build && bun run copy-data.js' })
       const spawns = recordSpawns()
 
       await manager.startDashboard(slug, { forceInstall: false })
 
       expect(spawns.map((s) => s.args)).toEqual([['run', 'start']])
+    })
+
+    it('a background rebuild after a cloud wake installs the build dependencies first', async () => {
+      const slug = await scaffoldTemplateDashboard({ distFresh: false })
+      await fs.promises.rm(path.join(testDir, slug, 'node_modules'), { recursive: true })
+      await fs.promises.mkdir(path.join(testDir, slug, 'node_modules'))
+      const spawns = recordSpawns()
+
+      const info = await manager.startDashboard(slug, { forceInstall: false })
+
+      expect(info.status).toBe('running')
+      await vi.waitFor(() => expect(spawns.map((s) => s.args)).toEqual([
+        ['run', 'serve.js'],
+        ['install', '--network-concurrency=8'],
+        REBUILD,
+      ]))
+    })
+
+    it('a failed background rebuild keeps serving the previous dist', async () => {
+      const slug = await scaffoldTemplateDashboard({ distFresh: false })
+      const spawns = recordSpawns()
+      await manager.startDashboard(slug, { forceInstall: false })
+      await vi.waitFor(() => expect(spawns).toHaveLength(2))
+      const dir = path.join(testDir, slug)
+      await fs.promises.mkdir(path.join(dir, '.dist-next'))
+      await fs.promises.writeFile(path.join(dir, '.dist-next', 'index.html'), '<html>half</html>')
+
+      procs[1].exit(1)
+
+      await vi.waitFor(() => expect(fs.existsSync(path.join(dir, '.dist-next'))).toBe(false))
+      expect(await fs.promises.readFile(path.join(dir, 'dist', 'index.html'), 'utf-8')).toBe('<html></html>')
+      expect(procs[0].kill).not.toHaveBeenCalled()
+      expect(manager.getDashboardStatus(slug)).toBe('running')
+    })
+
+    it('an agent-initiated start stops a background rebuild before running its own build', async () => {
+      const slug = await scaffoldTemplateDashboard({ distFresh: false })
+      const spawns = recordSpawns()
+      await manager.startDashboard(slug, { forceInstall: false })
+      await vi.waitFor(() => expect(spawns).toHaveLength(2))
+      const rebuild = procs[1]
+
+      await manager.startDashboard(slug)
+
+      expect(rebuild.kill).toHaveBeenCalledWith('SIGTERM')
+      expect(spawns.map((s) => s.args).slice(2)).toEqual([
+        ['install', '--network-concurrency=8'],
+        ['run', 'start'],
+      ])
     })
 
     it('boot start rebuilds when dist is missing', async () => {

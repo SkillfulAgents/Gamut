@@ -215,6 +215,182 @@ export const verification = sqliteTable('verification', {
   identifierIdx: index('verification_identifier_idx').on(table.identifier),
 }))
 
+// -----------------------------------------------------------------------------
+// The MCP authorization server (auth mode only): Better Auth's `jwt` plugin and
+// `@better-auth/oauth-provider` as configured by `@better-auth/mcp` and
+// `@better-auth/cimd` (src/shared/lib/mcp-server/oauth/). Fields follow the
+// plugins' schema (`getAuthTables`); Better Auth stores `string[]` and `json`
+// fields as JSON text on SQLite. Every reference to a user or a client
+// cascades: Better Auth's own user removal knows nothing of these tables, and
+// a removed person's or client's grants must go with them.
+// -----------------------------------------------------------------------------
+
+/** The `jwt` plugin's signing keys. The private key is encrypted with the auth secret. */
+export const jwks = sqliteTable('jwks', {
+  id: text('id').primaryKey(),
+  publicKey: text('public_key').notNull(),
+  privateKey: text('private_key').notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  expiresAt: integer('expires_at', { mode: 'timestamp_ms' }),
+  alg: text('alg'),
+  crv: text('crv'),
+})
+
+/** An OAuth client: registered dynamically (RFC 7591) or discovered from a Client ID Metadata Document. */
+export const oauthClient = sqliteTable('oauth_client', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id').notNull().unique(),
+  clientSecret: text('client_secret'),
+  clientDiscoveryId: text('client_discovery_id'),
+  disabled: integer('disabled', { mode: 'boolean' }).default(false),
+  skipConsent: integer('skip_consent', { mode: 'boolean' }),
+  enableEndSession: integer('enable_end_session', { mode: 'boolean' }),
+  subjectType: text('subject_type'),
+  scopes: text('scopes'),
+  clientCredentialsScopes: text('client_credentials_scopes'),
+  userId: text('user_id').references(() => user.id, { onDelete: 'cascade' }),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }),
+  name: text('name'),
+  uri: text('uri'),
+  icon: text('icon'),
+  contacts: text('contacts'),
+  tos: text('tos'),
+  policy: text('policy'),
+  softwareId: text('software_id'),
+  softwareVersion: text('software_version'),
+  softwareStatement: text('software_statement'),
+  redirectUris: text('redirect_uris').notNull(),
+  postLogoutRedirectUris: text('post_logout_redirect_uris'),
+  backchannelLogoutUri: text('backchannel_logout_uri'),
+  backchannelLogoutSessionRequired: integer('backchannel_logout_session_required', { mode: 'boolean' }),
+  tokenEndpointAuthMethod: text('token_endpoint_auth_method'),
+  applicationType: text('application_type'),
+  jwks: text('jwks'),
+  jwksUri: text('jwks_uri'),
+  grantTypes: text('grant_types'),
+  responseTypes: text('response_types'),
+  requirePKCE: integer('require_pkce', { mode: 'boolean' }),
+  dpopBoundAccessTokens: integer('dpop_bound_access_tokens', { mode: 'boolean' }).default(false),
+  referenceId: text('reference_id'),
+  metadata: text('metadata'),
+  /**
+   * Ours, not the provider's: set when a person disconnects the client in
+   * Settings, so the unused-registration cleanup (client-cleanup.ts) keeps a
+   * registration someone once connected and the client can sign in again with
+   * the id it cached. Null for a registration never connected.
+   */
+  everConnectedAt: integer('ever_connected_at', { mode: 'timestamp_ms' }),
+}, (table) => ({
+  userIdIdx: index('oauth_client_user_id_idx').on(table.userId),
+}))
+
+/** A protected resource tokens are issued for: the one `/mcp` URL. Seeded by the provider at start. */
+export const oauthResource = sqliteTable('oauth_resource', {
+  id: text('id').primaryKey(),
+  identifier: text('identifier').notNull().unique(),
+  name: text('name').notNull(),
+  accessTokenTtl: integer('access_token_ttl'),
+  refreshTokenTtl: integer('refresh_token_ttl'),
+  signingAlgorithm: text('signing_algorithm'),
+  signingKeyId: text('signing_key_id'),
+  allowedScopes: text('allowed_scopes'),
+  customClaims: text('custom_claims'),
+  dpopBoundAccessTokensRequired: integer('dpop_bound_access_tokens_required', { mode: 'boolean' }).default(false),
+  disabled: integer('disabled', { mode: 'boolean' }).default(false),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }),
+  policyVersion: integer('policy_version').default(1),
+  metadata: text('metadata'),
+})
+
+/** Which resources a client may ask tokens for (RFC 8707, per-client). */
+export const oauthClientResource = sqliteTable('oauth_client_resource', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id').notNull().references(() => oauthClient.clientId, { onDelete: 'cascade' }),
+  resourceId: text('resource_id').notNull().references(() => oauthResource.identifier, { onDelete: 'cascade' }),
+  metadata: text('metadata'),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }),
+}, (table) => ({
+  clientIdIdx: index('oauth_client_resource_client_id_idx').on(table.clientId),
+  resourceIdIdx: index('oauth_client_resource_resource_id_idx').on(table.resourceId),
+  clientResourceUnique: uniqueIndex('oauth_client_resource_client_resource_unique').on(table.clientId, table.resourceId),
+}))
+
+/** A refresh token (hashed). Rotated on every use; a rotated one presented again revokes the family. */
+export const oauthRefreshToken = sqliteTable('oauth_refresh_token', {
+  id: text('id').primaryKey(),
+  token: text('token').notNull().unique(),
+  clientId: text('client_id').notNull().references(() => oauthClient.clientId, { onDelete: 'cascade' }),
+  sessionId: text('session_id').references(() => authSession.id, { onDelete: 'set null' }),
+  userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  referenceId: text('reference_id'),
+  authorizationCodeId: text('authorization_code_id'),
+  resources: text('resources'),
+  requestedUserInfoClaims: text('requested_user_info_claims'),
+  expiresAt: integer('expires_at', { mode: 'timestamp_ms' }),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }),
+  revoked: integer('revoked', { mode: 'timestamp_ms' }),
+  rotatedAt: integer('rotated_at', { mode: 'timestamp_ms' }),
+  rotationReplayResponse: text('rotation_replay_response'),
+  rotationReplayExpiresAt: integer('rotation_replay_expires_at', { mode: 'timestamp_ms' }),
+  authTime: integer('auth_time', { mode: 'timestamp_ms' }),
+  confirmation: text('confirmation'),
+  scopes: text('scopes').notNull(),
+}, (table) => ({
+  clientIdIdx: index('oauth_refresh_token_client_id_idx').on(table.clientId),
+  sessionIdIdx: index('oauth_refresh_token_session_id_idx').on(table.sessionId),
+  userIdIdx: index('oauth_refresh_token_user_id_idx').on(table.userId),
+  authorizationCodeIdIdx: index('oauth_refresh_token_authorization_code_id_idx').on(table.authorizationCodeId),
+}))
+
+/** An opaque access token's record. MCP access tokens are JWTs and leave no row; the provider keeps the model. */
+export const oauthAccessToken = sqliteTable('oauth_access_token', {
+  id: text('id').primaryKey(),
+  token: text('token').unique(),
+  clientId: text('client_id').notNull().references(() => oauthClient.clientId, { onDelete: 'cascade' }),
+  sessionId: text('session_id').references(() => authSession.id, { onDelete: 'set null' }),
+  userId: text('user_id').references(() => user.id, { onDelete: 'cascade' }),
+  referenceId: text('reference_id'),
+  authorizationCodeId: text('authorization_code_id'),
+  resources: text('resources'),
+  requestedUserInfoClaims: text('requested_user_info_claims'),
+  refreshId: text('refresh_id').references(() => oauthRefreshToken.id, { onDelete: 'cascade' }),
+  expiresAt: integer('expires_at', { mode: 'timestamp_ms' }),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }),
+  revoked: integer('revoked', { mode: 'timestamp_ms' }),
+  confirmation: text('confirmation'),
+  scopes: text('scopes').notNull(),
+}, (table) => ({
+  clientIdIdx: index('oauth_access_token_client_id_idx').on(table.clientId),
+  sessionIdIdx: index('oauth_access_token_session_id_idx').on(table.sessionId),
+  userIdIdx: index('oauth_access_token_user_id_idx').on(table.userId),
+  authorizationCodeIdIdx: index('oauth_access_token_authorization_code_id_idx').on(table.authorizationCodeId),
+  refreshIdIdx: index('oauth_access_token_refresh_id_idx').on(table.refreshId),
+}))
+
+/** A person's consent to a client for some scopes: what "connected clients" lists. */
+export const oauthConsent = sqliteTable('oauth_consent', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id').notNull().references(() => oauthClient.clientId, { onDelete: 'cascade' }),
+  userId: text('user_id').references(() => user.id, { onDelete: 'cascade' }),
+  referenceId: text('reference_id'),
+  resources: text('resources'),
+  requestedUserInfoClaims: text('requested_user_info_claims'),
+  scopes: text('scopes').notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }),
+}, (table) => ({
+  clientIdIdx: index('oauth_consent_client_id_idx').on(table.clientId),
+  userIdIdx: index('oauth_consent_user_id_idx').on(table.userId),
+}))
+
+/** Single-use `private_key_jwt` assertion ids (the provider's replay guard). */
+export const oauthClientAssertion = sqliteTable('oauth_client_assertion', {
+  id: text('id').primaryKey(),
+  expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
+})
+
 // =============================================================================
 // File-Based Refactor: Only connected accounts remain in DB
 // Agents, sessions, messages, and secrets are now file-based
@@ -398,16 +574,17 @@ export const notifications = sqliteTable('notifications', {
   title: text('title').notNull(),
   body: text('body').notNull(),
   isRead: integer('is_read', { mode: 'boolean' }).notNull().default(false),
-  // NOTE: most notifications are agent/session-scoped, NOT per-user. Read state
-  // is shared across everyone with access to the agent (a teammate
-  // acknowledging a "session waiting"/"session complete" item clears it for the
-  // team), and those rows leave `recipient_user_id` null. Cross-agent isolation
-  // is enforced by getAccessibleAgentSlugs() in the service layer and by
-  // HasNotificationAccess on the by-id routes.
+  // A shared row is for everyone with access to the agent: its read state is
+  // shared (a teammate acknowledging it clears it for the team) and it leaves
+  // `recipient_user_id` null. Chat-integration events, and a session's
+  // completion or wait when no member has written in the session, are shared.
+  // Cross-agent isolation is enforced by getAccessibleAgentSlugs() in the
+  // service layer and by HasNotificationAccess on the by-id routes.
   //
-  // A targeted row (`session_mention`: one per person tagged in a message) names
-  // its recipient, so its read state is that person's alone and nobody else
-  // sees it. Every read applies `recipient_user_id IS NULL OR = me`. Plain text
+  // A targeted row names its recipient, so its read state is that person's
+  // alone and nobody else sees it: `session_mention` (one per person tagged in
+  // a message), and a session's completion or wait (one per member who wrote in
+  // it). Every read applies `recipient_user_id IS NULL OR = me`. Plain text
   // with no FK, like `session_unread_marks.user_id`.
   recipientUserId: text('recipient_user_id'),
   /** The transcript message a targeted row points at (the mention). */
@@ -556,10 +733,13 @@ export const proxyAuditLog = sqliteTable('proxy_audit_log', {
   statusCode: integer('status_code'),
   errorMessage: text('error_message'),
   durationMs: integer('duration_ms'),
-  policyDecision: text('policy_decision'), // allow, block, review, denied_by_user, review_timeout, allowed_by_rule
+  policyDecision: text('policy_decision'), // allow, block, review, denied_by_user, review_timeout, allowed_by_rule, allowed_for_session
   matchedScopes: text('matched_scopes'), // JSON array string of matched scope names
   ruleVersionId: text('rule_version_id'), // proxy rule version that allowed the request
   ruleOutcomes: text('rule_outcomes'), // JSON RuleEvaluation[] for every rule that ran
+  // The user who approved or denied it on its review card (auth mode only).
+  // No foreign key: the row outlives the user.
+  decidedByUserId: text('decided_by_user_id'),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
   agentSlugCreatedAtIdx: index('proxy_audit_log_agent_slug_created_at_idx').on(table.agentSlug, table.createdAt),
@@ -621,10 +801,11 @@ export const mcpAuditLog = sqliteTable('mcp_audit_log', {
   statusCode: integer('status_code'),
   errorMessage: text('error_message'),
   durationMs: integer('duration_ms'),
-  policyDecision: text('policy_decision'), // allow, block, review, denied_by_user, review_timeout, allowed_by_rule
+  policyDecision: text('policy_decision'), // allow, block, review, denied_by_user, review_timeout, allowed_by_rule, allowed_for_session
   matchedTool: text('matched_tool'), // tool name for tools/call requests
   ruleVersionId: text('rule_version_id'), // proxy rule version that allowed the request
   ruleOutcomes: text('rule_outcomes'), // JSON RuleEvaluation[] for every rule that ran
+  decidedByUserId: text('decided_by_user_id'), // as on proxy_audit_log
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
   agentSlugCreatedAtIdx: index('mcp_audit_log_agent_slug_created_at_idx').on(table.agentSlug, table.createdAt),
@@ -952,6 +1133,8 @@ export const chatIntegrations = sqliteTable('chat_integrations', {
 
   // Provider credentials (JSON: { botToken, chatId } | { botToken, appToken, channelId } | { gatewayUrl, phoneNumber, token })
   config: text('config').notNull(),
+  /** Installation context learned from the provider, independent of editable credentials. */
+  providerData: text('provider_data'),
 
   // Behavior settings
   showToolCalls: integer('show_tool_calls', { mode: 'boolean' }).notNull().default(false),
@@ -1013,6 +1196,8 @@ export const chatIntegrationSessions = sqliteTable('chat_integration_sessions', 
   externalChatId: text('external_chat_id').notNull(), // Telegram chat_id or Slack channel_id
   sessionId: text('session_id').notNull(),
   displayName: text('display_name'), // e.g. "John's DM", "#general"
+  /** Provider-specific address needed to resume sending to this conversation. */
+  providerData: text('provider_data'),
   archivedAt: integer('archived_at', { mode: 'timestamp_ms' }), // Set when session is cleared; null = active
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),

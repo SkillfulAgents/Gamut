@@ -2,8 +2,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 // vi.mock is hoisted above all top-level locals, so any mock factory that
 // references a `vi.fn()` must define it inside `vi.hoisted` to be available.
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-x', 'caller-agent'))
+
 const mocks = vi.hoisted(() => ({
-  createNotification: vi.fn(async () => 'notif-id'),
+  createNotification: vi.fn(async (_params: Record<string, unknown>) => 'notif-id'),
   deleteMessageNotifications: vi.fn(async (_messageUuid: string): Promise<Array<{ recipientUserId: string; agentSlug: string; sessionId: string }>> => []),
   getAgentAccessUserIds: vi.fn(async (_agentSlug: string) => ['user-a']),
   getSessionMetadata: vi.fn(),
@@ -16,7 +19,6 @@ const mocks = vi.hoisted(() => ({
       enabled: true,
       sessionComplete: true,
       sessionWaiting: true,
-      sessionScheduled: true,
     },
   })),
   publishGlobal: vi.fn(),
@@ -24,6 +26,8 @@ const mocks = vi.hoisted(() => ({
   isAuthMode: vi.fn(() => false),
   captureException: vi.fn(),
   getAgentOwnerUserId: vi.fn((_agentSlug: string): string | null => null),
+  getSessionParticipants: vi.fn(async (_agentSlug: string, _sessionIds: readonly string[]) => new Map<string, Array<{ id: string }>>()),
+  apnsSignal: vi.fn(async (_signal: unknown) => {}),
 }))
 
 const notifyInvitedUser = vi.hoisted(() => vi.fn(async () => 'not-invited'))
@@ -81,6 +85,17 @@ vi.mock('./channels/web-push-channel', () => ({
     async deliver() {}
   },
 }))
+// The APNs channel stands in for every channel with a silent form.
+vi.mock('./channels/apns-relay-channel', () => ({
+  ApnsRelayChannel: class {
+    id = 'apns_relay'
+    async deliver() {}
+    signal = mocks.apnsSignal
+  },
+}))
+vi.mock('@shared/lib/services/session-participants-service', () => ({
+  getSessionParticipants: mocks.getSessionParticipants,
+}))
 
 const mockCreateNotification = mocks.createNotification
 const mockGetSessionMetadata = mocks.getSessionMetadata
@@ -95,12 +110,12 @@ beforeEach(() => {
   mocks.isAuthMode.mockReturnValue(false)
   mocks.getAgentOwnerUserId.mockReturnValue(null)
   mocks.getAgentAccessUserIds.mockResolvedValue(['user-a'])
+  mocks.getSessionParticipants.mockResolvedValue(new Map())
   mocks.getUserSettings.mockReturnValue({
     notifications: {
       enabled: true,
       sessionComplete: true,
       sessionWaiting: true,
-      sessionScheduled: true,
     },
   })
   mockGetSessionMetadata.mockResolvedValue(null)
@@ -148,7 +163,6 @@ describe('triggerSessionComplete — automated-session gating', () => {
         enabled: true,
         sessionComplete: false,
         sessionWaiting: true,
-        sessionScheduled: true,
       },
     })
 
@@ -168,7 +182,6 @@ describe('triggerSessionComplete — automated-session gating', () => {
         enabled: true,
         sessionComplete: false,
         sessionWaiting: true,
-        sessionScheduled: true,
       },
     }))
 
@@ -193,7 +206,6 @@ describe('triggerSessionComplete — automated-session gating', () => {
         enabled: true,
         sessionComplete: userId === 'user-on',
         sessionWaiting: true,
-        sessionScheduled: true,
       },
     }))
 
@@ -216,7 +228,6 @@ describe('triggerSessionComplete — automated-session gating', () => {
         enabled: true,
         sessionComplete: userId === 'user-19',
         sessionWaiting: true,
-        sessionScheduled: true,
       },
     }))
 
@@ -495,7 +506,6 @@ describe('session_waiting promotes automated sessions to interactive', () => {
         enabled: true,
         sessionComplete: true,
         sessionWaiting: false,
-        sessionScheduled: true,
       },
     })
     await notificationManager.triggerSessionWaitingInput('sess-1', 'agent-x', { kind: 'secret', payload: {} })
@@ -701,5 +711,121 @@ describe('withdrawSessionMentions', () => {
   it('broadcasts nothing for a message that tagged no one', async () => {
     await notificationManager.withdrawSessionMentions('msg-2')
     expect(mockPublishGlobal).not.toHaveBeenCalled()
+  })
+})
+
+describe('who a session notification is for (auth mode)', () => {
+  const participants = (...ids: string[]) => new Map([['sess-1', ids.map((id) => ({ id }))]])
+  beforeEach(() => {
+    mocks.isAuthMode.mockReturnValue(true)
+    mocks.getAgentAccessUserIds.mockResolvedValue(['user-a', 'user-b', 'user-c'])
+  })
+
+  it('writes one row for each member who wrote in the session, and tells each of them alone', async () => {
+    mocks.getSessionParticipants.mockResolvedValue(participants('user-a', 'user-b'))
+    const { backgroundSettled } = await import('@shared/lib/background')
+
+    await notificationManager.triggerSessionComplete('sess-1', 'agent-x', { responseText: 'Done.' })
+    await backgroundSettled()
+
+    expect(mocks.getSessionParticipants).toHaveBeenCalledWith('agent-x', ['sess-1'])
+    expect(mockCreateNotification.mock.calls.map(([row]) => (row as { recipientUserId?: string }).recipientUserId)).toEqual(['user-a', 'user-b'])
+    const frames = mockPublishGlobal.mock.calls.map(([frame]) => frame as { type: string; recipientUserId?: string })
+    expect(frames.filter((frame) => frame.type === 'os_notification').map((frame) => frame.recipientUserId)).toEqual(['user-a', 'user-b'])
+    // Everyone else's phone still refreshes, silently.
+    expect(mocks.apnsSignal).toHaveBeenCalledWith({ type: 'session_complete', sessionId: 'sess-1', agentSlug: 'agent-x', exceptUserIds: ['user-a', 'user-b'] })
+  })
+
+  it('carries on past a participant whose row fails to write, and still tells the caller', async () => {
+    mocks.getSessionParticipants.mockResolvedValue(participants('user-a', 'user-b'))
+    mockCreateNotification.mockRejectedValueOnce(new Error('db hiccup'))
+    const { backgroundSettled } = await import('@shared/lib/background')
+
+    await expect(notificationManager.triggerSessionWaitingInput('sess-1', 'agent-x', { kind: 'secret', payload: {} })).rejects.toThrow('db hiccup')
+    await backgroundSettled()
+
+    expect(mockCreateNotification.mock.calls.map(([row]) => (row as { recipientUserId?: string }).recipientUserId)).toEqual(['user-a', 'user-b'])
+    expect(mocks.apnsSignal).toHaveBeenCalledWith(expect.objectContaining({ type: 'session_waiting', exceptUserIds: ['user-a', 'user-b'] }))
+  })
+
+  it('addresses a wait to the participants too', async () => {
+    mocks.getSessionParticipants.mockResolvedValue(participants('user-c'))
+    await notificationManager.triggerSessionWaitingInput('sess-1', 'agent-x', { kind: 'secret', payload: {} })
+    expect(mockCreateNotification).toHaveBeenCalledTimes(1)
+    expect(mockCreateNotification).toHaveBeenCalledWith(expect.objectContaining({ type: 'session_waiting', recipientUserId: 'user-c' }))
+  })
+
+  it('leaves out a participant who is no longer a member', async () => {
+    mocks.getSessionParticipants.mockResolvedValue(participants('user-a', 'former-member'))
+    await notificationManager.triggerSessionComplete('sess-1', 'agent-x', { responseText: 'Done.' })
+    expect(mockCreateNotification.mock.calls.map(([row]) => (row as { recipientUserId?: string }).recipientUserId)).toEqual(['user-a'])
+  })
+
+  it('tells everyone, in one shared row, when no member has written in the session', async () => {
+    mocks.getSessionParticipants.mockResolvedValue(participants('former-member'))
+    await notificationManager.triggerSessionWaitingInput('sess-1', 'agent-x', { kind: 'secret', payload: {} })
+    expect(mockCreateNotification).toHaveBeenCalledTimes(1)
+    expect(mockCreateNotification.mock.calls[0][0]).not.toHaveProperty('recipientUserId')
+    expect(mocks.apnsSignal).not.toHaveBeenCalled()
+  })
+
+  it('tells everyone when the participants cannot be read', async () => {
+    mocks.getSessionParticipants.mockRejectedValue(new Error('db down'))
+    await notificationManager.triggerSessionComplete('sess-1', 'agent-x', { responseText: 'Done.' })
+    expect(mockCreateNotification).toHaveBeenCalledTimes(1)
+    expect(mockCreateNotification.mock.calls[0][0]).not.toHaveProperty('recipientUserId')
+  })
+
+  it('summarizes only when a participant wants completions, not any member', async () => {
+    mocks.getSessionParticipants.mockResolvedValue(participants('user-a'))
+    mocks.getUserSettings.mockImplementation((userId: string) => ({
+      notifications: { enabled: true, sessionComplete: userId !== 'user-a', sessionWaiting: true },
+    }))
+    await notificationManager.triggerSessionComplete('sess-1', 'agent-x', { responseText: 'x'.repeat(241) })
+    expect(getUserSettingsForUsers).toHaveBeenCalledWith(['user-a'])
+    expect(mocks.createSummarizerText).not.toHaveBeenCalled()
+  })
+
+  it('keeps chat-integration events for everyone', async () => {
+    mocks.getSessionParticipants.mockResolvedValue(participants('user-a'))
+    await notificationManager.triggerChatIntegrationEvent('integration-1', 'agent-x', 'Slack bot', 'connected')
+    expect(mocks.getSessionParticipants).not.toHaveBeenCalled()
+    expect(mockCreateNotification.mock.calls[0][0]).not.toHaveProperty('recipientUserId')
+  })
+
+  it('reads no participants without sign-in', async () => {
+    mocks.isAuthMode.mockReturnValue(false)
+    await notificationManager.triggerSessionComplete('sess-1', 'agent-x', { responseText: 'Done.' })
+    expect(mocks.getSessionParticipants).not.toHaveBeenCalled()
+    expect(mockCreateNotification).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('signalAutomationRun', () => {
+  it.each(['session_scheduled', 'session_webhook'] as const)('%s only reaches channels with a silent form', async (type) => {
+    const { backgroundSettled } = await import('@shared/lib/background')
+    notificationManager.signalAutomationRun(type, 'sess-1', 'agent-x')
+    await backgroundSettled()
+
+    expect(mocks.apnsSignal).toHaveBeenCalledWith({ type, sessionId: 'sess-1', agentSlug: 'agent-x' })
+    expect(mockCreateNotification).not.toHaveBeenCalled()
+    expect(mockPublishGlobal).not.toHaveBeenCalled()
+  })
+
+  it('leaves the phones alone without sign-in when notifications are off', async () => {
+    const { backgroundSettled } = await import('@shared/lib/background')
+    mocks.getUserSettings.mockReturnValue({ notifications: { enabled: false, sessionComplete: true, sessionWaiting: true } })
+    notificationManager.signalAutomationRun('session_webhook', 'sess-1', 'agent-x')
+    await backgroundSettled()
+    expect(mocks.apnsSignal).not.toHaveBeenCalled()
+  })
+
+  it("signals with sign-in, where each device's own settings govern what it shows", async () => {
+    const { backgroundSettled } = await import('@shared/lib/background')
+    mocks.isAuthMode.mockReturnValue(true)
+    mocks.getUserSettings.mockReturnValue({ notifications: { enabled: false, sessionComplete: true, sessionWaiting: true } })
+    notificationManager.signalAutomationRun('session_scheduled', 'sess-1', 'agent-x')
+    await backgroundSettled()
+    expect(mocks.apnsSignal).toHaveBeenCalledTimes(1)
   })
 })

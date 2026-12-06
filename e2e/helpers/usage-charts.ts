@@ -100,7 +100,7 @@ export async function checkUsageChart(context: UsageChartsContext) {
     }).toEqual(Array(await axisLabels.count()).fill(mutedColor))
   }
   expect(themeColors[0], 'The chart follows the distinct light and dark palettes').not.toBe(themeColors[1])
-  await page.getByRole('button', { name: /^tokens$/i }).focus()
+  await page.getByRole('radio', { name: /^tokens$/i }).focus()
   await page.keyboard.press('Tab')
   await expectKeyboardFocus(costChart)
   await expect(tooltip(page)).toHaveAttribute('aria-live', 'polite')
@@ -125,7 +125,7 @@ export async function checkUsageChart(context: UsageChartsContext) {
   await expect(tooltip(page)).toContainText('$12.00')
   await expect(tooltip(page)).not.toContainText('gpt-5')
 
-  await page.getByRole('button', { name: /^tokens$/i }).click()
+  await page.getByRole('radio', { name: /^tokens$/i }).click()
   await expect(sonnet).toHaveAttribute('aria-pressed', 'false')
   await expect(page.locator('#usage-overview-heading')).toHaveText('$20.00')
   const tokenChart = page.getByRole('application', { name: 'Daily token usage by model' })
@@ -134,7 +134,7 @@ export async function checkUsageChart(context: UsageChartsContext) {
   await expect(tooltip(page)).toContainText('200 tokens')
   await expect(tooltip(page)).not.toContainText('$')
 
-  await page.getByRole('button', { name: 'Agent', exact: true }).click()
+  await page.getByRole('radio', { name: 'Agent', exact: true }).click()
   await firstDay(page.getByRole('application', { name: 'Daily token usage by agent' }), page)
   await expect(tooltip(page)).toContainText('Research Agent')
   await expect(tooltip(page)).toContainText('1K tokens')

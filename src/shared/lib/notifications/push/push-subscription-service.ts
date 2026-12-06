@@ -82,7 +82,7 @@ export async function listPushSubscriptions(): Promise<PushSubscriptionRow[]> {
  * joined. Someone invited who hasn't joined hears nothing (they can't have
  * signed in on a device, and a row whose status somehow lags must still hear
  * nothing), and neither does a row with no owner or whose owner is gone.
- * With `recipientUserId` (a mention), only that person's devices, and only if
+ * With `recipientUserId` (a targeted notification), only that person's devices, and only if
  * they are such a member.
  *
  * One statement, whatever the size of the workspace: the access check is the

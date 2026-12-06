@@ -1,3 +1,4 @@
+// @libsql-must-pass
 /**
  * Pins how SQLite answers the hot per-agent reads after migration 0069: which
  * index each one seeks on, and that the ones meant to skip a sort or a table
@@ -123,7 +124,8 @@ describe('notifications indexes', () => {
   })
 
   it('still seeks on the (agent_slug, is_read) prefix the replaced index gave', async () => {
-    const prefix = 'notifications_agent_read_type_idx (agent_slug=? AND is_read=?)'
+    // read-all also names the types it may touch, so it seeks one column further.
+    const prefix = 'notifications_agent_read_type_idx (agent_slug=? AND is_read=?'
     expect(await plansOf('notifications', () => listUnreadNotifications(50, VIEWER))).toEqual([expect.stringContaining(prefix)])
     expect(await plansOf('notifications', () => markAllAsRead(VIEWER))).toEqual([expect.stringContaining(prefix)])
     const [byAgent] = await plansOf('notifications', () => deleteNotificationsBySessionIds('agent-a', ['s1', 's2']))

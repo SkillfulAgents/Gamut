@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest'
 const fetchMock = vi.hoisted(() => vi.fn())
 vi.mock('../agent-actor', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../agent-actor')>()),
-  agentRegistry: { get: () => ({ container: { status: async () => ({ status: 'running' }), fetch: fetchMock } }) },
+  agents: { require: () => ({ container: { status: async () => ({ status: 'running' }), fetch: fetchMock } }) },
 }))
 
 const { segments, NoImageError } = await import('./chat-visuals')

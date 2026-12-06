@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
-import { appendToSessionDraft, useDraftsStore } from '@renderer/context/drafts-context'
+import { exitSessionVoiceMode } from '@renderer/lib/voice-mode-handoff'
 import {
   loginBrowserClosedSchema,
   loginContextSchema,
   loginFillResultSchema,
+  loginFillUnconfirmedSchema,
   loginSessionAnswerSchema,
   loginVaultInfoSchema,
   loginWayResultSchema,
@@ -69,15 +70,12 @@ export function useLoginContext(agentSlug: string, sessionId: string, toolUseId:
   })
 }
 
-/**
- * The viewer's saved accounts for the request's site, their accounts on
- * sign-in providers, and whether other members share the agent. Per viewer:
- * in auth mode the vault is each user's own.
- */
-/** A fill the browser closed before: what was kept for the agent's next try, if anything. Null for any other answer. */
-export function browserClosedState(data: unknown): LoginRequestState | null {
+/** A fill the agent must resume on a fresh page, including what the host saved. */
+function interruptedFillState(data: unknown): LoginRequestState | null {
   const closed = loginBrowserClosedSchema.safeParse(data)
-  return closed.success ? { status: 'browser_closed', kept: closed.data.kept ?? null } : null
+  if (closed.success) return { status: 'browser_closed', kept: closed.data.kept ?? null, saveError: closed.data.saveError }
+  const unconfirmed = loginFillUnconfirmedSchema.safeParse(data)
+  return unconfirmed.success ? { status: 'fill_unconfirmed', username: unconfirmed.data.saved.username } : null
 }
 
 /** A picked account that signed in with its saved session instead of its values. Null for any other answer. */
@@ -86,6 +84,7 @@ export function sessionState(data: unknown): LoginRequestState | null {
   return answer.success ? { status: 'session', ...answer.data.session } : null
 }
 
+/** The viewer's own saved accounts and sign-in providers, and whether other members share the agent. */
 export function useLoginVaultInfo(agentSlug: string, sessionId: string, toolUseId: string, enabled: boolean) {
   return useQuery<LoginVaultInfo, Error>({
     queryKey: ['login-request-vault', agentSlug, sessionId, toolUseId],
@@ -147,8 +146,7 @@ async function postJson(url: string, body: unknown): Promise<Record<string, unkn
 export function useLoginRequestActions({ agentSlug, sessionId, toolUseId }: UseLoginActionsArgs) {
   const key = loginRequestKey(agentSlug, sessionId, toolUseId)
   const state = useLoginRequestState(key)
-  const drafts = useDraftsStore()
-  const base = `/api/agents/${agentSlug}/sessions/${sessionId}`
+  const base = `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}`
 
   /**
    * Send the user's values to the page: one per context field, in order
@@ -159,13 +157,25 @@ export function useLoginRequestActions({ agentSlug, sessionId, toolUseId }: UseL
       const data = await postJson(`${base}/fill-login`, { toolUseId, origin: context.origin, values, ...options })
       // Answered elsewhere (another window): nothing was sent.
       if (data.alreadySettled) return { status: 'settled' }
-      const closed = browserClosedState(data)
-      if (closed) return closed
+      const interrupted = interruptedFillState(data)
+      if (interrupted) return interrupted
       const session = sessionState(data)
       if (session) return session
       const result = loginFillResultSchema.parse(data)
       rememberLoginValues(agentSlug, sessionId, context.origin, context.fields, values)
       return { status: 'filled', result }
+    })
+
+  /** The password manager supplies the whole login, including on an identifier-only step. */
+  const fillCredential = (credentialId: string, options: Pick<LoginFillOptions, 'save' | 'sharedAgentAcknowledged'>) =>
+    runLoginAction<LoginRequestState>(key, 'credential', async () => {
+      const data = await postJson(`${base}/fill-login-credential`, { toolUseId, credentialId, ...options })
+      if (data.alreadySettled === true) return { status: 'settled' }
+      const interrupted = interruptedFillState(data)
+      if (interrupted) return interrupted
+      const result = loginFillResultSchema.safeParse(data)
+      if (!result.success) throw new Error('The saved login was sent, but the answer could not be read. Check the browser view.')
+      return { status: 'filled', result: result.data }
     })
 
   /** The user signs in to the site through an account on another site: the agent is told which. */
@@ -211,23 +221,13 @@ export function useLoginRequestActions({ agentSlug, sessionId, toolUseId }: UseL
       return data.alreadySettled ? { status: 'settled' } : { status: 'manual' }
     })
 
-  /**
-   * Decline: the server stops the turn; a reason is then sent as a message so
-   * the agent resumes and acts on it, or kept in the draft if that fails.
-   */
-  const decline = (reason?: string) =>
+  /** The header X closes voice mode before the server ends the turn and the composer returns. */
+  const decline = () =>
     runLoginAction<LoginRequestState>(key, 'decline', async () => {
+      exitSessionVoiceMode(sessionId)
       const data = await postJson(`${base}/complete-login`, { toolUseId, action: 'decline' })
-      if (data.alreadySettled) return { status: 'settled' }
-      if (reason) {
-        try {
-          await postJson(`${base}/messages`, { content: reason })
-        } catch {
-          appendToSessionDraft(drafts, sessionId, reason, { prepend: false })
-        }
-      }
-      return { status: 'declined' }
+      return data.alreadySettled ? { status: 'settled' } : { status: 'declined' }
     })
 
-  return { state, fill, signInVia, chooseWay, requestMethod, completeManually, decline }
+  return { state, fill, fillCredential, signInVia, chooseWay, requestMethod, completeManually, decline }
 }

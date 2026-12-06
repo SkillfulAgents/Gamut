@@ -9,8 +9,8 @@ vi.mock('@shared/lib/proxy/token-store', () => ({
 interface FakeSession { name?: string; live?: 'active' | 'awaiting'; registeredOnly?: boolean }
 const agents = vi.hoisted(() => ({ sessions: {} as Record<string, Record<string, FakeSession>>, renamed: [] as string[][] }))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: {
-    get: (slug: string) => {
+  agents: {
+    require: (slug: string) => {
       const own = () => (agents.sessions[slug] ??= {})
       return {
         sessions: {

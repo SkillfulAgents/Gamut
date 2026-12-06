@@ -1,4 +1,4 @@
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { getApnsRelayConfig } from '@shared/lib/config/settings'
 import {
@@ -20,25 +20,17 @@ import {
 import { isNotificationTypeEnabled } from '../notification-preferences'
 import type { NotificationType } from '@shared/lib/services/notification-service'
 import type { NotificationChannel } from './types'
-import type { NotificationEvent } from '../notification-event'
+import type { NotificationEvent, SessionSignal } from '../notification-event'
 
 /**
- * Only the "phone me" types may show a visible alert — and only on the device
- * that started the session. Everything else the channel carries is a silent
- * content-available push (widget/snapshot invalidation), so the silent set is
- * wider: automation runs change agent state the widget shows, but must never
- * buzz a phone.
+ * The "phone me" types: the only notifications this channel carries, and the
+ * only ones that may show a visible alert (on the device that started the
+ * session, or every device of a mention's recipient). Automation runs reach a
+ * phone as a signal instead: a silent push, never a buzz.
  * Typed against the union so a renamed or mistyped member fails typecheck
  * instead of silently never pushing.
  */
 const VISIBLE_TYPES = new Set<NotificationType>(['session_complete', 'session_waiting', 'session_mention'])
-const SILENT_TYPES = new Set<NotificationType>([
-  'session_complete',
-  'session_waiting',
-  'session_scheduled',
-  'session_webhook',
-  'session_mention',
-])
 
 /** Relay wire contract: 1..50 pushes per request. */
 const MAX_PUSHES_PER_REQUEST = 50
@@ -95,8 +87,38 @@ export class ApnsRelayChannel implements NotificationChannel {
     }
   }
 
+  /** A background push to every device that may hear of the agent, but those of `exceptUserIds`. */
+  async signal(signal: SessionSignal): Promise<void> {
+    try {
+      const { url } = await getApnsRelayConfig()
+      if (!url) return
+      const except = new Set(signal.exceptUserIds)
+      const devices = (await this.devicesFor(signal.agentSlug)).filter((device) => !device.userId || !except.has(device.userId))
+      const batch = devices.map((device) => ({ device, push: buildApnsBackgroundPush(signal, device) }))
+      for (let i = 0; i < batch.length; i += MAX_PUSHES_PER_REQUEST) {
+        await this.sendChunk(url, batch.slice(i, i + MAX_PUSHES_PER_REQUEST))
+      }
+    } catch (error) {
+      console.error('[ApnsRelayChannel] signal failed:', error)
+    }
+  }
+
+  /**
+   * With sign-in the access gate is part of the read: only devices of people
+   * who have joined and are on the agent's access list come back (never an
+   * ownerless row, e.g. one registered before auth was enabled), and for a
+   * targeted notification only those of its recipient: nobody else's device
+   * hears of it. No access to the agent means no push at all: a silent push
+   * still leaks that the agent ran.
+   */
+  private devicesFor(agentSlug: string, recipientUserId?: string): Promise<ApnsDeviceRow[]> {
+    return isAuthMode()
+      ? listDeliverableApnsDevicesForAgentMembers(agentSlug, recipientUserId)
+      : listDeliverableApnsDevices()
+  }
+
   private async deliverInner(event: NotificationEvent): Promise<void> {
-    if (!SILENT_TYPES.has(event.type)) {
+    if (!VISIBLE_TYPES.has(event.type)) {
       return
     }
 
@@ -108,15 +130,7 @@ export class ApnsRelayChannel implements NotificationChannel {
     // The statements below are a fixed number however many people and devices
     // the deployment has: every finished or blocked turn comes through here.
     const authMode = isAuthMode()
-    // With sign-in the access gate is part of the read: only devices of
-    // people who have joined and are on the agent's access list come back
-    // (never an ownerless row, e.g. one registered before auth was enabled),
-    // and for a mention only those of the person tagged — nobody else's
-    // device hears of it. No access to the agent means no push at all: a
-    // silent push still leaks that the agent ran.
-    const devices = authMode
-      ? await listDeliverableApnsDevicesForAgentMembers(event.agentSlug, event.recipientUserId)
-      : await listDeliverableApnsDevices()
+    const devices = await this.devicesFor(event.agentSlug, event.recipientUserId)
     if (devices.length === 0) {
       return
     }
@@ -175,7 +189,7 @@ export class ApnsRelayChannel implements NotificationChannel {
    */
   private async getOriginDeviceId(event: NotificationEvent): Promise<string | null> {
     try {
-      const meta = await agentRegistry.get(event.agentSlug).sessions.metadata(event.sessionId)
+      const meta = await (await agents.require(event.agentSlug)).sessions.metadata(event.sessionId)
       if (!meta) return null
       if (meta.alertDeviceId !== undefined) return meta.alertDeviceId
       return meta.createdByDeviceId ?? null
@@ -189,7 +203,8 @@ export class ApnsRelayChannel implements NotificationChannel {
    * Whether this device is one that shows the visible alert, its owner's
    * settings permitting: the device that started the session, or — a mention
    * alerts every device of its recipient, who did not start the session — any
-   * device a mention reaches.
+   * device a mention reaches. A session notification addressed to one of its
+   * participants still alerts only the origin device.
    */
   private mayAlert(
     event: NotificationEvent,
@@ -197,7 +212,7 @@ export class ApnsRelayChannel implements NotificationChannel {
     originDeviceId: string | null
   ): boolean {
     const isOrigin = device.mobileDeviceId != null && device.mobileDeviceId === originDeviceId
-    return (isOrigin || event.recipientUserId !== undefined) && VISIBLE_TYPES.has(event.type)
+    return isOrigin || event.type === 'session_mention'
   }
 
   private async sendChunk(

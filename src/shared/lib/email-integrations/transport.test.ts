@@ -1,3 +1,4 @@
+// @libsql-must-pass
 import { eq, sql } from 'drizzle-orm'
 import { chatIntegrations } from '../db/schema'
 import { createAgentIntegrationSession } from '../services/agent-integration-session-service'
@@ -6,6 +7,7 @@ import { createTestDatabase, type TestDatabase } from '../db/testing/create-test
 import type { AppDatabase } from '../db/drivers/types'
 import { createAgentIntegration, getAgentIntegration } from '../services/agent-integration-service'
 import { PlatformEmailAgentIntegration } from './platform-email-agent-integration'
+import { IntegrationNeedsAttentionError } from '../agent-integrations/agent-integration'
 import { emailConfigSchema, emailMessageSchema, parseEmailConfig } from './config-schema'
 import { emailMailboxWake } from './wake'
 import { appState } from '../app-state'
@@ -136,12 +138,22 @@ it('waits for domain readiness before consuming email', async () => {
 })
 it('fails with the gateway error when domain setup has failed', async () => {
   transport.json.mockImplementation(async (path: string) => path === '/me' ? { orgId: 'org', memberId: 'member' } : { status: 'active', domain: { status: 'failed', error: 'provider_http_403' } })
-  await expect(connector.connect()).rejects.toThrow('Email domain setup failed (provider_http_403). Contact support.')
+  const failed = connector.connect()
+  await expect(failed).rejects.toThrow('Email domain setup failed (provider_http_403). Contact support.')
+  // Support fixes this on the platform side; retrying is how the inbox recovers.
+  await expect(failed).rejects.not.toBeInstanceOf(IntegrationNeedsAttentionError)
   expect(transport.watch).not.toHaveBeenCalled()
+})
+it('asks for a person when the inbox has been disabled', async () => {
+  transport.json.mockImplementation(async (path: string) => path === '/me' ? { orgId: 'org', memberId: 'member' } : { status: 'disabled' })
+  await expect(connector.connect()).rejects.toBeInstanceOf(IntegrationNeedsAttentionError)
 })
 it('rejects a changed Platform identity before subscribing', async () => {
   transport.json.mockResolvedValue({ orgId: 'different', memberId: 'member' })
-  await expect(connector.connect()).rejects.toThrow('owns this inbox')
+  const failed = connector.connect()
+  await expect(failed).rejects.toThrow('owns this inbox')
+  // Signing back into that Platform account fixes it outside the integration, so it keeps retrying.
+  await expect(failed).rejects.not.toBeInstanceOf(IntegrationNeedsAttentionError)
   expect(transport.watch).not.toHaveBeenCalled()
 })
 

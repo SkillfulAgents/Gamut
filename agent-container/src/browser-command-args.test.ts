@@ -11,11 +11,55 @@ describe('runCommandRefusal', () => {
     expect(runCommandRefusal(['press', 'Enter'])).toBeNull()
   })
 
+  it('refuses the CLI\'s close and connect: the browser is the agent\'s, shared by its sessions', () => {
+    for (const verb of ['close', 'quit', 'exit']) expect(runCommandRefusal([verb])).toMatch(/browser_close/)
+    expect(runCommandRefusal(['close', '--all'])).toMatch(/browser_close/)
+    expect(runCommandRefusal(['connect', '9222'])).toMatch(/already connected/)
+    expect(runCommandRefusal(['tab', 'close', 't2'])).toBeNull()
+  })
+
   it('checks each command of a batch the same way', () => {
+    expect(runCommandRefusal(['batch', 'snapshot -i', 'close'])).toMatch(/browser_close/)
     expect(runCommandRefusal(['batch', 'network har start'])).toMatch(/browser_capture_traffic/)
     expect(runCommandRefusal(['batch', '--bail', 'snapshot -i', 'network har stop /workspace/x.har'])).toMatch(/browser_capture_traffic/)
     expect(runCommandRefusal(['batch', 'upload @e1 "/tmp/a b.png"'])).toMatch(/browser_upload/)
     expect(runCommandRefusal(['batch', 'open https://example.com', 'snapshot -i'])).toBeNull()
+  })
+
+  it('refuses the CLI\'s download, which does not run over the sessions\' CDP connection (0.42+)', () => {
+    expect(runCommandRefusal(['download', '@e3', '/workspace/downloads/a.pdf'])).toMatch(/browser_download/)
+    expect(runCommandRefusal(['batch', 'download @e3 a.pdf'])).toMatch(/browser_download/)
+    expect(runCommandRefusal(['wait', '--download'])).toBeNull()
+  })
+
+  it('refuses options that choose another browser, instance or tab, anywhere before --', () => {
+    // The CLI reads global options anywhere and the last one wins: these would
+    // move the command off the session's own instance.
+    expect(runCommandRefusal(['--session', 'default', 'get', 'url'])).toMatch(/`--session` is an agent-browser option/)
+    expect(runCommandRefusal(['get', 'url', '--session', 's-other'])).toMatch(/--session/)
+    expect(runCommandRefusal(['open', 'https://x.test', '--cdp', 'ws://elsewhere'])).toMatch(/--cdp/)
+    expect(runCommandRefusal(['snapshot', '--no-pin-tab'])).toMatch(/--no-pin-tab/)
+    expect(runCommandRefusal(['--capture', 'flow', 'open', 'https://x.test'])).toMatch(/--capture/)
+    expect(runCommandRefusal(['--restore=checkout', 'open', 'https://x.test'])).toMatch(/--restore/)
+    expect(runCommandRefusal(['batch', '--session', 'x', 'snapshot -i'])).toMatch(/--session/)
+    expect(runCommandRefusal(['batch', 'open https://x.test --provider browserbase'])).toMatch(/--provider/)
+    expect(runCommandRefusal(['fill', '#q', '-p'])).toMatch(/put it after `--`/)
+  })
+
+  it('refuses a frame command that names more than one target: which one the CLI selects is not known', () => {
+    expect(runCommandRefusal(['frame', '--hide-scrollbars', 'false', '#outer'])).toMatch(/`frame` takes one target .* this names 2: "false", "#outer"/)
+    expect(runCommandRefusal(['batch', 'frame #a #b'])).toMatch(/`frame` takes one target/)
+    expect(runCommandRefusal(['frame', '--json', '#outer'])).toBeNull()
+    expect(runCommandRefusal(['frame', '--', '-odd-id'])).toBeNull()
+    expect(runCommandRefusal(['frame', 'main'])).toBeNull()
+  })
+
+  it('lets those words through as text after --, and leaves output options alone', () => {
+    expect(runCommandRefusal(['fill', '#q', '--', '--session'])).toBeNull()
+    expect(runCommandRefusal(['eval', 'document.title === "--session"'])).toBeNull()
+    expect(runCommandRefusal(['screenshot', '--full', '--annotate'])).toBeNull()
+    expect(runCommandRefusal(['cookies', '--json'])).toBeNull()
+    expect(runCommandRefusal(['snapshot', '-i', '-c', '-s', '#main'])).toBeNull()
   })
 })
 

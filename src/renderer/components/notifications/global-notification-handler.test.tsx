@@ -75,10 +75,6 @@ vi.mock('@renderer/hooks/use-user-settings', () => ({
   useUserSettings: vi.fn(() => ({ data: undefined })),
 }))
 
-vi.mock('@renderer/hooks/use-mount-warnings', () => ({
-  setMountWarning: vi.fn(),
-}))
-
 import { STREAM_RECONNECT_MS } from '@renderer/lib/stream-liveness'
 import { GlobalNotificationHandler, isRefetchableAfterOutage } from './global-notification-handler'
 import { closePreopenedNotificationStream, preopenNotificationStream } from './notification-stream'
@@ -145,14 +141,14 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
       message: 'Pulling agent image',
       pullProgress: { status: `Pulling image... ${percent}%`, percent, completedLayers: 3, totalLayers: 7 },
     })
-    queryClient.setQueryData(['runtime-status'], { runtimeReadiness: pulling(44), hasRunningAgents: false })
+    queryClient.setQueryData(['runtime-status'], { runtimeReadiness: pulling(44), apiKeyConfigured: true })
     queryClient.setQueryData(['settings'], { runtimeReadiness: pulling(44), app: { theme: 'dark' } })
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
 
     simulateSSEMessage(getLatestEventSource(), { type: 'runtime_readiness_changed', readiness: pulling(45) })
     expect(invalidate).not.toHaveBeenCalled()
-    expect(queryClient.getQueryData(['runtime-status'])).toEqual({ runtimeReadiness: pulling(45), hasRunningAgents: false })
+    expect(queryClient.getQueryData(['runtime-status'])).toEqual({ runtimeReadiness: pulling(45), apiKeyConfigured: true })
     expect(queryClient.getQueryData(['settings'])).toEqual({ runtimeReadiness: pulling(45), app: { theme: 'dark' } })
 
     const ready = { status: 'READY', message: 'Ready', pullProgress: null }
@@ -187,7 +183,7 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
     expect(queryClient.getQueryData(['agents', 'launch-0123456789'])).toBeUndefined()
   })
 
-  it('user_request_created/resolved invalidate the unified store', () => {
+  it('user_request_created/resolved invalidate the unified store', async () => {
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
 
     render(
@@ -220,8 +216,10 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
       scope: { agentSlug: 'my-agent' },
     })
 
-    const keys = invalidateSpy.mock.calls.map((call) => (call[0] as { queryKey?: unknown[] }).queryKey?.[0])
-    expect(keys.filter((k) => k === 'pending-user-requests')).toHaveLength(2)
+    await vi.waitFor(() => {
+      const keys = invalidateSpy.mock.calls.map((call) => (call[0] as { queryKey?: unknown[] }).queryKey?.[0])
+      expect(keys.filter((k) => k === 'pending-user-requests')).toHaveLength(2)
+    })
   })
 
   // SECURITY: focus-aware gate — when an actionable session_waiting fires
@@ -347,7 +345,6 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
           enabled: true,
           sessionComplete: true,
           sessionWaiting: true,
-          sessionScheduled: true,
           notifyWhenUnfocused: true,
         },
       },
@@ -1415,6 +1412,25 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['agents'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['my-agent-roles'] })
+  })
+
+  it.each([
+    ['scheduled_task_ran', { taskId: 'task-1' }, [['scheduled-task', 'task-1'], ['scheduled-task-sessions', 'task-1']]],
+    ['webhook_trigger_fired', { triggerId: 'trigger-1' }, [['webhook-trigger', 'trigger-1'], ['webhook-trigger-sessions', 'trigger-1']]],
+  ])('%s reads only that automation and its runs again', (type, ids, keys) => {
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <GlobalNotificationHandler />
+      </QueryClientProvider>
+    )
+
+    // Producer contract: the scheduler, a wake and the trigger manager send this on every run.
+    simulateSSEMessage(getLatestEventSource(), { type, agentSlug: 'agent-one', ...ids })
+
+    // Runs can come often: never the agents list or the agent's automation list.
+    expect(invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey)).toEqual(keys)
   })
 
   it('refetches everything the feed keeps current on each connected, and nothing on open', () => {

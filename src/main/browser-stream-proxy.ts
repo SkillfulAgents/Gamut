@@ -11,7 +11,7 @@ import type { IncomingMessage } from 'http'
 import type { Duplex } from 'stream'
 import type { ServerType } from '@hono/node-server'
 import { WebSocketServer, WebSocket, type RawData } from 'ws'
-import { agentCatalog, agentRegistry, type WebSocketTarget } from '@shared/lib/agent-actor'
+import { agents, type AgentReference, type WebSocketTarget } from '@shared/lib/agent-actor'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 import { getSettings } from '@shared/lib/config/settings'
 import { captureException } from '@shared/lib/error-reporting'
@@ -31,7 +31,7 @@ export type ConnectToContainer = (target: WebSocketTarget) => WebSocket
 
 /** Who the upgrade lets in: the agent, whether they may send input, and the query the container gets. */
 export interface BrowserStreamViewer {
-  agentSlug: string
+  agent: AgentReference
   canInput: boolean
   upstreamSearch: string
 }
@@ -46,14 +46,19 @@ export async function admitBrowserStream(
     // The URL carries the display slug ({name}-{id}); resolve to the canonical id
     // before any ACL check or container lookup. This WS upgrade bypasses the Hono
     // /:id/* ResolveAgent middleware, so it must resolve itself.
-    const agentSlug = await agentCatalog.resolve(slugInUrl)
-    if (!agentSlug) return { status: 404 }
+    const agent = await agents.resolveRecord(slugInUrl)
+    if (!agent) return { status: 404 }
     // Viewer+ can watch, but input is filtered per-role in serveBrowserStream.
-    if (!(await authenticateAgentWebSocket(request, agentSlug, 'viewer'))) return { status: 403 }
-    const canInput = await authenticateAgentWebSocket(request, agentSlug, 'user')
-    // Only the width goes on to the container, not the rest of the viewer's URL.
+    if (!(await authenticateAgentWebSocket(request, agent.slug, 'viewer'))) return { status: 403 }
+    const canInput = await authenticateAgentWebSocket(request, agent.slug, 'user')
+    // Only the session (whose tab the stream follows) and the width go on to the
+    // container, not the rest of the viewer's URL.
+    const upstream = new URLSearchParams()
+    const sessionId = url.searchParams.get('sessionId')
+    if (sessionId) upstream.set('sessionId', sessionId)
     const width = url.searchParams.get('width')
-    return { agentSlug, canInput, upstreamSearch: width && /^\d+$/.test(width) ? `?width=${width}` : '' }
+    if (width && /^\d+$/.test(width)) upstream.set('width', width)
+    return { agent, canInput, upstreamSearch: upstream.size ? `?${upstream}` : '' }
   } catch (error) {
     captureException(error, {
       tags: { component: 'browser-proxy', operation: 'authorize' },
@@ -67,7 +72,8 @@ const DENIED: Record<number, string> = { 403: '403 Forbidden', 404: '404 Not Fou
 
 /** Proxies an accepted client socket to the agent container's browser stream. */
 export async function serveBrowserStream(ws: WebSocket, viewer: BrowserStreamViewer, connect: ConnectToContainer): Promise<void> {
-  const { agentSlug, canInput } = viewer
+  const { agent, canInput } = viewer
+  const agentSlug = agent.slug
 
   // Upstream can take seconds to open (a Lambda microVM). Input from before then is stale, but the
   // renderer reports the canvas width only when it changes, so the latest one waits for upstream.
@@ -87,8 +93,7 @@ export async function serveBrowserStream(ws: WebSocket, viewer: BrowserStreamVie
 
   try {
     // Cached status only — no runtime query
-    const actor = agentRegistry.get(agentSlug)
-    const target = await actor.container.webSocketTarget('/browser/stream', {
+    const target = await agent.container.webSocketTarget('/browser/stream', {
       search: viewer.upstreamSearch,
     })
     // The viewer can leave while the target is read, before the close handler below exists.
@@ -152,7 +157,7 @@ export async function serveBrowserStream(ws: WebSocket, viewer: BrowserStreamVie
       }
       // A reset from a container that is going away is expected; anything else is reported.
       const isConnectionReset = error instanceof Error && (error.message.includes('ECONNRESET') || error.message.includes('socket hang up'))
-      void actor.container.status().then(({ status: containerStatus }) => {
+      void agent.container.status().then(({ status: containerStatus }) => {
         if (isConnectionReset && containerStatus !== 'running') return
         captureException(error, {
           tags: { component: 'browser-proxy', operation: 'upstream-ws', containerStatus },

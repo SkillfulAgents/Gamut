@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import MarkdownIt from 'markdown-it'
 import type Token from 'markdown-it/lib/token.mjs'
-import { baseKeymap, chainCommands, exitCode, joinTextblockBackward, lift, newlineInCode, setBlockType, toggleMark } from 'prosemirror-commands'
+import { autoJoin, baseKeymap, chainCommands, exitCode, joinTextblockBackward, joinTextblockForward, lift, newlineInCode, setBlockType, toggleMark } from 'prosemirror-commands'
 import { history, redo, undo } from 'prosemirror-history'
 import {
   InputRule,
@@ -50,6 +50,8 @@ export interface MarkdownComposerEditorProps {
   onChange: (value: string) => void
   onKeyDown?: (event: KeyboardEvent, view: EditorView) => void
   placeholder: string
+  /** The editor's accessible name, where the placeholder is not one (a page's field, read-only to some). Defaults to the placeholder. */
+  ariaLabel?: string
   disabled?: boolean
   autoFocus?: boolean
   dataTestId?: string
@@ -613,14 +615,35 @@ function linkPastedUrl(state: EditorState, text: string): Transaction | null {
   return state.tr.addMark(from, to, link.create({ href: markdownTokenizer.normalizeLink(url) })).scrollIntoView()
 }
 
-/** Backspace on an empty paragraph below a list joins it into the text above instead of adding an item. */
-const returnUpFromEmptyLine: Command = (state, dispatch, view) => {
+// After a join removes the line between two lists of the same kind, they become one list again, as ProseMirror's own join does.
+const joinRejoiningLists = (join: Command): Command => autoJoin(join, ['bullet_list', 'ordered_list'])
+
+/** Whether a line of text, not a code block, sits directly after a list or quote. */
+const isLineAfterBlock = (block: ProseMirrorNode | null, line: ProseMirrorNode) =>
+  !!block && !block.isTextblock && line.isTextblock && !line.type.spec.code
+
+/** Backspace at the start of a line below a list or quote joins it into the text above instead of adding an item. */
+const joinLineIntoBlockAbove: Command = (state, dispatch, view) => {
   const { $from } = state.selection
-  if ($from.parent.type !== state.schema.nodes.paragraph || $from.parent.content.size > 0) return false
-  const before = $from.node(-1).maybeChild($from.index(-1) - 1)
-  if (!before || before.isTextblock) return false
-  return joinTextblockBackward(state, dispatch, view)
+  return $from.depth > 0 && isLineAfterBlock($from.node(-1).maybeChild($from.index(-1) - 1), $from.parent)
+    && joinRejoiningLists(joinTextblockBackward)(state, dispatch, view)
 }
+
+/** Delete at the end of a list or quote joins the line below into its last line instead of adding an item. */
+const joinLineBelowIntoBlock: Command = (state, dispatch, view) => {
+  const { $from } = state.selection
+  for (let depth = $from.depth - 1; depth >= 0; depth -= 1) {
+    const index = $from.index(depth)
+    if (index + 1 === $from.node(depth).childCount) continue
+    return isLineAfterBlock($from.node(depth).child(index), $from.node(depth).child(index + 1))
+      && joinRejoiningLists(joinTextblockForward)(state, dispatch, view)
+  }
+  return false
+}
+
+// Every key ProseMirror binds to Backspace or Delete (Mod-, Alt-, Ctrl-H, Ctrl-D...) joins at a list or quote edge first.
+const blockEdgeDeleteKeys: Record<string, Command> = Object.fromEntries(Object.entries(baseKeymap).flatMap(([key, command]) =>
+  command === baseKeymap.Backspace ? [[key, joinLineIntoBlockAbove]] : command === baseKeymap.Delete ? [[key, joinLineBelowIntoBlock]] : []))
 
 function buildCaretSentinelPlugin(): Plugin {
   return new Plugin({
@@ -669,7 +692,7 @@ function buildInputRules() {
         nodes.heading.create({ level: match[1].length })
       ),
       wrappingInputRule(/^\s*>\s$/, nodes.blockquote),
-      wrappingInputRule(/^\s*([-+*])\s$/, nodes.bullet_list),
+      wrappingInputRule(/^\s*([-+*])\s$/, nodes.bullet_list, { tight: true }),
       wrappingInputRule(
         /^(\d+)\.\s$/,
         nodes.ordered_list,
@@ -703,7 +726,8 @@ function buildInputRules() {
 function buildKeymap() {
   const { nodes, marks } = markdownSchema
   return keymap({
-    Backspace: chainCommands(removeTrailingSoftBreak, undoInputRule, removeFormattingAtBlockStart, returnUpFromEmptyLine),
+    ...blockEdgeDeleteKeys,
+    Backspace: chainCommands(removeTrailingSoftBreak, undoInputRule, removeFormattingAtBlockStart, joinLineIntoBlockAbove),
     Enter: chainCommands(codeFenceCommand, exitCodeBlockOnEmptyLine, newlineInCode, splitListItem(nodes.list_item)),
     'Shift-Enter': chainCommands(newlineInCode, insertSoftBreak),
     Tab: sinkListItem(nodes.list_item),
@@ -896,13 +920,13 @@ function buildComposerDecorationsPlugin(
   })
 }
 
-function setEditorA11yState(view: EditorView, placeholder: string, disabled: boolean) {
+function setEditorA11yState(view: EditorView, placeholder: string, disabled: boolean, ariaLabel = placeholder) {
   const isEmpty = view.state.doc.childCount === 1
     && view.state.doc.firstChild?.type.name === 'paragraph'
     && view.state.doc.firstChild.content.size === 0
   view.dom.dataset.empty = String(isEmpty)
   view.dom.dataset.placeholder = placeholder
-  view.dom.setAttribute('aria-label', placeholder)
+  view.dom.setAttribute('aria-label', ariaLabel)
   view.dom.setAttribute('aria-disabled', String(disabled))
   view.dom.setAttribute('placeholder', placeholder)
 }
@@ -921,6 +945,7 @@ export function MarkdownComposerEditor({
   onChange,
   onKeyDown,
   placeholder,
+  ariaLabel,
   disabled = false,
   autoFocus = false,
   dataTestId,
@@ -944,6 +969,7 @@ export function MarkdownComposerEditor({
     onKeyDown,
     value,
     placeholder,
+    ariaLabel,
     disabled,
     potentialSecrets,
     chipContext,
@@ -964,6 +990,7 @@ export function MarkdownComposerEditor({
     onKeyDown,
     value,
     placeholder,
+    ariaLabel,
     disabled,
     potentialSecrets,
     chipContext,
@@ -1094,7 +1121,7 @@ export function MarkdownComposerEditor({
         // The link card closes on an edit or when the caret leaves every link. A click opens it before the caret moves there.
         const leavesLink = tr.docChanged || (tr.selectionSet && !isInLink(nextState, nextState.selection.head))
         if (leavesLink) setLinkCard(null)
-        setEditorA11yState(view, latestRef.current.placeholder, latestRef.current.disabled)
+        setEditorA11yState(view, latestRef.current.placeholder, latestRef.current.disabled, latestRef.current.ariaLabel)
         if (tr.docChanged || tr.selectionSet) updatePick(nextState)
         if (!tr.docChanged) return
         const markdown = serializeComposerMarkdown(nextState.doc)
@@ -1139,7 +1166,7 @@ export function MarkdownComposerEditor({
 
     viewRef.current = view
     editorViews.set(view.dom, view)
-    setEditorA11yState(view, latestRef.current.placeholder, latestRef.current.disabled)
+    setEditorA11yState(view, latestRef.current.placeholder, latestRef.current.disabled, latestRef.current.ariaLabel)
     onEditorElement?.(view.dom as HTMLDivElement)
     if (autoFocus) requestAnimationFrame(() => view.focus())
 
@@ -1166,16 +1193,16 @@ export function MarkdownComposerEditor({
     lastMarkdownRef.current = value
     // The redraw detaches the link the card points at.
     setLinkCard(null)
-    setEditorA11yState(view, placeholder, disabled)
-  }, [disabled, placeholder, value])
+    setEditorA11yState(view, placeholder, disabled, ariaLabel)
+  }, [ariaLabel, disabled, placeholder, value])
 
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
     view.setProps({ editable: () => !disabled })
     if (disabled) setLinkCard(null)
-    setEditorA11yState(view, placeholder, disabled)
-  }, [disabled, placeholder])
+    setEditorA11yState(view, placeholder, disabled, ariaLabel)
+  }, [ariaLabel, disabled, placeholder])
 
   useEffect(() => {
     const view = viewRef.current

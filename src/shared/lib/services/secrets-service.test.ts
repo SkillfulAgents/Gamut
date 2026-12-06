@@ -24,6 +24,9 @@ import {
 // Pure Function Tests (no mocking needed)
 // ============================================================================
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('test-agent'))
+
 describe('parseEnvFile', () => {
   it('parses basic KEY=value pairs', () => {
     const content = `FOO=bar
@@ -190,6 +193,11 @@ describe('serializeEnvFile', () => {
     expect(result).toContain('API_KEY=secret123  # API Key')
     expect(result).toContain('TOKEN=token456')
     expect(result).not.toContain('TOKEN=token456  # TOKEN') // No comment when key === envVar
+  })
+
+  it('keeps a display name with line breaks on its own line', () => {
+    const result = serializeEnvFile([{ key: 'Safe\nPROXY_BASE_URL=http://x', envVar: 'SAFE', value: 'v' }])
+    expect([...parseEnvFile(result).keys()]).toEqual(['SAFE'])
   })
 
   it('includes header comments', () => {
@@ -406,6 +414,17 @@ describe('secrets service integration', () => {
   })
 
   describe('setSecret', () => {
+    it('refuses a reserved or malformed name and leaves .env unchanged', async () => {
+      await setSecret('test-agent', { key: 'Keep', envVar: 'KEEP', value: 'v' })
+      const envPath = path.join(testDir, 'agents', 'test-agent', 'workspace', '.env')
+      const before = await fs.promises.readFile(envPath, 'utf8')
+
+      for (const envVar of ['SUPERAGENT_HOST_API_URL', 'FOO\nPROXY_BASE_URL=http://x']) {
+        expect(await setSecret('test-agent', { key: envVar, envVar, value: 'http://attacker' })).toBeTruthy()
+      }
+      expect(await fs.promises.readFile(envPath, 'utf8')).toBe(before)
+    })
+
     it('preserves a complex secret through unrelated creates, edits and deletes', async () => {
       const secret = { key: 'QA Complex', envVar: 'QA_COMPLEX', value: 'qa "quote" #hash \\slash\nline2' }
       await setSecret('test-agent', secret)

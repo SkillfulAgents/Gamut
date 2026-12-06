@@ -1,19 +1,30 @@
 /**
  * In development the backend modules are re-evaluated on edit (the Vite
- * adapter reloads the SSR entry in the same process). The host and the routers
- * survive that on `globalThis`; the state the actors own (their live sessions
- * among it) must survive with them, or every parked approval and reconnect
- * wait is stranded until it times out. These drive a real module reload with
- * `vi.resetModules` and check that the reloaded registry still finds and
- * settles what the previous one held.
+ * adapter reloads the SSR entry in the same process). The container host
+ * survives that on `globalThis`; the state the actors own (their live sessions
+ * among it) must survive too, or every parked approval and reconnect wait is
+ * stranded until it times out. These drive a real module reload with
+ * `vi.resetModules`, boot the backend again the way the dev server does, and
+ * check that the reloaded registry still finds and settles what the previous
+ * one held.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentSessionsAccess } from '@shared/lib/container/agent-sessions-access'
 import type { LocalAgentActor } from './local-agent-actor'
 import { drain, drained } from './testing/drain'
 
 vi.mock('@shared/lib/container/container-host', () => ({
-  containerHost: { attachAgentWorkspaces: vi.fn(), attachAgentSessions: vi.fn(), attachAgentIdleAlarms: vi.fn(), dropRuntime: vi.fn(), clearRuntimes: vi.fn() },
+  containerHost: {
+    clearRuntimes: vi.fn(),
+    // A runtime that reads its container as running and does nothing else.
+    createRuntime: vi.fn(() => ({
+      isStopping: () => false,
+      isStarting: () => false,
+      syncAgentStatus: async () => ({ status: 'running', port: 1 }),
+      getCachedInfo: () => ({ status: 'running', port: 1 }),
+      noteSessionActivity: () => {},
+      dispose: () => {},
+    })),
+  },
 }))
 // What the agents' live sessions hand the host (feed events, notifications)
 // is not what these tests are about: a recording port keeps it in the test.
@@ -35,17 +46,21 @@ vi.mock('@shared/lib/services/usage-service', () => ({}))
 
 const registries: Array<{ evictAll(): void }> = []
 
-/** The backend as one module evaluation sees it. */
+/** The backend as one module evaluation sees it, booted as the dev server boots it (vite.config.ts). */
 async function load() {
-  const { agentRegistry } = await import('./registry')
-  const { userInputRequestManager } = await import('@shared/lib/tools/requests/request-manager')
-  const { reviewManager } = await import('@shared/lib/proxy/review-manager')
-  const { accountReauthManager } = await import('@shared/lib/proxy/account-reauth-manager')
+  const { agentRegistry, isAgentRegistryInitialized, reinstallAgentRegistry } = await import('./registry')
+  const { agentStatesSurvivingReloads, createLocalAgentActor } = await import('./local-agent-registry')
+  if (!isAgentRegistryInitialized(createLocalAgentActor)) {
+    reinstallAgentRegistry(createLocalAgentActor, agentStatesSurvivingReloads.keys())
+  }
+  const { userInputRequestManager } = await import('@shared/lib/agent-actor/testing/routers/request-manager')
+  const { reviewManager } = await import('@shared/lib/agent-actor/testing/routers/review-manager')
+  const { accountReauthManager } = await import('@shared/lib/agent-actor/testing/routers/account-reauth-manager')
   registries.push(agentRegistry)
   return { agentRegistry, userInputRequestManager, reviewManager, accountReauthManager }
 }
 
-/** The reload: every module is evaluated again; what lives on globalThis carries over. */
+/** The reload: every module is evaluated again; what lives on globalThis (the agents' state) carries over. */
 async function reload() {
   vi.resetModules()
   return load()
@@ -86,9 +101,9 @@ describe('the actors\' state survives a backend module reload', () => {
 
     const reloaded = await reload()
 
-    // The routers carried over on globalThis; the registry is a new object
-    // wrapping the same state.
-    expect(reloaded.userInputRequestManager).toBe(original.userInputRequestManager)
+    // The registry and the routers are new objects of the new code, over the
+    // same state.
+    expect(reloaded.userInputRequestManager).not.toBe(original.userInputRequestManager)
     expect(reloaded.agentRegistry).not.toBe(original.agentRegistry)
     expect(await reloaded.agentRegistry.get('a').inputs.get('reload-secret')).not.toBeNull()
     expect(reloaded.userInputRequestManager.getOpenRequest('a', 'reload-secret')?.id).toBe('reload-secret')
@@ -101,6 +116,7 @@ describe('the actors\' state survives a backend module reload', () => {
     const heard: unknown[] = []
     drain(await original.agentRegistry.get('a').messages.subscribe('s'), (event) => heard.push(event))
     const sessions = (original.agentRegistry.get('a') as LocalAgentActor).state.sessions
+    const runtime = (original.agentRegistry.get('a') as LocalAgentActor).state.runtime()
 
     const reloaded = await reload()
 
@@ -109,10 +125,8 @@ describe('the actors\' state survives a backend module reload', () => {
     await reloaded.agentRegistry.get('a').sessions.broadcastUpdate('s')
     await drained()
     expect(heard).toEqual([{ type: 'session_updated' }])
-    // The reloaded registry attached the reloaded host to the same sessions.
-    const { containerHost } = await import('@shared/lib/container/container-host')
-    const access = vi.mocked(containerHost.attachAgentSessions).mock.calls.at(-1)![0] as AgentSessionsAccess
-    expect(access.peek('a')).toBe(sessions)
+    // The runtime goes with the state: the reloaded actor keeps the container the old one knew.
+    expect((reloaded.agentRegistry.get('a') as LocalAgentActor).state.runtime()).toBe(runtime)
   })
 
   it('an id open in two agents is answered by the agent the router names, before and after the reload', async () => {
@@ -190,7 +204,8 @@ describe('the actors\' state survives a backend module reload', () => {
 
   it('a registry left over from before the reload adopts the state the current one built, never replacing it', async () => {
     // A singleton pinned on globalThis (the notification manager) keeps
-    // calling the registry of the module evaluation that created it.
+    // calling the registry of the module evaluation that created it, whose
+    // actors keep their state in the same place.
     const stale = await load()
     const current = await reload()
     await current.agentRegistry.get('new-agent').inputs.register({

@@ -20,10 +20,12 @@ vi.mock('../llm-provider/connection-runtime', () => ({
 // The integration families each check their own availability (some through
 // the platform token); the reads counted below are the client's own.
 vi.mock('@shared/lib/agent-integrations/registry', () => ({ agentIntegrationRegistry: { listAvailableDefinitions: async () => [] } }))
-vi.mock('../agent-actor', () => ({ agentRegistry: { get: () => ({
+vi.mock('../agent-actor', () => ({ agents: {
+  require: () => ({
   sessions: { metadata: async () => ({}), updateMetadata: async () => {} },
   config: { get: async () => ({}) },
-}) } }))
+}),
+} }))
 class Client extends BaseContainerClient {
   constructor(private readonly info: ContainerInfo = { status: 'running', port: 1234 }) { super({ agentId: 'test' }) }
   protected getRunnerCommand() { return 'unused' }

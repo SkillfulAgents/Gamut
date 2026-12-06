@@ -1,3 +1,4 @@
+import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
 import * as fs from 'fs'
@@ -36,6 +37,9 @@ import * as path from 'path'
 // the `.where()` result is both chainable and a thenable. `updateWhereCalls`
 // records every `db.update(...).set(...).where(...)` so we can assert no write
 // happened; `mockDbInsertValues` records every `db.insert(...).values(...)`.
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent', 'attacker-agent', 'agent-victim', 'my-agent'))
+
 let selectQueue: unknown[][] = []
 const updateWhereCalls: unknown[][] = []
 
@@ -154,6 +158,7 @@ vi.mock('@shared/lib/config/settings', () => ({
 
 // Auth middleware — passthrough for both routers' middlewares.
 const mockAuthUser = { id: ACTING_USER_ID, name: 'Test User', email: 'test@example.com' }
+const agentRole = { value: 'owner' as 'owner' | 'user' | 'viewer' }
 vi.mock('../middleware/auth', () => ({
   Authenticated: () => async (c: any, next: () => Promise<void>) => { c.set('user', mockAuthUser); return next() },
   AgentRead: () => async (c: any, next: () => Promise<void>) => { c.set('user', mockAuthUser); return next() },
@@ -164,6 +169,8 @@ vi.mock('../middleware/auth', () => ({
   Or: (..._mw: unknown[]) => async (_c: unknown, next: () => Promise<void>) => next(),
   ResolveAgent: () => async (c: any, next: () => Promise<void>) => { c.set('agentId', c.req.param('id')); return next() },
   getAgentId: (c: any) => c.get('agentId') ?? c.req.param('id'),
+  getResolvedAgent: (c: any) => agentFixture(c.get('agentId') ?? c.req.param('id')),
+  getAuthorizedAgentRole: () => agentRole.value,
 }))
 
 vi.mock('@shared/lib/analytics/server-analytics', () => ({
@@ -277,13 +284,6 @@ vi.mock('@shared/lib/proxy/host-url', () => ({
   getContainerHostUrl: () => 'localhost', getAppPort: () => 3000,
 }))
 
-vi.mock('@shared/lib/proxy/review-manager', () => ({
-  reviewManager: {
-    getPendingReviewsForAgent: () => [],
-    submitDecision: vi.fn(), resolveMatchingPending: vi.fn(),
-    resolveMatchingPendingByLabel: vi.fn(), resolveMatchingXAgentByOperation: vi.fn(),
-  },
-}))
 
 vi.mock('@shared/lib/services/agent-template-service', () => ({
   exportAgentTemplate: vi.fn(), exportAgentFull: vi.fn(), importAgentFromTemplate: vi.fn(),
@@ -328,7 +328,7 @@ vi.mock('hono/streaming', () => ({ streamSSE: vi.fn() }))
 // Import routers after all mocks are set up.
 import connectedAccountsRouter from './connected-accounts'
 import agents from './agents'
-import { userInputRequestManager } from '@shared/lib/tools/requests/request-manager'
+import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
 import platformAuthRoute from './platform-auth'
 
 // ---------------------------------------------------------------------------
@@ -442,6 +442,28 @@ describe('SUP-200: GET /api/agents/:id/files/* — workspace containment', () =>
 
     expect(res.status).toBe(200)
     expect(await res.text()).toBe('hello world')
+  })
+
+  it('refuses the root secrets file below owner, in any spelling, and serves it to an owner', async () => {
+    const workspace = path.join(agentDataRoot, 'agent')
+    fs.mkdirSync(path.join(workspace, 'notes'), { recursive: true })
+    fs.writeFileSync(path.join(workspace, '.env'), 'API_KEY=sk-dummy-1')
+    fs.writeFileSync(path.join(workspace, 'notes', '.env'), 'not-secrets')
+    try {
+      agentRole.value = 'user'
+      for (const spelling of ['.env', '.ENV', '%2fworkspace%2f.env']) {
+        const res = await appWithAgents().request(`http://localhost/api/agents/agent/files/${spelling}`)
+        expect(res.status, spelling).toBe(403)
+        expect(await res.text(), spelling).not.toContain('sk-dummy-1')
+      }
+      expect((await appWithAgents().request('http://localhost/api/agents/agent/files/notes/.env')).status).toBe(200)
+      agentRole.value = 'owner'
+      const owned = await appWithAgents().request('http://localhost/api/agents/agent/files/.env')
+      expect(owned.status).toBe(200)
+      expect(await owned.text()).toBe('API_KEY=sk-dummy-1')
+    } finally {
+      agentRole.value = 'owner'
+    }
   })
 
   it('rejects a file symlink that resolves outside the agent workspace', async () => {

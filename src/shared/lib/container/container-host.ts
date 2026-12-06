@@ -1,17 +1,18 @@
 /**
- * The container host: what is not per-agent about running containers on this
- * machine. Runtime readiness and image pulls, the status-sync and
- * health-monitor loops, start-all and stop-all, shutdown, and the fallout of a
- * force-stop that kills the shared VM.
+ * The container host: this machine's container layer, and what is not
+ * per-agent about it. Runtime readiness and image pulls, the runner setting,
+ * and the fallout of a force-stop that kills the shared VM.
  *
- * It owns one `ContainerRuntime` per agent; the agent actor reaches its
- * agent's runtime through `runtime(slug)`. Only the actor package imports
- * this module — everything else asks the actor for its agent and imports
+ * It knows nothing about agents. A local agent's actor asks it for a
+ * `ContainerRuntime` (`createRuntime`) and holds it; the host keeps track of
+ * the runtimes it made only to tell them of what happens to the machine
+ * under all of them: the runner changed, the shared VM was killed. Whether an
+ * agent runs, and stopping it, is asked of the agent's actor (see
+ * `all-agents.ts` for the questions asked of every agent at once). Only the
+ * actor package imports this module: everything else imports
  * `containerHost` from `@shared/lib/agent-actor` for the host-level calls.
  */
-import { autoSleepTimeoutMsFrom, ContainerRuntime, type RuntimeHost } from './container-runtime'
-import type { AgentWorkspaceAccess } from './agent-workspace-access'
-import type { AgentSessionsAccess } from './agent-sessions-access'
+import { ContainerRuntime, type RuntimeAgent, type RuntimeHost } from './container-runtime'
 import {
   checkAllRunnersAvailability,
   checkImageExists,
@@ -30,90 +31,18 @@ import {
   type ContainerRunner,
 } from './client-factory'
 import { ensureLimaReady } from './lima-container-client'
-import type { ImagePullProgress, RuntimeReadiness } from './types'
+import { CONTAINER_RUNNER_IDS, type ImagePullProgress, type RuntimeReadiness } from './types'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
-import { WEBHOOK_RELAY_CHANGED_EVENT, watchWebhookRelay, type WebhookRelayService } from '@shared/lib/webhook-relay'
-import { getSettings, mutateSettings, type AppSettings } from '@shared/lib/config/settings'
+import { WEBHOOK_RELAY_CHANGED_EVENT, getWebhookRelay, watchWebhookRelay, type WebhookRelayService } from '@shared/lib/webhook-relay'
+import { getSettings, mutateSettings } from '@shared/lib/config/settings'
 import path from 'path'
-import pLimit from 'p-limit'
 import { getAgentWorkspaceDir, getAgentsDataDir } from '@shared/lib/config/data-dir'
 import { captureException, captureMessage, addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
-import { PassTask, taskManager } from '@shared/lib/background-work'
-import type { AgentIdleAlarms } from './idle-alarm'
-
-/** Interval for syncing container status with reality (in ms). Default: 300 seconds */
-const STATUS_SYNC_INTERVAL_MS = parseInt(
-  process.env.CONTAINER_STATUS_SYNC_INTERVAL_SECONDS || '300',
-  10
-) * 1000
-
-/** Interval for health monitoring (in ms). Default: 30 seconds */
-const HEALTH_CHECK_INTERVAL_MS = parseInt(
-  process.env.CONTAINER_HEALTH_CHECK_INTERVAL_SECONDS || '30',
-  10
-) * 1000
-
-/** Agents the status sync reads at once, one runner call each: enough to overlap them without crowding the VM. */
-const STATUS_SYNC_CONCURRENCY = 4
 
 export class ContainerHost {
-  private runtimes: Map<string, ContainerRuntime> = new Map()
-  private statusSyncScheduled = false
-  private isSyncing = false
-  private healthMonitorScheduled = false
-  private readonly statusSyncTask = new PassTask('container-host.status-sync', () => this.syncAllStatuses().catch((error) => {
-    console.error('[ContainerHost] Periodic sync failed:', error)
-  }))
-  // Not waited for, so a pass does not count as running until it settles: a
-  // runtime that hangs on one agent holds up that pass, never the later ones.
-  private readonly healthCheckTask = new PassTask('container-host.health-check', async () => {
-    background(this.runHealthChecks().catch((error) => {
-      console.error('[ContainerHost] Health check failed:', error)
-    }), { name: 'container-host.run-health-checks' })
-  })
-  readonly tasks = [this.statusSyncTask, this.healthCheckTask]
-
-  /** The agents' workspaces, attached by the agent registry when it is created. */
-  private agentWorkspaces: AgentWorkspaceAccess | null = null
-
-  /**
-   * Give runtimes access to the agents' workspaces. Called once by the agent
-   * registry; a start before that (only possible in a test without a
-   * registry) runs without the workspace-dependent steps.
-   */
-  attachAgentWorkspaces(access: AgentWorkspaceAccess | null): void {
-    this.agentWorkspaces = access
-  }
-
-  /** The agents' live sessions, attached by the agent registry when it is created. */
-  private agentSessions: AgentSessionsAccess | null = null
-
-  /**
-   * Give runtimes the way to their agents' live sessions. Called once by the
-   * agent registry; before that (only in a test without a registry) a runtime
-   * sees no live sessions.
-   */
-  attachAgentSessions(access: AgentSessionsAccess | null): void {
-    this.agentSessions = access
-  }
-
-  /** The agents' idle alarms, attached by the agent registry when it is created. */
-  private agentIdleAlarms: AgentIdleAlarms | null = null
-
-  /**
-   * Give runtimes the way to their agents' idle alarms, which the actors own.
-   * Called once by the agent registry; before that (only in a test without a
-   * registry) no container is put to sleep.
-   */
-  attachAgentIdleAlarms(access: AgentIdleAlarms | null): void {
-    this.agentIdleAlarms = access
-  }
-
-  /** The auto-sleep timeout in the settings, in ms; zero or less disables. */
-  async autoSleepTimeoutMs(): Promise<number> {
-    return autoSleepTimeoutMsFrom(await getSettings())
-  }
+  /** The runtimes this host made and that were not dropped since. */
+  private readonly runtimes = new Set<ContainerRuntime>()
 
   /** Optional callback invoked before a container is stopped (e.g. to close host browser) */
   onBeforeContainerStop: ((agentId: string) => Promise<void>) | null = null
@@ -127,42 +56,20 @@ export class ContainerHost {
   private readonly hooks: RuntimeHost = (() => {
     const self = this
     return {
-      // Getters, so what is attached after the first runtime exists still applies.
-      get agentWorkspaces() {
-        return self.agentWorkspaces
-      },
-      get agentSessions() {
-        return self.agentSessions
-      },
+      // A getter, so a hook set after the first runtime exists still applies.
       get onBeforeContainerStop() {
         return self.onBeforeContainerStop
       },
-      get agentIdleAlarms() {
-        return self.agentIdleAlarms
-      },
       afterForceStop: (slug: string) => self.afterForceStop(slug),
+      disposed: (runtime: ContainerRuntime) => void self.runtimes.delete(runtime),
     }
   })()
 
-  /** The runtime for an agent, created on first use. Never does I/O. */
-  runtime(slug: string): ContainerRuntime {
-    let runtime = this.runtimes.get(slug)
-    if (!runtime) {
-      runtime = new ContainerRuntime(slug, this.hooks)
-      this.runtimes.set(slug, runtime)
-    }
+  /** A runtime for the agent whose actor hands over `agent`, for this machine's runner. Never does I/O. */
+  createRuntime(slug: string, agent: RuntimeAgent): ContainerRuntime {
+    const runtime = new ContainerRuntime(slug, this.hooks, agent, getWebhookRelay().kind !== 'unavailable')
+    this.runtimes.add(runtime)
     return runtime
-  }
-
-  /** The runtime if one exists for this agent. */
-  peekRuntime(slug: string): ContainerRuntime | undefined {
-    return this.runtimes.get(slug)
-  }
-
-  /** Forget an agent's runtime (client and cached state). Does not stop the container. */
-  dropRuntime(slug: string): void {
-    this.runtimes.get(slug)?.dispose()
-    this.runtimes.delete(slug)
   }
 
   /**
@@ -183,249 +90,27 @@ export class ContainerHost {
     return path.join(getAgentsDataDir(), slug)
   }
 
-  // Forget every runtime (e.g., when the container runner setting changes).
-  // Does NOT stop running containers — call stopAll() first if needed.
+  // The runner setting changed (or everything was stopped): every runtime is
+  // forgotten, and each agent's actor makes a new one on its next use.
+  // Does NOT stop running containers — stop them first if needed.
   //
   // A runtime whose container is starting is kept: the start records its
   // outcome on the runtime it began on, and dropping that runtime would leave
-  // the container it brings up running but unknown to the host, so nothing
+  // the container it brings up running but unknown to its agent, so nothing
   // would count it as running or stop it on quit. Only its client is dropped,
   // so the next one is built for the runner configured now.
   clearRuntimes(): void {
-    for (const [slug, runtime] of this.runtimes) {
-      if (runtime.isStarting()) {
-        runtime.resetClient()
-        continue
-      }
-      runtime.dispose()
-      this.runtimes.delete(slug)
+    for (const runtime of [...this.runtimes]) {
+      if (runtime.isStarting()) runtime.resetClient()
+      else runtime.drop()
     }
   }
 
-  // Check if any agents have running containers (uses cached status)
-  hasRunningAgents(): boolean {
-    for (const runtime of this.runtimes.values()) {
-      if (runtime.getCachedInfo().status === 'running') {
-        return true
-      }
-    }
-    return false
-  }
-
-  // Get list of running agent slugs (uses cached status)
-  getRunningAgentIds(): string[] {
-    const running: string[] = []
-    for (const [slug, runtime] of this.runtimes.entries()) {
-      if (runtime.getCachedInfo().status === 'running') {
-        running.push(slug)
-      }
-    }
-    return running
-  }
-
-  /** Agents a drive change reaches only through a restart, and with `orStarting` every start not yet at its drive read too. */
-  getAgentIdsHoldingDrives(options?: { orStarting?: boolean }): string[] {
-    return [...this.runtimes].filter(([, runtime]) => runtime.holdsDrives() || (options?.orStarting && runtime.isStarting())).map(([slug]) => slug)
-  }
-
-  /** Record every running agent as stale. */
-  markAgentsStale(): void {
-    for (const slug of this.getRunningAgentIds()) this.runtime(slug).markStale()
-  }
-
-  /** Record as stale every running agent whose webhook tools no longer match availability. */
-  reconcileWebhookRelay(available: boolean): void {
-    for (const slug of this.getRunningAgentIds()) this.runtime(slug).reconcileWebhookRelay(available)
-  }
-
-  /**
-   * Publishes the webhook relay's status to clients, and keeps running
-   * agents' webhook tools in step with it (their env says whether webhooks
-   * can be received).
-   */
+  /** Publishes the webhook relay's status to clients. */
   watchWebhookRelay(relay: WebhookRelayService): () => void {
     return watchWebhookRelay(relay, {
       broadcast: (status) => globalFeed.publish({ type: WEBHOOK_RELAY_CHANGED_EVENT, status }),
-      reconcileAgents: (available) => this.reconcileWebhookRelay(available),
     })
-  }
-
-  /**
-   * Create runtimes for the given agent slugs and sync their statuses.
-   * Call this on app startup with the list of all agent slugs.
-   */
-  async initializeAgents(agentSlugs: string[]): Promise<void> {
-    console.log(`[ContainerHost] Initializing ${agentSlugs.length} agents...`)
-
-    // One read for every agent: the runner their clients are built for, and
-    // what the sync below needs.
-    const settings = await getSettings()
-    const runner = settings.container.containerRunner as ContainerRunner
-
-    // Create clients for all agents (this registers them for sync)
-    for (const slug of agentSlugs) {
-      await this.runtime(slug).getClient(runner)
-    }
-
-    // Sync all statuses
-    await this.syncAllStatuses(settings)
-
-    console.log(`[ContainerHost] Initialized ${agentSlugs.length} agents`)
-  }
-
-  /**
-   * Sync every known agent's status with reality.
-   * Called on startup and periodically.
-   *
-   * One settings read for the sweep, however many agents (`settings`, when
-   * the caller read them for the same operation): each runtime asks the
-   * client it holds without reading the runner, and an idle alarm the sync
-   * finds disarmed is armed with the sweep's timeout.
-   */
-  async syncAllStatuses(settings?: Pick<AppSettings, 'app'>): Promise<void> {
-    if (this.isSyncing) {
-      console.log('[ContainerHost] Sync already in progress, skipping')
-      return
-    }
-
-    this.isSyncing = true
-    console.log('[ContainerHost] Syncing container statuses with the runtime...')
-
-    try {
-      const runtimes = Array.from(this.runtimes.values()).filter((runtime) => runtime.hasClient())
-
-      let idleTimeoutMs: number | undefined
-      if (runtimes.length > 0) {
-        try {
-          idleTimeoutMs = autoSleepTimeoutMsFrom(settings ?? await getSettings())
-        } catch (error) {
-          // The sync goes on; an alarm it arms reads the timeout for itself.
-          console.warn('[ContainerHost] Could not read the auto-sleep timeout for the status sync:', error)
-        }
-      }
-
-      const limit = pLimit(STATUS_SYNC_CONCURRENCY)
-      await Promise.all(runtimes.map((runtime) => limit(async () => {
-        // Skip agents currently being stopped
-        if (runtime.isStopping()) return
-
-        try {
-          await runtime.syncAgentStatus({ idleTimeoutMs })
-        } catch (error) {
-          console.error(`[ContainerHost] Failed to sync status for ${runtime.slug}:`, error)
-          // Mark as stopped on error
-          runtime.markAsStopped()
-        }
-      })))
-
-      console.log(`[ContainerHost] Synced ${runtimes.length} container statuses`)
-    } finally {
-      this.isSyncing = false
-    }
-  }
-
-  /**
-   * Start the periodic status sync.
-   * Note: Does not do an initial sync - call initializeAgents() first for that.
-   */
-  startStatusSync(): void {
-    if (this.statusSyncScheduled) {
-      return // Already running
-    }
-    this.statusSyncScheduled = true
-
-    console.log(`[ContainerHost] Starting status sync (interval: ${STATUS_SYNC_INTERVAL_MS / 1000}s)`)
-
-    // Set up periodic sync (initial sync is done by initializeAgents)
-    background(taskManager().ensureEvery(this.statusSyncTask.type, this.statusSyncTask.spec, { intervalMs: STATUS_SYNC_INTERVAL_MS }), { name: 'container-host.schedule-status-sync' })
-  }
-
-  /**
-   * Stop the periodic status sync.
-   */
-  stopStatusSync(): void {
-    if (this.statusSyncScheduled) {
-      this.statusSyncScheduled = false
-      background(taskManager().cancel(this.statusSyncTask.type), { name: 'container-host.cancel-status-sync' })
-      console.log('[ContainerHost] Stopped status sync')
-    }
-  }
-
-  /**
-   * Start periodic health monitoring for running containers.
-   */
-  startHealthMonitor(): void {
-    if (this.healthMonitorScheduled) {
-      return // Already running
-    }
-    this.healthMonitorScheduled = true
-
-    console.log(`[ContainerHost] Starting health monitor (interval: ${HEALTH_CHECK_INTERVAL_MS / 1000}s)`)
-
-    background(taskManager().ensureEvery(this.healthCheckTask.type, this.healthCheckTask.spec, { intervalMs: HEALTH_CHECK_INTERVAL_MS }), { name: 'container-host.schedule-health-monitor' })
-  }
-
-  /**
-   * Stop the periodic health monitor.
-   */
-  stopHealthMonitor(): void {
-    if (this.healthMonitorScheduled) {
-      this.healthMonitorScheduled = false
-      background(taskManager().cancel(this.healthCheckTask.type), { name: 'container-host.cancel-health-monitor' })
-      console.log('[ContainerHost] Stopped health monitor')
-    }
-  }
-
-  /**
-   * Run health checks on all running containers.
-   */
-  private async runHealthChecks(): Promise<void> {
-    const runningIds = this.getRunningAgentIds()
-    if (runningIds.length === 0) return
-
-    for (const slug of runningIds) {
-      try {
-        await this.runtime(slug).runHealthCheck()
-      } catch (error) {
-        console.error(`[ContainerHost] Health check failed for ${slug}:`, error)
-      }
-    }
-  }
-
-  // Stop all containers (with per-container timeout to prevent blocking shutdown)
-  async stopAll(): Promise<void> {
-    // Only stop containers that are actually running (based on cached status)
-    // to avoid spawning unnecessary CLI processes during shutdown
-    const runningIds = this.getRunningAgentIds()
-    if (runningIds.length > 0) {
-      // Timeout must accommodate the full escalation chain:
-      // Volume preparation (20s), then the existing stop/kill/force chain (25s).
-      const STOP_TIMEOUT_MS = 50000
-      const stopPromises = runningIds.map(async (slug) => {
-        try {
-          await Promise.race([
-            this.runtime(slug).stopContainer(),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error('Container stop timed out')), STOP_TIMEOUT_MS)
-            ),
-          ])
-        } catch (error) {
-          console.error(`Failed to stop container for agent ${slug}:`, error)
-        }
-      })
-      await Promise.all(stopPromises)
-    }
-    this.clearRuntimes()
-  }
-
-  // Synchronous stop - used for exit handlers where async isn't available
-  stopAllSync(): void {
-    this.stopStatusSync() // Stop the sync interval
-    this.stopHealthMonitor() // Stop the health monitor
-    for (const runtime of this.runtimes.values()) {
-      runtime.stopSync()
-    }
-    this.clearRuntimes()
   }
 
   /**
@@ -435,13 +120,13 @@ export class ContainerHost {
    * 3. Re-check runtime readiness so the VM restarts in the background
    */
   private afterForceStop(slug: string): void {
-    for (const otherId of this.getRunningAgentIds()) {
-      if (otherId === slug) continue
-      this.runtime(otherId).markAsStopped()
-      this.runtime(otherId).sessions().markAllInactive({ settleRecovering: true })
+    for (const other of this.runtimes) {
+      if (other.slug === slug || other.getCachedInfo().status !== 'running') continue
+      other.markAsStopped()
+      other.sessions().markAllInactive({ settleRecovering: true })
       globalFeed.publish({
         type: 'agent_status_changed',
-        agentSlug: otherId,
+        agentSlug: other.slug,
         status: 'stopped',
       })
     }
@@ -461,9 +146,33 @@ export class ContainerHost {
     }), { name: 'container-host.ensure-image-ready' })
   }
 
-  /** Get the current runtime readiness state. */
+  /**
+   * Get the current runtime readiness state. In a process that runs no readiness check
+   * (`deriveReadiness`), a runner that needs no local image reads as ready once its
+   * deployment set it up (its environment configures it), until a readiness is set here:
+   * that is all the check would find, so one org's API on many isolates never shows
+   * "Checking runtime availability" forever.
+   */
   getReadiness(): RuntimeReadiness {
+    if (this.readinessDerived && !this.readinessChecked) return this.derivedReadiness() ?? this._readiness
     return this._readiness
+  }
+
+  /** Called by a process that runs no readiness check, because it is not on the machine where the containers run. */
+  deriveReadiness(): void {
+    this.readinessDerived = true
+  }
+
+  private readinessDerived = false
+  /** Set once a readiness is set in this process; from then on that one is reported. */
+  private readinessChecked = false
+
+  private derivedReadiness(): RuntimeReadiness | null {
+    const runner = CONTAINER_RUNNER_IDS.find((id) => {
+      const client = getContainerClientClass(id)
+      return !client.requiresLocalImage && client.isEligible()
+    })
+    return runner ? { status: 'READY', message: `Ready (${getRunnerDisplayName(runner)})`, pullProgress: null } : null
   }
 
   /** Reset readiness to CHECKING state and broadcast. Used when restarting a runtime.
@@ -521,6 +230,7 @@ export class ContainerHost {
   /** Update readiness state and broadcast change via SSE. */
   private setReadiness(readiness: RuntimeReadiness): void {
     this._readiness = readiness
+    this.readinessChecked = true
     globalFeed.publish({
       type: 'runtime_readiness_changed',
       readiness,

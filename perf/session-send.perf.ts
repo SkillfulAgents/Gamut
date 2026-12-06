@@ -52,8 +52,9 @@ describe('session create + send — small profile', () => {
     expect(turn).toBeDefined()
     turn!.end()
     turns.delete(sessionId)
-    const { agentRegistry } = await import('@shared/lib/agent-actor')
-    await expect.poll(async () => (await agentRegistry.get(slug).sessions.live(sessionId)).isActive).toBe(false)
+    const { agents } = await import('@shared/lib/agent-actor')
+    const agent = await agents.require(slug)
+    await expect.poll(async () => (await agent.sessions.live(sessionId)).isActive).toBe(false)
     // Whatever settling writes (activity, usage) lands before the next measurement.
     await new Promise((resolve) => setTimeout(resolve, 200))
   }
@@ -99,8 +100,9 @@ describe('session create + send — small profile', () => {
       },
     })
 
-    const { agentRegistry } = await import('@shared/lib/agent-actor')
-    await agentRegistry.get(slug).container.start()
+    const { agents } = await import('@shared/lib/agent-actor')
+    const agent = await agents.require(slug)
+    await agent.container.start()
   })
 
   afterAll(async () => {
@@ -163,8 +165,9 @@ describe('session create + send — small profile', () => {
     expect(result.status).toBe(201)
     expect(delivered).not.toBeNull()
 
-    const { agentRegistry } = await import('@shared/lib/agent-actor')
-    expect(await agentRegistry.get(slug).sessions.metadata(sessionId)).toMatchObject({ model: 'model-b', effort: 'high' })
+    const { agents } = await import('@shared/lib/agent-actor')
+    const agent = await agents.require(slug)
+    expect(await agent.sessions.metadata(sessionId)).toMatchObject({ model: 'model-b', effort: 'high' })
 
     // The new binding AND the effort are one row of the session index. It
     // has to land before the container has the message (the container's

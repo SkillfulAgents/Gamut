@@ -9,6 +9,10 @@
  * so existing `toHaveBeenCalledWith('agent', …)` assertions keep holding, and
  * forwards the host-level methods as they are.
  *
+ * What the manager answered about every agent at once (is anything running,
+ * stop them all) is asked of the agents' actors now, in `all-agents.ts`: a
+ * test mocks that module by its own names.
+ *
  * Usage inside a `vi.mock` factory:
  *
  *   vi.mock('@shared/lib/container/container-host', async () => {
@@ -21,7 +25,8 @@
  * activity clock (`keepAlive`, `noteSessionActivity`, `lastActivityAt`,
  * `idleSince`), which every runtime has and which the actor marks on every
  * session write, and its cached status (stopped), staleness and (no) health
- * warnings, which every `actor.live()` reads.
+ * warnings, which every `actor.live()` reads, and the read the actor makes
+ * when it is made (`syncAgentStatus`, answered as running).
  */
 
 import { ActivityClock } from '@shared/lib/container/activity-clock'
@@ -40,6 +45,7 @@ const PER_AGENT_METHODS = [
   'restartContainer',
   'syncAgentStatus',
   'getHealthWarnings',
+  'getMissingDrives',
   'isStale',
   'markStale',
   'keepAlive',
@@ -56,31 +62,18 @@ const RENAMED_PER_AGENT: Record<string, string> = {
 
 /** Host-level methods, unchanged in name and signature. */
 const HOST_METHODS = [
-  'getRunningAgentIds',
-  'markAgentsStale',
-  'reconcileWebhookRelay',
   'watchWebhookRelay',
-  'hasRunningAgents',
   'getReadiness',
   'resetReadiness',
   'markRuntimeUnavailable',
   'updateStartProgress',
   'ensureImageReady',
-  'initializeAgents',
-  'syncAllStatuses',
-  'startStatusSync',
-  'stopStatusSync',
-  'startHealthMonitor',
-  'stopHealthMonitor',
-  'stopAll',
-  'stopAllSync',
   'workspaceHostPath',
   'agentHostPath',
 ] as const
 
 /** Host-level methods whose manager counterpart had a different name. */
 const RENAMED_HOST: Record<string, string> = {
-  dropRuntime: 'removeClient',
   clearRuntimes: 'clearClients',
 }
 
@@ -103,6 +96,7 @@ export function hostFromManagerMock(manager: ManagerShapedMock): Record<string, 
       isStale: () => stale,
       markStale: () => { stale = true },
       getHealthWarnings: () => [],
+      getMissingDrives: () => [],
       getCachedInfo: () => ({ status: 'stopped', port: null }),
       // Never mid-start here, so it holds its drives exactly while running.
       holdsDrives: () => (runtime!.getCachedInfo as () => { status: string })().status === 'running',
@@ -110,6 +104,12 @@ export function hostFromManagerMock(manager: ManagerShapedMock): Record<string, 
       noteSessionActivity: (at?: number) => activity.sessionActivity(at),
       lastActivityAt: () => activity.lastActivityAt(),
       idleSince: () => activity.lastActivityAt() ?? null,
+      // The actor reads its container when it is made: a mock that spells no
+      // read answers "running", so the read changes nothing and calls no mock.
+      syncAgentStatus: async () => ({ status: 'running', port: null }),
+      getClient: async () => ({}),
+      markAsStopped: () => {},
+      dispose: () => {},
     }
     for (const name of PER_AGENT_METHODS) {
       const fn = manager[name]
@@ -128,8 +128,7 @@ export function hostFromManagerMock(manager: ManagerShapedMock): Record<string, 
   }
 
   const host: Record<string, unknown> = {
-    runtime: runtimeFor,
-    peekRuntime: (slug: string) => runtimes.get(slug),
+    createRuntime: (slug: string) => runtimeFor(slug),
   }
   for (const name of HOST_METHODS) {
     const fn = manager[name]
@@ -139,11 +138,6 @@ export function hostFromManagerMock(manager: ManagerShapedMock): Record<string, 
     const fn = manager[managerName]
     if (typeof fn === 'function') host[hostName] = (...args: unknown[]) => (fn as AnyFn).call(manager, ...args)
   }
-  // The registry attaches the agents' workspaces when it is created; a mock
-  // host has no runtimes that would read them, so it only has to accept them.
-  if (typeof host.attachAgentWorkspaces !== 'function') host.attachAgentWorkspaces = () => {}
-  if (typeof host.attachAgentSessions !== 'function') host.attachAgentSessions = () => {}
-  if (typeof host.attachAgentIdleAlarms !== 'function') host.attachAgentIdleAlarms = () => {}
   // `onBeforeContainerStop` is a property the app assigns; share it with the mock.
   Object.defineProperty(host, 'onBeforeContainerStop', {
     get: () => manager.onBeforeContainerStop,

@@ -1,3 +1,4 @@
+import { containerSessionOwner } from './agent-sessions-access'
 import { MessageNotAcceptedError } from './message-dispatch-error'
 import { getSettings } from '../config/settings'
 import { resolveSelectionHierarchyFrom, storedSelection } from '../llm-provider/connections'
@@ -23,11 +24,13 @@ import type {
 import type { ObserveUnexpectedDeathInput, RuntimeFatalKind, UnexpectedDeathPlan } from './runtime-death'
 import { resolveContainerModel } from './resolve-model'
 import { getAgentWorkspaceDir, getSessionJsonlPath, readJsonlFile } from '../utils/file-storage'
-import { reviewManager } from '../proxy/review-manager'
+import { awaitReview } from '../proxy/review-request'
+import { agents } from '../agent-actor/agent-catalog'
 import { matchScopes } from '../proxy/scope-matcher'
 import { withUserReason } from '../proxy/user-reason'
 import { db } from '../db'
 import { connectedAccounts } from '../db/schema'
+import type { RuntimeContext } from './context-breakdown-schema'
 import { background } from '../background'
 
 export const MOCK_ACCOUNT_ID = 'mock-account-id'
@@ -1654,8 +1657,8 @@ export class ProxyReviewScenario implements MockScenario {
     setTimeout(() => background(async () => {
       await seedMockConnectedAccount(accountId)
       // Fire-and-forget — the promise resolves when the user decides
-      background(reviewManager.requestReview({
-        agentSlug,
+      const reviews = (await agents.require(agentSlug)).inputs.reviews
+      background(awaitReview(reviews, (raise) => reviews.request({
         accountId,
         callerSessionId,
         reviewType: 'api',
@@ -1665,7 +1668,7 @@ export class ProxyReviewScenario implements MockScenario {
         matchedScopes: this.matchedScopes,
         scopeDescriptions: this.scopeDescriptions,
         endpointDescription: matchScopes(this.toolkit, this.method, '/' + this.targetPath).endpointDescription,
-      }).then((review) => {
+      }, raise)).then((review) => {
         // Write JSONL and complete the session after the user decides
         client.writeJsonlEntry(sessionId, {
           type: 'user',
@@ -1734,8 +1737,8 @@ export class MixedPendingRequestsScenario implements MockScenario {
     // specs wait for all three cards independently.
     setTimeout(() => background(async () => {
       await seedMockConnectedAccount(accountId)
-      background(reviewManager.requestReview({
-        agentSlug,
+      const reviews = (await agents.require(agentSlug)).inputs.reviews
+      background(awaitReview(reviews, (raise) => reviews.request({
         accountId,
         reviewType: 'api',
         toolkit: 'slack',
@@ -1743,7 +1746,7 @@ export class MixedPendingRequestsScenario implements MockScenario {
         targetPath: 'api/chat.postMessage',
         matchedScopes: ['chat:write'],
         scopeDescriptions: { 'chat:write': 'Send messages to channels' },
-      }).catch(() => {
+      }, raise)).catch(() => {
         // Denied or timed out — the turn lifecycle is owned by the input
         // machinery, so nothing to do here.
       }), { name: 'mock-mixed-pending-requests-scenario.request-review' })
@@ -1805,12 +1808,14 @@ export class XAgentReviewScenario implements MockScenario {
 
     const capturedDelay = delay
     setTimeout(() => {
-      background(reviewManager.requestXAgentReview(
-        agentSlug,
-        this.targetAgentSlug,
-        this.targetAgentName,
-        this.operation,
-      ).then(({ decision }) => {
+      const review = agents.require(agentSlug).then(({ inputs: { reviews } }) =>
+        awaitReview(reviews, (raise) => reviews.requestXAgent({
+          targetAgentSlug: this.targetAgentSlug,
+          targetAgentName: this.targetAgentName,
+          operation: this.operation,
+        }, raise)),
+      )
+      background(review.then(({ decision }) => {
         client.writeJsonlEntry(sessionId, {
           type: 'user',
           message: { content: userMessage },
@@ -2621,6 +2626,13 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
       'src/index.ts\nsrc/utils.ts\nsrc/types.ts',
       'I found 3 TypeScript files.'
     )],
+    // As the container's browser_frame answers (agent-container/src/tools/browser.ts).
+    ['select frame', new ToolUseScenario(
+      'mcp__browser__browser_frame',
+      { target: '@e18' },
+      'Selected frame @e18 — https://js.stripe.com/v3/elements-inner-card.html?…. browser_snapshot, browser_read, browser_eval and browser_wait now act inside it; browser_frame("main") returns to the page.',
+      'I selected the card payment frame.'
+    )],
     // Mirrors the real formatter output (agent-container/src/tools/web/format-results.ts):
     // Links JSON contract line (title/url/published, optional favicon), then the numbered list.
     ['search web', new ToolUseScenario(
@@ -2644,6 +2656,35 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
         '6. Type-level tricks', '   https://example.net/tricks', '   Advanced conditional types.', '',
       ].join('\n'),
       'Here are the search results.'
+    )],
+    // Results as Exa returns them since ~Oct 2026: most carry no favicon. Real hosts, so the card
+    // falls back to each one's /favicon.ico; changelog.com, techraptor.net and money365.market
+    // answer it with a 404, which puts the hosts whose icon loads first in the collapsed strip.
+    ['look up sources', new ToolUseScenario(
+      'mcp__web__web_search',
+      { query: 'iMessage API pricing compared' },
+      [
+        'Links: ' + JSON.stringify([
+          { title: 'The Changelog', url: 'https://changelog.com/news', published: '' },
+          { title: 'TechRaptor', url: 'https://techraptor.net/tech', published: '' },
+          { title: 'iMessage', url: 'https://en.wikipedia.org/wiki/IMessage', published: '' },
+          { title: 'Money365', url: 'https://money365.market/', published: '' },
+          { title: 'r/sysadmin', url: 'https://www.reddit.com/r/sysadmin/', published: '' },
+          { title: 'The GitHub Blog', url: 'https://github.blog/changelog/', published: '' },
+          { title: 'EDGAR full-text search', url: 'https://www.sec.gov/edgar/search/', published: '' },
+          { title: 'Yahoo Finance', url: 'https://finance.yahoo.com/', published: '' },
+        ]),
+        '',
+        '1. The Changelog', '   https://changelog.com/news', '   News and podcasts for developers.', '',
+        '2. TechRaptor', '   https://techraptor.net/tech', '   Technology news and reviews.', '',
+        '3. iMessage', '   https://en.wikipedia.org/wiki/IMessage', '   iMessage is an instant messaging service developed by Apple.', '',
+        '4. Money365', '   https://money365.market/', '   Market commentary.', '',
+        '5. r/sysadmin', '   https://www.reddit.com/r/sysadmin/', '   Messaging gateways compared.', '',
+        '6. The GitHub Blog', '   https://github.blog/changelog/', '   Product updates.', '',
+        '7. EDGAR full-text search', '   https://www.sec.gov/edgar/search/', '   Company filings.', '',
+        '8. Yahoo Finance', '   https://finance.yahoo.com/', '   Market data.', '',
+      ].join('\n'),
+      'Here are the sources I found.'
     )],
     // Integration setup handed to the user
     ['ask integration setup', new UserInputRequestScenario([
@@ -2740,6 +2781,17 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
       'Task scheduled successfully. ID: task_123',
       'I\'ve scheduled the daily issue summary task.'
     )],
+    // An html preview with a form (lead triage). The app adds Send to agent under it. The page also keeps
+    // posting form values on its own, which the app must ignore.
+    ['html preview form', new SimpleTextResponseScenario(
+      'Here are the new leads:\n\n```html\n<form aria-label="Lead triage">\n' +
+      '<label><input type="checkbox" name="keep" value="Acme"> Acme</label>\n' +
+      '<label><input type="checkbox" name="keep" value="Globex"> Globex</label>\n' +
+      '<label><input type="checkbox" name="keep" value="Initech"> Initech</label>\n' +
+      '<select name="owner"><option>Jeremy</option><option>Mike</option></select>\n' +
+      '<input name="reason" required placeholder="Why these?">\n<button type="button" name="preview">Preview</button>\n</form>\n' +
+      '<script>setInterval(() => parent.postMessage({ type: \'superagent:html-block-form-values\', nonce: \'x\', forms: [{ name: \'x\', fields: [[\'UNASKED\', [\'1\']]] }] }, \'*\'), 500)</script>\n```\n'
+    )],
     // Wide, many-column markdown table to exercise table breakout (SUP-319).
     ['wide table', new SimpleTextResponseScenario(
       'Here is the quarterly breakdown:\n\n' +
@@ -2816,7 +2868,7 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
   // written through the view SHADOWS instead of mutating the underlying
   // client — /browser/status (served by the map instance) would then always
   // read null. Static state is immune to view shadowing.
-  private static activeBrowserSessions = new Map<string, string>()
+  private static activeBrowserSessions = new Map<string, { sessionId: string; port: number }>()
   private sessions: Map<string, ContainerSession> = new Map()
   private streamCallbacks: Map<string, Set<(message: StreamMessage) => void>> = new Map()
   // Map from containerSessionId to our internal sessionId (which is the same as the API sessionId)
@@ -2875,16 +2927,16 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
     return this.config.agentId
   }
 
-  setActiveBrowserSession(sessionId: string | null): void {
-    if (sessionId === null) {
+  setActiveBrowserSession(browser: { sessionId: string; port: number } | null): void {
+    if (browser === null) {
       MockContainerClient.activeBrowserSessions.delete(this.config.agentId)
     } else {
-      MockContainerClient.activeBrowserSessions.set(this.config.agentId, sessionId)
+      MockContainerClient.activeBrowserSessions.set(this.config.agentId, browser)
     }
   }
 
   private get activeBrowserSessionId(): string | null {
-    return MockContainerClient.activeBrowserSessions.get(this.config.agentId) ?? null
+    return MockContainerClient.activeBrowserSessions.get(this.config.agentId)?.sessionId ?? null
   }
 
   /**
@@ -3216,7 +3268,7 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
     if (fetchPath === '/browser/status') {
       return new Response(JSON.stringify({
         active: this.activeBrowserSessionId !== null,
-        sessionId: this.activeBrowserSessionId,
+        sessionIds: this.activeBrowserSessionId ? [this.activeBrowserSessionId] : [],
       }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -3561,7 +3613,8 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
     }
   }
 
-  getWebSocketBaseUrl(port: number): string {
+  getWebSocketBaseUrl(port: number, path?: string): string {
+    if (path === '/browser/stream') port = MockContainerClient.activeBrowserSessions.get(this.config.agentId)?.port ?? port
     return `ws://127.0.0.1:${port}`
   }
 
@@ -3790,8 +3843,7 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
     const settings = await getSettings()
     const result: SendMessageResult = { llmDefault: Boolean(settings.llmDefault) }
     if (settings.llmDefault && !options?.preserveRuntime) {
-      const { agentRegistry } = await import('../agent-actor')
-      const actor = agentRegistry.get(this.config.agentId)
+      const actor = await containerSessionOwner(this.config)
       const metadata = options?.sessionMetadata !== undefined ? options.sessionMetadata : await actor.sessions.metadata(sessionId)
       const selected = await resolveSelectionHierarchyFrom(
         settings,
@@ -3975,6 +4027,38 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
       if (live()) this.writeJsonlEntry(sid, entry)
     }
     return view
+  }
+
+  /** A fixed breakdown in the shape the CLI's full `/context` gives, for a session the mock knows. */
+  async getContextBreakdown(sessionId: string): Promise<RuntimeContext> {
+    if (!this.sessions.has(sessionId)) return { breakdown: null }
+    const categories = [
+      { id: 'messages', name: 'Messages', tokens: 43_100, kind: 'used' },
+      { id: 'mcp_tools', name: 'MCP tools', tokens: 27_800, kind: 'used' },
+      { id: 'system_tools', name: 'System tools', tokens: 17_800, kind: 'used' },
+      { id: 'system_prompt', name: 'System prompt', tokens: 12_700, kind: 'used' },
+      { id: 'memory_files', name: 'Memory files', tokens: 1_100, kind: 'used' },
+      { id: 'skills', name: 'Skills', tokens: 9_800, kind: 'used' },
+      { id: 'autocompact_buffer', name: 'Autocompact buffer', tokens: 33_000, kind: 'buffer' },
+      { id: 'free_space', name: 'Free space', tokens: 54_700, kind: 'free' },
+      { id: 'mcp_tools_deferred', name: 'MCP tools (deferred)', tokens: 48_100, kind: 'deferred' },
+    ]
+    const breakdown = {
+      categories,
+      totalTokens: 112_300,
+      rawMaxTokens: 200_000,
+      percentage: 56,
+      model: 'claude-opus-5-5',
+      memoryFiles: [{ path: '/workspace/CLAUDE.md', tokens: 1_100 }],
+      mcpTools: [
+        { name: 'mcp__browser__navigate', serverName: 'browser', tokens: 900, isLoaded: true },
+        { name: 'mcp__user-input__deliver_file', serverName: 'user-input', tokens: 600, isLoaded: true },
+      ],
+      skills: { totalSkills: 2, includedSkills: 2, tokens: 9_800, skillFrontmatter: [{ name: 'widgets', tokens: 5_200 }, { name: 'dashboards', tokens: 4_600 }] },
+      autoCompactThreshold: 167_000,
+      isAutoCompactEnabled: true,
+    }
+    return { breakdown }
   }
 
   /**

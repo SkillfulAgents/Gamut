@@ -44,7 +44,7 @@ Recorded activity is not stored write by write. A streaming turn records one per
 - **The writes that follow within the interval wait for the index's wakeup**, 5 s after the first of them. The actor arranges it (`SessionIndexDeps.storeActivityLater`): the local actor with a task-manager job per index (`session-activity-wakeup.ts`), an actor that runs elsewhere with its own alarm.
 - **A read** stores first, as above.
 - **A turn's `result` frame**: the live session calls `index.storeRecordedActivity()`, so a session at rest is stored as it was last written.
-- **Shutdown**: `agentRegistry.evictAll()` stores what every index still holds, since a wakeup set before dispatch stopped is dropped with it.
+- **Shutdown**: `releaseAgentHandles()` stores what every index still holds, since a wakeup set before dispatch stopped is dropped with it.
 
 `storeActivityLater` answers true only when the wakeup will come. It answers false when there is no task manager, and once dispatch has stopped (`taskManager().accepts()`), when the manager would take the wakeup and drop it; an index that is given no way to arrange one, or is told no, stores each write as it is recorded. That is what keeps a write recorded during shutdown: a transcript append that was in flight when the agents were released is stored when it lands, not left in memory.
 

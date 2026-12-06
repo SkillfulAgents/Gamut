@@ -3,6 +3,7 @@ import type { Context, Hono } from 'hono'
 import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { getServerFacts, withServerFacts, withServerFactsRevision } from '@shared/lib/facts/server-facts'
+import { CONSENT_PAGE_HEADERS, isConsentPagePath } from '@shared/lib/mcp-server/oauth/oauth-config'
 
 // Cache policy for the static web build. Vite emits content-hashed JS/CSS into
 // `/assets/*`, so the filename itself changes whenever the bytes change — those
@@ -55,6 +56,16 @@ export function mountWebBuild(app: Hono, root: string): void {
       onFound: (filePath, c) => c.header('Cache-Control', staticCacheControl(filePath)),
     }),
   )
-  // SPA fallback: any unmatched route serves the HTML entry.
-  app.get('*', serveIndex)
+  // SPA fallback: any unmatched route serves the HTML entry. The MCP consent
+  // page grants a client access to the person's account, so no other origin
+  // may frame it (clickjacking): its document, in any letter case (the
+  // renderer's router matches paths case-insensitively), carries
+  // CONSENT_PAGE_HEADERS. Narrow on purpose: only that route; the PWA never
+  // answers it from cache (vite.config.ts).
+  app.get('*', (c) => {
+    if (isConsentPagePath(c.req.path)) {
+      for (const [name, value] of Object.entries(CONSENT_PAGE_HEADERS)) c.header(name, value)
+    }
+    return serveIndex(c)
+  })
 }

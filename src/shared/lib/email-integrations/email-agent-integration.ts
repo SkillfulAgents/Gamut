@@ -11,7 +11,7 @@ import { z } from 'zod'
 import { AgentIntegration } from '../agent-integrations/agent-integration'
 import type { AgentIntegrationRecord, IntegrationAccessCheck, IntegrationInputEvent, IntegrationInputContext, IntegrationSessionContext, IntegrationOutput, IntegrationRoute, IntegrationTool } from '../agent-integrations/types'
 import { getAgentIntegration } from '../services/agent-integration-service'
-import { agentRegistry } from '../agent-actor'
+import { agents, readWorkspaceFile } from '../agent-actor'
 import { sanitizeUploadFilename } from '../utils/path-safety'
 import { appendAttachedFiles } from '../utils/attached-files'
 import { heicUploadAsJpeg } from '@/api/routes/heic-jpeg'
@@ -177,9 +177,9 @@ export abstract class EmailAgentIntegration extends AgentIntegration {
         turn.parts[turn.parts.length - 1] += event.text ?? ''
       }
       if (event.type === 'tool_result_ready' && event.toolName === 'mcp__user-input__deliver_file' && !event.isError && event.filePath) {
-        const data = await agentRegistry.get(context.integration.agentSlug).files.getDoc(event.filePath)
+        const data = await readWorkspaceFile((await agents.require(context.integration.agentSlug)).files, event.filePath, 5 * 1024 * 1024)
         if (data === null) throw new Error('Email attachment is unavailable')
-        const id = await this.uploadAttachment(Buffer.from(data), sanitizeUploadFilename(event.filePath))
+        const id = await this.uploadAttachment(data, sanitizeUploadFilename(event.filePath))
         if (!turn.attachments.includes(id)) turn.attachments.push(id)
       }
       this.turns.set(this.turnKey(context), turn)

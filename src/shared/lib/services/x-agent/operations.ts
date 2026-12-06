@@ -4,9 +4,20 @@
  * {@link XAgentCaller} and returns what the caller gets, or the refusal with
  * the HTTP status the agent-facing routes have always answered it with.
  */
+import { eq } from 'drizzle-orm'
+import { inList } from '@shared/lib/db/bound-parameters'
+import { db } from '@shared/lib/db'
+import { agentConnectedAccounts, connectedAccounts } from '@shared/lib/db/schema'
+import { isAuthMode } from '@shared/lib/auth/mode'
 import { listAgents } from '@shared/lib/services/agent-service'
+import { listAgentMembersByAgent } from '@shared/lib/services/agent-members-service'
+import { listAgentShares } from '@shared/lib/services/agent-sharing-service'
+import type { AgentMember } from '@shared/lib/agent-members-schema'
+import type { MemberAgent } from '@shared/lib/types/agent-sharing'
+import type { AgentListing, AgentRecord } from '@shared/lib/agent-actor/types'
+import { isHiddenAutomatedSession } from '@shared/lib/services/session-visibility'
 import { displaySlug } from '@shared/lib/utils/file-storage'
-import { agentCatalog, agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import {
   normalizeXAgentAttachmentPaths,
   openXAgentFile,
@@ -14,6 +25,7 @@ import {
   XAgentAttachmentError,
 } from '@shared/lib/services/x-agent-attachment-service'
 import type { TranscriptView } from '@shared/lib/services/x-agent-transcript-view'
+import type { SessionMetadata } from '@shared/lib/types/agent'
 import {
   callerHasRoleOnTarget,
   callerVisibleAgentSlugs,
@@ -47,30 +59,97 @@ function ok<T>(value: T): { ok: true; value: T } {
 // list - agents visible to caller
 // ----------------------------------------------------------------------------
 
+type ListedAgentMember = Pick<AgentMember, 'name' | 'role' | 'invited'> & { kind: 'person' | 'agent' }
+
 export interface ListedAgent {
   slug: string
   name: string
   description: string | undefined
+  createdAt: Date
+  /** People first, then member agents, capped at MAX_RESUME_MEMBERS; memberCount is the full total. */
+  members: ListedAgentMember[]
+  memberCount: number
+  running: boolean
+  needsInput: boolean
+  lastActivityAt: Date | null
+  sessionCount: number
+  automatedSessionCount: number
+  dashboards: string[]
+  /** Toolkits the agent has accounts for (gmail, slack), whatever their status: never the accounts, as the app shows another person's account. */
+  accountServices: string[]
 }
+
+// Bounds each entry's roster; the full one stays a list_agent_members call away for the caller's own agent.
+const MAX_RESUME_MEMBERS = 25
 
 export async function listVisibleAgents(caller: XAgentCaller): Promise<XAgentResult<{ agents: ListedAgent[] }>> {
   const policy = await checkCallerPolicy(caller, 'list', null, 'all agents')
   if (!policy.allowed) return fail(403, policy.reason ?? 'Forbidden')
 
   const visible = await callerVisibleAgentSlugs(caller)
-  const all = await listAgents()
-  const filtered = all
+  const records = (await listAgents())
     // An agent lists the others, not itself.
     .filter((a) => caller.kind !== 'agent' || a.slug !== caller.agentSlug)
     .filter((a) => (visible ? visible.has(a.slug) : true))
-    .map((a) => ({
-      // Project the decorative display slug for the model; the catalog tolerates
-      // it (and the bare id / legacy form) on the way back in via invoke/get-*.
-      slug: displaySlug(a.name, a.slug),
-      name: a.name,
-      description: a.description,
-    }))
-  return ok({ agents: filtered })
+  const slugs = records.map((a) => a.slug)
+  const [people, shares, services, refs] = await Promise.all([
+    // People are members only with sign-in on, as list_agent_members.
+    listAgentMembersByAgent(isAuthMode() ? slugs : []),
+    listAgentShares(slugs, null),
+    accountServicesByAgent(slugs),
+    // The Home list's per-agent read: cached state, no container is woken.
+    agents.getMany(slugs).then((found) => Promise.all(found.map(async (ref) => [ref.slug, await ref.listing()] as const))),
+  ])
+  const listings = new Map(refs)
+  // An agent deleted since the list was read has no listing: leave it out.
+  const listed = records.flatMap((a) => { const listing = listings.get(a.slug); return !listing ? [] : [
+    toListedAgent(a, listing, people[a.slug] ?? [],
+      // As the app's member stack: only member agents the caller could list itself.
+      (shares[a.slug]?.direct ?? []).filter((m) => !visible || visible.has(m.slug)),
+      services.get(a.slug) ?? [])] })
+  return ok({ agents: listed })
+}
+
+export function toListedAgent(
+  record: AgentRecord,
+  { live, sessions, artifacts }: AgentListing,
+  people: AgentMember[],
+  memberAgents: MemberAgent[],
+  accountServices: string[],
+): ListedAgent {
+  const members: ListedAgentMember[] = [
+    ...people.map(({ name, role, invited }) => ({ name, role, invited, kind: 'person' as const })),
+    ...memberAgents.map(({ name, role }) => ({ name, role, kind: 'agent' as const })),
+  ]
+  return {
+    // Project the decorative display slug for the model; the catalog tolerates
+    // it (and the bare id / legacy form) on the way back in via invoke/get-*.
+    slug: displaySlug(record.name, record.slug),
+    name: record.name,
+    description: record.description,
+    createdAt: record.createdAt,
+    members: members.slice(0, MAX_RESUME_MEMBERS),
+    memberCount: members.length,
+    running: live.activeSessionIds.length > 0,
+    // As the Home list: a proxy review waits on the user too, session or not.
+    needsInput: live.awaitingSessionIds.length > 0 || live.pendingReviews.length > 0,
+    lastActivityAt: sessions.lastActivityAt,
+    sessionCount: sessions.sessionCount,
+    automatedSessionCount: sessions.sessionIds.filter((id) => isHiddenAutomatedSession(sessions.metadata[id])).length,
+    dashboards: artifacts.dashboards.map((d) => d.name || d.slug),
+    accountServices,
+  }
+}
+
+async function accountServicesByAgent(slugs: string[]): Promise<Map<string, string[]>> {
+  if (!slugs.length) return new Map()
+  const rows = await db
+    .selectDistinct({ agentSlug: agentConnectedAccounts.agentSlug, toolkit: connectedAccounts.toolkitSlug })
+    .from(agentConnectedAccounts)
+    .innerJoin(connectedAccounts, eq(agentConnectedAccounts.connectedAccountId, connectedAccounts.id))
+    .where(inList(agentConnectedAccounts.agentSlug, slugs))
+    .orderBy(connectedAccounts.toolkitSlug)
+  return new Map([...Map.groupBy(rows, (row) => row.agentSlug)].map(([slug, entries]) => [slug, entries.map((row) => row.toolkit)]))
 }
 
 // ----------------------------------------------------------------------------
@@ -87,13 +166,28 @@ export interface ListedSession {
 
 export async function getTargetSessions(
   caller: XAgentCaller,
-  input: { slug: string; limit: number; offset: number },
+  input: {
+    slug: string
+    limit: number
+    offset: number
+    /**
+     * List what the app's own session list shows: automated sessions (scheduled,
+     * webhook, called from other agents, …) only once promoted to interactive.
+     * The agent route lists every session.
+     */
+    excludeAutomated?: boolean
+    /**
+     * With `excludeAutomated`: hidden sessions this caller may still see
+     * listed (the MCP server: the ones the person started through it).
+     */
+    alsoIncludeHidden?: (metadata: SessionMetadata) => boolean
+  },
 ): Promise<XAgentResult<{ sessions: ListedSession[]; total: number; offset: number; limit: number }>> {
-  const { slug: rawTargetSlug, limit, offset } = input
+  const { slug: rawTargetSlug, limit, offset, excludeAutomated, alsoIncludeHidden } = input
 
   // Resolve the model-supplied display slug to the agent and rebind, so every
   // downstream ACL / policy / fs use below keys on the id, not the prefix.
-  const target = await agentCatalog.resolveRecord(rawTargetSlug)
+  const target = await agents.resolveRecord(rawTargetSlug)
   if (!target) return fail(404, 'Target agent not found')
   const targetSlug = target.slug
 
@@ -106,10 +200,18 @@ export async function getTargetSessions(
   const policy = await checkCallerPolicy(caller, 'read', targetSlug, target.name, { savedDecision })
   if (!policy.allowed) return fail(403, policy.reason ?? 'Forbidden')
 
-  const actor = agentRegistry.get(targetSlug)
-  const allSessions = await actor.sessions.list()
+  let allSessions = excludeAutomated && !alsoIncludeHidden
+    ? await target.sessions.list({ excludeAutomated: true })
+    : await target.sessions.list()
+  if (excludeAutomated && alsoIncludeHidden) {
+    const metadata = await target.sessions.readMetadata()
+    allSessions = allSessions.filter((session) => {
+      const meta = metadata[session.id]
+      return !isHiddenAutomatedSession(meta) || (!!meta && alsoIncludeHidden(meta))
+    })
+  }
   const page = allSessions.slice(offset, offset + limit)
-  const active = new Set((await actor.live()).activeSessionIds)
+  const active = new Set((await target.live()).activeSessionIds)
   return ok({
     sessions: page.map((s) => ({
       id: s.id,
@@ -158,7 +260,7 @@ export async function getTargetTranscript(
   const { slug: rawTargetSlug, sessionId, sync, limit, fullTranscript } = input
 
   // Resolve the model-supplied display slug to the agent and rebind.
-  const target = await agentCatalog.resolveRecord(rawTargetSlug)
+  const target = await agents.resolveRecord(rawTargetSlug)
   if (!target) return fail(404, 'Target agent not found')
   const targetSlug = target.slug
 
@@ -171,26 +273,25 @@ export async function getTargetTranscript(
   const policy = await checkCallerPolicy(caller, 'read', targetSlug, target.name, { savedDecision })
   if (!policy.allowed) return fail(403, policy.reason ?? 'Forbidden')
 
-  const actor = agentRegistry.get(targetSlug)
 
   // Status and wait state live in the target's live sessions. Validate the
   // target/session pair before consulting them, not only before reading the
   // target-scoped transcript below.
-  if (!(await actor.sessions.isKnown(sessionId))) {
+  if (!(await target.sessions.isKnown(sessionId))) {
     return fail(404, 'Session not found')
   }
 
-  if (sync && (await actor.sessions.live(sessionId)).isActive) {
+  if (sync && (await target.sessions.live(sessionId)).isActive) {
     // Last reply flushed before we started waiting — used below to detect that
     // the turn we waited out has actually reached the transcript file.
-    const boundaryEntry = await actor.messages.findLastEntry(sessionId, { kind: 'assistant' })
+    const boundaryEntry = await target.messages.findLastEntry(sessionId, { kind: 'assistant' })
     try {
       // 'timeout' falls through: return the transcript so far with status
       // 'running'. Sync get-transcript is a bounded long-poll the caller can
       // repeat, not an unbounded wait — an unbounded wait would outlive the
       // container's 300s fetch header timeout and surface as a retry-inducing
       // network error. Other failures stay hard errors.
-      const outcome = await waitForTurnWithinBudget(targetSlug, sessionId, syncDeadline)
+      const outcome = await waitForTurnWithinBudget(target, sessionId, syncDeadline)
       // The turn's 'result' event clears isActive before its final assistant
       // entry hits the JSONL file. When the turn we observed running has ended
       // — the wait said so, or it timed out and the turn ended in the gap
@@ -204,22 +305,22 @@ export async function getTargetTranscript(
       // poll budget on sessions that are simply idle. A session that went idle
       // just before the isSessionActive check above keeps plain read-what's-
       // flushed semantics.
-      if (outcome === 'completed' || !(await actor.sessions.live(sessionId)).isActive) {
-        await readLastAssistantMessage(targetSlug, sessionId, boundaryEntry?.uuid)
+      if (outcome === 'completed' || !(await target.sessions.live(sessionId)).isActive) {
+        await readLastAssistantMessage(target, sessionId, boundaryEntry?.uuid)
       }
     } catch (error) {
       return fail(504, `Session did not idle: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
-  const live = await actor.sessions.live(sessionId)
+  const live = await target.sessions.live(sessionId)
   const status: TranscriptStatus = live.isAwaitingInput
     ? 'awaiting_input'
     : live.isActive
       ? 'running'
       : 'idle'
 
-  const { messages, total, deliveredFiles } = await actor.messages.transcriptView(sessionId, { fullTranscript, limit })
+  const { messages, total, deliveredFiles } = await target.messages.transcriptView(sessionId, { fullTranscript, limit })
 
   return ok({ status, messages, total, deliveredFiles })
 }
@@ -239,7 +340,7 @@ export async function openDeliveredFile(
   input: { slug: string; sessionId: string; deliveryId: string },
 ): Promise<XAgentResult<OpenedDeliveredFile>> {
   const { slug: rawTargetSlug, sessionId, deliveryId } = input
-  const target = await agentCatalog.resolveRecord(rawTargetSlug)
+  const target = await agents.resolveRecord(rawTargetSlug)
   if (!target) return fail(404, 'Target agent not found')
   const targetSlug = target.slug
   // The policy is read where it always was, after the delivery is found: that
@@ -247,12 +348,11 @@ export async function openDeliveredFile(
   if (!(await callerHasRoleOnTarget(caller, targetSlug, 'viewer'))) {
     return fail(403, 'Forbidden: caller has no access to target agent')
   }
-  const actor = agentRegistry.get(targetSlug)
-  if (!(await actor.sessions.isKnown(sessionId))) {
+  if (!(await target.sessions.isKnown(sessionId))) {
     return fail(404, 'Session not found')
   }
 
-  const delivery = await actor.messages.findDeliveredFile(sessionId, deliveryId)
+  const delivery = await target.messages.findDeliveredFile(sessionId, deliveryId)
   if (!delivery) return fail(404, 'Delivered file not found')
   const policy = await checkCallerPolicy(caller, 'read', targetSlug, target.name, {
     fileTransfer: { kind: 'download', filename: delivery.filename },
@@ -266,7 +366,7 @@ export async function openDeliveredFile(
     return fail(400, 'Delivered file path is invalid')
   }
   try {
-    const upstream = await openXAgentFile(actor.files, sourcePath)
+    const upstream = await openXAgentFile(target.files, sourcePath)
     const currentSize = upstream.sizeBytes
     if (currentSize !== delivery.sizeBytes) {
       await upstream.body.cancel().catch(() => {})

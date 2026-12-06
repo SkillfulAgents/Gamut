@@ -1,3 +1,4 @@
+import { invalidatePendingUserRequests } from '@renderer/lib/pending-request-cache'
 import { readPlatformNotifications } from '@renderer/lib/platform-notification-read-cache'
 import { notificationChangeSchema } from '@shared/lib/notifications/notification-change-schema'
 import { readNotifications, noteNotificationChange, invalidateNotificationCaches, notificationClientId } from '@renderer/lib/notification-read-cache'
@@ -29,7 +30,6 @@ import { useUser } from '@renderer/context/user-context'
 import { useUnreadNotificationCount } from '@renderer/hooks/use-notifications'
 import { usePlatformUnreadCount } from '@renderer/hooks/use-platform-notifications'
 import { useUserSettings } from '@renderer/hooks/use-user-settings'
-import { setMountWarning } from '@renderer/hooks/use-mount-warnings'
 import { WEBHOOK_RELAY_QUERY_KEY } from '@renderer/hooks/use-webhook-relay'
 import {
   agentDetailQueryKeys,
@@ -224,7 +224,7 @@ export function GlobalNotificationHandler() {
         if (!res.ok && res.status !== 404) {
           console.error('[notification-action] Failed to submit proxy review decision:', res.status)
         }
-        queryClient.invalidateQueries({ queryKey: ['pending-user-requests'] })
+        void invalidatePendingUserRequests(queryClient)
       })
       .catch((err) => {
         console.error('[notification-action] Error submitting proxy review decision:', err)
@@ -380,16 +380,7 @@ export function GlobalNotificationHandler() {
               confirmations.invalidate(['sessions', notifAgentSlug])
             }
 
-            // Automation-triggered sessions: refresh the trigger/task session lists
-            // and the trigger/task detail so the UI updates in real time.
             const notifType = data.notificationType as string | undefined
-            if (notifType === 'session_webhook' && data.triggerId) {
-              queryClient.invalidateQueries({ queryKey: ['webhook-trigger-sessions', data.triggerId] })
-              queryClient.invalidateQueries({ queryKey: ['webhook-trigger', data.triggerId] })
-            } else if (notifType === 'session_scheduled' && data.taskId) {
-              queryClient.invalidateQueries({ queryKey: ['scheduled-task-sessions', data.taskId] })
-              queryClient.invalidateQueries({ queryKey: ['scheduled-task', data.taskId] })
-            }
             if (notifType && (USER_ACTIONABLE_NOTIFICATION_TYPES as readonly string[]).includes(notifType)) {
               // Completion enrichment may finish after the lifecycle refetch.
               confirmAgentSummaries(notifAgentSlug)
@@ -591,7 +582,7 @@ export function GlobalNotificationHandler() {
             // path for agent-scoped reviews (they have no session stream) and
             // the cross-tab/cross-session sync for everything else; the
             // store's interval refetch is the safety net for a missed event.
-            queryClient.invalidateQueries({ queryKey: ['pending-user-requests'] })
+            void invalidatePendingUserRequests(queryClient)
             break
 
           case 'agent_status_changed': {
@@ -717,6 +708,24 @@ export function GlobalNotificationHandler() {
             break
           }
 
+          // An automation ran (a task, a wake, a webhook): only a view of it
+          // and its runs reads again. Runs can come often; nothing else moved.
+          case 'scheduled_task_ran': {
+            if (typeof data.taskId === 'string') {
+              queryClient.invalidateQueries({ queryKey: ['scheduled-task', data.taskId] })
+              queryClient.invalidateQueries({ queryKey: ['scheduled-task-sessions', data.taskId] })
+            }
+            break
+          }
+
+          case 'webhook_trigger_fired': {
+            if (typeof data.triggerId === 'string') {
+              queryClient.invalidateQueries({ queryKey: ['webhook-trigger', data.triggerId] })
+              queryClient.invalidateQueries({ queryKey: ['webhook-trigger-sessions', data.triggerId] })
+            }
+            break
+          }
+
           case 'session_updated': {
             // Session-level state changed outside a session stream (e.g. a
             // pending wake was created/cancelled/fired) — refresh session
@@ -748,15 +757,6 @@ export function GlobalNotificationHandler() {
               queryClient.invalidateQueries({ queryKey: ['webhook-triggers', agentSlug] })
             }
             queryClient.invalidateQueries({ queryKey: ['agents'] })
-            break
-          }
-
-          case 'mount_health_warning': {
-            // An empty list clears the banner.
-            setMountWarning(queryClient, {
-              agentSlug: data.agentSlug,
-              notMounted: data.notMounted,
-            })
             break
           }
 

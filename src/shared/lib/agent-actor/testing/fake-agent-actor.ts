@@ -15,13 +15,14 @@
  * module with it to test a consumer against the actor contract instead of
  * against the local implementation's leaf modules:
  *
- *   vi.mock('@shared/lib/agent-actor', async () => {
+ *   vi.mock('@shared/lib/agent-actor/registry', async () => {
  *     const { createFakeRegistry } = await import('@shared/lib/agent-actor/testing/fake-agent-actor')
  *     return { agentRegistry: createFakeRegistry() }
  *   })
  */
+import type { AgentRegistry } from '../registry'
 import { vi, type Mock } from 'vitest'
-import type { AgentActor, AgentRegistry, AgentSlug } from '../types'
+import type { AgentActor, AgentSlug } from '../types'
 
 type Fn = (...args: never[]) => unknown
 
@@ -133,7 +134,8 @@ export function createFakeRegistry(seed: FakeAgentActor[] = []): FakeRegistry {
     actors,
     fake,
     get: (slug) => fake(slug) as unknown as AgentActor,
-    rearmIdleAlarms: vi.fn(),
+    peek: (slug) => actors.get(slug) as unknown as AgentActor | undefined,
+    held: () => [...actors.values()] as unknown as AgentActor[],
     evict: async (slug) => {
       actors.delete(slug)
     },

@@ -13,6 +13,7 @@ import {
   McpOAuthSetupError,
 } from '@shared/lib/mcp/oauth'
 import type { McpToolInfo } from '@shared/lib/mcp/types'
+import { orderRedirectCandidates } from '@shared/lib/mcp/common-servers'
 import { getAppBaseUrlFromRequest, getCurrentUserId } from '@shared/lib/auth/config'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { getViewerUserId } from '@shared/lib/auth/ownership'
@@ -370,7 +371,7 @@ remoteMcps.post('/initiate-oauth', async (c) => {
 
     let result
     try {
-      result = await initiateOAuthFlow(body.mcpId, server.url, redirectCandidates, !!body.electron, clientNameOverride, clientIdOverride, clientSecretOverride)
+      result = await initiateOAuthFlow(body.mcpId, server.url, orderRedirectCandidates(server.url, redirectCandidates), !!body.electron, clientNameOverride, clientIdOverride, clientSecretOverride)
     } catch (e) {
       if (e instanceof McpOAuthSetupError) return c.json({ error: e.message }, 500)
       throw e
@@ -395,7 +396,7 @@ remoteMcps.post('/initiate-oauth', async (c) => {
     // New server: OAuth-first flow (no DB insert yet)
     let result
     try {
-      result = await initiateNewServerOAuth(body.url.trim(), body.name.trim(), redirectCandidates, !!body.electron, getViewerUserId(c) ?? undefined, clientNameOverride, clientIdOverride, clientSecretOverride)
+      result = await initiateNewServerOAuth(body.url.trim(), body.name.trim(), orderRedirectCandidates(body.url, redirectCandidates), !!body.electron, getViewerUserId(c) ?? undefined, clientNameOverride, clientIdOverride, clientSecretOverride)
     } catch (e) {
       if (e instanceof McpOAuthSetupError) return c.json({ error: e.message }, 500)
       throw e

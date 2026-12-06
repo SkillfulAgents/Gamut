@@ -9,7 +9,7 @@ import { background } from '@shared/lib/background'
 import { parseMcpResponse } from '@shared/lib/mcp/discover-tools'
 import { resolveMcpConnection } from '@shared/lib/mcp/connections'
 import type { McpAuthorization, McpRecoveryResult } from '@shared/lib/mcp/connection-types'
-import { agentRegistry, type AgentActor } from '@shared/lib/agent-actor'
+import { agents, type AgentOperations } from '@shared/lib/agent-actor'
 
 // MCP 2026-07-28 clients (Claude Code CLI 2.1.274+ by default) open every
 // connection with a `server/discover` era probe before `initialize`. It carries
@@ -49,7 +49,7 @@ class McpSessionInitializationError extends Error {
  * arrival, so the caller's credentials predate the wait.
  */
 async function upstreamSessionFor(options: {
-  actor: AgentActor
+  actor: AgentOperations
   mcpId: string
   sessionId: string
   protocolVersion: string
@@ -149,6 +149,7 @@ async function logMcpAuditEntry(entry: {
   matchedTool?: string
   ruleVersionId?: string
   ruleOutcomes?: string
+  decidedByUserId?: string
 }): Promise<void> {
   try {
     await db.insert(mcpAuditLog).values({
@@ -161,6 +162,7 @@ async function logMcpAuditEntry(entry: {
       matchedTool: entry.matchedTool ?? null,
       ruleVersionId: entry.ruleVersionId ?? null,
       ruleOutcomes: entry.ruleOutcomes ?? null,
+      decidedByUserId: entry.decidedByUserId ?? null,
       createdAt: new Date(),
     })
   } catch (error) {
@@ -246,7 +248,7 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
   const clientMcpSessionId = c.req.header('Mcp-Session-Id')
   const callerSessionId = c.req.header(CALLER_SESSION_HEADER) || undefined
   // The proxy's own sessions with this MCP are the agent's.
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await agents.require(agentSlug)
 
   // 2.5 Parse JSON-RPC body early for policy enforcement and audit logging
   let bodyBuffer: ArrayBuffer | undefined
@@ -421,11 +423,11 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
     const failure = failures[access.reason]
     await logMcpAuditEntry({ agentSlug, remoteMcpId: mcp.descriptor.id, remoteMcpName: mcp.descriptor.name,
       method, requestPath: mcpMethodInfo, policyDecision: failure.policyDecision, matchedTool: toolName ?? undefined,
-      ruleVersionId: access.ruleVersionId, ruleOutcomes: access.ruleOutcomes })
+      ruleVersionId: access.ruleVersionId, ruleOutcomes: access.ruleOutcomes, decidedByUserId: access.decidedByUserId })
     return c.json(failure.body, failure.status)
   }
   const resolvedPolicyDecision = access.policyDecision
-  const ruleAudit = { ruleVersionId: access.ruleVersionId, ruleOutcomes: access.ruleOutcomes }
+  const ruleAudit = { ruleVersionId: access.ruleVersionId, ruleOutcomes: access.ruleOutcomes, decidedByUserId: access.decidedByUserId }
 
   // Re-authentication cannot make a policy-blocked tool call permissible.
   // Wait only after policy enforcement so blocked calls remain immediate 403s

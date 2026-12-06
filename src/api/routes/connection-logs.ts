@@ -13,6 +13,7 @@ import {
   normalizeProxyRequestLog,
 } from '@shared/lib/types/request-log'
 import { withRuleNames } from '@shared/lib/proxy/rules/log-names'
+import { withDeciders } from '@shared/lib/proxy/request-log-deciders'
 import { Authenticated } from '../middleware/auth'
 import { parsePagination } from '../pagination'
 
@@ -61,7 +62,7 @@ connectionLogsRouter.get('/:kind/:id', async (c) => {
       ])
 
       return c.json({
-        entries: await withRuleNames(entries.map(normalizeProxyRequestLog)),
+        entries: await withDeciders(await withRuleNames(entries.map(normalizeProxyRequestLog))),
         total: totalResult[0]?.count ?? 0,
       })
     }
@@ -92,7 +93,7 @@ connectionLogsRouter.get('/:kind/:id', async (c) => {
     ])
 
     return c.json({
-      entries: await withRuleNames(entries.map(normalizeMcpRequestLog)),
+      entries: await withDeciders(await withRuleNames(entries.map(normalizeMcpRequestLog))),
       total: totalResult[0]?.count ?? 0,
     })
   } catch (error) {

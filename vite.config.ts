@@ -5,11 +5,15 @@ import { VitePWA } from 'vite-plugin-pwa'
 import path from 'path'
 import { readFileSync } from 'fs'
 import { monacoAliases, monacoOptimizerPlugin } from './scripts/lib/monaco-vite'
+import { officePreviewAssets } from './scripts/lib/office-preview-vite'
 import { SERVER_FACTS_REVISION_PLACEHOLDER } from './src/shared/lib/facts/facts-schema'
 
 const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'))
 const analyticsConfig = JSON.parse(readFileSync(path.resolve(__dirname, 'src/shared/lib/analytics/config.json'), 'utf-8'))
 const viteCacheDir = process.env.VITE_CACHE_DIR ? path.resolve(__dirname, process.env.VITE_CACHE_DIR) : undefined
+
+// Office files come from the API. Fetch their optional rendering engine when a file opens.
+const officeAssets = new Set<string>()
 
 export default defineConfig({
   cacheDir: viteCacheDir,
@@ -26,9 +30,10 @@ export default defineConfig({
   },
   plugins: [
     react(),
+    officePreviewAssets(officeAssets),
     // Web-only precaching service worker (this config never builds the Electron
     // renderer — that's electron.vite.config.ts). After first paint the SW pulls
-    // the FULL hashed asset set in the background, so:
+    // the app shell and its hashed UI assets in the background, so:
     //  - lazy route chunks are already local when a surface is first visited
     //    (instant navigation; unvisited surfaces survive flaky/offline networks)
     //  - each deploy activates as one atomic asset set — a stale open tab keeps
@@ -50,9 +55,11 @@ export default defineConfig({
         clientsClaim: true,
         // Everything the UI is made of; hdr-*.mp4 stay network-only (decorative).
         globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest,woff2}'],
-        // Offline deep links get the app shell; /api and /auth (SSO launcher) must hit the network.
+        // Offline deep links get the app shell; /api, /auth (SSO launcher), /mcp,
+        // the MCP OAuth discovery documents (/.well-known) and the consent page
+        // (/oauth, served with frame-ancestors 'none') must hit the network.
         navigateFallback: 'index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/auth\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/auth\//, /^\/mcp(?:$|[/?])/, /^\/\.well-known\//, /^\/oauth(?:\/|$)/i],
         // Vendor chunk exceeds workbox's 2MB default before compression.
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         inlineWorkboxRuntime: true, // single sw.js file, nothing extra at the dist root
@@ -63,7 +70,7 @@ export default defineConfig({
         // facts would leave every installed worker serving the old ones.
         manifestTransforms: [
           (entries) => ({
-            manifest: entries.map((entry) =>
+            manifest: entries.filter(entry => !officeAssets.has(entry.url)).map((entry) =>
               entry.url === 'index.html'
                 ? { ...entry, revision: `${entry.revision}-${SERVER_FACTS_REVISION_PLACEHOLDER}` }
                 : entry,
@@ -89,6 +96,8 @@ export default defineConfig({
         const backgroundWorkModule = path.resolve(__dirname, 'src/shared/lib/background-work/index.ts')
         const localTaskManagerModule = path.resolve(__dirname, 'src/shared/lib/background-work/local-task-manager.ts')
         const startupModule = path.resolve(__dirname, 'src/shared/lib/startup.ts')
+        const registryModule = path.resolve(__dirname, 'src/shared/lib/agent-actor/registry.ts')
+        const localAgentsModule = path.resolve(__dirname, 'src/shared/lib/agent-actor/local-agent-registry.ts')
         const ensureBooted = async () => {
           const { isDatabaseOpen, openDatabase } = await server.ssrLoadModule(dbModule)
           if (!isDatabaseOpen()) {
@@ -98,6 +107,18 @@ export default defineConfig({
           // Checked and installed in one step: a local AppState installs synchronously.
           if (!isAppStateInitialized()) {
             await initializeLocalAppState()
+          }
+          // Then the agents, as the web server does. Checked against the code that
+          // makes the actors, not only for a registry: an edit can re-evaluate the
+          // registry module, which leaves it with none, or only the actors' code,
+          // which would leave the registry making them from the old code. Either
+          // way the current code makes them from here on. The agents' state
+          // outlives the edit, and each agent that had any gets its actor again at
+          // once, so what it holds is seen without waiting for a use.
+          const { isAgentRegistryInitialized, reinstallAgentRegistry } = await server.ssrLoadModule(registryModule)
+          const { agentStatesSurvivingReloads, createLocalAgentActor } = await server.ssrLoadModule(localAgentsModule)
+          if (!isAgentRegistryInitialized(createLocalAgentActor)) {
+            reinstallAgentRegistry(createLocalAgentActor, agentStatesSurvivingReloads.keys())
           }
           // Then key custody, as the web server does: the vault seals through it.
           // Concurrent requests share one install (ensureKeyManager).
@@ -113,8 +134,16 @@ export default defineConfig({
           const { registerBackgroundWork } = await server.ssrLoadModule(startupModule)
           registerBackgroundWork()
         }
+        // The dev server's half of web-build.ts's consent-page headers.
         server.middlewares.use((req, res, next) => {
-          if (!req.url?.startsWith('/api')) return next()
+          if (/^\/oauth(?:\/|$|\?)/i.test(req.url ?? '')) {
+            res.setHeader('Content-Security-Policy', "frame-ancestors 'none'")
+            res.setHeader('X-Frame-Options', 'DENY')
+          }
+          next()
+        })
+        server.middlewares.use((req, res, next) => {
+          if (!req.url?.startsWith('/api') && !/^\/mcp(?:$|[/?])/.test(req.url ?? '') && !req.url?.startsWith('/.well-known/')) return next()
           ensureBooted().then(
             () => next(),
             (error) => {
@@ -165,7 +194,10 @@ export default defineConfig({
     },
     devServer({
       entry: 'src/api/index.ts',
-      exclude: [/^(?!\/api).*/], // Only handle /api/* routes
+      // Only handle /api/* routes, the MCP endpoint (/mcp, outside /api) and
+      // its OAuth discovery documents (/.well-known/*, at the root as RFC 8414
+      // and RFC 9728 place them).
+      exclude: [/^(?!\/api|\/mcp(?:$|[/?])|\/\.well-known\/).*/],
     }),
   ],
   resolve: {
@@ -177,7 +209,7 @@ export default defineConfig({
     },
   },
   root: './src/renderer',
-  optimizeDeps: { esbuildOptions: { plugins: [monacoOptimizerPlugin] } },
+  optimizeDeps: { exclude: ['@silurus/ooxml'], esbuildOptions: { plugins: [monacoOptimizerPlugin] } },
   // outDir sits OUTSIDE the Vite root, so Vite does not clean it by default —
   // consecutive builds would accumulate old hashed chunks, and the SW precache
   // manifest globs the output dir, so stale generations would be precached as

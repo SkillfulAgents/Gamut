@@ -1,3 +1,4 @@
+// @libsql-must-pass
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTestDatabase, type TestDatabase } from '../db/testing/create-test-database'
 import type { AppDatabase } from '../db/drivers/types'
@@ -13,8 +14,10 @@ vi.mock('../db', () => ({ get db() { return database } }))
 vi.mock('../error-reporting', () => ({ captureException: vi.fn() }))
 let workspace = new InMemoryFileOps()
 vi.mock('../agent-actor', () => ({
-  agentCatalog: { get: vi.fn(async () => ({ slug: 'agent', name: 'Ada' })) },
-  agentRegistry: { get: vi.fn(() => ({ files: workspace })) },
+  agents: {
+    get: vi.fn(async () => ({ slug: 'agent', name: 'Ada' })),
+    require: vi.fn(() => ({ files: workspace })),
+  },
 }))
 vi.mock('../agent-integrations/app-link', () => ({ resolveInternetAppBaseUrl: vi.fn(() => 'https://app.example') }))
 let authMode = false

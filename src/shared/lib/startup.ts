@@ -1,5 +1,7 @@
+import { releaseAgentHandles } from './agent-actor/registry'
+import type { AgentReference } from './agent-actor/types'
 import type { ServerType } from '@hono/node-server'
-import { agentRegistry, containerHost } from './agent-actor'
+import { containerHost, stopAllAgents, wakeAgents } from './agent-actor'
 import { shutdownActiveRunner } from './container/client-factory'
 import { taskScheduler } from './scheduler/task-scheduler'
 import { triggerManager } from './scheduler/trigger-manager'
@@ -15,9 +17,10 @@ import { TeamDirectoryProvisioningService } from './team-directory/service'
 import { registerAllAccountProviders } from './account-providers/register'
 import { sessionAutoDeleteMonitor } from './scheduler/session-auto-delete-monitor'
 import { apiLogAutoDeleteMonitor } from './scheduler/api-log-auto-delete-monitor'
+import { McpClientCleanupService } from './mcp-server/oauth/client-cleanup'
 import { accountSyncService } from './scheduler/account-sync-service'
 import { platformService } from './services/platform-service'
-import { getActiveProvider, stopAllProviders } from '../../main/host-browser'
+import { getActiveProvider, stopAllProviders, stopBrowserForTeardown } from '../../main/host-browser'
 import { startBrowserProfileCleanup, stopBrowserProfileCleanup } from '../../main/host-browser/profile-maintenance'
 import { listAgents } from './services/agent-service'
 import { isAuthMode } from './auth/mode'
@@ -47,22 +50,25 @@ let servicesInitPromise: Promise<void> | null = null
 let servicesInitError: string | null = null
 let stopWatchingWebhookRelay: (() => void) | null = null
 // The agents boot found, for the container host to initialize.
-let discoveredAgentSlugs: string[] = []
+let discoveredAgents: AgentReference[] = []
 
 /** Nothing to start: all it has is something to let go of at shutdown. */
 class ReleasedAtShutdown implements Service {
   constructor(readonly id: string, readonly stop: () => void | Promise<void>) {}
 }
 
-/** Brings up the agents' containers once boot knows the agents, and keeps watch on them. */
+/**
+ * Wakes every agent's actor once boot knows the agents, so each reads its
+ * container and sees one still running from before this launch. From then on
+ * each actor watches its own.
+ */
 class ContainerHostService implements Service {
   readonly id = 'container-host'
   readonly phase = 'eager' as const
   readonly critical = true
-  readonly tasks = containerHost.tasks
 
   async start(): Promise<void> {
-    await containerHost.initializeAgents(discoveredAgentSlugs)
+    await wakeAgents(discoveredAgents)
     // Watched once the agents are known, so containers still running from
     // before this launch get their baseline too; from then on it marks
     // agents stale whenever the relay's availability moves.
@@ -71,19 +77,13 @@ class ContainerHostService implements Service {
     // so the browser closes gracefully instead of getting a "socket hang up".
     containerHost.onBeforeContainerStop = async (agentId) => {
       const provider = await getActiveProvider()
-      if (provider?.isRunning(agentId)) {
-        await provider.stop(agentId)
-      }
+      if (provider) await stopBrowserForTeardown(provider, agentId)
     }
-    containerHost.startStatusSync()
-    containerHost.startHealthMonitor()
   }
 
   stop(): void {
     stopWatchingWebhookRelay?.()
     stopWatchingWebhookRelay = null
-    containerHost.stopStatusSync()
-    containerHost.stopHealthMonitor()
   }
 }
 
@@ -110,8 +110,11 @@ function backgroundServices(): Service[] {
     new ReleasedAtShutdown('active-runner', () => shutdownActiveRunner()),
     // After the containers, whose runtimes the host still needed: every agent
     // lets go of what it holds, its parked reviews and re-auth waits included.
-    new ReleasedAtShutdown('agent-registry', () => agentRegistry.evictAll()),
-    new ReleasedAtShutdown('containers', () => containerHost.stopAll()),
+    new ReleasedAtShutdown('agent-registry', () => releaseAgentHandles()),
+    new ReleasedAtShutdown('containers', async () => {
+      await stopAllAgents()
+      containerHost.clearRuntimes()
+    }),
 
     // The host's one connection to the platform webhook queue, shared by every
     // feature that receives webhooks. Cheap to start: it claims nothing until a
@@ -151,6 +154,8 @@ function backgroundServices(): Service[] {
     // These only schedule their first pass, so they do not take a startup slot.
     sessionAutoDeleteMonitor,
     apiLogAutoDeleteMonitor,
+    // Auth mode: removes dynamically registered MCP clients nobody connected.
+    new McpClientCleanupService(),
     // Syncs OAuth account status with remote providers.
     accountSyncService,
     // Renews team directories' app-creation credentials (Slack's 12-hour configuration token).
@@ -172,17 +177,39 @@ export function getServicesInitError(): string | null {
  * work as soon as the API is bound, then registers any of its own. The dev server
  * repeats it for each request.
  */
-export function registerBackgroundWork(): void {
+export function registerBackgroundWork(options: BackgroundWorkOptions = {}): void {
   const host = serviceHost()
   for (const service of backgroundServices()) {
+    if (options.localContainers === false && LOCAL_CONTAINER_SERVICES.has(service.id)) continue
     if (!host.isRegistered(service.id)) host.register(service)
   }
   // A task on its own: nothing about it starts or stops. A session can be
   // created as soon as the API is bound.
   taskManager().register(liveSessions.hangUpTask)
+  // The image check is one of the services left out, so readiness comes from the runners' setup.
+  if (options.localContainers === false) containerHost.deriveReadiness()
 }
 
-/** Idempotent; call only via afterBindInitialize (or tests). */
+export interface BackgroundWorkOptions {
+  /**
+   * False when this process is not on the machine where the containers run, so it has no
+   * containers to find at startup and no image to check: the container-host and
+   * container-image services are not registered, and runtime readiness comes from the
+   * runners' setup (`ContainerHost.deriveReadiness`). Each agent's actor still watches its
+   * own container, where that agent runs. Shutdown is the same everywhere: it stops every
+   * agent, so none runs on with the code of a host that is gone.
+   */
+  localContainers?: boolean
+}
+
+/**
+ * The services about this machine's containers: the startup read of which ones still run, and
+ * the image check. The stop of every agent at shutdown is not one of them: a process whose
+ * agents run elsewhere stops them too, each through its actor.
+ */
+const LOCAL_CONTAINER_SERVICES = new Set(['container-host', 'container-image'])
+
+/** Idempotent. Called via afterBindInitialize, or by a process that only runs the services. */
 export function initializeServices(): Promise<void> {
   servicesInitPromise ??= initializeServicesInner()
   return servicesInitPromise
@@ -291,7 +318,7 @@ async function initializeServicesInner() {
   }
   markBoot('dbReady')
 
-  discoveredAgentSlugs = agents.map((a) => a.slug)
+  discoveredAgents = agents
   await serviceHost().start('eager')
 
   // Reclaim host-browser profile storage (orphaned/legacy dirs, regenerable

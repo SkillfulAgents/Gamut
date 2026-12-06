@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import type { AgentIntegrationRecord } from './types'
 
 const inputs = vi.hoisted(() => ({ snapshot: vi.fn(), answer: vi.fn() }))
-vi.mock('@shared/lib/agent-actor', () => ({ agentRegistry: { get: () => ({ inputs }) } }))
+vi.mock('@shared/lib/agent-actor', () => ({ agents: { require: () => ({ inputs }) } }))
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
 import { captureException } from '@shared/lib/error-reporting'
 import { answerSetupRequests } from './setup-request'

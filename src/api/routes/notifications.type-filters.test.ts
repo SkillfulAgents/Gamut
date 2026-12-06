@@ -9,6 +9,7 @@ import type { Context } from 'hono'
 vi.mock('../middleware/auth', () => ({
   Authenticated: () => async (_c: Context, next: () => Promise<void>) => next(),
   HasNotificationAccess: () => async (_c: unknown, next: () => Promise<void>) => next(),
+  getNotificationAccess: () => undefined,
 }))
 
 vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: () => false }))
@@ -39,10 +40,10 @@ describe('notification type filters (routes)', () => {
   })
 
   it('passes ?types= to the list and its total', async () => {
-    const res = await notificationsRouter.request('/?limit=15&offset=0&types=session_scheduled,session_webhook')
+    const res = await notificationsRouter.request('/?limit=15&offset=0&types=session_chat_integration,session_mention')
     expect(res.status).toBe(200)
-    expect(listNotifications).toHaveBeenCalledWith(15, undefined, 0, ['session_scheduled', 'session_webhook'])
-    expect(countNotifications).toHaveBeenCalledWith(undefined, ['session_scheduled', 'session_webhook'])
+    expect(listNotifications).toHaveBeenCalledWith(15, undefined, 0, ['session_chat_integration', 'session_mention'])
+    expect(countNotifications).toHaveBeenCalledWith(undefined, ['session_chat_integration', 'session_mention'])
   })
 
   it('lists every type without ?types=', async () => {
@@ -54,6 +55,26 @@ describe('notification type filters (routes)', () => {
     const res = await notificationsRouter.request('/?types=session_waiting,bogus')
     expect(res.status).toBe(400)
     expect(listNotifications).not.toHaveBeenCalled()
+  })
+
+  it("takes an older desktop's Automations tab, without the types no longer written", async () => {
+    const res = await notificationsRouter.request('/?types=session_scheduled,session_webhook,session_chat_integration')
+    expect(res.status).toBe(200)
+    expect(listNotifications).toHaveBeenCalledWith(50, undefined, 0, ['session_chat_integration'])
+
+    const read = await notificationsRouter.request('/read-all', {
+      method: 'POST',
+      body: JSON.stringify({ types: ['session_scheduled', 'session_webhook', 'session_chat_integration'] }),
+    })
+    expect(read.status).toBe(200)
+    expect(markAllAsRead).toHaveBeenCalledWith(undefined, ['session_chat_integration'], undefined)
+  })
+
+  it('rejects naming only types no longer written, instead of showing everything', async () => {
+    expect((await notificationsRouter.request('/?types=session_scheduled')).status).toBe(400)
+    expect((await notificationsRouter.request('/read-all', { method: 'POST', body: JSON.stringify({ types: ['session_webhook'] }) })).status).toBe(400)
+    expect(listNotifications).not.toHaveBeenCalled()
+    expect(markAllAsRead).not.toHaveBeenCalled()
   })
 
   it('serves badge and per-type counts together', async () => {
@@ -81,7 +102,7 @@ describe('notification type filters (routes)', () => {
 
   it('passes a validated originating cache ID to every read write', async () => {
     const { markAsRead, markSessionNotificationsRead } = await import('@shared/lib/services/notification-service')
-    vi.mocked(markAsRead).mockResolvedValue(true)
+    vi.mocked(markAsRead).mockResolvedValue('agent-1')
     vi.mocked(markSessionNotificationsRead).mockResolvedValue(1)
     const source = crypto.randomUUID()
     for (const path of ['/n1/read', '/read-by-session/s1', '/read-all']) {

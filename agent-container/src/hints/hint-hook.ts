@@ -15,9 +15,19 @@ function toHintEventInput(input: HookInput): HintEventInput | undefined {
 }
 
 /**
- * One hook for UserPromptSubmit, PreToolUse and PostToolUse. Adds the body of
- * every hint that fires (per `repeat`) as additional context. If one of them
- * has `deny`, the tool call is refused instead, with the bodies as the reason.
+ * What the agent sees for one fired hint, and so what the transcript records. The name lets
+ * transcript analysis tell hints apart from other injected context and from each other; the
+ * version is derived there by hashing the recorded body. Safe without escaping: names are
+ * kebab-case (hint-schema.ts) and bodies can't contain `</hint>` (hint-loader.ts).
+ */
+export function wrapHintContentInNameTag(hint: Hint): string {
+  return `<hint name="${hint.name}">\n${hint.content}\n</hint>`
+}
+
+/**
+ * One hook for UserPromptSubmit, PreToolUse and PostToolUse. Adds every hint that
+ * fires (per `repeat`), tagged with its name, as additional context. If one of them
+ * has `deny`, the tool call is refused instead, with the tagged hints as the reason.
  * Each hook keeps its own record of fired hints, so create one per session. `currentTurn`
  * returns the session's user-message count.
  */
@@ -38,7 +48,7 @@ export function createHintsHook(hints: Hint[], currentTurn: () => number): HookC
       .map(({ hint }) => hint)
     if (matched.length === 0) return {}
     for (const hint of matched) lastShownTurn.set(hint.name, turn)
-    const content = matched.map((hint) => hint.content).join('\n\n')
+    const content = matched.map(wrapHintContentInNameTag).join('\n\n')
     // The schema allows deny only on PreToolUse triggers.
     if (matched.some((hint) => hint.deny)) {
       return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: content } }

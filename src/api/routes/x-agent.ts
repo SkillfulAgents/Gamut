@@ -62,8 +62,11 @@ function getCallerSlug(c: { get: (k: 'callerSlug') => string }): string {
 // POST /api/x-agent/list - list agents visible to caller
 // ----------------------------------------------------------------------------
 
-xAgent.post('/list', async (c) => {
-  const result = await listVisibleAgents(agentXAgentCaller(getCallerSlug(c)))
+// The calling Claude session, so a review card shows in that session and its chat.
+const callerSession = { _callerSessionId: z.string().optional() }
+
+xAgent.post('/list', zValidator('json', z.object(callerSession)), async (c) => {
+  const result = await listVisibleAgents(agentXAgentCaller(getCallerSlug(c), c.req.valid('json')._callerSessionId))
   if (!result.ok) return c.json({ error: result.error }, result.status)
   return c.json(result.value)
 })
@@ -93,12 +96,13 @@ const createBodySchema = z.object({
   name: z.string().min(1),
   description: z.string().optional(),
   instructions: z.string().optional(),
+  ...callerSession,
 })
 
 xAgent.post('/create', zValidator('json', createBodySchema), async (c) => {
   const callerSlug = getCallerSlug(c)
-  const body = c.req.valid('json')
-  const policy = await checkAgentPolicy(callerSlug, 'create', null, body.name, body.name)
+  const { _callerSessionId, ...body } = c.req.valid('json')
+  const policy = await checkAgentPolicy(callerSlug, 'create', null, body.name, body.name, undefined, _callerSessionId)
   if (!policy.allowed) {
     return c.json({ error: policy.reason ?? 'Forbidden' }, 403)
   }
@@ -136,11 +140,12 @@ const getSessionsBodySchema = z.object({
   slug: z.string(),
   limit: z.number().int().min(1).max(200).optional(),
   offset: z.number().int().min(0).optional(),
+  ...callerSession,
 })
 
 xAgent.post('/get-sessions', zValidator('json', getSessionsBodySchema), async (c) => {
-  const { slug, limit = 50, offset = 0 } = c.req.valid('json')
-  const result = await getTargetSessions(agentXAgentCaller(getCallerSlug(c)), { slug, limit, offset })
+  const { slug, limit = 50, offset = 0, _callerSessionId } = c.req.valid('json')
+  const result = await getTargetSessions(agentXAgentCaller(getCallerSlug(c), _callerSessionId), { slug, limit, offset })
   if (!result.ok) return c.json({ error: result.error }, result.status)
   return c.json(result.value)
 })
@@ -157,10 +162,12 @@ const getTranscriptBodySchema = z.object({
   limit: z.number().int().min(1).max(500).optional(),
   // Default quiet: spoken turns, internals collapsed. true = today's compact view.
   fullTranscript: z.boolean().optional(),
+  ...callerSession,
 })
 
 xAgent.post('/get-transcript', zValidator('json', getTranscriptBodySchema), async (c) => {
-  const result = await getTargetTranscript(agentXAgentCaller(getCallerSlug(c)), c.req.valid('json'))
+  const { _callerSessionId, ...input } = c.req.valid('json')
+  const result = await getTargetTranscript(agentXAgentCaller(getCallerSlug(c), _callerSessionId), input)
   if (!result.ok) return c.json({ error: result.error }, result.status)
   return c.json(result.value)
 })
@@ -174,8 +181,9 @@ function attachmentDisposition(filename: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
 }
 
-xAgent.post('/download-file', zValidator('json', xAgentDownloadFileBodySchema), async (c) => {
-  const result = await openDeliveredFile(agentXAgentCaller(getCallerSlug(c)), c.req.valid('json'))
+xAgent.post('/download-file', zValidator('json', xAgentDownloadFileBodySchema.extend(callerSession)), async (c) => {
+  const { _callerSessionId, ...input } = c.req.valid('json')
+  const result = await openDeliveredFile(agentXAgentCaller(getCallerSlug(c), _callerSessionId), input)
   if (!result.ok) return c.json({ error: result.error }, result.status)
   const { body, sizeBytes, filename } = result.value
   return new Response(body, {
@@ -194,6 +202,7 @@ xAgent.post('/download-file', zValidator('json', xAgentDownloadFileBodySchema), 
 // ----------------------------------------------------------------------------
 
 const invokeBodySchema = z.object({
+  callerToolUseId: z.string().min(1).max(256).optional(),
   slug: z.string().optional(),
   prompt: z.string().min(1),
   sessionId: z.string().optional(),
@@ -202,10 +211,8 @@ const invokeBodySchema = z.object({
   model: z.string().min(1).optional(),
   effort: z.enum(EFFORT_LEVELS).optional(),
   speed: z.enum(SPEED_LEVELS).optional(),
-  // Cycle protection: container sends the calling Claude session ID so the host
-  // can reject calls from sessions that were themselves invoked by an agent
-  // (one-hop rule).
-  _callerSessionId: z.string().optional(),
+  // Also the one-hop rule: calls from sessions an agent invoked are rejected.
+  ...callerSession,
 })
 
 xAgent.post('/invoke', zValidator('json', invokeBodySchema), async (c) => {

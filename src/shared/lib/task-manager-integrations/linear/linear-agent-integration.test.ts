@@ -1,3 +1,4 @@
+// @libsql-must-pass
 import { deliveryStore } from '../../agent-integrations/delivery-store'
 vi.mock('../../services/connection-sync-service', () => ({ syncRemoteMcpAgents: vi.fn(async () => true) }))
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -24,6 +25,7 @@ vi.mock('./subscriptions', () => ({ LinearSubscriptions: class {
 import { LinearAgentIntegration } from './linear-agent-integration'
 import { createAgentIntegration, deleteAgentIntegration, getAgentIntegration } from '../../services/agent-integration-service'
 import { updateLinearConfig } from './store'
+import { IntegrationNeedsAttentionError } from '../../agent-integrations/agent-integration'
 const at = '2026-09-02T00:00:00.000Z'
 const issue = { id: 'issue', identifier: 'TES-1', title: 'Test', updatedAt: at, archivedAt: null, delegate: { id: 'app' }, state: { id: 'todo', name: 'Todo', type: 'unstarted' } }
 const comment = { id: 'reply', body: 'Please help', createdAt: at, updatedAt: at, archivedAt: null, user: { id: 'human', app: false }, parent: { id: 'root' }, issue }
@@ -60,6 +62,12 @@ beforeEach(async () => {
 })
 afterEach(async () => { await integration.disconnect(); await handle.close(); vi.useRealTimers(); vi.unstubAllGlobals() })
 async function connect() { integration.bindHost({ session: async () => undefined }); await integration.connect(); transport.ready = true; await transport.connected() }
+it('asks for a person when the authorized Linear app is no longer the one installed', async () => {
+  await updateLinearConfig(id, config => ({ ...config, identity: { ...config.identity!, appUserId: 'another-app' } }))
+  integration = new LinearAgentIntegration((await getAgentIntegration(id))!)
+  integration.bindHost({ session: async () => undefined })
+  await expect(integration.connect()).rejects.toBeInstanceOf(IntegrationNeedsAttentionError)
+})
 describe('Linear live event lifecycle', () => {
   it('does not catch up or run periodic requests on boot, while idle, or on socket reconnect', async () => {
     await connect()

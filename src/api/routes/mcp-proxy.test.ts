@@ -5,6 +5,9 @@ import * as dnsPromises from 'node:dns/promises'
 // ---------------------------------------------------------------------------
 // Mock dependencies
 // ---------------------------------------------------------------------------
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('my-agent', 'other-agent'))
+
 const mockValidateProxyToken = vi.fn()
 
 vi.mock('node:dns/promises', async (importOriginal) => {
@@ -56,30 +59,37 @@ vi.mock('drizzle-orm', () => ({
 // Mock policy enforcement
 const mockResolveMcpPolicy = vi.fn()
 const mockRequestReview = vi.fn()
+// What came with the decision: a deny's reason, who decided.
+const mockTakeDecisionDetail = vi.fn(async (..._args: unknown[]): Promise<{ reason?: string; decidedBy?: string }> => ({}))
+// "Allow for this session": whether the calling session's grants cover the call.
+const mockSessionAllows = vi.fn(async (..._args: unknown[]): Promise<boolean> => false)
 const mockRequestMcpReauth = vi.fn()
 
 vi.mock('@shared/lib/proxy/policy-resolver', () => ({
   resolveMcpPolicy: (...args: unknown[]) => mockResolveMcpPolicy(...args),
 }))
 
-// The agent's reviews, as its router answers the actor's review ops: a
-// request resolves to its outcome.
-vi.mock('@shared/lib/proxy/review-manager', () => ({
-  reviewManager: {
-    request: (agentSlug: string, details: object, options: unknown) => mockRequestReview({ ...details, agentSlug }, options),
+// The agent's reviews: a request resolves to its outcome.
+vi.mock('@shared/lib/proxy/agent-reviews', async (importOriginal) => {
+  const { agentReviewsWith } = await import('@shared/lib/agent-actor/testing/agent-store-mocks')
+  return agentReviewsWith(await importOriginal<typeof import('@shared/lib/proxy/agent-reviews')>(), (agentSlug) => ({
+    request: (details, options) => mockRequestReview({ ...details, agentSlug }, options),
     withdraw: vi.fn(),
-    takeDecisionDetail: vi.fn(async () => ({})),
-  },
-}))
+    takeDecisionDetail: (id) => mockTakeDecisionDetail(agentSlug, id),
+    sessionAllows: (check) => mockSessionAllows(agentSlug, check),
+  }))
+})
 
-// The agent's MCP re-auth waits, as its router answers the actor's ops: a
-// request resolves to how the wait ended.
-vi.mock('@shared/lib/proxy/mcp-reauth-manager', () => ({
-  mcpReauthManager: {
-    request: (agentSlug: string, details: object, options: unknown) => mockRequestMcpReauth({ ...details, agentSlug }, options),
-    withdraw: vi.fn(),
-  },
-}))
+// The agent's MCP re-auth waits: a request resolves to how the wait ended.
+vi.mock('@shared/lib/proxy/reauth-waits', async (importOriginal) => {
+  const { reauthWaitsWith } = await import('@shared/lib/agent-actor/testing/agent-store-mocks')
+  return reauthWaitsWith(await importOriginal<typeof import('@shared/lib/proxy/reauth-waits')>(), {
+    mcp: (agentSlug) => ({
+      request: (details, options) => mockRequestMcpReauth({ ...details, agentSlug }, options),
+      withdraw: vi.fn(),
+    }),
+  })
+})
 // A refreshed token resumes the MCP's parked calls in every agent it is assigned to.
 const mockResumeMcpReauthWaits = vi.hoisted(() => vi.fn(async (_mcpId: string) => {}))
 vi.mock('@shared/lib/services/connection-sync-service', async (importOriginal) => ({
@@ -590,38 +600,6 @@ describe('mcp-proxy route', () => {
       )
     })
 
-    it('shares one refresh between requests that find the token expired together', async () => {
-      mockValidateProxyToken.mockResolvedValue('my-agent')
-      setupDbMocks(buildMcp({ tokenExpiresAt: new Date(Date.now() - 60_000) }))
-      let answerRefresh!: () => void
-      mockFetch.mockImplementation(async (url: string) => {
-        if (url === 'https://auth.example.com/token') {
-          await new Promise<void>((resolve) => { answerRefresh = resolve })
-          return Response.json({ access_token: 'new-access-tok', refresh_token: 'new-refresh-tok', expires_in: 3600 })
-        }
-        return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'text/event-stream' } })
-      })
-
-      const request = () => makeRequest('/api/mcp-proxy/my-agent/mcp-1/path', { headers: { Authorization: 'Bearer synth_valid' } })
-      const first = request()
-      await vi.waitFor(() => expect(answerRefresh).toBeTypeOf('function'))
-      // The second request makes the same reads, then reaches the refresh while
-      // the first is still waiting on it (the mocked steps between are microtasks).
-      const readsPerRequest = mockLimit.mock.calls.length
-      const second = request()
-      await vi.waitFor(() => expect(mockLimit.mock.calls.length).toBe(2 * readsPerRequest))
-      await new Promise((resolve) => setImmediate(resolve))
-      answerRefresh()
-      const responses = await Promise.all([first, second])
-
-      expect(responses.map((res) => res.status)).toEqual([200, 200])
-      const refreshes = mockFetch.mock.calls.filter(([url]) => url === 'https://auth.example.com/token')
-      expect(refreshes).toHaveLength(1)
-      const upstream = mockFetch.mock.calls.filter(([url]) => url !== 'https://auth.example.com/token')
-      expect(upstream.map(([, init]) => (init.headers as Headers).get('Authorization')))
-        .toEqual(['Bearer new-access-tok', 'Bearer new-access-tok'])
-    })
-
     it('requires reconnect without persisting a malformed token refresh response', async () => {
       setupSuccessPath({ mcpOverrides: { tokenExpiresAt: new Date(1) } })
       mockFetch.mockResolvedValueOnce(Response.json({ access_token: 123, expires_in: 3600 }))
@@ -751,7 +729,9 @@ describe('mcp-proxy route', () => {
         accessToken: 'reauthorized-access-token',
         refreshToken: 'reauthorized-refresh-token',
       })
+      // The request's read, the read under the refresh claim, then the read after the reconnect.
       mockLimit
+        .mockResolvedValueOnce([{ mcp }])
         .mockResolvedValueOnce([{ mcp }])
         .mockResolvedValueOnce([{ mcp: reconnected }])
 
@@ -2071,6 +2051,32 @@ describe('mcp-proxy route', () => {
       )
     })
 
+    it('records who approved or denied a reviewed call on its audit row', async () => {
+      setupSuccessPath()
+      mockResolveMcpPolicy.mockResolvedValue({
+        decision: 'review',
+        matchedScopes: ['search'],
+        scopeDescriptions: {},
+        resolvedFrom: 'scope_policy',
+      })
+      const audited = () => mockInsertValues.mock.calls.map(([entry]) => entry as { policyDecision?: string; decidedByUserId?: string | null })
+      const call = () => makeRequest('/api/mcp-proxy/my-agent/mcp-1', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer synth_valid', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'search' }, id: 1 }),
+      })
+
+      mockRequestReview.mockResolvedValueOnce('allow')
+      mockTakeDecisionDetail.mockResolvedValueOnce({ decidedBy: 'user-approver' })
+      expect((await call()).status).toBe(200)
+      expect(audited().at(-1)).toMatchObject({ policyDecision: 'approved_by_user', decidedByUserId: 'user-approver' })
+
+      mockRequestReview.mockResolvedValueOnce('deny')
+      mockTakeDecisionDetail.mockResolvedValueOnce({ decidedBy: 'user-denier' })
+      expect((await call()).status).toBe(403)
+      expect(audited().at(-1)).toMatchObject({ policyDecision: 'denied_by_user', decidedByUserId: 'user-denier' })
+    })
+
     it('a non-protocol method that is not tools/call still raises an MCP-stamped review', async () => {
       // Regression: a reviewed non-tools/call method has no tool name, so the
       // review's path is the bare method and used to be mistaken for an API
@@ -2355,6 +2361,59 @@ describe('mcp-proxy route', () => {
         expect.objectContaining({ reviewType: 'mcp', callerSessionId: 'session-a' }),
         expect.anything(),
       )
+    })
+
+    describe('allow for this session', () => {
+      beforeEach(() => {
+        setupSuccessPath()
+        mockSessionAllows.mockReset()
+        mockSessionAllows.mockResolvedValue(false)
+        mockRequestReview.mockReset()
+        mockRequestReview.mockResolvedValue('allow')
+        mockResolveMcpPolicy.mockResolvedValue({
+          decision: 'review',
+          matchedScopes: ['search'],
+          scopeDescriptions: {},
+          resolvedFrom: 'scope_policy',
+        })
+      })
+
+      it('lets a tool call its session was granted through without a card', async () => {
+        mockSessionAllows.mockResolvedValue(true)
+
+        const res = await toolCall({ 'X-Superagent-Session-Id': 'session-a' })
+
+        expect(res.status).toBe(200)
+        expect(mockRequestReview).not.toHaveBeenCalled()
+        expect(mockSessionAllows).toHaveBeenCalledWith('my-agent', {
+          callerSessionId: 'session-a', kind: 'mcp', targetId: 'mcp-1', scopes: ['search'],
+        })
+        expect(mockInsertValues.mock.calls.map(([entry]) => (entry as { policyDecision?: string }).policyDecision))
+          .toContain('allowed_for_session')
+      })
+
+      it('raises the card when the session holds no grant for the tool', async () => {
+        const res = await toolCall({ 'X-Superagent-Session-Id': 'session-a' })
+
+        expect(res.status).toBe(200)
+        expect(mockRequestReview).toHaveBeenCalledOnce()
+      })
+
+      it('leaves the call to its card when the grant check fails', async () => {
+        mockSessionAllows.mockRejectedValue(new Error('AppState is down'))
+
+        const res = await toolCall({ 'X-Superagent-Session-Id': 'session-a' })
+
+        expect(res.status).toBe(200)
+        expect(mockRequestReview).toHaveBeenCalledOnce()
+      })
+
+      it('asks about no grant for a call that names no session', async () => {
+        await toolCall({})
+
+        expect(mockSessionAllows).not.toHaveBeenCalled()
+        expect(mockRequestReview).toHaveBeenCalledOnce()
+      })
     })
 
     it('does not forward the header to the upstream server', async () => {

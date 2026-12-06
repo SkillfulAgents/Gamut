@@ -1,3 +1,4 @@
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { MessageNotAcceptedError } from '../container/message-dispatch-error'
 /**
  * Chat integration E2E tests.
@@ -46,7 +47,7 @@ vi.mock('@shared/lib/platform-attribution', () => ({
 }))
 
 // Manager-shaped mock behind the container host — returns our mock client. The
-// actor reaches an agent's runtime through containerHost.runtime(slug), and the
+// actor gets its agent's runtime from containerHost.createRuntime(slug), and the
 // adapter forwards each runtime method here with the slug prepended.
 const containerManager = vi.hoisted(() => ({
   ensureRunning: vi.fn(),
@@ -138,7 +139,7 @@ import { createAgentIntegration, getAgentIntegration } from '@shared/lib/service
 import { listAgentIntegrationSessions } from '@shared/lib/services/agent-integration-session-service'
 import { approveChatAccess, revokeChatAccess } from '@shared/lib/services/chat-integration-access-service'
 import { MockContainerClient, UserInputRequestScenario } from '@shared/lib/container/mock-container-client'
-import { userInputRequestManager } from '@shared/lib/tools/requests/request-manager'
+import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
@@ -186,6 +187,7 @@ describe('Chat integration E2E', () => {
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
 
+    await seedAgents(testDb, 'test-agent', 'other-agent')
     // Fresh mock connector
     mockConnector = new MockChatAgentIntegration()
 

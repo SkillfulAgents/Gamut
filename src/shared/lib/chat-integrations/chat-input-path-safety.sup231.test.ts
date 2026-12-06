@@ -11,12 +11,16 @@
  * is unit-tested in `utils/path-safety.test.ts`, where the helper now lives.
  */
 
+import { vi } from 'vitest'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 
 import { ChatInputBuilder } from './chat-input'
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('sup231-agent'))
+
 const chatInput = new ChatInputBuilder(async () => undefined)
 import { getAgentWorkspaceDir } from '@shared/lib/config/data-dir'
 

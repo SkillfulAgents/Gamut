@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { taskManager } from '@shared/lib/background-work'
 import { registerTasks } from '@shared/lib/background-work/testing/register-tasks'
 import type { StopSessionOptions, StopSessionResult } from '../agent-actor/types'
-import { AgentIntegration } from './agent-integration'
+import { AgentIntegration, IntegrationNeedsAttentionError } from './agent-integration'
 import { AgentIntegrationManager } from './agent-integration-manager'
 import { AgentIntegrationRegistry } from './registry'
 import { captureException } from '../error-reporting'
@@ -61,8 +61,9 @@ vi.mock('@shared/lib/agent-actor', async () => {
   // Through the serializing transport in the transport suite, as callers reach a real actor.
   const { viaTestTransport } = await import('@shared/lib/agent-actor/testing/via-test-transport')
   return {
-  agentCatalog: { exists: async () => true },
-  agentRegistry: { get: () => viaTestTransport({
+  agents: {
+    exists: async () => true,
+    require: () => viaTestTransport({
     // The sessions of its chats run a turn whenever the test says a session is busy.
     live: async () => ({ activeSessionIds: state.activity() === 'idle' ? [] : [...state.mappings.values()].map(mapping => mapping.sessionId), awaitingSessionIds: [] }),
     container: { start: state.start },
@@ -98,7 +99,8 @@ vi.mock('@shared/lib/agent-actor', async () => {
         })
       },
     },
-  }) },
+  }),
+  },
   }
 })
 vi.mock('@shared/lib/services/agent-service', () => ({ agentExists: async () => true }))
@@ -1011,9 +1013,24 @@ it('allows explicit setup activation after pausing without reconnecting a still-
 })
 
 
+it('a resume that cannot connect leaves the row in error with the reason, not active', async () => {
+  await manager.start()
+  await manager.pauseIntegration('installation-a')
+  const status = vi.mocked(updateAgentIntegrationStatus)
+  status.mockImplementation(async (id, next, message) => { Object.assign(state.rows.find(row => row.id === id)!, { status: next, errorMessage: message ?? null }); return true })
+  const connecting = vi.spyOn(adapter, 'connect').mockRejectedValue(new IntegrationNeedsAttentionError('Telegram rejected the bot token: Unauthorized'))
+  try {
+    await expect(manager.resumeIntegration('installation-a')).rejects.toThrow('Unauthorized')
+    expect(state.rows[0]).toMatchObject({ status: 'error', errorMessage: 'Telegram rejected the bot token: Unauthorized' })
+  } finally {
+    status.mockReset()
+    connecting.mockRestore()
+  }
+})
+
 it('auto-pause refreshes the MCP environment after the paused status is persisted', async () => {
   (adapter.definition.capabilities as string[]).push('mcp')
-  const connecting = vi.spyOn(adapter, 'connect').mockRejectedValue(new Error('upstream unavailable'))
+  const connecting = vi.spyOn(adapter, 'connect').mockRejectedValue(new IntegrationNeedsAttentionError('Finish authorizing the app'))
   const status = vi.mocked(updateAgentIntegrationStatus)
   status.mockImplementation(async (id, next) => {
     state.rows.find(row => row.id === id)!.status = next
@@ -1024,20 +1041,21 @@ it('auto-pause refreshes the MCP environment after the paused status is persiste
     projectedStatuses.push(state.rows[0].status)
     return true
   })
-  const health = manager as unknown as { runHealthChecks(): Promise<void> }
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
     await manager.start()
-    for (let attempt = 0; attempt < 14; attempt++) await health.runHealthChecks()
     expect(projectedStatuses).toEqual([])
-    await health.runHealthChecks()
+    await vi.advanceTimersByTimeAsync(30_000)
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r))
     expect(state.rows[0].status).toBe('paused')
     expect(projectedStatuses).toEqual(['paused'])
     expect(state.syncMcp).toHaveBeenCalledExactlyOnceWith(['installation-a'])
     const attempts = connecting.mock.calls.length
-    await health.runHealthChecks()
+    await vi.advanceTimersByTimeAsync(15 * 60 * 1000)
     expect(connecting).toHaveBeenCalledTimes(attempts)
     expect(projectedStatuses).toEqual(['paused'])
   } finally {
+    vi.useRealTimers()
     connecting.mockRestore()
     status.mockReset()
     state.syncMcp.mockReset().mockResolvedValue(true)

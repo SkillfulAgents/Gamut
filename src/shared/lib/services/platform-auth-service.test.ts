@@ -16,10 +16,12 @@ import {
 // Skillset reconciliation walks the agents this suite writes to the temp data
 // dir; those directories are the agents that exist.
 vi.mock('@shared/lib/agent-actor/agent-catalog', async () => {
+  const { agentFixture } = await import('@shared/lib/agent-actor/testing/agent-fixture')
   const { directoryExists, getAgentDir, getAgentsDir, listDirectories } = await import('@shared/lib/utils/file-storage')
   return {
-    agentCatalog: {
-      list: () => listDirectories(getAgentsDir()),
+    agents: {
+      list: async () => (await listDirectories(getAgentsDir())).map(agentFixture),
+      require: async (slug: string) => agentFixture(slug),
       exists: (slug: string) => directoryExists(getAgentDir(slug)),
     },
     identityFromInstructions: () => ({}),
@@ -29,11 +31,16 @@ vi.mock('@shared/lib/agent-actor/agent-catalog', async () => {
 // A token change reaches the host through `@shared/lib/agent-actor`, which
 // re-exports the container-host singleton and runs the real agent registry
 // against it.
-const mockMarkAgentsStale = vi.fn()
+const mockMarkRunningAgentsStale = vi.fn()
 vi.mock('@shared/lib/container/container-host', async () => {
   const { hostFromManagerMock } = await import('@shared/lib/agent-actor/testing/host-from-manager-mock')
-  return { containerHost: hostFromManagerMock({ markAgentsStale: mockMarkAgentsStale }) }
+  return { containerHost: hostFromManagerMock({}) }
 })
+vi.mock('@shared/lib/agent-actor/all-agents', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/lib/agent-actor/all-agents')>()),
+  markRunningAgentsStale: async (...args: unknown[]) => mockMarkRunningAgentsStale(...args),
+}))
+
 
 const mockEnsureManagedPlatformConnection = vi.fn(async () => {})
 vi.mock('@shared/lib/llm-provider/connection-settings', () => ({
@@ -985,24 +992,24 @@ describe('platform-auth-service', () => {
 
   describe('stale agents on token change', () => {
     beforeEach(() => {
-      mockMarkAgentsStale.mockClear()
+      mockMarkRunningAgentsStale.mockClear()
     })
 
     it('marks running agents stale when the saved token differs from the stored one', async () => {
       await savePlatformAuth('local', { token: 'plat_first_token_00000000000000000', orgId: 'org_x' })
-      expect(mockMarkAgentsStale).toHaveBeenCalledTimes(1)
+      expect(mockMarkRunningAgentsStale).toHaveBeenCalledTimes(1)
 
       await savePlatformAuth('local', { token: 'plat_second_token_1111111111111111', orgId: 'org_x' })
-      expect(mockMarkAgentsStale).toHaveBeenCalledTimes(2)
+      expect(mockMarkRunningAgentsStale).toHaveBeenCalledTimes(2)
     })
 
     it('does not mark agents stale on a same-token metadata re-save', async () => {
       await savePlatformAuth('local', { token: 'plat_first_token_00000000000000000', orgId: 'org_x', role: 'owner' })
-      mockMarkAgentsStale.mockClear()
+      mockMarkRunningAgentsStale.mockClear()
 
       // The refreshStoredPlatformAccount path: same token, new metadata.
       await savePlatformAuth('local', { token: 'plat_first_token_00000000000000000', orgId: 'org_x', role: 'admin' })
-      expect(mockMarkAgentsStale).not.toHaveBeenCalled()
+      expect(mockMarkRunningAgentsStale).not.toHaveBeenCalled()
     })
   })
 

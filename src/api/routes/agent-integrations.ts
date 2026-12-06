@@ -437,8 +437,8 @@ agentIntegrationsRouter.patch('/:integrationId', IntegrationAgentRole('user'), R
       await agentIntegrationManager.pauseIntegration(id)
     } else if (status === 'active') {
       await agentIntegrationManager.resumeIntegration(id)
-    } else if ((config !== undefined || settingsChange?.reconnect) && status !== 'paused') {
-      // Config changed while active — reconnect to pick up new credentials
+    } else if ((config !== undefined || settingsChange?.reconnect) && provisionedAppOf(integration.config)?.installed !== false) {
+      // A provisioned app receives its credentials at installation. Until then, only save its settings.
       await agentIntegrationManager.removeIntegration(id)
       if (integration.status !== 'paused') {
         try {
@@ -586,7 +586,7 @@ agentIntegrationsRouter.get('/:integrationId/sessions', IntegrationAgentRole('vi
   try {
     const id = c.req.param('integrationId')
     const sessions = await listAgentIntegrationSessions(id)
-    return c.json(sessions)
+    return c.json(sessions.map(({ providerData: _providerData, ...session }) => session))
   } catch (error) {
     console.error('Failed to list agent integration sessions:', error)
     captureException(error, { tags: { ...SENTRY_TAGS, operation: 'list-sessions' }, extra: { integrationId: c.req.param('integrationId') } })

@@ -107,7 +107,7 @@ vi.mock('@shared/lib/config/settings', () => ({
 }))
 
 const mockHasRunningAgents = vi.fn()
-const mockGetRunningAgentIds = vi.fn()
+const mockRunningAgentSlugs = vi.fn()
 const mockClearClients = vi.fn()
 const mockEnsureImageReady = vi.fn()
 const mockGetReadiness = vi.fn()
@@ -115,23 +115,27 @@ const mockResetReadiness = vi.fn()
 const mockMarkRuntimeUnavailable = vi.fn()
 const mockUpdateStartProgress = vi.fn()
 
+// What the route asks of every agent at once (is anything running, which ones).
+vi.mock('@shared/lib/agent-actor/all-agents', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/lib/agent-actor/all-agents')>()),
+  hasRunningAgents: async (...args: unknown[]) => mockHasRunningAgents(...args),
+  runningAgentSlugs: async (...args: unknown[]) => mockRunningAgentSlugs(...args),
+}))
+
 // The route reaches the host through `@shared/lib/agent-actor`, which re-exports
 // the container-host singleton and runs the real agent registry against it;
-// `agentRegistry.evictAll()` lands on the host's `clearRuntimes`, which the
-// adapter maps onto `clearClients`.
+// a runner change lands on the host's `clearRuntimes`, which the adapter maps
+// onto `clearClients`.
 vi.mock('@shared/lib/container/container-host', async () => {
   const { hostFromManagerMock } = await import('@shared/lib/agent-actor/testing/host-from-manager-mock')
   return {
     containerHost: hostFromManagerMock({
-      hasRunningAgents: (...args: unknown[]) => mockHasRunningAgents(...args),
-      getRunningAgentIds: (...args: unknown[]) => mockGetRunningAgentIds(...args),
       clearClients: (...args: unknown[]) => mockClearClients(...args),
       ensureImageReady: (...args: unknown[]) => mockEnsureImageReady(...args),
       getReadiness: (...args: unknown[]) => mockGetReadiness(...args),
       resetReadiness: (...args: unknown[]) => mockResetReadiness(...args),
       markRuntimeUnavailable: (...args: unknown[]) => mockMarkRuntimeUnavailable(...args),
       updateStartProgress: (...args: unknown[]) => mockUpdateStartProgress(...args),
-      stopAll: vi.fn(),
     }),
   }
 })
@@ -318,7 +322,7 @@ function setupDefaults() {
     return s
   })
   mockHasRunningAgents.mockReturnValue(false)
-  mockGetRunningAgentIds.mockResolvedValue([])
+  mockRunningAgentSlugs.mockResolvedValue([])
   mockCheckAllRunnersAvailability.mockResolvedValue([])
   mockGetAnthropicApiKeyStatus.mockReturnValue({ isConfigured: true, source: 'settings' })
   mockGetComposioApiKeyStatus.mockReturnValue({ isConfigured: false, source: 'none' })
@@ -370,8 +374,8 @@ describe('settings route', () => {
     app = createApp()
   })
 
-  async function putSettings(body: Record<string, unknown>): Promise<Response> {
-    return app.request('http://localhost/api/settings', {
+  async function putSettings(body: Record<string, unknown>, path = '/api/settings'): Promise<Response> {
+    return app.request(path, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -928,24 +932,24 @@ describe('settings route', () => {
   // =========================================================================
   describe('cannot change runner while agents running', () => {
     it('returns 409 when changing containerRunner while agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
-      mockGetRunningAgentIds.mockResolvedValue(['agent-1', 'agent-2'])
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1', 'agent-2'])
 
       const res = await putSettings({
         container: { containerRunner: 'podman' },
-      })
+      }, '/api/settings?runningAgents=omit')
 
       expect(res.status).toBe(409)
       const body = await res.json()
       expect(body.error).toContain('Cannot change container runner')
       expect(body.runningAgents).toEqual(['agent-1', 'agent-2'])
+      expect(mockRunningAgentSlugs).toHaveBeenCalledOnce()
+      expect(mockHasRunningAgents).not.toHaveBeenCalled()
       // updateSettings should NOT have been called
       expect(mockUpdateSettings).not.toHaveBeenCalled()
     })
 
     it('returns 409 when changing resourceLimits while agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
-      mockGetRunningAgentIds.mockResolvedValue(['agent-1'])
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       const res = await putSettings({
         container: { resourceLimits: { cpu: 8, memory: '16g' } },
@@ -956,8 +960,6 @@ describe('settings route', () => {
     })
 
     it('allows changing containerRunner when no agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(false)
-
       const res = await putSettings({
         container: { containerRunner: 'podman' },
       })
@@ -967,7 +969,7 @@ describe('settings route', () => {
     })
 
     it('allows changing same containerRunner value while agents running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       // Setting the same value as current should be allowed
       const res = await putSettings({
@@ -979,7 +981,7 @@ describe('settings route', () => {
     })
 
     it('allows a partial resource-limit patch whose merged result is unchanged', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       const res = await putSettings({
         container: { resourceLimits: { cpu: 2 } },
@@ -990,14 +992,34 @@ describe('settings route', () => {
     })
 
     it('allows changing non-restricted settings while agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       const res = await putSettings({
         container: { agentImage: 'new-image:v2' },
-      })
+      }, '/api/settings?runningAgents=omit')
 
       expect(res.status).toBe(200)
-      expect(mockUpdateSettings).toHaveBeenCalledOnce()
+      expect(await res.json()).not.toHaveProperty('hasRunningAgents')
+      expect(mockRunningAgentSlugs).not.toHaveBeenCalled()
+      expect(mockHasRunningAgents).not.toHaveBeenCalled()
+    })
+
+    it('skips the fleet check for the settings poll', async () => {
+      const res = await app.request('/api/settings?runningAgents=omit')
+      expect(res.status).toBe(200)
+      expect(await res.json()).not.toHaveProperty('hasRunningAgents')
+      expect(mockRunningAgentSlugs).not.toHaveBeenCalled()
+      expect(mockHasRunningAgents).not.toHaveBeenCalled()
+    })
+
+    it('asks the actors on each Runtime tab check without reading settings', async () => {
+      for (const running of [true, false]) {
+        mockHasRunningAgents.mockResolvedValueOnce(running)
+        const res = await app.request('/api/settings?runningAgents=only')
+        expect(await res.json()).toEqual({ hasRunningAgents: running })
+      }
+      expect(mockHasRunningAgents).toHaveBeenCalledTimes(2)
+      expect(mockGetSettings).not.toHaveBeenCalled()
     })
   })
 
@@ -1154,6 +1176,16 @@ describe('settings route', () => {
         agentModel: 'claude-sonnet-4-20250514',
         browserModel: 'claude-3-haiku',
       })
+    })
+
+    it('clears an agent limit sent as null and keeps the others', async () => {
+      const res = await putSettings({
+        agentLimits: { maxTurns: null, maxBudgetUsd: 50 },
+      })
+
+      expect(res.status).toBe(200)
+      const saved = mockUpdateSettings.mock.calls[0][0]
+      expect(saved.agentLimits).toEqual({ maxBudgetUsd: 50 })
     })
 
     it('merges partial agentLimits with existing', async () => {

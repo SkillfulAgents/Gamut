@@ -1,12 +1,20 @@
 import { ArrowDownToLine, ChevronRight } from 'lucide-react'
 import { buttonVariants } from './button'
 import { FileIconTile } from './file-icon-tile'
-import { useFilePreview } from '@renderer/context/file-preview-context'
+import { useAgentFileOpener } from '@renderer/context/agent-file-opener-context'
 import { openableProps } from '@renderer/lib/openable'
-import { MAX_ZIP_BYTES } from '@renderer/lib/file-types'
+import { MAX_OFFICE_BYTES, MAX_ZIP_BYTES, type PreviewKind } from '@renderer/lib/file-types'
 import { describeWorkspaceFile } from '@renderer/lib/workspace-file'
 import { cn } from '@shared/lib/utils/cn'
 import { formatFileSize } from '@shared/lib/utils/format-file-size'
+
+// Key by the drawer's resolved renderer so unsupported formats keep their download action.
+const previewSizeLimits: Partial<Record<PreviewKind, number>> = {
+  archive: MAX_ZIP_BYTES,
+  xlsx: MAX_OFFICE_BYTES,
+  pptx: MAX_OFFICE_BYTES,
+  docx: MAX_OFFICE_BYTES,
+}
 
 interface FileDeliveryRowProps {
   filePath: string
@@ -23,25 +31,27 @@ interface FileDeliveryRowProps {
  *
  * The whole row opens the preview drawer. What sits at its right end says what
  * that will get you: a chevron when the drawer can render the file, pointing at
- * the panel it opens, and a Download button when it cannot, since for a .xlsx or
- * a .pptx saving it is the only thing the user can do with it. Files that preview
+ * the panel it opens, and a Download button when it cannot, since for a .xls or
+ * a .ppt saving it is the only thing the user can do with it. Files that preview
  * can still be downloaded from inside the drawer.
  */
 export function FileDeliveryRow({ filePath, agentSlug, description, sizeBytes, className }: FileDeliveryRowProps) {
-  const { openFile } = useFilePreview()
+  const opener = useAgentFileOpener()
   const file = describeWorkspaceFile(filePath, agentSlug)
   const detail = description?.trim() || (file.relativePath !== file.name ? file.relativePath : null)
   const metadata = [detail, sizeBytes !== undefined ? formatFileSize(sizeBytes) : null].filter(Boolean)
   // Past the limit the drawer only says so, so the row keeps the one-click download.
-  const previewable = file.previewable && !(file.preview === 'archive' && (sizeBytes ?? 0) > MAX_ZIP_BYTES)
+  const limit = file.preview && previewSizeLimits[file.preview]
+  const exceedsLimit = limit != null && sizeBytes !== undefined && sizeBytes > limit
+  const previewable = !!opener && file.previewable && !exceedsLimit
 
   return (
     <div
-      {...openableProps(() => openFile(file.path, file.agentSlug, description))}
+      {...(opener && openableProps(() => opener.openFile(file.path, file.agentSlug, description)))}
       className={cn(
         // The row is the size container the Download label collapses on.
-        'group flex w-full items-center gap-3 rounded-card border bg-background px-3 py-2 text-left cursor-pointer [container-type:inline-size]',
-        'hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors',
+        'group flex w-full items-center gap-3 rounded-card border bg-background px-3 py-2 text-left [container-type:inline-size]',
+        opener && 'cursor-pointer hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors',
         className,
       )}
       data-testid="file-delivery-row"
@@ -57,9 +67,9 @@ export function FileDeliveryRow({ filePath, agentSlug, description, sizeBytes, c
           </div>
         )}
       </div>
-      {previewable || !file.downloadUrl ? (
+      {(previewable || !file.downloadUrl) && opener ? (
         <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" aria-hidden="true" />
-      ) : (
+      ) : file.downloadUrl && (
         <a
           href={file.downloadUrl}
           target="_blank"

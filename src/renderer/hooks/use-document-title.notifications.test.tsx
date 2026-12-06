@@ -27,6 +27,7 @@ vi.mock('@renderer/router/use-route-location', () => ({
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
+  useRouter: () => ({ history: { canGoBack: () => false, back: vi.fn() } }),
   useSearch: () => ({}),
   useRouterState: <T,>(options: {
     select: (state: { matches: Array<{ params: object; fullPath: string }> }) => T
@@ -38,6 +39,7 @@ vi.mock('@renderer/hooks/use-message-stream', () => ({
 }))
 vi.mock('@renderer/context/pending-messages-context', () => ({
   usePendingMessages: () => ({ getPendingMessages: () => [] }),
+  useStreamContextUsage: () => null,
 }))
 vi.mock('@renderer/context/user-context', () => ({
   useUser: () => ({ canUseAgent: () => true }),

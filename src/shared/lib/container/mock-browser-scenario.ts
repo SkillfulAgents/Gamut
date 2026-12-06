@@ -88,7 +88,7 @@ export class BrowserScenario implements MockScenario {
     const httpServer = http.createServer((req, res) => {
       if (req.url === '/browser/status') {
         res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ active: true, sessionId }))
+        res.end(JSON.stringify({ active: true, sessionIds: [sessionId] }))
         return
       }
       res.writeHead(404)
@@ -254,24 +254,17 @@ export class BrowserScenario implements MockScenario {
       }
     })
 
-    // 10. Update the runtime's cached status to point to the mock WS server's port.
-    //     browser-stream-proxy reads the cached status to know where to connect.
-    //     Dynamic import to avoid a circular dependency (mock-container-client ← client-factory ← container-host).
-    const { containerHost } = await import('./container-host')
-    const agentId = client.getAgentId()
-    containerHost.runtime(agentId).updateCachedStatus('running', mockPort)
+    // 10. Publish the session and its WebSocket endpoint together before announcing the browser.
+    client.setActiveBrowserSession({ sessionId, port: mockPort })
 
-    // 11. Track active browser on the mock client (for /browser/status responses)
-    client.setActiveBrowserSession(sessionId)
-
-    // 12. Write user message to JSONL
+    // 11. Write user message to JSONL
     client.writeJsonlEntry(sessionId, {
       type: 'user',
       message: { content: `browse ${url}` },
       timestamp: new Date().toISOString(),
     })
 
-    // 13. Emit browser_active via SSE so the frontend shows BrowserPreview
+    // 12. Emit browser_active via SSE so the frontend shows BrowserPreview
     client.emitStreamMessage(sessionId, {
       type: 'browser_active',
       content: { type: 'browser_active', active: true, sessionId },

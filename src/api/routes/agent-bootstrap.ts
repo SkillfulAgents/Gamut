@@ -5,7 +5,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { validateProxyToken } from '@shared/lib/proxy/token-store'
 import { readBootstrapEnv } from '@shared/lib/container/agent-bootstrap-env-store'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { widgetSnapshotReadyEventSchema } from '@shared/lib/widgets/widget-schema'
 import { captureException } from '@shared/lib/error-reporting'
@@ -162,7 +162,7 @@ agentBootstrap.post('/:agentSlug/events/undelivered-turn', async (c) => {
   const containerRunner = (await getSettings()).container?.containerRunner ?? 'unknown'
   // Only a host that still shows the turn as working on a socket it thinks is
   // open is stuck; anything else already settled or detached on purpose.
-  const live = await agentRegistry.get(agentSlug).sessions.live(report.sessionId)
+  const live = await (await agents.require(agentSlug)).sessions.live(report.sessionId)
   const hostStuck = live.isActive && live.streamAttached
   console.warn(
     `[AgentBootstrap] Session ${report.sessionId} (${agentSlug}) ended a turn with no stream subscriber ` +

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import type { HostToolRequest, HostToolResult } from '@shared/lib/agent-actor/host-port'
 import { isOwnOrigin } from '@shared/lib/auth/own-origin'
 import { fieldsWentIn, fillLoginInContainer, noteUsername } from './login-host'
@@ -72,7 +72,7 @@ export async function addSignInMethod(request: HostToolRequest): Promise<HostToo
   // The container's tool checks these first; a call that got past it ends here.
   if (input.method === 'authenticator_app' && !input.code_field) return refused('map the field for the code that confirms the app (code_field: its ref)')
   if (input.method === 'none' && !input.reason) return refused('say why no method can be added (reason)')
-  const container = agentRegistry.get(agentSlug).container
+  const container = (await agents.require(agentSlug)).container
   const post = (path: string, body: Record<string, unknown>) => container.fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -145,7 +145,7 @@ export async function addSignInMethod(request: HostToolRequest): Promise<HostToo
     { ...(shown ? { username: shown } : {}), site: account.site, source: 'vault', saved: false, held: [] },
     { answer: false },
   )
-  if (!filled.ok) return refused(filled.browserClosed ? 'the browser was closed' : filled.error)
+  if (!filled.ok) return refused(filled.reason === 'browser_closed' ? 'the browser was closed' : filled.error)
   const report = filled.result.report
   if (!report) return refused('the browser did not say what the fill did')
   if (!fieldsWentIn(filled.result, 1)[0]) return resolved({ type: 'authenticator_not_added', site: account.site, username: account.username, report })

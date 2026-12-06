@@ -7,6 +7,7 @@ import { Label } from '@renderer/components/ui/label'
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { VolumeVisibilityLabel, VolumeVisibilitySelect } from './volume-visibility-select'
 import type { VolumeDetails } from './volume-details-schema'
+import type { VolumeSetupProps } from './volume-setup'
 
 export function VolumeSetupHeader({ title, description, Logo, steps, step }: {
   title: string; description: string; Logo: ComponentType<{ className?: string }>; steps: string[]; step: number
@@ -31,7 +32,13 @@ export function VolumeSetupHeader({ title, description, Logo, steps, step }: {
 export const VolumeEveryoneOnlyContext = createContext(false)
 
 /**
- * A host that names the drive itself (Team Brain's set-up) says what the set-up is after instead: a folder that is
+ * A host that saves the drive itself (Team Brain's set-up) names it, so no set-up asks for a name, and it brings its
+ * own Gamut drive screen, which says which drive to use or what to name a new one instead of making it.
+ */
+export const VolumeHostedSetupContext = createContext<{ GamutDriveScreen: ComponentType<VolumeSetupProps> } | null>(null)
+
+/**
+ * A host that names the drive itself (Team Brain's set-up) also says what the set-up is after: a folder that is
  * there already ('existing'), or a new one for the set-up to make ('new'). Either way the drive's own Name field is
  * left out, so the only name asked for is the new folder's; a source with nothing to make sets up as it always does.
  */
@@ -51,7 +58,9 @@ export function VolumeDetailsFields({ value, onChange, disabled, isGlobal = fals
 }) {
   const { isAuthMode, isAdmin } = useUser()
   const everyoneOnly = useContext(VolumeEveryoneOnlyContext)
-  const hostNamesDrive = useContext(VolumeSetupFolderContext) !== null
+  const hosted = useContext(VolumeHostedSetupContext) !== null
+  const folderMode = useContext(VolumeSetupFolderContext)
+  const hostNamesDrive = hosted || folderMode !== null
   return <>
     {!hostNamesDrive && <div className="space-y-2">
       <Label htmlFor="volume-name">Name</Label>

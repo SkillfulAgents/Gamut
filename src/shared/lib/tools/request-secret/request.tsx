@@ -10,6 +10,7 @@ import { DeclineButton } from '../requests/decline-button'
 import { RequestItemShell } from '../requests/request-item-shell'
 import { RequestItemActions } from '../requests/request-item-actions'
 import { cn } from '@shared/lib/utils/cn'
+import { secretNameError } from '@shared/lib/container/reserved-env-vars'
 
 interface SecretRequestItemProps {
   toolUseId: string
@@ -42,6 +43,7 @@ export function SecretRequestItem({
   const [value, setValue] = useState('')
   const [showValue, setShowValue] = useState(false)
   const { status, error, submit } = useRequestHandler(onComplete)
+  const nameError = secretNameError(secretName)
 
   const postSecret = async (body: Record<string, unknown>) => {
     const response = await apiFetch(`/api/agents/${agentSlug}/sessions/${sessionId}/provide-secret`, {
@@ -62,7 +64,7 @@ export function SecretRequestItem({
 
   const handleDecline = (reason?: string) => {
     submit(
-      () => postSecret({ decline: true, declineReason: reason || 'User declined to provide the secret' }),
+      () => postSecret({ decline: true, declineReason: [nameError, reason].filter(Boolean).join('. ') || 'User declined to provide the secret' }),
       'declined',
     )
   }
@@ -119,14 +121,14 @@ export function SecretRequestItem({
   return (
     <RequestItemShell
       title={formatSecretReason(secretName, reason ?? '')}
-      subtitle="Your secret will be stored securely and available for future sessions."
+      subtitle={nameError ? undefined : 'Your secret will be stored securely and available for future sessions.'}
       theme="orange"
       sessionId={sessionId}
       agentSlug={agentSlug}
       completed={completedConfig}
       readOnly={readOnlyConfig}
       waitingText="Waiting for response"
-      error={error}
+      error={error || nameError}
       data-testid={isCompleted ? 'secret-request-completed' : 'secret-request'}
       data-status={isCompleted ? status : undefined}
       data-secret-name={!isCompleted && !readOnly ? secretName : undefined}
@@ -142,7 +144,7 @@ export function SecretRequestItem({
               placeholder={`Paste ${secretName}`}
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              disabled={status === 'submitting'}
+              disabled={status === 'submitting' || !!nameError}
               className="pr-10 bg-white border-border"
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && value.trim()) {
@@ -175,7 +177,7 @@ export function SecretRequestItem({
               <Button
                 type="button"
                 onClick={handleFetchForMe}
-                disabled={status === 'submitting'}
+                disabled={status === 'submitting' || !!nameError}
                 variant="outline"
                 size="xs"
                 className="border-border text-muted-foreground hover:bg-muted hover:text-foreground"

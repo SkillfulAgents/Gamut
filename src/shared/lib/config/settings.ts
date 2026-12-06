@@ -19,6 +19,7 @@ import {
 import { InvalidAppRecordError } from '@shared/lib/app-records/errors'
 import { SETTINGS_RECORD_KEY } from '@shared/lib/app-records/record-schemas'
 import { globalInstructionsSchema } from './global-instructions-schema'
+import { mcpServerSettingsSchema, type McpServerSettings } from '../mcp-server/mcp-server-settings-schema'
 import { requestScopedSettings, settingsWritten } from './settings-request-memo'
 import { readyTeamBrain, teamBrainStoredSchema, type TeamBrainRecord, type TeamBrainStored } from './team-brain-schema'
 import { coerceApiTarget, type ApiTarget } from '@shared/lib/api-target'
@@ -83,6 +84,7 @@ export interface ApiKeySettings {
   nangoSecretKey?: string
   accountProviderUserId?: string
   exaApiKey?: string
+  ydcApiKey?: string
 }
 
 export type { VoiceProvider } from '../voice/provider-types'
@@ -97,7 +99,6 @@ export interface NotificationSettings {
   enabled: boolean
   sessionComplete: boolean
   sessionWaiting: boolean
-  sessionScheduled: boolean
   platformNotification?: boolean
   notifyWhenUnfocused?: boolean
 }
@@ -368,6 +369,8 @@ export interface AppSettings {
   globalInstructions?: string
   /** The workspace's one Team Brain (team-brain experiment), or its set-up in progress. Written by the Team Brain set-up routes. */
   teamBrain?: TeamBrainStored
+  /** The `/mcp` endpoint's admin switch; absent = the mode's default (`mcp-server/mcp-server-settings.ts`). */
+  mcpServer?: McpServerSettings
   /**
    * Desktop-only: whether the UI drives this machine or the org's cloud
    * workspace. Main-owned rather than per-renderer so the main window and the
@@ -418,7 +421,8 @@ export interface GlobalSettingsResponse {
   hostTotalMemoryBytes?: number
   container: ContainerSettings
   app: AppPreferencesResponse
-  hasRunningAgents: boolean
+  /** Omitted when the caller skips the fleet check. */
+  hasRunningAgents?: boolean
   runnerAvailability: RunnerAvailability[]
   llmProvider: LlmProviderId
   modelCatalog?: ModelCatalogSettings
@@ -442,6 +446,7 @@ export interface GlobalSettingsResponse {
     deepgram: ApiKeyStatus
     openai: ApiKeyStatus
     exa: ApiKeyStatus
+    youcom: ApiKeyStatus
   }
   composioUserId?: string
   /** Saved generic-provider endpoint. Not a secret — echoed so the Settings UI can display/edit it. */
@@ -517,7 +522,6 @@ const DEFAULT_SETTINGS: AppSettings = {
       enabled: true,
       sessionComplete: true,
       sessionWaiting: true,
-      sessionScheduled: true,
     },
   },
   models: {
@@ -704,6 +708,13 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
       const parsed = teamBrainStoredSchema.safeParse(loaded.teamBrain)
       if (parsed.success) return parsed.data
       console.warn('Invalid teamBrain in settings; ignoring it')
+      return undefined
+    })(),
+    mcpServer: (() => {
+      if (loaded.mcpServer === undefined) return undefined
+      const parsed = mcpServerSettingsSchema.safeParse(loaded.mcpServer)
+      if (parsed.success) return parsed.data
+      console.warn('Invalid mcpServer in settings; ignoring it')
       return undefined
     })(),
   }

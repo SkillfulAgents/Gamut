@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent'))
+
 const { request, requireAccount } = vi.hoisted(() => ({ request: vi.fn(), requireAccount: vi.fn() }))
 vi.mock('./dropbox-client', () => ({
   dropboxRequest: request, requireDropboxAccount: requireAccount,

@@ -25,7 +25,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 const hoisted = vi.hoisted(() => ({
   receivers: [] as Array<{ opts: Record<string, unknown>; client: unknown }>,
   apps: [] as Array<{ opts: Record<string, unknown> }>,
-  failNextClientStart: false,
+  failNextClientStart: false as boolean | Error,
+  failNextAuthTest: null as Error | null,
   // When true, client.start() parks until the pushed deferred is resolved —
   // simulates apps.connections.open hanging while a disconnect() races it.
   deferClientStart: false,
@@ -38,8 +39,9 @@ vi.mock('@slack/bolt', async () => {
   class FakeClient extends EventEmitter {
     start = vi.fn(async () => {
       if (hoisted.failNextClientStart) {
+        const failure = hoisted.failNextClientStart
         hoisted.failNextClientStart = false
-        throw new Error('simulated start failure')
+        throw failure instanceof Error ? failure : new Error('simulated start failure')
       }
       if (hoisted.deferClientStart) {
         await new Promise<void>((resolve, reject) => {
@@ -70,7 +72,12 @@ vi.mock('@slack/bolt', async () => {
     opts: Record<string, unknown>
     receiver: SocketModeReceiver
     client = {
-      auth: { test: vi.fn(async () => ({ ok: true, user_id: 'U-bot', user: 'bot', team: 'T-test' })) },
+      auth: { test: vi.fn(async () => {
+        const failure = hoisted.failNextAuthTest
+        hoisted.failNextAuthTest = null
+        if (failure) throw failure
+        return { ok: true, user_id: 'U-bot', user: 'bot', team: 'T-test' }
+      }) },
     }
     constructor(opts: Record<string, unknown>) {
       this.opts = opts
@@ -93,6 +100,7 @@ vi.mock('@shared/lib/error-reporting', () => ({
   addErrorBreadcrumb: vi.fn(),
 }))
 
+import { IntegrationNeedsAttentionError } from '../agent-integrations/agent-integration'
 import { SlackConnector } from './slack-connector'
 
 interface FakeClientHandle {
@@ -229,7 +237,9 @@ describe('SlackConnector socket lifecycle', () => {
     hoisted.failNextClientStart = true
     const connector = makeConnector()
 
-    await expect(connector.connect()).rejects.toThrow('Slack Socket Mode failed to start')
+    const failed = connector.connect()
+    await expect(failed).rejects.toThrow('Slack Socket Mode failed to start')
+    await expect(failed).rejects.not.toBeInstanceOf(IntegrationNeedsAttentionError)
 
     // The manager discarded this connector; a late 'disconnected' from the
     // half-open socket must not start a zombie loop on it.
@@ -238,6 +248,20 @@ describe('SlackConnector socket lifecycle', () => {
     client.emit('disconnected')
     await vi.advanceTimersByTimeAsync(120_000)
     expect(client.start).not.toHaveBeenCalled()
+  })
+
+  it('a connect refused for revoked credentials asks for a person', async () => {
+    hoisted.failNextAuthTest = unrecoverableAuthError()
+    await expect(makeConnector().connect()).rejects.toBeInstanceOf(IntegrationNeedsAttentionError)
+    hoisted.failNextClientStart = unrecoverableAuthError()
+    await expect(makeConnector().connect()).rejects.toBeInstanceOf(IntegrationNeedsAttentionError)
+  })
+
+  it('a bot token check that times out stays retryable', async () => {
+    hoisted.failNextAuthTest = new Error('A request error occurred: timeout of 30000ms exceeded')
+    const failed = makeConnector().connect()
+    await expect(failed).rejects.toThrow('Slack bot token invalid')
+    await expect(failed).rejects.not.toBeInstanceOf(IntegrationNeedsAttentionError)
   })
 
   it('stops the loop and surfaces onError for an unrecoverable auth error', async () => {

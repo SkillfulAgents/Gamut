@@ -3,7 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { ConversationHistorySection } from './conversation-history-section'
 import { makeChatIntegration, makeSession, makeAccess } from './test-factories'
-import type { AgentIntegrationSession, ChatIntegrationAccess } from '@shared/lib/db/schema'
+import type { ChatIntegrationAccess } from '@shared/lib/db/schema'
+import type { PublicIntegrationSession as AgentIntegrationSession } from '@shared/lib/agent-integrations/public'
 
 vi.mock('@renderer/components/messages/session-thread', () => ({
   SessionThread: (p: any) => <div data-testid="session-thread">{p.sessionId}</div>,
@@ -83,6 +84,17 @@ describe('ConversationHistorySection (inbox)', () => {
     expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Block' })).not.toBeInTheDocument()
+  })
+
+  it('opens Teams sessions without showing historical approval requests to the owner', () => {
+    const externalChatId = 'teams:channel:MTkudGVhbXM'
+    h.access = [makeAccess({ externalChatId, chatType: 'group', status: 'pending', firstUserName: 'Maya Chen' })]
+    const session = makeSession({ externalChatId, sessionId: 'teams-session', displayName: 'Release validation' })
+    render(<ConversationHistorySection {...base} integration={makeChatIntegration({ provider: 'teams' })} providerName="Teams" sessions={[session]} routeSessionId={null} />)
+    fireEvent.click(screen.getByText('Release validation'))
+    expect(base.onSelectWindow).toHaveBeenCalledWith('teams-session')
+    expect(screen.queryByText('Blocked')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
   })
 
   it('opens a pending chat to its request when the row body is clicked', () => {

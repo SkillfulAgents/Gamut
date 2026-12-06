@@ -1,14 +1,14 @@
 import { useEffect, useRef } from 'react'
-import { KeyRound } from 'lucide-react'
+import { KeyRound, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@shared/lib/utils/cn'
 import { RequestItemShell } from '../requests/request-item-shell'
 import type { LoginFieldSummary, LoginVaultPayload, LoginWay } from './login-request'
 import { siteLabel } from './login-request'
-import { LoginForm } from './login-form'
+import { LoginForm, LoginSiteHeading } from './login-form'
 import { LoginWays } from './login-ways'
-import { loginRequestKey, useLoginRequestState, type LoginKept } from './login-request-store'
-import { useLoginContext } from './use-login-request'
+import type { LoginKept } from './login-request-store'
+import { useLoginContext, useLoginRequestActions } from './use-login-request'
 
 interface LoginRequestItemProps {
   toolUseId: string
@@ -25,6 +25,7 @@ interface LoginRequestItemProps {
 
 const STATUS_LABELS = {
   filled: 'Sent to the page',
+  fill_unconfirmed: 'Saved for the agent',
   via: 'Signs in with another account',
   way: 'Way picked',
   manual: 'Signed in on the page',
@@ -54,12 +55,14 @@ export function LoginRequestItem({
   readOnly,
   onComplete,
 }: LoginRequestItemProps) {
-  const state = useLoginRequestState(loginRequestKey(agentSlug, sessionId, toolUseId))
+  const { state, decline } = useLoginRequestActions({ agentSlug, sessionId, toolUseId })
+  // Stop can also clear a turn whose container never answers its pending input.
+  const showSessionStop = state.status === 'submitting' || (state.status === 'idle' && state.failedAction === 'decline')
   // Viewers who cannot answer do not read the form's context (they may not).
   const context = useLoginContext(agentSlug, sessionId, toolUseId, !readOnly)
   const origin = context.data?.origin ?? null
   const done = state.status === 'filled' || state.status === 'via' || state.status === 'way' || state.status === 'manual' || state.status === 'declined' ||
-    state.status === 'settled' || state.status === 'browser_closed' || state.status === 'session'
+    state.status === 'settled' || state.status === 'browser_closed' || state.status === 'fill_unconfirmed' || state.status === 'session'
   // Here, not in the form: the shell swaps the form for its completed row in
   // the same render that settles the request, so the form never sees it.
   const onCompleteRef = useRef(onComplete)
@@ -70,15 +73,27 @@ export function LoginRequestItem({
   // The card leaves the stack as the request settles, so what went wrong in
   // the page is said where it outlives the card.
   const result = state.status === 'filled' ? state.result : null
+  const saveError = state.status === 'browser_closed' ? state.saveError : result?.saveError
+  useEffect(() => {
+    if (saveError) toast.error(saveError)
+  }, [saveError])
   useEffect(() => {
     if (!result) return
-    if (result.saveError) toast.error('The account was not saved', { description: result.saveError })
     if (result.filled === 0 || result.problems.length > 0) {
-      toast.warning(result.filled === 0 ? 'Nothing was filled on the page' : 'Not everything went into the page', {
-        description: result.problems.join(' ') || 'The agent has been told what the page showed.',
+      const problems = result.problems.join(' ') || 'The agent has been told what the page showed.'
+      const title = result.filled > 0 ? 'Not everything went into the page'
+        : result.outcomes?.includes('unconfirmed') ? 'The browser did not confirm the fill' : 'Nothing was filled on the page'
+      toast.warning(title, {
+        description: result.saved ? `${result.saved.username} is saved. ${problems}` : problems,
       })
     }
   }, [result])
+  const unconfirmedAccount = state.status === 'fill_unconfirmed' ? state.username : null
+  useEffect(() => {
+    if (unconfirmedAccount) toast.success(`${unconfirmedAccount} is saved`, {
+      description: 'The browser did not confirm the fill. The agent was asked to check the page and reopen it if needed.',
+    })
+  }, [unconfirmedAccount])
   const wayProblems = state.status === 'way' ? state.problems : null
   useEffect(() => {
     if (wayProblems?.length) toast.warning('The way was not clicked', { description: `${wayProblems.join(' ')} The agent has been told.` })
@@ -106,10 +121,24 @@ export function LoginRequestItem({
       // The site comes from the browser, never from the agent: it is the
       // one thing a person must read before typing a password.
       title={origin ? `Sign in to ${siteLabel(origin)}` : 'Sign in'}
-      subtitle={message}
+      // Under the title, the address the values go to. The agent's own words
+      // are only for a viewer who cannot answer: the form is the rest.
+      subtitle={readOnly ? message : <LoginSiteHeading context={context.data ?? null} />}
       theme="blue"
       sessionId={sessionId}
       agentSlug={agentSlug}
+      close={showSessionStop ? undefined : (
+        <button
+          type="button"
+          onClick={() => void decline()}
+          aria-label="Decline"
+          title="Decline"
+          data-testid="login-decline"
+          className="inline-flex h-5 w-5 items-center justify-center rounded-control text-foreground transition-colors hover:bg-muted"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
       waitingText="Waiting for sign-in"
       completed={
         done

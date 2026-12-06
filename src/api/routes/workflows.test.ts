@@ -2,6 +2,9 @@ import { describe, it, expect, vi } from 'vitest'
 import { Hono } from 'hono'
 import * as path from 'path'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('my-agent'))
+
 const FIXTURE_ROOT = path.join(
   __dirname,
   '..',

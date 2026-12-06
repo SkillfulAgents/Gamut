@@ -53,7 +53,6 @@ import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
 import { dropboxVolumeSetup } from './dropbox-volume-setup'
 import { githubVolumeSetup } from './github-volume-setup'
 import { googleDriveVolumeSetup } from './google-drive-volume-setup'
-import { platformVolumeSetup } from './platform-volume-setup'
 import { VolumeSetupFolderContext, type VolumeSetupFolderMode } from './volume-setup-layout'
 import type { VolumeSetupProps } from './volume-setup'
 
@@ -146,14 +145,6 @@ describe('a drive set-up for a host after a new folder', () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
     expect(state.created).toEqual([{ type: 'github', body: { accountId: 'acct', name: 'team-brain' } }])
     expect(onSubmit).toHaveBeenCalledWith({ accountId: 'acct', repoId: 42, owner: 'acme', repo: 'team-brain', branch: 'main', path: '' }, { name: 'Team Brain', visibility: 'public' })
-  })
-
-  it('a Gamut drive is made by name alone', async () => {
-    const onSubmit = await open(platformVolumeSetup.Setup, 'new')
-    expect(screen.getByLabelText('Drive name')).toHaveValue('Team Brain')
-    await userEvent.click(screen.getByRole('button', { name: 'Create drive' }))
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ volumeId: 'made-Team Brain' }, { name: 'Team Brain', visibility: 'public' }))
-    expect(state.created).toEqual([{ type: 'platform', body: { name: 'Team Brain' } }])
   })
 })
 

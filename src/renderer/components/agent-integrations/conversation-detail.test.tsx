@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { ConversationDetail } from './conversation-detail'
 import { makeSession } from './test-factories'
 import type { ChatRow } from './chat-inbox-model'
-import type { AgentIntegrationSession } from '@shared/lib/db/schema'
+import type { PublicIntegrationSession as AgentIntegrationSession } from '@shared/lib/agent-integrations/public'
 
 // Shims for Radix Select in jsdom (mirrors runtime-tab.test).
 Element.prototype.scrollIntoView = vi.fn()

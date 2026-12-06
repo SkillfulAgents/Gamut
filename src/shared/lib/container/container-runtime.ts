@@ -2,16 +2,18 @@
  * One agent's container on this machine: its client, cached status, start and
  * stop, health warnings, and recovery from an unexpected death.
  *
- * The container host owns one of these per agent and the agent actor reaches
- * it through the host. Nothing else imports this module. A runtime knows only
- * its own agent; what needs the whole fleet (readiness, image pulls, the sync
- * and health loops, force-stop fallout) is the host's, reached through
- * `RuntimeHost`.
+ * The agent's actor holds its runtime in its state, and the container host
+ * makes it (`ContainerHost.createRuntime`). Nothing else imports this module.
+ * A runtime knows only its own agent: what it needs of the agent (live
+ * sessions, idle alarm, container watch, instructions) its actor hands it as
+ * `RuntimeAgent`, and what spans every agent on the machine (the hook before a
+ * stop, force-stop fallout) is the host's, reached through `RuntimeHost`.
  */
 import { z } from 'zod'
 import { createContainerClient } from './client-factory'
 import { ActivityClock } from './activity-clock'
-import type { AgentIdleAlarms, IdleAlarm } from './idle-alarm'
+import type { IdleAlarm } from './idle-alarm'
+import type { ContainerWatch } from './container-watch'
 import type {
   ContainerClient,
   ContainerConfig,
@@ -26,14 +28,12 @@ import { agentConnectedAccounts, connectedAccounts } from '@shared/lib/db/schema
 import { eq } from 'drizzle-orm'
 import { getOrCreateProxyToken } from '@shared/lib/proxy/token-store'
 import { getOrCreateHostToken } from '@shared/lib/container/host-token-store'
-import { getSettings, type AppSettings } from '@shared/lib/config/settings'
+import { getSettings } from '@shared/lib/config/settings'
 import { displayNameFromInstructions } from '@shared/lib/utils/agent-display-name'
-import type { AgentWorkspaceAccess } from './agent-workspace-access'
-import { NO_LIVE_SESSIONS, type AgentSessionsAccess, type RuntimeSessions } from './agent-sessions-access'
+import type { ContainerSessionOwner, RuntimeSessions } from './agent-sessions-access'
 import type { RuntimeFatalKind } from './runtime-death'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { endComputerUseSessions } from '@shared/lib/computer-use/executor'
-import { computerUsePermissionManager } from '@shared/lib/computer-use/permission-manager'
 import { captureException, captureMessage } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { resolveTimezoneForAgent } from '@shared/lib/services/timezone-resolver'
@@ -43,7 +43,6 @@ import { isPlatformComposioActiveFrom } from '@shared/lib/composio/client'
 import { getDefaultAccountProvider } from '@shared/lib/account-providers/provider-factory'
 import { getAgentOfferedProviders } from '@shared/lib/account-providers/service-catalog'
 import { platformAccessTokenFrom } from '@shared/lib/services/platform-auth-service'
-import { getWebhookRelay } from '@shared/lib/webhook-relay'
 import { mergeCustomEnvVars } from './reserved-env-vars'
 import { runsInAppSandbox } from '@shared/lib/facts/capabilities'
 import { getServerCapabilities, getServerFacts } from '@shared/lib/facts/server-facts'
@@ -70,16 +69,8 @@ interface CachedContainerStatus {
   lastSyncedAt: number
 }
 
-/** What a runtime needs from the host it belongs to. */
+/** What a runtime needs from the host: what spans every agent on the machine. */
 export interface RuntimeHost {
-  /**
-   * The agents' workspaces, for what a start needs from them: the display
-   * name. Null only before the agent registry attached it, which in the app
-   * is never.
-   */
-  readonly agentWorkspaces: AgentWorkspaceAccess | null
-  /** The agents' live sessions. Null only before the agent registry attached it. */
-  readonly agentSessions: AgentSessionsAccess | null
   /** Runs before a container is stopped (e.g. to close the host browser). */
   readonly onBeforeContainerStop: ((slug: string) => Promise<void>) | null
   /**
@@ -88,27 +79,34 @@ export interface RuntimeHost {
    * readiness so the VM restarts.
    */
   afterForceStop(slug: string): void
-  /** The agents' idle alarms, on their actors. Null only before the agent registry attached it. */
-  readonly agentIdleAlarms: AgentIdleAlarms | null
+  /** The runtime was dropped: the host forgets it. */
+  disposed(runtime: ContainerRuntime): void
 }
 
-/** The auto-sleep timeout in `settings`, in ms; zero or less disables. */
-export function autoSleepTimeoutMsFrom(settings: Pick<AppSettings, 'app'>): number {
-  return (settings.app?.autoSleepTimeoutMinutes ?? 30) * 60_000
+/** What a runtime needs from its agent, which the agent's actor holds. */
+export interface RuntimeAgent {
+  readonly sessionOwner?: ContainerSessionOwner
+  /** The agent's live sessions, as the runtime marks and recovers them. */
+  readonly sessions: RuntimeSessions
+  /**
+   * Puts the container to sleep once it is idle. The actor's own: the runtime
+   * only tells it when the container is up and when it is down.
+   */
+  readonly idleAlarm: Pick<IdleAlarm, 'arm' | 'disarm'>
+  /** Checks whether the container runs, and its health while it does. */
+  readonly containerWatch: ContainerWatch
+  /** The agent's instructions document (`AGENTS.md`), for the display name a start gives the container; null when it has none. */
+  instructions(): Promise<string | null>
+  /** The container stopped: the agent's computer-use sessions end with it, so no app stays held. */
+  clearComputerUseApp(): void
+  /** Forget this runtime: the agent's actor makes a new one on its next use. */
+  forgetRuntime(): void
 }
 
 const healthVolumesSchema = z.object({ status: z.literal('ok'), volumes: z.array(z.string()) })
 
 function notMountedAll(volumes: ContainerVolume[], reason: NotMountedReason): NotMountedVolume[] {
   return volumes.map(({ name }) => ({ name, reason }))
-}
-
-// An empty list clears the banner.
-function showNotMounted(slug: string, notMounted: NotMountedVolume[]): void {
-  if (notMounted.length > 0) {
-    console.warn(`[ContainerRuntime] ${notMounted.length} volume(s) not mounted for ${slug}:`, notMounted.map((v) => `${v.name} (${v.reason})`))
-  }
-  globalFeed.publish({ type: 'mount_health_warning', agentSlug: slug, notMounted })
 }
 
 async function readUnmounted(client: ContainerClient, volumes: ContainerVolume[], port: number | null): Promise<NotMountedVolume[]> {
@@ -140,6 +138,8 @@ export class ContainerRuntime {
   private readonly activity = new ActivityClock()
   /** Cached health warnings */
   private healthWarnings: HealthCheckResult[] = []
+  /** The drives this start went without, and why. A stop or the next start clears them. */
+  private missingDrives: NotMountedVolume[] = []
   /** The fatal result a deferred recovery is to report, until it does. */
   private lastFatal: RuntimeFatalKind = null
   /** Being stopped — skip health checks, sync, and connection error recovery */
@@ -163,15 +163,12 @@ export class ContainerRuntime {
   private stale = false
   /** The start that has read this agent's drives. A drive change after it needs a restart. */
   private drivesReadIn: number | null = null
-  /**
-   * Whether webhooks could be received when this process built the
-   * container's env (WEBHOOK_RELAY_AVAILABLE); null until it has.
-   */
-  private webhookRelayAtStart: boolean | null = null
 
   constructor(
     readonly slug: string,
     private readonly host: RuntimeHost,
+    private readonly agent: RuntimeAgent,
+    private readonly webhookRelayAvailable: boolean,
   ) {}
 
   /**
@@ -197,6 +194,7 @@ export class ContainerRuntime {
         this.client = createContainerClient(this.clientConfig(), configuredRunner)
         this.clientRunner = configuredRunner
         this.clientDecidedBy = ++this.clientReads
+        this.watch()?.start()
       }
       return this.client
     }
@@ -213,6 +211,7 @@ export class ContainerRuntime {
     this.client = createContainerClient(this.clientConfig(), runner)
     this.clientRunner = runner
     this.clientDecidedBy = read
+    this.watch()?.start()
     return this.client
   }
 
@@ -224,6 +223,7 @@ export class ContainerRuntime {
   private clientConfig(): ContainerConfig {
     return {
       agentId: this.slug,
+      sessionOwner: this.agent.sessionOwner,
       onConnectionError: () => {
         if (this.disposed) return
         if (this.stopping) return
@@ -264,7 +264,7 @@ export class ContainerRuntime {
 
   /** This agent's live sessions, as the runtime marks and recovers them. */
   sessions(): RuntimeSessions {
-    return this.host.agentSessions?.peek(this.slug) ?? NO_LIVE_SESSIONS
+    return this.agent.sessions
   }
 
   /**
@@ -369,9 +369,9 @@ export class ContainerRuntime {
 
   /**
    * Hold a start as the in-flight one until it settles, then arm the idle
-   * alarm: a mark made while the start was in flight (the start's own, or a
-   * session write) could not arm it, since the alarm is inert during a start.
-   * A start that failed leaves the container not running, so arming is a no-op.
+   * alarm: there is nothing to sleep while a start is in flight. A start that
+   * failed is seen as not running, so the alarm finds nothing to wait for,
+   * and the status check reads its container again.
    */
   private async trackStart(startPromise: Promise<ContainerClient>): Promise<void> {
     this.starting = startPromise
@@ -379,12 +379,17 @@ export class ContainerRuntime {
       await startPromise
     } catch (error) {
       // Nothing runs on the drives a failed start read, so a mark made during it means nothing.
-      if (this.starting === startPromise) this.stale = false
+      if (this.starting === startPromise) {
+        this.stale = false
+        this.missingDrives = []
+      }
+      // A start that failed can still leave its container running: read it again.
+      if (!this.disposed) this.watch()?.start()
       throw error
     } finally {
       // A later start that replaced this one clears and arms for itself when it settles.
       if (this.starting === startPromise) this.starting = null
-      if (this.starting === null) this.idleAlarm()?.schedule()
+      if (this.starting === null) this.agent.idleAlarm.arm()
     }
   }
 
@@ -402,27 +407,21 @@ export class ContainerRuntime {
 
   /**
    * Update cached container status. Called after start/stop operations.
+   * The agent's actor checks the container's health while it is seen running.
    */
   updateCachedStatus(status: 'running' | 'stopped', port: number | null): void {
     this.cached = { status, port, lastSyncedAt: Date.now() }
-    if (status === 'stopped') {
+    if (status === 'running') {
+      this.watch()?.startHealth()
+    } else {
       this.stale = false
-      this.webhookRelayAtStart = null
+      this.missingDrives = []
+      this.agent.containerWatch.stopHealth()
     }
   }
 
   markStale(): void {
     this.stale = true
-  }
-
-  /**
-   * Goes stale when the container's webhook tools no longer match whether
-   * webhooks can be received. A container this process didn't start is
-   * assumed to match the first availability it sees.
-   */
-  reconcileWebhookRelay(available: boolean): void {
-    if (this.webhookRelayAtStart === null) this.webhookRelayAtStart = available
-    else if (this.webhookRelayAtStart !== available) this.stale = true
   }
 
   isStale(): boolean {
@@ -441,7 +440,7 @@ export class ContainerRuntime {
   markAsStopped(): void {
     this.updateCachedStatus('stopped', null)
     this.activity.reset()
-    this.heldIdleAlarm()?.cancel()
+    this.agent.idleAlarm.disarm()
   }
 
   /**
@@ -506,7 +505,7 @@ export class ContainerRuntime {
         this.sessions().markAllInactive({ settleRecovering: true })
 
         // The agent's computer-use sessions end with it, and their cursors with them.
-        computerUsePermissionManager.clearActiveApp(slug)
+        this.agent.clearComputerUseApp()
         background(endComputerUseSessions({ agentSlug: slug }).catch(() => {}), { name: 'container-runtime.end-computer-use' })  // Best-effort, non-blocking
 
         // Broadcast status change so UI updates
@@ -541,11 +540,9 @@ export class ContainerRuntime {
    *
    * Asks the client this runtime holds, without reading the runner: the
    * container it knows was started through that client. Only a runtime with
-   * no client yet builds one for the runner configured now. `sweep` carries
-   * what the host read once for a sweep over every runtime: the auto-sleep
-   * timeout an alarm found disarmed is armed with.
+   * no client yet builds one for the runner configured now.
    */
-  async syncAgentStatus(sweep?: { idleTimeoutMs?: number }): Promise<ContainerInfo> {
+  async syncAgentStatus(): Promise<ContainerInfo> {
     const slug = this.slug
     const client = this.client ?? await this.getClient()
     const previousStatus = this.cached?.status
@@ -554,6 +551,8 @@ export class ContainerRuntime {
     // Don't update cache while a start is in-flight — Docker may report "running"
     // before the container's HTTP server is ready (health check hasn't passed yet)
     if (this.starting) return info
+    // Dropped during the read: a "running" read would make the agent a new actor and watch.
+    if (this.disposed) return info
 
     this.updateCachedStatus(info.status, info.port)
 
@@ -561,18 +560,16 @@ export class ContainerRuntime {
       // Host restart clears in-memory start times. Floor the idle clock at
       // rediscovery so zero-session warm containers are still reaped.
       if (!this.activity.hasStarted()) this.activity.started()
-      // Arm from the last mark whether or not the clock was floored just now:
-      // an alarm that fired while a sync (or a transient inspect failure)
-      // reported the container stopped found nothing to sleep and disarmed,
-      // and the marks it would have re-armed from are still on the clock.
-      // An alarm still armed is left as it is: every mark re-armed it, and
-      // its fire reads the timeout again.
-      this.idleAlarm()?.ensureArmed(sweep?.idleTimeoutMs)
+      // The alarm waits again if it stopped: a sync (or a transient inspect
+      // failure) that reported the container stopped disarmed it, and the
+      // marks are still on the clock for it to count from. An alarm still
+      // armed is left as it is.
+      this.agent.idleAlarm.arm()
     } else {
       // Nothing to sleep while the container is not observed running. The
       // marks stay: if the report was a transient failure, the next running
       // sync arms from them again rather than from a fresh floor.
-      this.heldIdleAlarm()?.cancel()
+      this.agent.idleAlarm.disarm()
     }
 
     // Broadcast if status changed (e.g., container was stopped externally)
@@ -628,6 +625,23 @@ export class ContainerRuntime {
    */
   getHealthWarnings(): HealthCheckResult[] {
     return this.healthWarnings
+  }
+
+  getMissingDrives(): NotMountedVolume[] {
+    return this.missingDrives
+  }
+
+  /** A health read of a drive. True when it changed the reason of a drive this start went without. One fine now mounts at the next start. */
+  noteDriveHealth(driveId: string, reason: NotMountedReason | null): boolean {
+    const now = reason ?? 'ready after a restart'
+    let changed = false
+    this.missingDrives = this.missingDrives.map((drive) => {
+      if (drive.driveId !== driveId || drive.reason === now) return drive
+      changed = true
+      return { ...drive, reason: now }
+    })
+    if (changed && reason === null) this.markStale()
+    return changed
   }
 
   // Ensure the container is running, starting it with connected accounts if needed
@@ -687,6 +701,7 @@ export class ContainerRuntime {
     const lifecycle = ++this.lifecycle
     // A mark from an earlier start that failed does not carry into this one, which reads everything again.
     this.stale = false
+    this.missingDrives = []
     // Read once for this start, and handed to the client's start with the env:
     // the image, the resource limits, the provider env and the platform token
     // all come from it. The next start reads again.
@@ -746,14 +761,11 @@ export class ContainerRuntime {
     // agent's actor, never a host path: the workspace is wherever the actor
     // says it is.
     let agentName: string | undefined
-    const workspaces = this.host.agentWorkspaces
-    if (workspaces) {
-      // The display name is attribution only; a start without it is still a start.
-      try {
-        agentName = displayNameFromInstructions(await workspaces.instructions(slug))
-      } catch (error) {
-        console.warn(`[ContainerRuntime] Could not read the display name for ${slug}; starting without it:`, error)
-      }
+    // The display name is attribution only; a start without it is still a start.
+    try {
+      agentName = displayNameFromInstructions(await this.agent.instructions())
+    } catch (error) {
+      console.warn(`[ContainerRuntime] Could not read the display name for ${slug}; starting without it:`, error)
     }
 
     // Set container timezone to the agent owner's timezone
@@ -786,8 +798,7 @@ export class ContainerRuntime {
     // above) follow the relay, not Composio mode: a personal Composio key
     // must not take the endpoint tools away.
     // Always set, so a container can tell "unavailable" from a host too old to say.
-    this.webhookRelayAtStart = getWebhookRelay().snapshot().available
-    envVars['WEBHOOK_RELAY_AVAILABLE'] = String(this.webhookRelayAtStart)
+    envVars['WEBHOOK_RELAY_AVAILABLE'] = String(this.webhookRelayAvailable)
 
     // Platform services (media, enrichment, search) only need the token.
     if (platformAccessTokenFrom(settings)) {
@@ -810,6 +821,9 @@ export class ContainerRuntime {
     const canMount = listed.volumes.length > 0 && client.volumeRunFlags() !== null
     const notMounted = [...listed.notMounted, ...(canMount ? [] : notMountedAll(listed.volumes, 'not supported here'))]
     const volumes = canMount ? listed.volumes : []
+    // Set at the drive read, so a health read during the container start updates it.
+    this.assertCurrent(lifecycle)
+    this.missingDrives = notMounted
 
     // Start container (user secrets are in .env file in workspace).
     let volumesDropped = false
@@ -834,13 +848,10 @@ export class ContainerRuntime {
     const info = startedInfo ?? await client.getInfoFromRuntime()
     this.assertCurrent(lifecycle)
     this.updateCachedStatus(info.status, info.port)
-    // Availability may have moved while the container started; the watcher
-    // only sees running agents, so this one checks itself.
-    if (info.status === 'running') this.reconcileWebhookRelay(getWebhookRelay().snapshot().available)
 
     // The start is the first mark on the idle clock: it floors stale session
-    // timestamps from before the previous sleep. The alarm is armed by
-    // trackStart once this start is no longer in flight.
+    // timestamps from before the previous sleep. trackStart arms the alarm
+    // once this start is no longer in flight.
     this.activity.started()
 
     // Broadcast agent status change globally
@@ -850,9 +861,12 @@ export class ContainerRuntime {
       status: info.status,
     })
 
-    // A container already running got its volumes, and its banner, from an earlier start.
+    // A container already running got its volumes from an earlier start: this read does not describe them.
     // A runtime replaced meanwhile (a runner change) no longer owns the banner.
-    if (alreadyRunning || this.disposed) return client
+    if (alreadyRunning || this.disposed) {
+      this.missingDrives = []
+      return client
+    }
     await remounted(slug)
     this.volumesPresent = !volumesDropped && volumes.length > 0
     let failed: NotMountedVolume[] = []
@@ -869,27 +883,21 @@ export class ContainerRuntime {
         extra: { agentId: slug, count: failed.length },
       })
     }
-    showNotMounted(slug, [...notMounted, ...failed])
+    this.missingDrives = [...this.missingDrives, ...failed]
+    if (this.missingDrives.length > 0) {
+      console.warn(`[ContainerRuntime] ${this.missingDrives.length} volume(s) not mounted for ${slug}:`, this.missingDrives.map((v) => `${v.name} (${v.reason})`))
+      globalFeed.publish({ type: 'agent_updated', agentSlug: slug })
+    }
     // A retry of a failed first copy still reports the old failure, so any preparing reason counts.
-    const preparing = notMounted.filter((volume) => volume.reason.startsWith('preparing')).map((volume) => volume.name)
-    if (preparing.length > 0) background(this.staleOnceCopied(lifecycle, preparing), { name: 'container-runtime.stale-after-first-copy' })
+    if (notMounted.some((volume) => volume.reason.startsWith('preparing'))) background(firstCopies(slug).then(() => listVolumes(slug)), { name: 'container-runtime.read-after-first-copy' })
 
     return client
   }
 
-  /** A drive still making its first copy missed this start: once it can mount, the agent is stale until it restarts. */
-  private async staleOnceCopied(lifecycle: number, preparing: string[]): Promise<void> {
-    await firstCopies(this.slug)
-    const { volumes } = await listVolumes(this.slug)
-    if (lifecycle !== this.lifecycle || this.cached?.status !== 'running' || !volumes.some((volume) => preparing.includes(volume.name))) return
-    this.markStale()
-    globalFeed.publish({ type: 'agent_updated', agentSlug: this.slug })
-  }
 
   // Record a keep-alive ping (e.g. from an open dashboard) to prevent auto-sleep
   keepAlive(): void {
     this.activity.keepAlive()
-    this.idleAlarm()?.schedule()
   }
 
   /**
@@ -899,7 +907,6 @@ export class ContainerRuntime {
    */
   noteSessionActivity(at: number = Date.now()): void {
     this.activity.sessionActivity(at)
-    this.idleAlarm()?.schedule()
   }
 
   /**
@@ -925,23 +932,18 @@ export class ContainerRuntime {
    * The clock as the alarm sees it: the last mark while the container is
    * running and neither starting nor stopping, otherwise nothing. A session
    * of a stopped agent is still written to (a message deleted, a transcript
-   * appended), and that marks the clock, but it must not arm an alarm that
-   * would stop a container that is not there — or, worse, one that a later
-   * start is in the middle of bringing up.
+   * appended), and that marks the clock, but the alarm must not stop a
+   * container that is not there — or, worse, one that a later start is in the
+   * middle of bringing up.
    */
   sleepableSince(): number | undefined {
     if (this.starting || this.stopping || this.getCachedInfo().status !== 'running') return undefined
     return this.activity.lastActivityAt()
   }
 
-  /** The agent's idle alarm, made with its actor if none is held: arming it needs one. */
-  private idleAlarm(): IdleAlarm | undefined {
-    return this.host.agentIdleAlarms?.get(this.slug)
-  }
-
-  /** The agent's idle alarm when its actor is held: a cancel never makes one. */
-  private heldIdleAlarm(): IdleAlarm | undefined {
-    return this.host.agentIdleAlarms?.peek(this.slug)
+  /** The agent's container watch; none when the client's runner hears the container exit itself. */
+  private watch(): ContainerWatch | undefined {
+    return this.client?.reportsExits ? undefined : this.agent.containerWatch
   }
 
   private isBusy(): boolean {
@@ -965,10 +967,19 @@ export class ContainerRuntime {
   }
 
   /**
+   * Have the agent forget this runtime, which disposes it: the agent's actor
+   * makes a new one on its next use. Does not stop the container.
+   */
+  drop(): void {
+    this.agent.forgetRuntime()
+  }
+
+  /**
    * Forget the client and every cached fact about the container. Does not
    * stop the container.
    */
   dispose(): void {
+    this.host.disposed(this)
     this.volumesPresent = undefined
     this.disposed = true
     this.lifecycle++
@@ -976,12 +987,13 @@ export class ContainerRuntime {
     this.clientRunner = null
     this.cached = null
     this.activity.reset()
-    this.heldIdleAlarm()?.cancel()
+    this.agent.idleAlarm.disarm()
+    this.agent.containerWatch.stop()
     this.healthWarnings = []
+    this.missingDrives = []
     this.stopping = false
     this.starting = null
     this.stale = false
-    this.webhookRelayAtStart = null
   }
 
   /**

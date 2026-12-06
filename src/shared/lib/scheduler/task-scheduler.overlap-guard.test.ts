@@ -4,6 +4,9 @@ import type { ScheduledTask } from '@shared/lib/services/scheduled-task-service'
 // Overlap guard: a recurring task must not start a second session while its
 // previous run is still busy (active and not parked on user input).
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-one'))
+
 const mockGetDueTasks = vi.fn()
 const mockMarkTaskExecuted = vi.fn()
 const mockMarkTaskFailed = vi.fn()
@@ -72,7 +75,7 @@ const mockTriggerScheduledSessionStarted = vi.fn()
 
 vi.mock('@shared/lib/notifications/notification-manager', () => ({
   notificationManager: {
-    triggerScheduledSessionStarted: (...args: unknown[]) =>
+    signalAutomationRun: (...args: unknown[]) =>
       mockTriggerScheduledSessionStarted(...args),
   },
 }))

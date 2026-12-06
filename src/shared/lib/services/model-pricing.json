@@ -493,6 +493,18 @@
       "fast": 1.5
     }
   },
+  "kimi-k3.1-pro": {
+    "input": 2,
+    "output": 10,
+    "cacheCreation": 2,
+    "cacheRead": 0.2
+  },
+  "minimax-m3.1-flash": {
+    "input": 0.15,
+    "output": 0.6,
+    "cacheCreation": 0.15,
+    "cacheRead": 0.015
+  },
   "muse-spark-1.1": {
     "input": 1.25,
     "output": 4.25,
@@ -536,11 +548,11 @@
     "cacheRead": 0.2
   },
   "gemini-4-argon": {
-    "input": 2,
-    "output": 10,
-    "cacheCreation": 2,
-    "cacheCreation1h": 4,
-    "cacheRead": 0.1
+    "input": 4,
+    "output": 20,
+    "cacheCreation": 4,
+    "cacheCreation1h": 8,
+    "cacheRead": 0.2
   },
   "gemini-4-hydrogen": {
     "input": 1.5,
@@ -572,11 +584,11 @@
     }
   },
   "gemini-4-carbon": {
-    "input": 2,
-    "output": 10,
-    "cacheCreation": 2,
-    "cacheCreation1h": 4,
-    "cacheRead": 0.1
+    "input": 4,
+    "output": 20,
+    "cacheCreation": 4,
+    "cacheCreation1h": 8,
+    "cacheRead": 0.2
   },
   "glm-5.3": {
     "input": 1.4,

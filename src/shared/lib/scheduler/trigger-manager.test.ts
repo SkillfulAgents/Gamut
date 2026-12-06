@@ -4,6 +4,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 // Mocks
 // ============================================================================
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('test-agent'))
+
 const mockCreateSession = vi.fn()
 const mockEnsureRunning = vi.fn().mockResolvedValue({
   createSession: mockCreateSession,
@@ -55,7 +58,7 @@ vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
 const mockTriggerNotification = vi.fn().mockResolvedValue(undefined)
 vi.mock('@shared/lib/notifications/notification-manager', () => ({
   notificationManager: {
-    triggerWebhookSessionStarted: (...args: unknown[]) => mockTriggerNotification(...args),
+    signalAutomationRun: (...args: unknown[]) => mockTriggerNotification(...args),
   },
 }))
 

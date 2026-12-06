@@ -2,8 +2,12 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { copyHostDirIntoWorkspace } from './copy-into-workspace'
+import { copyHostDirIntoWorkspace, copyHostFileIntoWorkspace } from './copy-into-workspace'
 import { LocalFileOps } from './local-file-ops'
+import { agentRegistry } from './registry'
+import { serializingActor } from './serializing-actor'
+import { agentFixture } from './testing/agent-fixture'
+import { createFakeRegistry } from './testing/fake-agent-actor'
 import { InMemoryFileOps } from './testing/in-memory-file-ops'
 
 describe('copyHostDirIntoWorkspace', () => {
@@ -22,6 +26,24 @@ describe('copyHostDirIntoWorkspace', () => {
 
   afterEach(async () => {
     await fs.promises.rm(parent, { recursive: true, force: true })
+  })
+
+  it.each(['local', 'serializing'] as const)('uses the %s copy path through a catalog reference', async (transport) => {
+    const root = path.join(parent, 'workspace')
+    await fs.promises.mkdir(root)
+    const files = new LocalFileOps(() => root)
+    const localCopy = vi.spyOn(files, 'copyHostFile')
+    const actor = { ...createFakeRegistry().get('demo'), files }
+    const open = vi.spyOn(agentRegistry, 'get').mockReturnValue(transport === 'local' ? actor : serializingActor(actor))
+    try {
+      const destination = agentFixture('demo').files
+      expect(open).not.toHaveBeenCalled()
+      await copyHostFileIntoWorkspace(destination, path.join(source, 'SKILL.md'), 'SKILL.md')
+      expect(localCopy).toHaveBeenCalledTimes(transport === 'local' ? 1 : 0)
+      expect(await fs.promises.readFile(path.join(root, 'SKILL.md'), 'utf8')).toBe('# skill\n')
+    } finally {
+      open.mockRestore()
+    }
   })
 
   it('keeps the executable bit on a script copied into a workspace on this machine', async () => {

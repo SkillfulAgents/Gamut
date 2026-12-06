@@ -27,6 +27,7 @@ const VENDOR_LABELS: Record<string, string> = {
   xai: 'xAI',
   kimi: 'Moonshot AI',
   deepseek: 'DeepSeek',
+  minimax: 'MiniMax',
   gemini: 'Google',
   qwen: 'Alibaba',
 }
@@ -79,7 +80,7 @@ export function vendorDefault(
  */
 const LINEAGE_FAMILIES = new Set([
   'fable', 'opus', 'sonnet', 'haiku', 'kimi', 'muse-wonder', 'muse', 'muse-contributor', 'muse-ember',
-  'gpt-astra', 'gpt-sol', 'gpt-terra', 'gpt-luna', 'gemini-carbon', 'gemini-argon', 'gemini-hydrogen',
+  'gpt-astra', 'gpt-sol', 'gpt-terra', 'gpt-luna', 'gemini-carbon', 'gemini-hydrogen',
   'gemini-neon',
 ])
 

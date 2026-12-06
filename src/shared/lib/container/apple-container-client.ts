@@ -241,7 +241,7 @@ export class AppleContainerClient extends BaseContainerClient {
     const containerName = this.getContainerName()
     const runner = this.getRunnerCommand()
     try {
-      const { stdout } = await execWithPath(`${runner} inspect ${containerName}`)
+      const { stdout } = await execWithPath(`${runner} inspect ${containerName}`, { timeoutMs: this.getRuntimeReadTimeoutMs() })
       const data = JSON.parse(stdout)
 
       // Handle both possible formats: single object or array of objects
@@ -462,6 +462,10 @@ export class AppleContainerClient extends BaseContainerClient {
   protected async removeCorruptImage(image: string): Promise<void> {
     await execWithPath(`${this.getRunnerShellCommand()} delete --force ${this.getContainerName()}`, { timeoutMs: 10_000 }).catch(() => {})
     await execWithPath(`${this.getRunnerShellCommand()} image delete --force ${shellEscape(image)}`)
+  }
+
+  static debugCliCommand(): string {
+    return 'container'
   }
 
   /**

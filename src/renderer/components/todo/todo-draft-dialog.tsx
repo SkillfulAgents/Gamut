@@ -449,6 +449,8 @@ function DraftForm({ initial, expanded, onToggleExpand, onClose, flushCloseRef }
     },
     agentDefault: agentDefaultRuntimeOptions(agentPrefs),
     agentKey: fields.newAgent ? NEW_AGENT_KEY : fields.agentSlug ?? '',
+    // A new agent does not exist yet: the picker lists the app's connections.
+    agentSlug: fields.newAgent ? undefined : fields.agentSlug ?? undefined,
     agentDefaultsReady: !fields.agentSlug || agentPrefsFetched,
   })
   const picked = composerOptions.toRuntimeOptions()

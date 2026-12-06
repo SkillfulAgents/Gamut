@@ -31,6 +31,23 @@ describe('SecretRequestItem', () => {
     expect(screen.getByTestId('secret-decline-btn')).toBeInTheDocument()
   })
 
+  it('refuses a reserved name before a value is pasted and tells the agent why on Decline', async () => {
+    const user = userEvent.setup()
+    render(<SecretRequestItem {...defaultProps} secretName="SUPERAGENT_HOST_API_URL" />)
+    expect(screen.getByText(/reserved runtime variable/)).toBeInTheDocument()
+    expect(screen.getByPlaceholderText('Paste SUPERAGENT_HOST_API_URL')).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Fetch secret for me/ })).toBeDisabled()
+
+    await user.click(screen.getByTestId('secret-decline-btn-chevron'))
+    await user.type(await screen.findByTestId('secret-decline-btn-reason-input'), 'Use the staging URL')
+    mockApiFetch.mockResolvedValueOnce({ ok: true, json: () => ({}) })
+    await user.click(screen.getByTestId('secret-decline-btn-reason-submit'))
+    await waitFor(() => expect(mockApiFetch).toHaveBeenCalled())
+    const { declineReason } = JSON.parse(mockApiFetch.mock.calls[0][1].body)
+    expect(declineReason).toMatch(/reserved runtime variable/)
+    expect(declineReason).toMatch(/Use the staging URL/)
+  })
+
   it('has password input by default', () => {
     render(<SecretRequestItem {...defaultProps} />)
     const input = screen.getByPlaceholderText('Paste OPENAI_API_KEY')

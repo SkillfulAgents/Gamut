@@ -66,7 +66,7 @@ import {
 } from '@shared/lib/services/agent-service'
 import { AGENT_DESCRIPTION_MAX_LENGTH, AGENT_NAME_MAX_LENGTH } from '@shared/lib/services/agent-identity-schema'
 import {
-  agentRegistry,
+  agents as catalog,
   containerHost,
   WorkspaceFileError,
   joinWorkspacePath,
@@ -75,7 +75,7 @@ import {
   sortSessionsNewestFirst,
   SESSIONS_LIST_MAX_LIMIT,
   deliveryFailure,
-  type AgentActor,
+  type AgentOperations,
   type DeliverResult,
   type FileStat,
   type SessionSortBy,
@@ -95,6 +95,7 @@ import { HEIC_PREVIEW_MAX_SOURCE_BYTES } from '@shared/lib/utils/heic-preview'
 import { HEIC_EXTENSIONS, heicUploadAsJpeg } from './heic-jpeg'
 import { imageService } from '@shared/lib/images/image-service'
 import { servedRange } from '@shared/lib/utils/http-range'
+import { ifNoneMatchMatches, ifRangeAllowsRange } from '@shared/lib/utils/http-conditional'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { announceAgentCreated } from '@shared/lib/services/collaboration-events'
 import { isSystemMessageText } from '@shared/lib/utils/system-message'
@@ -114,6 +115,7 @@ import {
 import {
   accountView,
   answerLoginRequest,
+  answerWithSavedAccountAfterFill,
   fillLoginInContainer,
   isFirstSignInPage,
   methodNotes,
@@ -183,6 +185,7 @@ import {
 import { MAX_UPLOAD_CHUNKS, uploadIdSchema } from '@shared/lib/utils/chunked-upload-schema'
 import { getMountsWithHealth, addMount, attachMount, removeMount, setMountReadOnly, volumeSummary, resolveMountPath } from '@shared/lib/services/mount-service'
 import { isMountPath } from '@shared/lib/utils/workspace-path'
+import { isSecretsDocumentPath, SECRETS_FILE_OWNER_ONLY } from '@shared/lib/agent-actor/config-schema'
 import { serveVolumeFile, volumeFailure } from '../lib/volume-file'
 import { addMountSchema, updateMountSchema } from '@shared/lib/services/mount-schema'
 import { releaseVolume, VolumeError } from '@shared/lib/services/volume-service'
@@ -221,6 +224,7 @@ import { isOwnOrigin } from '@shared/lib/auth/own-origin'
 import { getViewerUserId, ownerScope } from '@shared/lib/auth/ownership'
 import { normalizeMcpRequestLog, normalizeProxyRequestLog } from '@shared/lib/types/request-log'
 import { withRuleNames } from '@shared/lib/proxy/rules/log-names'
+import { withDeciders } from '@shared/lib/proxy/request-log-deciders'
 import { auditRuleDecision } from '@shared/lib/proxy/rules/audit-events'
 import { getProvider } from '@shared/lib/account-providers'
 // getAgentSkills is superseded by getAgentSkillsWithStatus from skillset-service
@@ -254,6 +258,7 @@ import {
 import { widgetRefreshService, withRefreshingFlags } from '@shared/lib/services/widget-refresh-service'
 import { widgetSchemeSchema, widgetSizeSchema } from '@shared/lib/widgets/widget-schema'
 import { getSessionIdsWithUnreadMentions, getSessionIdsWithUnreadNotifications, getUnreadMentionsByAgents, getUnreadNotificationPreviewsByAgents } from '@shared/lib/services/notification-service'
+import { invokedSessionResult, INVOKE_AGENT_TOOL, type InvokedSession } from '@shared/lib/services/x-agent/invoked-session-schema'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents } from '@shared/lib/services/session-unread-service'
 import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
@@ -299,6 +304,7 @@ import {
 import type { ZipSource } from '@shared/lib/utils/zip'
 import { getSkillsetProvider } from '@shared/lib/skillset-provider'
 import type { SkillsetConfig } from '@shared/lib/types/skillset'
+import { RepoRelativePathSchema } from '@shared/lib/types/skillset-schema'
 import { transformMessages, type TransformedMessage, type TransformedItem } from '@shared/lib/utils/message-transform'
 import { subagentOwnEntries } from '@shared/lib/utils/fork-subagent-transcript'
 import { workflowRoutes } from './workflows'
@@ -423,7 +429,7 @@ function isContainerPathWithin(basePath: string, candidatePath: string): boolean
 const BOOKMARKS_FILE = 'bookmarks.json'
 
 async function readWorkspaceBookmarks(agentSlug: string): Promise<WorkspaceBookmark[]> {
-  const bytes = await agentRegistry.get(agentSlug).files.getDoc(BOOKMARKS_FILE).catch(() => null)
+  const bytes = await (await catalog.require(agentSlug)).files.getDoc(BOOKMARKS_FILE).catch(() => null)
   if (!bytes || bytes.byteLength === 0) return []
   try {
     const parsed = JSON.parse(new TextDecoder().decode(bytes))
@@ -488,7 +494,7 @@ async function resolveBookmarkedWorkspacePath(
   // stay under the root's, which lets a link that stays inside the shared
   // tree be browsed and refuses one that leaves it. An escaping link is the
   // same 400 it always was.
-  const files = agentRegistry.get(agentSlug).files
+  const files = (await catalog.require(agentSlug)).files
   let stat: FileStat | null
   try {
     // The workspace root is where it is; only a bookmarked sub-tree can itself
@@ -536,8 +542,9 @@ async function requestContainerWorkspaceMutation<T>(
     name?: string
   },
 ): Promise<T> {
-  await agentRegistry.get(agentSlug).container.start()
-  const response = await agentRegistry.get(agentSlug).container.fetch('/workspace/entries', {
+  const { container } = await catalog.require(agentSlug)
+  await container.start()
+  const response = await container.fetch('/workspace/entries', {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -628,7 +635,7 @@ function attentionSessionCountsOutsideLatest(
 }
 
 async function getAttentionOutsideLatest(
-  agentSlug: string,
+  actor: AgentOperations,
   visibleSessions: SessionInfo[],
   unreadSessionIds: Set<string>,
   sessionMetadata: SessionMetadataMap,
@@ -644,7 +651,7 @@ async function getAttentionOutsideLatest(
 
   const hasUnreadNotification = [...unreadSessionIds].some(countsOutside)
 
-  const live = await agentRegistry.get(agentSlug).live()
+  const live = await actor.live()
   // The registry is authoritative for open requests and exposes explicit
   // session attribution when it exists. Agent-scoped requests have no unique
   // session, so they must conservatively count as outside latest. The live
@@ -659,13 +666,12 @@ async function getAttentionOutsideLatest(
 }
 
 async function getLatestVisibleSessionTail(
-  agentSlug: string,
+  actor: AgentOperations,
   session: SessionInfo,
   unreadSessionIds: Set<string>,
   sessionMetadata: SessionMetadataMap,
   signal?: AbortSignal,
 ): Promise<NonNullable<ApiAgent['latestVisibleSession']>> {
-  const actor = agentRegistry.get(agentSlug)
   // KNOWN RESIDUAL (accepted, out of scope): `session` comes from the listing,
   // which drops symlinked transcripts by dirent type but still readdir's THROUGH
   // a symlinked ancestor directory (e.g. an agent that replaced its own
@@ -700,13 +706,13 @@ async function getLatestVisibleSessionTail(
     !(await actor.sessions.exists(session.id))
   ) {
     throw new Error(
-      'Latest visible session transcript not found for ' + agentSlug + '/' + session.id,
+      'Latest visible session transcript not found for ' + actor.slug + '/' + session.id,
     )
   }
   // Same treatment as the transcript page endpoint, so the tail matches what
   // opening the session shows. Must run before the session flags below so
   // recovered awaiting-input state is reflected in them.
-  await annotateAndRecoverMessages(messageTail.messages, agentSlug, session.id)
+  await annotateAndRecoverMessages(messageTail.messages, actor, session.id)
   signal?.throwIfAborted()
   const live = await actor.sessions.live(session.id)
 
@@ -727,11 +733,12 @@ interface AgentVisibleSessionExpansion {
 }
 
 async function getVisibleSessionExpansion(
-  agentSlug: string,
+  actor: AgentOperations,
   unreadSessionIds: Set<string>,
   sessionMetadata: SessionMetadataMap,
   signal?: AbortSignal,
 ): Promise<AgentVisibleSessionExpansion> {
+  const agentSlug = actor.slug
   let visibleSessions: SessionInfo[]
   try {
     // Keep the complete visibility-filtered snapshot: its first item selects
@@ -739,7 +746,7 @@ async function getVisibleSessionExpansion(
     // booleans without loading older transcripts. Listed from the agent's
     // session index, so a warm poll costs one directory stat per agent
     // instead of one stat per transcript.
-    visibleSessions = await agentRegistry.get(agentSlug).sessions.list({
+    visibleSessions = await actor.sessions.list({
       excludeAutomated: true,
       sortBy: 'last_activity_at',
     })
@@ -758,7 +765,7 @@ async function getVisibleSessionExpansion(
   let attentionOutsideLatest: ApiAgent['attentionOutsideLatest']
   try {
     attentionOutsideLatest = await getAttentionOutsideLatest(
-      agentSlug,
+      actor,
       visibleSessions,
       unreadSessionIds,
       sessionMetadata,
@@ -774,7 +781,7 @@ async function getVisibleSessionExpansion(
   }
 
   const latestVisibleSession = latestSession
-    ? await getLatestVisibleSessionTail(agentSlug, latestSession, unreadSessionIds, sessionMetadata, signal)
+    ? await getLatestVisibleSessionTail(actor, latestSession, unreadSessionIds, sessionMetadata, signal)
         .catch((error): null => {
           if (signal?.aborted) throw error
           // Attention still excludes this session as latest, so on this path
@@ -824,13 +831,13 @@ async function enrichAgentsWithSummary(
   options: AgentSummaryOptions,
 ): Promise<ApiAgent[]> {
   // Independent of the listings, so neither waits for the other.
-  const unreadProjection = options.unreadProjection ?? readUnreadProjection(agents.map(({ slug }) => slug), options.userId)
+  const unreadProjection = options.unreadProjection ?? readUnreadProjection(agents.map(({ reference }) => reference.slug), options.userId)
 
   // Bounds the Home tail's reads only. The listings are not under it: the
   // actors of one process bound their own disk reads.
   const tailLimit = pLimit(5)
   const [enriched] = await Promise.all([
-    Promise.all(agents.map(async ({ listed }) => {
+    Promise.all(agents.map(async ({ reference, listed }) => {
       const [{ agent, listing }, [unreadByAgent, markedUnreadByAgent, mentionsByAgent, previewsByAgent]] =
         await Promise.all([listed(), unreadProjection])
       // Union of the two sources, so every projection below sees one set.
@@ -844,11 +851,11 @@ async function enrichAgentsWithSummary(
       const sessionMetadata = sessionSummary.metadata
       const tail = options.includeLatestVisibleSessionTail
         ? await tailLimit(async () => {
-            const expansion = await getVisibleSessionExpansion(agent.slug, unreadSessionIds, sessionMetadata, options.signal)
+            const expansion = await getVisibleSessionExpansion(reference, unreadSessionIds, sessionMetadata, options.signal)
             // Read again after the tail: reading it can recover an ask whose
             // event was missed, and the row's flags below must agree with
             // what the tail says of its session.
-            return { expansion, live: await agentRegistry.get(agent.slug).live() }
+            return { expansion, live: await reference.live() }
           })
         : undefined
       const visibleSessionExpansion = tail?.expansion
@@ -931,7 +938,7 @@ async function enrichAgentsWithSummary(
  * fallback source of truth. A stale transcript can briefly re-assert awaiting
  * input, but the next stream result/idle event clears it.
  */
-async function reconcileOpenToolCalls(items: TransformedItem[], agentSlug: string, sessionId: string): Promise<void> {
+async function reconcileOpenToolCalls(items: TransformedItem[], actor: AgentOperations, sessionId: string): Promise<void> {
   const open: Array<{ toolCall: { id: string; name: string; result?: unknown }; awaitsInput: boolean }> = []
   let trailingTurn = true
   for (let i = items.length - 1; i >= 0; i--) {
@@ -944,7 +951,7 @@ async function reconcileOpenToolCalls(items: TransformedItem[], agentSlug: strin
     }
   }
   if (open.length === 0) return
-  const { settled } = await agentRegistry.get(agentSlug).sessions.reconcileTranscript(
+  const { settled } = await actor.sessions.reconcileTranscript(
     sessionId,
     open.map(({ toolCall, awaitsInput }) => ({ toolUseId: toolCall.id, toolName: toolCall.name, awaitsInput })),
   )
@@ -960,7 +967,7 @@ async function reconcileOpenToolCalls(items: TransformedItem[], agentSlug: strin
  */
 export async function resolveInterruptedSubagents(
   items: TransformedItem[],
-  agentSlug: string,
+  actor: AgentOperations,
   sessionId: string
 ): Promise<void> {
   // Collect Task tool calls, separating resolved from unresolved
@@ -985,7 +992,7 @@ export async function resolveInterruptedSubagents(
   // The subagent sidecars carry the toolUseId that launched each one. The
   // subagents already resolved are not read: an already-completed one must
   // not be re-marked cancelled, and its sidecar is one read saved.
-  const subagents = await agentRegistry.get(agentSlug).sessions.subagents(sessionId, { except: resolvedAgentIds })
+  const subagents = await actor.sessions.subagents(sessionId, { except: resolvedAgentIds })
 
   // Build toolUseId → agentId map (deterministic, no FIFO)
   const toolUseToAgentId = new Map<string, string>()
@@ -1189,6 +1196,9 @@ agents.post('/install-from-skillset', async (c) => {
     if (!skillsetId || !agentPath) {
       return c.json({ error: 'skillsetId and agentPath are required' }, 400)
     }
+    if (!RepoRelativePathSchema.safeParse(agentPath).success) {
+      return c.json({ error: 'agentPath must be a relative path inside the skillset' }, 400)
+    }
 
     const config = (await getConfiguredSkillsets()).find(s => s.id === skillsetId)
     if (!config) {
@@ -1382,7 +1392,7 @@ async function createOwnerAclOrRollback(c: Context, agentSlug: string) {
  * not name the session; the agent remembers which sessions wait for this
  * (`sessions.deferNaming`).
  */
-async function nameSessionFromFirstHumanMessage(actor: AgentActor, sessionId: string, message: string, agentName: string): Promise<void> {
+async function nameSessionFromFirstHumanMessage(actor: AgentOperations, sessionId: string, message: string, agentName: string): Promise<void> {
   if (isSystemMessageText(message) || !(await actor.sessions.takeDeferredNaming(sessionId))) return
   background(generateAndUpdateSessionNameAsync(actor.slug, sessionId, message, agentName).catch(console.error), { name: 'agents-route.generate-session-name' })
 }
@@ -1435,7 +1445,7 @@ Respond with ONLY the session name, nothing else. No quotes, no explanation.`,
       ? clampGeneratedName(sessionName)
       : message.trim().split(/\s+/).slice(0, 6).join(' ').substring(0, 60)
     if (finalName) {
-      await agentRegistry.get(agentSlug).sessions.rename(sessionId, finalName)
+      await (await catalog.require(agentSlug)).sessions.rename(sessionId, finalName)
     }
   } catch (error) {
     console.error('Failed to update session name:', error)
@@ -1547,7 +1557,7 @@ agents.get('/:id', ResolveAgent(), AgentRead(), async (c) => {
     const resolved = getResolvedAgent(c)
     const userId = getCurrentUserId(c)
     const [enriched] = await enrichAgentsWithSummary(
-      [{ slug: resolved.slug, listed: () => getAgentWithListing(resolved) }],
+      [{ reference: resolved, listed: () => getAgentWithListing(resolved) }],
       // Needs only the slug, so it runs beside the agent's listing.
       { userId, unreadProjection: readUnreadProjection([resolved.slug], userId) },
     )
@@ -1977,7 +1987,7 @@ async function sessionToPreResume(c: Context): Promise<string | null> {
 // Never delays or fails the start. The id is the caller's, so it is acted on
 // only when it names one of this agent's sessions — the containment check
 // every session route makes. Any other id is dropped without a trace.
-async function preResumeSession(actor: AgentActor, sessionId: string): Promise<void> {
+async function preResumeSession(actor: AgentOperations, sessionId: string): Promise<void> {
   try {
     if (!(await actor.sessions.isKnown(sessionId))) return
     await actor.sessions.warm(sessionId)
@@ -1990,7 +2000,7 @@ agents.post('/:id/start', AgentUser(), async (c) => {
   try {
     const slug = getAgentId(c)
     const sessionId = await sessionToPreResume(c)
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
 
     await actor.container.start()
     if (sessionId) background(preResumeSession(actor, sessionId), { name: 'agents-route.pre-resume-session' })
@@ -2021,7 +2031,7 @@ agents.post('/:id/stop', AgentUser(), async (c) => {
     }
 
     // Use cached status to avoid spawning docker process
-    const info = await agentRegistry.get(slug).container.status()
+    const info = await getResolvedAgent(c).container.status()
 
     if (info.status === 'stopped') {
       return c.json({
@@ -2036,7 +2046,7 @@ agents.post('/:id/stop', AgentUser(), async (c) => {
       })
     }
 
-    await agentRegistry.get(slug).container.stop()
+    await getResolvedAgent(c).container.stop()
 
     return c.json({
       slug: agent.slug,
@@ -2055,8 +2065,7 @@ agents.post('/:id/stop', AgentUser(), async (c) => {
 
 // POST /api/agents/:id/keep-alive - Prevent auto-sleep (e.g. dashboard is open)
 agents.post('/:id/keep-alive', AgentRead(), async (c) => {
-  const slug = getAgentId(c)
-  await agentRegistry.get(slug).container.keepAlive()
+  await getResolvedAgent(c).container.keepAlive()
   return c.json({ ok: true })
 })
 
@@ -2069,7 +2078,7 @@ agents.post('/:id/open-directory', AgentAdmin(), async (c) => {
 
     // Ensure the workspace exists, then find where it lives on this machine —
     // opening it in the OS file manager is a host capability, not a file operation.
-    await agentRegistry.get(slug).files.mkdir('')
+    await getResolvedAgent(c).files.mkdir('')
     const workspaceDir = containerHost.workspaceHostPath(slug)
 
     const raw = await c.req.json().catch(() => ({}))
@@ -2106,7 +2115,7 @@ agents.post('/:id/open-directory', AgentAdmin(), async (c) => {
 agents.get('/:id/sessions', AgentRead(), async (c) => {
   try {
     const slug = getAgentId(c)
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
     const sortByRaw = c.req.query('sort_by')
     const notableRaw = c.req.query('notable')
     const limitRaw = c.req.query('limit')
@@ -2233,7 +2242,7 @@ agents.get('/:id/llm-connections', AgentRead(), async c => {
 
 agents.get('/:id/sessions/:sessionId/llm-connections', AgentUser(), async c => {
   const slug = getAgentId(c)
-  const actor = agentRegistry.get(slug)
+  const actor = getResolvedAgent(c)
   const sessionId = c.req.param('sessionId')
   if (!await actor.sessions.isKnown(sessionId)) return c.json({ error: 'Session not found' }, 404)
   const metadata = await actor.sessions.metadata(sessionId)
@@ -2295,7 +2304,7 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
     const mentions = await readSessionMentions(c, slug, message.trim())
     if ('error' in mentions) return c.json({ error: mentions.error }, 400)
 
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
 
     // One read of the settings for this session's start: limits, custom env,
     // tab limit, models and the runtime below all come from it.
@@ -2455,13 +2464,14 @@ const messagesListQuerySchema = z
 
 // Presentation is derived fresh per response (not persisted), so provider copy
 // changes apply to history retroactively.
-async function attachProviderErrorPresentations(transformed: TransformedItem[], agentSlug: string, sessionId: string): Promise<void> {
+async function attachProviderErrorPresentations(transformed: TransformedItem[], actor: AgentOperations, sessionId: string): Promise<void> {
   if (!transformed.some(item => item?.type === 'assistant' && item.apiError)) return
   // One read for the page, however many errors it holds; the next page reads again.
   const settings = await getSettings()
-  const runtimeProvider = (await agentRegistry.get(agentSlug).sessions.live(sessionId)).runtime?.provider
+  const { sessions } = actor
+  const runtimeProvider = (await sessions.live(sessionId)).runtime?.provider
   let provider = runtimeProvider ? getLlmProvider(runtimeProvider) : undefined
-  const metadata = await agentRegistry.get(agentSlug).sessions.metadata(sessionId)
+  const metadata = await sessions.metadata(sessionId)
   if (!provider) {
     // Resolve the saved account even if its selected model has since retired.
     const id = (await storedSelection(metadata?.model, metadata?.llmProviderId, settings))?.llmProviderId
@@ -2513,7 +2523,7 @@ async function annotateMessageAuthorsFor(
 // would erase the bounded-memory benefit. `session` is for the whole transcript.
 async function annotateAndRecoverMessages(
   transformed: TransformedItem[],
-  agentSlug: string,
+  actor: AgentOperations,
   sessionId: string,
   scope: 'items' | 'session' = 'items',
 ): Promise<void> {
@@ -2523,11 +2533,11 @@ async function annotateAndRecoverMessages(
   // overlaps the actor's.
   await Promise.all([
     (async () => {
-      await attachProviderErrorPresentations(transformed, agentSlug, sessionId)
-      await resolveInterruptedSubagents(transformed, agentSlug, sessionId)
-      await reconcileOpenToolCalls(transformed, agentSlug, sessionId)
+      await attachProviderErrorPresentations(transformed, actor, sessionId)
+      await resolveInterruptedSubagents(transformed, actor, sessionId)
+      await reconcileOpenToolCalls(transformed, actor, sessionId)
     })(),
-    annotateMessageAuthorsFor(transformed, agentSlug, sessionId, scope),
+    annotateMessageAuthorsFor(transformed, actor.slug, sessionId, scope),
   ])
 }
 
@@ -2547,9 +2557,8 @@ function* messagesPageJsonChunks(page: {
 // GET /api/agents/:id/sessions/:sessionId/messages - Get messages for a session
 agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     const rawLimit = c.req.query('limit')
     const rawCursor = c.req.query('cursor')
@@ -2612,7 +2621,7 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
           media: parsed.data.media,
         })
         c.req.raw.signal.throwIfAborted()
-        await annotateAndRecoverMessages(delta.messages, agentSlug, sessionId)
+        await annotateAndRecoverMessages(delta.messages, actor, sessionId)
         c.req.raw.signal.throwIfAborted()
         return c.json({
           messages: delta.messages,
@@ -2631,7 +2640,7 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
         ...(byteBudget !== undefined ? { byteBudget } : {}),
       })
       c.req.raw.signal.throwIfAborted()
-      await annotateAndRecoverMessages(page.messages, agentSlug, sessionId)
+      await annotateAndRecoverMessages(page.messages, actor, sessionId)
       c.req.raw.signal.throwIfAborted()
       // Serialize item-by-item instead of one JSON.stringify of the whole
       // envelope: pages hold multi-MB tool results, and a monolithic response
@@ -2653,7 +2662,7 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
     // Provider errors, interrupted subagents, open tool calls, then cards and
     // senders: the whole transcript is here, so the author rows are read by
     // session rather than by id.
-    await annotateAndRecoverMessages(transformed, agentSlug, sessionId, 'session')
+    await annotateAndRecoverMessages(transformed, actor, sessionId, 'session')
 
     const source = Readable.from(transformed)
     const stringify = createJsonArrayStringifyTransform()
@@ -2687,9 +2696,8 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
 // materialized here.
 agents.get('/:id/sessions/:sessionId/media/:ref', AgentRead(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     // Ownership only. There is deliberately no existence preflight here:
     // fileExists() answers false for any stat failure, so EIO/EACCES/EMFILE
     // would 404 — telling the client the image is gone when the truth is that
@@ -2739,12 +2747,11 @@ agents.get('/:id/sessions/:sessionId/media/:ref', AgentRead(), async (c) => {
 // DELETE /api/agents/:id/sessions/:sessionId/messages/:messageId - Remove a message from history
 agents.delete('/:id/sessions/:sessionId/messages/:messageId', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const messageId = c.req.param('messageId')
 
 
-    const removed = await agentRegistry.get(agentSlug).messages.remove(sessionId, messageId)
+    const removed = await getResolvedAgent(c).messages.remove(sessionId, messageId)
     if (!removed) {
       return c.json({ error: 'Message not found' }, 404)
     }
@@ -2759,12 +2766,11 @@ agents.delete('/:id/sessions/:sessionId/messages/:messageId', AgentUser(), async
 // DELETE /api/agents/:id/sessions/:sessionId/tool-calls/:toolCallId - Remove a tool call from history
 agents.delete('/:id/sessions/:sessionId/tool-calls/:toolCallId', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const toolCallId = c.req.param('toolCallId')
 
 
-    const removed = await agentRegistry.get(agentSlug).messages.removeToolCall(sessionId, toolCallId)
+    const removed = await getResolvedAgent(c).messages.removeToolCall(sessionId, toolCallId)
     if (!removed) {
       return c.json({ error: 'Tool call not found' }, 404)
     }
@@ -2776,10 +2782,43 @@ agents.delete('/:id/sessions/:sessionId/tool-calls/:toolCallId', AgentUser(), as
   }
 })
 
+// The activity indicator needs only live delivery receipts. The opened tray also reads legacy transcripts.
+agents.get('/:id/sessions/:sessionId/invocations', AgentRead(), async (c) => {
+  const slug = getAgentId(c)
+  const sessionId = c.req.param('sessionId')
+  const actor = getResolvedAgent(c)
+  if (!(await actor.sessions.fileRealPathWithinAgent(sessionId))) return c.json({ error: 'Session not found' }, 404)
+  const recorded = (await actor.sessions.metadata(sessionId))?.invokedSessions ?? []
+  if (c.req.query('history') !== 'true') return c.json(recorded)
+  const history = await actor.messages.toolHistory(sessionId, [INVOKE_AGENT_TOOL])
+  const legacy: InvokedSession[] = []
+  for (const item of history) {
+    if (item.type !== 'assistant') continue
+    for (const call of item.toolCalls) {
+      const result = invokedSessionResult(call.result)
+      if (!result || call.isError) continue
+      legacy.push({
+        agentSlug: typeof call.input.slug === 'string' ? call.input.slug : slug,
+        sessionId: result.sessionId,
+        prompt: typeof call.input.prompt === 'string' ? call.input.prompt.slice(0, 300) : '',
+        calledAt: new Date(item.createdAt).toISOString(),
+      })
+    }
+  }
+  return c.json([...legacy, ...recorded])
+})
+
+agents.get('/:id/sessions/:sessionId/subagents', AgentRead(), async (c) => {
+  const actor = getResolvedAgent(c)
+  const sessionId = c.req.param('sessionId')
+  if (!(await actor.sessions.fileRealPathWithinAgent(sessionId))) return c.json({ error: 'Session not found' }, 404)
+  return c.json(await actor.sessions.subagents(sessionId))
+})
+
 // GET /api/agents/:id/sessions/:sessionId/subagent/:agentId/messages - Get subagent messages
 agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
+    const actor = getResolvedAgent(c)
     const sessionId = c.req.param('sessionId')
     const subagentId = c.req.param('agentId')
 
@@ -2788,7 +2827,7 @@ agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), a
     // that cannot name a transcript. Either refusal is "no such transcript".
     let entries: JsonlEntry[]
     try {
-      entries = await agentRegistry.get(agentSlug).sessions.subagentTranscript(sessionId, subagentId)
+      entries = await actor.sessions.subagentTranscript(sessionId, subagentId)
     } catch (error) {
       if (error instanceof WorkspaceFileError) {
         return c.json({ error: 'Subagent transcript not found' }, 404)
@@ -2800,7 +2839,7 @@ agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), a
       (e): e is JsonlMessageEntry => e.type === 'user' || e.type === 'assistant'
     )
     const transformed = transformMessages(messageEntries)
-    await attachProviderErrorPresentations(transformed, agentSlug, sessionId)
+    await attachProviderErrorPresentations(transformed, actor, sessionId)
     // Fanned out in parallel across all subagent ids by the activity log, so
     // stream the serialization instead of building one JSON string per request.
     return streamJsonArrayResponse(c, transformed, {
@@ -2816,10 +2855,9 @@ agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), a
 // GET /api/agents/:id/sessions/:sessionId/raw-log - Get raw JSONL log for a session
 agents.get('/:id/sessions/:sessionId/raw-log', AgentRead(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     // Ownership + containment first: the transcript is opened by path below,
     // so without the gate a traversal-shaped id throws into the catch (500,
@@ -2852,9 +2890,8 @@ agents.get('/:id/sessions/:sessionId/raw-log', AgentRead(), async (c) => {
 // GET /api/agents/:id/sessions/:sessionId/usage - Calculate all-time usage for a session
 agents.get('/:id/sessions/:sessionId/usage', AgentRead(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (!(await actor.sessions.exists(sessionId))) {
       return c.json({ error: 'Session not found' }, 404)
@@ -2888,7 +2925,7 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     const body = await c.req.json()
     const { content } = body
 
@@ -2997,14 +3034,13 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
 // picked up (or the session isn't live) — the message will materialize normally.
 agents.delete('/:id/sessions/:sessionId/queued-messages/:uuid', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const uuidParam = z.string().uuid().safeParse(c.req.param('uuid'))
     if (!uuidParam.success) {
       return c.json({ error: 'Invalid message uuid' }, 400)
     }
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     if (!(await actor.sessions.isKnown(sessionId))) {
       return c.json({ error: 'Session not found' }, 404)
     }
@@ -3031,11 +3067,11 @@ agents.post('/:id/sessions/:sessionId/typing', AgentUser(), async (c) => {
 
   // Otherwise this puts the caller's name in the typing indicator of a session
   // in someone else's agent.
-  if (!(await agentRegistry.get(getAgentId(c)).sessions.isKnown(sessionId))) {
+  if (!(await getResolvedAgent(c).sessions.isKnown(sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
 
-  await agentRegistry.get(getAgentId(c)).messages.broadcastEvent(sessionId, {
+  await getResolvedAgent(c).messages.broadcastEvent(sessionId, {
     type: 'user_typing',
     sender: toUserSender(c.get('user' as never) as UserSenderSource),
   })
@@ -3048,36 +3084,40 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
-    // One metadata read serves the session, its fork source's name, and the
-    // fields below.
-    const metadataMap = await actor.sessions.readMetadata()
-    const metadataOf = (id: string) => (Object.hasOwn(metadataMap, id) ? metadataMap[id] : null)
-    const metadata = metadataOf(sessionId)
-    const session = await actor.sessions.get(sessionId, { metadata })
+    // The session's one index entry serves the session and the fields below:
+    // this runs on every session open, and an agent can have thousands of
+    // sessions.
+    const found = await actor.sessions.getWithMetadata(sessionId)
 
-    if (!session) {
+    if (!found) {
       return c.json({ error: 'Session not found' }, 404)
     }
+    const { session, metadata } = found
 
-    const live = await actor.sessions.live(sessionId)
-    let effective: Awaited<ReturnType<typeof resolveConnectionRuntimeInherit>> | null = null
-    // One read for the session's display defaults; the next view reads again.
-    const settings = await getSettings()
-    if (settings.llmDefault) {
+    const displayDefaults = async (): Promise<Awaited<ReturnType<typeof resolveConnectionRuntimeInherit>> | null> => {
+      // One read for the session's display defaults; the next view reads again.
+      const settings = await getSettings()
+      if (!settings.llmDefault) return null
       try {
-        effective = await resolveConnectionRuntimeInherit(metadata ?? {}, await readAgentPreferences(agentSlug, settings), effectiveModelsFrom(settings), settings)
+        return await resolveConnectionRuntimeInherit(metadata ?? {}, await readAgentPreferences(agentSlug, settings), effectiveModelsFrom(settings), settings)
       } catch (error) {
         // History remains readable during provider/configuration outages.
         // A new turn still resolves and validates its runtime before sending.
         console.warn('Could not resolve session display defaults:', error)
+        return null
       }
     }
-    const pendingWake = await getPendingWakeForSession(agentSlug, sessionId)
-    const invokingAgent = metadata?.invokedByAgentSlug
-      ? await getAgent(metadata.invokedByAgentSlug)
-      : null
+    // None of these reads needs another's answer, so none waits for another.
+    const [live, effective, pendingWake, invokingAgent, forkSource] = await Promise.all([
+      actor.sessions.live(sessionId),
+      displayDefaults(),
+      getPendingWakeForSession(agentSlug, sessionId),
+      // Only its name is used, which the catalog holds: its instructions are not read.
+      metadata?.invokedByAgentSlug ? getAgentRecord(metadata.invokedByAgentSlug) : null,
+      metadata?.forkedFromSessionId ? actor.sessions.metadata(metadata.forkedFromSessionId) : null,
+    ])
 
     return c.json({
       id: session.id,
@@ -3098,14 +3138,13 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       webhookTriggerName: metadata?.webhookTriggerName,
       invokedByAgentSlug: metadata?.invokedByAgentSlug,
       invokedByAgentName: metadata?.invokedByAgentSlug
-        ? invokingAgent?.frontmatter.name ?? metadata.invokedByAgentSlug
+        ? invokingAgent?.name ?? metadata.invokedByAgentSlug
         : undefined,
+      mcpInvocation: metadata?.mcpInvocation ? { clientName: metadata.mcpInvocation.clientName } : undefined,
       isWidgetRepair: metadata?.isWidgetRepair,
       widgetRepairSlug: metadata?.widgetRepairSlug,
       forkedFromSessionId: metadata?.forkedFromSessionId,
-      forkedFromSessionName: metadata?.forkedFromSessionId
-        ? metadataOf(metadata.forkedFromSessionId)?.name
-        : undefined,
+      forkedFromSessionName: forkSource?.name,
       effort: metadata?.effort,
       speed: metadata?.speed,
       model: effective?.model ?? metadata?.model,
@@ -3128,11 +3167,10 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
 // PATCH /api/agents/:id/sessions/:sessionId - Update a session (e.g., rename)
 agents.patch('/:id/sessions/:sessionId', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const body = await c.req.json()
     const { name } = body
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     // Guard before renaming so an unknown session never gets metadata written
     // for it — the rename below would otherwise register one.
@@ -3185,7 +3223,7 @@ async function setUnreadFlag(c: Context, sessionId: string, markedUnread: boolea
 
     // Guard first: writing the flag registers metadata under this id, so an
     // unknown session would otherwise be conjured into the map.
-    if (!(await agentRegistry.get(agentSlug).sessions.isKnown(sessionId))) {
+    if (!(await getResolvedAgent(c).sessions.isKnown(sessionId))) {
       return c.json({ error: 'Session not found' }, 404)
     }
 
@@ -3235,7 +3273,7 @@ agents.delete('/:id/sessions/:sessionId', AgentAdmin(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     // Ownership first: the delete lets go of the session's stream, keyed by
     // session id alone, so on a foreign id it would tear down another agent's
@@ -3270,9 +3308,8 @@ agents.delete('/:id/sessions/:sessionId', AgentAdmin(), async (c) => {
 agents.get('/:id/sessions/:sessionId/stream', AgentRead(), async (c) => {
   // Taken before the first await, so a hangup during it is heard (see waitForClientGone).
   const clientSignal = c.req.raw.signal
-  const agentSlug = getAgentId(c)
   const sessionId = c.req.param('sessionId')
-  const actor = agentRegistry.get(agentSlug)
+  const actor = getResolvedAgent(c)
   if (!(await actor.sessions.isKnown(sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
@@ -3307,13 +3344,12 @@ const interruptSessionBodySchema = z.object({
 })
 
 agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
-  const agentSlug = getAgentId(c)
   const sessionId = c.req.param('sessionId')
 
   // Outside the try on purpose. The stop below marks the session stopped on
   // every path and is keyed by session id alone, so an unowned id reaching it
   // would wipe another agent's live session state and tell its viewers it went idle.
-  if (!(await agentRegistry.get(agentSlug).sessions.isKnown(sessionId))) {
+  if (!(await getResolvedAgent(c).sessions.isKnown(sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
 
@@ -3336,7 +3372,7 @@ agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
     // the task list is empty. A container that is not running (crashed or
     // restarted while the UI still shows the session active), or an
     // interrupt that fails, still marks the session stopped.
-    const result = await agentRegistry.get(agentSlug).messages.stop(sessionId, {
+    const result = await getResolvedAgent(c).messages.stop(sessionId, {
       scope: body.data.scope,
       escalateUntracked: true,
       denyReviews: true,
@@ -3353,6 +3389,24 @@ agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
   }
 })
 
+// The Context tab reads the latest stored measurement. Explicit refresh can
+// measure the already-running session without starting its runtime.
+agents.get('/:id/sessions/:sessionId/context', AgentUser(), async (c) => {
+  // A meeting page can read its transcript, but does not need a paid runtime count.
+  if (getMeetingParticipant(c)) return c.json({ error: 'Forbidden' }, 403)
+  const sessionId = c.req.param('sessionId')
+  const actor = getResolvedAgent(c)
+  if (!(await actor.sessions.isKnown(sessionId))) {
+    return c.json({ error: 'Session not found' }, 404)
+  }
+  try {
+    return c.json(await actor.sessions.contextBreakdown(sessionId, c.req.query('refresh') === 'true'))
+  } catch (error) {
+    console.error('Failed to read context breakdown:', error)
+    return c.json({ error: 'Failed to read context' }, 500)
+  }
+})
+
 // POST /api/agents/:id/sessions/:sessionId/tasks/:taskId/stop - Stop one
 // background task (backgrounded Bash, background subagent, workflow) by the
 // id the stream reported in background_task_started. The runtime answers on
@@ -3361,14 +3415,13 @@ agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
 const taskIdParamSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9_.:-]+$/)
 
 agents.post('/:id/sessions/:sessionId/tasks/:taskId/stop', AgentUser(), async (c) => {
-  const agentSlug = getAgentId(c)
   const sessionId = c.req.param('sessionId')
   const taskIdParam = taskIdParamSchema.safeParse(c.req.param('taskId'))
   if (!taskIdParam.success) {
     return c.json({ error: 'Invalid task id' }, 400)
   }
 
-  const actor = agentRegistry.get(agentSlug)
+  const actor = getResolvedAgent(c)
   if (!(await actor.sessions.isKnown(sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
@@ -3436,7 +3489,7 @@ async function gateRequestDecision(
   // The actor only ever hands back this agent's requests: another agent's
   // parked ask, or one with no agent in its scope, reads as unknown here and
   // falls through to the settled shape below with nothing disclosed.
-  const open = await agentRegistry.get(agentSlug).inputs.get(toolUseId)
+  const open = await getResolvedAgent(c).inputs.get(toolUseId)
   if (open) {
     if (!requestMatchesRoute(open, kind, agentSlug, sessionId)) {
       // A caller-supplied id must not settle a wait parked for another kind or
@@ -3449,7 +3502,7 @@ async function gateRequestDecision(
   // still route-bound: report its outcome only to the route that could have
   // decided it, so settling a request can never widen who may read it. A record
   // that fails the match is as good as absent — same 404 an open mismatch gets.
-  const settled = await agentRegistry.get(agentSlug).inputs.recentResolution(toolUseId)
+  const settled = await getResolvedAgent(c).inputs.recentResolution(toolUseId)
   if (settled && !requestMatchesRoute(settled, kind, agentSlug, sessionId)) {
     return c.json({ error: 'Request not found' }, 404)
   }
@@ -3470,7 +3523,7 @@ async function gateOpenRequestAccess(
   toolUseId: string,
   kind: UserInputRequestKind,
 ): Promise<Response | null> {
-  const open = await agentRegistry.get(getAgentId(c)).inputs.get(toolUseId)
+  const open = await getResolvedAgent(c).inputs.get(toolUseId)
   if (!open || !requestMatchesRoute(
     open,
     kind,
@@ -3496,12 +3549,12 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
     const gated = await gateRequestDecision(c, toolUseId, 'secret')
     if (gated) return gated
 
-    if (!secretName) {
+    if (!secretName || typeof secretName !== 'string') {
       return c.json({ error: 'secretName is required' }, 400)
     }
 
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       const reason = declineReason || 'User declined to provide the secret'
@@ -3521,7 +3574,7 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
         return c.json({ error: 'Failed to reject secret request' }, 500)
       }
 
-      await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
       trackServerEvent('request_declined', { type: 'secret', withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -3531,11 +3584,12 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
     }
 
     // Save the secret to .env file
-    await setSecret(agentSlug, {
+    const refused = await setSecret(agentSlug, {
       key: secretName,
       envVar: secretName,
       value,
     })
+    if (refused) return c.json({ error: refused }, 400)
 
     // Set environment variable in container FIRST
     console.log(`[provide-secret] Setting env var ${secretName} in container`)
@@ -3586,7 +3640,7 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
       return c.json({ error: 'Secret saved but failed to notify agent' }, 500)
     }
     console.log(`[provide-secret] Request ${toolUseId} resolved successfully`)
-    await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
 
     return c.json({ success: true, saved: true })
   } catch (error) {
@@ -3614,7 +3668,7 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
     }
 
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       const reason = declineReason || 'User declined to provide access'
@@ -3634,7 +3688,7 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
         return c.json({ error: 'Failed to reject request' }, 500)
       }
 
-      await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
       trackServerEvent('request_declined', { type: 'connected_account', withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -3732,7 +3786,7 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
     console.log(
       `[provide-connected-account] Request ${toolUseId} resolved successfully`
     )
-    await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
 
     return c.json({
       success: true,
@@ -3754,7 +3808,6 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
 // answered by the integration connecting, so there is no provide route.
 agents.post('/:id/sessions/:sessionId/decline-integration-setup', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const { toolUseId, declineReason } = await c.req.json()
     if (!toolUseId) {
       return c.json({ error: 'toolUseId is required' }, 400)
@@ -3763,7 +3816,7 @@ agents.post('/:id/sessions/:sessionId/decline-integration-setup', AgentUser(), a
     const gated = await gateRequestDecision(c, toolUseId, 'integration_setup')
     if (gated) return gated
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     const rejectResponse = await actor.container.fetch(`/inputs/${encodeURIComponent(toolUseId)}/reject`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3786,7 +3839,6 @@ agents.post('/:id/sessions/:sessionId/decline-integration-setup', AgentUser(), a
 // POST /api/agents/:id/sessions/:sessionId/answer-question - Answer or decline a question request
 agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const body = await c.req.json()
     const { toolUseId, answers, decline, declineReason } = body
 
@@ -3798,7 +3850,7 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
     if (gated) return gated
 
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       const reason = declineReason || 'User declined to answer'
@@ -3821,7 +3873,7 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
         return c.json({ error: 'Failed to reject question request' }, 500)
       }
 
-      await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
       trackServerEvent('request_declined', { type: 'question', withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -3853,7 +3905,7 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
       return c.json({ error: 'Failed to submit answers' }, 500)
     }
     console.log(`[answer-question] Request ${toolUseId} resolved successfully`)
-    await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
 
     return c.json({ success: true })
   } catch (error) {
@@ -3868,7 +3920,6 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
 // (the reason becomes the deny message the model adapts to).
 agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const body = await c.req.json()
     const { toolUseId, capability, decline, declineReason } = body
@@ -3884,7 +3935,7 @@ agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c)
     const gated = await gateRequestDecision(c, toolUseId, 'capability_review')
     if (gated) return gated
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       const reason = declineReason || 'User declined'
@@ -3904,7 +3955,7 @@ agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c)
         return c.json({ error: 'Failed to reject capability launch' }, 500)
       }
 
-      await agentRegistry.get(agentSlug).inputs.completeCapabilityReview(sessionId, toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.completeCapabilityReview(sessionId, toolUseId, 'declined')
       trackServerEvent('request_declined', { type: 'capability_review', capability, withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -3933,9 +3984,9 @@ agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c)
     // Mirror the container's grant so later launches in this session don't
     // produce review cards nothing is waiting on.
     if (scope === 'session') {
-      await agentRegistry.get(agentSlug).sessions.grantCapability(sessionId, capability)
+      await getResolvedAgent(c).sessions.grantCapability(sessionId, capability)
     }
-    await agentRegistry.get(agentSlug).inputs.completeCapabilityReview(sessionId, toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.completeCapabilityReview(sessionId, toolUseId, 'answered')
 
     trackServerEvent('capability_launch_approved', { capability, scope })
     return c.json({ success: true })
@@ -3946,7 +3997,7 @@ agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c)
 })
 
 async function readCredentialBrowserUrl(agentSlug: string, sessionId: string): Promise<string> {
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await catalog.require(agentSlug)
   const response = await actor.container.fetch(
     `/browser/credential-context?sessionId=${encodeURIComponent(sessionId)}`,
   )
@@ -4014,7 +4065,7 @@ const browserCredentialAutofillBodySchema = z.object({
 }).strict()
 
 async function capturedBrowserInputUrl(agentSlug: string, toolUseId: string, now = Date.now()): Promise<string | null> {
-  const request = await agentRegistry.get(agentSlug).inputs.get(toolUseId)
+  const request = await (await catalog.require(agentSlug)).inputs.get(toolUseId)
   if (!request || request.kind !== 'browser_input') return null
   const parsed = browserInputContextSchema.safeParse(request.payload.browserContext)
   if (!parsed.success) return null
@@ -4028,7 +4079,7 @@ async function refreshBrowserInputUrl(
   toolUseId: string,
 ): Promise<string> {
   const url = await readCredentialBrowserUrl(agentSlug, sessionId)
-  await agentRegistry.get(agentSlug).inputs.enrich(toolUseId, 'browser_input', {
+  await (await catalog.require(agentSlug)).inputs.enrich(toolUseId, 'browser_input', {
     browserContext: { url, capturedAt: Date.now() },
   })
   return url
@@ -4039,7 +4090,7 @@ async function refreshBrowserInputUrl(
  * or a sign-in form (request_login), whose fields' frame is the page.
  */
 async function gateCredentialRequest(c: Context, toolUseId: string): Promise<Response | 'browser_input' | 'login'> {
-  const open = await agentRegistry.get(getAgentId(c)).inputs.get(toolUseId)
+  const open = await getResolvedAgent(c).inputs.get(toolUseId)
   const kind = open?.kind === 'login' ? 'login' : 'browser_input'
   return (await gateOpenRequestAccess(c, toolUseId, kind)) ?? kind
 }
@@ -4148,7 +4199,7 @@ agents.post(
     const body = c.req.valid('json')
     const gated = await gateOpenRequestAccess(c, body.toolUseId, 'browser_input')
     if (gated) return gated
-    const claim = await agentRegistry.get(getAgentId(c)).inputs.claim(body.toolUseId)
+    const claim = await getResolvedAgent(c).inputs.claim(body.toolUseId)
     if (!claim) {
       return c.json({ error: 'This browser request is already being handled' }, 409)
     }
@@ -4167,7 +4218,7 @@ agents.post(
     const filledSite = siteOfOrigin(retrieved.expectedOrigin)
     if (filledSite) beginSignInStep(agentSlug, { site: filledSite, username: credential.username || null, accountId: null })
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     const fillResponse = await actor.container.fetch('/browser/fill-credential', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -4222,7 +4273,7 @@ agents.post(
     )
     const requestSettled = resolveResponse.ok
     if (requestSettled) {
-      await agentRegistry.get(agentSlug).inputs.complete(sessionId, body.toolUseId, 'answered')
+      await getResolvedAgent(c).inputs.complete(sessionId, body.toolUseId, 'answered')
     } else {
       console.error('[autofill-browser-credential] Credentials filled but browser input could not be resolved')
     }
@@ -4236,7 +4287,7 @@ agents.post(
   } catch (error) {
     return credentialBrokerErrorResponse(c, error)
   } finally {
-    if (claimed) await agentRegistry.get(getAgentId(c)).inputs.releaseClaim(claimed.id, claimed.token)
+    if (claimed) await getResolvedAgent(c).inputs.releaseClaim(claimed.id, claimed.token)
   }
   },
 )
@@ -4379,16 +4430,58 @@ async function grantToAgent(viewer: VaultOwner, agentSlug: string, accountId: st
   }
 }
 
-/** What the user entered, saved to their account on the site (made, or its parts added), for the agent to use. */
+type LoginSaveResult = { account: VaultAccount | null; saveError?: string }
+
+/** Save the user's entry and grant it before the browser can advance to the next page. */
 async function saveAndGrant(
   viewer: VaultOwner,
   agentSlug: string,
   input: { site: string; origin: string; username: string; values: Record<string, string> },
-): Promise<VaultAccount> {
-  const result = await saveAccount({ owner: viewer, ...input })
-  await logAuditEvent({ userId: viewer, object: 'browser_account', objectId: result.account.id, action: result.created ? 'created' : 'updated', details: { site: input.site } })
-  await grantToAgent(viewer, agentSlug, result.account.id)
-  return result.account
+): Promise<LoginSaveResult> {
+  let saved = false
+  try {
+    const result = await saveAccount({ owner: viewer, ...input })
+    saved = true
+    await logAuditEvent({ userId: viewer, object: 'browser_account', objectId: result.account.id, action: result.created ? 'created' : 'updated', details: { site: input.site } })
+    await grantToAgent(viewer, agentSlug, result.account.id)
+    return { account: result.account }
+  } catch (error) {
+    console.error('[login-request] Saving the account failed:', error instanceof Error ? error.name : 'Unknown error')
+    if (saved) return { account: null, saveError: 'Your account was saved to your vault. Choose it on the next sign-in form to give this agent access.' }
+    return { account: null, saveError: error instanceof VaultConflictError ? error.message : 'The account could not be saved' }
+  }
+}
+
+type KeptLogin = { how: 'saved' | 'picked' | 'vault' | 'held'; username?: string }
+
+/** Finish the user's card by returning a result to the original request_login call. */
+async function finishInterruptedLogin(
+  c: Context,
+  sessionId: string,
+  toolUseId: string,
+  site: string,
+  outcome: { type: 'browser_closed'; kept: KeptLogin | null; saveError?: string } | { type: 'fill_unconfirmed'; account: VaultAccount },
+): Promise<Response> {
+  const agentSlug = getAgentId(c)
+  const answered = await (outcome.type === 'fill_unconfirmed'
+    ? answerWithSavedAccountAfterFill(agentSlug, toolUseId, outcome.account)
+    : answerLoginRequest(agentSlug, toolUseId, { type: 'browser_closed', site, ...(outcome.kept ? { kept: outcome.kept } : {}) })
+  ).catch(() => false)
+  if (!answered) {
+    const saved = outcome.type === 'fill_unconfirmed' || outcome.kept?.how === 'saved'
+    return c.json({ error: saved ? 'Your account was saved. The agent could not be reached. Try again.' : 'The agent could not be reached. Try again.' }, 502)
+  }
+  await getResolvedAgent(c).inputs.complete(sessionId, toolUseId, 'answered')
+  if (outcome.type === 'fill_unconfirmed') {
+    return c.json({ success: true, fillUnconfirmed: true, saved: { site, username: outcome.account.username } })
+  }
+  const { kept, saveError } = outcome
+  trackServerEvent('login_request_browser_closed', { kept: kept?.how ?? 'nothing' })
+  return c.json({
+    success: true, browserClosed: true,
+    ...(kept ? { kept: { how: kept.how, username: kept.username ?? null } } : {}),
+    ...(saveError ? { saveError } : {}),
+  })
 }
 
 /**
@@ -4400,7 +4493,7 @@ async function saveAndGrant(
 async function twoStepAccount(viewer: VaultOwner, agentSlug: string, toolUseId: string, context: LoginContext, site: string): Promise<VaultAccount | null> {
   const twoStep = context.ways.length > 0 || (context.fields.length > 0 && context.fields.every((field) => field.kind === 'otp'))
   if (!twoStep) return null
-  const request = await agentRegistry.get(agentSlug).inputs.get(toolUseId)
+  const request = await (await catalog.require(agentSlug)).inputs.get(toolUseId)
   const vault = loginVaultPayloadSchema.safeParse(request?.kind === 'login' ? request.payload.vault : undefined)
   if (!vault.success || (!vault.data.accountId && !vault.data.username)) return null
   const { accountId, username } = vault.data
@@ -4425,7 +4518,7 @@ agents.post('/:id/sessions/:sessionId/fill-login', AgentUser(), async (c) => {
 
     const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     // The values go only to the origin the browser reported and the form
     // showed — never to one the client names.
     const read = await readLoginContext(agentSlug, body.toolUseId)
@@ -4534,7 +4627,6 @@ agents.post('/:id/sessions/:sessionId/fill-login', AgentUser(), async (c) => {
 
     const heldParts = partsFrom(context.held, heldValues)
     const heldLabels = context.held.filter((field, index) => heldValues[index] && heldParts[partKeyOf(field) ?? '']).map((field) => field.label)
-    const saving = Boolean(body.save && identity)
 
     // What was held goes into one page only: this fill takes it before sending it.
     let heldClaim: HeldClaim | null = null
@@ -4550,10 +4642,16 @@ agents.post('/:id/sessions/:sessionId/fill-login', AgentUser(), async (c) => {
     const claimedFallback = heldClaim ? valuesFor(context.fields, identity, { ...saved, ...heldClaim.values }) : fallback
     const sent = body.values.map((value, index) => value || claimedFallback[index])
 
+    // Save everything the user entered on this form, including a later page's
+    // password. The next page can open as soon as the container answers the agent.
+    const entered = { ...partsFrom(context.fields, body.values), ...heldParts }
+    const { account: savedAccount, saveError } = body.save && identity
+      ? await saveAndGrant(viewer, agentSlug, { site, origin: context.origin, username: identity, values: entered })
+      : { account: null }
     const shown = noteUsername(identity)
     // The site as it is before the step, for the watch after it: only when the
     // step can be an account's, from where it signs that account in.
-    const watched = (account !== null || saving) && await watchesStep({ agentSlug, sessionId, site, context, username: identity })
+    const watched = (account !== null || savedAccount !== null) && await watchesStep({ agentSlug, sessionId, site, context, username: identity })
     beginSignInStep(agentSlug, { site, username: identity, accountId: account?.id ?? null })
     const baseline = watched ? await sessionBaseline({ agentSlug, sessionId, scope: { site, origin: account?.origin ?? context.origin } }) : null
     let filled: Awaited<ReturnType<typeof fillLoginInContainer>>
@@ -4562,8 +4660,8 @@ agents.post('/:id/sessions/:sessionId/fill-login', AgentUser(), async (c) => {
         ...(shown ? { username: shown } : {}),
         site,
         // A saved account the user picked, as it is: the agent is told it by name.
-        source: account && !body.values.some(Boolean) ? 'vault' : 'user',
-        saved: saving,
+        source: account && !body.values.some(Boolean) && !heldValues.some(Boolean) ? 'vault' : 'user',
+        saved: savedAccount !== null,
         held: heldLabels,
         ...methodNotes(account),
       })
@@ -4572,55 +4670,36 @@ agents.post('/:id/sessions/:sessionId/fill-login', AgentUser(), async (c) => {
       if (heldClaim) await settleHeldClaim(heldClaim, fromHeld)
       throw error
     }
-    // Refused: nothing went in, and what was held is there again.
-    if (!filled.ok && heldClaim) await settleHeldClaim(heldClaim, [])
-    // The browser that showed the form closed while the user was away (a
-    // Browserbase session ends long before they come back): nothing can go
-    // into a page now, and the user is not asked twice. The agent is told
-    // to open the page again, and its next try signs in with what the user
-    // did here: the account they picked, now granted; what they entered,
-    // saved to their vault when they chose to, else held here a while.
-    if (!filled.ok && filled.browserClosed) {
-      if (grantsAccount && account) await grantToAgent(viewer, agentSlug, account.id)
-      // This step's values and the next step's go by this step's choice;
-      // what earlier steps held, by theirs.
-      const entered = { ...partsFrom(context.fields, body.values), ...heldParts }
-      const earlier = held?.values ?? {}
-      let kept: { how: 'saved' | 'picked' | 'vault' | 'held'; username?: string } | null = null
-      if (saving && identity) {
-        try {
-          const savedNow = await saveAndGrant(viewer, agentSlug, { site, origin: context.origin, username: identity, values: { ...(held?.save ? earlier : {}), ...entered } })
-          kept = { how: 'saved', username: savedNow.username }
-          // Saved now: the held copies go (only those, not one held since).
-          if (held?.save) await releaseHeldValues(agentSlug, sessionId, site, held, Object.keys(earlier))
-        } catch (error) {
-          // Held instead, below: the agent's next try still needs no one.
-          console.error('[fill-login] Saving the account failed:', error instanceof Error ? error.message : 'Unknown error')
-        }
+    // A lost reply may follow a write. Only a definite refusal releases the claim for reuse.
+    if (!filled.ok && heldClaim) await settleHeldClaim(heldClaim, filled.reason === 'unconfirmed' ? fromHeld : [])
+    if (!filled.ok) {
+      if (!filled.reason || (filled.reason !== 'browser_closed' && !savedAccount)) {
+        return c.json({ error: [savedAccount ? 'Your account was saved.' : saveError, filled.error].filter(Boolean).join(' ') }, filled.status)
       }
-      // What earlier steps held goes along only while it is still held: not
-      // once the user declined, or another fill used it.
-      const holding = !kept && Object.keys({ ...earlier, ...entered }).length > 0 && await holdLoginValues(agentSlug, sessionId, site, {
-        username: identity,
-        values: entered,
-        origin: held && Object.keys(entered).length === 0 ? held.origin : context.origin,
-        // Nothing typed now: the earlier step's choice stands. Typed now without saving: nothing is saved.
-        save: Object.keys(entered).length === 0 ? held?.save ?? null : null,
-      }, { carry: held })
-      if (holding) kept = { how: 'held', ...(shown ? { username: shown } : {}) }
-      // The account itself: one the user picked, or the one the host was signing in with.
-      if (!kept && account) kept = { how: hostsAccount ? 'vault' : 'picked', username: account.username }
-      const answered = await answerLoginRequest(agentSlug, body.toolUseId, { type: 'browser_closed', site, ...(kept ? { kept } : {}) })
-      if (!answered) return c.json({ error: 'The agent could not be told. Try again.' }, 502)
-      await actor.inputs.complete(sessionId, body.toolUseId, 'answered')
-      claimed = null
+      if (grantsAccount && account && filled.reason === 'browser_closed') await grantToAgent(viewer, agentSlug, account.id)
+      let kept: KeptLogin | null = null
+      if (savedAccount) {
+        kept = { how: 'saved', username: savedAccount.username }
+        if (held) await releaseHeldValues(agentSlug, sessionId, site, held, Object.keys(entered))
+      } else {
+        // The browser confirmed it closed before the write. What the user entered
+        // can still be used once in this sign-in, including an earlier step's hold.
+        const holding = Object.keys({ ...held?.values, ...entered }).length > 0 && await holdLoginValues(agentSlug, sessionId, site, {
+          username: identity,
+          values: entered,
+          origin: held && Object.keys(entered).length === 0 ? held.origin : context.origin,
+          save: Object.keys(entered).length === 0 ? held?.save ?? null : null,
+        }, { carry: held })
+        if (holding) kept = { how: 'held', ...(shown ? { username: shown } : {}) }
+        else if (account) kept = { how: hostsAccount ? 'vault' : 'picked', username: account.username }
+      }
       if (identity) await rememberSignInIdentity(agentSlug, sessionId, site, identity)
-      trackServerEvent('login_request_browser_closed', { kept: kept?.how ?? 'nothing' })
-      return c.json({ success: true, browserClosed: true, ...(kept ? { kept: { how: kept.how, username: kept.username ?? null } } : {}) })
+      const response = await finishInterruptedLogin(c, sessionId, body.toolUseId, site, savedAccount && filled.reason !== 'browser_closed'
+        ? { type: 'fill_unconfirmed', account: savedAccount }
+        : { type: 'browser_closed', kept, saveError })
+      if (response.ok) claimed = null
+      return response
     }
-    // Still open on failure: the user can try again or sign in on the page.
-    // Nothing is saved, granted or held for a step that never went in.
-    if (!filled.ok) return c.json({ error: filled.error }, filled.status)
     claimed = null
     // Only what went into the page counts: the browser may have written none of it.
     const wentIn = fieldsWentIn(filled.result, context.fields.length)
@@ -4629,29 +4708,19 @@ agents.post('/:id/sessions/:sessionId/fill-login', AgentUser(), async (c) => {
     const usedHeld = fromHeld.filter((part) => context.fields.some((field, index) => partKeyOf(field) === part && wentIn[index]))
     if (heldClaim) await settleHeldClaim(heldClaim, usedHeld)
 
-    let savedAccount: VaultAccount | null = null
-    let saveError: string | undefined
-    if (saving && identity) {
-      try {
-        // What the user typed here, by part: the username is the account itself.
-        savedAccount = await saveAndGrant(viewer, agentSlug, { site, origin: context.origin, username: identity, values: partsFrom(context.fields, body.values) })
-      } catch (error) {
-        // The page has the values either way; the user is told it was not saved.
-        console.error('[fill-login] Saving the account failed:', error instanceof Error ? error.message : 'Unknown error')
-        saveError = error instanceof VaultConflictError ? error.message : 'The account could not be saved'
-      }
-    }
     if (grantsAccount && account) await grantToAgent(viewer, agentSlug, account.id)
     const passwordWentIn = context.fields.some((field, index) => field.kind === 'password' && wentIn[index])
     if (heldClaim && held) await saveHeldParts({ claim: heldClaim, held, used: usedHeld, username: identity })
     if (held && typedOverHeld.length) await releaseHeldValues(agentSlug, sessionId, site, held, typedOverHeld)
     if (account?.rejectedAt && usesSavedPassword && passwordWentIn && !hostsAccount) await clearAccountRejected(account.id)
     if (heldLabels.length) {
+      // The next fill uses the user's input once, even if it doesn't name an
+      // account. Its lifetime in this sign-in is independent of the vault save.
       await holdLoginValues(agentSlug, sessionId, site, {
         username: identity,
         values: heldParts,
         origin: context.origin,
-        save: body.save ? { owner: viewer, origin: context.origin } : null,
+        save: null,
       })
     }
     if (identity) await rememberSignInIdentity(agentSlug, sessionId, site, identity)
@@ -4696,7 +4765,7 @@ agents.post('/:id/sessions/:sessionId/fill-login', AgentUser(), async (c) => {
     console.error('[fill-login] Failed:', error instanceof Error ? error.message : 'Unknown error')
     return c.json({ error: 'The sign-in form could not be filled' }, 500)
   } finally {
-    if (claimed) await agentRegistry.get(getAgentId(c)).inputs.releaseClaim(claimed.id, claimed.token)
+    if (claimed) await getResolvedAgent(c).inputs.releaseClaim(claimed.id, claimed.token)
   }
 })
 
@@ -4710,7 +4779,7 @@ agents.post('/:id/sessions/:sessionId/login-via', AgentUser(), zValidator('json'
 
     const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     const read = await readLoginContext(agentSlug, body.toolUseId)
     if (!read.ok || read.context.origin !== body.origin) {
       return c.json({ error: 'The sign-in form changed. Reload it and try again.' }, 409)
@@ -4799,7 +4868,7 @@ agents.post('/:id/sessions/:sessionId/login-via', AgentUser(), zValidator('json'
     console.error('[login-via] Failed:', error instanceof Error ? error.message : 'Unknown error')
     return c.json({ error: 'The account could not be saved' }, 500)
   } finally {
-    if (claimed) await agentRegistry.get(getAgentId(c)).inputs.releaseClaim(claimed.id, claimed.token)
+    if (claimed) await getResolvedAgent(c).inputs.releaseClaim(claimed.id, claimed.token)
   }
 })
 
@@ -4830,7 +4899,7 @@ agents.post(
       const refused = await sharedAgentRefusal(c, agentSlug, body.sharedAgentAcknowledged)
       if (refused) return refused
     }
-    const claim = await agentRegistry.get(agentSlug).inputs.claim(body.toolUseId)
+    const claim = await getResolvedAgent(c).inputs.claim(body.toolUseId)
     if (!claim) return c.json({ error: 'This sign-in request is already being handled' }, 409)
     claimed = { id: body.toolUseId, token: claim.token }
 
@@ -4848,56 +4917,37 @@ agents.post(
     const identity = credential.username.trim() || (site ? await recentSignInIdentity(agentSlug, sessionId, site) : null) || null
     // "Save for later" copies the whole login into the vault, also on a step
     // that shows only the username: the next step then needs no one.
-    const saving = Boolean(body.save && site && identity && credential.password)
+    let save: LoginSaveResult = { account: null }
+    if (body.save && site && identity && credential.password) {
+      save = await saveAndGrant(viewer, agentSlug, { site, origin: context.origin, username: identity, values: { password: credential.password } })
+    } else if (body.save) {
+      save.saveError = identity ? 'The saved login has no password to save' : 'The saved login has no username, so it was not saved'
+    }
+    const { account: savedAccount, saveError } = save
     const shown = noteUsername(identity)
     const values = context.fields.map((field) => (field.kind === 'username' ? credential.username : credential.password))
     // Not a vault account's sign-in: what any site holds next is saved to none (session-host).
     if (site) beginSignInStep(agentSlug, { site, username: credential.username || null, accountId: null })
     const filled = await fillLoginInContainer(agentSlug, sessionId, body.toolUseId, context, values, site
-      ? { ...(shown ? { username: shown } : {}), site, source: 'user', saved: saving, held: [] }
+      ? { ...(shown ? { username: shown } : {}), site, source: 'user', saved: savedAccount !== null, held: [] }
       : undefined)
-    // The browser closed while the user was away: the login they picked is
-    // saved when they chose to, else held a while, and the agent's next try
-    // signs in with it without asking again.
-    if (!filled.ok && filled.browserClosed) {
-      let kept: { how: 'saved' | 'held'; username?: string } | null = null
-      if (saving && site && identity) {
-        try {
-          const savedNow = await saveAndGrant(viewer, agentSlug, { site, origin: context.origin, username: identity, values: { password: credential.password } })
-          kept = { how: 'saved', username: savedNow.username }
-        } catch (error) {
-          // Held instead, below: the agent's next try still needs no one.
-          console.error('[fill-login-credential] Saving the account failed:', error instanceof Error ? error.message : 'Unknown error')
-        }
-      }
+    // The original page can disappear while the password-manager picker is open.
+    if (!filled.ok && (filled.reason === 'browser_closed' || (savedAccount && filled.reason))) {
+      let kept: KeptLogin | null = savedAccount ? { how: 'saved', username: savedAccount.username } : null
       if (!kept && site !== null && context.fields.some((field) => field.kind === 'password') && credential.password.length > 0) {
         await holdLoginValues(agentSlug, sessionId, site, { username: identity, values: { password: credential.password }, origin: context.origin, save: null })
         kept = { how: 'held', ...(shown ? { username: shown } : {}) }
       }
-      const answered = await answerLoginRequest(agentSlug, body.toolUseId, { type: 'browser_closed', site: site ?? context.origin, ...(kept ? { kept } : {}) })
-      if (!answered) return c.json({ error: 'The agent could not be told. Try again.' }, 502)
-      await agentRegistry.get(agentSlug).inputs.complete(sessionId, body.toolUseId, 'answered')
-      claimed = null
       if (site && identity) await rememberSignInIdentity(agentSlug, sessionId, site, identity)
-      trackServerEvent('login_request_browser_closed', { kept: kept?.how ?? 'nothing' })
-      return c.json({ success: true, browserClosed: true, ...(kept ? { kept: { how: kept.how, username: kept.username ?? null } } : {}) })
+      const response = await finishInterruptedLogin(c, sessionId, body.toolUseId, site ?? context.origin, savedAccount && filled.reason !== 'browser_closed'
+        ? { type: 'fill_unconfirmed', account: savedAccount }
+        : { type: 'browser_closed', kept, saveError })
+      if (response.ok) claimed = null
+      return response
     }
-    if (!filled.ok) return c.json({ error: filled.error }, filled.status)
+    if (!filled.ok) return c.json({ error: [savedAccount ? 'Your account was saved.' : saveError, filled.error].filter(Boolean).join(' ') }, filled.status)
     claimed = null
 
-    let savedAccount: VaultAccount | null = null
-    let saveError: string | undefined
-    if (saving && site && identity) {
-      try {
-        savedAccount = await saveAndGrant(viewer, agentSlug, { site, origin: context.origin, username: identity, values: { password: credential.password } })
-      } catch (error) {
-        // The page has the login either way; the user is told it was not saved.
-        console.error('[fill-login-credential] Saving the account failed:', error instanceof Error ? error.message : 'Unknown error')
-        saveError = error instanceof VaultConflictError ? error.message : 'The account could not be saved'
-      }
-    } else if (body.save) {
-      saveError = identity ? 'The saved login has no password to save' : 'The saved login has no username, so it was not saved'
-    }
     if (site && identity) await rememberSignInIdentity(agentSlug, sessionId, site, identity)
     // The user signed in with the account themselves: what the vault may fill without them counts from here.
     const wentIn = fieldsWentIn(filled.result, context.fields.length)
@@ -4920,7 +4970,7 @@ agents.post(
   } catch (error) {
     return credentialBrokerErrorResponse(c, error)
   } finally {
-    if (claimed) await agentRegistry.get(getAgentId(c)).inputs.releaseClaim(claimed.id, claimed.token)
+    if (claimed) await getResolvedAgent(c).inputs.releaseClaim(claimed.id, claimed.token)
   }
   },
 )
@@ -4935,7 +4985,7 @@ agents.post('/:id/sessions/:sessionId/complete-login', AgentUser(), zValidator('
 
     const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     const claim = await actor.inputs.claim(body.toolUseId)
     if (!claim) return c.json({ error: 'This sign-in request is already being handled' }, 409)
     claimed = { id: body.toolUseId, token: claim.token }
@@ -4978,7 +5028,7 @@ agents.post('/:id/sessions/:sessionId/complete-login', AgentUser(), zValidator('
     console.error('[complete-login] Failed:', error instanceof Error ? error.message : 'Unknown error')
     return c.json({ error: 'Failed to answer the sign-in request' }, 500)
   } finally {
-    if (claimed) await agentRegistry.get(getAgentId(c)).inputs.releaseClaim(claimed.id, claimed.token)
+    if (claimed) await getResolvedAgent(c).inputs.releaseClaim(claimed.id, claimed.token)
   }
 })
 
@@ -4996,13 +5046,13 @@ agents.post('/:id/sessions/:sessionId/complete-browser-input', AgentUser(), asyn
 
     const gated = await gateRequestDecision(c, toolUseId, 'browser_input')
     if (gated) return gated
-    const claim = await agentRegistry.get(agentSlug).inputs.claim(toolUseId)
+    const claim = await getResolvedAgent(c).inputs.claim(toolUseId)
     if (!claim) {
       return c.json({ error: 'This browser request is already being handled' }, 409)
     }
     claimed = { id: toolUseId, token: claim.token }
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       const reason = declineReason || 'User wants to chat with the agent'
@@ -5029,7 +5079,7 @@ agents.post('/:id/sessions/:sessionId/complete-browser-input', AgentUser(), asyn
       }
 
       const sessionId = c.req.param('sessionId')
-      await agentRegistry.get(agentSlug).inputs.complete(sessionId, toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.complete(sessionId, toolUseId, 'declined')
       watchAfterHandOver({ agentSlug, sessionId, viewer: getViewerUserId(c), site: null })
 
       // Stop the turn so the user can chat directly with the agent.
@@ -5062,7 +5112,7 @@ agents.post('/:id/sessions/:sessionId/complete-browser-input', AgentUser(), asyn
       return c.json({ error: 'Failed to complete browser input request' }, 500)
     }
 
-    await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
     // A step the user did by hand may have finished a sign-in (a passkey, a phone prompt): on the page it was asked on.
     const handedOver = claim.request.kind === 'browser_input' ? claim.request.payload.browserContext?.url : undefined
     watchAfterHandOver({ agentSlug, sessionId: c.req.param('sessionId'), viewer: getViewerUserId(c), site: handedOver ? siteOfOrigin(handedOver) : null })
@@ -5071,7 +5121,7 @@ agents.post('/:id/sessions/:sessionId/complete-browser-input', AgentUser(), asyn
     console.error('Failed to complete browser input:', error)
     return c.json({ error: 'Failed to complete browser input' }, 500)
   } finally {
-    if (claimed) await agentRegistry.get(getAgentId(c)).inputs.releaseClaim(claimed.id, claimed.token)
+    if (claimed) await getResolvedAgent(c).inputs.releaseClaim(claimed.id, claimed.token)
   }
 })
 
@@ -5112,7 +5162,7 @@ async function declineHostRun(
   settle: () => Promise<void>,
   what: 'script run' | 'computer use',
 ): Promise<Response> {
-  const actor = agentRegistry.get(getAgentId(c))
+  const actor = getResolvedAgent(c)
   const claim = await actor.inputs.claim(toolUseId)
   if (!claim) {
     return c.json({ error: `This ${what} request is already being handled` }, 409)
@@ -5133,7 +5183,6 @@ async function declineHostRun(
 // POST /api/agents/:id/sessions/:sessionId/run-script - Run or deny a script execution request
 agents.post('/:id/sessions/:sessionId/run-script', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const body = await c.req.json()
     const { toolUseId, script, scriptType, decline, declineReason } = body
@@ -5145,7 +5194,7 @@ agents.post('/:id/sessions/:sessionId/run-script', AgentUser(), async (c) => {
     const gated = await gateRequestDecision(c, toolUseId, 'script_run')
     if (gated) return gated
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       return await declineHostRun(c, toolUseId, declineReason || 'User denied script execution', async () => {
@@ -5180,7 +5229,6 @@ agents.post('/:id/sessions/:sessionId/run-script', AgentUser(), async (c) => {
 // POST /api/agents/:id/sessions/:sessionId/computer-use - Execute or deny a computer use request
 agents.post('/:id/sessions/:sessionId/computer-use', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
     const body = computerUseDecisionSchema.safeParse(await c.req.json())
     if (!body.success) {
@@ -5191,7 +5239,7 @@ agents.post('/:id/sessions/:sessionId/computer-use', AgentUser(), async (c) => {
     const gated = await gateRequestDecision(c, toolUseId, 'computer_use')
     if (gated) return gated
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     if (!(await actor.sessions.isKnown(sessionId))) {
       return c.json({ error: 'Session not found' }, 404)
     }
@@ -5240,17 +5288,16 @@ agents.post('/:id/sessions/:sessionId/computer-use', AgentUser(), async (c) => {
 // POST /api/agents/:id/sessions/:sessionId/computer-use/revoke - Take back the app the agent is acting in and revoke its permission
 agents.post('/:id/sessions/:sessionId/computer-use/revoke', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const sessionId = c.req.param('sessionId')
 
-    if (!(await agentRegistry.get(agentSlug).sessions.isKnown(sessionId))) {
+    if (!(await getResolvedAgent(c).sessions.isKnown(sessionId))) {
       return c.json({ error: 'Session not found' }, 404)
     }
 
     // Forgets the active app, revokes use_application for it and tells the
     // session's viewers. Before the session ends: the app revoked is the one
     // the user saw, not one a command reached while the session ended.
-    const { appName } = await agentRegistry.get(agentSlug).inputs.computerUse.releaseApp(sessionId)
+    const { appName } = await getResolvedAgent(c).inputs.computerUse.releaseApp(sessionId)
     // Ending the session's agent-desktop session takes its cursor away; the
     // next command starts a new one, under whatever permission it then has.
     await endComputerUseSessions({ sessionId })
@@ -5336,7 +5383,7 @@ agents.get('/:id/scheduled-tasks', AgentRead(), async (c) => {
 agents.get('/:id/scheduled-tasks/completed-sessions', AgentRead(), async (c) => {
   try {
     const slug = getAgentId(c)
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
     const tasks = await listCompletedOneTimeTasks(slug)
     const metadata = await actor.sessions.readMetadata()
     const live = await actor.live()
@@ -5488,23 +5535,14 @@ agents.post('/:id/secrets', AgentUser(), async (c) => {
       return c.json({ error: 'Key must contain at least one letter or number' }, 400)
     }
 
-    // A secret is just an env var injected into the container, so it must obey
-    // the same reserved-runtime-var rule as global custom env vars (SUP-210 /
-    // SUP-239 bug 2): reject names that would clobber required runtime wiring.
-    if (isReservedEnvVar(envVar)) {
-      return c.json(
-        { error: `"${envVar}" is a reserved runtime variable and cannot be used as a secret` },
-        400
-      )
-    }
-
     const existing = await getSecret(slug, envVar)
 
-    await setSecret(slug, {
+    const refused = await setSecret(slug, {
       key: key.trim(),
       envVar,
       value,
     })
+    if (refused) return c.json({ error: refused }, 400)
 
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'secret', objectId: `${slug}/${envVar}`, action: existing ? 'updated' : 'created', details: { key: key.trim() } })
     return c.json({ id: envVar, key: key.trim(), envVar, hasValue: true }, 201)
@@ -5682,7 +5720,7 @@ agents.post('/:id/connected-accounts', AgentUser(), async (c) => {
       ))
 
     for (const accountId of insertedAccountIds) { await logAuditEvent({ userId: getCurrentUserId(c), object: 'account', objectId: accountId, action: 'assigned', details: { agentSlug: slug } }) }
-    const liveRefresh = await agentRegistry.get(slug).container.syncConnectionEnvironment('connected-accounts')
+    const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('connected-accounts')
     return c.json({ accounts, liveRefresh })
   } catch (error) {
     console.error('Failed to map connected accounts to agent:', error)
@@ -5719,7 +5757,7 @@ agents.delete('/:id/connected-accounts/:accountId', AgentUser(), async (c) => {
       .where(eq(agentConnectedAccounts.id, found.id))
 
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'account', objectId: accountId, action: 'unassigned', details: { agentSlug: slug } })
-    const liveRefresh = await agentRegistry.get(slug).container.syncConnectionEnvironment('connected-accounts')
+    const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('connected-accounts')
     return c.json({ success: true, liveRefresh })
   } catch (error) {
     console.error('Failed to remove account mapping:', error)
@@ -5766,7 +5804,7 @@ agents.delete('/:id/connected-accounts/mapping/:mappingId', AgentAdmin(), async 
       .where(eq(agentConnectedAccounts.id, found.id))
 
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'account', objectId: found.connectedAccountId, action: 'unassigned', details: { agentSlug: slug } })
-    const liveRefresh = await agentRegistry.get(slug).container.syncConnectionEnvironment('connected-accounts')
+    const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('connected-accounts')
     return c.json({ success: true, liveRefresh })
   } catch (error) {
     console.error('Failed to remove account mapping:', error)
@@ -5848,7 +5886,7 @@ agents.post('/:id/remote-mcps', AgentUser(), async (c) => {
     await db.insert(agentRemoteMcps).values(values).onConflictDoNothing()
 
     for (const mcpId of newMcpIds) { await logAuditEvent({ userId: getCurrentUserId(c), object: 'mcp', objectId: mcpId, action: 'assigned', details: { agentSlug: slug } }) }
-    const liveRefresh = await agentRegistry.get(slug).container.syncConnectionEnvironment('remote-mcps')
+    const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('remote-mcps')
     return c.json({ success: true, added: newMcpIds.length, liveRefresh })
   } catch (error) {
     console.error('Failed to assign remote MCPs to agent:', error)
@@ -5883,7 +5921,7 @@ agents.delete('/:id/remote-mcps/:mcpId', AgentUser(), async (c) => {
 
     await db.delete(agentRemoteMcps).where(eq(agentRemoteMcps.id, mapping.id))
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'mcp', objectId: mcpId, action: 'unassigned', details: { agentSlug: slug } })
-    const liveRefresh = await agentRegistry.get(slug).container.syncConnectionEnvironment('remote-mcps')
+    const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('remote-mcps')
     return c.json({ success: true, liveRefresh })
   } catch (error) {
     console.error('Failed to remove remote MCP from agent:', error)
@@ -5913,7 +5951,7 @@ agents.delete('/:id/remote-mcps/mapping/:mappingId', AgentAdmin(), async (c) => 
 
     await db.delete(agentRemoteMcps).where(eq(agentRemoteMcps.id, mapping.id))
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'mcp', objectId: mapping.remoteMcpId, action: 'unassigned', details: { agentSlug: slug } })
-    const liveRefresh = await agentRegistry.get(slug).container.syncConnectionEnvironment('remote-mcps')
+    const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('remote-mcps')
     return c.json({ success: true, liveRefresh })
   } catch (error) {
     console.error('Failed to remove remote MCP from agent:', error)
@@ -5964,7 +6002,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
       }
     }
 
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
 
     if (body.decline) {
       // Decline the request
@@ -5979,7 +6017,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
         console.error('Failed to reject remote MCP request:', await rejectResponse.text())
         return c.json({ error: 'Failed to decline the request in container' }, 502)
       }
-      await agentRegistry.get(getAgentId(c)).inputs.complete(c.req.param('sessionId'), body.toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), body.toolUseId, 'declined')
       trackServerEvent('request_declined', { type: 'remote_mcp', withReason: !!body.declineReason })
       return c.json({ success: true, status: 'declined' })
     }
@@ -6053,7 +6091,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
       return c.json({ error: 'Failed to resolve the request in container' }, 502)
     }
 
-    await agentRegistry.get(getAgentId(c)).inputs.complete(c.req.param('sessionId'), body.toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), body.toolUseId, 'answered')
     return c.json({ success: true, status: 'provided' })
   } catch (error) {
     console.error('Failed to provide remote MCP:', error)
@@ -6125,6 +6163,9 @@ agents.post('/:id/skills/install', AgentAdmin(), async (c) => {
 
     if (!skillsetId || !skillPath) {
       return c.json({ error: 'skillsetId and skillPath are required' }, 400)
+    }
+    if (!RepoRelativePathSchema.safeParse(skillPath).success) {
+      return c.json({ error: 'skillPath must be a relative path inside the skillset' }, 400)
     }
 
     const config = (await getConfiguredSkillsets()).find(s => s.id === skillsetId)
@@ -6576,14 +6617,13 @@ function resolveSkillFilePath(dir: string, filePath: string): string | null {
 // GET /api/agents/:id/skills/:dir/files - List all files in a skill directory
 agents.get('/:id/skills/:dir/files', AgentAdmin(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const dir = c.req.param('dir')
 
     if (!dir || dir.includes('/') || dir.includes('\\') || dir.includes('..')) {
       return c.json({ error: 'Invalid skill directory name' }, 400)
     }
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
     const skillDir = skillWorkspaceDir(dir)
 
     const skillStat = await actor.files.stat(skillDir)
@@ -6628,7 +6668,6 @@ agents.get('/:id/skills/:dir/files', AgentAdmin(), async (c) => {
 // GET /api/agents/:id/skills/:dir/files/content - Read a skill file
 agents.get('/:id/skills/:dir/files/content', AgentAdmin(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const dir = c.req.param('dir')
     const filePath = c.req.query('path')
 
@@ -6644,7 +6683,7 @@ agents.get('/:id/skills/:dir/files/content', AgentAdmin(), async (c) => {
       return c.json({ error: 'Invalid file path' }, 400)
     }
 
-    const bytes = await agentRegistry.get(agentSlug).files.getDoc(target)
+    const bytes = await getResolvedAgent(c).files.getDoc(target)
     if (!bytes) {
       return c.json({ error: 'File not found' }, 404)
     }
@@ -6661,7 +6700,6 @@ agents.get('/:id/skills/:dir/files/content', AgentAdmin(), async (c) => {
 // PUT /api/agents/:id/skills/:dir/files/content - Write a skill file
 agents.put('/:id/skills/:dir/files/content', AgentAdmin(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const dir = c.req.param('dir')
     const { path: filePath, content } = await c.req.json()
 
@@ -6677,7 +6715,7 @@ agents.put('/:id/skills/:dir/files/content', AgentAdmin(), async (c) => {
       return c.json({ error: 'Invalid file path' }, 400)
     }
 
-    await agentRegistry.get(agentSlug).files.putDoc(target, content)
+    await getResolvedAgent(c).files.putDoc(target, content)
     return c.json({ saved: true })
   } catch (error) {
     if (error instanceof WorkspaceFileError) {
@@ -6730,7 +6768,7 @@ agents.get('/:id/audit-log', AgentAdmin(), async (c) => {
     // Sort by time descending, then paginate
     normalized.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     const total = (proxyTotal[0]?.count ?? 0) + (mcpTotal[0]?.count ?? 0)
-    const entries = await withRuleNames(normalized.slice(offset, offset + limit))
+    const entries = await withDeciders(await withRuleNames(normalized.slice(offset, offset + limit)))
 
     return c.json({ entries, total })
   } catch (error) {
@@ -6751,7 +6789,7 @@ async function handleFileUpload(agentSlug: string, file: File, relativePath?: st
   // Stream into the workspace instead of Buffer.from(await file.arrayBuffer()) —
   // avoids a second full in-memory copy of the file on top of formData()'s
   // buffering. A write that fails part-way leaves nothing behind.
-  await agentRegistry.get(agentSlug).files.write(uploadPath, file.stream() as ReadableStream<Uint8Array>)
+  await (await catalog.require(agentSlug)).files.write(uploadPath, file.stream() as ReadableStream<Uint8Array>)
 
   return {
     success: true,
@@ -6789,7 +6827,7 @@ async function handleChunkedFileUpload(c: Context, agentSlug: string, formData: 
     const uploadPath = resolveUploadDestPath(filename, relativePath || undefined)
     // Straight from the chunks into the workspace. A read that fails fails the
     // write, which leaves nothing behind.
-    const { size } = await agentRegistry.get(agentSlug).files.write(uploadPath, stream())
+    const { size } = await (await catalog.require(agentSlug)).files.write(uploadPath, stream())
     return { success: true, path: `/workspace/${uploadPath}`, filename, size }
   })
 
@@ -6874,7 +6912,7 @@ async function handleFolderUpload(agentSlug: string, sourcePath: string) {
     throw new Error('Invalid path')
   }
 
-  const actor = agentRegistry.get(agentSlug)
+  const actor = await catalog.require(agentSlug)
   const copyDirectory = async (hostDir: string, destDir: string) => {
     // Created up front so an empty folder still arrives.
     await actor.files.mkdir(destDir)
@@ -7074,7 +7112,7 @@ agents.get('/:id/folders', AgentRead(), async (c) => {
     }
 
     // One level only; the actor never lists symbolic links.
-    const entries = (await agentRegistry.get(agentSlug).files.list(currentPath))
+    const entries = (await getResolvedAgent(c).files.list(currentPath))
       .map(entry => ({
         name: entry.name,
         path: path.posix.join(currentPath, entry.name),
@@ -7312,7 +7350,7 @@ function cacheHeicPreview(key: string, preview: Uint8Array) {
   heicPreviewCacheBytes += preview.byteLength
 }
 
-async function renderHeicPreview(actor: AgentActor, resolvedPath: string, stat: FileStat): Promise<Uint8Array> {
+async function renderHeicPreview(actor: AgentOperations, resolvedPath: string, stat: FileStat): Promise<Uint8Array> {
   if (stat.size > HEIC_PREVIEW_MAX_SOURCE_BYTES) {
     throw new Error('HEIC file exceeds the preview size limit')
   }
@@ -7352,6 +7390,9 @@ async function renderHeicPreview(actor: AgentActor, resolvedPath: string, stat: 
   return preview
 }
 
+/** The Sec-Fetch-Dest values whose inline workspace file the browser may keep and revalidate. */
+const REVALIDATED_FETCH_DESTS: ReadonlySet<string> = new Set(['video', 'audio'])
+
 // GET /api/agents/:id/files/* - Download a file from the agent workspace
 agents.get('/:id/files/*', AgentRead(), async (c) => {
   try {
@@ -7376,8 +7417,11 @@ agents.get('/:id/files/*', AgentRead(), async (c) => {
     // catch below. The file is then served by its real location, as it
     // always was: a link is followed only while it stays inside the
     // workspace, and one that leaves it is the same 400.
-    const actor = agentRegistry.get(agentSlug)
-    const resolved = await actor.files.resolve(filePath)
+    const workspacePath = normalizeWorkspacePath(filePath)
+    // Members see secret names on the Secrets page; only an owner reads the values.
+    if (isSecretsDocumentPath(workspacePath) && getAuthorizedAgentRole(c) !== 'owner') return c.json({ error: SECRETS_FILE_OWNER_ONLY }, 403)
+    const actor = getResolvedAgent(c)
+    const resolved = await actor.files.resolve(workspacePath)
     const stat = resolved === null ? null : await actor.files.stat(resolved)
     if (resolved === null || !stat || stat.kind !== 'file') {
       return c.json({ error: 'File not found' }, 404)
@@ -7402,16 +7446,38 @@ agents.get('/:id/files/*', AgentRead(), async (c) => {
     // an authorized response is a leak as well as a staleness bug. `private`
     // keeps it out of shared caches, `no-store` out of the browser's too.
     //
-    // `no-store` over `no-cache` is deliberate, and it is the strict choice: it
-    // costs re-fetches (a seek past the media element's buffer below, an inline
-    // markdown image on remount) to buy an unconditional guarantee that no cache
-    // anywhere holds these bytes. Reclaiming those bytes means serving a
-    // validator — an mtime/size ETag plus If-None-Match → 304 — which is worth
-    // doing, but not as an unvalidated rider on a leak fix.
+    // `no-store` stays the answer to every request but one kind: an inline file
+    // the browser says it is loading into a <video> or <audio> (Sec-Fetch-Dest,
+    // which page script cannot set). A player re-downloaded what it had already
+    // fetched on every seek back and every remount, so those get `no-cache`:
+    // the browser may keep the bytes but must ask before each use, which runs
+    // AgentRead() again and compares the ETag below. Two kinds of request are
+    // left out on purpose, because Chromium reuses a `no-cache` copy for them
+    // without asking: a navigation to the file, shown again on Back (it would
+    // survive a sign-out or a removed share), and an <img>, reused for as long
+    // as its document lives (a rewritten image would keep showing the old
+    // one). `Vary` keeps a copy stored for a player from answering any other
+    // kind of request for the same URL. A client that sends no Sec-Fetch-Dest
+    // (plain http off localhost, an older browser, the cloud proxy, a script)
+    // gets `no-store`, as before. So does every error below: `keep` is called
+    // only for an answer that is the file, or says the stored copy still is.
+    // (On the context, not as a header passed with the body: Hono lets what a
+    // middleware already put on the response win over a body's own headers.)
+    const revalidated = inline && REVALIDATED_FETCH_DESTS.has(c.req.header('sec-fetch-dest') ?? '')
+    const keep = () => { if (revalidated) c.header('Cache-Control', 'private, no-cache, max-age=0') }
     c.header('Cache-Control', 'private, no-store, max-age=0')
-    // What an open preview compares to learn the file changed, from a HEAD.
-    // Weak, so no client sends it back as an If-Range this route does not read.
-    c.header('ETag', `W/"${stat.mtimeMs}-${stat.size}"`)
+    c.header('Vary', 'Sec-Fetch-Dest', { append: true })
+    // The file's state: what a stored copy is checked against, what a seek
+    // sends as If-Range, and what an open preview compares, from a HEAD, to
+    // learn the file changed. The birth time tells a file moved into place
+    // from the one it replaced when both have the same size and mtime.
+    const etag = `"${stat.mtimeMs}-${stat.size}${stat.birthtimeMs ? `-${stat.birthtimeMs}` : ''}"`
+    c.header('ETag', etag)
+    // Before anything is opened.
+    if (revalidated && ifNoneMatchMatches(c.req.header('if-none-match'), etag)) {
+      keep()
+      return c.body(null, 304)
+    }
 
     if (heicPreview) {
       if (c.req.method === 'HEAD') return c.body(null)
@@ -7429,7 +7495,8 @@ agents.get('/:id/files/*', AgentRead(), async (c) => {
       }
     }
 
-    const served = servedRange(c.req.header('range'), stat.size)
+    // A range asked for on top of bytes of another version gets the whole file.
+    const served = servedRange(ifRangeAllowsRange(c.req.header('if-range'), etag) ? c.req.header('range') : undefined, stat.size)
 
     // Hono has no HEAD routing: its dispatcher answers a HEAD by running the
     // GET handler and dropping the body (`new Response(null, await dispatch(…,
@@ -7440,8 +7507,14 @@ agents.get('/:id/files/*', AgentRead(), async (c) => {
     // the entire answer to a HEAD anyway; return before opening anything.
     // (`c.req.method` is the real method — the dispatcher overrides its routing
     // key, not the request.)
-    if (served.status === 416 || c.req.method === 'HEAD') return c.body(null, served.status, served.headers)
-    return c.body(await actor.files.read(resolved, served.range ?? undefined), served.status, served.headers)
+    if (served.status === 416) return c.body(null, 416, served.headers)
+    if (c.req.method === 'HEAD') {
+      keep()
+      return c.body(null, served.status, served.headers)
+    }
+    const body = await actor.files.read(resolved, served.range ?? undefined)
+    keep()
+    return c.body(body, served.status, served.headers)
   } catch (error) {
     if (error instanceof WorkspaceFileError) {
       return c.json({ error: error.status === 400 ? 'Invalid path' : error.message }, error.status)
@@ -7475,7 +7548,6 @@ agents.get('/:id/mount-files/*', AgentRead(), async (c) => {
 // POST /api/agents/:id/sessions/:sessionId/provide-file - Provide or decline a file request
 agents.post('/:id/sessions/:sessionId/provide-file', AgentUser(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const body = await c.req.json()
     const { toolUseId, filePath, decline, declineReason } = body
 
@@ -7487,7 +7559,7 @@ agents.post('/:id/sessions/:sessionId/provide-file', AgentUser(), async (c) => {
     if (gated) return gated
 
 
-    const actor = agentRegistry.get(agentSlug)
+    const actor = getResolvedAgent(c)
 
     if (decline) {
       const reason = declineReason || 'User declined to provide the file'
@@ -7507,7 +7579,7 @@ agents.post('/:id/sessions/:sessionId/provide-file', AgentUser(), async (c) => {
         return c.json({ error: 'Failed to reject file request' }, 500)
       }
 
-      await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
+      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
       trackServerEvent('request_declined', { type: 'file', withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -7539,7 +7611,7 @@ agents.post('/:id/sessions/:sessionId/provide-file', AgentUser(), async (c) => {
       return c.json({ error: 'Failed to notify agent of uploaded file' }, 500)
     }
     console.log(`[provide-file] Request ${toolUseId} resolved successfully`)
-    await agentRegistry.get(agentSlug).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
 
     return c.json({ success: true, filePath })
   } catch (error) {
@@ -7562,7 +7634,7 @@ agents.get('/:id/artifacts', AgentRead(), async (c) => {
     // alongside the running container's list (live status + port).
     const readContainerDashboards = async (): Promise<ArtifactInfo[] | null> => {
       try {
-        const actor = agentRegistry.get(slug)
+        const actor = getResolvedAgent(c)
         // Use cached status to avoid spawning docker process
         const info = await actor.container.status()
         if (info.status !== 'running') return null
@@ -7612,8 +7684,8 @@ agents.delete('/:id/artifacts/:artifactSlug', AgentAdmin(), async (c) => {
 
     // Stop the dashboard process in the container (if running), then delete files
     try {
-      const actor = agentRegistry.get(agentSlug)
-      const info = await agentRegistry.get(agentSlug).container.status()
+      const actor = getResolvedAgent(c)
+      const info = await getResolvedAgent(c).container.status()
       if (info.status === 'running') {
         await actor.container.fetch(`/artifacts/${encodeURIComponent(artifactSlug)}`, { method: 'DELETE' })
       }
@@ -7754,7 +7826,7 @@ agents.get('/:id/artifacts/:artifactSlug/widget/snapshot', AgentRead(), async (c
     // Where the file really is, the check this route always made; an
     // unexpected read failure is still this route's 500, not an absence.
     const realPngPath = await containedArtifactPath(slug, pngPath)
-    const png = realPngPath === null ? null : await agentRegistry.get(slug).files.getDoc(realPngPath)
+    const png = realPngPath === null ? null : await getResolvedAgent(c).files.getDoc(realPngPath)
     if (png === null) return c.json({ error: 'No snapshot rendered yet' }, 404)
     // The bytes as read, not a copy: a typed view is all Response needs.
     return new Response(png as Uint8Array<ArrayBuffer>, {
@@ -7778,7 +7850,6 @@ agents.get('/:id/artifacts/:artifactSlug/widget/snapshot', AgentRead(), async (c
 // regardless of whether the container is running. Must be registered before
 // the catch-all artifact proxy below.
 agents.get('/:id/artifacts/:artifactSlug/screenshot.png', AgentRead(), async (c) => {
-  const agentSlug = getAgentId(c)
   const artifactSlug = c.req.param('artifactSlug')
 
   // A bad slug is answered here; containment of the path is the actor's job.
@@ -7792,7 +7863,7 @@ agents.get('/:id/artifacts/:artifactSlug/screenshot.png', AgentRead(), async (c)
   try {
     // Read as named, the way the plain read did; a real-location check for
     // dashboard files is part of the containment work tracked separately.
-    const png = await agentRegistry.get(agentSlug).files.getDoc(screenshotPath)
+    const png = await getResolvedAgent(c).files.getDoc(screenshotPath)
     if (png === null) {
       return c.json({ error: 'No screenshot available' }, 404)
     }
@@ -7999,6 +8070,8 @@ agents.get('/:id/artifacts/:artifactSlug/view', AgentRead(), async (c) => {
 // Shared handler for proxying artifact requests to the container
 const skipProxyRequestHeaders = new Set([
   'host', 'connection', 'transfer-encoding',
+  // The body is buffered and sent again, so fetch sets its length.
+  'content-length',
   // Node fetch transparently decodes upstream bodies. Ask every hop for the
   // identity representation so body bytes and response metadata cannot drift.
   'accept-encoding',
@@ -8009,9 +8082,9 @@ async function proxyArtifactRequest(c: any) {
   const agentSlug = getAgentId(c)
   const artifactSlug = c.req.param('artifactSlug')
 
-  const actor = agentRegistry.get(agentSlug)
+  const actor = getResolvedAgent(c)
   // Use cached status to avoid spawning docker process
-  const info = await agentRegistry.get(agentSlug).container.status()
+  const info = await getResolvedAgent(c).container.status()
 
   if (info.status !== 'running') {
     return c.json({ error: 'Agent is not running. Start the agent to view this dashboard.' }, 503)
@@ -8132,35 +8205,33 @@ agents.all('/:id/artifacts/:artifactSlug', AgentRead(), async (c) => {
 // GET /api/agents/:id/browser/status - Check browser state
 agents.get('/:id/browser/status', AgentRead(), async (c) => {
   try {
-    const slug = getAgentId(c)
 
 
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
     // Use cached status to avoid spawning docker process
-    const info = await agentRegistry.get(slug).container.status()
+    const info = await getResolvedAgent(c).container.status()
 
     if (info.status !== 'running') {
-      return c.json({ active: false, sessionId: null })
+      return c.json({ active: false, sessionIds: [] })
     }
 
     const response = await actor.container.fetch('/browser/status')
     return c.json(await response.json())
   } catch (error) {
     console.error('Failed to get browser status:', error)
-    return c.json({ active: false, sessionId: null })
+    return c.json({ active: false, sessionIds: [] })
   }
 })
 
 // POST /api/agents/:id/browser/:action - Proxy browser tool actions
 agents.post('/:id/browser/:action', AgentUser(), async (c) => {
   try {
-    const slug = getAgentId(c)
     const action = c.req.param('action')
 
 
-    const actor = agentRegistry.get(slug)
+    const actor = getResolvedAgent(c)
     // Use cached status to avoid spawning docker process
-    const info = await agentRegistry.get(slug).container.status()
+    const info = await getResolvedAgent(c).container.status()
 
     if (info.status !== 'running') {
       return c.json({ error: 'Agent container is not running' }, 400)
@@ -8194,9 +8265,8 @@ agents.post('/:id/browser/:action', AgentUser(), async (c) => {
 // global SSE streams; clients treat those as invalidation triggers and read
 // the resulting state from here.
 agents.get('/:id/pending-requests', AgentRead(), async (c) => {
-  const agentSlug = getAgentId(c)
   const sessionId = c.req.query('sessionId') || undefined
-  return c.json({ requests: await agentRegistry.get(agentSlug).inputs.snapshot(sessionId) })
+  return c.json({ requests: await getResolvedAgent(c).inputs.snapshot(sessionId) })
 })
 
 // =============================================================================
@@ -8226,7 +8296,7 @@ agents.post('/:id/reauth-request/:requestId/dismiss', AgentUser(), async (c) => 
   const body = await c.req.json<{ reason?: string }>().catch(() => ({} as { reason?: string }))
   const reason = cleanUserReason(body.reason)
 
-  const open = await agentRegistry.get(slug).inputs.get(requestId)
+  const open = await getResolvedAgent(c).inputs.get(requestId)
   if (open) {
     // A caller-supplied id points into a global, cross-agent registry, so both
     // the kind and the agent are re-checked against the URL before we settle
@@ -8239,15 +8309,15 @@ agents.post('/:id/reauth-request/:requestId/dismiss', AgentUser(), async (c) => 
     }
 
     const dismissed = open.kind === 'account_reauth_required'
-      ? await agentRegistry.get(slug).inputs.accountReauth.dismiss(requestId, reason)
-      : await agentRegistry.get(slug).inputs.mcpReauth.dismiss(requestId, reason)
+      ? await getResolvedAgent(c).inputs.accountReauth.dismiss(requestId, reason)
+      : await getResolvedAgent(c).inputs.mcpReauth.dismiss(requestId, reason)
 
     // An open envelope whose parked group is already gone (every waiter
     // aborted, but the entry outlived them) would otherwise leave the card —
     // and the awaiting-input state behind it — on screen forever. Clearing it
     // is the whole point of this route, so do it rather than report success
     // and change nothing.
-    if (!dismissed) await agentRegistry.get(slug).inputs.resolve(requestId, 'cancelled')
+    if (!dismissed) await getResolvedAgent(c).inputs.resolve(requestId, 'cancelled')
 
     // Short form, matching the `type` its sibling decline routes emit
     // ('secret', 'connected_account') rather than the raw registry kind.
@@ -8258,7 +8328,7 @@ agents.post('/:id/reauth-request/:requestId/dismiss', AgentUser(), async (c) => 
 
   // Settled or unknown. Report on it only through the route that could have
   // decided it, so settling a request never widens who may read its outcome.
-  const settled = await agentRegistry.get(slug).inputs.recentResolution(requestId)
+  const settled = await getResolvedAgent(c).inputs.recentResolution(requestId)
   if (settled && (
     settled.scope.agentSlug !== slug ||
     (settled.kind !== 'account_reauth_required' && settled.kind !== 'mcp_reauth_required')
@@ -8281,6 +8351,11 @@ agents.post('/:id/reauth-request/:requestId/dismiss', AgentUser(), async (c) => 
 const ALLOW_NEEDS_BOTH = 'Only a User or Owner of both agents can allow this request.'
 /** Every route that saves a link checks the other agent with this, after its gate checked the calling agent. */
 const LINK_NEEDS_BOTH = 'Only a User or Owner of both agents can change this connection.'
+
+/** Who decides a review, for the request's audit row: the signed-in user, in auth mode only. */
+function reviewDecider(c: Context): string | undefined {
+  return isAuthMode() ? getCurrentUserId(c) : undefined
+}
 
 /** Allowing a request to read or message another agent needs someone who uses both. List and create requests name no other agent. */
 async function canAllowXAgentCard(c: Context, slug: string, review: XAgentReview | undefined): Promise<boolean> {
@@ -8328,7 +8403,7 @@ agents.post('/:id/proxy-review/:reviewId', AgentUser(), async (c) => {
 
   // Approving an agent's proxy rule persists access on the account or MCP
   // server, so (like "always allow") only its owner may approve it.
-  const pendingReview = await agentRegistry.get(slug).inputs.reviews.get(reviewId)
+  const pendingReview = await getResolvedAgent(c).inputs.reviews.get(reviewId)
   const proposal = pendingReview?.ruleProposal
   if (body.decision === 'allow' && !(await canAllowXAgentCard(c, slug, pendingReview?.xAgent))) {
     return c.json({ error: ALLOW_NEEDS_BOTH }, 403)
@@ -8347,7 +8422,7 @@ agents.post('/:id/proxy-review/:reviewId', AgentUser(), async (c) => {
   // Pass slug so submitDecision rejects cross-agent attempts. AgentUser()
   // verifies the URL agent only — without this, a user with role on agent A
   // could resolve agent B's review by sending B's reviewId to A's URL.
-  const success = await agentRegistry.get(slug).inputs.reviews.submit(reviewId, body.decision, { reason: cleanUserReason(body.reason), pick: checked.pick })
+  const success = await getResolvedAgent(c).inputs.reviews.submit(reviewId, body.decision, { reason: cleanUserReason(body.reason), pick: checked.pick, decidedBy: reviewDecider(c) })
   if (!success) {
     return c.json({ error: 'Review not found or already resolved' }, 404)
   }
@@ -8355,6 +8430,22 @@ agents.post('/:id/proxy-review/:reviewId', AgentUser(), async (c) => {
     await auditRuleDecision({ proposal, approved: body.decision === 'allow', agentSlug: slug, via: 'app', userId: getCurrentUserId(c) })
   }
 
+  return c.json({ ok: true })
+})
+
+// POST /api/agents/:id/proxy-review/:reviewId/session - "Allow for this session"
+// Allows the review and grants its session what the request matched, so that
+// session's later requests like it skip the card. Everything granted comes
+// from the pending review; the client names only which review. Like "Allow
+// once" it saves nothing on the account, so anyone who can decide the review
+// can grant it.
+agents.post('/:id/proxy-review/:reviewId/session', AgentUser(), async (c) => {
+  const result = await getResolvedAgent(c).inputs.reviews.allowForSession(c.req.param('reviewId'), reviewDecider(c))
+  // The 404 the card already reads as settled elsewhere.
+  if (result === 'not_found') return c.json({ error: 'Review not found or already resolved' }, 404)
+  if (result === 'not_offered') {
+    return c.json({ error: 'This request can only be allowed once' }, 400)
+  }
   return c.json({ ok: true })
 })
 
@@ -8376,7 +8467,7 @@ agents.post('/:id/proxy-review/:reviewId/always', AgentUser(), async (c) => {
     return c.json({ error: 'Invalid decision' }, 400)
   }
 
-  const pendingReview = await agentRegistry.get(slug).inputs.reviews.get(reviewId)
+  const pendingReview = await getResolvedAgent(c).inputs.reviews.get(reviewId)
   if (body.decision === 'allow' && requiresOneTimeXAgentReview(pendingReview?.xAgent)) {
     return c.json({ error: 'Creating an agent can only be allowed once' }, 400)
   }
@@ -8536,15 +8627,16 @@ agents.post('/:id/proxy-review/:reviewId/always', AgentUser(), async (c) => {
 
   // Submit decision for this review (and any others matching the same scope).
   // Pass slug so submitDecision rejects cross-agent attempts (see B1).
-  await agentRegistry.get(slug).inputs.reviews.submit(reviewId, body.decision, { pick: checked.pick })
-  await agentRegistry.get(slug).inputs.reviews.resolveMatching(body.scope, body.decision)
+  const decidedBy = reviewDecider(c)
+  await getResolvedAgent(c).inputs.reviews.submit(reviewId, body.decision, { pick: checked.pick, decidedBy })
+  await getResolvedAgent(c).inputs.reviews.resolveMatching(body.scope, body.decision, decidedBy)
 
   // "Allow all <label>" saves a label sentinel ('*read'/'*write'/'*destructive'),
   // which the exact-scope sweep above can't match. Sweep sibling pending API
   // reviews whose matched scopes carry the same risk label so they resolve now
   // instead of timing out.
   if (isLabelDefaultKey(body.scope)) {
-    await agentRegistry.get(slug).inputs.reviews.resolveMatchingByLabel(body.scope.slice(1) as ScopeLabel, body.decision)
+    await getResolvedAgent(c).inputs.reviews.resolveMatchingByLabel(body.scope.slice(1) as ScopeLabel, body.decision, decidedBy)
   }
 
   // For x-agent "always allow for all agents" (targetSlug=null on read/invoke),
@@ -8553,7 +8645,7 @@ agents.post('/:id/proxy-review/:reviewId/always', AgentUser(), async (c) => {
   // (e.g. an in-flight read:bob when the user just allowed read:* globally)
   // also resolve immediately instead of timing out.
   if (body.reviewType === 'xagent' && body.xAgent && body.xAgent.targetSlug === null) {
-    await agentRegistry.get(slug).inputs.reviews.resolveMatchingXAgent(body.xAgent.operation, body.decision)
+    await getResolvedAgent(c).inputs.reviews.resolveMatchingXAgent(body.xAgent.operation, body.decision)
   }
 
   return c.json({ ok: true })
@@ -8761,14 +8853,13 @@ agents.get('/:id/bookmarks', AgentRead(), async (c) => {
 // PUT /api/agents/:id/bookmarks - Write bookmarks to agent workspace
 agents.put('/:id/bookmarks', AgentAdmin(), async (c) => {
   try {
-    const agentSlug = getAgentId(c)
     const parsed = WorkspaceBookmarksSchema.safeParse(await c.req.json())
     if (!parsed.success) {
       return c.json({ error: 'Invalid bookmarks', issues: parsed.error.issues }, 400)
     }
     // Atomic write: full-replace from client input, but crash-safe so
     // an interrupted write can't truncate bookmarks.json.
-    await agentRegistry.get(agentSlug).files.putDoc(BOOKMARKS_FILE, JSON.stringify(parsed.data, null, 2))
+    await getResolvedAgent(c).files.putDoc(BOOKMARKS_FILE, JSON.stringify(parsed.data, null, 2))
     return c.json(parsed.data)
   } catch (error) {
     console.error('Failed to update bookmarks:', error)

@@ -1,4 +1,4 @@
-import { agentRegistry, updateConfigDoc } from '@shared/lib/agent-actor'
+import { agents, updateConfigDoc } from '@shared/lib/agent-actor'
 import type { AgentHook, ClaudeHooksConfig, RemoveAgentHookTarget } from './agent-hooks-schema'
 
 /**
@@ -37,7 +37,7 @@ function flattenHooks(config: ClaudeHooksConfig): AgentHook[] {
 export async function readAgentHooks(agentSlug: string): Promise<AgentHook[]> {
   let settings
   try {
-    settings = await agentRegistry.get(agentSlug).config.get('claudeSettings')
+    settings = await (await agents.require(agentSlug)).config.get('claudeSettings')
   } catch {
     // Missing, unreadable, or corrupt (`ConfigDocError`) all read as no hooks.
     return []
@@ -65,7 +65,7 @@ export async function removeAgentHook(
     (target.command === undefined || hook.command === target.command) &&
     (target.prompt === undefined || hook.prompt === target.prompt)
 
-  const updated = await updateConfigDoc(agentRegistry.get(agentSlug).config, 'claudeSettings', (settings) => {
+  const updated = await updateConfigDoc((await agents.require(agentSlug)).config, 'claudeSettings', (settings) => {
     if (settings === null) throw new Error('Agent settings file not found')
     if (!settings.hooks) return settings
 

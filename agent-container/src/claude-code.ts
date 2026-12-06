@@ -32,6 +32,7 @@ import { builtinHints, createHintHookMatchers } from './hints';
 import { promptDate } from './prompt-date';
 import { mountedDrives, mountedVolumeIndexes, type VolumeIndex } from './volume-mounts';
 import { prepareResumeDiagnostics } from './resume-diagnostics';
+import { contextBreakdownSchema, type ContextBreakdown } from './context-breakdown-schema';
 import { ContextUsageReporter, contextUsageChange } from './context-usage-reporter';
 
 /**
@@ -90,10 +91,7 @@ import {
   unsupportedBuiltinCommands,
   withPushedCommandNames,
 } from './slash-commands';
-
-// Prefix for system-injected user messages that should be hidden in the UI.
-// Keep in sync with SYSTEM_MESSAGE_PREFIX in src/shared/lib/utils/system-message.ts
-const SYSTEM_MESSAGE_PREFIX = '[SYSTEM] ';
+import { SYSTEM_MESSAGE_PREFIX } from './system-message';
 
 // Upper bound on how long a message waits for freshly (re)connected remote MCP
 // servers to finish their handshake. Comfortably inside the 5-minute interactive
@@ -227,41 +225,41 @@ function parseConnectedAccounts(): Map<string, ConnectedAccountView[]> {
 
 /** One toolkit's connected accounts, as the template's `connectedAccounts` list. */
 interface ConnectedAccountGroup {
-  displayName: string;
-  entries: ConnectedAccountView[];
+  displayNameJson: string;
+  entries: { nameJson: string; id: string; status: ConnectedAccountStatus }[];
 }
 
 /** One remote MCP server, as the template's `remoteMcps` list. */
 interface RemoteMcpView {
-  name: string;
+  nameJson: string;
   tools: string;
   sanitizedName: string;
   hasTools: boolean;
   needsReauth: boolean;
   agentOwned: boolean;
-  identityName: string;
+  identityNameJson: string;
   identityProvider: string;
-  identityWorkspace: string;
+  identityWorkspaceJson: string;
 }
 
 function connectedAccountGroups(): ConnectedAccountGroup[] {
   return [...parseConnectedAccounts()].map(([toolkit, entries]) => ({
-    displayName: toolkit.charAt(0).toUpperCase() + toolkit.slice(1),
-    entries,
+    displayNameJson: JSON.stringify(toolkit.charAt(0).toUpperCase() + toolkit.slice(1)),
+    entries: entries.map(({ name, id, status }) => ({ nameJson: JSON.stringify(name), id, status })),
   }));
 }
 
 function remoteMcpViews(): RemoteMcpView[] {
   return parseRemoteMcps().map(mcp => ({
-    name: mcp.name,
-    tools: mcp.tools.map(t => t.name).join(', '),
+    nameJson: JSON.stringify(mcp.name),
+    tools: mcp.tools.map(t => JSON.stringify(t.name)).join(', '),
     sanitizedName: sanitizeMcpName(mcp.name, !!mcp.integration),
     hasTools: mcp.tools.length > 0,
     needsReauth: mcp.status === 'auth_required',
     agentOwned: !!mcp.integration,
-    identityName: mcp.integration?.name ?? '',
+    identityNameJson: JSON.stringify(mcp.integration?.name ?? ''),
     identityProvider: mcp.integration?.provider ?? '',
-    identityWorkspace: mcp.integration?.workspace ?? '',
+    identityWorkspaceJson: JSON.stringify(mcp.integration?.workspace ?? ''),
   }));
 }
 
@@ -745,7 +743,7 @@ export class ClaudeCodeProcess extends EventEmitter {
   private cliCommands?: readonly SlashCommand[];
   private runnableCommandNames?: readonly string[];
   private readonly contextUsage = new ContextUsageReporter(
-    async () => this.queryInstance?.getContextUsage({ detail: 'summary' }),
+    async detail => this.queryInstance?.getContextUsage({ detail }),
     (frame) => this.emit('message', frame),
   );
 
@@ -902,7 +900,7 @@ export class ClaudeCodeProcess extends EventEmitter {
         await this.interrupt();
         console.log(`[ClaudeCodeProcess] Interrupt complete, sending MCP continuation for: ${sanitizedName}`);
         await this.sendMessage(
-          `${SYSTEM_MESSAGE_PREFIX}The remote MCP server "${name}" has been fully registered and its tools are now available. Please proceed to use them to fulfill the original request. Do not request the MCP server again.`
+          `${SYSTEM_MESSAGE_PREFIX}The remote MCP server ${JSON.stringify(name)} has been fully registered and its tools are now available. Please proceed to use them to fulfill the original request. Do not request the MCP server again.`
         );
       } catch (err) {
         console.error(`[ClaudeCodeProcess] MCP injection via interrupt failed:`, err);
@@ -1080,7 +1078,7 @@ export class ClaudeCodeProcess extends EventEmitter {
       'agents': createAgentsMcpServer(() => this.sessionId),
       'chat': createChatMcpServer(() => this.sessionId),
       ...(meetingsAvailable(this.availableIntegrationFamilies) ? { 'meetings': createMeetingsMcpServer() } : {}),
-      'rules': createRulesMcpServer(),
+      'rules': createRulesMcpServer(() => this.sessionId),
       ...((this.webSearchProvider || this.webFetchProvider)
         ? { 'web': createWebMcpServer({ search: !!this.webSearchProvider, fetch: !!this.webFetchProvider }) }
         : {}),
@@ -1134,7 +1132,7 @@ export class ClaudeCodeProcess extends EventEmitter {
 
     // Browser tools are bound per-session via a getter read on every request:
     // this.sessionId changes when the query (re)starts, and a module-global id
-    // shared across sessions stranded browser calls on the ownership lock.
+    // shared across sessions would drive one session's browser tab from another's.
     const browserMcpTools = createBrowserTools(() => this.sessionId);
 
     console.log(`[Session ${this.sessionId}] createQuery: model=${this.model ?? '(default)'}, effort=${this.effort ?? '(default)'}, speed=${this.speed ?? '(default)'}`);
@@ -1175,6 +1173,13 @@ export class ClaudeCodeProcess extends EventEmitter {
         // `disableBundledSkills` (below) removes — without it the tool is dead
         // weight in every session's tool list.
         'ReportFindings',
+        // CLI 2.1.330's built-in easel plugin: a chart tool for the model
+        // (mcp__easel__chart) that draws in Claude Code's own transcript, not
+        // ours. It loads only behind a server-side flag, which
+        // CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC (env below) keeps us from
+        // fetching; this server-wide rule keeps its tools out if a later CLI
+        // turns it on by default.
+        'mcp__easel',
         // Suppress native WebSearch only when a host vendor is active; it's replaced by mcp__web__web_search.
         ...(this.webSearchProvider ? ['WebSearch'] : []),
         // Same for native WebFetch → mcp__web__web_fetch when a host fetch vendor is active.
@@ -1837,11 +1842,11 @@ export class ClaudeCodeProcess extends EventEmitter {
           // broadcast to the correct session in the session manager
           const previousSessionId = this.sessionId;
           this.sessionId = message.session_id;
-          // If this session already owns the browser under its previous id
-          // (query restart mid-browse), re-key the lock or every subsequent
-          // browser call 409s against our own browser.
+          // If this session already uses the browser under its previous id
+          // (query restart mid-browse), re-key it or every subsequent browser
+          // call finds no browser of this session's.
           if (previousSessionId !== this.sessionId && renameBrowserSession(previousSessionId, this.sessionId)) {
-            console.log(`[Session ${this.sessionId}] Re-keyed browser lock from ${previousSessionId}`);
+            console.log(`[Session ${this.sessionId}] Re-keyed the browser from ${previousSessionId}`);
           }
           console.log(`[Session ${this.sessionId}] Captured Claude session ID:`, this.claudeSessionId);
           this.emit('claude-session-id', this.claudeSessionId);
@@ -2517,6 +2522,7 @@ export class ClaudeCodeProcess extends EventEmitter {
     }
     return [
       ...this.lastTurnInformationals,
+      ...(this.contextUsage.settledFrame ? [this.contextUsage.settledFrame] : []),
       this.lastResultMessage,
       {
         type: 'system',
@@ -2667,6 +2673,19 @@ export class ClaudeCodeProcess extends EventEmitter {
       state: 'discarded',
       session_id: this.claudeSessionId || this.sessionId,
     });
+  }
+
+  /**
+   * An explicit refresh from the Context tab uses the same full SDK count as
+   * the automatic settled snapshot. Discard a result if its context moved.
+   */
+  async contextBreakdown(): Promise<{ breakdown: ContextBreakdown | null; revision?: string }> {
+    const query = this.queryInstance;
+    if (this.stopping || !query) return { breakdown: null };
+    const revision = this.contextUsage.revision;
+    const usage = await query.getContextUsage({ detail: 'full' });
+    if (!usage || this.queryInstance !== query || this.contextUsage.revision !== revision) return { breakdown: null };
+    return { breakdown: contextBreakdownSchema.parse(usage), revision };
   }
 
   /**

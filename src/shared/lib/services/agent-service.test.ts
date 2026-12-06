@@ -5,6 +5,7 @@ import * as os from 'os'
 import Database from 'better-sqlite3'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
+import { eq } from 'drizzle-orm'
 import * as schema from '@shared/lib/db/schema'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
 import {
@@ -15,15 +16,16 @@ import {
 
 // Mock the container host before importing the service
 // Use vi.hoisted to ensure mock variables are available when vi.mock is hoisted
-const { mockGetCachedInfo, mockStopContainer, mockGetClient, mockGetPendingReviewsForAgent } = vi.hoisted(() => {
+const { mockGetCachedInfo, mockStopContainer, mockGetClient, mockPendingReviews, mockGetMissingDrives } = vi.hoisted(() => {
+  const mockGetMissingDrives = vi.fn((): unknown[] => [])
   const mockGetCachedInfo = vi.fn((): { status: string; port: number | null } => ({ status: 'stopped', port: null }))
   const mockStopContainer = vi.fn(() => Promise.resolve())
   const mockGetInfo = vi.fn(() => Promise.resolve({ status: 'stopped', port: null }))
   const mockGetClient = vi.fn(() => ({
     getInfo: mockGetInfo,
   }))
-  const mockGetPendingReviewsForAgent = vi.fn((): unknown[] => [])
-  return { mockGetCachedInfo, mockStopContainer, mockGetClient, mockGetPendingReviewsForAgent }
+  const mockPendingReviews = vi.fn((_agentSlug: string): unknown[] => [])
+  return { mockGetCachedInfo, mockStopContainer, mockGetClient, mockPendingReviews, mockGetMissingDrives }
 })
 
 vi.mock('@shared/lib/container/container-host', async () => {
@@ -34,17 +36,20 @@ vi.mock('@shared/lib/container/container-host', async () => {
       getCachedInfo: mockGetCachedInfo,
       stopContainer: mockStopContainer,
       getHealthWarnings: vi.fn(() => []),
+      getMissingDrives: mockGetMissingDrives,
       // deleteAgent evicts the handle once the agent is gone (dropRuntime).
       removeClient: vi.fn(),
     }),
   }
 })
 
-vi.mock('@shared/lib/proxy/review-manager', () => ({
-  reviewManager: {
-    getPendingReviewsForAgent: mockGetPendingReviewsForAgent,
-  },
-}))
+// The agent's reviews: what is pending. The mock is told which agent's were asked.
+vi.mock('@shared/lib/proxy/agent-reviews', async (importOriginal) => {
+  const { agentReviewsWith } = await import('@shared/lib/agent-actor/testing/agent-store-mocks')
+  return agentReviewsWith(await importOriginal<typeof import('@shared/lib/proxy/agent-reviews')>(), (agentSlug) => ({
+    pending: () => mockPendingReviews(agentSlug),
+  }))
+})
 
 // The catalog is the `agents` table: one in-memory database per test, so a
 // test's agents never leak into the next.
@@ -73,7 +78,8 @@ import {
   syncAgentIdentityFromWorkspace,
   writeAgentIdentityProjection,
 } from './agent-service'
-import { agentCatalog, agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { importAgentDirectories } from '@shared/lib/db/data-migrations/0001-import-agents-from-directories'
 
 describe('agent-service', () => {
@@ -288,7 +294,7 @@ Instructions
 
     it('surfaces awaiting input when agent has pending proxy reviews and no active sessions', async () => {
       await createTestAgent('review-agent', SAMPLE_INSTRUCTIONS)
-      mockGetPendingReviewsForAgent.mockReturnValueOnce([
+      mockPendingReviews.mockReturnValueOnce([
         { id: 'review-1', agentSlug: 'review-agent', accountId: 'acc-1', toolkit: 'gmail', method: 'GET', targetPath: '/messages', matchedScopes: [], scopeDescriptions: {} },
       ])
 
@@ -475,9 +481,16 @@ Instructions`
   })
 
   describe('getAgentWithListing', () => {
+    it('reports no missing drives for a stopped agent: nothing it runs is mounted', async () => {
+      await createTestAgent('stopped-agent', SAMPLE_INSTRUCTIONS)
+      mockGetMissingDrives.mockReturnValueOnce([{ name: 'notes', reason: 'not found', driveId: 'drive-1' }])
+      expect((await getAgentWithListing((await getAgentRecord('stopped-agent'))!)).agent.missingDrives).toBeUndefined()
+    })
+
     it('returns the agent with its instructions, and its status from the listing', async () => {
       await createTestAgent('detail-agent', SAMPLE_INSTRUCTIONS)
       mockGetCachedInfo.mockReturnValueOnce({ status: 'running', port: 3456 })
+      mockGetMissingDrives.mockReturnValueOnce([{ name: 'notes', reason: 'not found', driveId: 'drive-1' }])
       const actor = agentRegistry.get('detail-agent')
       const listings = vi.spyOn(actor, 'listing')
       const lives = vi.spyOn(actor, 'live')
@@ -485,6 +498,8 @@ Instructions`
       const { agent, listing } = await getAgentWithListing((await getAgentRecord('detail-agent'))!)
 
       expect(agent).toMatchObject({ slug: 'detail-agent', status: 'running', containerPort: 3456 })
+      // A viewer learns which drives are missing, not their ids.
+      expect(agent.missingDrives).toEqual([{ name: 'notes', reason: 'not found' }])
       expect(agent.instructions).toBe((await getAgent('detail-agent'))?.instructions)
       expect(agent.instructions).toBeTruthy()
       expect(listing.live.container).toMatchObject({ status: 'running', port: 3456 })
@@ -653,6 +668,35 @@ Instructions`
     const frontmatterName = async (slug: string) =>
       (await getAgentInstructionsContent(slug))?.match(/^name: (.*)$/m)?.[1]
 
+    it('keeps the actor released when its agent is deleted during a rename', async () => {
+      const slug = 'test-agent'
+      await createTestAgent(slug, SAMPLE_INSTRUCTIONS)
+      const locked = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const locks = agentRegistry.get(slug).locks
+      const acquire = locks.acquire.bind(locks)
+      const release = vi.spyOn(locks, 'release')
+      vi.spyOn(locks, 'acquire').mockImplementationOnce(async (key) => {
+        const token = await acquire(key)
+        locked.resolve()
+        await resume.promise
+        return token
+      })
+
+      const rename = updateAgent(slug, { name: 'Renamed' })
+      await locked.promise
+      try {
+        expect(await deleteAgent(slug)).toBe(true)
+        expect(agentRegistry.peek(slug)).toBeUndefined()
+      } finally {
+        resume.resolve()
+      }
+      expect(await rename).toBeNull()
+      expect(await agents.get(slug)).toBeNull()
+      expect(release).toHaveBeenCalledWith('identity', expect.any(String))
+      expect(agentRegistry.peek(slug)).toBeUndefined()
+    })
+
     it('leaves the old identity in the row and the document when the projection write fails', async () => {
       await createTestAgent('test-agent', SAMPLE_INSTRUCTIONS)
       const before = await getAgentInstructionsContent('test-agent')
@@ -670,7 +714,7 @@ Instructions`
     it('puts the old document back when the row update fails after the projection was written', async () => {
       await createTestAgent('test-agent', SAMPLE_INSTRUCTIONS)
       const before = await getAgentInstructionsContent('test-agent')
-      vi.spyOn(agentCatalog, 'update').mockRejectedValueOnce(new Error('row update failed'))
+      vi.spyOn(agents, 'update').mockRejectedValueOnce(new Error('row update failed'))
 
       await expect(updateAgent('test-agent', { name: 'Half Renamed' })).rejects.toThrow('row update failed')
 
@@ -681,7 +725,7 @@ Instructions`
     it('leaves no document behind when the row update fails for an agent that had none', async () => {
       const created = await createAgent({ name: 'Bare' })
       await fs.promises.rm(path.join(testDir, 'agents', created.slug, 'workspace', 'AGENTS.md'))
-      vi.spyOn(agentCatalog, 'update').mockRejectedValueOnce(new Error('database is locked'))
+      vi.spyOn(agents, 'update').mockRejectedValueOnce(new Error('database is locked'))
 
       await expect(updateAgent(created.slug, { name: 'Half Renamed' })).rejects.toThrow('database is locked')
 
@@ -841,8 +885,15 @@ Instructions`
       const actor = agentRegistry.get('test-agent')
       expect(await actor.locks.tryAcquire('wake:task-1')).not.toBeNull()
       const waiting = actor.locks.acquire('wake:task-1')
-      expect(await actor.widgets.beginRefresh('macros')).not.toBeNull()
-      const joined = actor.widgets.beginOrJoinRefresh('macros')
+      // A widget refresh the container never answers, and a caller that joined it.
+      const client = mockGetClient.getMockImplementation()!
+      const neverAnswers = vi.fn(() => new Promise<Response>(() => {}))
+      mockGetClient.mockImplementation(() => ({ ...client(), fetch: neverAnswers }))
+      mockGetCachedInfo.mockReturnValueOnce({ status: 'running', port: 3456 })
+      await actor.widgets.startRefresh('macros', { wake: false, reason: 'manual' })
+      await vi.waitFor(() => expect(neverAnswers).toHaveBeenCalled())
+      mockGetClient.mockImplementation(client)
+      const joined = actor.widgets.refresh('macros', { wake: false, reason: 'manual' })
       const proxySession = await actor.mcpSessions.open('mcp-1', '2025-06-18')
       await actor.volumeUploads.end('notes.txt', await actor.volumeUploads.begin('notes.txt'), 'failed')
       await actor.sessions.deferNaming('session-1')
@@ -851,7 +902,7 @@ Instructions`
 
       // Whoever waited on it hears the end of it…
       await expect(waiting).rejects.toThrow(/no longer held/)
-      await expect(joined).resolves.toMatchObject({ outcome: { ok: false } })
+      await expect(joined).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/no longer held/) })
       // …and none of it reaches the next handle for the slug.
       const fresh = agentRegistry.get('test-agent')
       expect(await fresh.locks.tryAcquire('wake:task-1')).not.toBeNull()
@@ -859,6 +910,35 @@ Instructions`
       expect(await fresh.mcpSessions.get('mcp-1', proxySession)).toBeNull()
       expect(await fresh.volumeUploads.allowDelete('notes.txt')).toBe(true)
       expect(await fresh.sessions.takeDeferredNaming('session-1')).toBe(false)
+    })
+
+    it('removes what the agent stored with it: its directory and its session index', async () => {
+      await createTestAgent('test-agent', SAMPLE_INSTRUCTIONS)
+      const sessionsOf = (slug: string) => testDb.select().from(schema.agentSessions).where(eq(schema.agentSessions.agentSlug, slug)).all()
+      await testDb.insert(schema.agentSessions).values({ agentSlug: 'test-agent', sessionId: 's1', metadata: '{"name":"Its session"}' }).run()
+
+      await deleteAgent('test-agent')
+
+      expect(fs.existsSync(path.join(testDir, 'agents', 'test-agent'))).toBe(false)
+      expect(await sessionsOf('test-agent')).toEqual([])
+    })
+
+    it('keeps the agent listed when what it stored cannot be deleted, so the delete can be retried', async () => {
+      await createTestAgent('test-agent', SAMPLE_INSTRUCTIONS)
+      // A read-only parent refuses to unlink the agent directory itself.
+      const agentsDir = path.join(testDir, 'agents')
+      await fs.promises.chmod(agentsDir, 0o555)
+
+      try {
+        await expect(deleteAgent('test-agent')).rejects.toThrow()
+        expect(await agentExists('test-agent')).toBe(true)
+      } finally {
+        await fs.promises.chmod(agentsDir, 0o755)
+      }
+
+      expect(await deleteAgent('test-agent')).toBe(true)
+      expect(await agentExists('test-agent')).toBe(false)
+      expect(fs.existsSync(path.join(agentsDir, 'test-agent'))).toBe(false)
     })
   })
 

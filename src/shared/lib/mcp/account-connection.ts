@@ -1,7 +1,8 @@
 import { and, eq } from 'drizzle-orm'
 import { db } from '../db'
+import { defineLease, type LeaseHolding } from '../app-state'
 import { agentRemoteMcps, remoteMcpServers, type RemoteMcpServer } from '../db/schema'
-import { agentRegistry } from '../agent-actor'
+import { agents } from '../agent-actor'
 import { resumeMcpReauthWaits } from '../services/connection-sync-service'
 import { resolveMcpPolicy } from '../proxy/policy-resolver'
 import { awaitReauth } from '../proxy/reauth-request'
@@ -51,7 +52,24 @@ class AccountMcpConnection implements McpConnection {
     }
     const policy = await resolvePolicy()
     if (policy.decision === 'block') return { ok: false, reason: 'blocked' }
-    const policyOutcome = policy.decision === 'review' ? 'review' : 'allow'
+    // "Allow for this session": a grant of the calling session stands in for
+    // the review the policy asks for. Read as the policy's own answer, so a
+    // rule that requires review still holds the call; a check that fails
+    // leaves the call to its card.
+    const allowedForSession = async (current: { decision: string; matchedScopes: string[] }): Promise<boolean> => {
+      if (current.decision !== 'review' || !call.callerSessionId) return false
+      try {
+        return await (await agents.require(this.agentSlug)).inputs.reviews.sessionAllows({
+          callerSessionId: call.callerSessionId, kind: 'mcp', targetId: this.row.id, scopes: current.matchedScopes,
+        })
+      } catch (error) {
+        console.warn('[mcp-proxy] Session grant check failed, leaving the call to review:', error)
+        return false
+      }
+    }
+    const sessionGranted = await allowedForSession(policy)
+    const policyOutcome = policy.decision === 'review' && !sessionGranted ? 'review' : 'allow'
+    const allowedAs = sessionGranted ? 'allowed_for_session' : policy.decision
 
     // Proxy rules: a require rule can send an allowed call to review; an
     // allow rule can move a reviewed call to allow.
@@ -67,11 +85,11 @@ class AccountMcpConnection implements McpConnection {
     // so the agent can retry, rather than parking an allowed call for minutes.
     if (gate?.unavailable && policyOutcome === 'allow') return { ok: false, reason: 'rules_unavailable' }
     if (gate?.allowedBy) return { ok: true, policyDecision: 'allowed_by_rule', ruleVersionId, ruleOutcomes }
-    if ((gate?.decision ?? policyOutcome) === 'allow') return { ok: true, policyDecision: policy.decision, ruleOutcomes }
+    if ((gate?.decision ?? policyOutcome) === 'allow') return { ok: true, policyDecision: allowedAs, ruleOutcomes }
     const reviewOutcomes = gate ? reviewRuleOutcomes(gate.evaluations) : []
     const rules = gate ? reportedRules(gate) : []
     try {
-      const reviews = agentRegistry.get(this.agentSlug).inputs.reviews
+      const reviews = (await agents.require(this.agentSlug)).inputs.reviews
       const review = await awaitReview(reviews, (raise) => reviews.request({
         accountId: this.row.id, reviewType: 'mcp', toolkit: this.row.name, method: call.method,
         targetPath: call.requestPath, matchedScopes: policy.matchedScopes,
@@ -85,15 +103,16 @@ class AccountMcpConnection implements McpConnection {
         reevaluate: async () => {
           const current = await resolvePolicy()
           if (current.decision === 'block') return 'deny'
-          const outcome = current.decision === 'review' ? 'review' : 'allow'
+          const outcome = current.decision === 'review' && !(await allowedForSession(current)) ? 'review' : 'allow'
           const again = await runRules(outcome)
           if (!again) return outcome
           return again.unavailable ? 'review' : again.decision
         },
       })
+      const decidedByUserId = review.decidedBy
       return review.decision === 'deny'
-        ? { ok: false, reason: 'denied', denyReason: review.reason, rules, ruleVersionId, ruleOutcomes }
-        : { ok: true, policyDecision: 'approved_by_user', ruleVersionId, ruleOutcomes }
+        ? { ok: false, reason: 'denied', denyReason: review.reason, rules, ruleVersionId, ruleOutcomes, decidedByUserId }
+        : { ok: true, policyDecision: 'approved_by_user', ruleVersionId, ruleOutcomes, decidedByUserId }
     } catch { return { ok: false, reason: 'review_timeout', rules, ruleVersionId, ruleOutcomes } }
   }
 
@@ -102,11 +121,8 @@ class AccountMcpConnection implements McpConnection {
     let accessToken = this.row.accessToken
     if (this.row.authType !== 'none') {
       if (this.row.tokenExpiresAt && this.row.tokenExpiresAt.getTime() < Date.now() && this.row.refreshToken) {
-        accessToken = await refreshTokenOnce(this.row)
-        if (!accessToken) {
-          await this.markAuthRequired('Token refresh failed')
-          return { ok: false }
-        }
+        accessToken = await this.refreshedToken()
+        if (!accessToken) return { ok: false }
       }
       if (!accessToken) {
         await this.markAuthRequired('MCP server has no access token configured')
@@ -123,8 +139,33 @@ class AccountMcpConnection implements McpConnection {
     this.row = { ...this.row, status: 'auth_required' }
   }
 
+  /** Refreshes the token as the claim's holder, or takes the one another holder stored. Null once a reconnect is needed. */
+  private async refreshedToken(): Promise<string | null> {
+    const turn = await refreshClaims.acquireWhenFree(refreshClaims.key(this.row.id), {
+      timeoutMs: REFRESH_WAIT_MS,
+      whileWaiting: async () => storedToken(await loadAssignedMcp(this.agentSlug, this.row.id)),
+    })
+    if (turn.acquired) return refreshClaims.hold(turn.lease, holding => this.refreshUnderClaim(holding))
+    if (!turn.result) await this.markAuthRequired('Token refresh failed')
+    return turn.result
+  }
+
+  private async refreshUnderClaim(holding: LeaseHolding): Promise<string | null> {
+    const row = await loadAssignedMcp(this.agentSlug, this.row.id)
+    // Another process refreshed, or the server was marked, while this one waited for the claim.
+    let token = storedToken(row)
+    if (token === undefined && row) {
+      // Held for the request's whole timeout, with nothing awaited before the send.
+      await holding.confirm({ minRemainingMs: REFRESH_TIMEOUT_MS })
+      token = await tryRefreshToken(row)
+    }
+    // Marked before the claim is released, so a waiter reads the outcome instead of refreshing again.
+    if (!token) await this.markAuthRequired('Token refresh failed')
+    return token ?? null
+  }
+
   async recoverAuthorization(signal: AbortSignal, callerSessionId?: string): Promise<McpRecoveryResult> {
-    const wait = await awaitReauth(agentRegistry.get(this.agentSlug).inputs.mcpReauth, {
+    const wait = await awaitReauth((await agents.require(this.agentSlug)).inputs.mcpReauth, {
       mcpId: this.row.id, mcpName: this.row.name, authType: this.row.authType, callerSessionId,
     }, signal)
     if (wait.outcome === 'replaced') return { ok: false, reason: 'replaced', replacementMcpId: wait.replacementId }
@@ -142,18 +183,21 @@ class AccountMcpConnection implements McpConnection {
   async reportHealth(_available: boolean): Promise<void> { /* Account MCPs have no availability monitor. */ }
 }
 
-// Same-process callers share one refresh: the server may rotate the refresh
-// token, so a second POST of the old one can fail and mark the server auth_required.
-const refreshing = new Map<string, Promise<string | null>>()
+/**
+ * One process refreshes a server's token at a time: `claim:mcp-token-refresh/{mcpId}`.
+ * The server may rotate the refresh token and refuse a second refresh with the old
+ * one, so everyone else waits for the claim and reads what its holder stored.
+ */
+const refreshClaims = defineLease({ name: 'claim:mcp-token-refresh', ttlMs: 30_000 })
+const REFRESH_TIMEOUT_MS = 15_000
+/** Long enough for a dead holder's claim to lapse and one more refresh to run. */
+const REFRESH_WAIT_MS = refreshClaims.ttlMs + REFRESH_TIMEOUT_MS
 
-function refreshTokenOnce(mcp: Parameters<typeof tryRefreshToken>[0]): Promise<string | null> {
-  const key = `${mcp.id}:${mcp.refreshToken}`
-  let request = refreshing.get(key)
-  if (!request) {
-    request = tryRefreshToken(mcp).finally(() => refreshing.delete(key))
-    refreshing.set(key, request)
-  }
-  return request
+/** The row's access token while it is fresh, null once a reconnect is needed, undefined while it needs a refresh. */
+function storedToken(row: RemoteMcpServer | null): string | null | undefined {
+  if (!row || row.status === 'auth_required') return null
+  if (row.tokenExpiresAt && row.tokenExpiresAt.getTime() < Date.now()) return undefined
+  return row.accessToken
 }
 
 /**
@@ -189,6 +233,7 @@ async function tryRefreshToken(mcp: {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body,
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     })
 
     if (!res.ok) return null

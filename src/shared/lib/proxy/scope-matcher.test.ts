@@ -90,6 +90,17 @@ describe('matchScopes', () => {
     expect(get.scopes.sort()).toEqual(post.scopes.sort())
   })
 
+  // Slack lists these as "No scopes required": they report only who the token signs in as.
+  it.each([['GET', '/api/auth.test'], ['POST', '/api/api.test'], ['GET', '/api/auth.teams.list']])('slack %s %s also matches the read-labelled login-check scope', (method, path) => {
+    const { scopes } = matchScopes('slack', method, path)
+    expect(scopes).toEqual(['slack.identity', 'slack.public'])
+    expect(scopes.map((scope) => getScopeLabel('slack', scope))).toEqual(['read', 'write'])
+  })
+
+  it('slack auth.revoke stays on the write-labelled catch-all scope alone', () => {
+    expect(matchScopes('slack', 'POST', '/api/auth.revoke').scopes).toEqual(['slack.public'])
+  })
+
   it('matches a Google Sheets batch update action', () => {
     const result = matchScopes(
       'googlesheets',
@@ -370,6 +381,20 @@ describe('isValidApiScope', () => {
     expect(isValidApiScope('gmail', null as unknown as string)).toBe(false)
     expect(isValidApiScope('gmail', undefined as unknown as string)).toBe(false)
     expect(isValidApiScope('gmail', 123 as unknown as string)).toBe(false)
+  })
+})
+
+describe('Atlassian OAuth gateway paths', () => {
+  it('matches a gateway call against the site-relative rule', () => {
+    const result = matchScopes('confluence', 'DELETE', '/ex/confluence/238cc158/wiki/api/v2/spaces/1', 'api.atlassian.com')
+    expect(result.scopes).toEqual(['write:confluence-space'])
+    expect(result.endpointDescription).toBe('Delete a space')
+    expect(matchScopes('confluence', 'DELETE', '/ex/confluence/238cc158/wiki/api/v2/spaces/1', 'API.Atlassian.com').scopes).toEqual(['write:confluence-space'])
+  })
+
+  it('strips only the toolkit\'s own gateway prefix on the gateway host', () => {
+    expect(matchScopes('confluence', 'DELETE', '/ex/confluence/238cc158/wiki/api/v2/spaces/1', 'acme.atlassian.net').matched).toBe(false)
+    expect(matchScopes('confluence', 'DELETE', '/ex/jira/238cc158/wiki/api/v2/spaces/1', 'api.atlassian.com').matched).toBe(false)
   })
 })
 

@@ -48,6 +48,9 @@ const LOAD_TIMEOUT_MS = 15_000
 /** A request in flight longer than this (a long poll) does not keep a tab from settling. */
 const LONG_REQUEST_MS = 3_000
 const SETTLE_POLL_MS = 100
+/** How long a closed reading tab is waited for to be gone, and how often the browser is asked. */
+const CLOSE_WAIT_MS = 2_000
+const CLOSE_POLL_MS = 20
 /** What a restore empties on each origin in scope before writing (file_systems: the origin private file system). */
 const CLEARED_STORAGE = 'local_storage,indexeddb,cache_storage,service_workers,file_systems'
 /** The largest bundle kept, as JSON: past it, databases are left out, biggest first. */
@@ -379,7 +382,23 @@ async function interceptStubs(cdp: CdpConnection, sessionId: string): Promise<St
   }
 }
 
-/** Run `work` on a hidden tab of its own in the agent's browser context, closed after. */
+/**
+ * Close a tab and wait, `CLOSE_WAIT_MS` at most, until the browser no longer
+ * lists it: Chrome answers Target.closeTarget first and closes the page a
+ * moment later.
+ */
+async function closeTab(cdp: CdpConnection, targetId: string): Promise<void> {
+  if (!await cdp.send('Target.closeTarget', { targetId }).then(() => true, () => false)) return
+  const deadline = Date.now() + CLOSE_WAIT_MS
+  for (;;) {
+    const listed = await cdp.send<{ targetInfos: Array<{ targetId: string }> }>('Target.getTargets')
+      .then(({ targetInfos }) => targetInfos.some((target) => target.targetId === targetId), () => false)
+    if (!listed || Date.now() >= deadline) return
+    await new Promise((resolve) => setTimeout(resolve, CLOSE_POLL_MS))
+  }
+}
+
+/** Run `work` on a hidden tab of its own in the agent's browser context, closed after (and skipped by tab listings until it is gone). */
 async function withStubTab<T>(cdp: CdpConnection, context: Record<string, string>, work: (tab: StubTab) => Promise<T>): Promise<T> {
   const create = { url: 'about:blank', background: true, ...context }
   // Hidden keeps it out of a visible window's tab strip, where Chrome supports it.
@@ -395,7 +414,7 @@ async function withStubTab<T>(cdp: CdpConnection, context: Record<string, string
       await tab.release()
     }
   } finally {
-    await cdp.send('Target.closeTarget', { targetId }).catch(() => {})
+    await closeTab(cdp, targetId)
     stubTargets.delete(targetId)
   }
 }

@@ -37,9 +37,6 @@ vi.mock('@shared/lib/container/container-host', async () => {
     }),
   }
 })
-vi.mock('@shared/lib/proxy/review-manager', () => ({
-  reviewManager: { getPendingReviewsForAgent: vi.fn(() => []) },
-}))
 
 // The skillset cache is a directory this suite writes; nothing is fetched.
 let cacheRoot: string
@@ -66,7 +63,8 @@ vi.mock('@shared/lib/skillset-provider', async (importOriginal) => {
   }
 })
 
-import { agentCatalog, agentRegistry, identityFromInstructions } from '@shared/lib/agent-actor'
+import { agents, identityFromInstructions } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { createAgent, getAgentInstructionsContent, updateAgent } from './agent-service'
 import { computeWorkspaceTemplateHash, refreshAgentTemplates } from './agent-template-service'
 
@@ -152,7 +150,7 @@ describe('refreshAgentTemplates keeps the catalog identity in the instructions',
     expect(await agentRegistry.get(slug).files.getDoc('CLAUDE.md')).toBeNull()
     const meta = (await agentRegistry.get(slug).config.get('skillsetMetadata')) as InstalledAgentMetadata
     expect(meta.pendingQueueItemId).toBeUndefined()
-    expect((await agentCatalog.get(slug))?.name).toBe('Chosen Name')
+    expect((await agents.get(slug))?.name).toBe('Chosen Name')
   })
 
   it('preserves independent instructions when the upstream template contains both names', async () => {
@@ -179,6 +177,6 @@ describe('refreshAgentTemplates keeps the catalog identity in the instructions',
     await expectProjectedIdentity(slug)
     const meta = (await agentRegistry.get(slug).config.get('skillsetMetadata')) as InstalledAgentMetadata
     expect(meta.openPrUrl).toBeUndefined()
-    expect((await agentCatalog.get(slug))?.name).toBe('Chosen Name')
+    expect((await agents.get(slug))?.name).toBe('Chosen Name')
   })
 })

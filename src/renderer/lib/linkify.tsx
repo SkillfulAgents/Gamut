@@ -18,6 +18,26 @@ import { PROSE_TRAIL, splitUrlTrail } from './url-trail'
 // ?$filter=eq(name,'J') needs.
 const URL_CANDIDATE = /(?:https?:\/\/|(?:mailto|tel|sms):)[^\s<>"`]+/gi
 
+/** A URL found in prose: `href` has passed safeHref, `text` is the URL as written. */
+export interface LinkedUrl {
+  href: string
+  text: string
+}
+
+function proseLink({ href, text }: LinkedUrl, key: number): ReactNode {
+  return (
+    <a
+      key={key}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="hover:underline text-blue-500"
+    >
+      {text}
+    </a>
+  )
+}
+
 /**
  * Turn bare URLs in plain agent prose into anchors, leaving every other
  * character untouched.
@@ -29,9 +49,10 @@ const URL_CANDIDATE = /(?:https?:\/\/|(?:mailto|tel|sms):)[^\s<>"`]+/gi
  * emphasis, headings and tables would be noise, and where markdown's collapsing
  * of single newlines would drop line breaks `whitespace-pre-line` preserves.
  * Anchor attributes match the markdown renderer's (message-item.tsx) so both
- * reach the Electron shell opener through setWindowOpenHandler.
+ * reach the Electron shell opener through setWindowOpenHandler. A surface that
+ * needs its own anchor passes `renderLink`; which URLs link stays decided here.
  */
-export function linkify(text: string): ReactNode {
+export function linkify(text: string, renderLink: (link: LinkedUrl, key: number) => ReactNode = proseLink): ReactNode {
   const nodes: ReactNode[] = []
   let lastIndex = 0
   let key = 0
@@ -45,17 +66,7 @@ export function linkify(text: string): ReactNode {
     if (!href) continue
 
     if (index > lastIndex) nodes.push(text.slice(lastIndex, index))
-    nodes.push(
-      <a
-        key={key++}
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="hover:underline text-blue-500"
-      >
-        {candidate}
-      </a>
-    )
+    nodes.push(renderLink({ href, text: candidate }, key++))
     lastIndex = index + candidate.length
   }
 

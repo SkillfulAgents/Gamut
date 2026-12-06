@@ -15,6 +15,14 @@ export interface AudioCaptureHandle {
   analyser: AnalyserNode
   /** Which node is delivering the samples (the worklet, or its fallback). */
   captureKind: CaptureKind
+  /**
+   * Settles when the microphone first delivers sound, as opposed to digital
+   * silence. An open track is not a listening one: Safari's echo cancellation
+   * reconfigures the microphone and the speakers on every open, and the track
+   * gives exact zeros for about two seconds first. Never settles for a
+   * microphone that only ever gives zeros (a muted input).
+   */
+  signal: Promise<void>
   /** Redirect the captured audio (a reconnected adapter), or drop it (null). */
   setSink: (sink: AudioSink | null) => void
   cleanup: () => void
@@ -22,6 +30,20 @@ export interface AudioCaptureHandle {
 
 /** Samples per chunk handed to the sink: 128 ms at 16 kHz, as the ScriptProcessor always sent. */
 const CAPTURE_CHUNK_SAMPLES = 2048
+
+/**
+ * One step of 16-bit PCM (about -90 dBFS). A working microphone's noise floor
+ * goes past this in every chunk, even in a quiet room. A track that is not yet
+ * delivering gives exact zeros.
+ */
+const SIGNAL_FLOOR = 1 / 32768
+
+function carriesSignal(samples: Float32Array): boolean {
+  for (let i = 0; i < samples.length; i++) {
+    if (samples[i] >= SIGNAL_FLOOR || samples[i] <= -SIGNAL_FLOOR) return true
+  }
+  return false
+}
 
 /**
  * The capture worklet: gathers the 128-frame render quanta into chunks and
@@ -138,21 +160,46 @@ export async function acquireMicStream(): Promise<MediaStream> {
  * caller owns the passed-in stream (acquire via acquireMicStream) and is
  * responsible for releasing it if this rejects; on success the returned
  * cleanup() stops it.
+ *
+ * `stream` may still be on its way: the audio graph is built while the
+ * microphone opens, so the first sample is captured as soon as the hardware
+ * delivers it rather than a context and a worklet later.
  */
 export async function startAudioCapture(
   sink: AudioSink & { readonly sampleRate?: number },
-  stream: MediaStream,
+  stream: MediaStream | Promise<MediaStream>,
   options?: { withAnalyser?: boolean },
 ): Promise<AudioCaptureHandle> {
   const sampleRate = sink.sampleRate ?? 16000
 
   const audioContext = new AudioContext({ sampleRate })
-  // The context may start suspended if created outside a synchronous user-gesture
-  // handler (e.g. after awaiting network requests). Explicitly resume it.
-  if (audioContext.state === 'suspended') {
-    await audioContext.resume()
+  let currentSink: AudioSink | null = sink
+  let markSignal: (() => void) | null = null
+  const signal = new Promise<void>((resolve) => { markSignal = resolve })
+  const prepareNode = async () => {
+    // The context may start suspended if created outside a synchronous user-gesture
+    // handler (e.g. after awaiting network requests). Explicitly resume it.
+    if (audioContext.state === 'suspended') {
+      await audioContext.resume()
+    }
+    return createCaptureNode(audioContext, (samples) => {
+      if (markSignal && carriesSignal(samples)) {
+        markSignal()
+        markSignal = null
+      }
+      currentSink?.sendAudio(float32ToInt16(samples).buffer as ArrayBuffer)
+    })
   }
-  const source = audioContext.createMediaStreamSource(stream)
+
+  let micStream: MediaStream
+  let capture: CaptureNode
+  try {
+    ;[micStream, capture] = await Promise.all([stream, prepareNode()])
+  } catch (error) {
+    void audioContext.close().catch(() => {})
+    throw error
+  }
+  const source = audioContext.createMediaStreamSource(micStream)
 
   const analyser = audioContext.createAnalyser()
   if (options?.withAnalyser) {
@@ -161,10 +208,6 @@ export async function startAudioCapture(
     source.connect(analyser)
   }
 
-  let currentSink: AudioSink | null = sink
-  const capture = await createCaptureNode(audioContext, (samples) => {
-    currentSink?.sendAudio(float32ToInt16(samples).buffer as ArrayBuffer)
-  })
   source.connect(capture.node)
   capture.node.connect(audioContext.destination)
 
@@ -172,14 +215,15 @@ export async function startAudioCapture(
     currentSink = null
     capture.disconnect()
     audioContext.close()
-    stream.getTracks().forEach(t => t.stop())
+    micStream.getTracks().forEach(t => t.stop())
   }
 
   return {
-    stream,
+    stream: micStream,
     audioContext,
     analyser,
     captureKind: capture.kind,
+    signal,
     setSink: (next) => {
       currentSink = next
     },

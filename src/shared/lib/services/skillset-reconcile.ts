@@ -24,8 +24,7 @@ import {
   type SkillsetAuthContext,
 } from '@shared/lib/skillset-provider/base-skillset-provider'
 import {
-  agentCatalog,
-  agentRegistry,
+  agents as catalog,
   joinWorkspacePath,
   WorkspaceFileError,
   type FileEntry,
@@ -205,9 +204,9 @@ export async function reconcileInstalledForCurrentAuth(): Promise<{ skillsRemove
   let skillsRemoved = 0
   let templatesRemoved = 0
 
-  let agents: string[]
+  let agents: Awaited<ReturnType<typeof catalog.list>>
   try {
-    agents = await agentCatalog.list()
+    agents = await catalog.list()
   } catch {
     return { skillsRemoved, templatesRemoved }
   }
@@ -218,8 +217,7 @@ export async function reconcileInstalledForCurrentAuth(): Promise<{ skillsRemove
   const screen = await readSkillsetAuthScreen()
   if (!screen) return { skillsRemoved, templatesRemoved }
 
-  for (const agentSlug of agents) {
-    const files = agentRegistry.get(agentSlug).files
+  for (const { slug: agentSlug, files } of agents) {
 
     // Installed skills
     for (const skill of await listSkillDirs(files, agentSlug)) {

@@ -4,8 +4,7 @@ import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { usePlatformAuthStatus } from '@renderer/hooks/use-platform-auth'
 import type { WebProviderId } from '@shared/lib/config/settings'
 import { ProviderApiKeyInput } from './provider-api-key-input'
-
-const SECTION_HEADING = 'text-xs font-medium text-muted-foreground px-1'
+import { SettingsSection } from './setting-row'
 
 const WEB_PROVIDERS: {
   value: WebProviderId
@@ -31,6 +30,12 @@ const WEB_PROVIDERS: {
     label: 'Parallel',
     note: 'Free web search without an API key. Works with every model. Page reading uses the model’s built-in tools when available.',
     docsUrl: 'https://docs.parallel.ai/integrations/mcp/search-mcp',
+  },
+  {
+    value: 'youcom',
+    label: 'You.com',
+    note: 'Up to 100 searches a day without a key. Add an API key to use your You.com account’s billing and rate limits. Page reading uses the model’s built-in tools when available.',
+    docsUrl: 'https://you.com/docs/agents/mcp-server',
   },
   {
     value: 'native',
@@ -146,8 +151,7 @@ export function WebTab() {
 
   return (
     <div className="space-y-6">
-      <div className="space-y-2">
-        <h3 className={SECTION_HEADING}>Web Provider</h3>
+      <SettingsSection title="Web provider">
         <p className="text-[11px] text-muted-foreground px-1">
           How your agents search the web and read pages. If you don&apos;t pick one, Gamut is
           used when you&apos;re signed in; otherwise Native.
@@ -201,12 +205,25 @@ export function WebTab() {
                     envVarName="EXA_API_KEY"
                     placeholder="Enter your Exa API key"
                   />
+                ) : provider.value === 'youcom' ? (
+                  <ProviderApiKeyInput
+                    providerId="youcom"
+                    label="You.com API Key (optional)"
+                    apiKeySettingsField="ydcApiKey"
+                    apiKeyStatusKey="youcom"
+                    validationEndpoint="/api/settings/validate-web-key"
+                    validationBody={(apiKey) => ({ provider: 'youcom', apiKey })}
+                    envVarName="YDC_API_KEY"
+                    helpText="Saving a key runs one search to verify access."
+                    placeholder="Enter your You.com API key"
+                    showNotConfiguredAlert={false}
+                  />
                 ) : null}
               </ProviderCard>
             )
           })}
         </div>
-      </div>
+      </SettingsSection>
     </div>
   )
 }

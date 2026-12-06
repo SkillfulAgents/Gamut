@@ -6,6 +6,7 @@
  */
 
 import type { HealthCheckResult } from '@shared/lib/container/types'
+import type { NotMountedVolume } from '@shared/lib/types/mount'
 import type { RuntimeOptions, StoredRuntimeOptions } from '@shared/lib/container/runtime-options'
 import type { ProviderErrorPresentation } from '@shared/lib/llm-provider/error-presentation'
 import type { SessionOrigin, SessionUsage } from '@shared/lib/types/agent'
@@ -13,6 +14,7 @@ import type { ApiAgentWidget } from '@shared/lib/widgets/widget-schema'
 import type { UnansweredReason } from '@shared/lib/tools/types'
 import type { IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
 import type { AgentAvatar } from './agent-avatar'
+import type { NotificationTypeName } from '@shared/lib/notifications/notification-filters'
 
 export type { ApiAgentWidget }
 
@@ -41,6 +43,8 @@ export interface ApiAgent {
   status: 'running' | 'stopped'
   containerPort: number | null
   healthWarnings?: HealthCheckResult[]
+  /** The drives the running container started without, and why. */
+  missingDrives?: NotMountedVolume[]
   /** Running on a container env that a setting change replaced. A stop clears it. */
   stale?: boolean
   templateStatus?: ApiAgentTemplateStatus
@@ -171,6 +175,8 @@ export interface ApiSession extends RuntimeOptions {
   // Present when another agent created this session through x-agent.
   invokedByAgentSlug?: string
   invokedByAgentName?: string
+  // Present when a person started this session through the MCP server.
+  mcpInvocation?: { clientName: string | null }
   // Automatic widget repairs also appear in the inbound invocation history.
   isWidgetRepair?: boolean
   widgetRepairSlug?: string
@@ -208,6 +214,8 @@ export interface ApiToolCall {
   subagent?: {
     agentId: string
     status: string
+    /** Report authored by the subagent, when available from the SDK. */
+    report?: string
     totalDurationMs?: number
     totalTokens?: number
     totalToolUseCount?: number
@@ -264,6 +272,11 @@ export interface ApiMessage {
   queued?: boolean
   /** Copied into this session by a fork. The thread draws the fork point after the last one. */
   forked?: boolean
+  /**
+   * Ids of the other sends the runtime delivered in this same user turn. A
+   * send whose id is here is delivered, the same as a match on `id`.
+   */
+  mergedSendUuids?: string[]
   /**
    * Summarized extended-thinking blocks persisted in the session transcript,
    * in order. Absent when the turn had no thinking or the transcript predates
@@ -497,7 +510,7 @@ export interface ApiScheduledTask extends StoredRuntimeOptions {
  */
 export interface ApiNotification {
   id: string
-  type: 'session_complete' | 'session_waiting' | 'session_scheduled' | 'session_webhook' | 'session_chat_integration' | 'session_mention'
+  type: NotificationTypeName
   sessionId: string
   agentSlug: string
   title: string

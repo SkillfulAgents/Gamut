@@ -19,6 +19,9 @@ const mockMarkTaskExecuted = vi.fn()
 const mockUpdateNextExecution = vi.fn()
 const mockRecordTaskSkip = vi.fn()
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('background-bash-premature-idle'))
+
 vi.mock('@shared/lib/services/session-activity', () => ({
   recordSessionActivity: vi.fn(),
   recordProvisionalSessionActivity: (_store: unknown, _id: string, at: number) => ({ recordedAtMs: at, previousMs: null }),
@@ -61,7 +64,7 @@ vi.mock('@shared/lib/services/session-service', () => ({
 
 vi.mock('@shared/lib/notifications/notification-manager', () => ({
   notificationManager: {
-    triggerScheduledSessionStarted: vi.fn(() => Promise.resolve()),
+    signalAutomationRun: vi.fn(),
     triggerSessionComplete: vi.fn(() => Promise.resolve()),
     triggerSessionWaitingInput: vi.fn(() => Promise.resolve()),
   },
@@ -101,15 +104,6 @@ vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
 
 // ----- Live-sessions-side mocks (mirrors the container replay suites) -----
 
-vi.mock('@shared/lib/computer-use/permission-manager', () => ({
-  computerUsePermissionManager: {
-    checkPermission: vi.fn(() => 'prompt_needed'),
-    getActiveApp: vi.fn(() => undefined),
-    setActiveApp: vi.fn(),
-    clearActiveApp: vi.fn(),
-    consumeOnceGrant: vi.fn(),
-  },
-}))
 vi.mock('@shared/lib/computer-use/types', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@shared/lib/computer-use/types')>()),
   getRequiredPermissionLevel: vi.fn(() => 'use_application'),
@@ -125,7 +119,7 @@ vi.mock('@shared/lib/utils/file-storage', () => ({
   getSessionJsonlPath: (_agentSlug: string, _sessionId: string) => '/nonexistent/session.jsonl',
 }))
 
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import type { LocalAgentActor } from '@shared/lib/agent-actor/local-agent-actor'
 import { drain } from '@shared/lib/agent-actor/testing/drain'
 import { taskScheduler } from './task-scheduler'

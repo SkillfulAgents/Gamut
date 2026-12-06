@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
-import { MAX_ZIP_BYTES } from '@renderer/lib/file-types'
+import { MAX_OFFICE_BYTES, MAX_ZIP_BYTES } from '@renderer/lib/file-types'
 import { FileDeliveryRow } from './file-delivery-row'
 
 const openFile = vi.fn()
 
-vi.mock('@renderer/context/file-preview-context', () => ({
-  useFilePreview: () => ({ openFile }),
+vi.mock('@renderer/context/agent-file-opener-context', () => ({
+  useAgentFileOpener: () => ({ openFile }),
 }))
 
 vi.mock('@renderer/lib/env', () => ({
@@ -59,7 +59,7 @@ describe('FileDeliveryRow', () => {
   )
 
   // Nothing to show for these, so downloading is the only useful action.
-  it.each(['sheet.xlsx', 'deck.pptx', 'Inter.ttf', 'part.stl'])(
+  it.each(['sheet.xls', 'deck.ppt', 'Inter.ttf', 'part.stl'])(
     'offers a download for %s',
     (name) => {
       render(<FileDeliveryRow filePath={`/workspace/output/${name}`} agentSlug="test-agent" />)
@@ -71,16 +71,35 @@ describe('FileDeliveryRow', () => {
     }
   )
 
-  it('offers a download for a zip past the preview limit', () => {
-    render(<FileDeliveryRow filePath="/workspace/output/bundle.zip" agentSlug="test-agent" sizeBytes={MAX_ZIP_BYTES + 1} />)
+  it.each([
+    ['bundle.ZIP', MAX_ZIP_BYTES],
+    ['plan.XLSX', MAX_OFFICE_BYTES],
+    ['slides.PpTx', MAX_OFFICE_BYTES],
+    ['brief.DoCx', MAX_OFFICE_BYTES],
+  ] as const)('offers a direct download for %s above its preview limit', (name, limit) => {
+    const row = (sizeBytes?: number) => <FileDeliveryRow filePath={`/workspace/${name}`} agentSlug="test-agent" sizeBytes={sizeBytes} />
+    const { rerender } = render(row(limit + 1))
     expect(screen.getByTestId('file-delivery-row')).toHaveAttribute('data-file-action', 'download')
-    expect(screen.getByRole('link', { name: 'Download bundle.zip' })).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: `Download ${name}` })
+    expect(link).toHaveAttribute('href', `http://api.test/api/agents/test-agent/files/${name}`)
+    fireEvent.click(link)
+    expect(openFile).not.toHaveBeenCalled()
+
+    for (const size of [limit - 1, limit, undefined]) {
+      rerender(row(size))
+      expect(screen.getByTestId('file-delivery-row')).toHaveAttribute('data-file-action', 'preview')
+    }
+  })
+
+  it('keeps other spreadsheet formats on their own renderer limits', () => {
+    render(<FileDeliveryRow filePath="/workspace/report.csv" agentSlug="test-agent" sizeBytes={MAX_OFFICE_BYTES + 1} />)
+    expect(screen.getByTestId('file-delivery-row')).toHaveAttribute('data-file-action', 'preview')
   })
 
   it('opens the file preview on click, but not from the download link', () => {
-    render(<FileDeliveryRow filePath="/workspace/output/sheet.xlsx" agentSlug="test-agent" description="Numbers" />)
+    render(<FileDeliveryRow filePath="/workspace/output/sheet.xls" agentSlug="test-agent" description="Numbers" />)
     fireEvent.click(screen.getByTestId('file-delivery-row'))
-    expect(openFile).toHaveBeenCalledWith('/workspace/output/sheet.xlsx', 'test-agent', 'Numbers')
+    expect(openFile).toHaveBeenCalledWith('/workspace/output/sheet.xls', 'test-agent', 'Numbers')
 
     openFile.mockClear()
     fireEvent.click(screen.getByRole('link'))
@@ -94,7 +113,7 @@ describe('FileDeliveryRow', () => {
   })
 
   it('leaves Enter on the download link to the link', () => {
-    render(<FileDeliveryRow filePath="/workspace/output/sheet.xlsx" agentSlug="test-agent" />)
+    render(<FileDeliveryRow filePath="/workspace/output/sheet.xls" agentSlug="test-agent" />)
     const link = screen.getByRole('link')
     // The row's handler sees this event bubble up; it must not claim it, or the
     // anchor's own activation is cancelled and the preview opens instead.

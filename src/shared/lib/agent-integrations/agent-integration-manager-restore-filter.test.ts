@@ -1,4 +1,5 @@
 vi.mock('./delivery-store', async () => ({ deliveryStore: (await import('./testing/memory-delivery-store')).memoryDeliveryStore() }))
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { mockChatIntegration } from '../chat-integrations/test-helpers'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import Database from 'better-sqlite3'
@@ -39,9 +40,6 @@ vi.mock('@shared/lib/container/container-host', async () => {
   return { containerHost: hostFromManagerMock({ ensureRunning: vi.fn() }) }
 })
 
-vi.mock('@shared/lib/proxy/review-manager', () => ({
-  reviewManager: { submitDecision: vi.fn(), getPendingReviewsForAgent: vi.fn(() => []) },
-}))
 
 vi.mock('@shared/lib/error-reporting', () => ({
   captureException: vi.fn(),
@@ -126,10 +124,11 @@ function seedAccess(chatId: string, status: 'pending' | 'allowed' | 'denied'): v
 }
 
 describe('AgentIntegrationManager — which chats are followed', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     testSqlite = new Database(':memory:')
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
+    await seedAgents(testDb, 'test-agent')
     seedIntegration()
     vi.clearAllMocks()
     // connectIntegration cancels itself on a stopped manager (a stop() racing

@@ -10,6 +10,7 @@ import { generateReviewDisplayText, type ReviewDetails } from './review-display'
 import { heldByRequireRule, parseRuleProposal } from './rules/proposal-schema'
 import { getScopeLabel, type ScopeLabel } from './scope-metadata'
 import { getScopeDescriptors } from './scope-catalog'
+import { addSessionGrants, sessionGrantsCover, type SessionGrantRequest } from './session-grants'
 
 const REVIEW_TIMEOUT_MS = 5 * 60 * 1000 // 5 minutes
 
@@ -50,6 +51,31 @@ export type XAgentOperation = 'list' | 'read' | 'invoke' | 'create'
 export type ReviewRequest = Omit<ReviewDetails, 'agentSlug'> & {
   /** The session the proxied call came from, when the request named one. */
   callerSessionId?: string
+}
+
+/** How "Allow for this session" on a review ended. */
+export type SessionGrantResult =
+  /** Granted; the review and the session's other reviews it covers are released. */
+  | 'granted'
+  /** This agent holds no such review (already decided, or another agent's). */
+  | 'not_found'
+  /** The review cannot be allowed for a session: see `AgentReviews.sessionGrantOf`. */
+  | 'not_offered'
+
+/** A proxied call asking whether its session's grants cover it. */
+export type SessionGrantCheck = SessionGrantRequest & {
+  /** The session the proxied call came from, when the request named one. */
+  callerSessionId?: string
+}
+
+/** What a review's request matched, as a session grant names it. */
+function grantRequestOf(details: ReviewDetails): SessionGrantRequest {
+  return {
+    kind: details.reviewType ?? (details.targetPath.startsWith('tools/call') ? 'mcp' : 'api'),
+    targetId: details.accountId,
+    scopes: details.matchedScopes,
+    ambiguous: details.endpointAmbiguous === true,
+  }
 }
 
 export function isReviewEntry(r: PendingUserInputRequest): r is ReviewRegistryEntry {
@@ -114,14 +140,17 @@ function detailsOf(entry: ReviewRegistryEntry): ReviewDetails & { displayText: s
  * decision that reaches this store cannot settle another agent's review, and
  * dropping the actor rejects whatever is still parked.
  */
-/** A deny's typed reason, or the model an allow picked. */
-export type ReviewDecisionDetail = { reason?: string; pick?: XAgentPick }
+/**
+ * A deny's typed reason, or the model an allow picked, and the user who
+ * decided (auth mode), for the request's audit row.
+ */
+export type ReviewDecisionDetail = { reason?: string; pick?: XAgentPick; decidedBy?: string }
 
 export class AgentReviews {
   private settlers: Map<string, ReviewSettler> = new Map()
   /** Outcomes that ended a review while its caller was rechecking: the caller's next resume takes them. */
   private readonly held = new Map<string, ReviewOutcome>()
-  /** What came with the decision (a deny's reason, an allow's model pick), until the waiting call takes it. */
+  /** What came with the decision (a deny's reason, an allow's model pick, who decided), until the waiting call takes it. */
   private readonly details = new Map<string, ReviewDecisionDetail>()
 
   constructor(
@@ -131,6 +160,8 @@ export class AgentReviews {
     private readonly syncAwaiting: () => void,
     /** The session a card is scoped to, or undefined to scope it to the agent. See `createAgentState`. */
     private readonly cardSession: (callerSessionId: string | undefined) => string | undefined,
+    /** The session is at work: its turn runs, or background work it started does. */
+    private readonly sessionWorking: (sessionId: string) => boolean = () => false,
   ) {}
 
   private shadowSettlerCheck(context: string): void {
@@ -175,6 +206,11 @@ export class AgentReviews {
     this.settleReview(entry, decision === 'allow' ? 'answered' : 'declined', decision)
   }
 
+  /** Keep who decided for the waiting call, when someone waits; a later decision on the same review replaces it. */
+  private keepDecider(id: string, decidedBy: string | undefined): void {
+    if (decidedBy && this.settlers.has(id)) this.details.set(id, { decidedBy })
+  }
+
   /**
    * Settle a sibling review swept by an "always" decision on another one. A
    * deny sweep denies. An allow sweep doesn't release the request outright
@@ -184,18 +220,23 @@ export class AgentReviews {
    * next resume, since its policy read may predate it. A review whose caller
    * did not ask is released unless a require rule held it.
    */
-  private settleSwept(entry: ReviewRegistryEntry, decision: ReviewDecision): void {
+  private settleSwept(entry: ReviewRegistryEntry, decision: ReviewDecision, decidedBy?: string): void {
     if (decision === 'deny') {
+      this.keepDecider(entry.id, decidedBy)
       this.settleDecided(entry, 'deny')
       return
     }
     const settler = this.settlers.get(entry.id)
     if (settler?.recheck) {
+      // Kept for the recheck's allow; a later decision on the card replaces it.
+      this.keepDecider(entry.id, decidedBy)
       if (settler.waiter) this.handOver(entry.id, settler, 'recheck')
       else if (!this.held.has(entry.id)) this.held.set(entry.id, 'recheck')
       return
     }
-    if (!heldByRequireRule(detailsOf(entry).ruleOutcomes)) this.settleDecided(entry, 'allow')
+    if (heldByRequireRule(detailsOf(entry).ruleOutcomes)) return
+    this.keepDecider(entry.id, decidedBy)
+    this.settleDecided(entry, 'allow')
   }
 
   /**
@@ -329,6 +370,8 @@ export class AgentReviews {
     const outcome = this.resume(id)
     const entry = this.inputs.getOpenRequest(id)
     if (entry && isReviewEntry(entry) && this.settlers.has(id)) {
+      // A deny here is the policy's (a Block saved since), not the sweeper's.
+      if (decision === 'deny') this.details.delete(id)
       this.settleDecided(entry, decision)
       this.shadowSettlerCheck('reevaluatedAfterSweep')
       this.syncAwaiting()
@@ -350,8 +393,12 @@ export class AgentReviews {
     // wait out from under its own decision flow.
     if (!entry || !isReviewEntry(entry)) return false
 
-    const kept = decision === 'deny' ? { reason: detail.reason } : { pick: detail.pick }
-    if ((kept.reason || kept.pick) && this.settlers.has(id)) this.details.set(id, kept)
+    const kept: ReviewDecisionDetail = decision === 'deny'
+      ? { reason: detail.reason, decidedBy: detail.decidedBy }
+      : { pick: detail.pick, decidedBy: detail.decidedBy }
+    // Replaces what a sweep kept: this decision is the one the call reports.
+    if ((kept.reason || kept.pick || kept.decidedBy) && this.settlers.has(id)) this.details.set(id, kept)
+    else this.details.delete(id)
     this.settleDecided(entry, decision)
     this.shadowSettlerCheck('submitDecision')
     this.syncAwaiting()
@@ -365,12 +412,73 @@ export class AgentReviews {
     return Promise.resolve(detail)
   }
 
-  resolveMatching(scope: string, decision: ReviewDecision): void {
+  /**
+   * The session and request a review's "Allow for this session" would grant,
+   * or null when the card does not offer it: an x-agent review or a rule
+   * proposal, a card shown to the whole agent (no session to grant to), a
+   * request that matched no scope or tool (nothing to name the grant by), or
+   * one a require rule held (the rule would hold the next one too).
+   */
+  private sessionGrantOf(entry: ReviewRegistryEntry): { sessionId: string; request: SessionGrantRequest } | null {
+    const sessionId = entry.scope.sessionId
+    if (entry.kind !== 'proxy_review' || !sessionId) return null
+    const details = detailsOf(entry)
+    if (details.xAgent || details.ruleProposal || heldByRequireRule(details.ruleOutcomes)) return null
+    if (details.matchedScopes.length === 0) return null
+    return { sessionId, request: grantRequestOf(details) }
+  }
+
+  /**
+   * "Allow for this session": grant the review's session what its request
+   * matched, then release the review and that session's other reviews the
+   * grant covers. The grant is saved first, so a call that arrives meanwhile
+   * finds it instead of raising another card.
+   */
+  async allowForSession(id: string, decidedBy?: string): Promise<SessionGrantResult> {
+    const entry = this.inputs.getOpenRequest(id)
+    if (!entry || !isReviewEntry(entry)) return 'not_found'
+    const grant = this.sessionGrantOf(entry)
+    if (!grant) return 'not_offered'
+    await addSessionGrants(this.slug, grant.sessionId, grant.request)
+
+    const granted = new Set(grant.request.scopes)
+    for (const sibling of this.entries()) {
+      if (sibling.id === id) continue
+      const other = this.sessionGrantOf(sibling)
+      if (!other || other.sessionId !== grant.sessionId) continue
+      if (other.request.kind !== grant.request.kind || other.request.targetId !== grant.request.targetId) continue
+      const covered = (scope: string) => granted.has(scope)
+      if (!(other.request.ambiguous ? other.request.scopes.every(covered) : other.request.scopes.some(covered))) continue
+      this.settleSwept(sibling, 'allow', decidedBy)
+    }
+    // Decided while the grant was being saved: the grant stands all the same.
+    const current = this.inputs.getOpenRequest(id)
+    if (current && isReviewEntry(current)) {
+      this.keepDecider(id, decidedBy)
+      this.settleDecided(current, 'allow')
+    }
+    this.shadowSettlerCheck('allowForSession')
+    this.syncAwaiting()
+    return 'granted'
+  }
+
+  /**
+   * Whether the calling session's grants let this request through without a
+   * card. Only while that session is at work: a session id left in a script
+   * or a dashboard stops skipping the card once the session has stopped.
+   */
+  async sessionAllows(check: SessionGrantCheck): Promise<boolean> {
+    const { callerSessionId, ...request } = check
+    if (!callerSessionId || !this.sessionWorking(callerSessionId)) return false
+    return sessionGrantsCover(this.slug, callerSessionId, request)
+  }
+
+  resolveMatching(scope: string, decision: ReviewDecision, decidedBy?: string): void {
     for (const entry of this.entries()) {
       const details = detailsOf(entry)
       if (decision === 'allow' && requiresOneTimeXAgentReview(details.xAgent)) continue
       if (!details.matchedScopes.includes(scope)) continue
-      this.settleSwept(entry, decision)
+      this.settleSwept(entry, decision, decidedBy)
     }
     this.shadowSettlerCheck('resolveMatchingPending')
     this.syncAwaiting()
@@ -383,13 +491,13 @@ export class AgentReviews {
    * '*destructive') that `resolveMatching` (exact scope match) can't catch,
    * so sibling same-label prompts would otherwise sit until they time out.
    */
-  resolveMatchingByLabel(label: ScopeLabel, decision: ReviewDecision): void {
+  resolveMatchingByLabel(label: ScopeLabel, decision: ReviewDecision, decidedBy?: string): void {
     for (const entry of this.entries()) {
       const details = detailsOf(entry)
       if (decision === 'allow' && requiresOneTimeXAgentReview(details.xAgent)) continue
       const hasLabel = details.matchedScopes.some((s) => getScopeLabel(details.toolkit, s) === label)
       if (!hasLabel) continue
-      this.settleSwept(entry, decision)
+      this.settleSwept(entry, decision, decidedBy)
     }
     this.shadowSettlerCheck('resolveMatchingPendingByLabel')
     this.syncAwaiting()

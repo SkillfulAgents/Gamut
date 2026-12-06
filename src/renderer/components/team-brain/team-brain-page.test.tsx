@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { VolumeSetupProps } from '@renderer/components/volumes/volume-setup'
@@ -23,8 +24,11 @@ const { app, user } = vi.hoisted(() => ({
     /** Agents whose sessions Team Brain reads: what an earlier Start chat gave. */
     reads: new Set<string>(),
     drives: 0,
-    /** The name each drive was made with. */
-    driveNames: [] as string[],
+    /** The org's Gamut drives, and what each attach was given. */
+    gamutDrives: [] as Array<{ id: string; name: string }>,
+    mounted: [] as Array<Record<string, unknown>>,
+    mountFailsOnce: false,
+    folderName: null as string | null,
     /** The next claim is answered as another admin's set-up would be: stale, with theirs saved. */
     otherAdmin: null as TeamBrainSetup | null,
     /** Another window records its own agent just before this one does. */
@@ -123,6 +127,13 @@ function claimRoute(method: string, url: string, body: Record<string, unknown>) 
 /** The app's own routes the set-up calls. */
 function appRoute(method: string, url: string, body: Record<string, unknown>) {
   let match: RegExpMatchArray | null
+  if (url.startsWith('/api/volume-types/platform/folders')) {
+    if (method === 'GET') return answer(200, { folders: app.gamutDrives })
+    const made = { id: 'vol_00000000-0000-0000-0000-0000000000aa', name: String(body.name) }
+    app.calls.push(`create gamut ${made.name}`)
+    app.gamutDrives = [made, ...app.gamutDrives]
+    return answer(200, { folder: made })
+  }
   if ((match = url.match(/^\/api\/volume-definitions\/([^/]+)\/agents$/))) {
     const attached = app.attached.get(match[1])
     if (!attached) return answer(404, { error: 'Drive not found' })
@@ -202,8 +213,9 @@ vi.mock('@renderer/hooks/use-mounts', () => ({
     refetch: app.recheck,
   }),
   useAddMount: () => ({
-    mutateAsync: async ({ agentSlug, name }: { agentSlug: string; name: string }) => {
-      app.driveNames.push(name)
+    mutateAsync: async ({ agentSlug, ...mount }: { agentSlug: string } & Record<string, unknown>) => {
+      if (app.mountFailsOnce) { app.mountFailsOnce = false; throw new Error('Could not attach the drive') }
+      app.mounted.push(mount)
       const volumeId = `vol${++app.drives}`
       app.calls.push(`make drive ${volumeId}`)
       app.attached.set(volumeId, new Set([agentSlug]))
@@ -234,10 +246,11 @@ vi.mock('@renderer/components/volumes/volume-setup-registry', async (importOrigi
   const { volumeSetupRegistry } = await importOriginal<typeof import('@renderer/components/volumes/volume-setup-registry')>()
   const { VolumeSetupFolderContext } = await import('@renderer/components/volumes/volume-setup-layout')
   const { useContext } = await import('react')
+  // Like the real one, it fills the drive's name from the folder picked.
   const Setup = ({ initialDetails, onSubmit, error }: VolumeSetupProps) => (
     <>
       <span data-testid="drive-folder-mode">{useContext(VolumeSetupFolderContext)}</span>
-      <button type="button" data-testid="drive-save" onClick={() => void onSubmit(DRIVE, { ...initialDetails, name: DRIVE.folderName })}>Save</button>
+      <button type="button" data-testid="drive-save" onClick={() => void onSubmit(DRIVE, { ...initialDetails, name: app.folderName ?? DRIVE.folderName })}>Save</button>
       {error && <p role="alert">{error}</p>}
     </>
   )
@@ -275,7 +288,8 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   resetTeamBrainState()
   Object.assign(app, {
-    calls: [], agents: [agent('writer'), agent('planner')], setup: null, existing: new Set(), attached: new Map(), reads: new Set(), drives: 0, driveNames: [],
+    calls: [], agents: [agent('writer'), agent('planner')], setup: null, existing: new Set(), attached: new Map(), reads: new Set(), drives: 0,
+    gamutDrives: [], mounted: [], mountFailsOnce: false, folderName: null,
     otherAdmin: null, otherWindowAgent: null, finishedElsewhere: false, readyFails: false,
     instructions: '- **Brain location:** `{{brain_path}}`\n- **Maintenance schedule:** `{{schedule}}`',
     health: 'ok', pollFailed: false, skillsets: [{ id: DEFAULT_PUBLIC_SKILLSET.id }], skillsetsFailed: false,
@@ -308,6 +322,65 @@ async function saveDrive(clicker: ReturnType<typeof userEvent.setup>, opener = '
   await clicker.click(screen.getByTestId('drive-save'))
 }
 
+/** Choose Gamut drive, the default home, and go on to its screen. */
+async function openGamutDrive(clicker: ReturnType<typeof userEvent.setup>) {
+  await clicker.click(await screen.findByTestId('team-brain-start'))
+  await clicker.click(screen.getByTestId('team-brain-origin-new'))
+  await clicker.click(screen.getByTestId('team-brain-next'))
+  await clicker.click(screen.getByTestId('team-brain-location-platform'))
+  await clicker.click(screen.getByTestId('team-brain-next'))
+  return screen.findByLabelText('New drive name')
+}
+
+describe('Team Brain on a Gamut drive', () => {
+  it('makes a new Gamut drive only after the claim and the agent, right before attaching it', async () => {
+    const clicker = userEvent.setup()
+    render(<TeamBrainPage />)
+    await openGamutDrive(clicker)
+    await clicker.click(screen.getByTestId('team-brain-drive-submit'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'agents'))
+    expect(made()).toEqual(['claim', 'install', 'record agent team-brain', 'create gamut Team Brain', 'make drive vol1', 'record drive vol1'])
+    expect(app.mounted).toEqual([expect.objectContaining({ type: 'platform', config: { volumeId: 'vol_00000000-0000-0000-0000-0000000000aa' }, name: 'Team Brain' })])
+  })
+
+  it('retries with the drive it already made when attaching it failed', async () => {
+    app.mountFailsOnce = true
+    const clicker = userEvent.setup()
+    render(<TeamBrainPage />)
+    await openGamutDrive(clicker)
+    await clicker.click(screen.getByTestId('team-brain-drive-submit'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not attach the drive')
+    // The name stays as asked, and the drive set-up made under it is listed now, so the button offers it.
+    expect(screen.getByLabelText('New drive name')).toHaveValue('Team Brain')
+    expect(screen.getByTestId('team-brain-drive-submit')).toHaveTextContent('Use drive')
+    await clicker.click(screen.getByTestId('team-brain-drive-submit'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'agents'))
+    expect(made().filter((call) => call.startsWith('create gamut'))).toEqual(['create gamut Team Brain'])
+    expect(app.mounted).toEqual([expect.objectContaining({ config: { volumeId: 'vol_00000000-0000-0000-0000-0000000000aa' } })])
+  })
+
+  it('names a drive from another storage Team Brain, whatever folder it picked', async () => {
+    app.folderName = 'Sales/Marketing'
+    const clicker = userEvent.setup()
+    render(<TeamBrainPage />)
+    await saveDrive(clicker)
+    await waitFor(() => expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'agents'))
+    expect(app.mounted).toEqual([expect.objectContaining({ type: 'googledrive', name: 'Team Brain' })])
+  })
+
+  it('uses a picked Gamut drive and makes none', async () => {
+    app.gamutDrives = [{ id: 'vol_00000000-0000-0000-0000-0000000000bb', name: 'Company Brain' }]
+    const clicker = userEvent.setup()
+    render(<TeamBrainPage />)
+    await openGamutDrive(clicker)
+    await clicker.click(screen.getByRole('radio', { name: 'Company Brain' }))
+    await clicker.click(screen.getByTestId('team-brain-drive-submit'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'agents'))
+    expect(made()).toEqual(['claim', 'install', 'record agent team-brain', 'make drive vol1', 'record drive vol1'])
+    expect(app.mounted).toEqual([expect.objectContaining({ config: { volumeId: 'vol_00000000-0000-0000-0000-0000000000bb' }, name: 'Team Brain' })])
+  })
+})
+
 describe('TeamBrainPage', () => {
   it('shows nothing while the agents load, so a reload never flashes the pitch before the home page', () => {
     app.agentsPending = true
@@ -316,7 +389,7 @@ describe('TeamBrainPage', () => {
     app.agentsPending = false
   })
 
-  it('opens on the pitch, and Set up asks first whether the company keeps its knowledge somewhere, then where, with nothing chosen', async () => {
+  it('opens on the pitch, and Set up asks first whether the company keeps its knowledge somewhere, then where, with Gamut drive chosen for a new one', async () => {
     render(<TeamBrainPage />)
     expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('One source of truth for every agent.')
 
@@ -336,12 +409,14 @@ describe('TeamBrainPage', () => {
     await userEvent.click(screen.getByTestId('team-brain-origin-new'))
     await userEvent.click(screen.getByTestId('team-brain-next'))
     expect(stepTitle()).toHaveTextContent('Choose where to create your Team Brain')
-    // Every drive type the drives offer, Google Drive and Dropbox first, then the rest in the drives' own order.
+    // Gamut drive first, then Google Drive and Dropbox, then the rest in the drives' own order. A browser leaves out Local folder.
     const homes = screen.getAllByTestId(/^team-brain-location-/)
-    const rest = Object.values(volumeSetupRegistry).map((drive) => drive.type).filter((id) => id !== 'googledrive' && id !== 'dropbox')
-    expect(homes.map((home) => home.dataset.testid)).toEqual(['googledrive', 'dropbox', ...rest].map((id) => `team-brain-location-${id}`))
-    for (const home of homes) expect(home).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByTestId('team-brain-next')).toBeDisabled()
+    const rest = Object.values(volumeSetupRegistry).map((drive) => drive.type).filter((id) => !['platform', 'googledrive', 'dropbox', 'local'].includes(id))
+    expect(homes.map((home) => home.dataset.testid)).toEqual(['platform', 'googledrive', 'dropbox', ...rest].map((id) => `team-brain-location-${id}`))
+    expect(homes.filter((home) => home.getAttribute('aria-checked') === 'true').map((home) => home.dataset.testid)).toEqual(['team-brain-location-platform'])
+    expect(screen.getByTestId('team-brain-next')).toHaveTextContent('Next: Set up Gamut drive')
+    // Focus starts on Next, not the dialog's Close, so Enter takes Gamut drive.
+    await waitFor(() => expect(screen.getByTestId('team-brain-next')).toHaveFocus())
     // Opening the window claims nothing.
     expect(app.calls).toEqual([])
 
@@ -351,6 +426,11 @@ describe('TeamBrainPage', () => {
     await userEvent.click(screen.getByTestId('team-brain-origin-existing'))
     await userEvent.click(screen.getByTestId('team-brain-next'))
     expect(stepTitle()).toHaveTextContent('Choose where your company’s knowledge is stored')
+    // Asked where it already is, no home is recommended or chosen for them.
+    expect(screen.queryByText('Recommended')).toBeNull()
+    expect(screen.queryByText('Other storage')).toBeNull()
+    for (const home of screen.getAllByTestId(/^team-brain-location-/)) expect(home).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByTestId('team-brain-next')).toBeDisabled()
   })
 
   it.each(['new', 'existing'] as const)('tells the drive’s set-up it is after a %s folder, records the answer, and names the drive Team Brain itself', async (origin) => {
@@ -364,7 +444,7 @@ describe('TeamBrainPage', () => {
     await waitFor(() => expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'agents'))
     expect(app.setup).toMatchObject({ location: 'googledrive', origin })
     // The folder's name is the folder's; agents find the drive at one path whatever it is called.
-    expect(app.driveNames).toEqual(['Team Brain'])
+    expect(app.mounted).toEqual([expect.objectContaining({ type: 'googledrive', name: 'Team Brain' })])
   })
 
   it('goes straight on from a prepared first step, and sets it up again when the first answer changes', async () => {
@@ -386,6 +466,47 @@ describe('TeamBrainPage', () => {
     await clicker.click(screen.getByTestId('drive-save'))
     await waitFor(() => expect(app.setup).toMatchObject({ volumeId: 'vol2', origin: 'new' }))
     expect(made()).toEqual(['release drive vol1', 'unmount team-brain', 'delete drive vol1', 'make drive vol2', 'record drive vol2'])
+  })
+
+  it('keeps a stored home this window cannot use, so a resumed set-up still shows its choice', async () => {
+    leftAt({ ...SAVED, location: 'local', step: 'location' })
+    render(<TeamBrainPage />)
+    await userEvent.click(await screen.findByTestId('team-brain-resume'))
+    expect(screen.getByTestId('team-brain-location-local')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('team-brain-location-local')).toHaveTextContent('Desktop app only')
+  })
+
+  it('starts each later step on Next, so Enter goes on one step per press (also when effects run twice)', async () => {
+    leftAt({ ...SAVED, step: 'agents' })
+    render(<StrictMode><TeamBrainPage /></StrictMode>)
+    await userEvent.click(await screen.findByTestId('team-brain-resume'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-next')).toHaveFocus())
+    expect(fireEvent.keyDown(screen.getByTestId('team-brain-next'), { key: 'Enter', repeat: true })).toBe(false)
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'schedule'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-next')).toHaveFocus())
+  })
+
+  it('moves to Start chat once the drive has copied, unless focus was moved meanwhile', async () => {
+    app.health = 'preparing'
+    leftAt({ ...SAVED, step: 'schedule' })
+    const page = render(<TeamBrainPage />)
+    await userEvent.click(await screen.findByTestId('team-brain-resume'))
+    await waitFor(() => expect(screen.getByTestId('team-brain-next')).toHaveFocus())
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(screen.getByTestId('team-brain-start-chat')).toBeDisabled())
+    app.health = 'ok'
+    page.rerender(<TeamBrainPage />)
+    await waitFor(() => expect(screen.getByTestId('team-brain-start-chat')).toHaveFocus())
+
+    // Someone who went to Close while it copied keeps Close.
+    app.health = 'preparing'
+    page.rerender(<TeamBrainPage />)
+    screen.getByTestId('team-brain-cancel').focus()
+    app.health = 'ok'
+    page.rerender(<TeamBrainPage />)
+    await waitFor(() => expect(screen.getByTestId('team-brain-start-chat')).toBeEnabled())
+    expect(screen.getByTestId('team-brain-cancel')).toHaveFocus()
   })
 
   it('claims before it makes anything, records the agent and the drive as each is made, and saves choices as they change', async () => {

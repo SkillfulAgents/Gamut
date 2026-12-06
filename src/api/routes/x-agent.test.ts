@@ -118,6 +118,7 @@ vi.mock('@shared/lib/services/session-service', () => ({
   updateSessionMetadata: (...args: unknown[]) => mockUpdateSessionMetadata(...args),
   getSessionMetadata: (...args: unknown[]) => mockGetSessionMetadata(...args),
   sessionIsKnown: (...args: unknown[]) => mockSessionIsKnown(...args),
+  getSessionSummary: async () => ({ sessionIds: [], sessionCount: 0, lastActivityAt: null, metadata: {} }),
 }))
 
 function openBytes(bytes: Uint8Array | string, size?: number, body?: ReadableStream<Uint8Array>): OpenFile {
@@ -249,29 +250,33 @@ const mockRequestXAgentReview = vi.fn(async (..._args: unknown[]) => {
   if (!next) throw new Error('No queued review decision')
   return next
 })
-// The caller's reviews, as its router answers the actor's review ops: the
-// queued decision is the request's outcome, under the arguments it was raised with.
+// The caller's reviews: the queued decision is the request's outcome, under
+// the arguments it was raised with.
 type XAgentReviewRequest = { targetAgentSlug: string; targetAgentName: string; operation: string; preview?: string; fileTransfer?: unknown; runtime?: unknown; callerSessionId?: string }
 const xAgentReviewRequests: XAgentReviewRequest[] = []
-// A real review manager, for tests that drive real sweeps; the queued-decision fake otherwise.
-type RealReviews = InstanceType<typeof import('@shared/lib/proxy/review-manager').ReviewManager>
-let realReviews: RealReviews | undefined
-vi.mock('@shared/lib/proxy/review-manager', () => ({
-  reviewManager: {
-    requestXAgent: (callerSlug: string, request: Parameters<RealReviews['requestXAgent']>[1], options: Parameters<RealReviews['requestXAgent']>[2]) => {
+// On for tests that drive real sweeps: the agent's real reviews answer, in place of the queued decisions.
+let realReviews = false
+// What was typed or picked with a decision, when a test says so.
+const mockTakeDecisionDetail = vi.fn(async (_agentSlug: string, _id: string): Promise<import('@shared/lib/proxy/agent-reviews').ReviewDecisionDetail | undefined> => undefined)
+vi.mock('@shared/lib/proxy/agent-reviews', async (importOriginal) => {
+  const { agentReviewsWith } = await import('@shared/lib/agent-actor/testing/agent-store-mocks')
+  return agentReviewsWith(await importOriginal<typeof import('@shared/lib/proxy/agent-reviews')>(), (callerSlug, real) => ({
+    requestXAgent: (request, options) => {
       xAgentReviewRequests.push(request)
-      if (realReviews) return realReviews.requestXAgent(callerSlug, request, options)
+      if (realReviews) return real.requestXAgent(request, options)
       return mockRequestXAgentReview(
         callerSlug, request.targetAgentSlug, request.targetAgentName, request.operation, request.preview, request.fileTransfer,
       )
     },
-    resume: (slug: string, id: string) => realReviews?.resume(slug, id),
-    settle: (slug: string, id: string, decision: 'allow' | 'deny') => realReviews?.settle(slug, id, decision),
-    withdraw: (slug: string, id: string) => realReviews?.withdraw(slug, id),
-    takeDecisionDetail: vi.fn((slug: string, id: string) => realReviews?.takeDecisionDetail(slug, id) ?? Promise.resolve({})),
-    getPendingReviewsForAgent: (slug: string) => realReviews?.getPendingReviewsForAgent(slug) ?? [],
-  },
-}))
+    resume: (id) => (realReviews ? real.resume(id) : undefined),
+    settle: (id, decision) => (realReviews ? real.settle(id, decision) : undefined),
+    withdraw: (id) => (realReviews ? real.withdraw(id) : undefined),
+    takeDecisionDetail: async (id) => (await mockTakeDecisionDetail(callerSlug, id)) ?? (realReviews ? real.takeDecisionDetail(id) : {}),
+    pending: () => (realReviews ? real.pending() : []),
+  }))
+})
+/** The calling agent's own reviews, as its actor holds them. */
+const callerReviews = () => (agentRegistry.get(CALLER_SLUG) as LocalAgentActor).state.reviews
 
 const mockCaptureException = vi.fn()
 vi.mock('@shared/lib/error-reporting', () => ({
@@ -486,6 +491,7 @@ describe('/list', () => {
   it('allows when policy is allow (no review prompt)', async () => {
     const { setPolicy } = await import('@shared/lib/services/x-agent-policy-service')
     await setPolicy(CALLER_SLUG, 'list', null, 'allow')
+    await seedAgentRows(['a'])
     mockListAgents.mockResolvedValue([
       { slug: 'a', frontmatter: { name: 'Agent A', description: 'd1' } },
       { slug: CALLER_SLUG, frontmatter: { name: 'Caller' } },
@@ -494,7 +500,7 @@ describe('/list', () => {
     expect(res.status).toBe(200)
     const body = await res.json()
     // caller is filtered out
-    expect(body.agents).toEqual([{ slug: 'a', name: 'Agent A', description: 'd1' }])
+    expect(body.agents).toEqual([expect.objectContaining({ slug: 'a', name: 'Agent A', description: 'd1' })])
   })
 
   it('prompts for review when no policy exists, denies if user denies', async () => {
@@ -504,8 +510,7 @@ describe('/list', () => {
   })
 
   it('passes the reason typed with a deny to the calling agent', async () => {
-    const { reviewManager } = await import('@shared/lib/proxy/review-manager')
-    vi.mocked(reviewManager.takeDecisionDetail).mockResolvedValueOnce({ reason: 'wrong agent' })
+    mockTakeDecisionDetail.mockResolvedValueOnce({ reason: 'wrong agent' })
     reviewDecisions.push('deny')
     const res = await authedFetch('/x-agent/list', {})
     expect(res.status).toBe(403)
@@ -532,6 +537,7 @@ describe('/list', () => {
         createdAt: new Date(),
       },
     ])
+    await seedAgentRows(['visible-agent', 'hidden-agent'])
     mockListAgents.mockResolvedValue([
       { slug: 'visible-agent', frontmatter: { name: 'Visible' } },
       { slug: 'hidden-agent', frontmatter: { name: 'Hidden' } },
@@ -540,6 +546,47 @@ describe('/list', () => {
     const res = await authedFetch('/x-agent/list', {})
     const body = await res.json()
     expect(body.agents.map((a: { slug: string }) => a.slug)).toEqual(['visible-agent'])
+  })
+  it('describes each agent: its people, the agents it is shared with, and its account services', async () => {
+    authModeEnabled = true
+    const { setPolicy } = await import('@shared/lib/services/x-agent-policy-service')
+    await setPolicy(CALLER_SLUG, 'list', null, 'allow')
+    await setPolicy(CALLER_SLUG, 'invoke', TARGET_SLUG, 'allow')
+    // Shared with the target too, but no owner of the caller can see it.
+    await seedAgentRows(['hidden-agent'])
+    await setPolicy('hidden-agent', 'invoke', TARGET_SLUG, 'allow')
+    await grantCallerOwnerTargetAccess()
+    // Joined first, so the roster lists Other before Owner whatever the clock does.
+    await testDb.insert(schema.agentAcl).values({ id: randomUUID(), userId: OTHER_USER_ID, agentSlug: TARGET_SLUG, role: 'owner', createdAt: new Date(0) })
+    const now = new Date()
+    await testDb.insert(schema.connectedAccounts).values([
+      { id: 'acct-gmail', providerConnectionId: 'c1', toolkitSlug: 'gmail', displayName: 'Work mail', status: 'active', userId: OTHER_USER_ID, createdAt: now, updatedAt: now },
+      { id: 'acct-slack', providerConnectionId: 'c2', toolkitSlug: 'slack', displayName: 'Old Slack', status: 'revoked', userId: OTHER_USER_ID, createdAt: now, updatedAt: now },
+      { id: 'acct-gmail-old', providerConnectionId: 'c3', toolkitSlug: 'gmail', displayName: 'Old mail', status: 'expired', userId: OTHER_USER_ID, createdAt: now, updatedAt: now },
+    ])
+    await testDb.insert(schema.agentConnectedAccounts).values([
+      { id: randomUUID(), agentSlug: TARGET_SLUG, connectedAccountId: 'acct-gmail-old', createdAt: now },
+      { id: randomUUID(), agentSlug: TARGET_SLUG, connectedAccountId: 'acct-gmail', createdAt: now },
+      { id: randomUUID(), agentSlug: TARGET_SLUG, connectedAccountId: 'acct-slack', createdAt: now },
+    ])
+    mockListAgents.mockResolvedValue([
+      { slug: TARGET_SLUG, frontmatter: { name: 'Target', createdAt: '2026-09-14T10:00:00.000Z' } },
+      { slug: CALLER_SLUG, frontmatter: { name: 'Caller' } },
+    ])
+    const res = await authedFetch('/x-agent/list', {})
+    expect(res.status).toBe(200)
+    const [agent] = (await res.json()).agents
+    expect(agent).toMatchObject({
+      createdAt: '2026-09-14T10:00:00.000Z',
+      members: [
+        { name: 'Other', role: 'owner', kind: 'person' },
+        { name: 'Owner', role: 'user', kind: 'person' },
+        { name: CALLER_SLUG, role: 'user', kind: 'agent' },
+      ],
+      memberCount: 3,
+      accountServices: ['gmail', 'slack'],
+    })
+    expect(JSON.stringify(agent)).not.toContain('@test')
   })
 })
 
@@ -615,6 +662,19 @@ describe('/create', () => {
     // a remembered allow for it. Verify: with the review queue empty, create blocks.
     const res = await authedFetch('/x-agent/create', { name: 'X' })
     expect(res.status).toBe(403) // because reviewDecisions is empty → throws "No queued review decision"
+  })
+
+  it('raises the card in the calling session, so a chat on it gets the card', async () => {
+    reviewDecisions.push('allow')
+    mockCreateAgent.mockResolvedValue({ slug: 'new-helper', displaySlug: 'new-helper', name: 'New' })
+    expect((await authedFetch('/x-agent/create', { name: 'New', _callerSessionId: 'session-a' })).status).toBe(200)
+    reviewDecisions.push('allow')
+    mockListSessions.mockResolvedValue([])
+    expect((await authedFetch('/x-agent/get-sessions', { slug: TARGET_SLUG, _callerSessionId: 'session-a' })).status).toBe(200)
+    expect(xAgentReviewRequests).toMatchObject([
+      { operation: 'create', callerSessionId: 'session-a' },
+      { operation: 'read', callerSessionId: 'session-a' },
+    ])
   })
 
   it('inherits owner ACL from caller in auth mode', async () => {
@@ -1885,8 +1945,7 @@ describe('/invoke model and effort resolution', () => {
   })
 
   it('starts on the model picked on the card over the caller\'s', async () => {
-    const { reviewManager } = await import('@shared/lib/proxy/review-manager')
-    vi.mocked(reviewManager.takeDecisionDetail).mockResolvedValueOnce({ pick: { model: 'opus', llmProviderId: 'platform', effort: 'max', speed: 'fast' } })
+    mockTakeDecisionDetail.mockResolvedValueOnce({ pick: { model: 'opus', llmProviderId: 'platform', effort: 'max', speed: 'fast' } })
     const res = await authedFetch('/x-agent/invoke', { slug: TARGET_SLUG, prompt: 'hello', model: 'haiku', effort: 'low' })
     expect(res.status).toBe(200)
     const args = mockCreateSession.mock.calls[0][0] as Record<string, unknown>
@@ -2628,7 +2687,7 @@ describe('display-slug resolution', () => {
     mockListAgents.mockResolvedValue([{ slug: TARGET_ID, frontmatter: { name: 'Pretty Target' } }])
     const res = await authedFetch('/x-agent/list', {})
     const body = await res.json()
-    expect(body.agents).toEqual([{ slug: DISPLAY_SLUG, name: 'Pretty Target' }])
+    expect(body.agents).toEqual([expect.objectContaining({ slug: DISPLAY_SLUG, name: 'Pretty Target' })])
   })
 
   it('/invoke accepts the display slug and keys runtime calls on the id', async () => {
@@ -2696,64 +2755,58 @@ describe('a card approved after a Block is set does not run the operation', () =
 
 describe('/invoke names the model on the review', () => {
   beforeEach(async () => {
-    const { ReviewManager } = await vi.importActual<typeof import('@shared/lib/proxy/review-manager')>('@shared/lib/proxy/review-manager')
-    const { attachInMemoryAgentState } = await import('@shared/lib/agent-actor/testing/in-memory-agent-state')
-    realReviews = new ReviewManager()
-    realReviews.attachAgents(attachInMemoryAgentState().pick((state) => state.reviews))
+    realReviews = true
     mockGetAgent.mockResolvedValue({ slug: TARGET_SLUG, frontmatter: { name: 'Target', createdAt: '2024-01-01' }, instructions: '' })
   })
   afterEach(() => {
-    realReviews?.rejectAll()
-    realReviews = undefined
+    callerReviews().rejectAll()
+    realReviews = false
   })
 
   it('carries the catalog label and effort into the card and the notification text', async () => {
-    const reviews = realReviews!
+    const reviews = callerReviews()
     mockBindAgentModelChoice.mockResolvedValueOnce({ model: 'haiku', llmProviderId: 'platform' })
     mockResolveConnectionRuntimeInherit.mockResolvedValueOnce({
       model: 'haiku', llmProviderId: 'platform', effort: 'low', speed: 'slow', wireModel: 'claude-haiku-5-5',
       connection: { provider: 'platform', modelOverrides: '[]' },
     })
     const res = authedFetch('/x-agent/invoke', { slug: TARGET_SLUG, prompt: 'hello', model: 'haiku', effort: 'low' })
-    await vi.waitFor(() => expect(reviews.getPendingReviewsForAgent(CALLER_SLUG)).toHaveLength(1))
-    const [card] = reviews.getPendingReviewsForAgent(CALLER_SLUG)
+    await vi.waitFor(() => expect(reviews.pending()).toHaveLength(1))
+    const [card] = reviews.pending()
     // The catalog id seeds the card's picker. Haiku runs at one speed, so the speed shown is Normal.
     expect(card.xAgent?.runtime).toEqual({ model: 'claude-haiku-5-5', llmProviderId: 'platform', effort: 'low', speed: 'normal', label: 'Haiku 5.5' })
     expect(card.displayText).toBe('Allow agent to send a message to "Target" on Haiku 5.5?')
-    reviews.submitDecision(CALLER_SLUG, card.id, 'deny')
+    reviews.submit(card.id, 'deny')
     expect((await res).status).toBe(403)
   })
 })
 
 describe('a request settled by a sweep from another card is decided again', () => {
   beforeEach(async () => {
-    const { ReviewManager } = await vi.importActual<typeof import('@shared/lib/proxy/review-manager')>('@shared/lib/proxy/review-manager')
-    const { attachInMemoryAgentState } = await import('@shared/lib/agent-actor/testing/in-memory-agent-state')
-    realReviews = new ReviewManager()
-    realReviews.attachAgents(attachInMemoryAgentState().pick((state) => state.reviews))
+    realReviews = true
     mockGetAgent.mockResolvedValue({ slug: TARGET_SLUG, frontmatter: { name: 'Target', createdAt: '2024-01-01' }, instructions: '' })
     mockListSessions.mockResolvedValue([])
   })
   afterEach(() => {
-    realReviews?.rejectAll()
-    realReviews = undefined
+    callerReviews().rejectAll()
+    realReviews = false
   })
 
   it('keeps waiting after a sweep until a saved link allows it', async () => {
-    const reviews = realReviews!
+    const reviews = callerReviews()
     const res = authedFetch('/x-agent/get-sessions', { slug: TARGET_SLUG })
-    await vi.waitFor(() => expect(reviews.getPendingReviewsForAgent(CALLER_SLUG)).toHaveLength(1))
-    const [card] = reviews.getPendingReviewsForAgent(CALLER_SLUG)
+    await vi.waitFor(() => expect(reviews.pending()).toHaveLength(1))
+    const [card] = reviews.pending()
 
     // Another card's "always" sweeps this card's scope with nothing saved for it.
-    reviews.resolveMatchingPending(CALLER_SLUG, card.matchedScopes[0], 'allow')
+    reviews.resolveMatching(card.matchedScopes[0], 'allow')
     await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(reviews.getPendingReviewsForAgent(CALLER_SLUG)).toHaveLength(1)
+    expect(reviews.pending()).toHaveLength(1)
     expect(mockListSessions).not.toHaveBeenCalled()
 
     const { setPolicy } = await import('@shared/lib/services/x-agent-policy-service')
     await setPolicy(CALLER_SLUG, 'read', TARGET_SLUG, 'allow')
-    reviews.resolveMatchingPending(CALLER_SLUG, card.matchedScopes[0], 'allow')
+    reviews.resolveMatching(card.matchedScopes[0], 'allow')
     expect((await res).status).toBe(200)
     expect(mockListSessions).toHaveBeenCalled()
   })

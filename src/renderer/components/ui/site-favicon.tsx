@@ -1,11 +1,13 @@
 import { useState, type ReactNode } from 'react'
 import { Globe } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
+import { iconOutcome, recordIconOutcome } from '@renderer/lib/icon-loads'
 
 /**
- * Renders a page icon (Exa's `favicon`, or a Bash curl's guessed `/favicon.ico`), or a globe when absent/blocked.
+ * Renders a page icon (a vendor's `favicon`, else the host's `/favicon.ico`), or a globe when absent/blocked.
  * Only https icon URLs are accepted; private/local hosts are refused. Pattern ancestry:
- * onError→fallback from agent-home/home-bookmarks.tsx. No third-party favicon service.
+ * onError→fallback from agent-home/home-bookmarks.tsx. We pick no favicon service of our own;
+ * a vendor's icon URL (You.com's points at its own icon service) is used as given.
  *
  * Hosts that only exist on this machine or the local network: a result pointing at one
  * would turn a card render into a quiet probe of the user's own network, so it gets the
@@ -74,16 +76,54 @@ export function vendorFaviconHref(src: string): string | null {
 }
 
 /**
- * The showable icon URL for a vendor-supplied favicon, with load failures tracked per URL -
- * a new src on the same mounted instance gets a fresh try instead of inheriting the previous
- * icon's broken state. `href` is null when the URL is refused, absent, or has failed.
+ * The icons worth trying for a page, best first, each already vetted: the one the vendor gave
+ * (a search or fetch vendor's `favicon`), then the host's `/favicon.ico`. Exa now leaves most
+ * results without one, and the guess finds an icon on roughly 60% of sites. It is asked over
+ * https whatever the page's own scheme, because http icons are refused. A miss costs one failed
+ * request and shows the fallback.
  */
-export function useVendorFavicon(src?: string): { href: string | null; onError: () => void } {
-  const candidate = src ? vendorFaviconHref(src) : null
-  const [failedHref, setFailedHref] = useState<string | null>(null)
+export function siteIconCandidates(pageUrl: string | null | undefined, declared?: string): string[] {
+  const candidates: string[] = []
+  const add = (src: string) => {
+    const href = vendorFaviconHref(src)
+    if (href && !candidates.includes(href)) candidates.push(href)
+  }
+  if (declared) add(declared)
+  if (pageUrl) {
+    try {
+      const page = new URL(pageUrl)
+      if (page.protocol === 'https:' || page.protocol === 'http:') add(`https://${page.hostname}/favicon.ico`)
+    } catch {
+      // Not a URL: only the declared icon, if any.
+    }
+  }
+  return candidates
+}
+
+/**
+ * The icon to show from an ordered list of candidates: the first one that is vetted and has not
+ * failed, here or anywhere else in this window. A failure moves on to the next candidate, and
+ * a new list on the same mounted instance starts fresh instead of keeping the old icon's broken
+ * state. `href` is null when every candidate is refused, absent or failed.
+ */
+export function useSiteIcon(src?: string | readonly string[]): {
+  href: string | null
+  onLoad: () => void
+  onError: () => void
+} {
+  const candidates = (typeof src === 'string' ? [src] : src ?? []).flatMap((s) => vendorFaviconHref(s) ?? [])
+  const [failed, setFailed] = useState<readonly string[]>([])
+  const href = candidates.find((c) => !failed.includes(c) && iconOutcome(c) !== 'failed') ?? null
   return {
-    href: candidate && failedHref !== candidate ? candidate : null,
-    onError: () => setFailedHref(candidate),
+    href,
+    onLoad: () => {
+      if (href) recordIconOutcome(href, 'loaded')
+    },
+    onError: () => {
+      if (!href) return
+      recordIconOutcome(href, 'failed')
+      setFailed((prev) => [...prev, href])
+    },
   }
 }
 
@@ -93,23 +133,22 @@ export function SiteFavicon({
   fallback = 'globe',
 }: {
   /**
-   * The page's declared icon, as supplied by the search vendor, or the host's `/favicon.ico` for a
-   * direct curl in Bash, which has no vendor to ask. That guess misses roughly 40% of real sites,
-   * so search results never take it. A miss means the fallback, which is the honest answer.
+   * The icon to show, or several to try in order (see {@link siteIconCandidates}): a vendor's
+   * icon for the page, or the host's `/favicon.ico`. When none loads, the fallback shows.
    */
-  src?: string
+  src?: string | readonly string[]
   className?: string
   /** 'none' where a globe already sits in the same row, so a failure isn't two identical icons. */
   fallback?: 'globe' | 'none'
 }) {
-  const { href, onError } = useVendorFavicon(src)
+  const { href, onLoad, onError } = useSiteIcon(src)
   if (!href) {
     if (fallback === 'none') return null
     return <Globe aria-hidden className={cn('shrink-0 text-muted-foreground', className)} />
   }
   return (
     <FaviconPlate className={className}>
-      <img src={href} alt="" className="h-full w-full object-contain" onError={onError} />
+      <img key={href} src={href} alt="" className="h-full w-full object-contain" onLoad={onLoad} onError={onError} />
     </FaviconPlate>
   )
 }

@@ -1,5 +1,8 @@
+// @libsql-must-pass
+import { agentFixture } from '../agent-actor/testing/agent-fixture'
+import '../agent-actor/local-agent-registry'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import type { AgentConfig, SessionInfo } from '@shared/lib/types/agent'
+import type { SessionInfo } from '@shared/lib/types/agent'
 import { perTestDatabase } from '@shared/lib/db/testing/per-test-database'
 import { messageAuthor, notifications } from '@shared/lib/db/schema'
 import { createNotification } from '@shared/lib/services/notification-service'
@@ -93,13 +96,6 @@ function makeSession(
   }
 }
 
-function makeAgent(slug: string): AgentConfig {
-  return {
-    slug,
-    frontmatter: { name: slug, createdAt: '2026-01-01T00:00:00Z' },
-    instructions: '',
-  }
-}
 
 async function seedSessionRecords(session: SessionInfo) {
   const { agentSlug, id: sessionId } = session
@@ -153,7 +149,7 @@ describe('SessionAutoDeleteMonitor', () => {
   // --------------------------------------------------------------------------
 
   it('does not run cleanup immediately on start', async () => {
-    mockListAgents.mockResolvedValue([makeAgent('agent-1')])
+    mockListAgents.mockResolvedValue([agentFixture('agent-1')])
     await sessionAutoDeleteMonitor.start()
 
     expect(mockListAgents).not.toHaveBeenCalled()
@@ -172,7 +168,7 @@ describe('SessionAutoDeleteMonitor', () => {
 
   it('skips agents when global default is undefined and no per-agent override', async () => {
     mockGetSettings.mockReturnValue({ app: {} })
-    mockListAgents.mockResolvedValue([makeAgent('agent-1')])
+    mockListAgents.mockResolvedValue([agentFixture('agent-1')])
     mockReadAgentPreferences.mockResolvedValue({})
 
     await startAndTrigger()
@@ -182,7 +178,7 @@ describe('SessionAutoDeleteMonitor', () => {
 
   it('skips agents when global default is 0 (disabled)', async () => {
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 0 } })
-    mockListAgents.mockResolvedValue([makeAgent('agent-1')])
+    mockListAgents.mockResolvedValue([agentFixture('agent-1')])
     mockReadAgentPreferences.mockResolvedValue({})
 
     await startAndTrigger()
@@ -196,7 +192,7 @@ describe('SessionAutoDeleteMonitor', () => {
     const newSession = makeSession('new', new Date(now - 5 * 86_400_000))
 
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
-    mockListAgents.mockResolvedValue([makeAgent('test-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
     mockReadAgentPreferences.mockResolvedValue({})
     mockListSessions.mockResolvedValue([oldSession, newSession])
     mockReadSessionMetadata.mockResolvedValue({})
@@ -212,7 +208,7 @@ describe('SessionAutoDeleteMonitor', () => {
     const session100dOld = makeSession('s100', new Date(now - 100 * 86_400_000))
 
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
-    mockListAgents.mockResolvedValue([makeAgent('test-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
     mockReadAgentPreferences.mockResolvedValue({ autoDeleteInactiveDays: 90 })
     mockListSessions.mockResolvedValue([session60dOld, session100dOld])
     mockReadSessionMetadata.mockResolvedValue({})
@@ -224,7 +220,7 @@ describe('SessionAutoDeleteMonitor', () => {
 
   it('a per-agent override of 0 ("Never") disables cleanup even with a global default', async () => {
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
-    mockListAgents.mockResolvedValue([makeAgent('test-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
     mockReadAgentPreferences.mockResolvedValue({ autoDeleteInactiveDays: 0 })
 
     await startAndTrigger()
@@ -243,7 +239,7 @@ describe('SessionAutoDeleteMonitor', () => {
     const oldNormal = makeSession('normal', new Date(now - 60 * 86_400_000))
 
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
-    mockListAgents.mockResolvedValue([makeAgent('test-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
     mockReadAgentPreferences.mockResolvedValue({})
     mockListSessions.mockResolvedValue([oldStarred, oldNormal])
     mockReadSessionMetadata.mockResolvedValue({
@@ -264,7 +260,7 @@ describe('SessionAutoDeleteMonitor', () => {
     const oldInactive = makeSession('inactive', new Date(now - 60 * 86_400_000))
 
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
-    mockListAgents.mockResolvedValue([makeAgent('test-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
     mockReadAgentPreferences.mockResolvedValue({})
     mockListSessions.mockResolvedValue([oldActive, oldInactive])
     mockReadSessionMetadata.mockResolvedValue({})
@@ -283,7 +279,7 @@ describe('SessionAutoDeleteMonitor', () => {
     const oldNormal = makeSession('normal', new Date(now - 60 * 86_400_000))
 
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
-    mockListAgents.mockResolvedValue([makeAgent('test-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
     mockReadAgentPreferences.mockResolvedValue({})
     mockListSessions.mockResolvedValue([oldSleeping, oldNormal])
     mockReadSessionMetadata.mockResolvedValue({})
@@ -300,7 +296,7 @@ describe('SessionAutoDeleteMonitor', () => {
     const recentSession = makeSession('recent', new Date(now - 5 * 86_400_000))
 
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
-    mockListAgents.mockResolvedValue([makeAgent('test-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
     mockReadAgentPreferences.mockResolvedValue({})
     mockListSessions.mockResolvedValue([recentSession])
     mockReadSessionMetadata.mockResolvedValue({})
@@ -312,7 +308,7 @@ describe('SessionAutoDeleteMonitor', () => {
 
   it('skips agents with no sessions', async () => {
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
-    mockListAgents.mockResolvedValue([makeAgent('empty-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('empty-agent')])
     mockReadAgentPreferences.mockResolvedValue({})
     mockListSessions.mockResolvedValue([])
 
@@ -331,7 +327,7 @@ describe('SessionAutoDeleteMonitor', () => {
     const old2 = makeSession('old2', new Date(now - 60 * 86_400_000))
 
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
-    mockListAgents.mockResolvedValue([makeAgent('test-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
     mockReadAgentPreferences.mockResolvedValue({})
     mockListSessions.mockResolvedValue([old1, old2])
     mockReadSessionMetadata.mockResolvedValue({})
@@ -350,7 +346,7 @@ describe('SessionAutoDeleteMonitor', () => {
     await seedSessionRecords(old2)
 
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
-    mockListAgents.mockResolvedValue([makeAgent('test-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
     mockReadAgentPreferences.mockResolvedValue({})
     mockListSessions.mockResolvedValue([old1, old2])
     mockReadSessionMetadata.mockResolvedValue({})
@@ -371,7 +367,7 @@ describe('SessionAutoDeleteMonitor', () => {
     await seedSessionRecords(old)
 
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
-    mockListAgents.mockResolvedValue([makeAgent('test-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
     mockReadAgentPreferences.mockResolvedValue({})
     mockListSessions.mockResolvedValue([old])
     mockReadSessionMetadata.mockResolvedValue({})
@@ -391,7 +387,7 @@ describe('SessionAutoDeleteMonitor', () => {
     mockReadAgentPreferences.mockResolvedValue({ defaultModel: 'model-a', autoDeleteInactiveDays: 30 })
     mockListSessions.mockResolvedValue([])
     const readsFor = async (count: number) => {
-      mockListAgents.mockResolvedValue(Array.from({ length: count }, (_, i) => makeAgent(`agent-${i}`)))
+      mockListAgents.mockResolvedValue(Array.from({ length: count }, (_, i) => agentFixture(`agent-${i}`)))
       mockGetSettings.mockClear()
       await Reflect.get(sessionAutoDeleteMonitor, 'cleanupAllAgents').call(sessionAutoDeleteMonitor)
       return mockGetSettings.mock.calls.length
@@ -401,7 +397,7 @@ describe('SessionAutoDeleteMonitor', () => {
     // A change committed between two sweeps is what the next one sees.
     const now = Date.now()
     mockReadAgentPreferences.mockResolvedValue({})
-    mockListAgents.mockResolvedValue([makeAgent('test-agent')])
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
     mockListSessions.mockResolvedValue([makeSession('s40', new Date(now - 40 * 86_400_000))])
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 60 } })
     await Reflect.get(sessionAutoDeleteMonitor, 'cleanupAllAgents').call(sessionAutoDeleteMonitor)
@@ -418,8 +414,8 @@ describe('SessionAutoDeleteMonitor', () => {
 
     mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
     mockListAgents.mockResolvedValue([
-      makeAgent('failing-agent'),
-      makeAgent('ok-agent'),
+      agentFixture('failing-agent'),
+      agentFixture('ok-agent'),
     ])
     mockReadAgentPreferences.mockResolvedValue({})
     mockListSessions

@@ -25,11 +25,15 @@ const CLAUDE_4_6_EFFORTS: EffortLevel[] = ['low', 'medium', 'high', 'max']
 // grok-4.6/4.7, muse-spark ≤1.2: xhigh accepted, max rejected or clamped.
 const XHIGH_EFFORTS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh']
 // kimi-k3 on Fireworks' Anthropic wire: two real tiers, max ≈ 2.4× high (measured 2026-09-18).
+// kimi-k3.1-pro: low < medium ≈ high < max ≈ 2× high; xhigh ≈ max, so not offered (measured 2026-11-23).
 const KIMI_K3_EFFORTS: EffortLevel[] = ['low', 'medium', 'high', 'max']
 // grok-4.5 and deepseek-v4.1-flash: nothing above high is verified to be
 // honored (Fireworks' Anthropic shim accepts any value; deepseek output is
 // flat across all tiers), so they keep the standard three.
 const NON_CLAUDE_EFFORTS: EffortLevel[] = ['low', 'medium', 'high']
+// minimax-m3.1-flash on Fireworks: low ≈ medium ≈ high, xhigh ≈ 1.5-2× high, max
+// no longer than xhigh (measured 2026-11-23). It always reasons.
+const MINIMAX_M3_1_EFFORTS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh']
 
 /**
  * Processing-speed tiers, normalized to slow/normal/fast. `supportedSpeeds`
@@ -835,15 +839,19 @@ const PLATFORM_EXTRA_MODELS: ModelDefinition[] = [
     promptHints: GROK_BROWSER_TOOL_PROMPT_HINTS,
   },
   {
-    // Same route and limits as gemini-4-argon below; measured 2026-11-10:
-    // efforts low/medium/high only (xhigh/max 400). Listed first so it is the
-    // Google tab default, as Google's strongest model. The Google rows carry
-    // `strengthRank` in Google's own order (Carbon, Neon, then Argon and
-    // Hydrogen): Carbon's intro price is below Neon's, so price would misrank them.
+    // Bare id matches the platform proxy's gemini-* → gemini route (Gemini API
+    // OpenAI-compatible chat). Measured 2026-11-10: efforts low/medium/high
+    // only (xhigh/max 400, so the proxy caps them); no speed tier; the proxy
+    // drops server tools, so search and fetch need a Settings → Web vendor;
+    // images and PDFs are read. Listed first so it is the Google tab default,
+    // as Google's strongest model. The Google rows carry `strengthRank` in
+    // Google's own order (Carbon, Neon, Hydrogen).
     id: 'gemini-4-carbon',
     label: 'Gemini 4 Carbon',
     blurb: 'Google strongest model, served via Platform',
     family: 'gemini-carbon',
+    // Google redirects Gemini 4 Argon to Carbon from 2026-12-15.
+    familyAliases: ['gemini-argon'],
     isLatest: true,
     strengthRank: 1,
     isDefault: true,
@@ -852,12 +860,11 @@ const PLATFORM_EXTRA_MODELS: ModelDefinition[] = [
     supportsWebSearch: false,
     supportsWebFetch: false,
     supportsImageInput: true,
-    // Google intro rates through 2026-11-30 ($2 / $10, cache read 95% off).
     pricing: pricingFor('gemini-4-carbon'),
     contextWindow: 1_048_576,
   },
   {
-    // Same route as gemini-4-argon; measured 2026-11-18: efforts low through
+    // Same route as gemini-4-carbon; measured 2026-11-18: efforts low through
     // xhigh (max 400). Flat price across the 1M window.
     id: 'gemini-4-neon',
     label: 'Gemini 4 Neon',
@@ -874,36 +881,14 @@ const PLATFORM_EXTRA_MODELS: ModelDefinition[] = [
     contextWindow: 1_048_576,
   },
   {
-    // Bare id matches the platform proxy's gemini-* → gemini route (Gemini API
-    // OpenAI-compatible chat). Measured against gemini-4-argon on 2026-10-14:
-    // efforts are low/medium/high only (xhigh/max 400, so the proxy caps them);
-    // no speed tier is offered; the proxy drops server tools, so search and
-    // fetch need a Settings → Web vendor; images and PDFs are read.
-    id: 'gemini-4-argon',
-    label: 'Gemini 4 Argon',
-    blurb: 'Google flagship, served via Platform',
-    family: 'gemini-argon',
-    isLatest: true,
-    strengthRank: 3,
-    icon: 'gemini',
-    supportedEfforts: STANDARD_EFFORTS,
-    supportsWebSearch: false,
-    supportsWebFetch: false,
-    supportsImageInput: true,
-    // Google intro rates through 2026-11-30 ($2 / $10, cache read 95% off).
-    pricing: pricingFor('gemini-4-argon'),
-    // Unified input + output limit (ai.google.dev/gemini-api/docs/models/gemini-4-argon).
-    contextWindow: 1_048_576,
-  },
-  {
-    // Same route as gemini-4-argon; measured 2026-11-12: efforts low through
+    // Same route as gemini-4-carbon; measured 2026-11-12: efforts low through
     // xhigh (max 400). Flat price across the 1M window.
     id: 'gemini-4-hydrogen',
     label: 'Gemini 4 Hydrogen',
     blurb: 'Google fast model, served via Platform',
     family: 'gemini-hydrogen',
     isLatest: true,
-    strengthRank: 4,
+    strengthRank: 3,
     icon: 'gemini',
     supportedEfforts: XHIGH_EFFORTS,
     supportsWebSearch: false,
@@ -913,13 +898,31 @@ const PLATFORM_EXTRA_MODELS: ModelDefinition[] = [
     contextWindow: 1_048_576,
   },
   {
-    // Bare id matches the platform proxy's kimi-* → fireworks route.
-    id: 'kimi-k3',
-    label: 'Kimi K3',
+    // Bare id matches the platform proxy's kimi-* → fireworks route. Newer than
+    // kimi-k3 (post-trained from it), so it is the kimi alias target and Moonshot
+    // tab default. Fireworks has no fast router for it.
+    id: 'kimi-k3.1-pro',
+    label: 'Kimi K3.1 Pro',
     blurb: 'Moonshot AI, served via Platform',
     family: 'kimi',
     isLatest: true,
     isDefault: true,
+    icon: 'kimi',
+    supportedEfforts: KIMI_K3_EFFORTS,
+    supportsWebSearch: false,
+    supportsWebFetch: false,
+    // Fireworks serverless rates (2026-11-23). Cache write is unpublished, so
+    // cacheCreation mirrors input, the same convention as Fireworks/Meta.
+    pricing: pricingFor('kimi-k3.1-pro'),
+    // Fireworks-reported `contextLength` for accounts/fireworks/models/kimi-k3p1-pro.
+    contextWindow: 1_048_576,
+    supportsImageInput: true,
+  },
+  {
+    id: 'kimi-k3',
+    label: 'Kimi K3',
+    blurb: 'Moonshot AI, served via Platform',
+    family: 'kimi',
     icon: 'kimi',
     supportedEfforts: KIMI_K3_EFFORTS,
     // Fireworks' fast path is a separate router resource the proxy swaps in;
@@ -992,9 +995,27 @@ const PLATFORM_EXTRA_MODELS: ModelDefinition[] = [
     // cacheCreation mirrors input — same convention as Fireworks/Meta.
     pricing: pricingFor('deepseek-v4.1-flash'),
   },
+  {
+    // Bare id matches the platform proxy's minimax-* → fireworks route. No fast router.
+    id: 'minimax-m3.1-flash',
+    label: 'MiniMax M3.1 Flash',
+    blurb: 'MiniMax, served via Platform',
+    family: 'minimax',
+    isLatest: true,
+    isDefault: true,
+    icon: 'minimax',
+    supportedEfforts: MINIMAX_M3_1_EFFORTS,
+    supportsWebSearch: false,
+    supportsWebFetch: false,
+    supportsImageInput: true,
+    // Fireworks-reported `contextLength` for accounts/fireworks/models/minimax-m3p1-flash.
+    contextWindow: 1_048_576,
+    // Fireworks serverless rates (2026-11-23); cacheCreation mirrors input.
+    pricing: pricingFor('minimax-m3.1-flash'),
+  },
 ]
 
-/** Platform — bare Claude models plus the GPT/Grok/Kimi/Muse/GLM/DeepSeek models the proxy serves. */
+/** Platform — bare Claude models plus the GPT/Grok/Kimi/Muse/GLM/DeepSeek/MiniMax models the proxy serves. */
 export const PLATFORM_CATALOG: ModelDefinition[] = [
   ...withPlatformClaudeSpeeds(CLAUDE_BARE_CATALOG),
   ...PLATFORM_EXTRA_MODELS,

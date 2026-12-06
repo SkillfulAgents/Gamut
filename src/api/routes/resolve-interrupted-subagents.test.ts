@@ -1,3 +1,4 @@
+import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
 import path from 'path'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { TransformedItem, TransformedMessage } from '@shared/lib/utils/message-transform'
@@ -5,6 +6,9 @@ import type { TransformedItem, TransformedMessage } from '@shared/lib/utils/mess
 // ============================================================================
 // Mocks — must be declared before import
 // ============================================================================
+
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-abc', 'my-agent'))
 
 const mockReaddir = vi.fn()
 const mockReadFile = vi.fn()
@@ -21,18 +25,14 @@ async function readdirAsDirents(...args: unknown[]) {
   }))
 }
 
-vi.mock('fs', () => ({
-  default: {
-    promises: {
-      readdir: readdirAsDirents,
-      readFile: (...args: unknown[]) => mockReadFile(...args),
-    },
-  },
-  promises: {
+vi.mock('fs', () => {
+  const promises = {
+    realpath: async (file: string) => file,
     readdir: readdirAsDirents,
     readFile: (...args: unknown[]) => mockReadFile(...args),
-  },
-}))
+  }
+  return { default: { promises }, promises }
+})
 
 // This suite mocks `fs` wholesale, so the real-path containment check, which
 // walks the real filesystem, cannot run here; it has its own real-directory
@@ -119,6 +119,7 @@ vi.mock('../middleware/auth', () => ({
   IsAdmin: () => vi.fn((_c: unknown, next: () => Promise<void>) => next()),
   ResolveAgent: () => async (c: any, next: () => Promise<void>) => { c.set('agentId', c.req.param('id')); return next() },
   getAgentId: (c: any) => c.get('agentId') ?? c.req.param('id'),
+  getResolvedAgent: (c: any) => agentFixture(c.get('agentId') ?? c.req.param('id')),
 }))
 
 // Import after mocks
@@ -185,7 +186,7 @@ describe('resolveInterruptedSubagents', () => {
       makeAssistantMsg([makeRegularToolCall('tool-1')]),
     ]
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     // Should not even read the filesystem
     expect(mockReaddir).not.toHaveBeenCalled()
@@ -203,13 +204,13 @@ describe('resolveInterruptedSubagents', () => {
       ]),
     ]
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     expect(mockReaddir).not.toHaveBeenCalled()
   })
 
   it('does nothing when there are no messages at all', async () => {
-    await resolveInterruptedSubagents([], 'my-agent', 'session-1')
+    await resolveInterruptedSubagents([], agentFixture('my-agent'), 'session-1')
     expect(mockReaddir).not.toHaveBeenCalled()
   })
 
@@ -219,7 +220,7 @@ describe('resolveInterruptedSubagents', () => {
       { id: 'b1', type: 'compact_boundary', summary: 'summary', trigger: 'auto', createdAt: new Date() },
     ]
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
     expect(mockReaddir).not.toHaveBeenCalled()
   })
 
@@ -231,9 +232,9 @@ describe('resolveInterruptedSubagents', () => {
     const tc = makeTaskToolCall('tool-1')
     const items: TransformedItem[] = [makeAssistantMsg([tc])]
 
-    mockReaddir.mockRejectedValue(new Error('ENOENT'))
+    mockReaddir.mockRejectedValue(Object.assign(new Error('Missing directory'), { code: 'ENOENT' }))
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     // Should not crash, and tool call stays unresolved
     expect(tc.subagent).toBeUndefined()
@@ -250,7 +251,7 @@ describe('resolveInterruptedSubagents', () => {
     mockReaddir.mockResolvedValue(['agent-abc123.meta.json'])
     setupMetaFiles({ 'agent-abc123.meta.json': { toolUseId: 'tool-1' } })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     expect(tc.subagent).toEqual({
       agentId: 'abc123',
@@ -265,7 +266,7 @@ describe('resolveInterruptedSubagents', () => {
     mockReaddir.mockResolvedValue(['agent-xyz.meta.json'])
     setupMetaFiles({ 'agent-xyz.meta.json': { toolUseId: 'tool-1' } })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'sess-42')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'sess-42')
 
     // getAgentSessionsDir returns '/mock/sessions', so the path should be:
     expect(mockReaddir).toHaveBeenCalledWith('/mock/.claude/projects/-workspace/sess-42/subagents', { withFileTypes: true })
@@ -289,7 +290,7 @@ describe('resolveInterruptedSubagents', () => {
       'agent-second.meta.json': { toolUseId: 'tool-2' },
     })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     // Deterministic matching: tc1 (tool-1) → agent-first, tc2 (tool-2) → agent-second
     expect(tc1.subagent).toEqual({ agentId: 'first', status: 'cancelled' })
@@ -320,7 +321,7 @@ describe('resolveInterruptedSubagents', () => {
       'agent-new-one.meta.json': { toolUseId: 'tool-2' },
     })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     // Resolved one stays unchanged
     expect(resolvedTc.subagent).toEqual({ agentId: 'already-resolved', status: 'completed' })
@@ -348,7 +349,7 @@ describe('resolveInterruptedSubagents', () => {
       'agent-new-one.meta.json': { toolUseId: 'tool-2' },
     })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     // The already-resolved call keeps its own outcome: the sidecar that names
     // it must not overwrite a completed subagent with a cancelled one.
@@ -374,7 +375,7 @@ describe('resolveInterruptedSubagents', () => {
     mockReaddir.mockResolvedValue(['agent-only-one.meta.json'])
     setupMetaFiles({ 'agent-only-one.meta.json': { toolUseId: 'tool-2' } })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     expect(tc1.subagent).toBeUndefined()
     expect(tc2.subagent).toEqual({ agentId: 'only-one', status: 'cancelled' })
@@ -400,7 +401,7 @@ describe('resolveInterruptedSubagents', () => {
       'agent-ccc.meta.json': { toolUseId: 'tool-42' },
     })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     // Should match based on toolUseId, not position/order
     expect(tc.subagent).toEqual({ agentId: 'bbb', status: 'cancelled' })
@@ -424,7 +425,7 @@ describe('resolveInterruptedSubagents', () => {
       'agent-real-one.meta.json': { toolUseId: 'tool-1' },
     })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     // Should only process .meta.json files
     expect(tc.subagent).toEqual({ agentId: 'real-one', status: 'cancelled' })
@@ -448,7 +449,7 @@ describe('resolveInterruptedSubagents', () => {
       return Promise.resolve(JSON.stringify({ toolUseId: 'tool-1' }))
     })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     expect(tc.subagent).toEqual({ agentId: 'good', status: 'cancelled' })
   })
@@ -465,7 +466,7 @@ describe('resolveInterruptedSubagents', () => {
       return Promise.resolve(JSON.stringify({ toolUseId: 'tool-1' }))
     })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     expect(tc.subagent).toEqual({ agentId: 'good', status: 'cancelled' })
   })
@@ -482,7 +483,7 @@ describe('resolveInterruptedSubagents', () => {
       return Promise.resolve(JSON.stringify({ toolUseId: 'tool-1' }))
     })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     expect(tc.subagent).toEqual({ agentId: 'good', status: 'cancelled' })
   })
@@ -501,7 +502,7 @@ describe('resolveInterruptedSubagents', () => {
     mockReaddir.mockResolvedValue(['agent-sub1.meta.json'])
     setupMetaFiles({ 'agent-sub1.meta.json': { toolUseId: 'task-1' } })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     expect(bashTc.subagent).toBeUndefined()
     expect(taskTc.subagent).toEqual({ agentId: 'sub1', status: 'cancelled' })
@@ -519,7 +520,7 @@ describe('resolveInterruptedSubagents', () => {
     mockReaddir.mockResolvedValue(['agent-discovered.meta.json'])
     setupMetaFiles({ 'agent-discovered.meta.json': { toolUseId: 'tool-1' } })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     expect(tc.subagent).toEqual({ agentId: 'discovered', status: 'cancelled' })
   })
@@ -534,7 +535,7 @@ describe('resolveInterruptedSubagents', () => {
 
     mockReaddir.mockResolvedValue([])
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     expect(tc.subagent).toBeUndefined()
   })
@@ -556,7 +557,7 @@ describe('resolveInterruptedSubagents', () => {
       'agent-second.meta.json': { toolUseId: 'tool-2' },
     })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     expect(tc1.subagent).toEqual({ agentId: 'first', status: 'cancelled' })
     expect(tc2.subagent).toEqual({ agentId: 'second', status: 'cancelled' })
@@ -577,7 +578,7 @@ describe('resolveInterruptedSubagents', () => {
     mockReaddir.mockResolvedValue(['agent-sub1.meta.json'])
     setupMetaFiles({ 'agent-sub1.meta.json': { toolUseId: 'agent-call-1' } })
 
-    await resolveInterruptedSubagents(items, 'my-agent', 'session-1')
+    await resolveInterruptedSubagents(items, agentFixture('my-agent'), 'session-1')
 
     expect(tc.subagent).toEqual({ agentId: 'sub1', status: 'cancelled' })
   })

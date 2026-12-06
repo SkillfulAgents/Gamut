@@ -13,7 +13,7 @@ import { WorkflowProvider } from '@renderer/context/workflow-context'
 import { formatSessionTimestamp } from '@shared/lib/agent-integrations/presentation'
 import { AccessActions } from './access-actions'
 import type { ChatRow } from './chat-inbox-model'
-import type { AgentIntegrationSession } from '@shared/lib/db/schema'
+import type { PublicIntegrationSession as AgentIntegrationSession } from '@shared/lib/agent-integrations/public'
 
 // The thread hugs its content when short and scrolls internally once it grows past
 // this cap - we cap SessionThread's own scroller (data-message-content-area) and
@@ -155,7 +155,7 @@ export function ConversationDetail({
           No messages yet. The next message from {row.title} on {providerName} starts a new conversation.
         </div>
       ) : (
-        <FilePreviewProvider sessionId={openWindowId as string} sessionAgentSlug={agentSlug}>
+        <FilePreviewProvider rememberTabs sessionId={openWindowId as string} sessionAgentSlug={agentSlug}>
           {/* MessageList (via SessionThread) reads WorkflowContext, so provide it
               here as the live session view does - scoped to this window's session. */}
           <WorkflowProvider sessionId={openWindowId as string}>

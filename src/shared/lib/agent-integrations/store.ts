@@ -37,7 +37,7 @@ export async function resolveActiveSession(id: string, externalId: string, timeo
   const row = await sessions.resolveActiveSession(id, externalId, timeoutHours, onArchive)
   return row ? sessionRecord(row) : null
 }
-export function createIntegrationSession({ externalId, ...rest }: { integrationId: string; externalId: string; sessionId: string; displayName?: string }) {
+export function createIntegrationSession({ externalId, ...rest }: { integrationId: string; externalId: string; sessionId: string; displayName?: string; sessionReference?: Record<string, string>; replacesOutboundSession?: string }) {
   return sessions.createAgentIntegrationSession({ ...rest, externalChatId: externalId })
 }
 export function updateIntegrationSessionName(id: string, name: string) { return sessions.updateAgentIntegrationSessionName(id, name) }
