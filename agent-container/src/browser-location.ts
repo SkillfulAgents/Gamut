@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url'
+
 export const BROWSER_OPEN_LOCATIONS = ['configured', 'container'] as const
 
 /** Location requested by the model when opening a browser. */
@@ -29,26 +31,36 @@ export function requiresBrowserLocationSwitch(
 }
 
 /** URLs that normally refer to a service in the browser's own network namespace. */
-export function isLoopbackBrowserUrl(url: string): boolean {
-  try {
-    const hostname = new URL(url).hostname.toLowerCase()
-    return hostname === 'localhost'
-      || hostname === '127.0.0.1'
-      || hostname === '0.0.0.0'
-      || hostname === '[::1]'
-  } catch {
-    return false
-  }
+export function isLoopbackBrowserUrl(url: string | URL): boolean {
+  const hostname = (typeof url === 'string' ? URL.parse(url) : url)?.hostname.toLowerCase()
+  return hostname === 'localhost'
+    || hostname === '127.0.0.1'
+    || hostname === '0.0.0.0'
+    || hostname === '[::1]'
 }
 
-/**
- * Teaching guard for likely model mistakes, not a network security boundary.
- * Host-loopback remains available when explicitly requested with "configured".
- */
-export function shouldRefuseImplicitHostLoopback(
+/** Explain an ambiguous open before it navigates or changes a live browser. */
+export function browserOpenLocationError(
   url: string,
   requested: BrowserOpenLocation | undefined,
   resolved: BrowserRuntimeLocation,
-): boolean {
-  return requested === undefined && resolved === 'host' && isLoopbackBrowserUrl(url)
+): string | null {
+  if (requested !== undefined || resolved !== 'host') return null
+  const target = URL.parse(url)
+  if (!target) return null
+  if (isLoopbackBrowserUrl(target)) {
+    return 'This loopback URL would open on the host machine because no browser location was specified. ' +
+      'Retry with location="container" for a service inside the agent container, or explicitly pass ' +
+      'location="configured" to open the host browser\'s loopback interface. The current browser was left unchanged.'
+  }
+
+  if (target.protocol !== 'file:' || target.host) return null
+  try {
+    const path = fileURLToPath(target, { windows: false })
+    if (!/^\/+workspace(?:\/|$)/.test(path)) return null
+  } catch {
+    return null
+  }
+  return 'The configured browser resolves file URLs on its own filesystem. ' +
+    'Retry the same file URL with location="container" to open the agent\'s workspace file directly.'
 }

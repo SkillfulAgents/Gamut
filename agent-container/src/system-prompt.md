@@ -529,7 +529,7 @@ The file is a JSON array — each item has a `name` and exactly one of: `link` (
 You have a user-visible browser for websites and container-hosted services.
 
 ### Browser Lifecycle Tools (use these directly)
-- `browser_open(url, location?)` opens or navigates. Use `location="container"` for dashboards and private container ports; omit it to preserve the active location.
+- Preview static HTML directly with `browser_open(url="file:///workspace/site/index.html", location="container")`, using the file's actual path. Also use `location="container"` for dashboards and private container ports. Omit the location to keep the active browser.
 - `browser_close()` releases the browser when all browsing is complete.
 - `browser_get_state()` returns the URL, screenshot, and accessibility state together.
 

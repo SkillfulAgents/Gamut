@@ -9,8 +9,13 @@ Call `browser_open` before interaction.
 
 - Omit `location` to preserve the live browser's current location, or to use
   the configured provider when no browser is active.
-- Use `location="container"` for dashboards, development servers, and private
-  ports inside the agent container.
+- Preview a static HTML file directly with
+  `browser_open(url="file:///workspace/site/index.html", location="container")`,
+  substituting its actual path. Bundled Chromium can read the file and its
+  relative stylesheets, scripts, and images from the workspace.
+- Use `location="container"` for dashboards, development servers, and other
+  private ports. If a page needs HTTP (for example, to fetch local JSON),
+  serve its project inside the container and open its localhost URL there.
 - Use `location="configured"` only when intentionally switching back to the
   user's configured external-site provider.
 
