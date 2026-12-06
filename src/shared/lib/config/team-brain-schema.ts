@@ -6,8 +6,8 @@ export const TEAM_BRAIN_LOCATION_IDS = VOLUME_TYPES
 export type TeamBrainLocationId = (typeof TEAM_BRAIN_LOCATION_IDS)[number]
 
 /**
- * How set-up comes by Team Brain's folder: it makes a new one where the admin says, or uses one the team already
- * keeps its Team Brain in.
+ * How set-up comes by Team Brain's folder: it makes a new one where the admin says, or uses the folder the company
+ * already keeps its knowledge in.
  */
 export const TEAM_BRAIN_ORIGINS = ['new', 'existing'] as const
 export type TeamBrainOrigin = (typeof TEAM_BRAIN_ORIGINS)[number]

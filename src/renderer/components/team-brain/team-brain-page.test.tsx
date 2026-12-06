@@ -316,15 +316,20 @@ describe('TeamBrainPage', () => {
     app.agentsPending = false
   })
 
-  it('opens on the pitch, and Set up asks first whether there is a Team Brain already, then where, with nothing chosen', async () => {
+  it('opens on the pitch, and Set up asks first whether the company keeps its knowledge somewhere, then where, with nothing chosen', async () => {
     render(<TeamBrainPage />)
     expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('One source of truth for every agent.')
 
     await userEvent.click(screen.getByTestId('team-brain-start'))
     expect(screen.getByTestId('team-brain-onboarding-step')).toHaveAttribute('data-step', 'location')
-    expect(stepTitle()).toHaveTextContent('Do you already have a Team Brain?')
+    expect(stepTitle()).toHaveTextContent('Does your company already keep its knowledge somewhere?')
     expect(screen.queryAllByTestId(/^team-brain-location-/)).toEqual([])
-    for (const origin of ['new', 'existing']) expect(screen.getByTestId(`team-brain-origin-${origin}`)).toHaveAttribute('aria-checked', 'false')
+    // Yes first, to match the question.
+    const origins = screen.getAllByTestId(/^team-brain-origin-/)
+    expect(origins.map((origin) => origin.dataset.testid)).toEqual(['team-brain-origin-existing', 'team-brain-origin-new'])
+    expect(origins[0]).toHaveTextContent('Yes, use that folder')
+    expect(origins[1]).toHaveTextContent('No, create a new Team Brain')
+    for (const origin of origins) expect(origin).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByTestId('team-brain-next')).toBeDisabled()
     expect(screen.queryByTestId('team-brain-back')).toBeNull()
 
@@ -345,7 +350,7 @@ describe('TeamBrainPage', () => {
     expect(screen.getByTestId('team-brain-origin-new')).toHaveAttribute('aria-checked', 'true')
     await userEvent.click(screen.getByTestId('team-brain-origin-existing'))
     await userEvent.click(screen.getByTestId('team-brain-next'))
-    expect(stepTitle()).toHaveTextContent('Choose where your Team Brain is stored')
+    expect(stepTitle()).toHaveTextContent('Choose where your company’s knowledge is stored')
   })
 
   it.each(['new', 'existing'] as const)('tells the drive’s set-up it is after a %s folder, records the answer, and names the drive Team Brain itself', async (origin) => {
@@ -369,7 +374,7 @@ describe('TeamBrainPage', () => {
     await clicker.click(await screen.findByTestId('team-brain-resume'))
     await clicker.click(screen.getByTestId('team-brain-back'))
     // The homes, with the saved one chosen: nothing to do but go on.
-    expect(stepTitle()).toHaveTextContent('Choose where your Team Brain is stored')
+    expect(stepTitle()).toHaveTextContent('Choose where your company’s knowledge is stored')
     expect(screen.getByTestId('team-brain-next')).toHaveTextContent('Next: Agents')
 
     await clicker.click(screen.getByTestId('team-brain-back'))

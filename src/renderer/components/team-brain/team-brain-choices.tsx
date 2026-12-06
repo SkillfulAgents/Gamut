@@ -1,6 +1,6 @@
 import { CalendarDays, Clock, FolderPlus, FolderSearch, Sunrise, type LucideIcon } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
-import { TEAM_BRAIN_ORIGINS, TEAM_BRAIN_SCHEDULES, type TeamBrainLocationId, type TeamBrainOrigin, type TeamBrainSchedule } from '@shared/lib/config/team-brain-schema'
+import { TEAM_BRAIN_SCHEDULES, type TeamBrainLocationId, type TeamBrainOrigin, type TeamBrainSchedule } from '@shared/lib/config/team-brain-schema'
 import { SCHEDULE_LABELS } from '@renderer/lib/team-brain/team-brain-format'
 import { TEAM_BRAIN_LOCATIONS, type TeamBrainLocation } from './team-brain-locations'
 
@@ -60,24 +60,30 @@ export function Recommended() {
   return <span className="shrink-0 rounded-[5px] bg-brand/10 px-1.5 py-0.5 text-[11px] font-medium text-brand">Recommended</span>
 }
 
+/** Yes first: the cards answer "does your company already keep its knowledge somewhere?". */
+const ORIGIN_ORDER: readonly TeamBrainOrigin[] = ['existing', 'new']
+
 const ORIGINS: Record<TeamBrainOrigin, { Icon: LucideIcon; title: string; detail: string }> = {
-  new: {
-    Icon: FolderPlus,
-    title: 'Create a new Team Brain',
-    detail: 'Make a new folder for it where your team keeps files. You name the folder and choose where it goes.',
-  },
   existing: {
     Icon: FolderSearch,
-    title: 'Use an existing Team Brain',
-    detail: 'Your team already keeps a Team Brain folder somewhere. Select it, and keep using it.',
+    title: 'Yes, use that folder',
+    detail: 'Select the folder where your company keeps its docs and notes. Team Brain reads it and adds what it learns there.',
+  },
+  new: {
+    Icon: FolderPlus,
+    title: 'No, create a new Team Brain',
+    detail: 'A new folder is made for it. You name the folder and choose where it goes. You can connect the apps your team works in later in set-up.',
   },
 }
 
-/** Set-up's first question: make a new folder for Team Brain, or use the one the team already has. */
+/**
+ * Set-up's first question, asked about the company's knowledge and not about "a Team Brain", which someone setting one
+ * up for the first time has no way to answer: use the folder they keep it in, or make a new one.
+ */
 export function OriginChoices({ value, onChoose }: { value: TeamBrainOrigin | null; onChoose: (origin: TeamBrainOrigin) => void }) {
   return (
-    <div role="radiogroup" aria-label="New or existing" className="grid grid-cols-2 gap-3">
-      {TEAM_BRAIN_ORIGINS.map((origin) => {
+    <div role="radiogroup" aria-label="Does your company already keep its knowledge somewhere?" className="grid grid-cols-2 gap-3">
+      {ORIGIN_ORDER.map((origin) => {
         const { Icon, title, detail } = ORIGINS[origin]
         const on = origin === value
         return (

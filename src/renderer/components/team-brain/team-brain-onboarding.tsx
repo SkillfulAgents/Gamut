@@ -192,8 +192,8 @@ const LOCATION_COPY: Record<TeamBrainOrigin, { title: string; subtitle: string }
     subtitle: 'A new folder is made there for Team Brain’s knowledge. Next, you name it and choose where it goes. It is possible to migrate later if needed.',
   },
   existing: {
-    title: 'Choose where your Team Brain is stored',
-    subtitle: 'Next, you select the folder your team already keeps it in. Every agent you connect to Team Brain will read and add to the knowledge there.',
+    title: 'Choose where your company’s knowledge is stored',
+    subtitle: 'Next, you select the folder it is kept in. Team Brain adds what it learns to that folder, and every agent you connect reads it.',
   },
 }
 
@@ -288,8 +288,8 @@ function LocationStep({ setup, nav }: { setup: TeamBrainSetupActions; nav: StepN
   if (asking || !origin) {
     return (
       <StepPanel
-        title="Do you already have a Team Brain?"
-        subtitle="Team Brain keeps what it learns about your team in one folder. Every agent you connect to it reads that folder and adds to it."
+        title="Does your company already keep its knowledge somewhere?"
+        subtitle="Team Brain keeps what it knows about your company in one folder. Every agent you connect reads that folder and adds to it."
         next={{ label: `Next: ${NEXT_LABELS.location}`, disabled: !origin, onClick: () => setAsking(false) }}
       >
         <OriginChoices value={origin} onChoose={setOrigin} />
