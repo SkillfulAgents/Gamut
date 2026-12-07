@@ -115,6 +115,11 @@ vi.mock('@renderer/hooks/use-user-settings', () => ({
 vi.mock('@renderer/hooks/use-agent-members', () => ({
   useAgentMembers: () => ({ data: [{ id: 'mike-id', name: 'Mike Smith', email: 'mike@acme.com', image: null, role: 'user' }] }),
 }))
+vi.mock('@renderer/hooks/use-secrets', () => ({
+  useAgentSecrets: (slug: string | null) => ({
+    data: slug === 'support01x' ? [{ envVar: 'ZERO_BOUNCE_API_KEY', key: 'Zero Bounce API Key' }] : undefined,
+  }),
+}))
 vi.mock('@renderer/hooks/use-agents', () => ({
   useAgents: (options?: { select?: (agents: unknown[]) => unknown }) => {
     const agents = [{ slug: 'k3j4h5g6f7', displaySlug: 'billing-agent-k3j4h5g6f7', name: 'Billing Agent', avatar: null }]
@@ -191,6 +196,28 @@ describe('MessageItem', () => {
   })
 
   describe('user messages', () => {
+    it('renders saved keys inline with their display names and falls back to the recorded env var', () => {
+      const text = 'Use **[Key saved to .env - ZERO_BOUNCE_API_KEY]**, then [retry with [Key saved to .env - OLD_KEY]](https://example.com).'
+      render(<MessageItem message={createUserMessage({ content: { text } })} agentSlug="support01x" />)
+
+      const [saved, old] = screen.getAllByTestId('secured-secret')
+      expect(saved).toHaveTextContent('[Zero Bounce API Key | *********]')
+      expect(saved.parentElement?.tagName).toBe('STRONG')
+      expect(old).toHaveTextContent('[OLD_KEY | *********]')
+      expect(old.closest('a')).toHaveAttribute('href', 'https://example.com')
+      expect(screen.getByTestId('message-user')).not.toHaveTextContent('Key saved to .env')
+    })
+
+    it('leaves malformed references and references quoted by the assistant as text', () => {
+      const malformed = '[Key saved to .env - BAD-KEY]'
+      render(<MessageItem message={createUserMessage({ content: { text: malformed } })} />)
+      const quoted = '[Key saved to .env - API_KEY]'
+      render(<MessageItem message={createAssistantMessage({ content: { text: quoted } })} />)
+      expect(screen.getByText(malformed)).toBeInTheDocument()
+      expect(screen.getByText(quoted)).toBeInTheDocument()
+      expect(screen.queryByTestId('secured-secret')).toBeNull()
+    })
+
     it('renders with user data-testid', () => {
       const msg = createUserMessage({ content: { text: 'Hello world' } })
       render(<MessageItem message={msg} />)
