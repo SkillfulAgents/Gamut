@@ -199,7 +199,7 @@
     "cross-env": "^7.0.3",
     "d3-force": "^3.0.0",
     "diff": "^8.0.4",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.0",
     "drizzle-kit": "^0.31.9",
     "electron": "^45.0.0",
     "electron-builder": "^26.18.0",
