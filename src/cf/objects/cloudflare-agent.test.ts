@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, coldFiles, serveWorkspaceRequest } from './cloudflare-agent'
+import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, coldFiles, restoreBudgetMs, serveWorkspaceRequest } from './cloudflare-agent'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { heldObjectActor, objectActor } from './object-actors'
 import { SavedWorkspace, linkTarget, type ListedObject } from '../lib/saved-workspace'
@@ -857,26 +857,42 @@ describe('AgentDurableObject with pending jobs on its saved files', () => {
 })
 
 describe('coldFiles', () => {
+  const MiB = 1024 ** 2
   const sized = (path: string, size: number) => ({ path, size, mode: 0o644, kind: 'file' as const })
   const paths = (files: Array<{ path: string }>) => files.map((entry) => entry.path)
 
-  it('leaves in R2 the largest files, which do not fit the budget', () => {
-    const files = [sized('media/launch.mp4', 70), sized('notes.md', 10), sized('reports/q3.pdf', 30), { path: 'drafts', size: 0, mode: 0o755, kind: 'dir' as const }]
+  it('leaves in R2 the files whose copy does not fit the time budget, at 30 MiB a second', () => {
+    const files = [sized('media/launch.mp4', 70 * MiB), sized('notes.md', 1024), sized('reports/q3.pdf', 30 * MiB), { path: 'drafts', size: 0, mode: 0o755, kind: 'dir' as const }]
 
-    expect(paths(coldFiles(files, 50))).toEqual(['media/launch.mp4'])
+    // About 1 s for the report and next to nothing for the notes; the video's 2.3 s would pass the 2 s.
+    expect(paths(coldFiles(files, 2_000))).toEqual(['media/launch.mp4'])
+  })
+
+  it('counts each file, so many small files fill the budget too: about 7,500 a second', () => {
+    const files = Array.from({ length: 10_000 }, (_, i) => sized(`cache/f${i}`, 1))
+
+    expect(coldFiles(files, 1_000).length).toBeGreaterThan(2_400)
+    expect(coldFiles(files, 1_000).length).toBeLessThan(2_600)
   })
 
   it('copies the files the agent reads at its start before smaller files', () => {
-    const files = [sized('.claude/skills/lead-research/SKILL.md', 40), sized('artifacts/pipeline/index.js', 30), sized('AGENTS.md', 20), sized('data/leads.csv', 10), sized('docs/AGENTS.md', 10)]
+    const files = [sized('.claude/skills/lead-research/SKILL.md', 40 * MiB), sized('artifacts/pipeline/index.js', 30 * MiB), sized('AGENTS.md', 1024), sized('data/leads.csv', 3 * MiB), sized('docs/AGENTS.md', 3 * MiB)]
 
-    // The 90 bytes the agent reads at its start fit, and no other file does after them.
-    expect(paths(coldFiles(files, 95))).toEqual(['data/leads.csv', 'docs/AGENTS.md'])
+    // The files the agent reads at its start take about 2.33 s of the 2.4 s, and no other file fits after them.
+    expect(paths(coldFiles(files, 2_400))).toEqual(['data/leads.csv', 'docs/AGENTS.md'])
   })
 
   it('leaves in R2 a file the agent reads at its start when it does not fit the budget', () => {
-    const files = [sized('.claude/skills/lead-research/assets/model.bin', 80), sized('AGENTS.md', 20), sized('notes.md', 5)]
+    const files = [sized('.claude/skills/lead-research/assets/model.bin', 80 * MiB), sized('AGENTS.md', 1024), sized('notes.md', 1024)]
 
-    expect(paths(coldFiles(files, 30))).toEqual(['.claude/skills/lead-research/assets/model.bin'])
+    expect(paths(coldFiles(files, 1_000))).toEqual(['.claude/skills/lead-research/assets/model.bin'])
+  })
+})
+
+describe('restoreBudgetMs', () => {
+  it('reads a deployment\'s budget, at most 3 s, and is 2 s when unset or not a number', () => {
+    expect([undefined, '', 'fast', '-5'].map(restoreBudgetMs)).toEqual([2_000, 2_000, 2_000, 2_000])
+    expect(['1500', ' 2500 ', '3000', '10000'].map(restoreBudgetMs)).toEqual([1_500, 2_500, 3_000, 3_000])
   })
 })
 
