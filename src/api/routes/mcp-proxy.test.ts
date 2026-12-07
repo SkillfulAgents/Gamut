@@ -2051,6 +2051,33 @@ describe('mcp-proxy route', () => {
       )
     })
 
+    // What changes while the card is open: the link is read again, then the policy.
+    it.each([
+      { change: 'the MCP server was removed from the agent', status: 404, error: 'MCP server not found or not assigned to this agent',
+        apply: () => mockLimit.mockResolvedValue([]) },
+      { change: 'its owner saved Block for the tool', status: 403, error: 'blocked_by_policy',
+        apply: () => mockResolveMcpPolicy.mockResolvedValue({ decision: 'block', matchedScopes: ['search'], scopeDescriptions: {}, resolvedFrom: 'scope_policy' }) },
+    ])('tools/call allowed after $change → refused, not forwarded', async ({ status, error, apply }) => {
+      setupSuccessPath()
+      mockResolveMcpPolicy.mockResolvedValue({
+        decision: 'review',
+        matchedScopes: ['search'],
+        scopeDescriptions: {},
+        resolvedFrom: 'scope_policy',
+      })
+      mockRequestReview.mockImplementationOnce(async () => { apply(); return 'allow' })
+
+      const res = await makeRequest('/api/mcp-proxy/my-agent/mcp-1', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer synth_valid', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'search' }, id: 1 }),
+      })
+      expect(mockRequestReview).toHaveBeenCalledOnce()
+      expect(res.status).toBe(status)
+      expect(await res.json()).toMatchObject({ error })
+      expect(mockFetch).not.toHaveBeenCalled()
+    })
+
     it('records who approved or denied a reviewed call on its audit row', async () => {
       setupSuccessPath()
       mockResolveMcpPolicy.mockResolvedValue({
@@ -2179,7 +2206,7 @@ describe('mcp-proxy route', () => {
         headers: { Authorization: 'Bearer synth_valid', 'Content-Type': 'application/json' },
         body,
       })
-      expect(mockResolveMcpPolicy).toHaveBeenCalledOnce()
+      expect(mockResolveMcpPolicy).toHaveBeenCalled()
       expect(mockRequestReview).toHaveBeenCalledOnce()
     })
 
