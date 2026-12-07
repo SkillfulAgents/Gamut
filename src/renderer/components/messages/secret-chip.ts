@@ -1,6 +1,7 @@
 import { formatChipMarker } from '@renderer/lib/chip-marker'
 import type { ComposerChipKind } from './composer-chips'
 import { SecretChipMenu } from './secret-chip-menu'
+import { maskedSecretLabel, SECRET_CHIP_CLASS } from './sent-secret-chip'
 
 /** A key saved to the agent's `.env`: the referent is its env var, the label its name. */
 export const secretChip: ComposerChipKind = {
@@ -9,8 +10,8 @@ export const secretChip: ComposerChipKind = {
   referent: /^[A-Z0-9_]+$/,
   render: (chip) => ['span', {
     'data-testid': 'secured-secret',
-    class: 'rounded-[3px] bg-amber-500/10 outline outline-1 outline-amber-500/70',
-  }, `[${chip.label} | *********]`],
+    class: SECRET_CHIP_CLASS,
+  }, maskedSecretLabel(chip.label)],
   toAgentText: (chip) => `[Key saved to .env - ${chip.referent}]`,
   isBacked: (chip, { secretEnvVars }) => !secretEnvVars || secretEnvVars.has(chip.referent),
   Menu: SecretChipMenu,

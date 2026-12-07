@@ -19,6 +19,7 @@ import { AttachedImages } from './attached-images'
 import { isPreviewableImage } from '@renderer/lib/file-types'
 import type { MarkdownProps } from '@renderer/components/ui/markdown'
 import { AgentMarkdown, type AgentMarkdownProps } from './agent-markdown'
+import { rehypeSentSecrets, SENT_SECRET_REFERENCE } from '@renderer/lib/rehype-sent-secrets'
 import { splitStreamingMarkdown } from '@shared/lib/split-streaming-markdown'
 import { isProviderFacingError } from '@shared/lib/types/api'
 import type { ApiMessage, ApiToolCall } from '@shared/lib/types/api'
@@ -60,6 +61,8 @@ interface MarkdownBlockProps {
   streaming?: boolean
   /** The people and agents a sent message mentions, drawn as chips where their names stand. */
   mentions?: readonly Mention[]
+  /** Render the composer's saved-key placeholders in a person's message. */
+  userMessage?: boolean
 }
 
 function spokenPlugins(spoken: boolean | undefined, offset: number | undefined): MarkdownProps['rehypePlugins'] {
@@ -68,7 +71,7 @@ function spokenPlugins(spoken: boolean | undefined, offset: number | undefined):
 
 const NO_MENTIONS: readonly Mention[] = []
 
-export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, streaming, htmlPreview, mentions = NO_MENTIONS }: MarkdownBlockProps) {
+export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, streaming, htmlPreview, mentions = NO_MENTIONS, userMessage }: MarkdownBlockProps) {
   const previousTextRef = useRef('')
   const batchStartsRef = useRef<number[]>([0])
   const previousText = previousTextRef.current
@@ -86,10 +89,12 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAl
   // existing words do not restart while newly appended words get their own
   // compact stagger sequence.
   const batchStarts = batchStartsRef.current
+  const hasSecrets = userMessage && SENT_SECRET_REFERENCE.test(text)
   const rehypePlugins = useMemo<MarkdownProps['rehypePlugins']>(() => {
+    if (hasSecrets) return [[rehypeSentSecrets, { agentSlug }]]
     const spokenWords = spokenPlugins(spoken, spokenOffset)
     return streaming ? [[rehypeStreamingWordReveal, { batchStarts }], ...(spokenWords ?? [])] : spokenWords
-  }, [streaming, batchStarts, spoken, spokenOffset])
+  }, [hasSecrets, agentSlug, streaming, batchStarts, spoken, spokenOffset])
 
   return (
     <AgentMarkdown
@@ -252,6 +257,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
         text={markdown}
         embeddedImageAliases={isIntegrationMessage ? undefined : embeddedImageAliases}
         agentSlug={isIntegrationMessage ? undefined : agentSlug}
+        userMessage={!isIntegrationMessage}
       />
     </div>
   ), [embeddedImageAliases, agentSlug, isIntegrationMessage])
@@ -452,6 +458,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
                         spoken={isBeingRead}
                         htmlPreview={isAssistant ? 'interactive' : undefined}
                         mentions={mentions}
+                        userMessage={isUser}
                       />
                     )}
                     {isStreaming && (
