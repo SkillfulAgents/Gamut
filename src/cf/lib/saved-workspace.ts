@@ -171,6 +171,11 @@ export class SavedWorkspace {
    * The file at `rel`, or the one the link there leads to, following links in a row, inside the
    * workspace. Null for anything else: nothing there, a folder, a link out of the workspace or to a folder, or a loop.
    */
+  /** The R2 version of the saved entry at `key` (a folder's key ends in `/`), or null when there is none. */
+  async versionAt(key: string): Promise<string | null> {
+    return (await this.bucket.head(this.files + key))?.version ?? null
+  }
+
   private async fileAt(rel: string): Promise<{ path: string; object: R2Object } | null> {
     let path = rel
     for (let hop = 0; hop < MAX_LINK_HOPS; hop++) {

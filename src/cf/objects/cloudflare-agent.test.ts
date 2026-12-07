@@ -155,6 +155,33 @@ describe('serveWorkspaceRequest', () => {
     expect(r2.metadata('research/lead notes.md')).toEqual({ mode: '600', mtime: '1792670400000' })
   })
 
+  it('reports a save over a version the container did not restore or save, and still stores it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(captureException).mockClear()
+    const { r2, serve } = serving()
+    r2.seed('notes.md', '# Notes, edited while asleep', undefined, { version: 'v-asleep' })
+
+    const response = await serve(upload('/files/notes.md', '# Notes', { 'x-mode': '644', 'x-expected-version': 'v-restored' }))
+
+    expect(response.status).toBe(204)
+    expect(r2.text('notes.md')).toBe('# Notes')
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      tags: { component: 'agent-object', operation: 'stale-save' },
+      extra: expect.objectContaining({ key: 'notes.md', expected: 'v-restored', found: 'v-asleep' }),
+    }))
+  })
+
+  it('reports nothing for a save over the version the container had, or for a new file', async () => {
+    vi.mocked(captureException).mockClear()
+    const { r2, serve } = serving()
+    r2.seed('notes.md', '# Notes', undefined, { version: 'v-had' })
+
+    await serve(upload('/files/notes.md', '# Notes, day 2', { 'x-mode': '644', 'x-expected-version': 'v-had' }))
+    await serve(upload('/files/ideas.md', '# Ideas', { 'x-mode': '644' }))
+
+    expect(captureException).not.toHaveBeenCalled()
+  })
+
   it('refuses an upload that is not as long as it says, and keeps the stored copy', async () => {
     const { r2, serve } = serving()
     r2.seed('notes.md', 'the earlier bytes')
@@ -1554,15 +1581,20 @@ describe('AgentDurableObject and the pack of its workspace', () => {
     await expect(agent.object.sealPack(GENERATION, [])).rejects.toThrow('is not running')
   })
 
-  it('names each path changed while the agent sleeps, so the next start reads it from the store', async () => {
+  it('names each path every write while the agent sleeps changes, so the next start reads it from the store', async () => {
+    // Nothing else compares a restored pack with R2: a write that skips this leaves the next start an old copy.
     const agent = runningAgent(false)
     kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: [] })
+    const encode = (text: string) => new TextEncoder().encode(text)
 
-    await agent.object.storedWrite('notes.md', new TextEncoder().encode('# Notes v2'))
+    await agent.object.storedWrite('notes.md', encode('# Notes v2'))
     await agent.object.storedRemove('reports')
-    await agent.object.storedWrite('notes.md', new TextEncoder().encode('# Notes v3'))
+    await agent.object.storedWriteStream('data/export.csv', new Response('name,email').body!)
+    expect(await agent.object.appendToFile('logs/run.log', encode('started'))).toBe('done')
+    await agent.object.storedMkdir('drafts')
+    await agent.object.storedWrite('notes.md', encode('# Notes v3'))
 
-    expect(kvOf(agent.ctx).get('workspace-pack')).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports'] })
+    expect(kvOf(agent.ctx).get('workspace-pack')).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports', 'data/export.csv', 'logs/run.log', 'drafts'] })
   })
 
   it('picks what a pack plans to hold as a start does: what does not fit the disk is left out', async () => {

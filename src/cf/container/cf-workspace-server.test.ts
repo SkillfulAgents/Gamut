@@ -28,6 +28,8 @@ function fakeStore() {
   // The packs and their manifests by name, and the seals of the containers that stored them.
   const packs = new Map<string, Uint8Array<ArrayBuffer>>()
   const seals: Array<{ generation: string; stale: string[] }> = []
+  // The version each save said it expected at its path (x-expected-version), and what the store held there.
+  const expected: Array<{ key: string; expected: string; found: string | null }> = []
   const fetch = async (input: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<Response> => {
     const { pathname } = new URL(input)
     if (pathname === '/pack/plan') {
@@ -93,11 +95,12 @@ function fakeStore() {
       held.set(decodeURIComponent(saved[2]), { text, mode: headers['x-mode'], mtime: headers['x-mtime'], link, removed: headers['x-removed'] === '1' })
       return new Response(null, { status: 204 })
     }
+    if (headers['x-expected-version']) expected.push({ key: decodeURIComponent(saved[2]), expected: headers['x-expected-version'], found: files.get(decodeURIComponent(saved[2]))?.version ?? null })
     const version = `v${++state.uploads}`
     files.set(decodeURIComponent(saved[2]), { text, mode: headers['x-mode'], mtime: headers['x-mtime'], link, version })
     return new Response(null, { status: 204, headers: { 'x-version': version } })
   }
-  return { fetch, files, held, removals, deferred, moves, state, packs, seals }
+  return { fetch, files, held, removals, deferred, moves, state, packs, seals, expected }
 }
 
 /** The store with some requests answered by `answer`; the store answers a request it returns nothing for. */
@@ -1063,7 +1066,6 @@ describe('the cf-workspace-server with a pack', () => {
     // Once launched, the pack is checked against the store, and a save finds nothing to store.
     const uploads = store.state.uploads
     await next.post('/launch')
-    await vi.waitFor(async () => expect(await (await fetch(`${next.origin}/pack-check`)).json()).toEqual({ checked: 5, differences: 0, sample: [] }), { timeout: 5_000 })
     await next.post('/save')
     expect(store.state.uploads).toBe(uploads)
   })
@@ -1107,6 +1109,42 @@ describe('the cf-workspace-server with a pack', () => {
     expect(packReads).toBe(2)
     expect(await readFile(join(root, 'reports/q3.md'), 'utf8')).toBe('# Q3 report')
     expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# Notes')
+  })
+
+  it('names with each save the version it restored at the path, and the version it saved there after that', async () => {
+    const store = fakeStore()
+    store.files.set('notes.md', { text: '# Notes', version: 'v-notes' })
+    const first = await running(store)
+    await first.post('/restore', { files: [{ path: 'notes.md', size: 7, mode: 0o644, kind: 'file', version: 'v-notes' }] })
+    await first.post('/launch')
+
+    await writeFile(join(root, 'notes.md'), '# Notes, day 2')
+    await vi.waitFor(() => expect(store.files.get('notes.md')?.text).toBe('# Notes, day 2'), { timeout: 5_000 })
+    const day2 = store.files.get('notes.md')!.version
+    await writeFile(join(root, 'notes.md'), '# Notes, day 3')
+    await vi.waitFor(() => expect(store.files.get('notes.md')?.text).toBe('# Notes, day 3'), { timeout: 5_000 })
+    await writeFile(join(root, 'ideas.md'), '# Ideas')
+    await vi.waitFor(() => expect(store.files.get('ideas.md')?.text).toBe('# Ideas'), { timeout: 5_000 })
+
+    // A new file names no version: there is none to expect.
+    expect(store.expected).toEqual([
+      { key: 'notes.md', expected: 'v-notes', found: 'v-notes' },
+      { key: 'notes.md', expected: day2, found: day2 },
+    ])
+  })
+
+  it('names the restored version when R2 holds another, so the store can report the old copy the start restored', async () => {
+    const store = fakeStore()
+    // R2 holds a newer notes.md than the one this start restored.
+    store.files.set('notes.md', { text: '# Notes, edited while asleep', version: 'v-new' })
+    const first = await running(store)
+    await first.post('/restore', { files: [{ path: 'notes.md', size: 28, mode: 0o644, kind: 'file', version: 'v-old' }] })
+    await first.post('/launch')
+
+    await writeFile(join(root, 'notes.md'), '# Notes, day 2')
+    await vi.waitFor(() => expect(store.files.get('notes.md')?.text).toBe('# Notes, day 2'), { timeout: 5_000 })
+
+    expect(store.expected).toEqual([{ key: 'notes.md', expected: 'v-old', found: 'v-new' }])
   })
 
   it('packs only what the agent object keeps on the disk, takes the changed paths from the store, and leaves in it what the object names cold', async () => {
