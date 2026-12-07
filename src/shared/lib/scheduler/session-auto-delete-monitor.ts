@@ -5,6 +5,9 @@ import { listSessionIdsWithPendingWakes } from '@shared/lib/services/scheduled-t
 import type { AgentOperations } from '@shared/lib/agent-actor'
 import { getSettings } from '@shared/lib/config/settings'
 import { background } from '@shared/lib/background'
+import { captureException } from '@shared/lib/error-reporting'
+import { hasRuledProviderData, sessionMaxInactiveDays } from '@shared/lib/provider-data-retention/rules'
+import { listConnectedProviderDataAccountIds } from '@shared/lib/provider-data-retention/session-marks'
 import { PassTask, taskManager, type Service } from '@shared/lib/background-work'
 
 class SessionAutoDeleteMonitor implements Service {
@@ -51,14 +54,13 @@ class SessionAutoDeleteMonitor implements Service {
     try {
       const globalDefault = (await getSettings()).app?.autoDeleteInactiveDays
       const agents = await listAgents()
+      const connectedAccountIds = await readConnectedProviderDataAccounts()
 
       for (const agent of agents) {
         try {
           const agentPrefs = await readStoredAgentPreferences(agent.slug)
-          const effectiveDays = agentPrefs.autoDeleteInactiveDays ?? globalDefault
-          if (effectiveDays === undefined || effectiveDays <= 0) continue
-
-          await this.cleanupAgent(agent, effectiveDays)
+          const configuredDays = agentPrefs.autoDeleteInactiveDays ?? globalDefault
+          await this.cleanupAgent(agent, configuredDays, connectedAccountIds)
         } catch (error) {
           console.error(
             `[SessionAutoDeleteMonitor] Error cleaning agent ${agent.slug}:`,
@@ -71,24 +73,46 @@ class SessionAutoDeleteMonitor implements Service {
     }
   }
 
+  /**
+   * Every session follows `configuredDays` (undefined or 0: never), except
+   * one that read data under a provider rule (YouTube), which follows the
+   * rule (`sessionMaxInactiveDays`). `connectedAccountIds` null means the
+   * account lookup failed: such a session is then held to the rule's longer,
+   * still-connected days rather than guessed to be disconnected.
+   */
   private async cleanupAgent(
     actor: AgentOperations,
-    inactiveDays: number
+    configuredDays: number | undefined,
+    connectedAccountIds: ReadonlySet<string> | null,
   ): Promise<void> {
     const agentSlug = actor.slug
+    const autoDeleteOn = configuredDays !== undefined && configuredDays > 0
+    const metadata = await actor.sessions.readMetadata()
+    // With auto-delete off, only sessions under a provider rule can go, and
+    // most agents have none: skip listing their sessions.
+    if (!autoDeleteOn && !Object.values(metadata).some((meta) => hasRuledProviderData(meta.providerData))) return
+
     const sessions = await actor.sessions.list()
     if (sessions.length === 0) return
 
-    const metadata = await actor.sessions.readMetadata()
-    const cutoff = Date.now() - inactiveDays * 86_400_000
+    const now = Date.now()
     // A long-sleeping session can be inactive far past the cutoff by design —
     // deleting it would silently destroy the very session its wake resumes.
     const pendingWakeSessionIds = await listSessionIdsWithPendingWakes(agentSlug)
 
     const active = new Set((await actor.live()).activeSessionIds)
+    let underRule = 0
     const toDelete = sessions
       .filter((s) => {
-        if (s.lastActivityAt.getTime() >= cutoff) return false
+        const providerData = metadata[s.id]?.providerData
+        if (hasRuledProviderData(providerData)) underRule++
+        const days = sessionMaxInactiveDays(
+          configuredDays,
+          providerData,
+          connectedAccountIds ?? new Set(Object.values(providerData ?? {}).flatMap((read) => read.accountIds)),
+        )
+        if (days === undefined) return false
+        if (s.lastActivityAt.getTime() >= now - days * 86_400_000) return false
         if (metadata[s.id]?.starred) return false
         if (active.has(s.id)) return false
         if (pendingWakeSessionIds.has(s.id)) return false
@@ -113,9 +137,20 @@ class SessionAutoDeleteMonitor implements Service {
       )
     }
 
+    const rule = autoDeleteOn ? `older than ${configuredDays} days` : 'auto-delete off'
     console.log(
-      `[SessionAutoDeleteMonitor] Deleted ${deletedIds.length}/${toDelete.length} inactive sessions for agent ${agentSlug} (older than ${inactiveDays} days)`
+      `[SessionAutoDeleteMonitor] Deleted ${deletedIds.length}/${toDelete.length} inactive sessions for agent ${agentSlug} (${rule}${underRule > 0 ? `; ${underRule} sessions under provider data retention` : ''})`
     )
+  }
+}
+
+/** The account lookup the provider rules need, or null when it failed (reported; the sweep goes on). */
+async function readConnectedProviderDataAccounts(): Promise<Set<string> | null> {
+  try {
+    return await listConnectedProviderDataAccountIds()
+  } catch (error) {
+    captureException(error, { tags: { service: 'session-auto-delete', op: 'provider-data-accounts' } })
+    return null
   }
 }
 

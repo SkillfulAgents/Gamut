@@ -32,6 +32,7 @@ import {
 } from '@shared/lib/db/schema'
 import { eq, and } from 'drizzle-orm'
 import { awaitReview } from '@shared/lib/proxy/review-request'
+import { recordProviderDataRead } from '@shared/lib/provider-data-retention/session-marks'
 
 const proxy = new Hono()
 
@@ -572,6 +573,14 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
         502
       )
     }
+  }
+
+  // YouTube and the like: a session that got data back is held to the
+  // provider's retention rule by the auto-delete sweep (SUP-1877). Noted
+  // before the data reaches the agent; a call that names no session (a
+  // script or a dashboard on the plain route) cannot be tied to one.
+  if (callerSessionId && response.ok) {
+    await recordProviderDataRead(agentSlug, callerSessionId, account.toolkitSlug, accountId)
   }
 
   await audit({

@@ -81,6 +81,11 @@ vi.mock('drizzle-orm', () => ({
 // No proxy rules exist in these tests; the rule paths have their own suite.
 vi.mock('@shared/lib/proxy/rules/store', () => ({ listActiveRules: async () => [] }))
 
+const mockRecordProviderDataRead = vi.fn(async (..._args: unknown[]) => {})
+vi.mock('@shared/lib/provider-data-retention/session-marks', () => ({
+  recordProviderDataRead: (...args: unknown[]) => mockRecordProviderDataRead(...args),
+}))
+
 /** The attribution each call ran under, and what the owner's attribution was built from. */
 const attributedCalls: unknown[] = []
 const mockFromResourceCreator = vi.fn((_owner: unknown, settings: { read: number }) => ({ owner: true, read: settings.read }))
@@ -2432,6 +2437,10 @@ describe('proxy session URL', () => {
   // One account row per lookup: the first is the mapping check, the next the
   // re-read after re-authentication.
   function mapAccount(...statuses: Array<'active' | 'expired'>) {
+    mapToolkitAccount('gmail', ...statuses)
+  }
+
+  function mapToolkitAccount(toolkitSlug: string, ...statuses: Array<'active' | 'expired'>) {
     mockValidateProxyToken.mockResolvedValue('my-agent')
     mockDbFrom.mockReturnValue({ innerJoin: mockInnerJoin })
     mockInnerJoin.mockReturnValue({ where: mockWhere })
@@ -2440,7 +2449,7 @@ describe('proxy session URL', () => {
     for (const status of statuses) {
       mockLimit.mockResolvedValueOnce([{ account: {
         id: 'acc-123',
-        toolkitSlug: 'gmail',
+        toolkitSlug,
         providerConnectionId: 'comp-123',
         providerName: 'composio',
         status,
@@ -2452,6 +2461,41 @@ describe('proxy session URL', () => {
   async function makeRequest(path: string, options?: RequestInit): Promise<Response> {
     return app.request(`http://localhost${path}`, options)
   }
+
+  describe('provider data retention marks (SUP-1877)', () => {
+    const YOUTUBE_SESSION_URL = '/api/proxy/my-agent/s/session-a/acc-123/youtube.googleapis.com/youtube/v3/videos'
+    const YOUTUBE_PLAIN_URL = '/api/proxy/my-agent/acc-123/youtube.googleapis.com/youtube/v3/videos'
+
+    it('notes the read on the calling session when the call succeeds', async () => {
+      mapToolkitAccount('youtube', 'active')
+
+      const res = await makeRequest(YOUTUBE_SESSION_URL, auth)
+
+      expect(res.status).toBe(200)
+      expect(mockRecordProviderDataRead).toHaveBeenCalledExactlyOnceWith('my-agent', 'session-a', 'youtube', 'acc-123')
+      // Before the response reaches the agent, so data never goes unmarked.
+      expect(mockRecordProviderDataRead.mock.invocationCallOrder[0]).toBeGreaterThan(mockMakeApiCall.mock.invocationCallOrder[0])
+    })
+
+    it('notes nothing when the upstream answers with an error', async () => {
+      mapToolkitAccount('youtube', 'active')
+      mockMakeApiCall.mockResolvedValue(new Response('{"error":"quota"}', { status: 429 }))
+
+      const res = await makeRequest(YOUTUBE_SESSION_URL, auth)
+
+      expect(res.status).toBe(429)
+      expect(mockRecordProviderDataRead).not.toHaveBeenCalled()
+    })
+
+    it('notes nothing for a call that names no session', async () => {
+      mapToolkitAccount('youtube', 'active')
+
+      const res = await makeRequest(YOUTUBE_PLAIN_URL, auth)
+
+      expect(res.status).toBe(200)
+      expect(mockRecordProviderDataRead).not.toHaveBeenCalled()
+    })
+  })
 
   it('forwards to the target that follows the session segment', async () => {
     mapAccount('active')

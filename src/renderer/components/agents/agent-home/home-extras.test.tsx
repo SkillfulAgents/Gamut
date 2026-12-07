@@ -49,6 +49,10 @@ vi.mock('@renderer/hooks/use-agent-preferences', () => ({
   useUpdateAgentPreferences: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 
+vi.mock('@renderer/hooks/use-connected-accounts', () => ({
+  useAgentConnectedAccounts: () => ({ data: { accounts: [] } }),
+}))
+
 vi.mock('@renderer/context/user-context', () => ({
   useUser: () => ({ isAuthMode: false, isAdmin: false }),
 }))

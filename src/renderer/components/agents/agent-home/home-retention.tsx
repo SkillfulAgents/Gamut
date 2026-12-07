@@ -6,6 +6,9 @@ import { cn } from '@shared/lib/utils/cn'
 import { useHomeCardLook } from './home-collapsible'
 import { useSettings } from '@renderer/hooks/use-settings'
 import { useAgentPreferences, useUpdateAgentPreferences } from '@renderer/hooks/use-agent-preferences'
+import { useAgentConnectedAccounts } from '@renderer/hooks/use-connected-accounts'
+import type { AgentConnectedAccountDto } from '@shared/lib/agent-connections/public'
+import { providerDataRetentionRule } from '@shared/lib/provider-data-retention/rules'
 import {
   AUTO_DELETE_OPTIONS,
   formatAutoDeleteLabel,
@@ -34,6 +37,17 @@ export function HomeRetention({ agentSlug }: HomeRetentionProps) {
   const { data: settings } = useSettings()
   const { data: prefs } = useAgentPreferences(agentSlug)
   const updatePreferences = useUpdateAgentPreferences(agentSlug)
+  const { data: agentAccounts } = useAgentConnectedAccounts(agentSlug)
+
+  // YouTube and the like: sessions that read their data are held to the
+  // provider's rule by the sweep, whatever this setting says, while the
+  // agent's other sessions follow it. So the trigger keeps showing the
+  // setting, and the popover says what applies to those sessions.
+  const sessionRuleNote = heldProviderDataRetentionToolkits(agentAccounts?.accounts)
+    .map((slug) => providerDataRetentionRule(slug))
+    .filter((rule) => rule !== undefined)
+    .map((rule) => `Sessions that used ${rule.displayName} are deleted after ${rule.maxInactiveDays} days without activity at most, as ${rule.displayName}'s policies require.`)
+    .join(' ') || undefined
 
   const sessionOptions = [
     { value: 0, label: 'Never' },
@@ -61,6 +75,7 @@ export function HomeRetention({ agentSlug }: HomeRetentionProps) {
         value={prefs?.autoDeleteInactiveDays}
         appDefaultLabel={capitalize(formatAutoDeleteLabel(settings?.app?.autoDeleteInactiveDays))}
         appDefaultShortLabel={shortLabel(settings?.app?.autoDeleteInactiveDays ?? 0)}
+        note={sessionRuleNote}
         disabled={updatePreferences.isPending}
         onChange={(days) => updatePreferences.mutate({ autoDeleteInactiveDays: days })}
       />
@@ -76,6 +91,17 @@ export function HomeRetention({ agentSlug }: HomeRetentionProps) {
       />
     </>
   )
+}
+
+/** Rule-bound toolkits among the agent's accounts, leaving out those the provider revoked (the sweep's own reading of "assigned"). */
+function heldProviderDataRetentionToolkits(accounts: AgentConnectedAccountDto[] | undefined): string[] {
+  const held = new Set<string>()
+  for (const account of accounts ?? []) {
+    if (!providerDataRetentionRule(account.toolkitSlug)) continue
+    if ('status' in account && account.status === 'revoked') continue
+    held.add(account.toolkitSlug)
+  }
+  return [...held]
 }
 
 function capitalize(label: string): string {
@@ -98,6 +124,8 @@ interface RetentionRowProps {
   appDefaultLabel: string
   /** Compact form for the trigger ("30d"). */
   appDefaultShortLabel: string
+  /** A rule that overrides the choice for some sessions, shown in the popover. */
+  note?: string
   disabled?: boolean
   /** A number picks an override; null clears it back to the app default. */
   onChange: (days: number | null) => void
@@ -110,6 +138,7 @@ function RetentionRow({
   value,
   appDefaultLabel,
   appDefaultShortLabel,
+  note,
   disabled,
   onChange,
 }: RetentionRowProps) {
@@ -163,6 +192,11 @@ function RetentionRow({
               )
             })}
           </div>
+          {note && (
+            <p className="px-2 pt-2 text-xs text-muted-foreground" data-testid={`${testId}-note`}>
+              {note}
+            </p>
+          )}
           <Separator className="my-2 bg-border/50" />
           {/* Disabled = the agent already follows the app-wide default. */}
           <button
