@@ -55,7 +55,7 @@ export function AccountReauthRequestItem({
     const succeeded = await reconnect(accountId, toolkit)
     if (succeeded) {
       onComplete()
-    } else if (succeeded === false && attempt === attemptRef.current) {
+    } else if (attempt === attemptRef.current) {
       setError('Reconnection was not completed. Try again to continue the request.')
     }
   }
@@ -128,6 +128,7 @@ export function AccountReauthRequestItem({
           </Button>
           {canReconnect && (
             <LoginButton
+              toolkit={toolkit}
               type="button"
               size="xs"
               icon={<RefreshCw />}

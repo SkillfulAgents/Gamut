@@ -935,6 +935,7 @@ function SourcesSection({ agentSlug }: { agentSlug: string }) {
             nameBadge={
               <AccountStatusBadge
                 status={account.status}
+                toolkit={account.toolkitSlug}
                 onReconnect={account.status !== 'active' ? () => void reconnect(account.id, account.toolkitSlug) : undefined}
                 onCancelReconnect={pendingAccountId === account.id && canCancelPendingReconnect ? cancelReconnect : undefined}
                 loading={pendingAccountId === account.id}

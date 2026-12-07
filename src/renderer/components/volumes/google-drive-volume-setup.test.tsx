@@ -107,6 +107,9 @@ describe('Google Drive volume creation', () => {
   it('continues with a newly connected account and steps back up through the picker', async () => {
     await setup()
     await userEvent.click(screen.getByRole('button', { name: 'Connect another Google Drive account' }))
+    // Google's connect notice comes first, and the sign-in starts from its Agree.
+    expect(state.connects).toEqual([])
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Connect Google Drive' })).getByRole('button', { name: 'Agree and continue to Google' }))
     expect(state.connects).toEqual(['googledrive'])
     await waitFor(() => expect(screen.getByRole('radio', { name: 'New Drive' })).toHaveAttribute('aria-checked', 'true'))
     await userEvent.click(screen.getByRole('button', { name: 'Next' }))

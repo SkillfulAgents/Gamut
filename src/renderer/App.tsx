@@ -7,7 +7,6 @@ import { ConnectivityProvider } from './context/connectivity-context'
 import { DraftsProvider } from './context/drafts-context'
 import { SearchProvider } from './context/search-context'
 import { Toaster } from './components/ui/sonner'
-import { ConnectNoticeDialog } from './components/connections/connect-notice-dialog'
 import { ErrorBoundary } from './components/ui/error-boundary'
 import { router } from './router'
 import { RouterMount } from './router/auth-boundary'
@@ -26,7 +25,6 @@ export default function App() {
                     <ErrorBoundary>
                       <PreopenNotificationStream />
                       <RouterMount router={router} />
-                      <ConnectNoticeDialog />
                       <Toaster />
                     </ErrorBoundary>
                   </SearchProvider>

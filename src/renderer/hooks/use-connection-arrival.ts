@@ -1,8 +1,8 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { toast } from 'sonner'
+import { useConnectNotice } from '@renderer/components/connections/connect-notice-dialog'
 import { useInitiateConnection } from '@renderer/hooks/use-connected-accounts'
-import { afterConnectNoticeConsent } from '@renderer/lib/connect-notice-consent'
 import { isElectron } from '@renderer/lib/env'
 import { SUPPORTED_PROVIDERS } from '@shared/lib/account-providers/service-catalog'
 
@@ -11,14 +11,18 @@ import { SUPPORTED_PROVIDERS } from '@shared/lib/account-providers/service-catal
  * catalog `arrivalParam`. The connect route decides what that identity means: the
  * account the user already has opens, or the grant starts in this tab with the
  * identity pre-filled, and the callback page returns to the new account.
+ *
+ * There is no connect button here to own the service's connect notice, so the
+ * hook returns it for its screen to render, and the grant starts from Agree.
  */
-export function useConnectionArrival() {
+export function useConnectionArrival(): ReactNode {
   const navigate = useNavigate()
   const search = useSearch({ strict: false }) as Record<string, unknown>
   const arrival = SUPPORTED_PROVIDERS.find((p) => p.arrivalParam && typeof search[p.arrivalParam] === 'string')
   const param = arrival?.arrivalParam
   const identity = param ? (search[param] as string) : undefined
   const { mutateAsync: initiateConnection } = useInitiateConnection()
+  const { beforeLogin, dialog } = useConnectNotice()
   const started = useRef<string>()
   useEffect(() => {
     // A deeplink opens a browser tab, never the desktop app. The ref covers a
@@ -33,11 +37,11 @@ export function useConnectionArrival() {
       search: (prev) => ({ ...prev, [param]: undefined }),
       replace: true,
     })
-    void afterConnectNoticeConsent({ toolkit: arrival.slug }, () => {
+    beforeLogin(arrival.slug, () => {
       // No click to open a popup from, so a grant takes over this tab. The toast
       // stays until the tab leaves; an error replaces it in place.
       const toastId = toast.loading(`Opening ${identity}…`)
-      return initiateConnection({ providerSlug: arrival.slug, identity, location: `${arrival.slug}_install` })
+      initiateConnection({ providerSlug: arrival.slug, identity, location: `${arrival.slug}_install` })
         .then((result) => {
           if ('redirectUrl' in result) return window.location.assign(result.redirectUrl)
           toast.dismiss(toastId)
@@ -48,7 +52,8 @@ export function useConnectionArrival() {
             replace: true,
           })
         })
-        .catch((error: Error) => { toast.error(error.message, { id: toastId }) })
+        .catch((error: Error) => toast.error(error.message, { id: toastId }))
     })
-  }, [arrival, param, identity, initiateConnection, navigate])
+  }, [arrival, param, identity, initiateConnection, navigate, beforeLogin])
+  return dialog
 }

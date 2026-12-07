@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { StrictMode } from 'react'
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { render, renderHook, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SUPPORTED_PROVIDERS } from '@shared/lib/account-providers/service-catalog'
-import { getPendingConnectNotice } from '@renderer/lib/connect-notice-consent'
 import { useConnectionArrival } from './use-connection-arrival'
 
 const router = vi.hoisted(() => ({ navigate: vi.fn(), search: {} as Record<string, string> }))
@@ -16,6 +16,11 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@renderer/hooks/use-connected-accounts', () => ({
   useInitiateConnection: () => ({ mutateAsync: mockInitiate }),
 }))
+
+// The hook has no button, so the screen that calls it renders its notice.
+function Screen() {
+  return <>{useConnectionArrival()}</>
+}
 
 describe('useConnectionArrival (Shopify handoff to Connections)', () => {
   const SHOP = 'gamut-dev.myshopify.com'
@@ -63,11 +68,11 @@ describe('useConnectionArrival (Shopify handoff to Connections)', () => {
     try {
       router.search = { mailbox: 'ada@example.com' }
       mockInitiate.mockResolvedValue({ redirectUrl: 'https://login.test' })
-      renderHook(() => useConnectionArrival(), { wrapper: StrictMode })
-      expect(getPendingConnectNotice()?.notice.name).toBe('Gmail')
+      render(<Screen />, { wrapper: StrictMode })
+      await screen.findByRole('dialog', { name: 'Connect Gmail' })
       expect(mockInitiate).not.toHaveBeenCalled()
 
-      act(() => getPendingConnectNotice()!.agree())
+      await userEvent.click(screen.getByRole('button', { name: 'Agree and continue to Google' }))
       await waitFor(() => expect(assign).toHaveBeenCalledWith('https://login.test'))
       expect(mockInitiate).toHaveBeenCalledTimes(1)
     } finally {

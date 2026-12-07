@@ -1,18 +1,20 @@
 // @vitest-environment jsdom
 import { fakeLoginWindow } from '@renderer/test/fake-login-window'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { useState, type ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useConnectAccount } from '@renderer/hooks/use-connect-account'
-import { useLoginWindow } from '@renderer/hooks/use-login-window'
 import { useMcpLoginWindow } from '@renderer/hooks/use-mcp-login-window'
 import { useOAuthReconnect } from '@renderer/hooks/use-oauth-reconnect'
 import { ConnectedAccountRequestItem } from '@shared/lib/tools/request-connected-account/request'
 import { renderWithProviders } from '@renderer/test/test-utils'
 import { SUPPORTED_PROVIDERS, type Provider } from '@shared/lib/account-providers/service-catalog'
-import { ConnectNoticeDialog } from './connect-notice-dialog'
+import { AccountStatusBadge } from './account-status-badge'
+import { LoginButton, RowReconnectButton, type LoginButtonProps } from './login-button'
 
 vi.mock('@renderer/lib/oauth-popup', () => import('@renderer/test/fake-login-window'))
 
@@ -32,21 +34,23 @@ function mount(children: ReactNode) {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       {children}
-      <ConnectNoticeDialog />
     </QueryClientProvider>,
   )
 }
 
+const idle: LoginButtonProps = { pending: false, canCancel: false, onCancel: () => {}, cancelSide: 'none' }
+
+// The screens' own shape: a hook owns the login window, and `LoginButton` starts it.
 function Connect({ toolkit }: { toolkit: string }) {
   const { connect, connecting } = useConnectAccount({ location: 'test', onConnected: vi.fn() })
-  return <button onClick={() => void connect(toolkit)}>{connecting ? 'Connecting' : 'Connect'}</button>
+  return <LoginButton {...idle} toolkit={toolkit} label={connecting ? 'Connecting' : 'Connect'} onClick={() => void connect(toolkit)} />
 }
 
 function Reconnect({ toolkit }: { toolkit: string }) {
   const { reconnect, pendingAccountId } = useOAuthReconnect()
   const [result, setResult] = useState('none')
   return <>
-    <button onClick={() => void reconnect('acc-1', toolkit).then((r) => setResult(String(r)))}>Connect</button>
+    <LoginButton {...idle} toolkit={toolkit} label="Connect" onClick={() => void reconnect('acc-1', toolkit).then((r) => setResult(String(r)))} />
     <span data-testid="pending">{String(pendingAccountId)}</span>
     <span data-testid="result">{result}</span>
   </>
@@ -56,7 +60,7 @@ const request = vi.fn(async () => ({ redirectUrl: 'https://accounts.google.test'
 // Remote MCP servers have no notice, Google's included: only connected accounts do.
 function Mcp() {
   const { open } = useMcpLoginWindow(vi.fn())
-  return <button onClick={() => void open(request)}>Connect</button>
+  return <LoginButton {...idle} label="Connect" onClick={() => void open(request)} />
 }
 
 beforeEach(() => {
@@ -185,7 +189,7 @@ describe('the notice before a login', () => {
     const slug = (name: string) => name.toLowerCase()
     function Both() {
       const { connect } = useConnectAccount({ location: 'test', onConnected: vi.fn() })
-      return <>{[first, second].map((name) => <button key={name} onClick={() => void connect(slug(name))}>{name}</button>)}</>
+      return <>{[first, second].map((name) => <LoginButton {...idle} key={name} toolkit={slug(name)} label={name} onClick={() => void connect(slug(name))} />)}</>
     }
     mount(<Both />)
     await userEvent.click(screen.getByRole('button', { name: first }))
@@ -207,7 +211,7 @@ describe('the notice before a login', () => {
     ['a reconnect', <Reconnect key="r" toolkit="youtube" />],
     ['an agent\'s request', <ConnectedAccountRequestItem key="a" toolUseId="t" toolkit="youtube" sessionId="s" agentSlug="a" onComplete={vi.fn()} />],
   ])('shows the YouTube notice before %s too', async (_name, ui) => {
-    renderWithProviders(<>{ui}<ConnectNoticeDialog /></>)
+    renderWithProviders(ui)
     await userEvent.click(await screen.findByRole('button', { name: 'Connect' }))
     const dialog = await screen.findByRole('dialog', { name: 'Connect YouTube' })
     expect(dialog).toHaveTextContent('This connection uses YouTube API Services.')
@@ -256,7 +260,7 @@ describe('the notice before a login', () => {
     await dismiss()
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(screen.getByTestId('result')).toHaveTextContent('undefined')
+    expect(screen.getByTestId('result')).toHaveTextContent('none')
     expect(screen.getByTestId('pending')).toHaveTextContent('null')
     expect(fakeLoginWindow.prepare).not.toHaveBeenCalled()
     expect(mockApiFetch).not.toHaveBeenCalled()
@@ -267,11 +271,7 @@ describe('the notice before a login', () => {
   })
 
   it('holds the sign-in an agent asked for, and counts nothing when it is cancelled', async () => {
-    const card = (toolkit: string) => <>
-      <ConnectedAccountRequestItem toolUseId="t" toolkit={toolkit} sessionId="s" agentSlug="a" onComplete={vi.fn()} />
-      <ConnectNoticeDialog />
-    </>
-    renderWithProviders(card('gmail'))
+    renderWithProviders(<ConnectedAccountRequestItem toolUseId="t" toolkit="gmail" sessionId="s" agentSlug="a" onComplete={vi.fn()} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Connect' }))
     await screen.findByRole('dialog', { name: 'Connect Gmail' })
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
@@ -299,12 +299,8 @@ describe('the notice before a login', () => {
   })
 
   it('goes away with the screen that asked, so Agree cannot open a window nobody is waiting on', async () => {
-    function Screen() {
-      const { open } = useLoginWindow()
-      return <button onClick={() => void open(async () => 'https://login.test', { service: { toolkit: 'gmail' } })}>Connect</button>
-    }
     const client = new QueryClient()
-    const tree = (shown: boolean) => <QueryClientProvider client={client}>{shown && <Screen />}<ConnectNoticeDialog /></QueryClientProvider>
+    const tree = (shown: boolean) => <QueryClientProvider client={client}>{shown && <Connect toolkit="gmail" />}</QueryClientProvider>
     const { rerender } = render(tree(true))
     await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
     await screen.findByRole('dialog')
@@ -317,8 +313,8 @@ describe('the notice before a login', () => {
     function Rows() {
       const { reconnect, pendingAccountId } = useOAuthReconnect()
       return <>
-        <button onClick={() => void reconnect('slack-1', 'slack')}>Slack</button>
-        <button onClick={() => void reconnect('gmail-1', 'gmail')}>Gmail</button>
+        <LoginButton {...idle} toolkit="slack" label="Slack" onClick={() => void reconnect('slack-1', 'slack')} />
+        <LoginButton {...idle} toolkit="gmail" label="Gmail" onClick={() => void reconnect('gmail-1', 'gmail')} />
         <span data-testid="pending">{String(pendingAccountId)}</span>
       </>
     }
@@ -327,5 +323,123 @@ describe('the notice before a login', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Gmail' }))
     await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
     expect(screen.getByTestId('pending')).toHaveTextContent('slack-1')
+  })
+})
+
+const WITH_NOTICE = SUPPORTED_PROVIDERS.filter((provider) => provider.connectNotice)
+
+describe('the buttons that own the notice', () => {
+  // connect-notice.test.ts keeps every Google service in this list.
+  it.each(WITH_NOTICE.map(({ slug, displayName }) => [slug, displayName]))(
+    'LoginButton starts a %s login only from Agree',
+    async (slug, displayName) => {
+      const start = vi.fn()
+      render(<LoginButton {...idle} toolkit={slug} label="Connect" onClick={start} />)
+      await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
+      await screen.findByRole('dialog', { name: `Connect ${displayName}` })
+      expect(start).not.toHaveBeenCalled()
+      await userEvent.click(screen.getByRole('button', { name: AGREE }))
+      expect(start).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('RowReconnectButton shows its row\'s notice, and no click in it reaches the row', async () => {
+    const start = vi.fn()
+    const selectRow = vi.fn()
+    render(
+      <div role="presentation" onClick={selectRow}>
+        <RowReconnectButton reconnect={{ ...idle, toolkit: 'googlesheets', start }} />
+      </div>,
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Connect Google Sheets' })).getByRole('button', { name: 'Cancel' }))
+    expect(start).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
+    await userEvent.click(await screen.findByRole('button', { name: AGREE }))
+    expect(start).toHaveBeenCalledOnce()
+    expect(selectRow).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a click', () => userEvent.click(screen.getByRole('button', { name: /Expired/ }))],
+    ['Enter', async () => { screen.getByRole('button', { name: /Expired/ }).focus(); await userEvent.keyboard('{Enter}') }],
+  ])('the status badge reconnects a Google account only from Agree, after %s', async (_name, press) => {
+    const reconnect = vi.fn()
+    const openRow = vi.fn()
+    render(
+      <div role="presentation" onClick={openRow}>
+        <AccountStatusBadge status="expired" toolkit="googledrive" onReconnect={reconnect} />
+      </div>,
+    )
+    await press()
+    await screen.findByRole('dialog', { name: 'Connect Google Drive' })
+    expect(reconnect).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(reconnect).not.toHaveBeenCalled()
+
+    await press()
+    await userEvent.click(await screen.findByRole('button', { name: AGREE }))
+    expect(reconnect).toHaveBeenCalledOnce()
+    expect(openRow).not.toHaveBeenCalled()
+  })
+
+  it('the status badge reconnects any other account in the first click', async () => {
+    const reconnect = vi.fn()
+    render(<AccountStatusBadge status="expired" toolkit="slack" onReconnect={reconnect} />)
+    await userEvent.click(screen.getByRole('button', { name: /Expired/ }))
+    expect(reconnect).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+})
+
+/**
+ * No hook holds a login back any more: the button does. So a screen that starts
+ * a connected-account login must hand its button the service. Each file that can
+ * start one is listed with the line that does so; a new one fails here until it
+ * is added with its own.
+ */
+describe('every screen that starts a connected-account login', () => {
+  const STARTS_A_LOGIN = /\b(useOAuthReconnect|useConnectAccount|useConnectionArrival)\(|connected-accounts\/initiate/
+  const HANDS_OVER_THE_SERVICE: Record<string, string[]> = {
+    // LoginButton
+    'renderer/components/connections/integration-directory-dialog.tsx': ['toolkit={provider.slug}'],
+    'renderer/components/connections/integration-row-actions.tsx': ['toolkit={toolkit}'],
+    'renderer/components/volumes/volume-account-step.tsx': ['toolkit={toolkit}'],
+    'shared/lib/tools/account-reauth/request.tsx': ['toolkit={toolkit}'],
+    // LoginButton twice, and RowReconnectButton
+    'shared/lib/tools/request-connected-account/request.tsx': ['toolkit={toolkit}', 'toolkit: account.toolkitSlug,'],
+    // AccountStatusBadge, whose props require the service beside `onReconnect`
+    'renderer/components/agents/agent-home/home-connections.tsx': ['toolkit={conn.toolkit}'],
+    'renderer/components/team-brain/team-brain-overview.tsx': ['toolkit={account.toolkitSlug}'],
+    // ConnectionRow, which hands `row.toolkit` to AccountStatusBadge
+    'renderer/components/connections/connections-list.tsx': ['<ConnectionRow'],
+    // ConnectionRow, and the arrival, which has no button: the tab renders the notice
+    'renderer/components/settings/connections-tab.tsx': ['<ConnectionRow', '{arrivalConnectNotice}'],
+  }
+  // What those screens call. None of these decides whether a login may start.
+  const PLUMBING = [
+    'renderer/hooks/use-connect-account.ts',
+    'renderer/hooks/use-connected-accounts.ts',
+    'renderer/hooks/use-connection-arrival.ts',
+    'renderer/hooks/use-oauth-reconnect.ts',
+  ]
+
+  const src = join(process.cwd(), 'src')
+  const starters = (['renderer', 'shared/lib/tools'] as const)
+    .flatMap((root) => readdirSync(join(src, root), { recursive: true, encoding: 'utf8' }).map((file) => `${root}/${file}`))
+    .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file) && !PLUMBING.includes(file))
+    .filter((file) => STARTS_A_LOGIN.test(readFileSync(join(src, file), 'utf8')))
+
+  it('is listed here', () => {
+    expect(starters.sort()).toEqual(Object.keys(HANDS_OVER_THE_SERVICE).sort())
+  })
+
+  it.each(Object.entries(HANDS_OVER_THE_SERVICE))('%s hands its button the service', (file, lines) => {
+    const source = readFileSync(join(src, file), 'utf8')
+    for (const line of lines) expect(source).toContain(line)
+  })
+
+  it('ConnectionRow hands its badge the row\'s service', () => {
+    expect(readFileSync(join(src, 'renderer/components/connections/connection-row.tsx'), 'utf8')).toContain('toolkit={row.toolkit}')
   })
 })

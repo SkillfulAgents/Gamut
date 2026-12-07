@@ -127,6 +127,7 @@ export function HomeConnections({ agentSlug, className }: HomeConnectionsProps) 
                   <McpStatusPill status={conn.mcpStatus} errorMessage={conn.mcpErrorMessage} />
                   <AccountStatusBadge
                     status={conn.accountStatus}
+                    toolkit={conn.toolkit}
                     onReconnect={
                       conn.accountId && conn.toolkit && conn.accountStatus !== 'active'
                         ? () => { void oauthReconnect(conn.accountId!, conn.toolkit!) }
