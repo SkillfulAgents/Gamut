@@ -32,7 +32,9 @@ export const TOOLKIT_ALLOWED_HOSTS: Record<string, string[]> = {
   googleslides: ['slides.googleapis.com', 'www.googleapis.com'],
   googlemeet: ['meet.googleapis.com', 'www.googleapis.com'],
   googletasks: ['tasks.googleapis.com', 'www.googleapis.com'],
-  youtube: ['www.googleapis.com', 'youtube.googleapis.com'],
+  // youtubeanalytics serves the Analytics reports (views, watch time); a YouTube
+  // token with a yt-analytics scope is valid there and nowhere else new.
+  youtube: ['www.googleapis.com', 'youtube.googleapis.com', 'youtubeanalytics.googleapis.com'],
 
   // Microsoft
   outlook: ['graph.microsoft.com'],

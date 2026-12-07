@@ -331,7 +331,7 @@ export const SCOPE_MAPS: Record<string, ProviderScopeMap> = {
     provider: "youtube",
     apiHost: "youtube.googleapis.com",
     basePath: "",
-    allScopes: ["youtube", "youtube.channel-memberships.creator", "youtube.force-ssl", "youtube.public", "youtube.readonly", "youtube.upload", "youtubepartner", "youtubepartner-channel-audit"],
+    allScopes: ["youtube", "youtube.channel-memberships.creator", "youtube.force-ssl", "youtube.public", "youtube.readonly", "youtube.upload", "youtubepartner", "youtubepartner-channel-audit", "yt-analytics-monetary.readonly", "yt-analytics.readonly"],
     scopeMap: [
       { method: "PUT", pathPattern: "/youtube/v3/commentThreads", sufficientScopes: ["youtube.public"], description: "Updates an existing resource." },
       { method: "GET", pathPattern: "/youtube/v3/liveChat/messages/stream", sufficientScopes: ["youtube", "youtube.force-ssl", "youtube.readonly"], description: "Allows a user to load live chat through a server-streamed RPC." },
@@ -416,6 +416,32 @@ export const SCOPE_MAPS: Record<string, ProviderScopeMap> = {
       { method: "POST", pathPattern: "/youtube/v3/liveChat/messages", sufficientScopes: ["youtube", "youtube.force-ssl"], description: "Inserts a new resource into this collection." },
       { method: "DELETE", pathPattern: "/youtube/v3/liveChat/messages", sufficientScopes: ["youtube", "youtube.force-ssl"], description: "Deletes a chat message." },
       { method: "POST", pathPattern: "/youtube/v3/liveChat/messages/transition", sufficientScopes: ["youtube", "youtube.force-ssl"], description: "Transition a durable chat event." },
+      // YouTube Analytics v2 (youtubeanalytics.googleapis.com), discovery revision 20261202.
+      { method: "GET", pathPattern: "/v2/reports", sufficientScopes: ["youtube", "youtube.readonly", "youtubepartner", "yt-analytics-monetary.readonly", "yt-analytics.readonly"], description: "Retrieves YouTube Analytics reports for a channel or content owner." },
+      { method: "GET", pathPattern: "/v2/groups", sufficientScopes: ["youtube", "youtube.readonly", "youtubepartner", "yt-analytics-monetary.readonly", "yt-analytics.readonly"], description: "Lists YouTube Analytics groups." },
+      { method: "GET", pathPattern: "/v2/groupItems", sufficientScopes: ["youtube", "youtube.readonly", "youtubepartner", "yt-analytics-monetary.readonly", "yt-analytics.readonly"], description: "Lists the items in a YouTube Analytics group." },
+      // Google accepts the read-only scopes for these too. They are left out on purpose:
+      // these calls change the owner's Analytics groups, and matched scopes fold to the most
+      // permissive policy, so a read-only scope here would let "allow reads" cover a write.
+      { method: "POST", pathPattern: "/v2/groups", sufficientScopes: ["youtube", "youtubepartner"], description: "Creates a YouTube Analytics group." },
+      { method: "PUT", pathPattern: "/v2/groups", sufficientScopes: ["youtube", "youtubepartner"], description: "Renames a YouTube Analytics group." },
+      { method: "DELETE", pathPattern: "/v2/groups", sufficientScopes: ["youtube", "youtubepartner"], description: "Deletes a YouTube Analytics group." },
+      { method: "POST", pathPattern: "/v2/groupItems", sufficientScopes: ["youtube", "youtubepartner"], description: "Adds an item to a YouTube Analytics group." },
+      { method: "DELETE", pathPattern: "/v2/groupItems", sufficientScopes: ["youtube", "youtubepartner"], description: "Removes an item from a YouTube Analytics group." },
+      // Media uploads (www.googleapis.com), discovery revision 20261204. Method "*": a resumable
+      // upload opens with one request and sends the bytes with PUTs to the same path.
+      { method: "*", pathPattern: "/upload/youtube/v3/videos", sufficientScopes: ["youtube", "youtube.force-ssl", "youtube.upload", "youtubepartner"], description: "Uploads a video." },
+      { method: "*", pathPattern: "/upload/youtube/v3/thumbnails/set", sufficientScopes: ["youtube", "youtube.force-ssl", "youtube.upload", "youtubepartner"], description: "Uploads a thumbnail and sets it for a video." },
+      { method: "*", pathPattern: "/upload/youtube/v3/watermarks/set", sufficientScopes: ["youtube", "youtube.force-ssl", "youtube.upload", "youtubepartner"], description: "Uploads a watermark image and sets it for a channel." },
+      { method: "*", pathPattern: "/upload/youtube/v3/channelBanners/insert", sufficientScopes: ["youtube", "youtube.force-ssl", "youtube.upload"], description: "Uploads a channel banner image." },
+      { method: "*", pathPattern: "/upload/youtube/v3/captions", sufficientScopes: ["youtube.force-ssl", "youtubepartner"], description: "Uploads a caption track." },
+      { method: "*", pathPattern: "/upload/youtube/v3/playlistImages", sufficientScopes: ["youtube", "youtube.force-ssl", "youtubepartner"], description: "Uploads a playlist image." },
+      { method: "*", pathPattern: "/resumable/upload/youtube/v3/videos", sufficientScopes: ["youtube", "youtube.force-ssl", "youtube.upload", "youtubepartner"], description: "Uploads a video." },
+      { method: "*", pathPattern: "/resumable/upload/youtube/v3/thumbnails/set", sufficientScopes: ["youtube", "youtube.force-ssl", "youtube.upload", "youtubepartner"], description: "Uploads a thumbnail and sets it for a video." },
+      { method: "*", pathPattern: "/resumable/upload/youtube/v3/watermarks/set", sufficientScopes: ["youtube", "youtube.force-ssl", "youtube.upload", "youtubepartner"], description: "Uploads a watermark image and sets it for a channel." },
+      { method: "*", pathPattern: "/resumable/upload/youtube/v3/channelBanners/insert", sufficientScopes: ["youtube", "youtube.force-ssl", "youtube.upload"], description: "Uploads a channel banner image." },
+      { method: "*", pathPattern: "/resumable/upload/youtube/v3/captions", sufficientScopes: ["youtube.force-ssl", "youtubepartner"], description: "Uploads a caption track." },
+      { method: "*", pathPattern: "/resumable/upload/youtube/v3/playlistImages", sufficientScopes: ["youtube", "youtube.force-ssl", "youtubepartner"], description: "Uploads a playlist image." },
     ],
   },
   "outlook": {
