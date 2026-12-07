@@ -45,6 +45,9 @@ vi.mock('@renderer/lib/api', () => ({
     if (path === '/api/agents/analyst/mounts' && method === 'POST') {
       return new Response(JSON.stringify({ id: 'mount-1', name: 'notes' }))
     }
+    if (path === '/api/todos/suggest-agent') {
+      return new Response(JSON.stringify({ suggestion: { agentSlug: 'finance-bot' } }))
+    }
     if (path === '/api/todos/t1/release') {
       state.claimHeld = false
       return new Response(null, { status: 204 })
@@ -57,7 +60,7 @@ vi.mock('@renderer/lib/api', () => ({
   },
 }))
 
-import { TODOS_QUERY_KEY, useMoveTodo, useSetTodoStatus, useStartTodo, useStartingTodoIds, useTodos, type StartableTodo, type TodoView } from './use-todos'
+import { TODOS_QUERY_KEY, useMoveTodo, useSetTodoStatus, useStartTodo, useStartingTodoIds, useTodoAgentSuggestion, useTodos, type StartableTodo, type TodoView } from './use-todos'
 
 function draft(partial: Partial<StartableTodo> = {}): StartableTodo {
   return { id: 't1', title: 'Churn', description: 'Why did it spike?', agentSlug: 'analyst', newAgent: false, model: null, llmProviderId: null, effort: null, speed: null, ...partial }
@@ -93,6 +96,36 @@ describe('useTodos', () => {
     const { result } = renderHook(() => useTodos(), { wrapper: wrapper() })
     expect(result.current.fetchStatus).toBe('idle')
     expect(state.calls).toEqual([])
+  })
+})
+
+describe('useTodoAgentSuggestion', () => {
+  const suggestCalls = () => state.calls.filter((call) => call.path === '/api/todos/suggest-agent')
+
+  it('asks once the person stops typing a full sentence, and only for what they settled on', async () => {
+    const { result, rerender } = renderHook(
+      ({ title }) => useTodoAgentSuggestion({ title, description: '' }, true),
+      { wrapper: wrapper(), initialProps: { title: 'Reply' } },
+    )
+    rerender({ title: 'Reply to the Acme' })
+    rerender({ title: 'Reply to the Acme invoice email' })
+    await waitFor(() => expect(result.current).toBe('finance-bot'), { timeout: 2000 })
+    expect(suggestCalls()).toEqual([
+      { path: '/api/todos/suggest-agent', method: 'POST', body: { title: 'Reply to the Acme invoice email', description: '' } },
+    ])
+  })
+
+  it('shows nothing for a few words, or once disabled', async () => {
+    const { result, rerender } = renderHook(
+      ({ title, enabled }) => useTodoAgentSuggestion({ title, description: '' }, enabled),
+      { wrapper: wrapper(), initialProps: { title: 'Reply to the Acme invoice email', enabled: true } },
+    )
+    await waitFor(() => expect(result.current).toBe('finance-bot'), { timeout: 2000 })
+    rerender({ title: 'Reply to the Acme invoice email', enabled: false })
+    expect(result.current).toBeNull()
+    rerender({ title: 'Acme invoice', enabled: true })
+    expect(result.current).toBeNull()
+    expect(suggestCalls()).toHaveLength(1)
   })
 })
 

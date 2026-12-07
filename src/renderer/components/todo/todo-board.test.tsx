@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
   viewerOf: new Set<string>(),
   // The agent each connections read was scoped to.
   connectionsAsked: [] as (string | undefined)[],
+  suggestion: null as string | null,
 }))
 
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
@@ -49,6 +50,7 @@ vi.mock('@renderer/hooks/use-todos', () => ({
   useUpdateTodo: () => ({ mutateAsync: state.update }),
   useDeleteTodo: () => ({ mutate: vi.fn() }),
   useRenameTodo: () => ({ mutateAsync: state.rename, isPending: false }),
+  useTodoAgentSuggestion: (_todo: unknown, enabled: boolean) => (enabled ? state.suggestion : null),
 }))
 
 import { TodoBoard } from './todo-board'
@@ -91,6 +93,7 @@ beforeEach(() => {
   state.viewerOf = new Set()
   state.starting = new Set()
   state.connectionsAsked = []
+  state.suggestion = null
 })
 
 describe('TodoBoard', () => {
@@ -487,6 +490,23 @@ describe('TodoBoard', () => {
     fireEvent.click(screen.getByRole('option', { name: 'Ops' }))
     expect(state.connectionsAsked.at(-1)).toBe('ops')
     expect(state.connectionsAsked.every((slug) => slug === undefined || slug === 'ops')).toBe(true)
+  })
+
+  it('gives a draft with no agent to the suggested agent with Tab', async () => {
+    state.update.mockResolvedValue(undefined)
+    state.suggestion = 'ops'
+    state.todos = [todo({ id: 'n', column: 'drafts', agentSlug: null })]
+    renderWithProviders(<TodoBoard />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open Task n' }))
+    expect(screen.getByTestId('todo-agent-suggestion')).toHaveTextContent('TabOps')
+
+    fireEvent.keyDown(screen.getByTestId('todo-draft-title'), { key: 'Tab', shiftKey: true })
+    expect(screen.getByTestId('todo-assign-agent')).toHaveTextContent('Assign agent')
+
+    fireEvent.keyDown(screen.getByTestId('todo-draft-title'), { key: 'Tab' })
+    expect(screen.getByTestId('todo-assign-agent')).toHaveTextContent('Ops')
+    expect(screen.queryByTestId('todo-agent-suggestion')).not.toBeInTheDocument()
+    await waitFor(() => expect(state.update).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'n', agentSlug: 'ops', newAgent: false })))
   })
 
   it('saves a draft and closes with Save draft', async () => {

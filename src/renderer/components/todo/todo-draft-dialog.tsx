@@ -3,6 +3,7 @@ import { Archive, ChevronDown, Maximize2, Minimize2, Play, Plus, Sparkles, Trash
 import { cn } from '@shared/lib/utils/cn'
 import { deriveTodoTitle, TODO_TITLE_MAX, type TodoAttachment } from '@shared/lib/todos/todo-schema'
 import { Button } from '@renderer/components/ui/button'
+import { Kbd } from '@renderer/components/ui/kbd'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { AttachmentPreview, attachmentStatus, type Attachment, type FileAttachment, type FolderAttachment } from '@renderer/components/messages/attachment-preview'
 import { MountChoiceDialog } from '@renderer/components/ui/mount-choice-dialog'
@@ -28,6 +29,7 @@ import {
   useSetTodoStatus,
   useStartTodo,
   useStartingTodoIds,
+  useTodoAgentSuggestion,
   useUpdateTodo,
   type TodoView,
 } from '@renderer/hooks/use-todos'
@@ -435,6 +437,12 @@ function DraftForm({ initial, expanded, onToggleExpand, onClose, flushCloseRef }
   const hasAgent = !!agent || fields.newAgent
   const written = !!(fields.title.trim() || fields.description.trim() || files.attachments.length)
   const canStart = hasAgent && !alreadyStarting && written && !finishing && !saveBlocked
+  // Tab takes the agent the decision model suggests, like autocomplete.
+  const suggestedSlug = useTodoAgentSuggestion(fields, !hasAgent && !alreadyStarting && !finishing && !saveBlocked)
+  const suggestion = suggestedSlug ? bySlug.get(suggestedSlug) : undefined
+  const acceptSuggestion = () => {
+    if (suggestion) change({ agentSlug: suggestion.slug, newAgent: false })
+  }
 
   // Model, effort and speed follow the chosen agent's defaults, as in the
   // composer, until the person picks; a pick is kept with the draft.
@@ -546,8 +554,14 @@ function DraftForm({ initial, expanded, onToggleExpand, onClose, flushCloseRef }
       failed()
     }
   }
-  // ⌘↩ starts from either the title or the description.
-  const startOnModEnter = (e: { key: string; metaKey: boolean; ctrlKey: boolean; preventDefault: () => void }) => {
+  // ⌘↩ starts from either the title or the description. Tab there takes the
+  // suggested agent while one is shown; Shift-Tab still moves focus or outdents.
+  const onDraftKeyDown = (e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; preventDefault: () => void }) => {
+    if (e.key === 'Tab' && suggestion && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault()
+      acceptSuggestion()
+      return
+    }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault()
       void start()
@@ -675,7 +689,7 @@ function DraftForm({ initial, expanded, onToggleExpand, onClose, flushCloseRef }
             value={fields.title}
             readOnly={saveBlocked && !canCorrectSave(saveError)}
             onChange={(e) => change({ title: e.target.value })}
-            onKeyDown={startOnModEnter}
+            onKeyDown={onDraftKeyDown}
             // Unnamed, the card shows a title taken from the description.
             placeholder={deriveTodoTitle(fields.description) || 'Task title'}
             maxLength={TODO_TITLE_MAX}
@@ -751,7 +765,7 @@ function DraftForm({ initial, expanded, onToggleExpand, onClose, flushCloseRef }
             value={fields.description}
             disabled={saveBlocked && !canCorrectSave(saveError)}
             onChange={(description) => change({ description })}
-            onKeyDown={startOnModEnter}
+            onKeyDown={onDraftKeyDown}
             placeholder="Describe what you want to get done. Paste links for context."
             minRows={expanded ? 12 : 3}
             className="mt-5 text-[15px] leading-7"
@@ -793,6 +807,18 @@ function DraftForm({ initial, expanded, onToggleExpand, onClose, flushCloseRef }
               <span data-testid="todo-agent-locked">{agentPicker}</span>
             </ShortcutTooltip>
           ) : agentPicker}
+          {suggestion && (
+            <button
+              type="button"
+              onClick={acceptSuggestion}
+              aria-keyshortcuts="Tab"
+              className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
+              data-testid="todo-agent-suggestion"
+            >
+              <Kbd>Tab</Kbd>
+              <span className="truncate">{suggestion.name}</span>
+            </button>
+          )}
           {hasAgent && (
             <ComposerOptions
               state={composerOptions}
