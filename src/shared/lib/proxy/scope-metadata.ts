@@ -1877,6 +1877,7 @@ export const SCOPE_METADATA: Record<string, Record<string, ScopeMeta>> = {
   },
   "intercom": {
     "admins.read": { description: "List and view all admins", label: "read" },
+    "admins.write": { description: "Update away mode for admins", label: "write" },
     "articles.read": { description: "List and view articles", label: "read" },
     "articles.write": { description: "Create and update articles", label: "write" },
     "companies.read": { description: "List and view companies", label: "read" },
@@ -2412,10 +2413,12 @@ export const SCOPE_METADATA: Record<string, Record<string, ScopeMeta>> = {
     "user.read": { description: "View your Pushbullet profile: name, email address, and upload size limit", label: "read" },
   },
   "quickbooks": {
+    "accounting.delete": { description: "Delete or void invoices, bills, estimates, journal entries, and other accounting records", label: "write" },
     "accounting.read": { description: "Read access to QuickBooks accounting data (customers, vendors, invoices, accounts)", label: "read" },
-    "accounting.write": { description: "Read and write access to QuickBooks accounting data", label: "write" },
+    "accounting.write": { description: "Create and update QuickBooks accounting data (customers, vendors, invoices, accounts)", label: "write" },
+    "payment.delete": { description: "Delete or void payments and bill payments", label: "write" },
     "payment.read": { description: "Read access to QuickBooks Payments data (charges, refunds, tokens)", label: "read" },
-    "payment.write": { description: "Read and write access to QuickBooks Payments data", label: "write" },
+    "payment.write": { description: "Create and update payments and bill payments", label: "write" },
   },
   "reddit": {
     "account": { description: "Change your Reddit preferences and block users (not your email or password)", label: "write" },
@@ -2513,7 +2516,8 @@ export const SCOPE_METADATA: Record<string, Record<string, ScopeMeta>> = {
     "webhook:write": { description: "Subscribe and unsubscribe webhooks that send Roam events to a URL", label: "write" },
   },
   "salesforce": {
-    "analytics.read": { description: "Read Analytics (Wave/CRM Analytics) data.", label: "read" },
+    "analytics.read": { description: "View reports and dashboards", label: "read" },
+    "analytics.write": { description: "Refresh and change reports and dashboards", label: "write" },
     "api": { description: "Access the current logged-in user's account using APIs, such as REST API and Bulk API 2.0.", label: "destructive" },
     "chatter.read": { description: "Read Chatter feeds, comments, and posts.", label: "read" },
     "chatter.write": { description: "Post and modify Chatter content.", label: "write" },

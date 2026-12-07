@@ -49,7 +49,7 @@ Follow the **`permission-maps`** skill (`.claude/skills/permission-maps/SKILL.md
 - `src/shared/lib/proxy/scope-metadata.ts` — a description and a `read` / `write` / `destructive` label for **every** key in `allScopes` (`scope-metadata.test.ts` enforces the 1:1 match).
 - `src/shared/lib/proxy/scope-map-probes.ts` — requests the map must classify, run by `scope-map-probes.test.ts`.
 
-Without a map the account works, but its permissions editor offers only an account-wide default.
+Without a map the account works, but its permissions editor offers only an account-wide default, and CI's `npm run check:permission-maps` fails.
 
 ### 7. Agent discovery (no file)
 The agent's `search_connection_options` tool reads `SUPPORTED_PROVIDERS` from the host, so the entry from step 1 (with its `category`) is all it needs. If the service also has a remote MCP server or an agent integration under a different slug, or one way in should be preferred over another, add it to `src/shared/lib/connection-catalog/service-definitions.ts`.
