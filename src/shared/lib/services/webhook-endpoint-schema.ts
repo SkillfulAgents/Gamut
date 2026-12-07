@@ -74,6 +74,7 @@ export const createWebhookEndpointInputSchema = z.object({
   verification: hmacVerificationSchema.nullish(),
   filter_exp: filterExpressionSchema.nullish(),
   model: RuntimeOptionsSchema.shape.model,
+  connection: z.string().nullish(),
   effort: RuntimeOptionsSchema.shape.effort,
   speed: RuntimeOptionsSchema.shape.speed,
 })

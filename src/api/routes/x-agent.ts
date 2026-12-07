@@ -209,6 +209,7 @@ const invokeBodySchema = z.object({
   sync: z.boolean().optional(),
   attachments: xAgentAttachmentsSchema.optional(),
   model: z.string().min(1).optional(),
+  connection: z.string().min(1).optional(),
   effort: z.enum(EFFORT_LEVELS).optional(),
   speed: z.enum(SPEED_LEVELS).optional(),
   // Also the one-hop rule: calls from sessions an agent invoked are rejected.
