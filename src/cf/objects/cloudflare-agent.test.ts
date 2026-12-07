@@ -1594,7 +1594,7 @@ describe('AgentDurableObject and the pack of its workspace', () => {
       containerFetch: listingContainer(agent.object, async (req: Request) => {
         asked.push(new URL(req.url).pathname)
         if (new URL(req.url).pathname === '/restore-pack') sent = await req.json()
-        return new Response('restored')
+        return Response.json({ summary: 'unpacked 2 entries' })
       }),
     })
 
@@ -1608,6 +1608,21 @@ describe('AgentDurableObject and the pack of its workspace', () => {
     // The next start has no pack: it copies the files one by one.
     expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
     expect(asked).toEqual(['/restore-pack', '/restore'])
+  })
+
+  it('reports the first failure when the restore from the pack worked only on a retry', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = runningAgent(false)
+    agent.r2.seed(`${GENERATION}.json`, JSON.stringify({ entries: [{ path: 'AGENTS.md', kind: 'file', mode: 420, size: 23, packed: true }] }), undefined, { prefix: PACKS })
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: [] })
+    Object.assign(agent.object, { containerFetch: async () => Response.json({ summary: 'unpacked 2 entries', firstError: 'unpacking stopped after 512 bytes of the pack' }) })
+
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('unpacking stopped after 512 bytes of the pack') }),
+      expect.objectContaining({ tags: { component: 'agent-object', operation: 'restore-pack-retry' }, level: 'warning' }),
+    )
   })
 
   it('answers false and reports it when the restore from the pack fails, so the start goes on with a fresh container', async () => {

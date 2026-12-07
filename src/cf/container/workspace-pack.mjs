@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Readable } from 'node:stream'
+import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 
@@ -91,7 +91,20 @@ export async function unpack(body, workspace, skip) {
       tar.on('error', reject)
       tar.on('close', resolve)
     })
-    await pipeline(Readable.fromWeb(body), zlib.createZstdDecompress(), tar.stdin)
+    let received = 0
+    const counting = new Transform({
+      transform(chunk, _encoding, done) {
+        received += chunk.length
+        done(null, chunk)
+      },
+    })
+    try {
+      await pipeline(Readable.fromWeb(body), counting, zlib.createZstdDecompress(), tar.stdin)
+    } catch (error) {
+      // The pipeline says only that a stream closed early; tar's exit says whether tar or the download stopped.
+      const code = await exited
+      throw new Error(`unpacking stopped after ${received} bytes of the pack (${error.message}); tar exited with ${code}${stderr ? `: ${stderr.slice(0, 500)}` : ''}`, { cause: error })
+    }
     const code = await exited
     if (code !== 0) throw new Error(`tar exited with ${code}: ${stderr.slice(0, 500)}`)
   } finally {

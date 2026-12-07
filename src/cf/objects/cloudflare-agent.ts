@@ -864,7 +864,13 @@ export class AgentDurableObject extends DurableObject<Env> {
         const cold = await this.coldAfterPack(pack, files)
         const response = await this.containerFetch(new Request('http://container/restore-pack', { method: 'POST', body: JSON.stringify({ generation: pack.generation, changed: pack.changed, files, cold }) }), WORKSPACE_SERVER_PORT)
         if (!response.ok) throw new Error(`restore-pack returned ${response.status}: ${await response.text()}`)
-        console.log(`[AgentDurableObject ${this.agentName()}] restored from pack ${pack.generation}: ${await response.text()}`)
+        const { summary, firstError } = (await response.json()) as { summary: string; firstError?: string }
+        console.log(`[AgentDurableObject ${this.agentName()}] restored from pack ${pack.generation}: ${summary}`)
+        if (firstError) {
+          captureException(new Error(`unpacking pack ${pack.generation} failed once, the retry worked: ${firstError}`), {
+            tags: { component: 'agent-object', operation: 'restore-pack-retry' }, extra: { agent: this.agentName() }, level: 'warning',
+          })
+        }
         return true
       } catch (error) {
         console.error(`[AgentDurableObject ${this.agentName()}] restoring from pack ${pack.generation} failed; copying the files one by one:`, error)
