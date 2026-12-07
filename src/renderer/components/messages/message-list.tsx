@@ -25,7 +25,7 @@ import { MonitorEventItem } from './monitor-event-item'
 import { InformationalItem } from './informational-item'
 import { ForkBoundaryItem, forkBoundaryIndex } from './fork-boundary'
 import { MessageErrorBoundary } from './message-error-boundary'
-import { ArrowDown, ChevronRight, FileX2, Loader2, WifiOff } from 'lucide-react'
+import { ChevronRight, FileX2, Loader2, WifiOff } from 'lucide-react'
 import { FileDeliveryRow } from '@renderer/components/ui/file-delivery-row'
 import { AttachedImages } from './attached-images'
 import { isPreviewableImage } from '@renderer/lib/file-types'
@@ -53,6 +53,7 @@ import type { ApiMessage, ApiCompactBoundary, ApiMemoryRecall, ApiInformational,
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { parseSenderPrefix } from '@shared/lib/utils/sender-prefix'
 import { useMessageListScroll } from './use-message-list-scroll'
+import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { HtmlFormTargetProvider } from './html-block'
 import {
   collectEmbeddedImageAliases,
@@ -1388,14 +1389,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       </div>
       {/* eslint-enable jsx-a11y/no-noninteractive-tabindex */}
       {!isAtBottom && !suppressScrollToBottom && (
-        <button
-          onClick={handleScrollToBottom}
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full bg-primary text-primary-foreground px-3 py-1.5 text-xs font-medium shadow-lg hover:bg-primary/90 transition-opacity cursor-pointer"
-          style={bottomInset > 0 ? { bottom: bottomInset + 16 } : undefined}
-        >
-          <ArrowDown className="h-3.5 w-3.5" />
-          Scroll to bottom
-        </button>
+        <ScrollToBottomButton onClick={handleScrollToBottom} bottomInset={bottomInset} />
       )}
 
     </div>

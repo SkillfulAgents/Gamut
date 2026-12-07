@@ -13,6 +13,8 @@ import { formatElapsed } from '@renderer/hooks/use-elapsed-timer'
 import { formatModelSlug } from '@renderer/lib/model-label'
 import { modelSlugFromAgentType } from '@shared/lib/workflows/workflow-schemas'
 import { SubagentAvatar } from '@renderer/components/agents/agent-avatar/subagent-avatar'
+import { useStickToBottom } from './use-stick-to-bottom'
+import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { useSessionTray } from '@renderer/context/session-tray-context'
 
 const SUBAGENT_LABEL_CLASS =
@@ -223,6 +225,7 @@ export function SubagentTranscript(props: SubAgentBlockProps & {
   }, [resultText, flatItems])
 
   const totalItems = flatItems.length
+  const follow = useStickToBottom()
   const hasStreamingContent = !!(subagentStreamingMessage && !isStreamingMessagePersisted)
     || !!(subagentStreamingToolUse && !isStreamingToolUsePersisted)
 
@@ -255,47 +258,65 @@ export function SubagentTranscript(props: SubAgentBlockProps & {
         </span>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto px-4 pb-4">
-        {/* The task it was given, so the transcript reads on its own. */}
-        {task && (
-          <div className="mb-3 rounded-item bg-muted/50 px-3 py-2 text-xs" data-testid="subagent-task">
-            <div className="mb-1 text-2xs text-muted-foreground/70">Task</div>
-            <div className="whitespace-pre-wrap break-words text-foreground/80">{task}</div>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={follow.scrollRef}
+          className="min-h-0 flex-1 overflow-auto px-4 pb-4"
+          style={{ overflowAnchor: 'none' }}
+          onScroll={follow.handleScroll}
+          onWheel={follow.handleWheelGesture}
+          onTouchStart={follow.handleTouchStart}
+          onTouchMove={follow.handleTouchMove}
+          onTouchEnd={follow.handleTouchEnd}
+          onTouchCancel={follow.handleTouchEnd}
+          onPointerDown={follow.handlePointerDown}
+          onKeyDown={follow.handleScrollKey}
+          data-testid="subagent-transcript-scroller"
+        >
+          <div ref={follow.contentRef}>
+            {/* The task it was given, so the transcript reads on its own. */}
+            {task && (
+              <div className="mb-3 rounded-item bg-muted/50 px-3 py-2 text-xs" data-testid="subagent-task">
+                <div className="mb-1 text-2xs text-muted-foreground/70">Task</div>
+                <div className="whitespace-pre-wrap break-words text-foreground/80">{task}</div>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              {totalItems === 0 && isRunning && !hasStreamingContent && (
+                <div className="text-xs text-muted-foreground italic py-2">
+                  Sub-agent is working...
+                </div>
+              )}
+              {totalItems === 0 && !isRunning && !subagentId && (
+                <div className="text-xs text-muted-foreground italic py-2">
+                  No sub-agent messages available
+                </div>
+              )}
+
+              <TranscriptItems items={flatItems} agentSlug={agentSlug} isSessionActive={isSessionActive} />
+
+              {/* Streaming text from subagent (not yet persisted) */}
+              {subagentStreamingMessage && !isStreamingMessagePersisted && (
+                <TranscriptText mode="streaming" agentSlug={agentSlug}>{subagentStreamingMessage}</TranscriptText>
+              )}
+
+              {/* Streaming tool use from subagent (not yet persisted) */}
+              {subagentStreamingToolUse && !isStreamingToolUsePersisted && (
+                <StreamingToolCallItem
+                  name={subagentStreamingToolUse.name}
+                  partialInput={subagentStreamingToolUse.partialInput}
+                />
+              )}
+
+              {/* Result summary from tool_result (available immediately, no JSONL refetch needed) */}
+              {resultText && !isResultInFlatItems && !isRunning && (
+                <TranscriptText mode="settled" agentSlug={agentSlug}>{resultText}</TranscriptText>
+              )}
+            </div>
           </div>
-        )}
-
-        <div className="space-y-3">
-          {totalItems === 0 && isRunning && !hasStreamingContent && (
-            <div className="text-xs text-muted-foreground italic py-2">
-              Sub-agent is working...
-            </div>
-          )}
-          {totalItems === 0 && !isRunning && !subagentId && (
-            <div className="text-xs text-muted-foreground italic py-2">
-              No sub-agent messages available
-            </div>
-          )}
-
-          <TranscriptItems items={flatItems} agentSlug={agentSlug} isSessionActive={isSessionActive} />
-
-          {/* Streaming text from subagent (not yet persisted) */}
-          {subagentStreamingMessage && !isStreamingMessagePersisted && (
-            <TranscriptText mode="streaming" agentSlug={agentSlug}>{subagentStreamingMessage}</TranscriptText>
-          )}
-
-          {/* Streaming tool use from subagent (not yet persisted) */}
-          {subagentStreamingToolUse && !isStreamingToolUsePersisted && (
-            <StreamingToolCallItem
-              name={subagentStreamingToolUse.name}
-              partialInput={subagentStreamingToolUse.partialInput}
-            />
-          )}
-
-          {/* Result summary from tool_result (available immediately, no JSONL refetch needed) */}
-          {resultText && !isResultInFlatItems && !isRunning && (
-            <TranscriptText mode="settled" agentSlug={agentSlug}>{resultText}</TranscriptText>
-          )}
         </div>
+        {!follow.isAtBottom && <ScrollToBottomButton onClick={follow.scrollToBottom} />}
       </div>
 
       {/* Stats footer — show live usage while running, final stats when completed */}
