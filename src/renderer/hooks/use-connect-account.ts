@@ -116,12 +116,12 @@ export function useConnectAccount({
       void openExternalUrl(installUrl)
       return
     }
-    setLaunchedSlug(slug)
-    setError(null)
-    connectionIdRef.current = null
     try {
       let connectionId: string | null = null
       const outcome = await loginWindow.open(async () => {
+        setLaunchedSlug(slug)
+        setError(null)
+        connectionIdRef.current = null
         const result = await initiateConnection.mutateAsync({
           providerSlug: slug,
           electron: !!window.electronAPI,
@@ -130,7 +130,7 @@ export function useConnectAccount({
         if (!('redirectUrl' in result)) return null
         connectionId = result.connectionId
         return result.redirectUrl
-      })
+      }, { service: { toolkit: slug } })
       if (outcome === 'waiting') connectionIdRef.current = connectionId
     } catch (err) {
       setError(err instanceof Error ? err : new Error('Failed to connect'))

@@ -49,14 +49,14 @@ describe('useOAuthReconnect', () => {
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     const { result } = renderHook(() => useOAuthReconnect(), { wrapper })
 
-    let reconnectPromise!: Promise<boolean>
+    let reconnectPromise!: Promise<boolean | undefined>
     await act(async () => {
-      reconnectPromise = result.current.reconnect('account-1', 'gmail')
+      reconnectPromise = result.current.reconnect('account-1', 'slack')
     })
     await waitFor(() => expect(oauthCallback).toBeTypeOf('function'))
 
     await act(async () => {
-      oauthCallback?.({ connectionId: 'connection-new', toolkit: 'gmail' })
+      oauthCallback?.({ connectionId: 'connection-new', toolkit: 'slack' })
     })
 
     await expect(reconnectPromise).resolves.toBe(true)
@@ -65,7 +65,7 @@ describe('useOAuthReconnect', () => {
         method: 'POST',
         body: JSON.stringify({
           connectionId: 'connection-new',
-          toolkit: 'gmail',
+          toolkit: 'slack',
           reconnectAccountId: 'account-1',
         }),
       }))
@@ -78,21 +78,21 @@ describe('useOAuthReconnect', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ success: true }), { status: 200 }))
     const { result } = renderHook(() => useOAuthReconnect(), { wrapper })
 
-    let reconnectPromise!: Promise<boolean>
-    await act(async () => { reconnectPromise = result.current.reconnect('account-B', 'gmail') })
+    let reconnectPromise!: Promise<boolean | undefined>
+    await act(async () => { reconnectPromise = result.current.reconnect('account-B', 'slack') })
     await waitFor(() => expect(oauthCallback).toBeTypeOf('function'))
 
     // A cancelled sign-in for the same service finishes in the external browser.
-    await act(async () => { oauthCallback?.({ connectionId: 'conn-A', toolkit: 'gmail' }) })
+    await act(async () => { oauthCallback?.({ connectionId: 'conn-A', toolkit: 'slack' }) })
     // A failure that names no connection cannot be traced to this reconnect either.
-    await act(async () => { oauthCallback?.({ connectionId: null, status: 'failed', toolkit: 'gmail' }) })
+    await act(async () => { oauthCallback?.({ connectionId: null, status: 'failed', toolkit: 'slack' }) })
     expect(mockApiFetch).toHaveBeenCalledTimes(1)
     expect(result.current.pendingAccountId).toBe('account-B')
 
-    await act(async () => { oauthCallback?.({ connectionId: 'conn-B', toolkit: 'gmail' }) })
+    await act(async () => { oauthCallback?.({ connectionId: 'conn-B', toolkit: 'slack' }) })
     await expect(reconnectPromise).resolves.toBe(true)
     expect(mockApiFetch).toHaveBeenLastCalledWith('/api/connected-accounts/complete', expect.objectContaining({
-      body: JSON.stringify({ connectionId: 'conn-B', toolkit: 'gmail', reconnectAccountId: 'account-B' }),
+      body: JSON.stringify({ connectionId: 'conn-B', toolkit: 'slack', reconnectAccountId: 'account-B' }),
     }))
   })
 
@@ -102,14 +102,14 @@ describe('useOAuthReconnect', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'failed' }), { status: 500 }))
     const { result } = renderHook(() => useOAuthReconnect(), { wrapper })
 
-    let reconnectPromise!: Promise<boolean>
+    let reconnectPromise!: Promise<boolean | undefined>
     await act(async () => {
-      reconnectPromise = result.current.reconnect('account-1', 'gmail')
+      reconnectPromise = result.current.reconnect('account-1', 'slack')
     })
     await waitFor(() => expect(oauthCallback).toBeTypeOf('function'))
 
     await act(async () => {
-      oauthCallback?.({ connectionId: 'connection-bad', toolkit: 'gmail' })
+      oauthCallback?.({ connectionId: 'connection-bad', toolkit: 'slack' })
     })
 
     await expect(reconnectPromise).resolves.toBe(false)
@@ -120,8 +120,8 @@ describe('useOAuthReconnect', () => {
       new Response(JSON.stringify({ redirectUrl: 'https://oauth.test' }), { status: 200 }))
     const { result } = renderHook(() => useOAuthReconnect(), { wrapper })
 
-    let first!: Promise<boolean>
-    await act(async () => { first = result.current.reconnect('account-1', 'gmail') })
+    let first!: Promise<boolean | undefined>
+    await act(async () => { first = result.current.reconnect('account-1', 'slack') })
     await waitFor(() => expect(oauthCallback).toBeTypeOf('function'))
 
     await act(async () => { void result.current.reconnect('account-2', 'github') })
@@ -143,10 +143,10 @@ describe('useOAuthReconnect', () => {
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     const { result } = renderHook(() => useOAuthReconnect(), { wrapper })
 
-    let first!: Promise<boolean>
-    await act(async () => { first = result.current.reconnect('account-1', 'gmail') })
+    let first!: Promise<boolean | undefined>
+    await act(async () => { first = result.current.reconnect('account-1', 'slack') })
     await waitFor(() => expect(oauthCallback).toBeTypeOf('function'))
-    await act(async () => { oauthCallback?.({ connectionId: 'connection-new', toolkit: 'gmail' }) })
+    await act(async () => { oauthCallback?.({ connectionId: 'connection-new', toolkit: 'slack' }) })
 
     await act(async () => { void result.current.reconnect('account-2', 'github') })
     fakeLoginWindow.close.mockClear()
