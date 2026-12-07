@@ -21,6 +21,10 @@ import { agentsListQuery } from '@renderer/hooks/query-options'
 import { AGENT_MEMBER_AGENTS_QUERY_KEY } from '@renderer/hooks/use-agent-member-agents'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
 import { InboundPermissions } from './inbound-permissions'
+import { SegmentedControl, type SegmentedOption } from '@renderer/components/ui/segmented-control'
+import { HubView } from './prototypes/hub-view'
+import { MapView } from './prototypes/map-view'
+import { LanesView } from './prototypes/lanes-view'
 
 type Operation = 'list' | 'read' | 'invoke'
 type Decision = 'allow' | 'review' | 'block'
@@ -53,6 +57,13 @@ function policyKey(operation: Operation, targetSlug: string | null): string {
 }
 
 type Direction = 'outbound' | 'inbound'
+type PrototypeView = 'list' | 'hub' | 'map' | 'lanes'
+const VIEWS: SegmentedOption<PrototypeView>[] = [
+  { value: 'list', label: 'List' },
+  { value: 'hub', label: 'Hub' },
+  { value: 'map', label: 'Map' },
+  { value: 'lanes', label: 'Lanes' },
+]
 
 /**
  * Standalone page for an agent's agent-to-agent permissions, in two tabs: the
@@ -64,6 +75,7 @@ export function XAgentPermissionsView({ agentSlug }: XAgentPermissionsViewProps)
   const navigate = useNavigate()
   const { track } = useAnalyticsTracking()
   const [direction, setDirection] = useState<Direction>('outbound')
+  const [view, setView] = useState<PrototypeView>('list')
 
   useEffect(() => {
     track('agent_permissions_viewed', { agentSlug })
@@ -85,18 +97,27 @@ export function XAgentPermissionsView({ agentSlug }: XAgentPermissionsViewProps)
           testId: 'x-agent-permissions-back-button',
         }}
       />
-      <Tabs value={direction} onValueChange={(value) => setDirection(value as Direction)}>
-        <TabsList aria-label="Direction">
-          <TabsTrigger value="outbound" data-testid="x-agent-tab-outbound">Who can this agent call</TabsTrigger>
-          <TabsTrigger value="inbound" data-testid="x-agent-tab-inbound">Who can call this agent</TabsTrigger>
-        </TabsList>
-        <TabsContent value="outbound" className="mt-6">
-          <OutboundPermissions agentSlug={agentSlug} />
-        </TabsContent>
-        <TabsContent value="inbound" className="mt-6">
-          <InboundPermissions agentSlug={agentSlug} />
-        </TabsContent>
-      </Tabs>
+      {/* PROTOTYPE: the view switcher and the three map views are design explorations. */}
+      <div className="mb-4 flex justify-end">
+        <SegmentedControl aria-label="View" value={view} options={VIEWS} onChange={setView} data-testid="x-agent-view-switcher" />
+      </div>
+      {view === 'hub' ? <HubView agentSlug={agentSlug} />
+        : view === 'map' ? <MapView agentSlug={agentSlug} />
+          : view === 'lanes' ? <LanesView agentSlug={agentSlug} />
+            : (
+              <Tabs value={direction} onValueChange={(value) => setDirection(value as Direction)}>
+                <TabsList aria-label="Direction">
+                  <TabsTrigger value="outbound" data-testid="x-agent-tab-outbound">Who can this agent call</TabsTrigger>
+                  <TabsTrigger value="inbound" data-testid="x-agent-tab-inbound">Who can call this agent</TabsTrigger>
+                </TabsList>
+                <TabsContent value="outbound" className="mt-6">
+                  <OutboundPermissions agentSlug={agentSlug} />
+                </TabsContent>
+                <TabsContent value="inbound" className="mt-6">
+                  <InboundPermissions agentSlug={agentSlug} />
+                </TabsContent>
+              </Tabs>
+            )}
     </SettingsPageContainer>
   )
 }
