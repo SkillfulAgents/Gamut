@@ -119,6 +119,8 @@ vi.mock('@shared/lib/services/session-service', () => ({
   getSessionMetadata: (...args: unknown[]) => mockGetSessionMetadata(...args),
   sessionIsKnown: (...args: unknown[]) => mockSessionIsKnown(...args),
   getSessionSummary: async () => ({ sessionIds: [], sessionCount: 0, lastActivityAt: null, metadata: {} }),
+  // The look at an invoked session after its wait opens finds it gone, so no notice joins a test's sends.
+  getSession: async () => null,
 }))
 
 function openBytes(bytes: Uint8Array | string, size?: number, body?: ReadableStream<Uint8Array>): OpenFile {
@@ -287,7 +289,9 @@ vi.mock('@shared/lib/error-reporting', () => ({
 // Imports (after mocks)
 // ----------------------------------------------------------------------------
 
-import xAgentRoute, { resolveSyncWaitTimeoutMs } from './x-agent'
+import xAgentRoute from './x-agent'
+import { resolveSyncWaitTimeoutMs } from '@shared/lib/services/x-agent/sync-wait'
+import { INVOKE_WAIT_NOTE } from '@shared/lib/services/x-agent/wait-notices'
 
 // ----------------------------------------------------------------------------
 // Test app + helpers
@@ -783,7 +787,6 @@ describe('/invoke', () => {
     const res = await authedFetch('/x-agent/invoke', {
       prompt: 'hi',
       sessionId: 'caller-session',
-      sync: true,
       _callerSessionId: 'caller-session',
     })
     expect(res.status).toBe(400)
@@ -1395,152 +1398,11 @@ describe('/invoke', () => {
     )
   })
 
-  it('promotes sync=true to async (running + guidance note) when the wait times out', async () => {
-    // A slow target turn is not a failure: the caller gets the async contract
-    // (sessionId + status running) plus explicit guidance to poll the transcript
-    // rather than re-invoke. Left as a plain network error, callers retried the
-    // invoke and spawned duplicate runs (retry storm).
+  it('returns at once, sync or not, and tells the calling session it will hear when the target finishes', async () => {
     reviewDecisions.push('allow')
-    mockWaitForIdle.mockResolvedValueOnce('timeout')
-    const res = await authedFetch('/x-agent/invoke', {
-      slug: TARGET_SLUG,
-      prompt: 'long-running task',
-      sync: true,
-    })
-    expect(res.status).toBe(200)
-    const body = await res.json()
-    expect(body).toEqual({
-      sessionId: 'new-sess-id',
-      status: 'running',
-      error: expect.stringMatching(/still working/i),
-    })
-    expect(body.error).toMatch(/do not re-invoke/i)
-    expect(body.error).toMatch(/get_agent_session_transcript/)
-    // The sync wait must be capped below the container fetch's 300s header
-    // timeout — an uncapped wait surfaces as "fetch failed" on the caller.
-    // The budget is end-to-end, so pre-wait work shrinks the passed timeout.
-    expectBoundedSyncWait('new-sess-id')
-    // No transcript read should have been attempted since waitForIdle failed
-    expect(mockGetTranscript).not.toHaveBeenCalled()
-  })
-
-  it('promotes sync=true on an existing session to async when the wait times out', async () => {
-    reviewDecisions.push('allow')
-    mockIsSessionActive.mockReturnValue(false)
-    mockWaitForIdle.mockResolvedValueOnce('timeout')
-    const res = await authedFetch('/x-agent/invoke', {
-      slug: TARGET_SLUG,
-      prompt: 'follow-up',
-      sessionId: 'existing-sess',
-      sync: true,
-    })
-    expect(res.status).toBe(200)
-    const body = await res.json()
-    expect(body.sessionId).toBe('existing-sess')
-    expect(body.status).toBe('running')
-    expect(body.error).toMatch(/do not re-invoke/i)
-    expectBoundedSyncWait('existing-sess')
-  })
-
-  it('promotes to async without waiting when pre-delivery work exhausts the sync budget', async () => {
-    // Policy review and container startup run before the prompt is delivered
-    // and count against the same end-to-end budget — otherwise slow delivery
-    // plus a full wait could still cross the container fetch's 300s header
-    // timeout and resurface as "fetch failed".
-    reviewDecisions.push('allow')
-    const realNow = Date.now.bind(Date)
-    let clockOffsetMs = 0
-    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clockOffsetMs)
-    try {
-      // Mirror the real live sessions: marking active flips the activity flag, so
-      // the exhausted-budget check sees a genuinely still-running turn.
-      mockMarkSessionActive.mockImplementation(() => mockIsSessionActive.mockReturnValue(true))
-      mockSendMessage.mockImplementationOnce(async () => {
-        clockOffsetMs = 150_000
-      })
-      const res = await authedFetch('/x-agent/invoke', {
-        slug: TARGET_SLUG,
-        prompt: 'slow to deliver',
-        sessionId: 'existing-sess',
-        sync: true,
-      })
-      expect(res.status).toBe(200)
-      const body = await res.json()
-      expect(body.sessionId).toBe('existing-sess')
-      expect(body.status).toBe('running')
-      expect(body.error).toMatch(/do not re-invoke/i)
-      // The prompt WAS delivered; only the wait was skipped.
-      expect(mockSendMessage).toHaveBeenCalled()
-      expect(mockWaitForIdle).not.toHaveBeenCalled()
-    } finally {
-      nowSpy.mockRestore()
-    }
-  })
-
-  it('returns completed with the reply when the turn finishes during budget-exhausting delivery', async () => {
-    // Exhausted budget + inactive session = the turn finished while we were
-    // delivering. That's a completion, not a 'running' the caller must poll.
-    reviewDecisions.push('allow')
-    const realNow = Date.now.bind(Date)
-    let clockOffsetMs = 0
-    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clockOffsetMs)
-    try {
-      const oldEntry = { type: 'assistant', uuid: 'a-old', message: { role: 'assistant', content: 'old answer' } }
-      const newEntry = { type: 'assistant', uuid: 'a-new', message: { role: 'assistant', content: 'fresh answer' } }
-      let transcript = [oldEntry]
-      mockGetTranscript.mockImplementation(async () => transcript)
-      mockMarkSessionActive.mockImplementation(() => mockIsSessionActive.mockReturnValue(true))
-      mockSendMessage.mockImplementationOnce(async () => {
-        clockOffsetMs = 150_000
-        mockIsSessionActive.mockReturnValue(false) // result arrived during delivery
-        transcript = [oldEntry, newEntry]
-      })
-      const res = await authedFetch('/x-agent/invoke', {
-        slug: TARGET_SLUG,
-        prompt: 'quick question',
-        sessionId: 'existing-sess',
-        sync: true,
-      })
-      expect(res.status).toBe(200)
-      const body = await res.json()
-      expect(body.status).toBe('completed')
-      expect(body.lastMessage).toBe('fresh answer')
-      expect(mockWaitForIdle).not.toHaveBeenCalled()
-    } finally {
-      nowSpy.mockRestore()
-    }
-  })
-
-  it("returns THIS turn's reply on an existing session, not the previous turn's", async () => {
-    // The turn's 'result' event clears isActive before the new assistant entry
-    // is flushed to the JSONL file. Without the pre-delivery boundary, the
-    // reader would grab the previous turn's answer and present it as this one's.
-    reviewDecisions.push('allow')
-    const oldEntry = { type: 'assistant', uuid: 'a-old', message: { role: 'assistant', content: 'old answer' } }
-    const newEntry = { type: 'assistant', uuid: 'a-new', message: { role: 'assistant', content: 'fresh answer' } }
-    let transcript = [oldEntry]
-    let reads = 0
-    mockGetTranscript.mockImplementation(async () => {
-      reads++
-      // Read 1 is the boundary capture, read 2 the first post-wait attempt —
-      // both see only the previous turn. The new reply flushes by read 3.
-      if (reads >= 3) transcript = [oldEntry, newEntry]
-      return transcript
-    })
-    mockMarkSessionActive.mockImplementation(() => mockIsSessionActive.mockReturnValue(true))
-    mockWaitForIdle.mockImplementation(async () => {
-      mockIsSessionActive.mockReturnValue(false)
-      return 'idle' as const
-    })
-    const res = await authedFetch('/x-agent/invoke', {
-      slug: TARGET_SLUG,
-      prompt: 'follow-up',
-      sessionId: 'existing-sess',
-      sync: true,
-    })
-    const body = await res.json()
-    expect(body.status).toBe('completed')
-    expect(body.lastMessage).toBe('fresh answer')
+    const res = await authedFetch('/x-agent/invoke', { slug: TARGET_SLUG, prompt: 'hello', sync: true, _callerSessionId: 'calling-session' })
+    expect(await res.json()).toEqual({ sessionId: 'new-sess-id', status: 'running', error: INVOKE_WAIT_NOTE })
+    expect(mockWaitForIdle).not.toHaveBeenCalled()
   })
 
   it('refuses to deliver when startup exceeds the delivery cutoff (existing session)', async () => {
@@ -1563,7 +1425,6 @@ describe('/invoke', () => {
         slug: TARGET_SLUG,
         prompt: 'too late',
         sessionId: 'existing-sess',
-        sync: true,
       })
       expect(res.status).toBe(504)
       expect((await res.json()).error).toMatch(/not delivered/i)
@@ -1590,7 +1451,6 @@ describe('/invoke', () => {
         slug: TARGET_SLUG,
         prompt: 'too late',
         sessionId: 'existing-sess',
-        sync: true,
       })
       expect(res.status).toBe(504)
       expect((await res.json()).error).toMatch(/not delivered/i)
@@ -1611,7 +1471,6 @@ describe('/invoke', () => {
       slug: TARGET_SLUG,
       prompt: 'hello',
       sessionId: 'existing-sess',
-      sync: true,
     })
     expect(res.status).toBe(500)
     expect((await res.json()).error).toMatch(/attaching to session stream/i)
@@ -1643,7 +1502,6 @@ describe('/invoke', () => {
       const res = await authedFetch('/x-agent/invoke', {
         slug: TARGET_SLUG,
         prompt: 'slow create',
-        sync: true,
       })
       expect(res.status).toBe(504)
       expect((await res.json()).error).toMatch(/safe to retry/i)
@@ -1662,7 +1520,6 @@ describe('/invoke', () => {
     const res = await authedFetch('/x-agent/invoke', {
       slug: TARGET_SLUG,
       prompt: 'hello',
-      sync: true,
     })
     expect(res.status).toBe(500)
     expect((await res.json()).error).toMatch(/attach/i)
@@ -1697,24 +1554,6 @@ describe('/invoke', () => {
     }
   })
 
-  it('returns running + error (200) when sync=true on existing session and waitForIdle rejects', async () => {
-    // Same graceful-degrade behavior on the existing-session path.
-    reviewDecisions.push('allow')
-    mockIsSessionActive.mockReturnValue(false)
-    mockWaitForIdle.mockRejectedValueOnce(new Error('waitForIdle: session never became active'))
-    const res = await authedFetch('/x-agent/invoke', {
-      slug: TARGET_SLUG,
-      prompt: 'follow-up',
-      sessionId: 'existing-sess',
-      sync: true,
-    })
-    expect(res.status).toBe(200)
-    const body = await res.json()
-    expect(body.sessionId).toBe('existing-sess')
-    expect(body.status).toBe('running')
-    expect(body.error).toMatch(/never became active/)
-  })
-
   it('proceeds with invoke when getSessionMetadata returns null (no metadata yet)', async () => {
     // Brand-new caller sessions may not have persisted metadata. The
     // one-hop check should treat absent metadata as "not invoked by anyone".
@@ -1739,95 +1578,6 @@ describe('/invoke', () => {
     })
     expect(res.status).toBe(200)
     expect(mockGetSessionMetadata).not.toHaveBeenCalled()
-  })
-
-  it('waits for idle and returns last message when sync=true', async () => {
-    reviewDecisions.push('allow')
-    mockGetTranscript.mockResolvedValue([
-      { type: 'user', message: { role: 'user', content: 'hello' } },
-      { type: 'assistant', message: { role: 'assistant', content: 'hi back' } },
-    ])
-    const res = await authedFetch('/x-agent/invoke', {
-      slug: TARGET_SLUG,
-      prompt: 'hello',
-      sync: true,
-    })
-    const body = await res.json()
-    expectBoundedSyncWait('new-sess-id')
-    expect(body.status).toBe('completed')
-    expect(body.lastMessage).toBe('hi back')
-  })
-
-  it('picks the last ASSISTANT message, not the trailing user/tool_result entry', async () => {
-    // Tool-using turns end with a user-typed tool_result entry, not the assistant's reply.
-    // We must walk back to the last assistant entry rather than blindly taking entries[-1].
-    reviewDecisions.push('allow')
-    mockGetTranscript.mockResolvedValue([
-      { type: 'user', message: { role: 'user', content: 'do a thing' } },
-      { type: 'assistant', message: { role: 'assistant', content: 'final answer' } },
-      { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'result data' }] } },
-    ])
-    const res = await authedFetch('/x-agent/invoke', {
-      slug: TARGET_SLUG,
-      prompt: 'do a thing',
-      sync: true,
-    })
-    const body = await res.json()
-    expect(body.lastMessage).toBe('final answer')
-  })
-
-  it('returns null lastMessage (not the prompt echo) when no assistant entry exists', async () => {
-    // Bug regression: previously returned the user prompt because we picked entries[-1]
-    // even if that entry was the user message.
-    reviewDecisions.push('allow')
-    mockGetTranscript.mockResolvedValue([
-      { type: 'user', message: { role: 'user', content: 'this should not echo back' } },
-    ])
-    const res = await authedFetch('/x-agent/invoke', {
-      slug: TARGET_SLUG,
-      prompt: 'this should not echo back',
-      sync: true,
-    })
-    const body = await res.json()
-    expect(body.status).toBe('completed')
-    expect(body.lastMessage).toBeUndefined()
-  })
-
-  it('exhausts the full retry budget when no assistant entry ever appears', async () => {
-    reviewDecisions.push('allow')
-    mockGetTranscript.mockResolvedValue([
-      { type: 'user', message: { role: 'user', content: 'still just the prompt' } },
-    ])
-    const res = await authedFetch('/x-agent/invoke', {
-      slug: TARGET_SLUG,
-      prompt: 'still just the prompt',
-      sync: true,
-    })
-    const body = await res.json()
-    expect(body.status).toBe('completed')
-    expect(body.lastMessage).toBeUndefined()
-    // One transcript read per attempt (X_AGENT_READ_RETRY_ATTEMPTS=4 above).
-    expect(mockGetTranscript).toHaveBeenCalledTimes(4)
-  })
-
-  it('stops polling as soon as an assistant entry appears', async () => {
-    reviewDecisions.push('allow')
-    mockGetTranscript
-      .mockResolvedValueOnce([{ type: 'user', message: { role: 'user', content: 'q' } }])
-      .mockResolvedValueOnce([{ type: 'user', message: { role: 'user', content: 'q' } }])
-      .mockResolvedValue([
-        { type: 'user', message: { role: 'user', content: 'q' } },
-        { type: 'assistant', message: { role: 'assistant', content: 'late answer' } },
-      ])
-    const res = await authedFetch('/x-agent/invoke', {
-      slug: TARGET_SLUG,
-      prompt: 'q',
-      sync: true,
-    })
-    const body = await res.json()
-    expect(body.status).toBe('completed')
-    expect(body.lastMessage).toBe('late answer')
-    expect(mockGetTranscript).toHaveBeenCalledTimes(3)
   })
 
   it('adds the prompt to the turn of an already-running session', async () => {

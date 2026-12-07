@@ -260,6 +260,8 @@ import { widgetRefreshService, withRefreshingFlags } from '@shared/lib/services/
 import { widgetSchemeSchema, widgetSizeSchema } from '@shared/lib/widgets/widget-schema'
 import { getSessionIdsWithUnreadMentions, getSessionIdsWithUnreadNotifications, getUnreadMentionsByAgents, getUnreadNotificationPreviewsByAgents } from '@shared/lib/services/notification-service'
 import { invokedSessionResult, INVOKE_AGENT_TOOL, type InvokedSession } from '@shared/lib/services/x-agent/invoked-session-schema'
+import { recheckWaiter, stopWaitsOf } from '@shared/lib/services/x-agent/wait-notices'
+import { sessionWaits, type AgentSessionWait } from '@shared/lib/services/session-waits'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents } from '@shared/lib/services/session-unread-service'
 import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
@@ -334,7 +336,7 @@ import * as fs from 'fs'
 import { Readable, pipeline } from 'stream'
 import pLimit from 'p-limit'
 import * as path from 'path'
-import type { ApiAgent } from '@shared/lib/types/api'
+import type { ApiAgent, ApiWaitedOnSession } from '@shared/lib/types/api'
 import type { JsonlEntry, JsonlMessageEntry, SessionInfo, SessionMetadata, SessionMetadataMap } from '@shared/lib/types/agent'
 import { listAgentIntegrationsHandler } from './agent-integration-list'
 import { toPublicWebhookTrigger } from '@shared/lib/webhook-triggers/public'
@@ -2102,6 +2104,11 @@ agents.post('/:id/open-directory', AgentAdmin(), async (c) => {
   }
 })
 
+/** The session a wait is on, as the waiter's views list it: the client names its agent. */
+function waitedOn({ id, on, createdAt }: AgentSessionWait): ApiWaitedOnSession {
+  return { ...on, waitId: id, openedAt: createdAt.toISOString() }
+}
+
 // GET /api/agents/:id/sessions - List sessions for an agent
 // ?notable=true means active/awaiting-input or unread. Its fast path intersects
 // those targeted IDs with server-visible sessions before sort_by and limit,
@@ -3027,14 +3034,18 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       }
     }
     // None of these reads needs another's answer, so none waits for another.
-    const [live, effective, pendingWake, invokingAgent, forkSource] = await Promise.all([
+    const [live, effective, pendingWake, invokingAgent, forkSource, heldWaits] = await Promise.all([
       actor.sessions.live(sessionId),
       displayDefaults(),
       getPendingWakeForSession(agentSlug, sessionId),
       // Only its name is used, which the catalog holds: its instructions are not read.
       metadata?.invokedByAgentSlug ? getAgentRecord(metadata.invokedByAgentSlug) : null,
       metadata?.forkedFromSessionId ? actor.sessions.metadata(metadata.forkedFromSessionId) : null,
+      sessionWaits.heldBy({ agentSlug, sessionId }),
     ])
+    // A callee this session waits on may have been lost while nobody looked.
+    if (heldWaits.length > 0) background(recheckWaiter(heldWaits), { name: 'agents.recheck-session-waits' })
+    const waitingOn = heldWaits.map(waitedOn)
 
     return c.json({
       id: session.id,
@@ -3074,6 +3085,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
             pendingWakeSummary: pendingWake.name ?? undefined,
           }
         : {}),
+      waitingOn,
     })
   } catch (error) {
     console.error('Failed to fetch session:', error)
@@ -3255,7 +3267,10 @@ agents.get('/:id/sessions/:sessionId/stream', AgentRead(), async (c) => {
 // POST /api/agents/:id/sessions/:sessionId/interrupt - Interrupt an active session.
 // Body `scope`: 'turn' (default) ends the current turn and leaves background
 // tasks (backgrounded Bash, background subagents, workflows) running; 'all' is
-// the full stop that kills them too.
+// the full stop that kills them too. The session's waits on agents it invoked
+// are background tasks here: a turn stop keeps them, 'all' closes them and
+// stops the callees its invokes created that nothing else waits on, each one
+// only for a user who may use its agent.
 const interruptSessionBodySchema = z.object({
   scope: z.enum(['turn', 'all']).default('turn'),
 })
@@ -3284,6 +3299,13 @@ agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
     return c.json({ error: 'Invalid interrupt scope' }, 400)
   }
   try {
+    const waiter = { agentSlug: getAgentId(c), sessionId }
+    // Before the stop: its settle then finds no wait left, so a session waiting on this one hears it finished, not paused.
+    // A failure here must not keep this session running: its stop below still goes.
+    if (body.data.scope === 'all') {
+      await stopWaitsOf(waiter, (agentSlug) => canUseAgent(c, agentSlug))
+        .catch((error) => captureException(error, { tags: { component: 'agents', operation: 'stop-waits' }, extra: { sessionId } }))
+    }
     // A turn stop that would leave only untracked background work open is a
     // full stop, without asking: there is no keep/kill choice to offer when
     // the task list is empty. A container that is not running (crashed or
@@ -3328,7 +3350,9 @@ agents.get('/:id/sessions/:sessionId/context', AgentUser(), async (c) => {
 // background task (backgrounded Bash, background subagent, workflow) by the
 // id the stream reported in background_task_started. The runtime answers on
 // the stream with the task's terminal signal, which retires it from the
-// session's task list — this route only asks.
+// session's task list — this route only asks. A wait the session holds on an
+// agent it invoked is one of its tasks: it closes, and its callee stops as on
+// a full stop, whether or not the container runs.
 const taskIdParamSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9_.:-]+$/)
 
 agents.post('/:id/sessions/:sessionId/tasks/:taskId/stop', AgentUser(), async (c) => {
@@ -3341,6 +3365,9 @@ agents.post('/:id/sessions/:sessionId/tasks/:taskId/stop', AgentUser(), async (c
   const actor = getResolvedAgent(c)
   if (!(await actor.sessions.isKnown(sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
+  }
+  if (await stopWaitsOf({ agentSlug: getAgentId(c), sessionId }, (agentSlug) => canUseAgent(c, agentSlug), taskIdParam.data)) {
+    return c.json({ success: true })
   }
 
   const info = await actor.container.status()

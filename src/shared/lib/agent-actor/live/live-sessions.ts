@@ -739,10 +739,10 @@ export class LiveSessions {
    * recovery, a new runtime turn or output that arrived meanwhile owns the
    * state from then on.
    */
-  markSending(sessionId: string): SendingMark {
+  markSending(sessionId: string, options: { keepOpenRequests?: boolean } = {}): SendingMark {
     const state = this.stateOrCreate(sessionId)
     const before = state.sendSnapshot()
-    state.markActive()
+    state.markActive(options)
     const marked = state.sendSnapshot()
     return { queued: before.wasActive, rollback: () => this.states.get(sessionId)?.sendFailed(before, marked) }
   }

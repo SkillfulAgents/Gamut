@@ -91,6 +91,11 @@ async function hostWorkFor(event: GlobalFeedEvent): Promise<void> {
     const { widgetRefreshService } = await import('@shared/lib/services/widget-refresh-service')
     widgetRefreshService.afterSessionSettled(event.agentSlug)
   }
+  // A session settled, failed, started or stopped waiting on a person: a session waiting on it may hear now.
+  if ((event.type === 'session_idle' || event.type === 'session_error' || event.type === 'session_awaiting_input' || event.type === 'session_input_provided') && typeof event.agentSlug === 'string' && typeof event.sessionId === 'string') {
+    const { afterCalleeEvent } = await import('@shared/lib/services/x-agent/wait-notices')
+    await afterCalleeEvent({ ...event, agentSlug: event.agentSlug, sessionId: event.sessionId })
+  }
   // A widget's refresh ran and its script failed: that is the agent's code, and
   // no turn is going to notice on its own. Ask the agent to fix it.
   if (event.type === 'widget_snapshot_ready' && typeof event.agentSlug === 'string' && typeof event.widgetSlug === 'string' && typeof event.error === 'string' && event.error) {

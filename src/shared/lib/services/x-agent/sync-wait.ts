@@ -57,21 +57,8 @@ const SYNC_WAIT_TIMEOUT_MS = resolveSyncWaitTimeoutMs(process.env.X_AGENT_SYNC_W
  * wait, for the same transport-cliff reason the env override can.
  */
 export function effectiveSyncWaitMs(requestedMs: number | undefined): number {
-  return resolveSyncWait(requestedMs).ms
-}
-
-/** The wait a call runs with, and whether it is the caller's own (else the configured wait). */
-export interface SyncWait {
-  ms: number
-  callerSupplied: boolean
-}
-
-/** {@link effectiveSyncWaitMs}, saying whether the caller's own wait applied. */
-export function resolveSyncWait(requestedMs: number | undefined): SyncWait {
-  if (requestedMs === undefined || Number.isNaN(requestedMs) || requestedMs <= 0) {
-    return { ms: SYNC_WAIT_TIMEOUT_MS, callerSupplied: false }
-  }
-  return { ms: Math.min(requestedMs, SYNC_WAIT_TIMEOUT_MS), callerSupplied: true }
+  if (requestedMs === undefined || Number.isNaN(requestedMs) || requestedMs <= 0) return SYNC_WAIT_TIMEOUT_MS
+  return Math.min(requestedMs, SYNC_WAIT_TIMEOUT_MS)
 }
 
 // Hard stop for delivering the prompt at all. Past this point the caller's
@@ -85,7 +72,7 @@ export const DELIVERY_CUTOFF_MS = 240_000
 export function deliveryCutoffError(): string {
   return (
     `Target agent took too long to become ready (over ${Math.round(DELIVERY_CUTOFF_MS / 1000)}s), ` +
-    'so the prompt was NOT delivered. It is safe to retry; prefer sync=false.'
+    'so the prompt was NOT delivered. It is safe to retry.'
   )
 }
 
@@ -93,7 +80,7 @@ export function lateDeliveryRevokedError(): string {
   return (
     `Target agent took too long to start the session (over ${Math.round(DELIVERY_CUTOFF_MS / 1000)}s total). ` +
     'The invocation was cancelled and any late-created session is revoked, so nothing is running — ' +
-    'it is safe to retry; prefer sync=false.'
+    'it is safe to retry.'
   )
 }
 
@@ -136,25 +123,6 @@ export async function waitForTurnWithinBudget(
   }
   const outcome = await actor.sessions.waitForIdle(sessionId, { timeoutMs: remainingMs })
   return outcome === 'idle' ? 'completed' : 'timeout'
-}
-
-/**
- * The wait as the note states it. The configured wait (every agent call) keeps
- * the agent route's wording byte for byte: rounded whole seconds, even "0s"
- * for a test override below half a second. Only a wait the caller chose itself
- * is stated in ms below a second, so it never reads "0s".
- */
-function formatWait({ ms, callerSupplied }: SyncWait): string {
-  if (callerSupplied && ms < 1000) return `${Math.max(1, Math.round(ms))}ms`
-  return `${Math.round(ms / 1000)}s`
-}
-
-export function syncWaitPromotedNote(wait: SyncWait): string {
-  return (
-    `Sync wait timed out after ${formatWait(wait)}, but the target agent is still ` +
-    'working on this prompt. Do NOT re-invoke — that would start a duplicate run. ' +
-    'Poll get_agent_session_transcript with this session_id to retrieve the result.'
-  )
 }
 
 /**

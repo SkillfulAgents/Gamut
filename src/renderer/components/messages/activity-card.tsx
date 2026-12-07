@@ -62,6 +62,8 @@ export interface ActivityAgentCall {
   state: CalledSessionState
   /** The called session; null until the call has returned it, and the row cannot open before then. */
   sessionId: string | null
+  /** The session's open wait on it: the row times it and can stop it. */
+  wait?: { id: string; openedAt: string }
 }
 
 export interface ActivityComputerUse {
@@ -291,6 +293,7 @@ export function ActivityCard({
                 call={call}
                 tracerRow={computerUseRows + subagents.length + index}
                 onOpen={onOpenAgentCall && call.sessionId ? () => onOpenAgentCall(call) : undefined}
+                onStopTask={onStopTask}
               />
             ))}
 
@@ -342,12 +345,14 @@ function formatActivityCount(count: number, singular: string, plural: string): s
   return `${count} ${count === 1 ? singular : plural}`
 }
 
-function AgentCallActivityRow({ call, tracerRow, onOpen }: {
+function AgentCallActivityRow({ call, tracerRow, onOpen, onStopTask }: {
   call: ActivityAgentCall
   tracerRow: number
   onOpen?: () => void
+  onStopTask?: (taskId: string) => Promise<void>
 }) {
   const running = call.state !== 'idle'
+  const elapsed = useElapsedTimer(call.wait?.openedAt ?? null)
   const fullText = call.prompt ? `${call.name} ${call.prompt}` : call.name
   const content = (
     <>
@@ -380,6 +385,12 @@ function AgentCallActivityRow({ call, tracerRow, onOpen }: {
           </button>
         ) : (
           <span className="flex min-w-0 flex-1 items-center gap-1" title={fullText}>{content}</span>
+        )}
+        {elapsed && (
+          <span className="shrink-0 text-muted-foreground tabular-nums">{elapsed}</span>
+        )}
+        {onStopTask && call.wait && (
+          <StopTaskButton taskId={call.wait.id} label={`Stop ${call.name}`} onStop={onStopTask} />
         )}
       </div>
     </li>

@@ -719,6 +719,8 @@ export interface DeliverRequest {
   requireStoredProvider?: boolean
   /** Cancel what the session waits on first, so the message starts a fresh turn. */
   cancelAwaiting?: boolean
+  /** Joining a running turn, the session's open asks and approvals stay open: a host notice is not an answer to them. */
+  keepOpenRequests?: boolean
   /** Hold the message while the session recovers from a runtime death; the recovery sends it. */
   coalesce?: boolean
   /** The `user_message` the session's viewers see, sent once it is known whether the message is queued. */

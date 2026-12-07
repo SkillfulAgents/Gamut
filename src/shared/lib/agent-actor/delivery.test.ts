@@ -30,6 +30,7 @@ import { AgentLocks } from './agent-locks'
 import { createFakeAgentActor, createFakeRegistry } from './testing/fake-agent-actor'
 import { deliveryFailure, startFailure } from './delivery-errors'
 import { attachLiveSessionsHarness, createStreamClient, type StreamClient } from './testing/live-sessions-harness'
+import { userInputRequestManager } from './testing/routers/request-manager'
 
 const SLUG = 'agent'
 const SESSION = 'session-1'
@@ -73,6 +74,12 @@ afterEach(() => {
 })
 
 describe('deliver', () => {
+  const askQuestion = (id: string) => {
+    client.emit({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', id, name: 'AskUserQuestion' } } })
+    client.emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: JSON.stringify({ questions: [{ question: 'Which?' }] }) } } })
+    client.emit({ type: 'stream_event', event: { type: 'content_block_stop' } })
+  }
+
   it('starts a fresh turn: attaches, marks, echoes unqueued, then sends with the read it made', async () => {
     const events = live.collect(SLUG, SESSION).events
     send().mockImplementation(async () => {
@@ -120,6 +127,31 @@ describe('deliver', () => {
     expect(events.find((event) => event.type === 'user_message')).toMatchObject({ uuid: 'm2', queued: true })
     expect(await metadata()).toMatchObject({ model: 'model-a', llmProviderId: 'conn-a' })
     expect(await metadata()).not.toHaveProperty('effort')
+  })
+
+  it('keeps the turn\'s open question when asked, as a host notice joining the turn does; a person\'s message supersedes it', async () => {
+    await delivery().attach(SESSION)
+    sessions().markActive(SESSION)
+    askQuestion('q-open')
+    const open = () => userInputRequestManager.getStoreIdsForSession(SLUG, SESSION, 'stream')
+    expect(open()).toEqual(['q-open'])
+
+    await delivery().deliver({ sessionId: SESSION, content: '[SYSTEM] Agent b (session s9) finished: completed.', keepOpenRequests: true })
+    expect(open()).toEqual(['q-open'])
+
+    await delivery().deliver({ sessionId: SESSION, content: 'never mind' })
+    expect(open()).toEqual([])
+  })
+
+  it('starts a fresh turn as any turn starts when the session is idle, a host notice included', async () => {
+    await delivery().attach(SESSION)
+    askQuestion('q-left')
+    const open = () => userInputRequestManager.getStoreIdsForSession(SLUG, SESSION, 'stream')
+    expect(sessions().isActive(SESSION)).toBe(false)
+    expect(open()).toEqual(['q-left'])
+
+    await delivery().deliver({ sessionId: SESSION, content: '[SYSTEM] Agent b (session s9) finished: completed.', keepOpenRequests: true })
+    expect(open()).toEqual([])
   })
 
   it('appends to the transcript without a turn: nothing is cancelled or marked', async () => {
@@ -610,6 +642,13 @@ describe('stop', () => {
     sessions().markInterrupted(SESSION)
     expect((await delivery().stop(SESSION, { scope: 'turn', ifActive: true })).path).toBe('skipped-idle')
     expect(client.interruptSession).not.toHaveBeenCalled()
+  })
+
+  it('names a settle to the host only for a stop that ended something', async () => {
+    await delivery().stop(SESSION, { scope: 'turn' })
+    sessions().markInterrupted(SESSION)
+    const idles = live.host.sends.filter(([name, event]) => name === 'global' && (event as { type: string }).type === 'session_idle')
+    expect(idles.map(([, event]) => (event as { outcome?: string }).outcome)).toEqual(['cancelled', undefined])
   })
 
   it('marks the session stopped locally when the container is not running', async () => {

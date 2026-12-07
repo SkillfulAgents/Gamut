@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   afterSessionSettled: vi.fn(),
   sessionStarted: vi.fn(),
   openWidgetRepairSession: vi.fn(async () => ({ started: true, sessionId: 'repair-1' })),
+  afterCalleeEvent: vi.fn(async () => {}),
 }))
 
 // The feed only hints to clients; here it reaches no one, so whatever the
@@ -19,6 +20,7 @@ vi.mock('@shared/lib/services/widget-repair-service', () => ({
 vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({
   agentIntegrationManager: { sessionStarted: mocks.sessionStarted },
 }))
+vi.mock('@shared/lib/services/x-agent/wait-notices', () => ({ afterCalleeEvent: mocks.afterCalleeEvent }))
 vi.mock('@shared/lib/notifications/notification-manager', () => ({ notificationManager: {} }))
 vi.mock('@shared/lib/analytics/server-analytics', () => ({ trackServerEvent: vi.fn() }))
 
@@ -43,6 +45,14 @@ describe('the local host port: an actor\'s feed events', () => {
     localHostPort.send('global', { type: 'session_idle', agentSlug: 'a', sessionId: 's', isActive: false })
 
     await vi.waitFor(() => expect(mocks.afterSessionSettled).toHaveBeenCalledWith('a'))
+  })
+
+  it('has the sessions waiting on a session look at it when it settles, fails, waits on a person, or has a held call decided', async () => {
+    for (const [index, type] of ['session_idle', 'session_error', 'session_awaiting_input', 'session_input_provided'].entries()) {
+      localHostPort.send('global', { type, agentSlug: 'b', sessionId: 's9' })
+      await vi.waitFor(() => expect(mocks.afterCalleeEvent).toHaveBeenCalledTimes(index + 1))
+      expect(mocks.afterCalleeEvent).toHaveBeenLastCalledWith({ type, agentSlug: 'b', sessionId: 's9' })
+    }
   })
 
   it('asks the agent to fix its widget script itself when a refresh ends with a script failure, and not after a clean one', async () => {
@@ -76,13 +86,13 @@ describe('the local host port: an actor\'s feed events', () => {
   })
 
   it('does no host work for an event that is only a hint', async () => {
-    for (const type of ['session_error', 'user_request_resolved', 'session_updated']) {
+    for (const type of ['user_request_resolved', 'session_updated']) {
       localHostPort.send('global', { type, agentSlug: 'a', sessionId: 's' })
     }
     await settle()
     await settle()
 
-    expect(mocks.publish).toHaveBeenCalledTimes(3)
+    expect(mocks.publish).toHaveBeenCalledTimes(2)
     expect(mocks.afterSessionSettled).not.toHaveBeenCalled()
     expect(mocks.sessionStarted).not.toHaveBeenCalled()
   })

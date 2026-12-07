@@ -3,15 +3,15 @@ import { useQueries } from '@tanstack/react-query'
 import { useInvocationList } from './use-invocations'
 import { useAgents } from '@renderer/hooks/use-agents'
 import { sessionQuery } from '@renderer/hooks/query-options'
-import { collectAgentCalls, currentTurnStart, findCalledAgent } from '@renderer/components/tray/agent-calls'
+import { collectAgentCalls, currentTurnStart, findCalledAgent, type AgentCallEntry } from '@renderer/components/tray/agent-calls'
 import { calledSessionState } from '@renderer/components/agents/called-agent-avatar'
 import type { ActivityAgentCall } from '@renderer/components/messages/activity-card'
-import type { ApiMessageOrBoundary, ApiSession } from '@shared/lib/types/api'
+import type { ApiAgent, ApiMessageOrBoundary, ApiSession, ApiWaitedOnSession } from '@shared/lib/types/api'
 
 /**
  * The other agents the current turn asked to work, each working for as long as
- * its own session is: an invoke_agent call returns at once unless it waited
- * (sync), so the call alone does not say whether the agent is still at it.
+ * its own session is: an invoke_agent call returns at once, so the call alone
+ * does not say whether the agent is still at it.
  */
 export function useTurnAgentCalls(messages: ApiMessageOrBoundary[] | undefined, agentSlug: string, sessionId: string, active: boolean): ActivityAgentCall[] {
   const { data: agents } = useAgents()
@@ -45,6 +45,30 @@ export function useTurnAgentCalls(messages: ApiMessageOrBoundary[] | undefined, 
     }
     return found
   }, [recent, receipts.data, start, agents])
+  return useAgentCallRows(calls, agents)
+}
+
+const NO_WAITS: ApiWaitedOnSession[] = []
+
+/**
+ * The agents a session waits on, one row each, whichever turn invoked them.
+ * The prompt is the last one the transcript shows it sent that session.
+ */
+export function useWaitedOnAgentCalls(messages: ApiMessageOrBoundary[] | undefined, agentSlug: string, waitingOn: ApiWaitedOnSession[] = NO_WAITS): Array<ActivityAgentCall & Required<Pick<ActivityAgentCall, 'wait'>>> {
+  const { data: agents } = useAgents()
+  const calls = useMemo(() => {
+    const asked = waitingOn.length > 0 ? collectAgentCalls(messages, agentSlug) : []
+    return waitingOn.map((wait): AgentCallEntry => {
+      const call = asked.find(entry => entry.sessionId === wait.sessionId && (findCalledAgent(entry.slug, agents)?.slug ?? entry.slug) === wait.agentSlug)
+      return { key: `${wait.agentSlug}:${wait.sessionId}`, toolUseId: call?.toolUseId ?? '', slug: wait.agentSlug,
+        sessionId: wait.sessionId, prompt: call?.prompt ?? '', pending: false, reportedStatus: 'running' }
+    })
+  }, [messages, agentSlug, waitingOn, agents])
+  return useAgentCallRows(calls, agents).map((row, index) => ({ ...row, wait: { id: waitingOn[index].waitId, openedAt: waitingOn[index].openedAt } }))
+}
+
+/** Each call as a row, working for as long as its session is. */
+function useAgentCallRows(calls: AgentCallEntry[], agents: ApiAgent[] | undefined): ActivityAgentCall[] {
   const sessions = useQueries({
     queries: calls.map((call) => ({
       ...sessionQuery(findCalledAgent(call.slug, agents)?.slug ?? call.slug, call.sessionId ?? ''),

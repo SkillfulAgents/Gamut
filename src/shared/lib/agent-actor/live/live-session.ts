@@ -460,7 +460,7 @@ export class LiveSession {
    * reported status would collapse to "Working…" the moment a follow-up is
    * queued (SUP-736).
    */
-  markActive(): void {
+  markActive(options: { keepOpenRequests?: boolean } = {}): void {
     const wasActive = this.isActive
     this.activityGeneration += 1
     this.isActive = true
@@ -493,7 +493,8 @@ export class LiveSession {
 
     // A queued message joins the response in progress; a new turn starts its own.
     if (!wasActive) this.response.beginStreamedText()
-    this.settleTurnBoundaryRequests('started')
+    // Kept only when joining a running turn: a fresh turn settles as any does.
+    if (!(options.keepOpenRequests && wasActive)) this.settleTurnBoundaryRequests('started')
     // queuedMidTurn: the app keeps the turn-scoped state (compaction,
     // thinking, running subagents) a real boundary would clear.
     this.ctx.emit({ type: 'session_active', isActive: true, queuedMidTurn: wasActive })
@@ -621,6 +622,8 @@ export class LiveSession {
       return
     }
 
+    // A stop with nothing running settles nothing: its idle names no outcome to the host.
+    const ran = this.isActive
     // The flag first: frames already in the pipe are the stopped turn's.
     this.isInterrupted = true
     this.stopReplacedProcess = !processKept
@@ -665,7 +668,7 @@ export class LiveSession {
     const turnOutcome = this.response.recordOutcome('cancelled')
     this.settleTurnBoundaryRequests('ended')
     this.ctx.emit({ type: 'session_idle', isActive: false, outcome: 'cancelled', turnOutcome })
-    this.publish({ type: 'session_idle', isActive: false })
+    this.publish({ type: 'session_idle', isActive: false, ...(ran && { outcome: 'cancelled' }) })
   }
 
   /** Its container is being stopped on purpose: the turn ends as stopped, but an automation's run did not finish. */
@@ -797,7 +800,7 @@ export class LiveSession {
     const turnOutcome = outcome ? this.response.recordOutcome(outcome) : undefined
     this.settleTurnBoundaryRequests('ended')
     this.ctx.emit({ type: 'session_idle', isActive: false, outcome, ...(turnOutcome && { turnOutcome }) })
-    this.publish({ type: 'session_idle', isActive: false })
+    this.publish({ type: 'session_idle', isActive: false, ...(outcome && { outcome }) })
     // A call parked on this session's own card outlives the turn: keep the
     // session awaiting, which also keeps an automation's stream from being
     // released (and the card dropped) under it.
