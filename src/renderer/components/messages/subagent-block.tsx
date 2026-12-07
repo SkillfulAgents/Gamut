@@ -259,6 +259,8 @@ export function SubagentTranscript(props: SubAgentBlockProps & {
       </div>
 
       <div className="relative flex min-h-0 flex-1 flex-col">
+        {/* A labelled, focusable scroll region, like the message list: keyboard users drive it with its scroll keys. */}
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex */}
         <div
           ref={follow.scrollRef}
           className="min-h-0 flex-1 overflow-auto px-4 pb-4"
@@ -271,6 +273,9 @@ export function SubagentTranscript(props: SubAgentBlockProps & {
           onTouchCancel={follow.handleTouchEnd}
           onPointerDown={follow.handlePointerDown}
           onKeyDown={follow.handleScrollKey}
+          role="region"
+          aria-label="Subagent transcript"
+          tabIndex={0}
           data-testid="subagent-transcript-scroller"
         >
           <div ref={follow.contentRef}>
