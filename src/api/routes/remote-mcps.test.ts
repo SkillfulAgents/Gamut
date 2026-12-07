@@ -449,13 +449,13 @@ describe('discoverTools (via POST /)', () => {
     const notifCall = mockFetch.mock.calls[1]
     const notifBody = JSON.parse(notifCall[1].body)
     expect(notifBody.method).toBe('notifications/initialized')
-    expect(notifCall[1].headers['Mcp-Session-Id']).toBe('sess-abc')
+    expect(new Headers(notifCall[1].headers).get('Mcp-Session-Id')).toBe('sess-abc')
 
     // Call 3: tools/list
     const toolsCall = mockFetch.mock.calls[2]
     const toolsBody = JSON.parse(toolsCall[1].body)
     expect(toolsBody.method).toBe('tools/list')
-    expect(toolsCall[1].headers['Mcp-Session-Id']).toBe('sess-abc')
+    expect(new Headers(toolsCall[1].headers).get('Mcp-Session-Id')).toBe('sess-abc')
   })
 
   it('sends bearer token in Authorization header when provided', async () => {
@@ -500,8 +500,8 @@ describe('discoverTools (via POST /)', () => {
     })
 
     // Verify bearer token was sent
-    const initHeaders = mockFetch.mock.calls[0][1].headers
-    expect(initHeaders['Authorization']).toBe('Bearer my-secret-bearer-token')
+    const initHeaders = new Headers(mockFetch.mock.calls[0][1].headers)
+    expect(initHeaders.get('Authorization')).toBe('Bearer my-secret-bearer-token')
   })
 
   it('returns 502 when initialize call fails', async () => {
