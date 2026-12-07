@@ -51,13 +51,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   let stopping = false
   let flushChanges = async () => {}
   let saveAll = async () => ({ stored: 0, removed: 0 })
-  // Runs `work` once the save that is running has ended, with no save beside it.
-  let inSaveTurn = (work) => work()
   let stopWatching = () => {}
-  // Set when this start restored the workspace from a pack: once the agent is launched, the pack's
-  // files are checked against the store (checkPack), and `packCheck` says what that found.
-  let restoredFromPack = false
-  let packCheck = null
   // path -> what the store holds there, as this container restored or last saved it
   // (workspace-scan.mjs seen*), with the `version` of its object when the store said it.
   const saved = new Map()
@@ -207,7 +201,6 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     }, START_PARALLEL)
     const fromStore = [...files, ...entries.filter((entry) => !entry.packed)].filter((file) => !left.has(file.path))
     const missing = await restore(fromStore)
-    restoredFromPack = true
     return { unpacked: unpacked.length, fromStore: fromStore.length - missing.length, cold: leave.length, missing, firstError }
   }
 
@@ -245,25 +238,6 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     await sealed.body?.cancel()
     if (!sealed.ok) throw new Error(`sealing the pack: ${sealed.status}`)
     console.log(`[cf-workspace-server] packed ${entries.length} entries as ${generation}`)
-  }
-
-  /**
-   * Compares the entries a pack restored with the store's listing, in a turn of the saves. They
-   * should match: a difference is reported, and the store stays what the workspace is.
-   */
-  async function checkPack() {
-    const stored = new Map()
-    for (const object of await listSaved()) stored.set(object.key.endsWith('/') ? object.key.slice(0, -1) : object.key, object.version)
-    const differences = []
-    for (const [key, version] of stored) {
-      if (EXCLUDED.has(key.split('/')[0])) continue
-      const entry = saved.get(key)
-      if (!entry) differences.push({ key, found: 'only in the store' })
-      else if (entry.version && entry.version !== version) differences.push({ key, found: 'another version in the store' })
-    }
-    for (const [key, entry] of saved) if (entry.version && !stored.has(key)) differences.push({ key, found: 'not in the store' })
-    packCheck = { checked: stored.size, differences: differences.length, sample: differences.slice(0, 20) }
-    if (differences.length) console.error(`[cf-workspace-server] the restored pack differs from the store at ${differences.length} paths:`, JSON.stringify(differences.slice(0, 20)))
   }
 
   // A cold file's object is the one at its path: a folder there has a key of its own.
@@ -304,6 +278,9 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
         Object.assign(request, { body: Readable.toWeb(Readable.from(hashing(stream, sent))), duplex: 'half' })
       }
     }
+    // The version this container restored or last saved here, so the store can tell when R2 holds another.
+    const known = saved.get(rel)
+    if (known?.version && known.kind === entry.kind) request.headers['x-expected-version'] = known.version
     const response = await fetch(place(rel, entry), { method: 'PUT', ...request })
     await response.body?.cancel()
     if (response.status === 409) {
@@ -649,11 +626,6 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     }
     // The whole workspace, after the batch that is being saved: a change no event named is saved
     // too. It fails while a change is still not saved, so that no stop follows it.
-    inSaveTurn = (work) => {
-      const turn = saving.then(work)
-      saving = turn.catch(() => {})
-      return turn
-    }
     saveAll = () => {
       const all = saving.then(() => saveFully(['']).catch((error) => {
         for (const rel of error.unsaved ?? []) mark(rel)
@@ -698,7 +670,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     return path.join(WORKSPACE, rel)
   }
 
-  /** The server's requests: /state, /list, /restore, /restore-pack, /pack-check, /save, /launch and /append. */
+  /** The server's requests: /state, /list, /restore, /restore-pack, /save, /launch and /append. */
   async function handle(req, res) {
     const route = `${req.method} ${new URL(req.url, 'http://local').pathname}`
     try {
@@ -729,8 +701,6 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
         return json(res, { summary: `unpacked ${unpacked} entries; restored ${fromStore} from the store; kept ${kept} in the store`, ...(firstError ? { firstError } : {}) })
       }
 
-      if (route === 'GET /pack-check') return json(res, packCheck)
-
       // Before launch, /workspace is not (yet) the agent's: saving it could replace a good one.
       if (route === 'POST /save') {
         if (!agent) return end(res, 409, 'the agent has not been launched')
@@ -752,9 +722,6 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
               .finally(() => exit(code ?? 1))
           })
           flushChanges = saveChanges()
-          if (restoredFromPack) {
-            inSaveTurn(checkPack).catch((error) => console.error('[cf-workspace-server] checking the pack against the store failed:', error))
-          }
         }
         return end(res, 200, 'launched')
       }

@@ -212,6 +212,14 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
     await agentObject().holdChange({ key, version: null, staged: null })
     return new Response(null, { status: 204 })
   }
+  // The container names the version it restored or last saved at the path. R2 holding another one
+  // means the start restored an old copy, which this save now replaces: reported, as nothing else
+  // compares the restored workspace with R2.
+  const expected = held ? '' : header('x-expected-version')
+  if (expected) {
+    const found = await workspace.versionAt(key)
+    if (found !== expected) await agentObject().reportStaleSave(key, expected, found)
+  }
   // A held entry is staged, then put in place by a pending job once the container has exited.
   const store = (file: WorkspaceFile, body: ReadableStream<Uint8Array> | null) => (held ? workspace.stage(file, body) : workspace.save(file, body))
   // `stored`: the staged object of a held entry, or else the version R2 gave the saved one.
@@ -606,6 +614,12 @@ export class AgentDurableObject extends DurableObject<Env> {
   async storedRead(rel: string, range?: ByteRange): Promise<{ size: number; stream: ReadableStream<Uint8Array> } | null> {
     await this.settlePendingJobs()
     return this.workspace.read(rel, range)
+  }
+
+  /** A save of the container's found another version in R2 than the one the container had at the path. */
+  reportStaleSave(key: string, expected: string, found: string | null): void {
+    console.error(`[AgentDurableObject ${this.agentName()}] saving ${key} replaces version ${found ?? '(none)'} in R2, not the ${expected} this container restored or saved`)
+    captureException(new Error('A save replaced a version in R2 that the container never had'), { tags: { component: 'agent-object', operation: 'stale-save' }, extra: { agent: this.agentName(), key, expected, found } })
   }
 
   /** False when the agent is running: the write has to go to its container. */
