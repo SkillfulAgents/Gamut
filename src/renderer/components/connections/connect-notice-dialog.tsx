@@ -25,7 +25,7 @@ export function useConnectNotice() {
   const [asked, setAsked] = useState<{ notice: ShownConnectNotice; start: () => void; open: boolean } | null>(null)
 
   const beforeLogin = useCallback((toolkit: string | undefined, start: () => void): boolean => {
-    const notice = toolkit ? getConnectNotice({ toolkit }) : null
+    const notice = toolkit ? getConnectNotice(toolkit) : null
     if (!notice) {
       start()
       return false

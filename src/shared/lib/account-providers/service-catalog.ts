@@ -80,8 +80,7 @@ export interface ConnectNotice {
 
 export const GAMUT_PRIVACY_POLICY_URL = 'https://www.gamut.so/pages/privacy-policy'
 
-// What every Google notice shares. The demo video sent for Google's review
-// shows this exact wording, so changing a word here changes what was reviewed.
+// What every Google notice shares.
 const GOOGLE_LINKS: readonly NoticeLink[] = [
   { text: 'Privacy policy', href: GAMUT_PRIVACY_POLICY_URL },
   { text: 'How to disconnect and delete your data', href: 'https://www.gamut.so/docs/connections/google-data' },
@@ -125,8 +124,7 @@ function genericGoogleAccess(serviceName: string): string {
  * general ones: say that the connection uses YouTube API Services, that
  * continuing agrees to the YouTube Terms of Service, link Google's privacy
  * policy (III.A.1, III.A.2), and say how to revoke access from Google's
- * security settings (III.D.2). No deadline for deleting stored data is stated:
- * none is shipped.
+ * security settings (III.D.2).
  */
 const YOUTUBE_TERMS: readonly NoticePart[] = [
   'This connection uses YouTube API Services. By continuing, you agree to the ',
@@ -141,9 +139,8 @@ const YOUTUBE_TERMS: readonly NoticePart[] = [
 ]
 
 export const SUPPORTED_PROVIDERS: Provider[] = [
-  // Google Workspace. Each notice's access sentence covers the permissions its
-  // login asks for: Sheets, Docs and Slides ask for all of Drive, and Gmail also
-  // asks for settings, contacts and profile details.
+  // Google Workspace. Each notice's access sentence must cover the permissions
+  // that service's login asks for.
   {
     slug: 'gmail',
     displayName: 'Gmail',
@@ -153,7 +150,7 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     composioSlug: 'gmail',
     nangoSlug: 'google-mail',
     connectNotice: googleConnectNotice(
-      'Gamut will be able to read, send, change and delete your email, change Gmail settings such as filters and signatures, and see your contacts and Google profile details, so your agents can do things like summarize your inbox or draft a reply.',
+      'Gamut will be able to read, send and change your email and move it to trash, and change Gmail settings such as filters and signatures, so your agents can do things like summarize your inbox or draft a reply.',
     ),
   },
   {
@@ -189,7 +186,7 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     composioSlug: 'googlesheets',
     nangoSlug: 'google-sheets',
     connectNotice: googleConnectNotice(
-      'Gamut will be able to see, create, change and delete your spreadsheets and all other files in your Google Drive, so your agents can do things like analyze a spreadsheet or add new rows.',
+      'Gamut will be able to see, create, change and delete your spreadsheets, so your agents can do things like analyze a spreadsheet or add new rows.',
     ),
   },
   {
@@ -201,7 +198,7 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     composioSlug: 'googledocs',
     nangoSlug: 'google-docs',
     connectNotice: googleConnectNotice(
-      'Gamut will be able to see, create, change and delete your documents and all other files in your Google Drive, so your agents can do things like summarize a document or write a first draft.',
+      'Gamut will be able to see, create, change and delete your documents, so your agents can do things like summarize a document or write a first draft.',
     ),
   },
   {
