@@ -1,4 +1,5 @@
-import type { Query, QueryClient, QueryKey } from '@tanstack/react-query'
+import { hashKey, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query'
+import { writeSnapshotPatch } from './query-snapshot'
 import type { ApiAgent, ApiAgentWidget, ApiSession } from '@shared/lib/types/api'
 import type { ArtifactInfo } from '@renderer/hooks/use-artifacts'
 import type { AgentAvatar } from '@shared/lib/types/agent-avatar'
@@ -341,30 +342,28 @@ function patchSessionWithAliases(
   update: (session: ApiSession) => ApiSession,
 ): boolean {
   let changed = false
-  // Returning undefined skips the cache write. Even writing identical data marks
-  // it fresh, which can cancel the full-list refresh when a fork opens and clears its unread dot.
-  const applyUpdate = (session: ApiSession | undefined): ApiSession | undefined => {
-    if (!session) return undefined
-    const next = update(session)
-    if (next === session) return undefined
+  const cache = queryClient.getQueryCache()
+  for (const query of cache.findAll({ predicate: (q) => isAgentSessionListKey(q.queryKey, aliases) })) {
+    const sessions = query.state.data as ApiSession[] | undefined
+    if (!Array.isArray(sessions)) continue
+    const index = sessions.findIndex((session) => session?.id === sessionId)
+    if (index < 0) continue
+    const next = update(sessions[index])
+    if (next === sessions[index]) continue
+    const rows = sessions.slice()
+    rows[index] = next
+    writeSnapshotPatch(queryClient, query, rows)
     changed = true
-    return next
   }
-  queryClient.setQueriesData<ApiSession[]>(
-    { predicate: (query) => isAgentSessionListKey(query.queryKey, aliases) },
-    (sessions) => {
-      if (!Array.isArray(sessions)) return undefined
-      const index = sessions.findIndex((session) => session?.id === sessionId)
-      const next = applyUpdate(sessions[index])
-      if (!next) return undefined
-      const rows = sessions.slice()
-      rows[index] = next
-      return rows
-    },
-  )
   // The detail entry's exact keys are known — no cache walk needed.
   for (const alias of aliases) {
-    queryClient.setQueryData<ApiSession>(['session', sessionId, alias], applyUpdate)
+    const query = cache.get(hashKey(['session', sessionId, alias]))
+    const session = query?.state.data as ApiSession | undefined
+    if (!query || !session) continue
+    const next = update(session)
+    if (next === session) continue
+    writeSnapshotPatch(queryClient, query, next)
+    changed = true
   }
   return changed
 }

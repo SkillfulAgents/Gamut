@@ -1,4 +1,5 @@
 import { invalidatePendingUserRequests } from '@renderer/lib/pending-request-cache'
+import { invalidateSnapshot } from '@renderer/lib/query-snapshot'
 import { readPlatformNotifications } from '@renderer/lib/platform-notification-read-cache'
 import { notificationChangeSchema } from '@shared/lib/notifications/notification-change-schema'
 import { readNotifications, noteNotificationChange, invalidateNotificationCaches, notificationClientId } from '@renderer/lib/notification-read-cache'
@@ -727,9 +728,8 @@ export function GlobalNotificationHandler() {
           }
 
           case 'session_updated': {
-            // Session-level state changed outside a session stream (e.g. a
-            // pending wake was created/cancelled/fired) — refresh session
-            // lists so sidebar badges and the resume banner stay current.
+            // A pending wake can be created, cancelled or fired while viewing
+            // another session. Update the sidebar and any cached session detail.
             const agentSlug = data.agentSlug as string | undefined
             const sessionId = data.sessionId as string | undefined
             if (agentSlug) {
@@ -738,7 +738,7 @@ export function GlobalNotificationHandler() {
               queryClient.invalidateQueries({ queryKey: ['sessions'] })
             }
             if (sessionId) {
-              queryClient.invalidateQueries({ queryKey: ['session', sessionId] })
+              void invalidateSnapshot(queryClient, ['session', sessionId])
             }
             // Todo cards show a pending wake as waiting.
             confirmations.invalidate(TODOS_QUERY_KEY)
