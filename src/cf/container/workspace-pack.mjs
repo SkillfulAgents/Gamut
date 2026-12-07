@@ -186,6 +186,10 @@ export async function unpack(body, workspace, skip, stallMs = PACK_STALL_MS) {
     } catch (error) {
       // The pipeline says only that a stream closed early; tar's exit says whether tar or the download stopped.
       const code = await exited
+      // tar stops at the archive's end marker and closes its input while the zeros padding the pack after
+      // it may still be arriving: the pipeline then fails, but the archive was read whole. A pack cut
+      // between two entries also ends tar with 0; restoreFromPack then finds the entries missing.
+      if (code === 0) return
       throw new Error(`unpacking stopped after ${received} bytes of the pack (${error.message}); tar exited with ${code}${stderr ? `: ${stderr.slice(0, 500)}` : ''}`, { cause: error })
     }
     const code = await exited

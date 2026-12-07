@@ -1,8 +1,13 @@
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { zstdCompressSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
-import { packDownload } from './workspace-pack.mjs'
+import { packDownload, unpack } from './workspace-pack.mjs'
 
 /** A store holding `bytes` at one URL that answers ranges, and what it was asked. */
-function rangedStore(bytes: Uint8Array, { ranges = true } = {}) {
+function rangedStore(bytes: Uint8Array<ArrayBuffer>, { ranges = true } = {}) {
   let open = 0
   const seen = { requests: 0, mostAtOnce: 0, aborted: 0 }
   const fetch = async (_url: string, init: { headers: { range: string }; signal: AbortSignal }) => {
@@ -65,5 +70,30 @@ describe('packDownload', () => {
       init.headers.range.startsWith('bytes=128-') ? new Response('the store is away', { status: 503 }) : store.fetch(url, init as never)) as unknown as typeof fetch
 
     await expect(read(packDownload('http://workspace.internal/pack/p.tar.zst', failing, { partBytes: 64, atOnce: 4 }))).rejects.toThrow('reading the pack: 503')
+  })
+})
+
+describe('unpack', () => {
+  it('takes a pack whose tar ends before the stream does: tar closes its input at the end marker, with padding still to come', async () => {
+    const src = mkdtempSync(join(tmpdir(), 'pack-src-'))
+    writeFileSync(join(src, 'notes.md'), '# Notes')
+    const tar = spawnSync('tar', ['-c', '-f', '-', '-C', src, '--format=posix', 'notes.md']).stdout
+    // Zeros after the archive, more than tar reads past its end marker: writing them meets a closed input.
+    const pack = zstdCompressSync(Buffer.concat([tar, Buffer.alloc(4 * 1024 ** 2)]))
+    const out = mkdtempSync(join(tmpdir(), 'pack-out-'))
+
+    await unpack(new Response(pack).body, out, [])
+
+    expect(readFileSync(join(out, 'notes.md'), 'utf8')).toBe('# Notes')
+  })
+
+  it('fails when the pack is cut inside an entry: tar does not end with 0', async () => {
+    const src = mkdtempSync(join(tmpdir(), 'pack-src-'))
+    writeFileSync(join(src, 'report.bin'), Buffer.alloc(64 * 1024, 7))
+    const tar = spawnSync('tar', ['-c', '-f', '-', '-C', src, '--format=posix', 'report.bin']).stdout
+    const pack = zstdCompressSync(tar.subarray(0, 20 * 1024))
+    const out = mkdtempSync(join(tmpdir(), 'pack-out-'))
+
+    await expect(unpack(new Response(pack).body, out, [])).rejects.toThrow(/tar exited with [1-9]/)
   })
 })
