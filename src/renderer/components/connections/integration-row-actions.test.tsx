@@ -107,3 +107,31 @@ describe('IntegrationRowActions — delete account flow', () => {
     expect(agentAccountCalls.length).toBeGreaterThanOrEqual(2)
   })
 })
+
+describe('IntegrationRowActions: YouTube sessions after a delete (SUP-1877)', () => {
+  beforeEach(() => {
+    mockApiFetch.mockReset()
+    mockApiFetch.mockResolvedValue(jsonResponse({ accounts: [] }))
+  })
+
+  it('the delete confirmation says what happens to the sessions that used the account', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<IntegrationRowActions type="oauth" id="yt-1" name="My channel" toolkit="youtube" />)
+
+    await user.click(screen.getByTestId('integration-row-actions-delete-oauth-yt-1'))
+
+    expect(await screen.findByTestId('integration-row-actions-delete-retention-notice')).toHaveTextContent(
+      "Sessions that used this YouTube account will be deleted after 7 days without activity, as YouTube's policies require.",
+    )
+  })
+
+  it('says nothing extra for a toolkit without a rule', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<IntegrationRowActions type="oauth" id="acc-1" name="My GitHub Account" toolkit="github" />)
+
+    await user.click(screen.getByTestId('integration-row-actions-delete-oauth-acc-1'))
+
+    await screen.findByText(/permanently deletes/)
+    expect(screen.queryByTestId('integration-row-actions-delete-retention-notice')).not.toBeInTheDocument()
+  })
+})

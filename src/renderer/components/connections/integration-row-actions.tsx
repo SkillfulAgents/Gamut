@@ -38,6 +38,7 @@ import { useLoginWindow } from '@renderer/hooks/use-login-window'
 import { useQueryClient } from '@tanstack/react-query'
 import { LoginButton } from './login-button'
 import { getProvider } from '@shared/lib/account-providers/service-catalog'
+import { providerDataDisconnectNotice } from '@shared/lib/provider-data-retention/rules'
 
 export interface IntegrationRowActionsProps {
   type: 'oauth' | 'mcp'
@@ -216,6 +217,9 @@ export function IntegrationRowActions({ type, id, name, toolkit, mcpTools, accou
   }
 
   const connectionNoun = type === 'oauth' ? 'API connection' : 'MCP server'
+  // YouTube and the like: deleting the account is the disconnect that starts
+  // the after-disconnect rule, so say what happens to its sessions (SUP-1877).
+  const retentionNotice = type === 'oauth' ? providerDataDisconnectNotice(toolkit) : undefined
   const mcpActionPending =
     testMcpConnection.isPending ||
     discoverMcpTools.isPending ||
@@ -386,6 +390,11 @@ export function IntegrationRowActions({ type, id, name, toolkit, mcpTools, accou
               This permanently deletes &quot;{name}&quot; and revokes access for every agent using it.
               This action cannot be undone.
             </AlertDialogDescription>
+            {retentionNotice && (
+              <p className="text-sm text-muted-foreground" data-testid="integration-row-actions-delete-retention-notice">
+                {retentionNotice}
+              </p>
+            )}
           </AlertDialogHeader>
           {actionError && (
             <p className="text-xs text-destructive" role="alert">{actionError}</p>

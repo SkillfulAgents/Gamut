@@ -91,3 +91,15 @@ export function withProviderDataRead(
   const copy = Object.fromEntries(Object.entries(providerData ?? {}).map(([slug, read]) => [slug, { ...read, accountIds: [...read.accountIds] }]))
   return { ...copy, [toolkitSlug]: { accountIds: [...accountIds, accountId] } }
 }
+
+/**
+ * The plain sentence shown in the confirmation before a person deletes an
+ * account of `toolkitSlug` (the disconnect the after-disconnect rule answers);
+ * undefined for a toolkit with no rule. It speaks of the sessions that used
+ * the account only: the rule touches no other.
+ */
+export function providerDataDisconnectNotice(toolkitSlug: string | undefined): string | undefined {
+  const rule = toolkitSlug ? providerDataRetentionRule(toolkitSlug) : undefined
+  if (!rule) return undefined
+  return `Sessions that used this ${rule.displayName} account will be deleted after ${rule.afterDisconnectDays} days without activity, as ${rule.displayName}'s policies require.`
+}

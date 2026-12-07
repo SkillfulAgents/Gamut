@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { hasRuledProviderData, providerDataRetentionRule, sessionMaxInactiveDays, withProviderDataRead } from './rules'
+import { hasRuledProviderData, providerDataDisconnectNotice, providerDataRetentionRule, sessionMaxInactiveDays, withProviderDataRead } from './rules'
 
 describe('provider data retention rules', () => {
   it('has the YouTube rule: 30 days while connected, 7 after a disconnect', () => {
@@ -46,5 +46,18 @@ describe('withProviderDataRead', () => {
     expect(withProviderDataRead(first!, 'youtube', 'yt-1')).toBeNull()
     expect(withProviderDataRead(first!, 'youtube', 'yt-2')).toEqual({ youtube: { accountIds: ['yt-1', 'yt-2'] } })
     expect(first).toEqual({ youtube: { accountIds: ['yt-1'] } })
+  })
+})
+
+describe('providerDataDisconnectNotice', () => {
+  it('says what deleting a YouTube account does to the sessions that used it', () => {
+    expect(providerDataDisconnectNotice('youtube')).toBe(
+      "Sessions that used this YouTube account will be deleted after 7 days without activity, as YouTube's policies require.",
+    )
+  })
+
+  it('has nothing to say for a toolkit without a rule, or none', () => {
+    expect(providerDataDisconnectNotice('github')).toBeUndefined()
+    expect(providerDataDisconnectNotice(undefined)).toBeUndefined()
   })
 })
