@@ -12,8 +12,8 @@ import { ServiceIcon } from '@renderer/components/ui/service-icon'
 import { getConnectNotice, type ShownConnectNotice } from '@renderer/lib/connect-notice'
 
 /**
- * For whatever starts a connected-account login (`LoginButton`, the status
- * badge's Reconnect, an install arrival): `beforeLogin(toolkit, start)` runs
+ * For a button that starts a connected-account login (`LoginButton`, the
+ * status badge's Reconnect): `beforeLogin(toolkit, start)` runs
  * `start` at once when the service's catalog entry has no connect notice.
  * When it has one, it returns true and opens `dialog`, which the caller
  * renders; `start` then runs only from Agree, inside that click, so a window

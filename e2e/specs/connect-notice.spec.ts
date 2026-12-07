@@ -31,6 +31,9 @@ test('a Google login opens only from the notice\'s Agree button', async ({ page,
   for (const dismiss of dismissals) {
     await connect.click()
     await expect(notice).toBeVisible()
+    // Radix makes a dialog opened over another the top layer a render after it
+    // appears; until then Escape and outside clicks still belong to the directory.
+    await expect(notice).toHaveCSS('pointer-events', 'auto')
     await dismiss()
     await expect(notice).toBeHidden()
     await expect(directory).toBeVisible()

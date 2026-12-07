@@ -1,9 +1,7 @@
 // @vitest-environment jsdom
 import { StrictMode } from 'react'
-import { render, renderHook, screen, waitFor } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { SUPPORTED_PROVIDERS } from '@shared/lib/account-providers/service-catalog'
 import { useConnectionArrival } from './use-connection-arrival'
 
 const router = vi.hoisted(() => ({ navigate: vi.fn(), search: {} as Record<string, string> }))
@@ -16,11 +14,6 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@renderer/hooks/use-connected-accounts', () => ({
   useInitiateConnection: () => ({ mutateAsync: mockInitiate }),
 }))
-
-// The hook has no button, so the screen that calls it renders its notice.
-function Screen() {
-  return <>{useConnectionArrival()}</>
-}
 
 describe('useConnectionArrival (Shopify handoff to Connections)', () => {
   const SHOP = 'gamut-dev.myshopify.com'
@@ -59,24 +52,5 @@ describe('useConnectionArrival (Shopify handoff to Connections)', () => {
     const { search, replace } = router.navigate.mock.calls[1][0]
     expect(search({ connectionView: 'logs' })).toEqual({ detail: 'account-shop-acc', connectionView: undefined })
     expect(replace).toBe(true)
-  })
-
-  // No Google service arrives this way today; one that does must not skip the notice.
-  it('holds an arriving Google grant until the person agrees', async () => {
-    const gmail = SUPPORTED_PROVIDERS.find((provider) => provider.slug === 'gmail')!
-    gmail.arrivalParam = 'mailbox'
-    try {
-      router.search = { mailbox: 'ada@example.com' }
-      mockInitiate.mockResolvedValue({ redirectUrl: 'https://login.test' })
-      render(<Screen />, { wrapper: StrictMode })
-      await screen.findByRole('dialog', { name: 'Connect Gmail' })
-      expect(mockInitiate).not.toHaveBeenCalled()
-
-      await userEvent.click(screen.getByRole('button', { name: 'Agree and continue to Google' }))
-      await waitFor(() => expect(assign).toHaveBeenCalledWith('https://login.test'))
-      expect(mockInitiate).toHaveBeenCalledTimes(1)
-    } finally {
-      delete gmail.arrivalParam
-    }
   })
 })

@@ -24,6 +24,7 @@ export type LoginButtonProps = ButtonHTMLAttributes<HTMLButtonElement> &
      * The catalog service a click logs into; leave out for any other login (an
      * MCP server, the platform). When its catalog entry has a connect notice
      * (Google's), a click opens the notice and `onClick` runs from its Agree.
+     * A button for such a service must pass it: without it, no notice shows.
      */
     toolkit?: string
   }

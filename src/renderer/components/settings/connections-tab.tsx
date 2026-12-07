@@ -23,17 +23,7 @@ import { ActivitySparkChart, ActivitySparkChartSkeleton } from '@renderer/compon
 import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 export function ConnectionsTab() {
-  // Above the tab's own screens, so an arrival's connect notice shows on any of them.
-  const arrivalConnectNotice = useConnectionArrival()
-  return (
-    <>
-      <ConnectionsTabScreen />
-      {arrivalConnectNotice}
-    </>
-  )
-}
-
-function ConnectionsTabScreen() {
+  useConnectionArrival()
   const { data: settings } = useUserSettings()
   const updateSettings = useUpdateUserSettings()
   const { data: accountsData, isLoading: isLoadingAccounts } = useConnectedAccounts()

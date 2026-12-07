@@ -10,10 +10,9 @@ const links = (parts: readonly NoticePart[]) => parts.flatMap((part) => (typeof 
 const EVERY_TOOLKIT = [...SUPPORTED_PROVIDERS.map(({ slug }) => slug), 'not_in_catalog']
 
 /**
- * The exact words each notice shows, as shipped in SUP-1891 and SUP-1916 and
- * filmed in the demo video sent for Google's review. A service missing here
- * shows no notice. Change a line only together with what the login asks for,
- * and know that it changes what Google reviewed.
+ * The exact words each notice shows (SUP-1891, SUP-1916), pinned so a change
+ * to what people are told is deliberate and reviewed against the permissions
+ * the login asks for. A service missing here shows no notice.
  */
 const SHIPPED_NOTICES = new Map<string, { name: string; iconSlug: string; access: string }>([
   ['gmail', { name: 'Gmail', iconSlug: 'gmail', access: 'Gamut will be able to read, send and change your email and move it to trash, and change Gmail settings such as filters and signatures, so your agents can do things like summarize your inbox or draft a reply. Gamut also sees the email address of the Google account you choose.' }],
@@ -71,6 +70,14 @@ describe('getConnectNotice', () => {
     // And Google's notice only where the login really is Google's.
     const signsInWithGoogle = SUPPORTED_PROVIDERS.filter((provider) => provider.connectNotice?.signInWith === 'Google')
     expect(signsInWithGoogle.map(({ slug }) => slug)).toEqual(SUPPORTED_PROVIDERS.filter(callsGoogle).map(({ slug }) => slug))
+  })
+
+  // An arrival starts its grant with no click, so there is no button to show
+  // the notice. A service with a notice must not arrive that way until the
+  // arrival screen shows the notice itself.
+  it('lets no service with a notice start its login from an install arrival', () => {
+    const arriving = SUPPORTED_PROVIDERS.filter((provider) => provider.arrivalParam && provider.connectNotice)
+    expect(arriving.map(({ slug }) => slug)).toEqual([])
   })
 
   it('names each service by its catalog name in the generic wording', () => {

@@ -78,7 +78,7 @@ export interface ConnectNotice {
   links: readonly NoticeLink[]
 }
 
-export const GAMUT_PRIVACY_POLICY_URL = 'https://www.gamut.so/pages/privacy-policy'
+const GAMUT_PRIVACY_POLICY_URL = 'https://www.gamut.so/pages/privacy-policy'
 
 // What every Google notice shares.
 const GOOGLE_LINKS: readonly NoticeLink[] = [

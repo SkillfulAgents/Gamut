@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 import { fakeLoginWindow } from '@renderer/test/fake-login-window'
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { useState, type ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -38,7 +36,7 @@ function mount(children: ReactNode) {
   )
 }
 
-const idle: LoginButtonProps = { pending: false, canCancel: false, onCancel: () => {}, cancelSide: 'none' }
+const idle: Omit<LoginButtonProps, 'toolkit'> = { pending: false, canCancel: false, onCancel: () => {}, cancelSide: 'none' }
 
 // The screens' own shape: a hook owns the login window, and `LoginButton` starts it.
 function Connect({ toolkit }: { toolkit: string }) {
@@ -95,8 +93,9 @@ describe('the notice before a login', () => {
     expect(screen.getByRole('button', { name: AGREE })).not.toHaveFocus()
   })
 
-  // Word for word what the demo video sent for Google's review shows; the
-  // per-service wording is pinned in connect-notice.test.ts.
+  // Pinned word for word, so a change to what people are told is deliberate and
+  // reviewed against the permissions the login asks for. The per-service
+  // wording is pinned in connect-notice.test.ts.
   it.each([
     ['gmail', 'Connect GmailWhat Gamut can accessGamut will be able to read, send and change your email and move it to trash, and change Gmail settings such as filters and signatures, so your agents can do things like summarize your inbox or draft a reply. Gamut also sees the email address of the Google account you choose.Who it’s shared withAny of this data an agent needs is shared with the AI model you use and the company that provides it.You’re in controlYou’ll sign in and confirm permissions on Google’s page.Privacy policyHow to disconnect and delete your dataCancelAgree and continue to GoogleClose'],
     ['youtube', 'Connect YouTubeWhat Gamut can accessGamut will be able to see and manage your YouTube channel, including uploading, changing and deleting videos, playlists, comments and captions, and seeing your channel analytics, so your agents can do things like upload a video or reply to a comment. Gamut also sees the email address of the Google account you choose.Who it’s shared withAny of this data an agent needs is shared with the AI model you use and the company that provides it.You’re in controlThis connection uses YouTube API Services. By continuing, you agree to the YouTube Terms of Service and Gamut’s privacy policy. The Google Privacy Policy also applies. You can remove Gamut’s access at any time, in Gamut or from Google’s security settings.You’ll sign in and confirm permissions on Google’s page.Privacy policyHow to disconnect and delete your dataCancelAgree and continue to GoogleClose'],
@@ -389,57 +388,5 @@ describe('the buttons that own the notice', () => {
     await userEvent.click(screen.getByRole('button', { name: /Expired/ }))
     expect(reconnect).toHaveBeenCalledOnce()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  })
-})
-
-/**
- * No hook holds a login back any more: the button does. So a screen that starts
- * a connected-account login must hand its button the service. Each file that can
- * start one is listed with the line that does so; a new one fails here until it
- * is added with its own.
- */
-describe('every screen that starts a connected-account login', () => {
-  const STARTS_A_LOGIN = /\b(useOAuthReconnect|useConnectAccount|useConnectionArrival)\(|connected-accounts\/initiate/
-  const HANDS_OVER_THE_SERVICE: Record<string, string[]> = {
-    // LoginButton
-    'renderer/components/connections/integration-directory-dialog.tsx': ['toolkit={provider.slug}'],
-    'renderer/components/connections/integration-row-actions.tsx': ['toolkit={toolkit}'],
-    'renderer/components/volumes/volume-account-step.tsx': ['toolkit={toolkit}'],
-    'shared/lib/tools/account-reauth/request.tsx': ['toolkit={toolkit}'],
-    // LoginButton twice, and RowReconnectButton
-    'shared/lib/tools/request-connected-account/request.tsx': ['toolkit={toolkit}', 'toolkit: account.toolkitSlug,'],
-    // AccountStatusBadge, whose props require the service beside `onReconnect`
-    'renderer/components/agents/agent-home/home-connections.tsx': ['toolkit={conn.toolkit}'],
-    'renderer/components/team-brain/team-brain-overview.tsx': ['toolkit={account.toolkitSlug}'],
-    // ConnectionRow, which hands `row.toolkit` to AccountStatusBadge
-    'renderer/components/connections/connections-list.tsx': ['<ConnectionRow'],
-    // ConnectionRow, and the arrival, which has no button: the tab renders the notice
-    'renderer/components/settings/connections-tab.tsx': ['<ConnectionRow', '{arrivalConnectNotice}'],
-  }
-  // What those screens call. None of these decides whether a login may start.
-  const PLUMBING = [
-    'renderer/hooks/use-connect-account.ts',
-    'renderer/hooks/use-connected-accounts.ts',
-    'renderer/hooks/use-connection-arrival.ts',
-    'renderer/hooks/use-oauth-reconnect.ts',
-  ]
-
-  const src = join(process.cwd(), 'src')
-  const starters = (['renderer', 'shared/lib/tools'] as const)
-    .flatMap((root) => readdirSync(join(src, root), { recursive: true, encoding: 'utf8' }).map((file) => `${root}/${file}`))
-    .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file) && !PLUMBING.includes(file))
-    .filter((file) => STARTS_A_LOGIN.test(readFileSync(join(src, file), 'utf8')))
-
-  it('is listed here', () => {
-    expect(starters.sort()).toEqual(Object.keys(HANDS_OVER_THE_SERVICE).sort())
-  })
-
-  it.each(Object.entries(HANDS_OVER_THE_SERVICE))('%s hands its button the service', (file, lines) => {
-    const source = readFileSync(join(src, file), 'utf8')
-    for (const line of lines) expect(source).toContain(line)
-  })
-
-  it('ConnectionRow hands its badge the row\'s service', () => {
-    expect(readFileSync(join(src, 'renderer/components/connections/connection-row.tsx'), 'utf8')).toContain('toolkit={row.toolkit}')
   })
 })

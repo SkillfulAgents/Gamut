@@ -20,18 +20,17 @@ const STATUS_COPY: Record<UnhealthyStatus, { label: string; headline: string; cl
   },
 }
 
-type AccountStatusBadgeProps = {
+interface AccountStatusBadgeProps {
   status?: 'active' | 'expired' | 'revoked' | null
+  onReconnect?: () => void
+  /**
+   * The account's catalog service. When its entry has a connect notice
+   * (Google's), the notice shows before `onReconnect` runs.
+   */
+  toolkit?: string
   onCancelReconnect?: () => void
   loading?: boolean
-} & (
-  | { onReconnect?: undefined; toolkit?: undefined }
-  /**
-   * A badge that can reconnect names the account's catalog service, so it can
-   * show that service's connect notice (Google's) before `onReconnect` runs.
-   */
-  | { onReconnect: (() => void) | undefined; toolkit: string | undefined }
-)
+}
 
 export function AccountStatusBadge({ status, toolkit, onReconnect, onCancelReconnect, loading }: AccountStatusBadgeProps) {
   const connectNotice = useConnectNotice()
