@@ -1,5 +1,5 @@
 import { cn } from '@shared/lib/utils/cn'
-import { useCallback, useRef, memo, lazy, Suspense, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useMemo, useRef, memo, lazy, Suspense, type ReactNode } from 'react'
 import type { Components } from 'react-markdown'
 import type { Element, ElementContent } from 'hast'
 import { Markdown, MarkdownLink, type MarkdownProps } from '@renderer/components/ui/markdown'
@@ -67,11 +67,11 @@ function MentionElement({ node, children }: { node?: Element; children?: ReactNo
   return lifted ? <MentionChip mention={lifted.mention} agentSlug={lifted.agentSlug} /> : <>{children}</>
 }
 
-const STREAMING_COMPONENTS: Components = {
+const COMPONENTS: Components = {
   // Element names react-markdown does not know are drawn by name too.
   ...({ [MENTION_TAG]: MentionElement } as Components),
   // Style code blocks
-  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+  pre: MarkdownPre,
   code: ({ children, className }) => {
     const isInline = !className
     // A fence with no language also arrives here without a className, so the
@@ -150,21 +150,24 @@ const RENDERED_FENCES = [
   { languages: ['language-math'], Render: MathBlock },
 ]
 
-// Only settled blocks render diagrams, equations, or HTML: a fence still streaming in the
-// tail would re-render incomplete output on every delta, so it stays a code block.
-const settledPre = (htmlPreview: boolean): Components['pre'] =>
-  function SettledPre({ children, node }) {
+type FenceOptions = { mode: 'streaming' | 'settled'; htmlPreview?: 'streaming' | 'interactive' }
+const FenceContext = createContext<FenceOptions>({ mode: 'settled' })
+
+// The same pre component owns the iframe when the growing tail becomes a settled block.
+function MarkdownPre({ children, node }: { children?: ReactNode; node?: Element }) {
+  const options = useContext(FenceContext)
   // A wrapper carries the lines and any edit mark: a scrolling pre would clip a pin or band on its corner.
   const lines = commentLines(node)
   const edit = typeof node?.properties?.dataEdit === 'string' ? node.properties.dataEdit : undefined
-  const block = settledFence(htmlPreview, children, node)
+  const block = renderFence(options, children, node)
   return lines || edit ? <div data-comment-lines={lines} data-edit={edit}>{block}</div> : block
 }
 
-function settledFence(htmlPreview: boolean, children: ReactNode, node: ElementContent | undefined): ReactNode {
+function renderFence({ mode, htmlPreview }: FenceOptions, children: ReactNode, node: ElementContent | undefined): ReactNode {
   const codeBlock = <CodeBlock>{children}</CodeBlock>
   const html = htmlPreview ? fenceSource(node, ['language-html', 'language-htm']) : null
-  if (html !== null) return <HtmlBlock source={html} fallback={codeBlock} />
+  if (html !== null) return <HtmlBlock source={html} fallback={codeBlock} streaming={mode === 'streaming' || htmlPreview === 'streaming'} />
+  if (mode === 'streaming') return codeBlock
   for (const { languages, Render } of RENDERED_FENCES) {
     const source = fenceSource(node, languages)
     if (source === null) continue
@@ -179,12 +182,6 @@ function settledFence(htmlPreview: boolean, children: ReactNode, node: ElementCo
   return codeBlock
 }
 
-const SETTLED_COMPONENTS: Components = { ...STREAMING_COMPONENTS, pre: settledPre(false) }
-// Only the agent's own replies run HTML: user, integration, and notification text can come from other people.
-const HTML_PREVIEW_COMPONENTS: Components = { ...STREAMING_COMPONENTS, pre: settledPre(true) }
-
-const MODE_COMPONENTS = { settled: SETTLED_COMPONENTS, streaming: STREAMING_COMPONENTS }
-
 /** Sizes the shared code blocks, inline code and tables down inside an xs-text wrapper. */
 export const COMPACT_AGENT_TEXT = '[&_pre]:text-xs/relaxed [&_code]:text-xs [&_table]:text-xs'
 
@@ -197,16 +194,15 @@ export type AgentMarkdownProps = {
   rehypePlugins?: MarkdownProps['rehypePlugins']
   /** The people the text tags, when the caller has read them already (chat). Otherwise read from an agent's `[@Name](user:<id>)` tags. */
   mentions?: readonly Mention[]
+  /** Only the agent's own replies preview HTML. The temporary row can show static markup. */
+  htmlPreview?: FenceOptions['htmlPreview']
 } & (
-  // `streaming` keeps fences as code while text still arrives; `settled` draws them.
   // A `link` rebuilds the components on every render, so streaming text cannot take one.
   | {
       mode: 'settled'
       link?: (href: string | undefined, children: ReactNode) => ReactNode | null
-      /** Render ```html fences as live previews (the agent's own replies only). */
-      htmlPreview?: boolean
     }
-  | { mode: 'streaming'; link?: never; htmlPreview?: never }
+  | { mode: 'streaming'; link?: never }
 )
 
 // Memoized so a settled block parses once while later text streams in.
@@ -214,13 +210,15 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, mode, agentSlug
   // A tag draws as a person's chip. Text still streaming in holds back a tag it has not finished.
   const tagged = mentions ? { text, mentions } : mode === 'streaming' ? { text: plainUserTags(text, { streaming: true }), mentions: [] } : parseUserTags(text)
   const plugins: MarkdownProps['rehypePlugins'] = tagged.mentions.length === 0 ? rehypePlugins : [[rehypeMentions, { mentions: tagged.mentions, agentSlug }], ...(rehypePlugins ?? [])]
-  const base = htmlPreview ? HTML_PREVIEW_COMPONENTS : MODE_COMPONENTS[mode]
+  const fenceOptions = useMemo(() => ({ mode, htmlPreview }), [mode, htmlPreview])
   const components = link
-    ? { ...base, a: (props: Parameters<typeof MarkdownLink>[0]) => link(props.href, props.children) ?? <MarkdownLink {...props} /> }
-    : base
+    ? { ...COMPONENTS, a: (props: Parameters<typeof MarkdownLink>[0]) => link(props.href, props.children) ?? <MarkdownLink {...props} /> }
+    : COMPONENTS
   return (
-    <Markdown components={components} rehypePlugins={plugins} imageAliases={imageAliases} agentSlug={agentSlug} folder={folder}>
-      {tagged.text}
-    </Markdown>
+    <FenceContext.Provider value={fenceOptions}>
+      <Markdown components={components} rehypePlugins={plugins} imageAliases={imageAliases} agentSlug={agentSlug} folder={folder}>
+        {tagged.text}
+      </Markdown>
+    </FenceContext.Provider>
   )
 })
