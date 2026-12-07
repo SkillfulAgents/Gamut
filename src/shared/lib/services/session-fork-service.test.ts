@@ -246,6 +246,23 @@ describe('forkSession', () => {
     )
   })
 
+  it('carries the source\'s provider data marks to the fork, which holds a copy of the same transcript', async () => {
+    const providerData = { youtube: { accountIds: ['yt-account'] } }
+    readSessionMetadata.mockResolvedValue({ 'src-1': { ...sourceMeta, providerData } })
+    await forkSession('test-agent', 'src-1')
+    expect(registerSession).toHaveBeenCalledWith(
+      expect.objectContaining({ slug: 'test-agent' }),
+      'fork-1',
+      'Pricing (fork)',
+      expect.objectContaining({ providerData }),
+    )
+  })
+
+  it('adds no provider data to the fork of a source that has none', async () => {
+    await forkSession('test-agent', 'src-1')
+    expect(registerSession.mock.calls[0][3]).not.toHaveProperty('providerData')
+  })
+
   it('forks a source that is mid-turn', async () => {
     isSessionActive.mockReturnValue(true)
     await forkSession('test-agent', 'src-1')
