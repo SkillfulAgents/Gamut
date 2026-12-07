@@ -26,6 +26,8 @@ const POLL_MS = 30_000
 const AGENT_EXIT_MS = 10_000
 const LAST_SAVE_MS = 5 * 60_000
 const LAST_SAVE_TRIES = 3
+// A pack that fails to unpack is read once more in the same container: unpacking it again writes over what the try before left.
+const MAX_PACK_RETRIES = 1
 
 const end = (res, status, text) => res.writeHead(status, { 'content-type': 'text/plain' }).end(text)
 const json = (res, value) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value))
@@ -184,17 +186,17 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     // The mount comes first: what is unpacked then lands on the local disk above it.
     if (leave.length) await keepCold(leave)
     const skip = [...changed, ...entries.filter((entry) => entry.packed && named.has(entry.path)).map((entry) => entry.path)]
-    let retried = null
-    for (;;) {
+    let firstError = null
+    for (let retry = 0; retry <= MAX_PACK_RETRIES; retry++) {
       try {
         const pack = await fetchOk(`${STORE}/pack/${generation}.tar.zst`, 'reading the pack')
         await unpack(pack.body, WORKSPACE, skip)
         break
       } catch (error) {
-        // One more try in this container is cheaper than a new one: unpacking the same pack again writes over what the first try left.
-        if (retried) throw error
-        retried = error instanceof Error ? error.message : String(error)
-        console.error(`[workspace] unpacking pack ${generation} failed, trying once more: ${retried}`)
+        if (retry === MAX_PACK_RETRIES) throw error
+        const message = error instanceof Error ? error.message : String(error)
+        firstError ??= message
+        console.error(`[workspace] unpacking pack ${generation} failed, trying again: ${message}`)
       }
     }
     await inPool(unpacked, async (entry) => {
@@ -206,7 +208,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     const fromStore = [...files, ...entries.filter((entry) => !entry.packed)].filter((file) => !left.has(file.path))
     const missing = await restore(fromStore)
     restoredFromPack = true
-    return { unpacked: unpacked.length, fromStore: fromStore.length - missing.length, cold: leave.length, missing, retried }
+    return { unpacked: unpacked.length, fromStore: fromStore.length - missing.length, cold: leave.length, missing, firstError }
   }
 
   /**
@@ -721,9 +723,10 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
 
       if (route === 'POST /restore-pack') {
         if (agent) return end(res, 409, 'the agent is already running')
-        const { unpacked, fromStore, cold: kept, missing, retried } = await restoreFromPack(await readJson(req))
+        const { unpacked, fromStore, cold: kept, missing, firstError } = await restoreFromPack(await readJson(req))
         if (missing.length) console.error(`[workspace] restored without ${missing.length} files whose bytes are missing: ${missing.join(', ')}`)
-        return end(res, 200, `unpacked ${unpacked} entries; restored ${fromStore} from the store; kept ${kept} in the store${retried ? `; the first try failed: ${retried}` : ''}`)
+        // The agent's object reports firstError: a restore that worked only on a retry still says why the first try failed.
+        return json(res, { summary: `unpacked ${unpacked} entries; restored ${fromStore} from the store; kept ${kept} in the store`, ...(firstError ? { firstError } : {}) })
       }
 
       if (route === 'GET /pack-check') return json(res, packCheck)

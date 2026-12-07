@@ -1052,7 +1052,7 @@ describe('the cf-workspace-server with a pack', () => {
     const next = await nextContainer(counting)
     const restored = await next.post('/restore-pack', { generation: store.seals[0].generation, changed: [], files: [], cold: [] })
 
-    expect(await restored.text()).toBe('unpacked 5 entries; restored 0 from the store; kept 0 in the store')
+    expect(await restored.json()).toEqual({ summary: 'unpacked 5 entries; restored 0 from the store; kept 0 in the store' })
     expect(filesRead).toBe(0)
     expect(await readFile(join(root, 'reports/q3.md'), 'utf8')).toBe('# Q3 report')
     expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# Notes')
@@ -1100,7 +1100,10 @@ describe('the cf-workspace-server with a pack', () => {
     const restored = await next.post('/restore-pack', { generation, changed: [], files: [], cold: [] })
 
     expect(restored.status).toBe(200)
-    expect(await restored.text()).toMatch(/^unpacked 3 entries; restored 0 from the store; kept 0 in the store; the first try failed: unpacking stopped after \d+ bytes of the pack/)
+    expect(await restored.json()).toEqual({
+      summary: 'unpacked 3 entries; restored 0 from the store; kept 0 in the store',
+      firstError: expect.stringMatching(/^unpacking stopped after \d+ bytes of the pack/),
+    })
     expect(packReads).toBe(2)
     expect(await readFile(join(root, 'reports/q3.md'), 'utf8')).toBe('# Q3 report')
     expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# Notes')
@@ -1141,7 +1144,7 @@ describe('the cf-workspace-server with a pack', () => {
       cold: ['data/leads.csv', 'media/launch.mp4'],
     })
 
-    expect(await restored.text()).toBe('unpacked 2 entries; restored 1 from the store; kept 2 in the store')
+    expect(await restored.json()).toEqual({ summary: 'unpacked 2 entries; restored 1 from the store; kept 2 in the store' })
     expect(mounted).toEqual(['data/leads.csv', 'media/launch.mp4'])
     // The mount's bytes, not the pack's: the unpack left the file out.
     expect(await readFile(join(root, 'data/leads.csv'), 'utf8')).toBe(video)
@@ -1178,7 +1181,7 @@ describe('the cf-workspace-server with a pack', () => {
     const next = await nextContainer(store, writeMounted(mounted, 'the bytes of the mount'))
     const restored = await next.post('/restore-pack', { generation: store.seals[0].generation, changed: [], files: [], cold: [] })
 
-    expect(await restored.text()).toBe('unpacked 2 entries; restored 1 from the store; kept 0 in the store')
+    expect(await restored.json()).toEqual({ summary: 'unpacked 2 entries; restored 1 from the store; kept 0 in the store' })
     expect(mounted).toEqual([])
     expect(await readFile(join(root, 'media/launch.mp4'), 'utf8')).toBe(video)
   })
@@ -1201,7 +1204,7 @@ describe('the cf-workspace-server with a pack', () => {
     const next = await nextContainer(store, writeMounted([], 'the bytes of the mount'))
     const restored = await next.post('/restore-pack', { generation: store.seals[0].generation, changed: [], files: [], cold: ['draft ', 'notes.md', 'two\nlines.md'] })
 
-    expect(await restored.text()).toBe('unpacked 0 entries; restored 0 from the store; kept 3 in the store')
+    expect(await restored.json()).toEqual({ summary: 'unpacked 0 entries; restored 0 from the store; kept 3 in the store' })
     for (const name of ['draft ', 'notes.md', 'two\nlines.md']) expect(await readFile(join(root, name), 'utf8')).toBe('the bytes of the mount')
   })
 
