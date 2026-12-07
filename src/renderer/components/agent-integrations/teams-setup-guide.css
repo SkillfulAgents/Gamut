@@ -1,0 +1,32 @@
+.teams-guide-target {
+  --guide-accent: #625fc5;
+  position: relative;
+  outline: 2px solid var(--guide-accent);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+
+.dark .teams-guide-target {
+  --guide-accent: #aaa7ff;
+}
+
+/* One click at the highlighted control, each time the guide changes screens. */
+@media (prefers-reduced-motion: no-preference) {
+  .teams-guide-target::after {
+    content: '';
+    position: absolute;
+    right: -5px;
+    bottom: -5px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 2px solid var(--guide-accent);
+    opacity: 0;
+    animation: teams-guide-click 650ms 120ms ease-out;
+  }
+}
+
+@keyframes teams-guide-click {
+  from { transform: scale(0.35); opacity: 1; }
+  to { transform: scale(1.8); opacity: 0; }
+}

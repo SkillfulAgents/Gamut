@@ -16,11 +16,13 @@ import { IntegrationSetupAdvanced, IntegrationSetupFeedback, IntegrationSetupFie
 import { IntegrationSetupWizard, IntegrationSetupWizardLink } from './integration-setup-wizard'
 import { useIntegrationSetupName } from './use-integration-setup-name'
 import { teamsAppPackage, type TeamsPackageAgent } from './teams-app-package'
+import { TeamsSetupGuide } from './teams-setup-guide'
 import type { IntegrationSetupProps } from './setup-types'
 
 const { appId: appIdSchema, tenantId: tenantIdSchema } = teamsIdentitySchema.shape
 const ENTRA_URL = 'https://entra.microsoft.com/'
 const BOT_MANAGEMENT_URL = 'https://dev.teams.microsoft.com/tools/bots'
+const TEAMS_URL = 'https://teams.microsoft.com/'
 const TEAMS_ADMIN_URL = 'https://admin.teams.microsoft.com/policies/manage-apps'
 type DeliveryMode = TeamsConfig['deliveryMode']
 
@@ -69,13 +71,28 @@ function PackageDownload({ agent, appId, name, canUpdate }: {
 }
 
 /** Where the bot is told how to reach this agent. */
-function deliveryInstruction(mode: DeliveryMode) {
-  return <>In <IntegrationSetupWizardLink href={BOT_MANAGEMENT_URL}>Bot management</IntegrationSetupWizardLink>, open your bot and go to <strong>Configure → Delivery method</strong>. {mode === 'socket'
-    ? <>Choose <strong>Socket mode</strong> and save.</>
+function deliveryInstruction(mode: DeliveryMode, botUrl: string) {
+  return <>Open <strong>Configure → Delivery method</strong> in <IntegrationSetupWizardLink href={botUrl}>Bot management</IntegrationSetupWizardLink>. {mode === 'socket'
+    ? <>Choose <strong>Socket mode</strong> and save. Microsoft supports this mode for development and testing.</>
     : <>Choose <strong>HTTPS endpoint</strong>, paste this URL and save.</>}</>
 }
 
-const ADMIN_NOTE = <>Can’t upload apps? A Teams admin can add it in the <IntegrationSetupWizardLink href={TEAMS_ADMIN_URL}>Teams admin center</IntegrationSetupWizardLink>.</>
+function InstallInstructions() {
+  return <div className="space-y-3 text-sm">
+    <p>Open <strong>Store</strong> (or <strong>Apps</strong>) in <IntegrationSetupWizardLink href={TEAMS_URL}>Teams</IntegrationSetupWizardLink>. Upload the ZIP, then select <strong>Add</strong> on the app’s details.</p>
+    <TeamsSetupGuide kind="install" />
+    <details className="text-xs text-muted-foreground">
+      <summary className="cursor-pointer">Installing through a Teams admin</summary>
+      <p className="pt-2">If Teams only offers your org’s app catalog, an admin can upload there or you can choose <strong>Submit an app to your org</strong> for approval.</p>
+      <p className="pt-2">Admins can also upload in the <IntegrationSetupWizardLink href={TEAMS_ADMIN_URL}>Teams admin center</IntegrationSetupWizardLink> under <strong>Teams apps → Manage apps → Upload new app</strong>. Once published, find the agent under <strong>Built for your org</strong> in Teams and click <strong>Add</strong>.</p>
+    </details>
+    <details className="text-xs text-muted-foreground">
+      <summary className="cursor-pointer">Chats, channels, and files</summary>
+      <p className="pt-2">Select <strong>Open</strong> for a personal chat. For a group chat or channel, choose it and select <strong>Go</strong>. @mention the agent in each shared message or reply.</p>
+      <p className="pt-2">For a private or shared channel, add the app to the host team first, then to the channel. Channel file links require access in Gamut. Use a personal chat in the registered tenant for file transfers.</p>
+    </details>
+  </div>
+}
 
 /**
  * Teams' setup, in Slack's shape: create the bot, paste what it gives you one
@@ -98,6 +115,8 @@ export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }
   const [behavior, setBehavior] = useState(DEFAULT_CHAT_SETUP_BEHAVIOR)
   const [webhooks, setWebhooks] = useState(true)
   const [error, setError] = useState('')
+  const parsedAppId = appIdSchema.safeParse(appId).data
+  const botUrl = parsedAppId ? `${BOT_MANAGEMENT_URL}/${parsedAppId}` : BOT_MANAGEMENT_URL
   const delivery = saved ? publicTeamsDelivery(saved) : undefined
   // A relay that can't be read means Socket mode, as in Slack's setup.
   const relayAvailable = relay.data?.available === true && !relay.isError
@@ -108,7 +127,7 @@ export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }
     if (locked) return
     setError('')
     const fail = (at: number, message: string) => { setStep(at); setError(message) }
-    if (!appIdSchema.safeParse(appId).success) return fail(1, 'That doesn’t look like a Bot ID. Copy it again from Bot management.')
+    if (!parsedAppId) return fail(1, 'That doesn’t look like a Bot ID. Copy it again from Bot management.')
     if (!clientSecret.trim()) return fail(2, 'Paste the client secret.')
     if (!tenantIdSchema.safeParse(tenantId).success) return fail(3, 'That doesn’t look like a tenant ID. Copy it again from Microsoft Entra.')
     try {
@@ -138,55 +157,73 @@ export function TeamsSetup({ agentSlug, initial, onClose, onIntegrationCreated }
     steps={[
       {
         label: 'Create the bot',
-        subtitle: <>Sign in to the Teams Developer Portal first. In <IntegrationSetupWizardLink href={BOT_MANAGEMENT_URL}>Bot management</IntegrationSetupWizardLink>, click <strong>New bot</strong> and give it this name.</>,
+        subtitle: <>In <IntegrationSetupWizardLink href={BOT_MANAGEMENT_URL}>Bot management</IntegrationSetupWizardLink>, find <strong>Teams-managed bots</strong>, click <strong>New bot</strong>, and give it this name.</>,
         content: <>
           <IntegrationSetupField id="teams-name" label="App name" {...name.input} disabled={locked} />
-          {relayAvailable && <IntegrationSetupAdvanced flush>
+          {(relayAvailable || saved) && <IntegrationSetupAdvanced flush>
             <IntegrationSetupToggle id="teams-webhooks-choice" testId="teams-webhooks-choice" label="Use webhooks (recommended)"
-              description="Messages sent while this agent is offline arrive when it’s back. Without webhooks it uses Socket mode (preview) and misses them."
-              checked={webhooks} onCheckedChange={setWebhooks} disabled={locked} />
+              description="Webhooks deliver messages sent while the agent is offline. Socket mode (preview) is for development and testing and misses those messages."
+              checked={mode === 'https'} onCheckedChange={setWebhooks} disabled={locked} />
           </IntegrationSetupAdvanced>}
         </>,
       },
       {
         label: 'Paste the Bot ID',
-        subtitle: <>In <strong>Bot management</strong>, copy the <strong>Bot ID</strong> next to your bot’s name.</>,
-        content: <IntegrationSetupField id="teams-app-id" label="Bot ID" value={appId} onChange={event => setAppId(event.target.value)}
-          placeholder="Paste Bot ID" autoComplete="off" spellCheck={false} disabled={locked} />,
+        subtitle: <>From <strong>Configure</strong>, select <IntegrationSetupWizardLink href={BOT_MANAGEMENT_URL}>Bots</IntegrationSetupWizardLink> in the breadcrumb. Copy the <strong>Bot ID</strong> beside your bot’s name.</>,
+        content: <>
+          {step === 1 && <TeamsSetupGuide kind="bot-id" />}
+          <IntegrationSetupField id="teams-app-id" label="Bot ID" value={appId} onChange={event => setAppId(event.target.value)}
+            placeholder="Paste Bot ID" autoComplete="off" spellCheck={false} disabled={locked} />
+          {parsedAppId && !saved && <PackageDownload agent={agent} appId={parsedAppId} name={name.effective} />}
+        </>,
       },
       {
         label: 'Paste the secret',
-        subtitle: <>Open your bot and go to <strong>Client secrets</strong>. Add a secret and copy its value.</>,
-        content: <IntegrationSetupField id="teams-client-secret" label="Client secret" type="password" value={clientSecret} onChange={event => setSecret(event.target.value)}
-          placeholder="Paste client secret" autoComplete="new-password" disabled={locked} />,
+        subtitle: <>Open your bot in the <IntegrationSetupWizardLink href={botUrl}>Teams Developer Portal</IntegrationSetupWizardLink>. Under <strong>Client secrets</strong>, add a secret and copy its <strong>value</strong>.</>,
+        content: <>
+          {step === 2 && <TeamsSetupGuide kind="secret" />}
+          <IntegrationSetupField id="teams-client-secret" label="Client secret" type="password" value={clientSecret} onChange={event => setSecret(event.target.value)}
+            placeholder="Paste client secret" autoComplete="new-password" disabled={locked} />
+        </>,
       },
       {
         label: 'Paste the tenant ID',
-        subtitle: <>In the <IntegrationSetupWizardLink href={ENTRA_URL}>Microsoft Entra admin center</IntegrationSetupWizardLink>, go to <strong>Overview</strong> and copy the <strong>Tenant ID</strong>.</>,
-        content: <IntegrationSetupField id="teams-tenant-id" label="Tenant ID" value={tenantId} onChange={event => setTenantId(event.target.value)}
-          placeholder="Paste tenant ID" autoComplete="off" spellCheck={false} disabled={locked} />,
+        subtitle: <>In the <IntegrationSetupWizardLink href={ENTRA_URL}>Microsoft Entra admin center</IntegrationSetupWizardLink>, open <strong>Entra ID → Overview</strong> and copy the <strong>Tenant ID</strong>.</>,
+        content: <>
+          {step === 3 && <TeamsSetupGuide kind="tenant" />}
+          <IntegrationSetupField id="teams-tenant-id" label="Tenant ID" value={tenantId} onChange={event => setTenantId(event.target.value)}
+            placeholder="Paste tenant ID" autoComplete="off" spellCheck={false} disabled={locked} />
+        </>,
       },
       {
         label: SETTINGS_STEP_LABEL,
         subtitle: SETTINGS_STEP_SUBTITLE,
-        content: <ChatSetupBehavior provider="teams" value={behavior} onChange={setBehavior} disabled={locked} />,
-        action: saved ? undefined : { label: 'Connect', busyLabel: 'Connecting…', busy: create.isPending,
-          disabled: !appId.trim() || !clientSecret.trim() || !tenantId.trim(), onClick: () => void connect() },
+        content: <>
+          <ChatSetupBehavior provider="teams" value={behavior} onChange={setBehavior} disabled={locked} />
+          {!saved && !relayAvailable && <IntegrationSetupNote>{relay.isPending ? 'Checking the webhook relay. Connecting now uses Socket mode (preview).'
+            : relay.isError ? 'Gamut couldn’t verify the webhook relay. Connecting now uses Socket mode (preview).'
+            : 'Without a connected webhook relay, this bot uses Socket mode (preview).'}</IntegrationSetupNote>}
+        </>,
+        action: saved ? undefined : { label: 'Connect', busyLabel: 'Connecting…', busy: create.isPending, onClick: () => void connect() },
       },
       {
         label: mode === 'socket' ? 'Turn on Socket mode' : 'Set the endpoint',
         disabled: !saved,
-        subtitle: deliveryInstruction(mode),
-        content: saved && mode === 'https' && (endpoint ? <Endpoint id="teams-setup-endpoint" url={endpoint} />
-          : <IntegrationSetupNote>Connect the Gamut webhook relay to get this URL.</IntegrationSetupNote>),
+        subtitle: deliveryInstruction(mode, botUrl),
+        content: saved && <>
+          <IntegrationSetupFeedback state="success">Credentials saved for {saved.name || name.effective}.</IntegrationSetupFeedback>
+          {step === 5 && <TeamsSetupGuide kind={mode} />}
+          {mode === 'https' && (endpoint ? <Endpoint id="teams-setup-endpoint" url={endpoint} />
+            : <IntegrationSetupNote>Connect the Gamut webhook relay to get this URL.</IntegrationSetupNote>)}
+        </>,
       },
       {
         label: 'Add to Teams',
         disabled: !saved,
-        subtitle: <>Download the app, then upload it in Teams under <strong>Apps → Manage your apps → Upload an app</strong>.</>,
+        subtitle: <>Download the Teams app package.</>,
         content: saved && <>
           <PackageDownload agent={agent} name={saved.name || name.effective} appId={delivery?.appId ?? appId.trim()} />
-          <IntegrationSetupNote>{ADMIN_NOTE}</IntegrationSetupNote>
+          {step === 6 && <InstallInstructions />}
         </>,
       },
     ]}
@@ -198,6 +235,7 @@ export function TeamsConnectionSettings({ integration }: { integration: PublicAg
   const { data: agent } = useAgent(integration.agentSlug)
   const teams = publicTeamsDelivery(integration)
   const [secret, setSecret] = useState('')
+  const [showInstructions, setShowInstructions] = useState(false)
   const update = useUpdateAgentIntegration()
   if (!teams) return null
 
@@ -209,10 +247,15 @@ export function TeamsConnectionSettings({ integration }: { integration: PublicAg
       </dl>
       {teams.deliveryMode === 'socket' ? <p className="text-xs text-muted-foreground">Uses Socket mode (preview).</p> :
         teams.messagingEndpoint ? <Endpoint id="teams-settings-endpoint" url={teams.messagingEndpoint} /> : <p className="text-xs text-muted-foreground">Connect the Gamut webhook relay and reconnect this integration to get its messaging endpoint.</p>}
-      <div className="space-y-2">
-        <PackageDownload agent={agent} appId={teams.appId} name={integration.name || agent?.name || 'Gamut agent'} canUpdate />
-        <p className="text-xs text-muted-foreground [&_strong]:font-normal [&_strong]:text-foreground">Upload it in Teams under <strong>Apps → Manage your apps → Upload an app</strong>.</p>
-      </div>
+      <PackageDownload agent={agent} appId={teams.appId} name={integration.name || agent?.name || 'Gamut agent'} canUpdate />
+      <details onToggle={event => setShowInstructions(event.currentTarget.open)}>
+        <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">Installation instructions</summary>
+        {showInstructions && <div className="space-y-3 pt-2">
+          <p>{deliveryInstruction(teams.deliveryMode, `${BOT_MANAGEMENT_URL}/${teams.appId}`)}</p>
+          <TeamsSetupGuide kind={teams.deliveryMode} />
+          <InstallInstructions />
+        </div>}
+      </details>
       <details><summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">Replace client secret</summary>
         <form className="space-y-2 pt-2" onSubmit={async event => {
           event.preventDefault()

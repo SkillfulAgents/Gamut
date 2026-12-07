@@ -271,7 +271,7 @@ export const INTEGRATION_SETUP_INTROS: Record<string, IntegrationSetupIntro> = {
   teams: {
     headline: 'Add this agent to Teams',
     subline: 'as a teammate.',
-    body: 'Your team can chat with it or mention it in any channel. Everything it posts comes from its own app, not your account.',
+    body: 'Chat with the agent directly or @mention it in a channel where it’s installed. It replies from its own Teams app.',
     Preview: TeamsPreview,
   },
   imessage: {
