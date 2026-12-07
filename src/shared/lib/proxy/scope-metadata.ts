@@ -1025,6 +1025,8 @@ export const SCOPE_METADATA: Record<string, Record<string, ScopeMeta>> = {
     "youtube.upload": { description: "Upload videos to your YouTube channel", label: "write" },
     "youtubepartner": { description: "View and manage your YouTube content and account", label: "write" },
     "youtubepartner-channel-audit": { description: "View YouTube Analytics and reporting information", label: "read" },
+    "yt-analytics-monetary.readonly": { description: "View YouTube Analytics reports, including revenue, for your YouTube content", label: "read" },
+    "yt-analytics.readonly": { description: "View YouTube Analytics reports for your YouTube content", label: "read" },
   },
   "zendesk": {
     "hc:read": { description: "Provides read-only access to help center resources", label: "read" },
