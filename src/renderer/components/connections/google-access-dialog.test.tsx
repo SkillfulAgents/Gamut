@@ -89,6 +89,83 @@ describe('the notice before a Google login', () => {
     expect(screen.getByRole('button', { name: AGREE })).not.toHaveFocus()
   })
 
+  // YouTube API Services Developer Policies III.A.1, III.A.2 and III.D.2 (SUP-1916).
+  it('shows YouTube its own notice: YouTube API Services, the terms agreed to, and where to remove access', async () => {
+    mount(<Connect toolkit="youtube" />)
+    await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Connect YouTube' })
+    expect(dialog).toHaveTextContent('Gamut will be able to see and manage your YouTube channel, including uploading')
+    expect(dialog).toHaveTextContent('shared with the AI model you use')
+    expect(dialog).toHaveTextContent(
+      'This connection uses YouTube API Services. By continuing, you agree to the YouTube Terms of Service and Gamut’s privacy policy. '
+      + 'The Google Privacy Policy also applies. You can remove Gamut’s access at any time, in Gamut or from Google’s security settings.',
+    )
+    expect(dialog).toHaveTextContent('You’ll sign in and confirm permissions on Google’s page.')
+    for (const [name, href] of [
+      ['YouTube Terms of Service', 'https://www.youtube.com/t/terms'],
+      ['Gamut’s privacy policy', 'https://www.gamut.so/pages/privacy-policy'],
+      ['Google Privacy Policy', 'https://www.google.com/policies/privacy'],
+      ['Google’s security settings', 'https://security.google.com/settings/security/permissions'],
+      ['Privacy policy', 'https://www.gamut.so/pages/privacy-policy'],
+      ['How to disconnect and delete your data', 'https://www.gamut.so/docs/connections/google-data'],
+    ]) {
+      const link = screen.getByRole('link', { name })
+      expect(link).toHaveAttribute('href', href)
+      // The same way out as the notice's other links: a tab on the web, the person's browser on the desktop.
+      expect(link).toHaveAttribute('target', '_blank')
+    }
+  })
+
+  it('keeps the YouTube terms out of every other Google notice', async () => {
+    mount(<Connect toolkit="gmail" />)
+    await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Connect Gmail' })
+    expect(dialog).not.toHaveTextContent('YouTube')
+    expect(screen.getAllByRole('link').map((link) => link.textContent)).toEqual(['Privacy policy', 'How to disconnect and delete your data'])
+    expect(screen.getByRole('heading', { name: 'You’re in control' }).nextElementSibling).toHaveTextContent(
+      /^You’ll sign in and confirm permissions on Google’s page\.Privacy policyHow to disconnect and delete your data$/,
+    )
+  })
+
+  // Agreement is never remembered, so agreeing to one notice cannot stand in for the other.
+  it.each([
+    ['Gmail', 'YouTube'],
+    ['YouTube', 'Gmail'],
+  ])('agreeing to the %s notice does not agree to the %s one', async (first, second) => {
+    const slug = (name: string) => name.toLowerCase()
+    function Both() {
+      const { connect } = useConnectAccount({ location: 'test', onConnected: vi.fn() })
+      return <>{[first, second].map((name) => <button key={name} onClick={() => void connect(slug(name))}>{name}</button>)}</>
+    }
+    mount(<Both />)
+    await userEvent.click(screen.getByRole('button', { name: first }))
+    await screen.findByRole('dialog', { name: `Connect ${first}` })
+    await userEvent.click(screen.getByRole('button', { name: AGREE }))
+    await waitFor(() => expect(initiates()).toHaveLength(1))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    await userEvent.click(screen.getByRole('button', { name: second }))
+    const dialog = await screen.findByRole('dialog', { name: `Connect ${second}` })
+    expect(initiates()).toHaveLength(1)
+    if (second === 'YouTube') expect(dialog).toHaveTextContent('This connection uses YouTube API Services.')
+    else expect(dialog).not.toHaveTextContent('YouTube')
+    await userEvent.click(screen.getByRole('button', { name: AGREE }))
+    await waitFor(() => expect(initiates()).toHaveLength(2))
+  })
+
+  it.each([
+    ['a reconnect', <Reconnect key="r" toolkit="youtube" />],
+    ['an agent\'s request', <ConnectedAccountRequestItem key="a" toolUseId="t" toolkit="youtube" sessionId="s" agentSlug="a" onComplete={vi.fn()} />],
+  ])('shows the YouTube notice before %s too', async (_name, ui) => {
+    renderWithProviders(<>{ui}<GoogleAccessDialog /></>)
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Connect YouTube' })
+    expect(dialog).toHaveTextContent('This connection uses YouTube API Services.')
+    expect(initiates()).toHaveLength(0)
+  })
+
   it.each([
     ['a connect', <Connect key="c" toolkit="gmail" />],
     ['a reconnect', <Reconnect key="r" toolkit="gmail" />],

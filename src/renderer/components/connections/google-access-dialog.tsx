@@ -68,6 +68,13 @@ export function GoogleAccessDialog() {
             <Section title="What Gamut can access">{notice.access}</Section>
             <Section title="Who it’s shared with">{notice.sharing}</Section>
             <Section title="You’re in control">
+              {notice.terms && (
+                <span className="mb-1.5 block">
+                  {notice.terms.map((part, index) => typeof part === 'string'
+                    ? part
+                    : <OutboundLink key={index} href={part.href}>{part.text}</OutboundLink>)}
+                </span>
+              )}
               You’ll sign in and confirm permissions on Google’s page.
               <span className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1">
                 <OutboundLink href={PRIVACY_POLICY_URL}>Privacy policy</OutboundLink>

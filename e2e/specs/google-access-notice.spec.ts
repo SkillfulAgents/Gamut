@@ -47,3 +47,34 @@ test('a Google login opens only from the notice\'s Agree button', async ({ page,
   await expect(notice).toBeHidden()
   expect(initiated).toBe(1)
 })
+
+// YouTube API Services Developer Policies III.A.1, III.A.2 and III.D.2 (SUP-1916).
+test('connecting YouTube shows the YouTube notice, and its links leave the app', async ({ page }) => {
+  const appPage = new AppPage(page)
+  await appPage.goto()
+  await appPage.waitForAgentsLoaded()
+  await page.getByTestId('settings-button').click()
+  await page.getByTestId('settings-nav-connections').click()
+  await page.getByTestId('connections-add-button').first().click()
+  const directory = page.getByRole('dialog', { name: 'Add New Connection' })
+  await page.getByTestId('directory-tab-apis').click()
+  await directory.getByPlaceholder('Search APIs...').fill('YouTube')
+  await directory.getByTestId('directory-connect-api-youtube').click()
+
+  const notice = page.getByRole('dialog', { name: 'Connect YouTube' })
+  await expect(notice).toContainText('This connection uses YouTube API Services.')
+  await expect(notice).toContainText('You can remove Gamut’s access at any time, in Gamut or from Google’s security settings.')
+  const links = {
+    'YouTube Terms of Service': 'https://www.youtube.com/t/terms',
+    'Gamut’s privacy policy': 'https://www.gamut.so/pages/privacy-policy',
+    'Google Privacy Policy': 'https://www.google.com/policies/privacy',
+    'Google’s security settings': 'https://security.google.com/settings/security/permissions',
+  }
+  for (const [name, href] of Object.entries(links)) {
+    const link = notice.getByRole('link', { name })
+    await expect(link).toHaveAttribute('href', href)
+    await expect(link).toHaveAttribute('target', '_blank')
+  }
+  await notice.getByRole('button', { name: 'Cancel' }).click()
+  await expect(notice).toBeHidden()
+})

@@ -21,7 +21,15 @@ export interface GoogleAccessNotice {
   access: string
   /** Who else gets the data. */
   sharing: string
+  /**
+   * What the person agrees to by continuing and how to take the access back,
+   * for a service whose own API policy requires saying so. Only YouTube today.
+   */
+  terms?: readonly NoticePart[]
 }
+
+/** A run of notice text, or a link inside it. */
+export type NoticePart = string | { text: string; href: string }
 
 interface ServiceWording {
   /** Completes "Gamut will be able to …". */
@@ -68,13 +76,9 @@ const SERVICE_WORDING = {
     can: 'see, create, change and delete your tasks and task lists',
     example: 'add a to-do or list what is due this week',
   },
-  youtube: {
-    can: 'see and manage your YouTube account and any partner content, including uploading, changing and deleting videos, playlists, comments and captions, and seeing your channel members',
-    example: 'upload a video or summarize its comments',
-  },
 } satisfies Record<string, ServiceWording>
 
-/** Google logins without wording of their own. The catalog test fails when a new Google service is in neither list. */
+/** Google logins without wording of their own. The catalog test fails when a new Google service is in neither list and is not YouTube. */
 const GENERIC_WORDING_TOOLKITS: ReadonlySet<string> = new Set([
   'googleads',
   'google_analytics',
@@ -103,6 +107,30 @@ const SHARING = 'Any of this data an agent needs is shared with the AI model you
 // Connected accounts are named after their Google account. An MCP login asks for no email.
 const EMAIL = 'Gamut also sees the email address of the Google account you choose.'
 
+/**
+ * YouTube has a notice of its own (SUP-1916). The YouTube API Services
+ * Developer Policies ask for more than Google's general ones: say that the
+ * connection uses YouTube API Services, that continuing agrees to the YouTube
+ * Terms of Service, link Google's privacy policy (III.A.1, III.A.2), and say
+ * how to revoke access from Google's security settings (III.D.2). It states no
+ * deadline for deleting stored data: none is shipped.
+ */
+const YOUTUBE_TOOLKIT = 'youtube'
+
+const YOUTUBE_ACCESS = 'Gamut will be able to see and manage your YouTube channel, including uploading, changing and deleting videos, playlists, comments and captions, and seeing your channel analytics, so your agents can do things like upload a video or reply to a comment.'
+
+const YOUTUBE_TERMS: readonly NoticePart[] = [
+  'This connection uses YouTube API Services. By continuing, you agree to the ',
+  { text: 'YouTube Terms of Service', href: 'https://www.youtube.com/t/terms' },
+  ' and ',
+  { text: 'Gamut’s privacy policy', href: PRIVACY_POLICY_URL },
+  '. The ',
+  { text: 'Google Privacy Policy', href: 'https://www.google.com/policies/privacy' },
+  ' also applies. You can remove Gamut’s access at any time, in Gamut or from ',
+  { text: 'Google’s security settings', href: 'https://security.google.com/settings/security/permissions' },
+  '.',
+]
+
 function isGoogleHost(url: string): boolean {
   try {
     return new URL(url).hostname.endsWith('.googleapis.com')
@@ -120,6 +148,9 @@ export function getGoogleAccessNotice(service: LoginService): GoogleAccessNotice
   }
   const { toolkit } = service
   const name = getProviderDisplayName(toolkit)
+  if (toolkit === YOUTUBE_TOOLKIT) {
+    return { name, iconSlug: toolkit, access: `${YOUTUBE_ACCESS} ${EMAIL}`, sharing: SHARING, terms: YOUTUBE_TERMS }
+  }
   if (hasOwnWording(toolkit)) {
     const { can, example } = SERVICE_WORDING[toolkit]
     return {
