@@ -34,11 +34,11 @@ import {
   XAgentAttachmentError,
 } from '@shared/lib/services/x-agent-attachment-service'
 import {
+  agentInvokeDecision,
   callerHasRoleOnTarget,
   callerLogFields,
   checkCallerPolicy,
   getOwnersOfAgent,
-  startPolicyRead,
   startRead,
   type XAgentCaller,
 } from './caller'
@@ -246,11 +246,15 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
   const triggeringUserRead = startRead(isAuthMode() && callerSlug && callerSessionId
     ? getLatestMessageAuthorUserId(callerSlug, callerSessionId)
     : Promise.resolve(undefined))
-  const access = startRead(callerHasRoleOnTarget(caller, targetSlug, 'user'))
-  // No policy applies to the caller's own agent (checkAgentPolicy), nor to a user.
-  const savedDecision = targetSlug === callerSlug
-    ? undefined
-    : startPolicyRead(caller, 'invoke', targetSlug)
+  // Another agent's invoke is decided by the policy, its owners' role on the
+  // target counting only for an allow that names no target
+  // (agentInvokeDecision). A user caller is held to its own role, and an agent
+  // invoking itself to its owners' (no policy applies to either).
+  const decideAgain = callerSlug !== undefined && targetSlug !== callerSlug
+    ? () => agentInvokeDecision(callerSlug, targetSlug)
+    : undefined
+  const savedDecision = decideAgain ? startRead(decideAgain()) : undefined
+  const access = decideAgain ? undefined : startRead(callerHasRoleOnTarget(caller, targetSlug, 'user'))
   if (existingSessionId && (model || effort || speed)) {
     return fail(400, 'model, effort and speed apply to new sessions only. Leave them out to continue session_id on its own model.')
   }
@@ -282,7 +286,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
   // can pass the exact driving message UUID.
   const triggeringUserId = await triggeringUserRead
 
-  if (!(await access)) {
+  if (access && !(await access)) {
     return fail(403, 'Forbidden: caller has no user access to target agent')
   }
 
@@ -331,6 +335,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
     fileTransfer: attachments.length ? { kind: 'send', paths: attachments } : undefined,
     savedDecision,
     runtime,
+    decideAgain,
   })
   if (!policy.allowed) {
     return fail(403, policy.reason ?? 'Forbidden')
