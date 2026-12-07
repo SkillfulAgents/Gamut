@@ -33,8 +33,8 @@ import {
   parseDashboardProxyRoute,
   requestedWebSocketProtocols,
 } from './dashboard-proxy';
-import { tabManager, type NewTabResult } from './tab-manager';
-import { closesTabs, labelTabList, ownTabCount, popupsOf, tabAfterClose, tabCloses, type TabsAsSeen } from './session-tabs';
+import { tabManager, type NewTabResult, type TabInfo } from './tab-manager';
+import { closesTabs, labelTabList, ownTabCount, popupsOf, reusableTab, tabAfterClose, tabCloses, type TabsAsSeen } from './session-tabs';
 import { startTabPolling, stopTabPolling } from './tab-poll';
 import { runBrowserUpload } from './browser-upload';
 import { runBrowserDownload } from './browser-download';
@@ -1678,6 +1678,27 @@ async function noteOpenedTab(s: BrowserSession): Promise<string | undefined> {
   return current;
 }
 
+/**
+ * Move the session onto a tab already at the URL it opens. A session that
+ * just attached takes the tab as one it opened, and the blank tab it attached
+ * on closes. False when the switch failed: the session is still on its tab.
+ */
+async function moveToTab(s: BrowserSession, tab: TabInfo, attaching: boolean): Promise<boolean> {
+  const switched = await execBrowser(['tab', tab.tabId], s);
+  if (switched.exitCode !== 0) return false;
+  const attachTab = s.openingTargetId;
+  if (attaching && tab.targetId && attachTab) {
+    s.openingTargetId = undefined;
+    s.opened.add(tab.targetId);
+    s.opened.delete(attachTab);
+    await closeTargets([attachTab]);
+  }
+  await syncTabCount(s);
+  // The tree baseline is the session's tab's; the same tab keeps its own.
+  s.trees.reset();
+  return true;
+}
+
 /** Count the session's tabs as its instance lists them now. */
 async function syncTabCount(s: BrowserSession): Promise<void> {
   const tabs = await tabManager.queryTabs(s.key).catch(() => null);
@@ -2053,34 +2074,26 @@ app.post('/browser/open', async (c) => {
       });
     }
     if (!s) throw new Error('The browser session is missing');
-    if (!attaching) {
-      // A viewer that lost its stream can reconnect on the next open, too.
-      broadcastBrowserEvent(true, s);
-      // A tab already at this URL, unless another session is on it now (its
-      // instance holds that tab: the switch would fail).
-      const inUse = await currentTabs(browserSessions().filter(other => other !== s));
-      const matchingTab = await tabManager.findMatchingTab(s.key, body.url, (tab) => !inUse.has(tab.targetId ?? ''));
-      if (matchingTab) {
-        if (!matchingTab.active) {
-          await execBrowser(['tab', matchingTab.tabId], s);
-          await syncTabCount(s);
-          // The tree baseline is the session's tab's; the same tab keeps its own.
-          s.trees.reset();
-        }
-        s.urls.observe(matchingTab.url); // seed URL baseline for post-action digests
-        // An anchor the tab is not at (#section-b on a tab at #section-a):
-        // the tab is now active, and the open below takes it there.
-        const wantHash = urlHash(body.url);
-        if (!wantHash || wantHash === urlHash(matchingTab.url)) {
-          notifyBrowserAction();
-          return c.json({
-            success: true,
-            switchedToExisting: true,
-            tabId: matchingTab.tabId,
-            url: matchingTab.url,
-            location,
-          });
-        }
+    // A viewer that lost its stream can reconnect on the next open, too.
+    if (!attaching) broadcastBrowserEvent(true, s);
+    // A tab already at this URL that the session may take (reusableTab).
+    const seen = await tabsAsSeen(s);
+    const matchingTab = await tabManager.findMatchingTab(s.key, body.url, (tab) => reusableTab(tab.targetId, seen, attaching));
+    const onMatchingTab = matchingTab !== null && (matchingTab.active || await moveToTab(s, matchingTab, attaching));
+    if (matchingTab && onMatchingTab) {
+      s.urls.observe(matchingTab.url); // seed URL baseline for post-action digests
+      // An anchor the tab is not at (#section-b on a tab at #section-a):
+      // the tab is now active, and the open below takes it there.
+      const wantHash = urlHash(body.url);
+      if (!wantHash || wantHash === urlHash(matchingTab.url)) {
+        notifyBrowserAction();
+        return c.json({
+          success: true,
+          switchedToExisting: true,
+          tabId: matchingTab.tabId,
+          url: matchingTab.url,
+          location,
+        });
       }
     }
     // A timed-out navigation can leave the old page in place. Compare browser document
