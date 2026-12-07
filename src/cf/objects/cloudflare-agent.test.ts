@@ -1529,6 +1529,19 @@ describe('AgentDurableObject and the pack of its workspace', () => {
     expect(r2.bucket.keys()).toEqual([`${PACKS}${GENERATION}.tar.zst`])
   })
 
+  it('serves a range of a pack with the whole pack\'s size, so the container can download it in parts', async () => {
+    const { r2 } = runningAgent(false)
+    const serve = (req: Request) => serveWorkspaceRequest(req, { WORKSPACES: r2.bucket } as unknown as Env, OBJECT)
+    await serve(request(`/pack/${GENERATION}.tar.zst`, { method: 'PUT', body: 'the bytes of a pack' }))
+
+    const part = await serve(request(`/pack/${GENERATION}.tar.zst`, { headers: { range: 'bytes=4-8' } }))
+    // A range past the end is cut at the end, as a file read is.
+    const last = await serve(request(`/pack/${GENERATION}.tar.zst`, { headers: { range: 'bytes=13-99' } }))
+
+    expect([part.status, part.headers.get('content-range'), await part.text()]).toEqual([206, 'bytes 4-8/19', 'bytes'])
+    expect([last.status, last.headers.get('content-range'), await last.text()]).toEqual([206, 'bytes 13-18/19', 'a pack'])
+  })
+
   it("makes a sealed pack the next start's once the container has exited cleanly", async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const agent = stopping()

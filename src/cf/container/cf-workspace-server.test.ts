@@ -42,7 +42,14 @@ function fakeStore() {
     }
     if (pathname.startsWith('/pack/')) {
       const name = pathname.slice('/pack/'.length)
-      if (init.method !== 'PUT') return packs.has(name) ? new Response(packs.get(name)) : new Response(null, { status: 404 })
+      if (init.method !== 'PUT') {
+        const bytes = packs.get(name)
+        if (!bytes) return new Response(null, { status: 404 })
+        const range = /^bytes=(\d+)-(\d+)$/.exec(init.headers?.range ?? '')
+        if (!range) return new Response(bytes)
+        const end = Math.min(Number(range[2]), bytes.length - 1)
+        return new Response(bytes.slice(Number(range[1]), end + 1), { status: 206, headers: { 'content-range': `bytes ${range[1]}-${end}/${bytes.length}` } })
+      }
       packs.set(name, new Uint8Array(await new Response(init.body as BodyInit).arrayBuffer()))
       return new Response(null, { status: 204 })
     }

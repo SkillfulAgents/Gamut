@@ -188,8 +188,14 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
     return new Response(null, { status: 204 })
   }
   if (pack && request.method === 'GET') {
-    const object = await workspace.packBytes(pack[1])
-    return object ? new Response(object.body) : new Response(null, { status: 404 })
+    // A range with both ends: the container downloads a large pack in parts, several at once.
+    const range = BYTE_RANGE.exec(request.headers.get('range') ?? '')
+    const start = range ? Number(range[1]) : 0
+    const object = await workspace.packBytes(pack[1], range ? { offset: start, length: Number(range[2]) - start + 1 } : undefined)
+    if (!object) return new Response(null, { status: 404 })
+    if (!range) return new Response(object.body)
+    const end = Math.min(Number(range[2]), object.size - 1)
+    return new Response(object.body, { status: 206, headers: { 'content-range': `bytes ${start}-${end}/${object.size}` } })
   }
   if (pathname === '/pack/plan' && request.method === 'POST') {
     // The pack holds what the next start keeps on its disk: the same pick as a start's.

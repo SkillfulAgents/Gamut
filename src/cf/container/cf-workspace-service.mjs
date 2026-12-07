@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { inPool, inQueue, scan, seen, seenFolder, seenLink, unchanged, watchTree } from './workspace-scan.mjs'
-import { PACK_STALL_MS, packManifest, packStream, unpack } from './workspace-pack.mjs'
+import { PACK_STALL_MS, packDownload, packManifest, packStream, unpack } from './workspace-pack.mjs'
 
 // Top-level folders that are rebuilt, not kept.
 const EXCLUDED = new Set(['.bun-cache'])
@@ -183,8 +183,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     let firstError = null
     for (let retry = 0; retry <= MAX_PACK_RETRIES; retry++) {
       try {
-        const pack = await fetchOk(`${STORE}/pack/${generation}.tar.zst`, 'reading the pack')
-        await unpack(pack.body, WORKSPACE, skip, packStallMs)
+        await unpack(packDownload(`${STORE}/pack/${generation}.tar.zst`, fetch), WORKSPACE, skip, packStallMs)
         break
       } catch (error) {
         if (retry === MAX_PACK_RETRIES) throw error

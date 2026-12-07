@@ -69,6 +69,75 @@ export function packStream(workspace, paths) {
   return { stream, done }
 }
 
+// A pack is downloaded in parts of this size, this many at a time. One connection carries about 30
+// to 60 MiB/s, and 16 parts at once about 130 to 180 MiB/s, about as fast as the unpack writes
+// (measured in a prod container, 2026-12-07). At most this many parts are held: 128 MiB.
+export const PACK_PART_BYTES = 8 * 1024 ** 2
+export const PACK_PARTS_AT_ONCE = 16
+
+/**
+ * The pack at `url` as one stream of its bytes in order, downloaded with `fetch` in parts of
+ * `partBytes`, `atOnce` at a time. A store that answers the first part with the whole pack (no
+ * ranges) is streamed as it is. Cancelling the stream stops the parts still downloading.
+ */
+export function packDownload(url, fetch, { partBytes = PACK_PART_BYTES, atOnce = PACK_PARTS_AT_ONCE } = {}) {
+  const stop = new AbortController()
+  const get = async (start, end) => {
+    const response = await fetch(url, { headers: { range: `bytes=${start}-${end}` }, signal: stop.signal })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error(`reading the pack: ${response.status}`)
+    }
+    return response
+  }
+  // The parts asked for and not yet given, in order; the whole pack's body when the store has no ranges.
+  const downloading = []
+  let whole = null
+  let next = 0
+  let total = 0
+  const more = () => {
+    while (downloading.length < atOnce && next < total) {
+      const start = next
+      next += partBytes
+      const part = get(start, Math.min(start + partBytes, total) - 1).then((response) => response.arrayBuffer())
+      // Given in order below; one that fails while the ones before it are read is not left unhandled.
+      part.catch(() => {})
+      downloading.push(part)
+    }
+  }
+  return new ReadableStream({
+    async start() {
+      const first = await get(0, partBytes - 1)
+      if (first.status !== 206) {
+        whole = first.body.getReader()
+        return
+      }
+      total = Number(/\/(\d+)$/.exec(first.headers.get('content-range') ?? '')?.[1])
+      if (!Number.isFinite(total)) throw new Error('reading the pack: the store gave no size')
+      next = partBytes
+      downloading.push(first.arrayBuffer())
+      more()
+    },
+    async pull(controller) {
+      if (whole) {
+        const { done, value } = await whole.read()
+        if (done) controller.close()
+        else controller.enqueue(value)
+        return
+      }
+      if (!downloading.length) return controller.close()
+      const part = await downloading.shift()
+      more()
+      controller.enqueue(new Uint8Array(part))
+    },
+    // Called also while a part is awaited: the downloads stop at once, and so does a whole pack's body.
+    cancel(reason) {
+      stop.abort(reason)
+      whole?.cancel(reason).catch(() => {})
+    },
+  }, { highWaterMark: 0 })
+}
+
 /**
  * Unpacks a tar.zst `body` (a web stream) into `workspace`, with the modes and times it holds,
  * leaving out `skip` and everything under each of those paths.
