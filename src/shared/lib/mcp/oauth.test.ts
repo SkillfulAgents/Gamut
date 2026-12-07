@@ -287,7 +287,7 @@ describe('oauth', () => {
       }
       const initialize = JSON.parse(mockFetch.mock.calls[0][1].body as string)
       expect(initialize.params.clientInfo.name).toBe('Gamut')
-      expect(mockFetch.mock.calls[0][1].headers.Accept).toBe('application/json, text/event-stream')
+      expect(new Headers(mockFetch.mock.calls[0][1].headers).get('Accept')).toBe('application/json, text/event-stream')
     })
 
     it('does not mistake a public server HTML page or invalid metadata for OAuth', async () => {
@@ -1449,7 +1449,7 @@ describe('oauth', () => {
       const tokenCall = mockFetch.mock.calls[mockFetch.mock.calls.length - 1]
       expect(tokenCall[0]).toBe('https://auth.example.com/token')
       expect(tokenCall[1].method).toBe('POST')
-      expect(tokenCall[1].headers['Content-Type']).toBe(
+      expect(new Headers(tokenCall[1].headers).get('Content-Type')).toBe(
         'application/x-www-form-urlencoded'
       )
       const body = new URLSearchParams(tokenCall[1].body.toString())

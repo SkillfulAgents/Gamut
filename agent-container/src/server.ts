@@ -779,9 +779,9 @@ import {
   BROWSER_OPEN_LOCATIONS,
   type BrowserOpenLocation,
   type BrowserRuntimeLocation,
+  browserOpenLocationError,
   requiresBrowserLocationSwitch,
   resolveBrowserRuntimeLocation,
-  shouldRefuseImplicitHostLoopback,
 } from './browser-location';
 import { confirmNoPagesLeft, listPageTargetsExcept, readTabSources, recheckPageTarget } from './browser-liveness';
 import { BrowserWatch } from './browser-watch';
@@ -2011,14 +2011,8 @@ app.post('/browser/open', async (c) => {
     // settles first, so the page opens in a browser that is there.
     await browserLossCheck();
     const location = resolveBrowserRuntimeLocation(body.location, browserState.location);
-    if (shouldRefuseImplicitHostLoopback(body.url, body.location, location)) {
-      return c.json({
-        error:
-          'This loopback URL would open on the host machine because no browser location was specified. ' +
-          'Retry with location="container" for a service inside the agent container, or explicitly pass ' +
-          'location="configured" to open the host browser\'s loopback interface. The current browser was left unchanged.',
-      }, 400);
-    }
+    const locationError = browserOpenLocationError(body.url, body.location, location);
+    if (locationError) return c.json({ error: locationError }, 400);
     let switchedFrom: BrowserRuntimeLocation | null = null;
 
     let s = browserSessionOf(body.sessionId);
@@ -2036,7 +2030,7 @@ app.post('/browser/open', async (c) => {
             const where = browserState.location === 'container' ? 'the agent container' : 'the configured browser provider';
             throw new BrowserOpenRefusal(
               `Another session of this agent is using the browser in ${where}, and opening at location="${body.location}" would close it. ` +
-              'The browser was left unchanged; omit location to open the page in it.',
+              'Retry the location switch after the other session finishes using this browser.',
             );
           }
           switchedFrom = browserState.location;

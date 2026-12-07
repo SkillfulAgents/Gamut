@@ -30,6 +30,43 @@ describe('HtmlBlock', () => {
     expect(screen.getByTitle('HTML preview')).toBeInTheDocument()
     expect(screen.queryByRole('button')).toBeNull()
   })
+
+  it('coalesces a growing fence on its own document’s port and cancels pending work on unmount', () => {
+    vi.useFakeTimers()
+    try {
+      const block = (source: string) => <HtmlBlock source={source} fallback={<pre>source</pre>} streaming />
+      const { rerender, unmount } = render(block('<p>A'))
+      const frame = screen.getByTitle('HTML preview') as HTMLIFrameElement
+      const nonce = new DOMParser().parseFromString(frame.srcdoc, 'text/html').querySelector('script')!.nonce
+      const port = { postMessage: vi.fn(), close: vi.fn() }
+      const ready = (source: MessageEventSource | null, token: string) => fireEvent(window, new MessageEvent('message', {
+        source, data: { type: 'superagent:html-block-stream-ready', nonce: token }, ports: [port as unknown as MessagePort],
+      }))
+      rerender(block('<p>AB'))
+      ready(window, nonce)
+      ready(frame.contentWindow, 'other document')
+      expect(port.postMessage).not.toHaveBeenCalled()
+      ready(frame.contentWindow, nonce)
+      expect(port.postMessage.mock.calls).toEqual([['<p>AB']])
+
+      for (const letter of 'CDE') {
+        rerender(block(`<p>${letter}`))
+        vi.advanceTimersByTime(80)
+      }
+      expect(port.postMessage).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(10)
+      expect(port.postMessage.mock.calls).toEqual([['<p>AB'], ['<p>E']])
+      vi.advanceTimersByTime(1000)
+      expect(port.postMessage).toHaveBeenCalledTimes(2)
+      rerender(block('<p>Done'))
+      unmount()
+      vi.advanceTimersByTime(250)
+      expect(port.postMessage).toHaveBeenCalledTimes(2)
+      expect(port.close).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('formText', () => {

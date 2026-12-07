@@ -317,15 +317,23 @@ describe('matchScopes', () => {
     expect(matchScopes('linear', 'POST', '/graphql', undefined, graphql('mutation { notAMappedField }')).endpointAmbiguous).toBe(true)
   })
 
-  it('endpointDescription: only GraphQL paths list operations that disagree', () => {
+  it('endpointDescription: outside GraphQL, a tie disagrees only where its keys do', () => {
+    // One REST endpoint that runs operations of different risk (Google Ads' :mutate creates or
+    // removes) lists one entry per operation, so the call is unnamed and every key must agree.
+    // Entries that share their keys share one wording, so the call keeps its name.
     for (const [toolkit, map] of Object.entries(SCOPE_MAPS)) {
-      const byPath = new Map<string, Set<string>>()
+      const byPath = new Map<string, Map<string, Set<string>>>()
       for (const e of map.scopeMap) {
         const key = `${e.method} ${e.pathPattern}`
-        byPath.set(key, (byPath.get(key) ?? new Set()).add(e.description ?? ''))
+        const descriptions = byPath.get(key) ?? new Map<string, Set<string>>()
+        const keys = [...e.sufficientScopes].sort().join(' ')
+        descriptions.set(e.description ?? '', (descriptions.get(e.description ?? '') ?? new Set()).add(keys))
+        byPath.set(key, descriptions)
       }
       for (const [path, descriptions] of byPath) {
-        if (descriptions.size > 1) expect([...descriptions].every((d) => /^(Query|Mutation): /.test(d)), `${toolkit} ${path}`).toBe(true)
+        if (descriptions.size < 2 || [...descriptions.keys()].every((d) => /^(Query|Mutation): /.test(d))) continue
+        const keySets = [...descriptions.values()].map((sets) => [...sets].sort().join('|'))
+        expect(new Set(keySets).size, `${toolkit} ${path}`).toBe(keySets.length)
       }
     }
     // Mailchimp's batch subscribe belongs to POST /lists/{id}, which the map does not list.

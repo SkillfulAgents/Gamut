@@ -139,13 +139,15 @@ export function createBrowserTools(getSessionId: () => string | null) {
 
 Use this to start browsing a website. The browser preserves cookies/sessions via a persistent profile, so the user only needs to log in once.
 
-Omit location to keep using the current browser where it is; when no browser is live, the user's configured provider is used. Set location="container" for dashboards, development servers, and other URLs served inside the agent container. Set location="configured" to intentionally switch back to the user's configured provider. Changing location closes the current browser before opening the requested one.`,
+To preview a static HTML file you wrote, open its file URL directly with location="container" (for example, file:///workspace/site/index.html). Use the same location for dashboards and development servers inside the agent container.
+
+Omit location to keep using the current browser, or to use the configured provider when none is live. Set location="configured" to switch back to the user's configured provider. Changing location closes the current browser before opening the requested one.`,
   {
     url: z.string().describe('The URL to navigate to'),
     location: z
       .enum(BROWSER_OPEN_LOCATIONS)
       .optional()
-      .describe('Where to run the browser. Omit to keep the current location (or use settings when no browser is live); "configured" explicitly selects the provider in settings; "container" forces bundled Chromium for private container ports.'),
+      .describe('Use "container" for workspace files and private container ports. Use "configured" for the provider in settings. Omit to keep the current browser or use settings when none is live.'),
   },
   async (args) => {
     const result = await browserFetch('open', { url: args.url, location: args.location })
