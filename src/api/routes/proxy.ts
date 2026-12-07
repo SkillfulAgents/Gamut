@@ -32,6 +32,7 @@ import {
 } from '@shared/lib/db/schema'
 import { eq, and } from 'drizzle-orm'
 import { awaitReview } from '@shared/lib/proxy/review-request'
+import { repeatOf } from '@shared/lib/proxy/rule-suggestion'
 
 const proxy = new Hono()
 
@@ -374,6 +375,9 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
   if (resolvedPolicyDecision === 'review') {
     const ruleOutcomes = reviewRuleOutcomes(ruleGate.evaluations)
     const rules = reportedRules(ruleGate)
+    const repeat = await repeatOf(agentSlug, {
+      kind: 'api', accountId, endpoint: policyResult.endpoint, callerSessionId, ruleOutcomes,
+    })
     try {
       const reviews = (await agents.require(agentSlug)).inputs.reviews
       const review = await awaitReview(reviews, (raise) => reviews.request({
@@ -388,6 +392,7 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
         endpointAmbiguous: policyResult.endpointAmbiguous,
         requestBody: requestBodyPreview(textBody),
         ...(ruleOutcomes.length > 0 ? { ruleOutcomes } : {}),
+        ...(repeat ? { repeat } : {}),
         callerSessionId,
       }, raise), {
         signal: c.req.raw.signal,

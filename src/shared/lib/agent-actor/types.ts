@@ -846,7 +846,7 @@ export interface InputOps {
 /** Proxy scope reviews — the agent's own `AgentReviews`, owned by the actor. */
 export interface ReviewOps {
   /** One review waiting on the user, or null when this agent holds none by that id. */
-  get(id: string): Promise<({ id: string; displayText: string } & ReviewDetails) | null>
+  get(id: string): Promise<({ id: string; displayText: string; sessionId?: string } & ReviewDetails) | null>
   /** `AgentReviews.submit` — only a review this agent holds can be found. */
   submit(id: string, decision: 'allow' | 'deny', detail?: ReviewDecisionDetail): Promise<boolean>
   /** `AgentReviews.allowForSession`: "Allow for this session" on a review this agent holds; `decidedBy` is the user (auth mode). */

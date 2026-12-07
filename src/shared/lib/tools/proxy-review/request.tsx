@@ -10,7 +10,7 @@ import {
 } from '@renderer/components/ui/collapsible'
 import { cn } from '@shared/lib/utils/cn'
 import { getScopeLabel, type ScopeLabel } from '@shared/lib/proxy/scope-metadata'
-import type { ProxyReviewType } from '@shared/lib/proxy/review-display'
+import type { ProxyReviewType, ReviewRepeat } from '@shared/lib/proxy/review-display'
 import { labelDefaultKey } from '@shared/lib/proxy/policy-sentinels'
 import type { Components } from 'react-markdown'
 import { Markdown } from '@renderer/components/ui/markdown'
@@ -82,6 +82,8 @@ interface ProxyReviewRequestItemProps {
   ruleProposal?: RuleProposalReview
   /** The card belongs to one session (not the whole agent), so its request can be allowed for that session. */
   sessionScoped?: boolean
+  /** Earlier approvals of requests like this one: the card offers to have the agent draft a rule. */
+  repeat?: ReviewRepeat
   sessionId?: string
   agentSlug: string
   readOnly?: boolean
@@ -165,6 +167,7 @@ function ScopeReviewRequestItem({
   requestBody,
   ruleOutcomes,
   sessionScoped,
+  repeat,
   sessionId,
   agentSlug,
   readOnly,
@@ -307,12 +310,13 @@ function ScopeReviewRequestItem({
     }
   }
 
-  const handleSession = async () => {
+  // "Allow for this session" and "Allow and let the agent draft a rule": routes that allow the review and do one more thing.
+  const handleAllowVia = async (path: 'session' | 'make-rule', failure: string) => {
     setStatus('submitting')
     setError(null)
     try {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/proxy-review/${reviewId}/session`,
+        `/api/agents/${agentSlug}/proxy-review/${reviewId}/${path}`,
         { method: 'POST' }
       )
       if (!response.ok) {
@@ -322,12 +326,12 @@ function ScopeReviewRequestItem({
           return
         }
         const data = await response.json()
-        throw new Error(data.error || 'Failed to allow for this session')
+        throw new Error(data.error || failure)
       }
       setStatus('allowed')
       completeTimerRef.current = setTimeout(() => onComplete(), 2000)
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to allow for this session')
+      setError(err instanceof Error ? err.message : failure)
       setStatus('pending')
     }
   }
@@ -336,6 +340,8 @@ function ScopeReviewRequestItem({
   // session: a card shown to the whole agent, or a request that matched
   // nothing, has neither.
   const offersSession = sessionScoped === true && matchedScopes.length > 0
+  // The rule request goes to the card's session, so only a session's card offers it.
+  const ruleRepeat = sessionScoped === true ? repeat : undefined
 
   const isCompleted = status === 'allowed' || status === 'denied'
 
@@ -384,6 +390,11 @@ function ScopeReviewRequestItem({
       {customPreview?.preview}
       <RequestDetails toolkit={toolkitName()} requestLabel={requestLabel} requestBody={requestBody} named={named || customPreview?.preview != null} />
       {ruleOutcomes && ruleOutcomes.length > 0 && <RuleOutcomesList outcomes={ruleOutcomes} />}
+      {ruleRepeat && (
+        <p data-testid="proxy-review-rule-offer" className="mt-3 text-xs text-muted-foreground">
+          Approved {ruleRepeat.count === 2 ? 'twice' : `${ruleRepeat.count} times`} this week. Allow the agent to draft a rule so requests like this can skip review.
+        </p>
+      )}
 
       <RequestItemActions>
         <ApprovalActions
@@ -392,13 +403,19 @@ function ScopeReviewRequestItem({
           onDeny={(reason) => handleDecision('deny', reason)}
           onAllow={() => handleDecision('allow')}
           expanded={heldByRule ? undefined : {
-            label: offersSession ? 'Allow More' : 'Always Allow',
+            label: offersSession || ruleRepeat ? 'Allow More' : 'Always Allow',
             options: [
               ...(offersSession ? [{
                 label: <span className="shrink-0">Allow for this session</span>,
                 hint: `${toolkitTitle} requests like this one run without asking for the rest of this session.`,
-                onSelect: handleSession,
+                onSelect: () => handleAllowVia('session', 'Failed to allow for this session'),
                 testId: 'proxy-review-allow-session',
+              }] : []),
+              ...(ruleRepeat ? [{
+                label: <span className="shrink-0">Allow and let the agent draft a rule</span>,
+                hint: 'The agent drafts a rule for requests like this one. Nothing changes until you add it.',
+                onSelect: () => handleAllowVia('make-rule', 'Failed to allow and ask for a rule'),
+                testId: 'proxy-review-allow-draft-rule',
               }] : []),
               // Smallest "allow all" that still covers this request. An unnamed API call's scopes union
               // every action on its path, so allowing any of them can allow a delete: those cards skip it.

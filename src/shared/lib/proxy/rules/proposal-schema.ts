@@ -1,6 +1,7 @@
 /**
  * Shapes shared by the host and the renderer: an agent's rule proposal as it
- * rides on a proxy review, and the per-rule outcomes a review card shows.
+ * rides on a proxy review, the per-rule outcomes a review card shows, and the
+ * message that asks an agent for a rule.
  * Pure zod — no node imports — so the renderer can parse envelopes with it.
  */
 import { z } from 'zod'
@@ -71,4 +72,35 @@ export function parseRuleProposal(value: unknown): RuleProposalReview | undefine
 export function parseRuleOutcomes(value: unknown): ReviewRuleOutcomeView[] | undefined {
   const parsed = z.array(reviewRuleOutcomeSchema).safeParse(value)
   return parsed.success && parsed.data.length > 0 ? parsed.data : undefined
+}
+
+/**
+ * The first message of the chat that writes a rule: the person's words, the
+ * connection, and who the rule should apply to. The agent proposes the rule
+ * with its rule tools, and the person approves it on the card in that chat.
+ * `askIfUnclear: false` leaves out asking the person first, for a request
+ * made while they are not in the chat.
+ */
+export function ruleRequestPrompt(request: {
+  kind: 'api' | 'mcp'
+  targetId: string
+  targetName: string
+  description: string
+  appliesTo: 'agent' | 'all_agents'
+  askIfUnclear?: boolean
+}): string {
+  const target = request.kind === 'api'
+    ? `the connected account "${request.targetName}" (account id ${request.targetId})`
+    : `the MCP server "${request.targetName}" (MCP id ${request.targetId})`
+  const scope = request.appliesTo === 'agent' ? 'only your requests' : 'every agent using this connection'
+  const ask = request.askIfUnclear === false
+    ? '.'
+    : ', and ask me before submitting if anything is unclear, such as which requests it should cover or whether it should let them skip review or hold them for review.'
+  return [
+    `Create a proxy rule for ${target}:`,
+    '',
+    request.description.trim().split('\n').map((line) => `> ${line}`).join('\n'),
+    '',
+    `It should apply to ${scope}. Check the rules it already has first${ask}`,
+  ].join('\n')
 }

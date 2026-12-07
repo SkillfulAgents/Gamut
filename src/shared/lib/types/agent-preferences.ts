@@ -15,6 +15,8 @@ export const agentPreferencesSchema = z.object({
   defaultEffort: z.enum(EFFORT_LEVELS).optional(),
   /** Default processing speed for new sessions. Overrides the global default; per-session/trigger picks still win. */
   defaultSpeed: z.enum(SPEED_LEVELS).optional(),
+  /** When a review card's rule suggestion was last taken up (it is hidden for a week), in epoch ms, by account and endpoint. */
+  mutedRuleSuggestions: z.record(z.string(), z.number()).optional(),
 })
 
 export type AgentPreferences = z.infer<typeof agentPreferencesSchema>

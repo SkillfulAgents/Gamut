@@ -14,7 +14,7 @@ import { Textarea } from '@renderer/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@renderer/components/ui/select'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@renderer/components/ui/collapsible'
 import { cn } from '@shared/lib/utils/cn'
-import { ruleEffectLabel, type RuleEffectView } from '@shared/lib/proxy/rules/proposal-schema'
+import { ruleEffectLabel, ruleRequestPrompt, type RuleEffectView } from '@shared/lib/proxy/rules/proposal-schema'
 
 type RuleKind = 'api' | 'mcp'
 
@@ -38,31 +38,6 @@ interface RuleView {
 }
 
 type AppliesTo = 'agent' | 'all_agents'
-
-/**
- * The first message of the chat that writes a rule: the person's words, the
- * connection, and who the rule should apply to. The agent proposes the rule
- * with its rule tools, and the person approves it on the card in that chat.
- */
-export function ruleRequestPrompt(request: {
-  kind: RuleKind
-  targetId: string
-  targetName: string
-  description: string
-  appliesTo: AppliesTo
-}): string {
-  const target = request.kind === 'api'
-    ? `the connected account "${request.targetName}" (account id ${request.targetId})`
-    : `the MCP server "${request.targetName}" (MCP id ${request.targetId})`
-  const scope = request.appliesTo === 'agent' ? 'only your requests' : 'every agent using this connection'
-  return [
-    `Create a proxy rule for ${target}:`,
-    '',
-    request.description.trim().split('\n').map((line) => `> ${line}`).join('\n'),
-    '',
-    `It should apply to ${scope}. Check the rules it already has first, and ask me before submitting if anything is unclear, such as which requests it should cover or whether it should let them skip review or hold them for review.`,
-  ].join('\n')
-}
 
 interface ProxyRulesSectionProps {
   kind: RuleKind
