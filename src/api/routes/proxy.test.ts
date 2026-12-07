@@ -1348,6 +1348,34 @@ describe('proxy policy enforcement', () => {
     )
   })
 
+  // What changes while the card is open: the link is read again, then the policy.
+  it.each([
+    { change: 'the account was removed from the agent', status: 404, error: 'Account not found or not mapped to this agent',
+      apply: () => mockLimit.mockResolvedValue([]) },
+    { change: 'its owner saved Block for the request', status: 403, error: 'blocked_by_policy',
+      apply: () => mockResolveApiPolicy.mockResolvedValue({ decision: 'block', matchedScopes: ['gmail.modify'], scopeDescriptions: {}, resolvedFrom: 'scope_policy' }) },
+  ])('review → user allows after $change → refused, not forwarded', async ({ status, error, apply }) => {
+    setupThroughHostValidation()
+    mockMatchScopes.mockReturnValue({ matched: true, scopes: ['gmail.modify'], descriptions: {} })
+    mockResolveApiPolicy.mockResolvedValue({
+      decision: 'review',
+      matchedScopes: ['gmail.modify'],
+      scopeDescriptions: {},
+      resolvedFrom: 'scope_policy',
+    })
+    mockRequestReview.mockImplementationOnce(async () => { apply(); return 'allow' })
+    mockMakeApiCall.mockResolvedValue(new Response('{"ok":true}', { status: 200 }))
+
+    const res = await makeRequest(
+      '/api/proxy/my-agent/acc-123/gmail.googleapis.com/gmail/v1/messages',
+      { headers: { Authorization: 'Bearer synth_valid' } }
+    )
+    expect(mockRequestReview).toHaveBeenCalledOnce()
+    expect(res.status).toBe(status)
+    expect(await res.json()).toMatchObject({ error })
+    expect(mockMakeApiCall).not.toHaveBeenCalled()
+  })
+
   it('review → passes endpoint ambiguity and what the request sends to the review', async () => {
     setupThroughHostValidation()
     mockMatchScopes.mockReturnValue({ matched: true, scopes: ['read', 'write'], descriptions: {}, endpointAmbiguous: true })
@@ -2430,7 +2458,7 @@ describe('proxy session URL', () => {
   })
 
   // One account row per lookup: the first is the mapping check, the next the
-  // re-read after re-authentication.
+  // re-read after a review or re-authentication.
   function mapAccount(...statuses: Array<'active' | 'expired'>) {
     mockValidateProxyToken.mockResolvedValue('my-agent')
     mockDbFrom.mockReturnValue({ innerJoin: mockInnerJoin })
@@ -2477,7 +2505,7 @@ describe('proxy session URL', () => {
   })
 
   it('names the calling session when the call needs review', async () => {
-    mapAccount('active')
+    mapAccount('active', 'active')
     mockResolveApiPolicy.mockResolvedValue({
       decision: 'review',
       matchedScopes: ['gmail.modify'],
@@ -2500,7 +2528,7 @@ describe('proxy session URL', () => {
     const auditedDecisions = () => mockInsertValues.mock.calls.map(([entry]) => (entry as { policyDecision?: string }).policyDecision)
 
     beforeEach(() => {
-      mapAccount('active')
+      mapAccount('active', 'active')
       mockSessionAllows.mockReset()
       mockSessionAllows.mockResolvedValue(false)
       mockRequestReview.mockResolvedValue('allow')
