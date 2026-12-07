@@ -1068,6 +1068,44 @@ describe('the cf-workspace-server with a pack', () => {
     expect(store.state.uploads).toBe(uploads)
   })
 
+  it('tries the pack once more in the same container when its download breaks part way', async () => {
+    const store = fakeStore()
+    store.files.set('reports/q3.md', { text: '# Q3 report', version: 'v-q3' })
+    store.files.set('reports/', { text: '', version: 'v-reports' })
+    const first = await running(store)
+    await first.post('/restore', { files: [
+      { path: 'reports', size: 0, mode: 0o755, kind: 'dir', version: 'v-reports' },
+      { path: 'reports/q3.md', size: 11, mode: 0o600, kind: 'file', version: 'v-q3' },
+    ] })
+    await first.post('/launch')
+    await writeFile(join(root, 'notes.md'), '# Notes')
+    await vi.waitFor(() => expect(store.files.get('notes.md')?.text).toBe('# Notes'), { timeout: 5_000 })
+    service!.stop('SIGTERM')
+    await vi.waitFor(() => expect(first.exits).toEqual([0]), { timeout: 10_000 })
+    const { generation } = store.seals[0]
+
+    let packReads = 0
+    const breaking = { ...store, fetch: async (input: string, init?: Parameters<typeof store.fetch>[1]) => {
+      if (new URL(input).pathname === `/pack/${generation}.tar.zst` && ++packReads === 1) {
+        const bytes = store.packs.get(`${generation}.tar.zst`)!
+        // Half of the pack arrives, then the connection drops.
+        return new Response(new ReadableStream({ start(controller) {
+          controller.enqueue(bytes.slice(0, bytes.length >> 1))
+          controller.error(new Error('connection reset'))
+        } }))
+      }
+      return store.fetch(input, init)
+    } }
+    const next = await nextContainer(breaking)
+    const restored = await next.post('/restore-pack', { generation, changed: [], files: [], cold: [] })
+
+    expect(restored.status).toBe(200)
+    expect(await restored.text()).toMatch(/^unpacked 3 entries; restored 0 from the store; kept 0 in the store; the first try failed: unpacking stopped after \d+ bytes of the pack/)
+    expect(packReads).toBe(2)
+    expect(await readFile(join(root, 'reports/q3.md'), 'utf8')).toBe('# Q3 report')
+    expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# Notes')
+  })
+
   it('packs only what the agent object keeps on the disk, takes the changed paths from the store, and leaves in it what the object names cold', async () => {
     const store = fakeStore()
     const video = 'the bytes of a launch video'

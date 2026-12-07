@@ -183,8 +183,20 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     const left = new Set(leave.map((file) => file.path))
     // The mount comes first: what is unpacked then lands on the local disk above it.
     if (leave.length) await keepCold(leave)
-    const pack = await fetchOk(`${STORE}/pack/${generation}.tar.zst`, 'reading the pack')
-    await unpack(pack.body, WORKSPACE, [...changed, ...entries.filter((entry) => entry.packed && named.has(entry.path)).map((entry) => entry.path)])
+    const skip = [...changed, ...entries.filter((entry) => entry.packed && named.has(entry.path)).map((entry) => entry.path)]
+    let retried = null
+    for (;;) {
+      try {
+        const pack = await fetchOk(`${STORE}/pack/${generation}.tar.zst`, 'reading the pack')
+        await unpack(pack.body, WORKSPACE, skip)
+        break
+      } catch (error) {
+        // One more try in this container is cheaper than a new one: unpacking the same pack again writes over what the first try left.
+        if (retried) throw error
+        retried = error instanceof Error ? error.message : String(error)
+        console.error(`[workspace] unpacking pack ${generation} failed, trying once more: ${retried}`)
+      }
+    }
     await inPool(unpacked, async (entry) => {
       const version = entry.version ? { version: entry.version } : {}
       if (entry.kind === 'dir') return remember(entry.path, { ...seenFolder(entry.mode), ...version })
@@ -194,7 +206,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     const fromStore = [...files, ...entries.filter((entry) => !entry.packed)].filter((file) => !left.has(file.path))
     const missing = await restore(fromStore)
     restoredFromPack = true
-    return { unpacked: unpacked.length, fromStore: fromStore.length - missing.length, cold: leave.length, missing }
+    return { unpacked: unpacked.length, fromStore: fromStore.length - missing.length, cold: leave.length, missing, retried }
   }
 
   /**
@@ -709,9 +721,9 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
 
       if (route === 'POST /restore-pack') {
         if (agent) return end(res, 409, 'the agent is already running')
-        const { unpacked, fromStore, cold: kept, missing } = await restoreFromPack(await readJson(req))
+        const { unpacked, fromStore, cold: kept, missing, retried } = await restoreFromPack(await readJson(req))
         if (missing.length) console.error(`[workspace] restored without ${missing.length} files whose bytes are missing: ${missing.join(', ')}`)
-        return end(res, 200, `unpacked ${unpacked} entries; restored ${fromStore} from the store; kept ${kept} in the store`)
+        return end(res, 200, `unpacked ${unpacked} entries; restored ${fromStore} from the store; kept ${kept} in the store${retried ? `; the first try failed: ${retried}` : ''}`)
       }
 
       if (route === 'GET /pack-check') return json(res, packCheck)
