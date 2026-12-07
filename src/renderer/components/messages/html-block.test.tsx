@@ -136,7 +136,7 @@ describe('HtmlBlock form bar', () => {
   it('sends the form as the person\'s message only after a click on the app\'s own Send', () => {
     const frame = renderIn(target)
     answerReads(frame, forms)
-    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
     expect(mutate).toHaveBeenCalledWith({ sessionId: 's1', agentSlug: 'a1', content: 'From preview: Lead triage\n- keep: Acme' }, expect.anything())
   })
 
@@ -154,17 +154,17 @@ describe('HtmlBlock form bar', () => {
     vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {
       fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, data: { type: VALUES, nonce: 'guessed', forms } }))
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
     expect(mutate).not.toHaveBeenCalled()
   })
 
   it('sends nothing when the preview reports an invalid form or answers after the timeout', () => {
     const frame = renderIn(target)
     const spy = answerReads(frame, forms, { invalid: true })
-    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
     spy.mockRestore()
     answerReads(frame, forms, { lateBy: 3001 })
-    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
     vi.restoreAllMocks()
     expect(mutate).not.toHaveBeenCalled()
   })
@@ -173,24 +173,24 @@ describe('HtmlBlock form bar', () => {
     mutate.mockImplementation((_input: unknown, options: { onSuccess: () => void }) => options.onSuccess())
     const frame = renderIn(target)
     answerReads(frame, forms)
-    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
     expect(screen.getByRole('button', { name: 'Sent' })).toBeDisabled()
     cleanup()
     agentActive = true
     renderIn(target)
-    expect(screen.getByRole('button', { name: 'Send to agent' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled()
     cleanup()
     agentActive = false
     sendPending = true
     renderIn(target)
-    expect(screen.getByRole('button', { name: 'Send to agent' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled()
   })
 
   it('drops an answer that lands after the agent got busy', () => {
     const frame = renderIn(target)
     let nonce = ''
     vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation((message: unknown) => { nonce = (message as { nonce: string }).nonce })
-    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
     agentActive = true
     rerenderBlock()
     fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, data: { type: VALUES, nonce, invalid: false, forms } }))
