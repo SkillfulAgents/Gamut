@@ -6,6 +6,7 @@ import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { appendToSessionDraft, useDraftsStore } from '@renderer/context/drafts-context'
 import { Button } from '@renderer/components/ui/button'
 import { focusSessionComposer } from './composer-focus'
+import { STREAM_READY, useStreamingHtmlPreview } from './streaming-html-preview'
 import { htmlPreviewBodyStyle, htmlPreviewDocument } from '@shared/lib/html-preview'
 
 const HEIGHT_MESSAGE = 'superagent:html-block-height'
@@ -56,7 +57,7 @@ function themeStyle(): string {
 // the chat's scroll engine never sees it, so it's forwarded.
 // A report caused by the frame only getting taller means the content follows the frame's height
 // (100vh, innerHeight), so growing for it would loop up to the cap.
-const FRAME_SCRIPT = `(() => {
+const FRAME_SCRIPT = `
   const root = document.documentElement
   let lastWidth = innerWidth
   let followsFrame = false
@@ -66,20 +67,38 @@ const FRAME_SCRIPT = `(() => {
     // Two frames: the first runs before this resize's ResizeObserver callback.
     requestAnimationFrame(() => requestAnimationFrame(() => { followsFrame = false }))
   })
-  const post = () => {
+  const reportHeight = () => {
     const height = document.body ? document.body.scrollHeight : root.scrollHeight
     root.style.overflowY = height > ${MAX_HEIGHT} || (followsFrame && height > innerHeight + 4) ? 'auto' : 'hidden'
     parent.postMessage({ type: '${HEIGHT_MESSAGE}', height, followsFrame }, '*')
   }
-  const observer = new ResizeObserver(post)
+  const observer = new ResizeObserver(reportHeight)
   observer.observe(root)
   addEventListener('DOMContentLoaded', () => observer.observe(document.body))
-  addEventListener('load', post)
+  addEventListener('load', reportHeight)
   // Non-passive: Chromium skips passive wheel listeners in a frame that can't scroll. Never prevented.
   document.addEventListener('wheel', (event) => {
     const canScroll = event.deltaY < 0 ? root.scrollTop > 0 : root.scrollTop < root.scrollHeight - root.clientHeight - 1
     if (root.style.overflowY !== 'auto' || !canScroll) parent.postMessage({ type: '${WHEEL_MESSAGE}', deltaY: event.deltaY }, '*')
   }, { passive: false })
+`
+
+// Only our bridge gets the nonce. This port belongs to the document that opened it,
+// so navigating the frame cannot deliver later chat text to a different page.
+const STREAMING_SCRIPT = `
+  const channel = new MessageChannel()
+  const template = document.createElement('template')
+  channel.port1.onmessage = ({ data }) => {
+    template.innerHTML = data
+    template.content.querySelectorAll('script, meta, base').forEach(el => el.remove())
+    document.body.replaceChildren(template.content)
+    // Positioned content can change scrollHeight without resizing the body or root.
+    reportHeight()
+  }
+  parent.postMessage({ type: '${STREAM_READY}', nonce: document.currentScript.nonce }, '*', [channel.port2])
+`
+
+const FORM_SCRIPT = `
   // Forms get the app's Send bar. Their values go to the app only when it asks, after a click on that bar.
   // Every named field is listed, empty ones too, so an unanswered field reads as unanswered.
   // An invalid form shows the browser's own message and answers nothing.
@@ -99,7 +118,7 @@ const FRAME_SCRIPT = `(() => {
     })
     parent.postMessage({ type: '${VALUES_MESSAGE}', nonce: event.data.nonce, invalid, forms }, '*')
   })
-})()`
+`
 
 /** The session a preview's form may send to or write a draft for; null (the default) where nobody can send. */
 export type HtmlFormTarget = { sessionId: string; agentSlug: string }
@@ -133,15 +152,24 @@ function fieldLine(field: unknown): string[] {
 const oneLine = (text: string) => text.replace(/\s+/g, ' ')
 
 /** The document as the chat renders it: policy, theme, and frame script come before authored markup. */
-function renderHtmlBlockDocument(source: string, scheme: 'light' | 'dark'): string {
-  return htmlPreviewDocument(source, scheme, `<style>${themeStyle()}</style><script>${FRAME_SCRIPT}</script>`)
+function renderHtmlBlockDocument(source: string | undefined, scheme: 'light' | 'dark') {
+  const style = `<style>${themeStyle()}</style>`
+  const script = `(() => {${FRAME_SCRIPT}${source === undefined ? STREAMING_SCRIPT : FORM_SCRIPT}})()`
+  if (source === undefined) {
+    const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
+    const body = `</head><body inert><script nonce="${nonce}">${script}</script></body>`
+    return { srcDoc: htmlPreviewDocument(body, scheme, style, nonce), nonce }
+  }
+  return { srcDoc: htmlPreviewDocument(source, scheme, `${style}<script>${script}</script>`) }
 }
 
-export function HtmlBlock({ source, fallback }: { source: string; fallback: ReactNode }) {
+export function HtmlBlock({ source, fallback, streaming = false }: { source: string; fallback: ReactNode; streaming?: boolean }) {
   const scheme = useIsDark() ? 'dark' : 'light'
-  const srcDoc = useMemo(() => renderHtmlBlockDocument(source, scheme), [source, scheme])
+  const savedSource = streaming ? undefined : source
+  const { srcDoc, nonce } = useMemo(() => renderHtmlBlockDocument(savedSource, scheme), [savedSource, scheme])
   const frameRef = useRef<HTMLIFrameElement>(null)
-  const [height, setHeight] = useState(() => measuredHeights.get(source) ?? INITIAL_HEIGHT)
+  useStreamingHtmlPreview(frameRef, nonce, source)
+  const [height, setHeight] = useState(() => streaming ? 1 : measuredHeights.get(source) ?? INITIAL_HEIGHT)
   const heightRef = useRef(height)
   const loadedDoc = useRef<string | null>(null)
   const [navigatedAway, setNavigatedAway] = useState(false)
@@ -179,12 +207,12 @@ export function HtmlBlock({ source, fallback }: { source: string; fallback: Reac
       const next = Math.min(Math.max(Math.ceil(data.height), 1), MAX_HEIGHT)
       if (data.followsFrame === true && next > heightRef.current) return
       heightRef.current = next
-      rememberHeight(source, next)
+      if (savedSource !== undefined) rememberHeight(savedSource, next)
       setHeight(next)
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [source])
+  }, [savedSource])
 
   if (navigatedAway) return fallback
 
@@ -195,13 +223,14 @@ export function HtmlBlock({ source, fallback }: { source: string; fallback: Reac
         srcDoc={srcDoc}
         title="HTML preview"
         onLoad={onLoad}
+        tabIndex={streaming ? -1 : undefined}
         // Scripts run in an opaque origin: no app cookies, storage, or same-origin APIs.
         sandbox="allow-scripts"
         // Matching the document's color-scheme keeps the frame transparent instead of a default canvas.
         style={{ height, colorScheme: scheme }}
-        className="block w-full border-0 bg-transparent"
+        className={`block w-full border-0 bg-transparent${streaming ? ' pointer-events-none' : ''}`}
       />
-      {hasForm && target && <HtmlFormBar frameRef={frameRef} target={target} />}
+      {!streaming && hasForm && target && <HtmlFormBar frameRef={frameRef} target={target} />}
     </div>
   )
 }

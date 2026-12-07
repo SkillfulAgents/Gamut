@@ -4,14 +4,18 @@
 // Scripts and styles are inline; nothing is fetched, posted, or framed. The app's web font
 // would need a network exception a script could leak data through, so text uses the font stack's fallbacks.
 // CSP doesn't cover WebRTC, so a script can still reach a STUN host by peer connection.
-export const HTML_PREVIEW_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'"
+function previewPolicy(scriptSource: string): string {
+  return `default-src 'none'; script-src ${scriptSource}; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'`
+}
+
+export const HTML_PREVIEW_CSP = previewPolicy("'unsafe-inline'")
 
 /** The document an html fence renders as: the policy and `head` come before authored markup. */
-export function htmlPreviewDocument(source: string, scheme: 'light' | 'dark', head: string): string {
+export function htmlPreviewDocument(source: string, scheme: 'light' | 'dark', head: string, scriptNonce?: string): string {
+  const policy = scriptNonce ? previewPolicy(`'nonce-${scriptNonce}'`) : HTML_PREVIEW_CSP
   return (
     `<!DOCTYPE html><html data-theme="${scheme}"><head>` +
-    `<meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_CSP}">` +
+    `<meta http-equiv="Content-Security-Policy" content="${policy}">` +
     `<meta name="color-scheme" content="${scheme}">` +
     `${head}${source}`
   )

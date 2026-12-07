@@ -1026,22 +1026,42 @@ describe('MessageItem', () => {
       expect(reset).toBeLessThan(doc.indexOf('min-height:100vh'))
     })
 
-    it('keeps html as code in the streaming row, which its persisted message replaces', () => {
-      const msg = createAssistantMessage({ content: { text: `${CHART}\n\nStill writing` } })
-      const { container, rerender } = render(<MessageItem message={msg} isStreaming isStreamingRow />)
+    it('keeps one read-only frame from the first HTML through later prose, then activates the saved reply', () => {
+      const row = (text: string, active = true) =>
+        <MessageItem message={createAssistantMessage({ content: { text } })} isStreaming={active} isStreamingRow />
+      const { container, rerender } = render(row('```html\n<svg'))
+      const frame = screen.getByTitle('HTML preview') as HTMLIFrameElement
+      const shell = frame.srcdoc
+      expect(container.querySelector('pre')).toBeNull()
+      expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
+      expect(shell).toContain("script-src 'nonce-")
+      expect(shell).not.toContain("script-src 'unsafe-inline'")
 
-      expect(screen.queryByTitle('HTML preview')).toBeNull()
-      rerender(<MessageItem message={msg} isStreaming={false} isStreamingRow />)
-      expect(screen.queryByTitle('HTML preview')).toBeNull()
-      expect(container.querySelector('pre')).toHaveTextContent('<svg')
+      for (const text of [CHART, CHART + '\n\nStill', CHART + '\n\nStill writing']) {
+        rerender(row(text))
+        expect(screen.getByTitle('HTML preview')).toBe(frame)
+        expect(frame.srcdoc).toBe(shell)
+      }
+      rerender(row(CHART + '\n\nStill writing', false))
+      expect(screen.getByTitle('HTML preview')).toBe(frame)
+      expect(frame.srcdoc).toBe(shell)
+      expect(shell).not.toContain('document.title = "Spend"')
+
+      rerender(<MessageItem message={createAssistantMessage({ content: { text: CHART + '\n\nStill writing' } })} />)
+      const saved = screen.getByTitle('HTML preview') as HTMLIFrameElement
+      expect(saved.srcdoc).toContain('document.title = "Spend"')
+      expect(saved.srcdoc).toContain("script-src 'unsafe-inline'")
     })
 
-    it('keeps the fence still streaming in as a code block', () => {
-      const msg = createAssistantMessage({ content: { text: '```html\n<div>Draft' } })
-      const { container } = render(<MessageItem message={msg} isStreaming />)
+    it('previews only the assistant HTML fence while adjacent fences and user markup stream as code', () => {
+      const text = '~~~HtM\n<p>Chart</p>\n~~~\n\n```text\n<p>Code'
+      const { container, rerender } = render(<MessageItem message={createAssistantMessage({ content: { text } })} isStreaming />)
+      expect(screen.getAllByTitle('HTML preview')).toHaveLength(1)
+      expect(container.querySelector('pre')).toHaveTextContent('<p>Code')
 
+      rerender(<MessageItem message={createUserMessage({ content: { text } })} isStreaming />)
       expect(screen.queryByTitle('HTML preview')).toBeNull()
-      expect(container.querySelector('pre')).toHaveTextContent('<div>Draft')
+      expect(container.querySelector('pre')).toHaveTextContent('<p>Chart</p>')
     })
 
     it('leaves other fences as code', () => {

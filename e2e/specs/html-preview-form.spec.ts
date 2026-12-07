@@ -6,7 +6,53 @@
 import { test, expect } from '@playwright/test'
 import { AppPage } from '../pages/app.page'
 import { SessionPage } from '../pages/session.page'
-import { createAgent, createSession, openAgentSession, waitForSessionIdle } from '../helpers/agents'
+import { createAgent, createSession, gotoAgentSession, openAgentSession, waitForSessionIdle } from '../helpers/agents'
+
+test('an open HTML fence draws in place before the reply is saved', async ({ page, request }, testInfo) => {
+  const agent = await createAgent(request, `Streaming Chart ${testInfo.workerIndex}-${Date.now()}`)
+  const session = await createSession(request, agent, 'Set up a chart')
+  await waitForSessionIdle(request, agent, session)
+
+  // Deliver the two deltas on demand so the assertions can inspect the open fence at either pace.
+  await page.addInitScript((sessionId) => {
+    const NativeEventSource = EventSource
+    window.EventSource = class extends NativeEventSource {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options)
+        if (this.url.endsWith(`/sessions/${sessionId}/stream`)) {
+          Object.assign(window, { chartStream: this })
+        }
+      }
+    }
+  }, session.id)
+  await gotoAgentSession(page, agent, session)
+  const stream = await page.waitForFunction(() => {
+    const source = (window as Window & { chartStream?: EventSource }).chartStream
+    if (source?.readyState === EventSource.OPEN) return source
+  })
+  await stream.evaluate(source => {
+    source!.close()
+    source!.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'stream_start' }) }))
+  })
+  const append = (text: string) => stream.evaluate((source, delta) => {
+    source!.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'stream_delta', text: delta }) }))
+  }, text)
+
+  await append('```html\n<form><input name="note"></form><script>document.body.dataset.initialized="yes"</script><svg><text y="20">First bar</text>')
+  const preview = page.frameLocator('iframe[title="HTML preview"]')
+  await expect(preview.getByText('First bar')).toBeVisible()
+  await expect(preview.locator('body')).toHaveAttribute('inert', '')
+  await expect(preview.locator('body')).not.toHaveAttribute('data-initialized', 'yes')
+  await expect(page.getByTestId('html-form-bar')).toHaveCount(0)
+  await expect(page.locator('pre code.language-html')).toHaveCount(0)
+
+  // A document property survives only if appending, closing and settling the fence kept the frame loaded.
+  await preview.locator('body').evaluate(body => { body.dataset.firstPaint = 'seen' })
+  await append('<text y="40">Second bar</text></svg><span style="position:absolute;top:360px">Legend</span>\n```\n\nMore to come')
+  await expect(preview.getByText('Second bar')).toBeVisible()
+  await expect(preview.locator('body')).toHaveAttribute('data-first-paint', 'seen')
+  await expect.poll(() => page.locator('iframe[title="HTML preview"]').evaluate(frame => frame.clientHeight)).toBeGreaterThan(360)
+})
 
 test('an html form reaches the agent as the person\'s message only from the app\'s Send button', async ({ page, request }, testInfo) => {
   const agent = await createAgent(request, `Form Agent ${testInfo.workerIndex}-${Date.now()}`)
