@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { createElement } from 'react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 
 // Create a mock EventSource class
 class MockEventSource {
@@ -1904,28 +1904,31 @@ describe('useMessageStream', () => {
     expect(result.current.browserActive).toBe(false)
   })
 
-  it('leaves session_updated to the global stream, which gets it too', async () => {
+  it('refreshes the open session when a wake is scheduled during its first detail read', async () => {
     const { useMessageStream } = await getHookModule()
     const wrapper = createWrapper()
     const lists = seedSessionLists(wrapper.queryClient, false)
+    const beforeWake = { id: 'session-1' }
+    const afterWake = { ...beforeWake, pendingWakeTaskId: 'wake-1', pendingWakeAt: '2026-12-07T22:33:00Z' }
+    let finishOldRead!: (session: typeof beforeWake) => void
+    const readDetail = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve }))
+      .mockResolvedValue(afterWake)
     const detail = ['session', 'session-1', 'agent-1']
-    wrapper.queryClient.setQueryData(detail, { id: 'session-1', agentSlug: 'agent-1', name: 'Morning check-in' })
-    renderHook(
-      () => useMessageStream('session-1', 'agent-1'),
-      { wrapper }
-    )
+    renderHook(() => {
+      useMessageStream('session-1', 'agent-1')
+      return useQuery({ queryKey: detail, queryFn: readDetail })
+    }, { wrapper })
 
-    act(() => {
-      MockEventSource.instances[0].simulateMessage({ type: 'connected', isActive: true })
-    })
-
-    act(() => {
+    // Only the session stream delivers this change. The old read can finish last.
+    await act(async () => {
       MockEventSource.instances[0].simulateMessage({ type: 'session_updated' })
     })
+    await act(async () => { finishOldRead(beforeWake) })
 
+    expect(wrapper.queryClient.getQueryData(detail)).toEqual(afterWake)
     expect(lists.invalidated(lists.own)).toBe(false)
     expect(lists.invalidated(lists.other)).toBe(false)
-    expect(lists.invalidated(detail)).toBe(false)
   })
 
   it('handles scheduled_task_created event — invalidates scheduled tasks', async () => {

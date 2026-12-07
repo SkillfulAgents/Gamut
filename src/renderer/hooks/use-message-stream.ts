@@ -2,6 +2,7 @@ import { publishSubagentSnapshot } from './use-session-subagents'
 import { receiveAgentInvocation } from './use-invocations'
 
 import { invalidatePendingUserRequests } from '@renderer/lib/pending-request-cache'
+import { invalidateSnapshot } from '@renderer/lib/query-snapshot'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useQueryClient, QueryClient } from '@tanstack/react-query'
 import { getApiBaseUrl } from '@renderer/lib/env'
@@ -538,6 +539,8 @@ function getOrCreateEventSource(
     reconciled = false
     if (!reconnecting) return
     reconnecting = false
+    // A fresh stream snapshot may replace missed events and omits the pending wake.
+    void invalidateSnapshot(queryClient, ['session', sessionId])
     reconcileConnection()
   }
 
@@ -1332,6 +1335,11 @@ function getOrCreateEventSource(
           queryClient.invalidateQueries({ queryKey: ['scheduled-tasks', taskAgentSlug] })
         }
       }
+      else if (data.type === 'session_updated') {
+        // A wake can be saved while the global notification stream is down.
+        // Refresh this chat's detail; the global stream handles the lists.
+        void invalidateSnapshot(queryClient, ['session', sessionId])
+      }
       else if (data.type === 'webhook_trigger_created' || data.type === 'webhook_trigger_updated' || data.type === 'webhook_trigger_cancelled') {
         const triggerAgentSlug = (data as { agentSlug?: string }).agentSlug
         if (triggerAgentSlug) {
@@ -1535,8 +1543,6 @@ function getOrCreateEventSource(
         }
       }
       // Note: os_notification events are handled by GlobalNotificationHandler, not here.
-      // So is session_updated: the server sends it to that stream too, and the
-      // handler there refreshes this session and its agent's lists.
 
       // Replay only the outcome and its text. Working indicators continue to
       // use the existing session_active/session_idle/background-task handlers.
