@@ -100,8 +100,35 @@ describe('HomeRetention', () => {
       render(<HomeRetention agentSlug="sales" />)
 
       expect(screen.getByTestId('home-session-auto-delete-note')).toHaveTextContent(HINT)
-      expect(screen.getByTestId('home-session-auto-delete-trigger')).toHaveTextContent('90d')
+      expect(screen.getByTestId('home-session-auto-delete-note').querySelector('img')).toHaveAttribute('src', expect.stringContaining('service-icons/youtube.svg'))
+      // The setting, then YouTube's shorter limit beside it.
+      expect(screen.getByTestId('home-session-auto-delete-trigger')).toHaveTextContent('90d·30d')
+      expect(screen.getByTestId('home-session-auto-delete-provider-rule-youtube').querySelector('img')).toHaveAttribute('src', expect.stringContaining('service-icons/youtube.svg'))
+      expect(screen.getByTestId('home-session-auto-delete-trigger')).toHaveAccessibleName('Session Auto-Delete: 90d. YouTube sessions: 30d. Click to change.')
       expect(screen.queryByTestId('home-api-log-auto-delete-note')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('home-api-log-auto-delete-provider-rule-youtube')).not.toBeInTheDocument()
+    })
+
+    it('flags YouTube\'s limit on the trigger when auto-delete is off, here or app-wide', () => {
+      agentAccountsMock.mockReturnValue(youtube('active'))
+      usePreferencesMock.mockReturnValue({ data: { autoDeleteInactiveDays: 0 } })
+      const { unmount } = render(<HomeRetention agentSlug="sales" />)
+      expect(screen.getByTestId('home-session-auto-delete-trigger')).toHaveTextContent('Never·30d')
+      unmount()
+
+      usePreferencesMock.mockReturnValue({ data: {} })
+      render(<HomeRetention agentSlug="sales" />)
+      expect(screen.getByTestId('home-session-auto-delete-provider-rule-youtube')).toBeInTheDocument()
+    })
+
+    it('leaves the trigger alone when the setting is already at or under YouTube\'s limit, and still explains in the popover', () => {
+      agentAccountsMock.mockReturnValue(youtube('active'))
+      usePreferencesMock.mockReturnValue({ data: { autoDeleteInactiveDays: 30 } })
+      render(<HomeRetention agentSlug="sales" />)
+
+      expect(screen.queryByTestId('home-session-auto-delete-provider-rule-youtube')).not.toBeInTheDocument()
+      expect(screen.getByTestId('home-session-auto-delete-trigger')).toHaveTextContent('30d')
+      expect(screen.getByTestId('home-session-auto-delete-note')).toHaveTextContent(HINT)
     })
 
     it('says nothing for a revoked YouTube account or none at all', () => {
