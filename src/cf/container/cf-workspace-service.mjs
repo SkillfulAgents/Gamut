@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { inPool, inQueue, scan, seen, seenFolder, seenLink, unchanged, watchTree } from './workspace-scan.mjs'
-import { packManifest, packStream, unpack } from './workspace-pack.mjs'
+import { PACK_STALL_MS, packManifest, packStream, unpack } from './workspace-pack.mjs'
 
 // Top-level folders that are rebuilt, not kept.
 const EXCLUDED = new Set(['.bun-cache'])
@@ -45,7 +45,7 @@ const parent = (rel) => rel.slice(0, Math.max(rel.lastIndexOf('/'), 0))
  * own `fetch` as the store and a short `batchMs`. `mountCold` shows files in the workspace without
  * copying them (cold-files.mjs).
  */
-export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, launch, exit, mountCold, fetch = globalThis.fetch, batchMs = BATCH_MS }) {
+export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, launch, exit, mountCold, fetch = globalThis.fetch, batchMs = BATCH_MS, packStallMs = PACK_STALL_MS }) {
   let agent = null
   // Set once the container is told to stop: the agent's exit then waits for the last changes to be saved.
   let stopping = false
@@ -184,7 +184,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     for (let retry = 0; retry <= MAX_PACK_RETRIES; retry++) {
       try {
         const pack = await fetchOk(`${STORE}/pack/${generation}.tar.zst`, 'reading the pack')
-        await unpack(pack.body, WORKSPACE, skip)
+        await unpack(pack.body, WORKSPACE, skip, packStallMs)
         break
       } catch (error) {
         if (retry === MAX_PACK_RETRIES) throw error

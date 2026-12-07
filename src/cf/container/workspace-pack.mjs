@@ -12,6 +12,9 @@ import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 
 const ZSTD_LEVEL = 3
+// A pack download that sends no bytes for this long is ended. A connection cut on the way can leave
+// the reader waiting for minutes (fetch's own body timeout), and the retry waits behind it.
+export const PACK_STALL_MS = 30_000
 
 /**
  * What a pack can hold, from the saved entries of a container that saved everything: each entry with
@@ -70,7 +73,7 @@ export function packStream(workspace, paths) {
  * Unpacks a tar.zst `body` (a web stream) into `workspace`, with the modes and times it holds,
  * leaving out `skip` and everything under each of those paths.
  */
-export async function unpack(body, workspace, skip) {
+export async function unpack(body, workspace, skip, stallMs = PACK_STALL_MS) {
   const args = ['-x', '-f', '-', '-C', workspace, '-p', '--no-same-owner']
   let list = null
   if (skip.length > 0) {
@@ -92,12 +95,23 @@ export async function unpack(body, workspace, skip) {
       tar.on('close', resolve)
     })
     let received = 0
+    let stall = null
     const counting = new Transform({
       transform(chunk, _encoding, done) {
         received += chunk.length
+        stall.refresh()
         done(null, chunk)
       },
+      flush(done) {
+        clearTimeout(stall)
+        done()
+      },
+      destroy(error, done) {
+        clearTimeout(stall)
+        done(error)
+      },
     })
+    stall = setTimeout(() => counting.destroy(new Error(`no bytes of the pack arrived for ${stallMs} ms`)), stallMs)
     try {
       await pipeline(Readable.fromWeb(body), counting, zlib.createZstdDecompress(), tar.stdin)
     } catch (error) {
