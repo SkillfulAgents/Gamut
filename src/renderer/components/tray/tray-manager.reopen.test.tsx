@@ -48,8 +48,10 @@ vi.mock('@renderer/hooks/use-agents', async (importOriginal) => ({
   useAgents: () => ({ data: [] }),
   useAgent: () => ({ data: null }),
 }))
+// The subagents the session stream shows now, each in the middle of a tool call.
+const streamedSubagents: Array<{ parentToolId: string; agentId: string; streamingToolUse: { id: string; name: string; partialInput: string } }> = []
 vi.mock('@renderer/hooks/use-message-stream', () => ({
-  useMessageStream: () => ({ browserActive: true, isActive: true, streamingToolUses: [], activeSubagents: [], completedSubagents: null, workflows: [] }),
+  useMessageStream: () => ({ browserActive: true, isActive: true, streamingToolUses: [], activeSubagents: streamedSubagents, completedSubagents: null, workflows: [] }),
 }))
 vi.mock('@shared/lib/tools/request-browser-input/use-browser-input-actions', () => ({
   useBrowserInputActions: () => ({
@@ -107,6 +109,7 @@ describe('TrayManager with the real browser tray', () => {
     sidebar.setOpen.mockClear()
     localStorage.clear()
     historyMessages.length = 0
+    streamedSubagents.length = 0
     mockApiFetch.mockClear()
     Element.prototype.scrollIntoView = vi.fn()
     // jsdom has no ResizeObserver; give it one so the full-screen measurement path runs.
@@ -171,22 +174,22 @@ describe('TrayManager with the real browser tray', () => {
     errors.mockRestore()
   })
 
-  it('preserves log rows and avoids refetching historical transcripts after full screen', async () => {
+  it('preserves log rows and avoids refetching subagent transcripts after full screen', async () => {
     historyMessages.push({
       id: 'history',
       type: 'assistant',
       content: { text: '' },
       createdAt: new Date(),
       toolCalls: [
-        ...Array.from({ length: 40 }, (_, index) => ({
-          id: `task-${index}`,
-          name: 'Agent',
-          input: {},
-          subagent: { agentId: `sub-${index}`, status: 'completed' },
-        })),
         { id: 'browser-click', name: 'mcp__browser__click', input: {}, result: 'Persistent browser result' },
       ],
     })
+    // The log reads the transcripts of the subagents it sees calling a browser tool.
+    streamedSubagents.push(...Array.from({ length: 40 }, (_, index) => ({
+      parentToolId: `task-${index}`,
+      agentId: `sub-${index}`,
+      streamingToolUse: { id: 'browser-click', name: 'mcp__browser__click', partialInput: '' },
+    })))
     const user = userEvent.setup()
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 5000 } } })
     const view = render(

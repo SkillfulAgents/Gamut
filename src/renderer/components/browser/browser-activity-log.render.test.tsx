@@ -220,14 +220,22 @@ function seedLongSession() {
   server.subagents['sub-1'] = Array.from({ length: 60 }, (_, i) => assistant(`s-${i}`, [browserCall(`sub-${i}`)]))
 }
 
+/** The stream shows a subagent making a browser call that its transcript already holds. */
+function sendBrowserCall(parentToolId: string, agentId: string, toolId: string) {
+  send({ type: 'subagent_started', parentToolId, agentId, subagentType: 'web-browser' })
+  send({ type: 'subagent_tool_use_start', parentToolId, agentId, toolId, toolName: 'mcp__browser__click', partialInput: '' })
+}
+
 async function mountLongSession() {
   seedLongSession()
   const view = await mount()
-  await waitFor(() => expect(rows()).toHaveLength(80))
-  // A subagent is at work, as it is whenever the drawer is open.
+  await waitFor(() => expect(rows()).toHaveLength(60))
+  // A subagent is at work, as it is whenever the drawer is open. The log
+  // reads its transcript once the stream shows it calling a browser tool.
   send({ type: 'session_active' })
-  send({ type: 'subagent_started', parentToolId: 'task-m-task', agentId: 'sub-1', subagentType: 'web-browser' })
+  sendBrowserCall('task-m-task', 'sub-1', 'sub-59')
   send({ type: 'subagent_stream_start', parentToolId: 'task-m-task', agentId: 'sub-1' })
+  await waitFor(() => expect(rows()).toHaveLength(80))
   resetProbes()
   return view
 }
@@ -352,6 +360,10 @@ describe('BrowserActivityLog renders', () => {
     server.subagents['sub-2'] = [assistant('t-0', [browserCall('other-0'), { id: 'x', name: 'Read', input: { marker: 'x' } }])]
     server.messages.push(task('m-task-2', 'sub-2'))
     await mount()
+    await waitFor(() => expect(rows()).toHaveLength(60))
+    send({ type: 'session_active' })
+    sendBrowserCall('task-m-task', 'sub-1', 'sub-59')
+    sendBrowserCall('task-m-task-2', 'sub-2', 'other-0')
     await waitFor(() => expect(rows()).toHaveLength(80))
     await waitFor(() => expect(rowLabels()[79]).toContain('other-0'))
 
