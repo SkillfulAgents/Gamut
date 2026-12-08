@@ -8,6 +8,12 @@ vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
 
 /** A public address that resolves to itself (TEST-NET-3), so no DNS is needed. */
 const PUBLIC_GATEWAY = 'https://203.0.113.10'
+/**
+ * Stands in for Linq's media CDN (TEST-NET-2). The gateway passes Linq's part URL
+ * through unchanged, e.g. `https://cdn.linqapp.com/<id>/photo.jpg`, so real
+ * attachments are never on the gateway's origin.
+ */
+const MEDIA_CDN = 'https://198.51.100.7'
 
 function connector(gatewayUrl: string) {
   return new IMessageConnector({ gatewayUrl, phoneNumber: '+15551234567', token: 'phone-token' })
@@ -61,16 +67,23 @@ describe('iMessage attachment download', () => {
 
   describe('on any deployment', () => {
     it.each([
-      ['another host', 'https://attacker.example/media/1'],
-      ['another scheme', 'http://203.0.113.10/media/1'],
-      ['another port', 'https://203.0.113.10:8443/media/1'],
-      ['a lookalike host', 'https://203.0.113.10.attacker.example/media/1'],
-      ['userinfo pointing elsewhere', 'https://203.0.113.10@attacker.example/media/1'],
+      ['a multi-user deployment', 'true'],
+      ['the desktop app', ''],
+    ])('downloads a Linq CDN attachment on %s, through a pinned connection', async (_label, authMode) => {
+      vi.stubEnv('AUTH_MODE', authMode)
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('cdn bytes'))
+      const response = await download('https://imsgw.com', `${MEDIA_CDN}/a1b2c3/photo.jpg`)
+      expect(await response.text()).toBe('cdn bytes')
+      expect(fetchSpy).toHaveBeenCalledWith(`${MEDIA_CDN}/a1b2c3/photo.jpg`, expect.objectContaining({ redirect: 'manual', dispatcher: expect.anything() }))
+    })
+
+    it.each([
       ['a non-http scheme', 'file:///etc/passwd'],
+      ['a data URL', 'data:image/png;base64,AAAA'],
       ['a malformed URL', 'not a url'],
-    ])('refuses an attachment URL on %s than the configured gateway', async (_label, url) => {
+    ])('refuses %s', async (_label, url) => {
       const fetchSpy = vi.spyOn(globalThis, 'fetch')
-      await expect(download(PUBLIC_GATEWAY, url)).rejects.toThrow(/gateway/)
+      await expect(download(PUBLIC_GATEWAY, url)).rejects.toThrow(/not an http\(s\) URL/)
       expect(fetchSpy).not.toHaveBeenCalled()
     })
   })
@@ -95,9 +108,15 @@ describe('iMessage attachment download', () => {
       expect(await response.text()).toBe('local bytes')
     })
 
-    it('still refuses an attachment URL off the configured gateway', async () => {
+    it.each([
+      ['the metadata service', 'http://169.254.169.254/latest/meta-data/'],
+      ['loopback', 'http://127.0.0.1:9/admin'],
+      ['another LAN host', 'http://192.168.1.99/'],
+    ])('refuses %s when it is not the configured gateway', async (_label, url) => {
       vi.stubEnv('AUTH_MODE', '')
-      await expect(download('http://192.168.1.20:3000', 'http://169.254.169.254/latest/meta-data/')).rejects.toThrow(/gateway/)
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      await expect(download('http://192.168.1.20:3000', url)).rejects.toThrow(/private or loopback/)
+      expect(fetchSpy).not.toHaveBeenCalled()
     })
   })
 })
