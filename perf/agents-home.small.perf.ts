@@ -25,10 +25,10 @@ import { defineHomeScenarios } from './home-scenarios'
 // to the old counts is a regression.
 defineHomeScenarios('small', {
   // +1 readFile per agent on its actor's first use: a session-metadata.json still in the workspace is taken in.
-  agentsRestarted: { totalOps: 50, ops: { stat: 25, readdir: 10 }, wallMs: 160 },
-  agentsWarm: { totalOps: 40, ops: { stat: 25, readdir: 5 }, wallMs: 160 },
-  homeRestarted: { totalOps: 85, ops: { stat: 35, readdir: 10 }, wallMs: 280 },
-  homeWarm: { totalOps: 75, ops: { stat: 30, readdir: 5 }, wallMs: 260 },
-  sessionsPage: { totalOps: 1, ops: { stat: 1 }, wallMs: 70 },
+  agentsRestarted: { totalOps: 100, ops: { stat: 25, readdir: 10 }, wallMs: 160 },
+  agentsWarm: { totalOps: 80, ops: { stat: 25, readdir: 5 }, wallMs: 160 },
+  homeRestarted: { totalOps: 150, ops: { stat: 35, readdir: 10 }, wallMs: 280 },
+  homeWarm: { totalOps: 130, ops: { stat: 30, readdir: 5 }, wallMs: 260 },
+  sessionsPage: { totalOps: 2, ops: { stat: 1 }, wallMs: 70 },
   sessionsNotable: { totalOps: 0, ops: { stat: 0 }, wallMs: 40 },
 })

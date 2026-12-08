@@ -5,6 +5,7 @@ import { Readable } from 'stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LocalFileOps, createLocalFileOps } from './local-file-ops'
 import { describeFileOpsContract } from './testing/file-ops-contract'
+import { readAllBytes } from './testing/in-memory-file-ops'
 import { WorkspaceFileError } from './workspace-path'
 
 async function tempRoot(): Promise<string> {
@@ -337,6 +338,180 @@ describe('LocalFileOps — links and host files', () => {
     expect((await fs.promises.lstat(path.join(root, 'uploads', 'dangling.txt'))).isSymbolicLink()).toBe(false)
     expect(await fs.promises.readFile(path.join(root, 'uploads', 'dangling.txt'), 'utf-8')).toBe('new')
     expect(await fs.promises.readFile(path.join(root, 'uploads', 'old.txt'), 'utf-8')).toBe('new')
+  })
+})
+
+// The agent owns the workspace and can plant a link in it from inside its
+// container. A read must never deliver what such a link points at (SUP-1941).
+describe('LocalFileOps — reads stay inside the workspace', () => {
+  let parent: string
+  let root: string
+  let outside: string
+  let files: LocalFileOps
+
+  beforeEach(async () => {
+    parent = await tempRoot()
+    root = path.join(parent, 'workspace')
+    outside = path.join(parent, 'outside')
+    await fs.promises.mkdir(path.join(root, 'real'), { recursive: true })
+    await fs.promises.mkdir(outside)
+    await fs.promises.writeFile(path.join(outside, 'secret.txt'), 'secret')
+    await fs.promises.writeFile(path.join(root, 'real', 'x.txt'), 'inside')
+    files = new LocalFileOps(() => root)
+  })
+
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    await fs.promises.rm(parent, { recursive: true, force: true })
+  })
+
+  const escapes: Array<{ name: string; path: string; plant: () => Promise<void> }> = [
+    {
+      name: 'a linked file',
+      path: 'leak.txt',
+      plant: () => fs.promises.symlink(path.join(outside, 'secret.txt'), path.join(root, 'leak.txt')),
+    },
+    {
+      name: 'a file below a linked folder',
+      path: 'leakdir/secret.txt',
+      plant: () => fs.promises.symlink(outside, path.join(root, 'leakdir')),
+    },
+    {
+      name: 'a relative link',
+      path: 'relative.txt',
+      plant: () => fs.promises.symlink(path.join('..', 'outside', 'secret.txt'), path.join(root, 'relative.txt')),
+    },
+    {
+      name: 'a file below a linked folder inside a real one',
+      path: 'real/leakdir/secret.txt',
+      plant: () => fs.promises.symlink(path.join('..', '..', 'outside'), path.join(root, 'real', 'leakdir')),
+    },
+  ]
+
+  for (const escape of escapes) {
+    describe(`through ${escape.name}`, () => {
+      beforeEach(() => escape.plant())
+
+      it('getDoc reads it as absent', async () => {
+        expect(await files.getDoc(escape.path)).toBeNull()
+      })
+
+      it('stat reads it as absent', async () => {
+        expect(await files.stat(escape.path)).toBeNull()
+      })
+
+      it('read refuses it', async () => {
+        expect(await codeOf(files.read(escape.path))).toBe('outside-workspace')
+      })
+
+      it('open refuses it, asked to confine or not', async () => {
+        expect(await codeOf(files.open(escape.path))).toBe('outside-workspace')
+        expect(await codeOf(files.open(escape.path, { confined: true }))).toBe('outside-workspace')
+      })
+
+      it('readSized refuses it, asked to confine or not', async () => {
+        expect(await codeOf(files.readSized(escape.path))).toBe('outside-workspace')
+        expect(await codeOf(files.readSized(escape.path, { confined: true }))).toBe('outside-workspace')
+      })
+    })
+  }
+
+  it('a linked folder is neither listed nor described', async () => {
+    await fs.promises.symlink(outside, path.join(root, 'leakdir'))
+    expect(await codeOf(files.list('leakdir'))).toBe('not-found')
+    expect(await files.stat('leakdir')).toBeNull()
+  })
+
+  it('a link that stays inside the workspace still reads', async () => {
+    await fs.promises.symlink('real', path.join(root, 'alias'))
+    await fs.promises.symlink(path.join(root, 'real', 'x.txt'), path.join(root, 'alias.txt'))
+    for (const target of ['alias/x.txt', 'alias.txt']) {
+      expect(Buffer.from((await files.getDoc(target)) ?? []).toString()).toBe('inside')
+      expect((await files.stat(target))?.kind).toBe('file')
+      expect(Buffer.from(await readAllBytes(await files.read(target))).toString()).toBe('inside')
+      const { size, stream } = await files.readSized(target)
+      expect(size).toBe(6)
+      expect(Buffer.from(await readAllBytes(stream)).toString()).toBe('inside')
+    }
+    expect((await files.stat('alias'))?.kind).toBe('directory')
+    expect((await files.list('alias')).map((entry) => entry.path)).toEqual(['alias/x.txt'])
+  })
+
+  it('a ranged read of a file inside the workspace delivers the range', async () => {
+    expect(Buffer.from(await readAllBytes(await files.read('real/x.txt', { start: 2, end: 4 }))).toString()).toBe('sid')
+    expect(await codeOf(files.read('real/x.txt', { start: 0, end: 6 }))).toBe('invalid-path')
+  })
+
+  it('a dangling or looping link is absent to read and open', async () => {
+    await fs.promises.symlink(path.join(root, 'nowhere'), path.join(root, 'dangling.txt'))
+    await fs.promises.symlink('loop', path.join(root, 'loop'))
+    for (const target of ['dangling.txt', 'loop']) {
+      expect(await codeOf(files.read(target))).toBe('not-found')
+      expect(await codeOf(files.open(target))).toBe('not-found')
+    }
+  })
+
+  it('a workspace whose own directory is reached through a link reads normally', async () => {
+    const alias = path.join(parent, 'alias')
+    await fs.promises.symlink(root, alias)
+    const viaAlias = new LocalFileOps(() => alias)
+    expect(Buffer.from((await viaAlias.getDoc('real/x.txt')) ?? []).toString()).toBe('inside')
+    expect((await viaAlias.stat('real/x.txt'))?.kind).toBe('file')
+    expect((await viaAlias.list('real')).map((entry) => entry.name)).toEqual(['x.txt'])
+  })
+
+  // The agent runs while the host reads, so it can swap a file for a link at
+  // any moment. The swap is made here at the last moment it could matter:
+  // after anything the host looked up about the path, just before it opens.
+  function swapJustBeforeOpening(swap: () => void): void {
+    const open = fs.promises.open
+    let swapped = false
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (...args: Parameters<typeof open>) => {
+      if (!swapped) {
+        swapped = true
+        swap()
+      }
+      return open(...args)
+    }) as typeof open)
+  }
+
+  it('a file swapped for a link just before it is opened is not read', async () => {
+    swapJustBeforeOpening(() => {
+      fs.rmSync(path.join(root, 'real', 'x.txt'))
+      fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(root, 'real', 'x.txt'))
+    })
+    expect(await files.getDoc('real/x.txt')).toBeNull()
+  })
+
+  it('a folder swapped for a link just before a file in it is opened is not read through', async () => {
+    await fs.promises.writeFile(path.join(root, 'real', 'secret.txt'), 'inside')
+    swapJustBeforeOpening(() => {
+      fs.renameSync(path.join(root, 'real'), path.join(root, 'moved'))
+      fs.symlinkSync(outside, path.join(root, 'real'))
+    })
+    expect(await files.getDoc('real/secret.txt')).toBeNull()
+    expect(await codeOf(files.read('real/secret.txt'))).toBe('outside-workspace')
+    expect(await codeOf(files.open('real/secret.txt'))).toBe('outside-workspace')
+  })
+
+  it('a folder that is not a file is refused by every read', async () => {
+    expect(await codeOf(files.getDoc('real'))).toBe('not-a-file')
+    expect(await codeOf(files.read('real'))).toBe('not-a-file')
+    expect(await codeOf(files.readSized('real'))).toBe('not-a-file')
+    // A link inside the workspace that leads back to the workspace itself.
+    await fs.promises.symlink('.', path.join(root, 'self'))
+    expect(await codeOf(files.getDoc('self'))).toBe('not-a-file')
+  })
+
+  it('an open file keeps delivering the file it opened when its name is given to a link', async () => {
+    const file = await files.open('real/x.txt')
+    try {
+      await fs.promises.rm(path.join(root, 'real', 'x.txt'))
+      await fs.promises.symlink(path.join(outside, 'secret.txt'), path.join(root, 'real', 'x.txt'))
+      expect(Buffer.from(await file.readAt(0, 16)).toString()).toBe('inside')
+    } finally {
+      await file.close()
+    }
   })
 })
 

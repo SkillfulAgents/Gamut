@@ -26,10 +26,10 @@ defineHomeScenarios('big', {
   // directory (1 op). These counts were re-pinned when that landed; a
   // return to the old counts is a regression.
   // +1 readFile per agent on its actor's first use: a session-metadata.json still in the workspace is taken in.
-  agentsRestarted: { totalOps: 13, ops: { stat: 7, readdir: 2 }, wallMs: 170 },
-  agentsWarm: { totalOps: 11, ops: { stat: 7, readdir: 1 }, wallMs: 170 },
-  homeRestarted: { totalOps: 20, ops: { stat: 9, readdir: 2 }, wallMs: 300 },
-  homeWarm: { totalOps: 18, ops: { stat: 8, readdir: 1 }, wallMs: 280 },
-  sessionsPage: { totalOps: 1, ops: { stat: 1 }, wallMs: 100 },
+  agentsRestarted: { totalOps: 26, ops: { stat: 7, readdir: 2 }, wallMs: 170 },
+  agentsWarm: { totalOps: 22, ops: { stat: 7, readdir: 1 }, wallMs: 170 },
+  homeRestarted: { totalOps: 36, ops: { stat: 9, readdir: 2 }, wallMs: 300 },
+  homeWarm: { totalOps: 32, ops: { stat: 8, readdir: 1 }, wallMs: 280 },
+  sessionsPage: { totalOps: 2, ops: { stat: 1 }, wallMs: 100 },
   sessionsNotable: { totalOps: 0, ops: { stat: 0 }, wallMs: 40 },
 })

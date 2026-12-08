@@ -122,8 +122,8 @@ describe('single-session read — small profile', () => {
     // rename). It is one row of the session index now: what is left is the
     // "is this the agent's session" check and the stat for the response.
     expectWithinBudget('small: PATCH session rename (10MB transcript)', measurement, {
-      totalOps: 3,
-      ops: { stat: 1, realpath: 2, readFile: 0, open: 0, rename: 0, 'handle.write': 0, 'handle.sync': 0 },
+      totalOps: 4,
+      ops: { stat: 1, realpath: 3, readFile: 0, open: 0, rename: 0, 'handle.write': 0, 'handle.sync': 0 },
       bytesRead: 0,
       wallMs: 100,
     })

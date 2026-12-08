@@ -69,7 +69,9 @@ describe('listSessions from the session index', () => {
   const transcriptPath = (sessionId: string) => path.join(sessionsDir(), `${sessionId}.jsonl`)
 
   beforeEach(async () => {
-    testRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'session-summary-listing-'))
+    // The real location: the file operations stat a path where it really is,
+    // and the temp directory is reached through a link on macOS.
+    testRoot = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'session-summary-listing-')))
     priorDataDir = process.env.SUPERAGENT_DATA_DIR
     process.env.SUPERAGENT_DATA_DIR = testRoot
     store = createLocalSessionStore(agentSlug)

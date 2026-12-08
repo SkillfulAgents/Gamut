@@ -108,16 +108,17 @@ describe('atomic .env writes', () => {
     await setSecret('agent', { envVar: 'STRIPE_KEY', key: 'STRIPE_KEY', value: 'sk-1' })
     const before = fs.readFileSync(envPath('agent'), 'utf-8')
 
-    const realReadFile = fs.promises.readFile.bind(fs.promises)
-    const spy = vi.spyOn(fs.promises, 'readFile').mockImplementation((async (
+    // The read opens the file and reads from what it opened; the open is where it fails.
+    const realOpen = fs.promises.open.bind(fs.promises)
+    const spy = vi.spyOn(fs.promises, 'open').mockImplementation((async (
       p: unknown,
       ...args: unknown[]
     ) => {
       if (typeof p === 'string' && p.endsWith(path.join('workspace', '.env'))) {
         throw Object.assign(new Error('ESTALE: stale file handle'), { code: 'ESTALE' })
       }
-      return (realReadFile as any)(p, ...args)
-    }) as typeof fs.promises.readFile)
+      return (realOpen as any)(p, ...args)
+    }) as typeof fs.promises.open)
 
     try {
       await expect(
@@ -151,14 +152,14 @@ describe('atomic .env writes', () => {
     const eacces = () =>
       Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
     const eperm = () => Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
-    const realReadFile = fs.promises.readFile.bind(fs.promises)
-    const readSpy = vi.spyOn(fs.promises, 'readFile').mockImplementation((async (
+    const realOpen = fs.promises.open.bind(fs.promises)
+    const readSpy = vi.spyOn(fs.promises, 'open').mockImplementation((async (
       p: unknown,
       ...args: unknown[]
     ) => {
       if (typeof p === 'string' && p.endsWith(path.join('workspace', '.env'))) throw eacces()
-      return (realReadFile as any)(p, ...args)
-    }) as typeof fs.promises.readFile)
+      return (realOpen as any)(p, ...args)
+    }) as typeof fs.promises.open)
     const chmodSpy = vi.spyOn(fs.promises, 'chmod').mockRejectedValue(eperm())
 
     try {

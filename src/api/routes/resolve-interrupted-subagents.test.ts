@@ -25,13 +25,36 @@ async function readdirAsDirents(...args: unknown[]) {
   }))
 }
 
+// The agent's file operations read a file's contents from the file they
+// opened. An open answers with a handle whose readFile is the tests' mock, and
+// the name Linux gives an open file resolves to where that file is.
+const openedPaths = new Map<number, string>()
+let nextOpenedFd = 100
+
 vi.mock('fs', () => {
+  const plainFile = { isFile: () => true, isDirectory: () => false, size: 0 }
   const promises = {
-    realpath: async (file: string) => file,
+    realpath: async (file: string) => {
+      const fd = /^\/proc\/self\/fd\/(\d+)$/.exec(file)?.[1]
+      return fd === undefined ? file : openedPaths.get(Number(fd)) ?? file
+    },
     readdir: readdirAsDirents,
     readFile: (...args: unknown[]) => mockReadFile(...args),
+    stat: async () => plainFile,
+    open: async (file: string) => {
+      const fd = nextOpenedFd++
+      openedPaths.set(fd, file)
+      return {
+        fd,
+        stat: async () => plainFile,
+        readFile: () => mockReadFile(file),
+        close: async () => {
+          openedPaths.delete(fd)
+        },
+      }
+    },
   }
-  return { default: { promises }, promises }
+  return { default: { promises, constants: {} }, promises, constants: {} }
 })
 
 // This suite mocks `fs` wholesale, so the real-path containment check, which

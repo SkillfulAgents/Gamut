@@ -110,11 +110,16 @@ describe('skillset install', () => {
       // whole-file read was one op.
       // One realpath resolves the skillset clone root that followed symlinks
       // must stay inside.
-      totalOps: instructionsFile === 'AGENTS.md' ? 168 : 175,
-      // Recorded 430–490 ms on an idle machine; ~2× that, as the home
-      // profiles are budgeted, so runner load cannot trip it while a
-      // serialised copy path still would.
-      wallMs: 950,
+      // A workspace file is read from the file that was opened, after a
+      // check of where that opened file is, so each read is an open, a
+      // realpath and the handle's reads. The 82 handle.read are the same
+      // bytes as before: a read stream over a path was counted once and not
+      // delayed, a read stream over a handle is counted and delayed per read.
+      totalOps: instructionsFile === 'AGENTS.md' ? 297 : 306,
+      // Recorded 1240–1290 ms; ~2× that, as the home profiles are budgeted,
+      // so runner load cannot trip it while a serialised copy path still
+      // would. Most of the rise from 950 is those reads now being delayed.
+      wallMs: 2500,
     })
   })
 })

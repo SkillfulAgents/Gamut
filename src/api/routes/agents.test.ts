@@ -45,8 +45,56 @@ const mockFsMkdir = vi.fn()
 const mockFsReaddir = vi.fn()
 const mockFsCp = vi.fn()
 const mockFsExistsSync = vi.fn()
-const mockFsOpen = vi.fn()
 const mockCreateReadStream = vi.fn()
+
+/**
+ * The actor reads a file's contents from the file it opened, not from its
+ * path. With `fs` mocked, an open answers with a handle whose calls go to the
+ * mocks the path-based calls go to, so a test still says what a file holds
+ * with mockFsReadFile and mockCreateReadStream. The handle's stat is what
+ * mockFsStat last said about that path (a route stats a file before it reads
+ * it), or a plain file when nothing was said. It takes nothing from
+ * mockFsStat itself, so a test's queue of once-answers stays in the order the
+ * test wrote it, on every platform.
+ */
+const openedPaths = new Map<number, string>()
+const lastStatByPath = new Map<string, object>()
+let nextOpenedFd = 100
+const plainFileStat = { isFile: () => true, isDirectory: () => false, size: 0, mtimeMs: 0 }
+const statOfOpenedFile = async (p: string) => ({ ...plainFileStat, ...lastStatByPath.get(p) })
+const openMockedFile = async (target: unknown) => {
+  const p = String(target)
+  const fd = nextOpenedFd++
+  openedPaths.set(fd, p)
+  return {
+    fd,
+    stat: () => statOfOpenedFile(p),
+    readFile: () => mockFsReadFile(p),
+    createReadStream: (options?: unknown) => (options === undefined ? mockCreateReadStream(p) : mockCreateReadStream(p, options)),
+    close: async () => {
+      openedPaths.delete(fd)
+    },
+  }
+}
+const mockFsOpen = vi.fn<(...args: unknown[]) => Promise<unknown>>((target) => openMockedFile(target))
+/**
+ * Linux proves where an opened file is by resolving the name it gives the
+ * open file; other platforms resolve the path again. The name is turned back
+ * into the path before mockFsRealpath sees it, so a test that scripts
+ * realpath answers the same calls, with the same arguments, on every platform.
+ */
+const pathOfOpenedFile = (value: unknown) => {
+  const fd = /^\/proc\/self\/fd\/(\d+)$/.exec(String(value))?.[1]
+  return fd === undefined ? value : openedPaths.get(Number(fd)) ?? value
+}
+/** `fs.stat` as the module under test sees it: an open file's path answers like the open file. */
+const statMockedPath = async (...args: unknown[]) => {
+  const p = String(args[0])
+  if ([...openedPaths.values()].includes(p)) return statOfOpenedFile(p)
+  const answer: unknown = await (mockFsStat as (...a: unknown[]) => unknown)(...args)
+  if (typeof answer === 'object' && answer !== null) lastStatByPath.set(p, answer)
+  return answer
+}
 
 // In-memory sink for the streaming upload write path; tests can inspect the
 // bytes written via mockCreateWriteStream.mock.results[n].value.chunks.
@@ -120,14 +168,14 @@ function persistedPreferences(): unknown {
 vi.mock('fs', () => ({
   default: {
     promises: {
-      stat: (...args: unknown[]) => mockFsStat(...args),
+      stat: (...args: unknown[]) => statMockedPath(...args),
       lstat: (...args: unknown[]) => mockFsLstat(...args),
       readFile: (...args: unknown[]) => mockFsReadFile(...args),
       writeFile: (...args: unknown[]) => mockFsWriteFile(...args),
       mkdir: (...args: unknown[]) => mockFsMkdir(...args),
       readdir: (...args: unknown[]) => mockFsReaddir(...args),
       cp: (...args: unknown[]) => mockFsCp(...args),
-      realpath: (...args: unknown[]) => mockFsRealpath(args[0]),
+      realpath: (...args: unknown[]) => mockFsRealpath(pathOfOpenedFile(args[0])),
       rename: (...args: unknown[]) => mockFsRename(...args),
       copyFile: (...args: unknown[]) => mockFsCopyFile(...args),
       unlink: (...args: unknown[]) => mockFsUnlink(...args),
@@ -142,14 +190,14 @@ vi.mock('fs', () => ({
     createWriteStream: (...args: unknown[]) => mockCreateWriteStream(...args),
   },
   promises: {
-    stat: (...args: unknown[]) => mockFsStat(...args),
+    stat: (...args: unknown[]) => statMockedPath(...args),
     lstat: (...args: unknown[]) => mockFsLstat(...args),
     readFile: (...args: unknown[]) => mockFsReadFile(...args),
     writeFile: (...args: unknown[]) => mockFsWriteFile(...args),
     mkdir: (...args: unknown[]) => mockFsMkdir(...args),
     readdir: (...args: unknown[]) => mockFsReaddir(...args),
     cp: (...args: unknown[]) => mockFsCp(...args),
-    realpath: (...args: unknown[]) => mockFsRealpath(args[0]),
+    realpath: (...args: unknown[]) => mockFsRealpath(pathOfOpenedFile(args[0])),
     rename: (...args: unknown[]) => mockFsRename(...args),
     copyFile: (...args: unknown[]) => mockFsCopyFile(...args),
     unlink: (...args: unknown[]) => mockFsUnlink(...args),
@@ -1026,6 +1074,8 @@ beforeEach(async () => {
   // Fresh actor handles: the file operations cache the workspace root's real
   // path per handle, and these tests script realpath answers per test.
   await agentRegistry.evictAll()
+  openedPaths.clear()
+  lastStatByPath.clear()
   vi.mocked(getUserSummaries).mockResolvedValue(new Map())
   vi.mocked(userExists).mockResolvedValue(true)
   mockAuthorizedAgentRole = 'owner'
@@ -3250,7 +3300,7 @@ describe('path traversal security — GET /:id/files/*', () => {
 
     // An error kept under the file's tag would be handed back as the file on the next 304.
     it.each([
-      ['the file went away between the stat and the read', () => mockFsStat.mockResolvedValueOnce(stat(1_000)).mockRejectedValueOnce(enoent()), {}, 404],
+      ['the file went away between the stat and the read', () => { mockFsStat.mockResolvedValueOnce(stat(1_000)); mockFsOpen.mockRejectedValueOnce(enoent()) }, {}, 404],
       ['the read failed', () => { mockFsStat.mockResolvedValue(stat(1_000)); mockCreateReadStream.mockImplementationOnce(() => { throw new Error('EIO') }) }, {}, 500],
       ['the range cannot be served', () => mockFsStat.mockResolvedValue(stat(1_000)), { Range: 'bytes=200-300' }, 416],
     ])('keeps an error on no-store when %s', async (_name, arrange, headers, status) => {
@@ -3288,7 +3338,8 @@ describe('path traversal security — GET /:id/files/*', () => {
       expect(unchanged.headers.get('vary')).toBe('Origin, Sec-Fetch-Dest')
 
       mockFsStat.mockReset()
-      mockFsStat.mockResolvedValueOnce(stat(1_000)).mockRejectedValueOnce(enoent())
+      mockFsStat.mockResolvedValueOnce(stat(1_000))
+      mockFsOpen.mockRejectedValueOnce(enoent())
       const gone = await ask({})
       expect(gone.status).toBe(404)
       expect(gone.headers.get('cache-control')).toBe('private, no-store, max-age=0')
@@ -3314,7 +3365,9 @@ describe('path traversal security — GET /:id/files/*', () => {
   })
 
   it('answers a file gone between the stat and the read with 404 and no range headers', async () => {
-    mockFsStat.mockResolvedValueOnce(fileStat(100)).mockRejectedValueOnce(enoent())
+    // The route's stat finds the file; the read's open, a moment later, does not.
+    mockFsStat.mockResolvedValueOnce(fileStat(100))
+    mockFsOpen.mockRejectedValueOnce(enoent())
 
     const res = await app.request('http://localhost/api/agents/test-agent/files/out/render.mp4', { headers: { Range: 'bytes=10-19' } })
     expect(res.status).toBe(404)
@@ -4047,6 +4100,23 @@ describe('path traversal security — skill file endpoints', () => {
       const body = await res.json()
       expect(body.content).toBe('const x = 1;')
       expect(body.path).toBe('index.ts')
+    })
+
+    it('answers a file that leads out of the workspace through a link as not found, unread', async () => {
+      // The agent can plant such a link from inside its container (SUP-1941).
+      onTestFinished(() => {
+        mockFsRealpath.mockReset()
+        mockFsReadFile.mockReset()
+      })
+      mockFsRealpath.mockImplementation(async (p: unknown) => (String(p).endsWith('notes.md') ? '/mock/superagent.db' : p))
+      mockFsReadFile.mockResolvedValue(Buffer.from('not the agent\'s to read'))
+
+      const res = await getReq(
+        app,
+        '/api/agents/test-agent/skills/my-skill/files/content?path=notes.md'
+      )
+      expect(res.status).toBe(404)
+      expect(mockFsReadFile).not.toHaveBeenCalled()
     })
 
     it('allows reading files in subdirectories', async () => {

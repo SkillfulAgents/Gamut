@@ -1082,11 +1082,12 @@ export interface StoreConfigOps extends ConfigOps {
 /**
  * Workspace files, by operation. Every path is a workspace path (see
  * `workspace-path.ts`): relative to the workspace root, posix, `/workspace/…`
- * accepted. Containment is lexical and lives inside the implementation: a
- * path that would leave the workspace (`..`, an absolute path) throws
- * `WorkspaceFileError` and touches nothing. Links are followed the way the
- * store follows them; `resolve` tells a caller where a path really leads.
- * Symbolic links are never listed.
+ * accepted. Containment lives inside the implementation: a path that would
+ * leave the workspace (`..`, an absolute path) throws `WorkspaceFileError`
+ * and touches nothing. A link is followed only while it stays inside the
+ * workspace. One that leads out is never read: absent to `list`, `stat` and
+ * `getDoc`, `outside-workspace` to `read` and `readSized`. `resolve` tells a
+ * caller where a path really leads. Symbolic links are never listed.
  */
 export interface FileOps {
   /** Immediate children of a directory (`''` is the root). Absent → `not-found`; a file → `not-a-directory`. */
@@ -1125,8 +1126,9 @@ export interface FileOps {
   append(path: string, bytes: Uint8Array | string): Promise<void>
   /**
    * A whole file's size and its bytes from one open, the stream bounded to
-   * that size even while the file grows. With `confined`, a path that leads
-   * out of the workspace through a link is refused. Absent → `not-found`; a
+   * that size even while the file grows. A path that leads out of the
+   * workspace through a link is refused, with `confined` or without: the
+   * option is kept for the callers that pass it. Absent → `not-found`; a
    * directory → `not-a-file`. A caller that does not read the stream cancels it.
    * With `range`, the stream is that inclusive slice of the same open file,
    * cut at its size (empty when it starts past the end); `size` is still the
@@ -1145,7 +1147,8 @@ export interface StoreFileOps extends FileOps {
    * Open a file for reads at byte offsets: what a transcript reader that
    * pages backward from the end, or serves one span out of the middle, needs
    * beyond a single ranged `read`. Absent → `not-found`; a directory →
-   * `not-a-file`. The caller closes it.
+   * `not-a-file`; a path that leads out of the workspace through a link →
+   * `outside-workspace`, with `confined` or without. The caller closes it.
    */
   open(path: string, options?: { confined?: boolean }): Promise<OpenFile>
 }

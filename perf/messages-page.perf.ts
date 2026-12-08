@@ -109,7 +109,7 @@ describe('chat transcript — long session', () => {
     expectTrailingPage(body)
     reportPayload('default budget', responseBytes, body.messages.length)
     expectWithinBudget('transcript: trailing page (default budget)', measurement, {
-      totalOps: 19,
+      totalOps: 22,
       ops: { 'handle.read': 14 },
       bytesRead: 9_455_210,
       wallMs: 650,
@@ -124,7 +124,7 @@ describe('chat transcript — long session', () => {
     expect(responseBytes).toBeLessThan(2 * 512 * KiB)
     reportPayload('max_bytes 512KiB', responseBytes, body.messages.length)
     expectWithinBudget('transcript: trailing page (max_bytes 512KiB)', measurement, {
-      totalOps: 11,
+      totalOps: 14,
       ops: { 'handle.read': 6 },
       bytesRead: 1_532_367,
       wallMs: 300,
@@ -137,7 +137,7 @@ describe('chat transcript — long session', () => {
     expect(responseBytes).toBeLessThan(2 * MiB)
     reportPayload('max_bytes 1MiB', responseBytes, body.messages.length)
     expectWithinBudget('transcript: trailing page (max_bytes 1MiB)', measurement, {
-      totalOps: 13,
+      totalOps: 16,
       ops: { 'handle.read': 8 },
       bytesRead: 3_113_696,
       wallMs: 320,
@@ -152,7 +152,7 @@ describe('chat transcript — long session', () => {
     expectOlderPage(body, first)
     reportPayload('older, default budget', responseBytes, body.messages.length)
     expectWithinBudget('transcript: older page (default budget)', measurement, {
-      totalOps: 20,
+      totalOps: 23,
       ops: { 'handle.read': 15 },
       bytesRead: 10_065_984,
       wallMs: 500,
@@ -168,7 +168,7 @@ describe('chat transcript — long session', () => {
     expect(responseBytes).toBeLessThan(2 * MiB)
     reportPayload('older, max_bytes 1MiB', responseBytes, body.messages.length)
     expectWithinBudget('transcript: older page (max_bytes 1MiB)', measurement, {
-      totalOps: 14,
+      totalOps: 17,
       ops: { 'handle.read': 9 },
       bytesRead: 3_706_051,
       wallMs: 350,
@@ -183,7 +183,7 @@ describe('chat transcript — long session', () => {
     expect(body.messages.map((m) => m.id)).toContain(newest)
     reportPayload('delta', responseBytes, body.messages.length)
     expectWithinBudget('transcript: forward delta', measurement, {
-      totalOps: 10,
+      totalOps: 11,
       ops: { 'handle.read': 5 },
       bytesRead: 2_031_616,
       wallMs: 340,
