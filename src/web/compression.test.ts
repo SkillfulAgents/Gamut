@@ -120,6 +120,12 @@ describe('gzip on the Node web server', () => {
       c.header('Content-Type', 'application/json')
       return c.body(new Uint8Array(randomBytes(4096)))
     })
+    app.get('/api/agents/a/files/report.csv', (c) => {
+      c.header('Content-Type', 'text/csv')
+      c.header('Content-Length', '4096')
+      c.header('ETag', '"1-4096"')
+      return c.req.method === 'HEAD' ? c.body(null) : c.body('x'.repeat(4096))
+    })
     // A body written in pieces that ends on its own, like a streamed message page.
     app.get('/api/agents/a/sessions/s/messages', () => {
       const encoder = new TextEncoder()
@@ -209,12 +215,24 @@ describe('gzip on the Node web server', () => {
     expect(decoded(res).toString('utf-8')).toBe(LARGE_JSON)
   })
 
-  it('answers HEAD without a body and without encoding', async () => {
+  it('answers HEAD without a body, with the encoding a GET would have', async () => {
     const res = await get('/api/large', { 'Accept-Encoding': BROWSER }, 'HEAD')
 
     expect(res.status).toBe(200)
-    expect(res.headers['content-encoding']).toBeUndefined()
+    expect(res.headers['content-encoding']).toBe('gzip')
+    expect(res.headers['vary']).toBe('Accept-Encoding')
     expect(res.body.byteLength).toBe(0)
+  })
+
+  // The file routes answer a HEAD themselves, with no body. The renderer reads
+  // a file's size from it (`useFileSize`, `downloadZip`), so its length must stay.
+  it('keeps the length of a HEAD the route answers without a body', async () => {
+    const res = await get('/api/agents/a/files/report.csv', { 'Accept-Encoding': BROWSER }, 'HEAD')
+
+    expect(res.status).toBe(200)
+    expect(res.headers['content-length']).toBe('4096')
+    expect(res.headers['etag']).toBe('"1-4096"')
+    expect(res.headers['content-encoding']).toBeUndefined()
   })
 
   it('leaves a body that is already encoded alone', async () => {
