@@ -119,7 +119,7 @@ routes.delete('/:id', async c => {
   const id = c.req.param('id')
   const viewer = volumeViewer(c)
   await assertManageableVolume(id, viewer)
-  await changeDrives(() => deleteVolumeDefinition(id, viewer), { accessChanged: true, removes: row => row.volumeId === id })
+  await changeDrives(() => deleteVolumeDefinition(id, viewer), { accessChanged: true, removes: row => row.global === true && row.volumeId === id })
   await logAuditEvent({ userId: getCurrentUserId(c), object: 'volume', objectId: id, action: 'deleted' })
   return c.json({ success: true })
 })

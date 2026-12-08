@@ -275,6 +275,13 @@ describe('volume definition API', () => {
     // The agent lets the drive go before the definition is gone, so its last writes still upload.
     expect(containers.calls).toEqual(['agent release', 'agent restore'])
   })
+  it('lets no running agent go of a drive whose delete is refused', async () => {
+    const { id } = await (await request('', 'POST', { ...input(), visibility: 'public' }, 'admin')).json()
+    await attachMount('agent', id, { userId: 'admin', admin: true })
+    containers.running = new Set(['agent'])
+    expect((await request(`/${id}`, 'DELETE', undefined, 'admin')).status).toBe(409)
+    expect(containers.calls).toEqual([])
+  })
 })
 
 
