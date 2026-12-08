@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ApiMessage } from '@shared/lib/types/api'
 
@@ -13,11 +13,21 @@ vi.mock('@renderer/hooks/use-messages', () => ({
   useMessages: () => ({ data: mockMessages }),
 }))
 
+interface StreamedSubagent {
+  parentToolId: string
+  agentId: string | null
+  streamingToolUse: { id: string; name: string; partialInput: string } | null
+}
+
+// What the session stream holds now. A test replaces `activeSubagents` and
+// re-renders, the way a stream event reaches the log.
+const mockStream: { streamingToolUses: never[]; activeSubagents: StreamedSubagent[] } = {
+  streamingToolUses: [],
+  activeSubagents: [],
+}
+
 vi.mock('@renderer/hooks/use-message-stream', () => ({
-  useMessageStream: () => ({
-    streamingToolUses: [],
-    activeSubagents: [],
-  }),
+  useMessageStream: () => mockStream,
 }))
 
 const mockApiFetch = vi.fn((url: string) => {
@@ -92,10 +102,25 @@ function makeSubagentMessage(id: string, subagentId: string): ApiMessage {
   } as unknown as ApiMessage
 }
 
+/** A subagent the stream shows in the middle of a tool call. */
+function subagentCalling(agentId: string, toolName: string): StreamedSubagent {
+  return {
+    parentToolId: `task-${agentId}`,
+    agentId,
+    streamingToolUse: { id: `streaming-${agentId}`, name: toolName, partialInput: '' },
+  }
+}
+
+function transcriptRequests(subagentId: string) {
+  return mockApiFetch.mock.calls.filter(([url]) => url.includes(`subagent/${subagentId}/messages`))
+}
+
 describe('BrowserActivityLog', () => {
   beforeEach(() => {
     mockMessages.length = 0
     Object.keys(mockSubagentMessages).forEach(k => delete mockSubagentMessages[k])
+    mockStream.activeSubagents = []
+    mockApiFetch.mockClear()
     queryClient.clear()
   })
 
@@ -152,21 +177,57 @@ describe('BrowserActivityLog', () => {
     expect(screen.getAllByRole('button')).toHaveLength(1)
   })
 
-  it('collects subagent IDs from Task/Agent tool calls', async () => {
+  it('does not read the transcripts of subagents that finished before the log opened', async () => {
     mockMessages.push(
       makeSubagentMessage('msg-1', 'sub-1'),
       makeSubagentMessage('msg-2', 'sub-2'),
+      makeBrowserToolMessage('msg-3', [{ id: 'tc-1', name: 'mcp__browser__click' }]),
     )
+    mockSubagentMessages['sub-1'] = [makeBrowserToolMessage('sub-msg-1', [{ id: 'tc-2', name: 'mcp__browser__fill' }])]
 
     render(<BrowserActivityLog sessionId="s1" agentSlug="agent-1" />, { wrapper: Wrapper })
-    // Wait for queries to fire
-    await vi.waitFor(() => {
-      expect(mockApiFetch).toHaveBeenCalledWith(
-        expect.stringContaining('subagent/sub-1/messages')
-      )
-      expect(mockApiFetch).toHaveBeenCalledWith(
-        expect.stringContaining('subagent/sub-2/messages')
-      )
-    })
+    await act(async () => {})
+
+    expect(mockApiFetch).not.toHaveBeenCalled()
+    expect(screen.getAllByRole('button')).toHaveLength(1)
+  })
+
+  it('reads the transcript of a subagent once the stream shows it calling a browser tool', async () => {
+    mockSubagentMessages['sub-1'] = [
+      makeBrowserToolMessage('sub-msg-1', [
+        { id: 'tc-1', name: 'mcp__browser__open' },
+        { id: 'tc-2', name: 'mcp__browser__click' },
+      ]),
+    ]
+    const { rerender } = render(<BrowserActivityLog sessionId="s1" agentSlug="agent-1" />, { wrapper: Wrapper })
+    await act(async () => {})
+    expect(mockApiFetch).not.toHaveBeenCalled()
+
+    mockStream.activeSubagents = [
+      subagentCalling('sub-1', 'mcp__browser__click'),
+      subagentCalling('sub-2', 'Bash'),
+    ]
+    rerender(<BrowserActivityLog sessionId="s1" agentSlug="agent-1" />)
+
+    await waitFor(() => expect(screen.getAllByRole('button')).toHaveLength(2))
+    expect(transcriptRequests('sub-1')).toHaveLength(1)
+    expect(transcriptRequests('sub-2')).toHaveLength(0)
+  })
+
+  it('keeps the activity of a subagent after it leaves the stream', async () => {
+    mockSubagentMessages['sub-1'] = [
+      makeBrowserToolMessage('sub-msg-1', [{ id: 'tc-1', name: 'mcp__browser__click' }]),
+    ]
+    mockStream.activeSubagents = [subagentCalling('sub-1', 'mcp__browser__click')]
+    const { rerender } = render(<BrowserActivityLog sessionId="s1" agentSlug="agent-1" />, { wrapper: Wrapper })
+    await waitFor(() => expect(screen.getAllByRole('button')).toHaveLength(1))
+
+    // The turn ended: the stream no longer lists the subagent.
+    mockStream.activeSubagents = []
+    rerender(<BrowserActivityLog sessionId="s1" agentSlug="agent-1" />)
+    await act(async () => {})
+
+    expect(screen.getAllByRole('button')).toHaveLength(1)
+    expect(transcriptRequests('sub-1')).toHaveLength(1)
   })
 })

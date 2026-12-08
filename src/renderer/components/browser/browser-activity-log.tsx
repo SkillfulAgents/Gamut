@@ -1,4 +1,4 @@
-import { memo, useMemo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useMemo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Loader2, ChevronRight, ChevronDown } from 'lucide-react'
 import { ScrollArea } from '@renderer/components/ui/scroll-area'
 import { useMessages } from '@renderer/hooks/use-messages'
@@ -26,6 +26,7 @@ interface StreamingTool {
 }
 
 const NO_STREAMING_TOOLS: StreamingTool[] = []
+const NO_SUBAGENTS: ReadonlySet<string> = new Set()
 
 interface BrowserActivityLogProps {
   sessionId: string
@@ -46,26 +47,22 @@ export function BrowserActivityLog({ sessionId, agentSlug }: BrowserActivityLogP
   const [streamingBrowserTools, setStreamingBrowserTools] = useState(NO_STREAMING_TOOLS)
   const bottomSentinelRef = useRef<HTMLDivElement>(null)
 
-  // Collect ALL subagent IDs from the session messages
-  const subagentIds = useMemo(() => {
-    if (!messages) return []
-    const ids: string[] = []
-    for (const msg of messages) {
-      if (msg.type !== 'assistant') continue
-      const apiMsg = msg as ApiMessage
-      if (!apiMsg.toolCalls) continue
-      for (const tc of apiMsg.toolCalls) {
-        if ((tc.name === 'Task' || tc.name === 'Agent') && tc.subagent?.agentId) {
-          ids.push(tc.subagent.agentId)
-        }
-      }
-    }
-    return ids
-  }, [messages])
+  // The subagents the stream has shown calling a browser tool while this log
+  // is open, oldest first. The log reads only their transcripts: a subagent
+  // that finished before the log opened adds nothing to it, and a session can
+  // hold hundreds of those.
+  const [browserSubagentIds, setBrowserSubagentIds] = useState<string[]>([])
+  const followSubagents = useCallback((agentIds: string[]) => {
+    setBrowserSubagentIds((followed) => {
+      const added = agentIds.filter((id) => !followed.includes(id))
+      // Each one adds at least the call it was seen making, so the rows shown
+      // come from the newest MAX_ENTRIES of them.
+      return added.length > 0 ? [...followed, ...added].slice(-MAX_ENTRIES) : followed
+    })
+  }, [])
 
-  // Fetch messages for ALL subagents in parallel
   const transcripts = useQueries({
-    queries: subagentIds.map((subId) => ({
+    queries: browserSubagentIds.map((subId) => ({
       queryKey: ['subagent-messages', sessionId, agentSlug, subId],
       queryFn: async () => {
         const res = await apiFetch(
@@ -128,7 +125,12 @@ export function BrowserActivityLog({ sessionId, agentSlug }: BrowserActivityLogP
   // One position for the watcher in both states below: remounting it would drop what it last reported.
   return (
     <>
-      <StreamingBrowserToolsWatcher sessionId={sessionId} agentSlug={agentSlug} onChange={setStreamingBrowserTools} />
+      <StreamingBrowserToolsWatcher
+        sessionId={sessionId}
+        agentSlug={agentSlug}
+        onChange={setStreamingBrowserTools}
+        onSubagentsStarted={followSubagents}
+      />
       {flatItems.length === 0 && !streamingBrowserTool ? (
         <div className="flex-1 min-h-0 flex items-center justify-center px-4 py-4">
           <span className="text-xs text-muted-foreground">No browser activity yet</span>
@@ -162,13 +164,17 @@ function sameStreamingTools(a: StreamingTool[], b: StreamingTool[]): boolean {
  * subagent streams, which is most of the time a browser is open, so whoever
  * subscribes to it re-renders per token. This component is that subscriber;
  * the log hears from it only when the browser tools being streamed (the main
- * agent's first, then each subagent's) actually change.
+ * agent's first, then each subagent's) actually change, and once for each
+ * subagent that starts streaming one.
  */
-function StreamingBrowserToolsWatcher({ sessionId, agentSlug, onChange }: BrowserActivityLogProps & {
+function StreamingBrowserToolsWatcher({ sessionId, agentSlug, onChange, onSubagentsStarted }: BrowserActivityLogProps & {
   onChange: (tools: StreamingTool[]) => void
+  /** Subagents that were not streaming a browser tool a moment ago and are now. */
+  onSubagentsStarted: (agentIds: string[]) => void
 }) {
   const { streamingToolUses, activeSubagents } = useMessageStream(sessionId, agentSlug, STREAMING_TOOL_FIELDS)
   const reported = useRef(NO_STREAMING_TOOLS)
+  const streamingSubagents = useRef(NO_SUBAGENTS)
 
   // Before paint, so the log never shows a frame without a tool that has started.
   useLayoutEffect(() => {
@@ -176,13 +182,22 @@ function StreamingBrowserToolsWatcher({ sessionId, agentSlug, onChange }: Browse
     for (const tool of streamingToolUses) {
       if (tool.name.startsWith(BROWSER_TOOL_PREFIX)) tools.push(tool)
     }
+    const streaming = new Set<string>()
+    const started: string[] = []
     for (const sub of activeSubagents ?? []) {
-      if (sub.streamingToolUse?.name.startsWith(BROWSER_TOOL_PREFIX)) tools.push(sub.streamingToolUse)
+      const tool = sub.streamingToolUse
+      if (!tool?.name.startsWith(BROWSER_TOOL_PREFIX)) continue
+      tools.push(tool)
+      if (!sub.agentId) continue
+      streaming.add(sub.agentId)
+      if (!streamingSubagents.current.has(sub.agentId)) started.push(sub.agentId)
     }
+    streamingSubagents.current = streaming
+    if (started.length > 0) onSubagentsStarted(started)
     if (sameStreamingTools(reported.current, tools)) return
     reported.current = tools
     onChange(tools.length > 0 ? tools : NO_STREAMING_TOOLS)
-  }, [streamingToolUses, activeSubagents, onChange])
+  }, [streamingToolUses, activeSubagents, onChange, onSubagentsStarted])
 
   return null
 }
