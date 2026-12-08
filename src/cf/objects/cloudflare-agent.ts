@@ -92,10 +92,11 @@ const BYTE_RANGE = /^bytes=(\d+)-(\d+)$/
 // RESTORE_BUDGET_MS, up to the most a start should spend on it.
 const DEFAULT_RESTORE_BUDGET_MS = 2_000
 const MAX_RESTORE_BUDGET_MS = 3_000
-// What a start from the pack spends per file, measured on prod (2026-12-07): the pack downloads at
-// about 30 MiB a second and unpacks about 7,500 files a second. A file counts at its own size, not
+// What a start from the pack spends per file, measured in an agent container (2026-12-07): with the
+// download in parts, a 300 MiB pack restored at 112 to 166 MiB a second, held back by unpacking and
+// writing, not the download; files unpack at about 7,500 a second. A file counts at its own size, not
 // its packed size: text packs smaller, so it costs less than this.
-const RESTORE_BYTES_PER_SECOND = 30 * 1024 ** 2
+const RESTORE_BYTES_PER_SECOND = 100 * 1024 ** 2
 const RESTORE_FILES_PER_SECOND = 7_500
 // What the agent reads when it starts: its settings, skills, memory and session records (.claude),
 // its dashboards (artifacts), and the files named here. A start copies these before any other

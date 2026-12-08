@@ -861,8 +861,8 @@ describe('coldFiles', () => {
   const sized = (path: string, size: number) => ({ path, size, mode: 0o644, kind: 'file' as const })
   const paths = (files: Array<{ path: string }>) => files.map((entry) => entry.path)
 
-  it('leaves in R2 the files whose copy does not fit the time budget, at 30 MiB a second', () => {
-    const files = [sized('media/launch.mp4', 70 * MiB), sized('notes.md', 1024), sized('reports/q3.pdf', 30 * MiB), { path: 'drafts', size: 0, mode: 0o755, kind: 'dir' as const }]
+  it('leaves in R2 the files whose copy does not fit the time budget, at 100 MiB a second', () => {
+    const files = [sized('media/launch.mp4', 230 * MiB), sized('notes.md', 1024), sized('reports/q3.pdf', 100 * MiB), { path: 'drafts', size: 0, mode: 0o755, kind: 'dir' as const }]
 
     // About 1 s for the report and next to nothing for the notes; the video's 2.3 s would pass the 2 s.
     expect(paths(coldFiles(files, 2_000))).toEqual(['media/launch.mp4'])
@@ -876,14 +876,14 @@ describe('coldFiles', () => {
   })
 
   it('copies the files the agent reads at its start before smaller files', () => {
-    const files = [sized('.claude/skills/lead-research/SKILL.md', 40 * MiB), sized('artifacts/pipeline/index.js', 30 * MiB), sized('AGENTS.md', 1024), sized('data/leads.csv', 3 * MiB), sized('docs/AGENTS.md', 3 * MiB)]
+    const files = [sized('.claude/skills/lead-research/SKILL.md', 133 * MiB), sized('artifacts/pipeline/index.js', 100 * MiB), sized('AGENTS.md', 1024), sized('data/leads.csv', 10 * MiB), sized('docs/AGENTS.md', 10 * MiB)]
 
     // The files the agent reads at its start take about 2.33 s of the 2.4 s, and no other file fits after them.
     expect(paths(coldFiles(files, 2_400))).toEqual(['data/leads.csv', 'docs/AGENTS.md'])
   })
 
   it('leaves in R2 a file the agent reads at its start when it does not fit the budget', () => {
-    const files = [sized('.claude/skills/lead-research/assets/model.bin', 80 * MiB), sized('AGENTS.md', 1024), sized('notes.md', 1024)]
+    const files = [sized('.claude/skills/lead-research/assets/model.bin', 270 * MiB), sized('AGENTS.md', 1024), sized('notes.md', 1024)]
 
     expect(paths(coldFiles(files, 1_000))).toEqual(['.claude/skills/lead-research/assets/model.bin'])
   })
