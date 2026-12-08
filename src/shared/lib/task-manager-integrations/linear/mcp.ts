@@ -3,7 +3,7 @@ import type { IntegrationMcpConnection } from '../../agent-integrations/mcp-type
 import { getIntegration } from '../../agent-integrations/store'
 import { discoverTools, McpDiscoveryError } from '../../mcp/discover-tools'
 import { syncRemoteMcpAgents } from '../../services/connection-sync-service'
-import { getLinearConfig, updateLinearConfig, revokeLinearAuthorization } from './store'
+import { getLinearConfig, linearConfigOf, updateLinearConfig, revokeLinearAuthorization } from './store'
 import { LinearClient } from './client'
 import { linearConfigSchema, linearMcpToolsSchema } from './config'
 import { captureException } from '../../error-reporting'
@@ -12,13 +12,6 @@ import { parseTaskJson } from '../schemas'
 export const LINEAR_MCP_URL = 'https://mcp.linear.app/mcp'
 const checking = new Map<string, Promise<boolean>>()
 
-async function sync(id: string): Promise<void> {
-  const row = await getIntegration(id)
-  if (row) {
-    try { await syncRemoteMcpAgents([row.agentSlug]) }
-    catch (error) { captureException(error, { tags: { component: 'linear-mcp', operation: 'runtime-sync' } }) }
-  }
-}
 async function health(id: string, version: string | undefined, available: boolean): Promise<void> {
   const config = await getLinearConfig(id)
   if (config.authorizationVersion !== version || config.mcp?.available === available) return
@@ -56,29 +49,32 @@ export async function linearMcpConnection(record: AgentIntegrationRecord): Promi
 /** Discover on connection or when accepted work needs tools. Cache healthy results
  * for five minutes; no periodic discovery or event polling runs while idle. */
 export async function checkLinearMcp(id: string): Promise<boolean> {
-  const existing = checking.get(id)
+  const record = await getIntegration(id)
+  if (!record || !['active', 'error'].includes(record.status)) return false
+  const connection = await linearMcpConnection(record)
+  if (!connection) return false
+  const config = linearConfigOf(record)
+  const key = `${id}:${config.authorizationVersion}`
+  const existing = checking.get(key)
   if (existing) return existing
   const check = (async () => {
-    const record = await getIntegration(id)
-    if (!record || !['active', 'error'].includes(record.status)) return false
-    const config = await getLinearConfig(id)
-    if (!config.tokens || config.authorizationPending || config.authorizationError) return false
+    if (connection.status !== 'active') return false
     if (config.mcp?.available && Date.now() - config.mcp.checkedAt < 300000) return true
-    const connection = await linearMcpConnection(record)
-    if (!connection) return false
     try {
       const tools = linearMcpToolsSchema.parse(await discoverTools(LINEAR_MCP_URL, await connection.authorization(), AbortSignal.timeout(20000)))
-      if (!tools.length) throw new Error('Linear MCP did not return any tools')
+      if (!tools.length) throw new Error('Linear MCP did not return tools')
       await updateLinearConfig(id, latest => latest.authorizationVersion === config.authorizationVersion
         ? { ...latest, mcp: { available: true, checkedAt: Date.now(), tools } } : latest)
-      await sync(id)
+      try { await syncRemoteMcpAgents([record.agentSlug]) }
+      catch (error) { captureException(error, { tags: { component: 'linear-integration', operation: 'mcp-sync' } }) }
       return (await getLinearConfig(id)).authorizationVersion === config.authorizationVersion
     } catch (error) {
       if (error instanceof McpDiscoveryError && error.status === 401) await connection.authRequired()
-      await health(id, config.authorizationVersion, false)
+      await connection.reportHealth(false)
+      captureException(error, { tags: { component: 'linear-integration', operation: 'mcp-discovery' } })
       return false
     }
-  })().finally(() => { checking.delete(id) })
-  checking.set(id, check)
+  })().finally(() => { checking.delete(key) })
+  checking.set(key, check)
   return check
 }
