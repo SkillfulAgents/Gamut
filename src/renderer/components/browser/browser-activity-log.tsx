@@ -81,8 +81,9 @@ function browserCallsInStream(tools: readonly StreamedTool[], subagents: readonl
   // A subagent's calls reach the stream only as progress: the tool it last
   // called and how many calls it has made, without their input.
   for (const sub of subagents) {
-    if (!sub.agentId || !sub.lastToolName?.startsWith(BROWSER_TOOL_PREFIX)) continue
-    calls.push({ key: `${sub.agentId}:${sub.usage?.tool_uses ?? 0}`, name: sub.lastToolName, input: '' })
+    if (!sub.parentToolId || !sub.lastToolName?.startsWith(BROWSER_TOOL_PREFIX)) continue
+    // By run, not agent: a run resumed by SendMessage keeps the agent id and can count from 1 again.
+    calls.push({ key: `${sub.parentToolId}:${sub.usage?.tool_uses ?? 0}`, name: sub.lastToolName, input: '' })
   }
   return calls
 }

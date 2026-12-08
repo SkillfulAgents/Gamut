@@ -85,10 +85,10 @@ function resetProbes() {
 
 const rowLabels = () => screen.queryAllByRole('listitem').map((row) => row.textContent)
 
-/** The stream shows the subagent's nth call, to the named tool. */
-function sendSubagentCall(toolName: string, toolUses: number) {
+/** The stream shows the nth call of the subagent's run under parentToolId, to the named tool. */
+function sendSubagentCall(toolName: string, toolUses: number, parentToolId = 'task-1') {
   send({
-    type: 'subagent_progress', parentToolId: 'task-1', agentId: 'sub-1', lastToolName: toolName,
+    type: 'subagent_progress', parentToolId, agentId: 'sub-1', lastToolName: toolName,
     usage: { total_tokens: 100, tool_uses: toolUses, duration_ms: 10 },
   })
 }
@@ -173,5 +173,21 @@ describe('BrowserActivityLog renders', () => {
 
     expect(rowLabels()).not.toContain('click')
     expect(fetched.filter((url) => url.includes('/messages'))).toEqual([])
+  })
+
+  it('adds the calls of a subagent resumed by SendMessage after the earlier ones', async () => {
+    await mountWithSubagentCalls()
+    send({ type: 'subagent_completed', parentToolId: 'task-1', agentId: 'sub-1' })
+    send({ type: 'session_idle' })
+
+    // A later turn resumes the same agent under the SendMessage call, and its
+    // run counts from 1 again (the sendmessage-resumed-subagent capture).
+    send({ type: 'session_active' })
+    send({ type: 'subagent_started', parentToolId: 'send-1', agentId: 'sub-1', subagentType: 'web-browser' })
+    sendSubagentCall('mcp__browser__browser_snapshot', 1, 'send-1')
+    sendSubagentCall('mcp__browser__browser_type', 2, 'send-1')
+
+    expect(rowLabels()).toEqual(['browser_open', 'browser_click', 'browser_snapshot', 'browser_type'])
+    expect(scrollIntoView).toHaveBeenCalledTimes(2)
   })
 })
