@@ -22,4 +22,9 @@ export const EXPERIMENTS = [
     name: 'Team Brain',
     description: 'Adds Team Brain to the sidebar: a shared wiki an agent builds from your Slack, Notion, Drive and more, mounted as a drive on the agents you choose. Set-up creates the Team Brain agent and its drive, then opens its first chat.',
   },
+  {
+    id: 'reactions',
+    name: 'Reactions on agent replies',
+    description: 'Right-click a paragraph or list item in an agent reply, or click the smiley on it, to react with an emoji or reply to it. Each adds a line to your message, so you can react to several and send them together.',
+  },
 ] as const satisfies readonly ExperimentDefinition[]

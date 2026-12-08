@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createEvent, fireEvent, screen } from '@testing-library/react'
+import { act, createEvent, fireEvent, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { renderWithProviders } from '@renderer/test/test-utils'
@@ -35,6 +35,53 @@ describe('ContextMenu touch and switch options', () => {
 
     expect(pointerDown.defaultPrevented).toBe(true)
     expect(screen.queryByRole('menuitemcheckbox', { name: 'Expanded' })).not.toBeInTheDocument()
+  })
+
+  it('opens a touch long-press from the pressed element, so the menu can read what was pressed', () => {
+    vi.useFakeTimers()
+    try {
+      const targets: EventTarget[] = []
+      renderWithProviders(
+        <ContextMenu>
+          <ContextMenuTrigger onContextMenu={(event) => targets.push(event.target)}>
+            <div><span>Pressed line</span></div>
+          </ContextMenuTrigger>
+          <ContextMenuContent>
+            <ContextMenuItem>Copy</ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
+      )
+      const pressed = screen.getByText('Pressed line')
+      fireEvent.pointerDown(pressed, { pointerType: 'touch', clientX: 10, clientY: 10 })
+      act(() => { vi.advanceTimersByTime(400) })
+      expect(targets).toEqual([pressed])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('falls back to the trigger when the pressed element is replaced during the hold', () => {
+    vi.useFakeTimers()
+    try {
+      const targets: EventTarget[] = []
+      renderWithProviders(
+        <ContextMenu>
+          <ContextMenuTrigger onContextMenu={(event) => targets.push(event.target)}>
+            <div data-testid="row"><span>Pressed line</span></div>
+          </ContextMenuTrigger>
+          <ContextMenuContent>
+            <ContextMenuItem>Copy</ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
+      )
+      const pressed = screen.getByText('Pressed line')
+      fireEvent.pointerDown(pressed, { pointerType: 'touch', clientX: 10, clientY: 10 })
+      pressed.remove()
+      act(() => { vi.advanceTimersByTime(400) })
+      expect(targets).toEqual([screen.getByTestId('row').parentElement])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('renders an accessible switch row and reports its next value', () => {

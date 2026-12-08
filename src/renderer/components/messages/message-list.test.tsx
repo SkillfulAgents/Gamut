@@ -118,6 +118,9 @@ vi.mock('@renderer/context/user-context', () => ({
   UserProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }))
 
+let mockReactions = true
+vi.mock('@renderer/hooks/use-experiment', () => ({ useExperiment: () => mockReactions }))
+
 // Mock useIsOnline — default online, override per test
 let mockIsOnline = true
 vi.mock('@renderer/context/connectivity-context', () => ({
@@ -173,6 +176,8 @@ vi.mock('./fork-boundary', async (importOriginal) => ({
 
 vi.mock('./message-context-menu', () => ({
   MessageContextMenu: ({ children }: any) => <>{children}</>,
+  ReactionHint: () => null,
+  ReactionSelectionBar: () => null,
 }))
 
 vi.mock('@renderer/components/ui/tooltip', () => ({
@@ -195,6 +200,7 @@ describe('MessageList', () => {
     mockIsOnline = true
     mockCurrentUser = null
     mockCanUseAgent = true
+    mockReactions = true
     mockCancelResult = { cancelled: true }
     Object.assign(mockStreamState, {
       isActive: false,
@@ -274,6 +280,28 @@ describe('MessageList', () => {
     mockCanUseAgent = true
     expect(barShown({ pendingRequestCount: 1 })).toBe(false)
     expect(barShown({ readOnly: true })).toBe(false)
+  })
+
+  it('offers reactions only where the person can write to the draft: not with the experiment off, in a viewer\'s chat, behind a request card, or in a read-only mirror', () => {
+    mockMessagesData.data = [createAssistantMessage({ content: { text: 'Ready to submit.' } })]
+    const reactable = () => document.querySelector('[data-reactions]') !== null
+    const { unmount } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+    expect(reactable()).toBe(true)
+    unmount()
+    const offCases: Array<[string, () => void, { pendingRequestCount?: number; readOnly?: boolean }]> = [
+      ['experiment off', () => { mockReactions = false }, {}],
+      ['viewer', () => { mockCanUseAgent = false }, {}],
+      ['request card', () => {}, { pendingRequestCount: 1 }],
+      ['read-only mirror', () => {}, { readOnly: true }],
+    ]
+    for (const [name, arrange, props] of offCases) {
+      mockReactions = true
+      mockCanUseAgent = true
+      arrange()
+      const view = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" {...props} />)
+      expect(reactable(), name).toBe(false)
+      view.unmount()
+    }
   })
 
   it('renders messages', () => {
