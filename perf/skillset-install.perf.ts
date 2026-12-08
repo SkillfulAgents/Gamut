@@ -108,7 +108,9 @@ describe('skillset install', () => {
       // a session-metadata.json still in the workspace is taken in.
       // The template hash streams each file: a stat and a read stream where a
       // whole-file read was one op.
-      totalOps: instructionsFile === 'AGENTS.md' ? 167 : 174,
+      // One realpath resolves the skillset clone root that followed symlinks
+      // must stay inside.
+      totalOps: instructionsFile === 'AGENTS.md' ? 168 : 175,
       // Recorded 430–490 ms on an idle machine; ~2× that, as the home
       // profiles are budgeted, so runner load cannot trip it while a
       // serialised copy path still would.

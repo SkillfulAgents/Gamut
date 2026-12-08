@@ -27,7 +27,7 @@ async function running() {
   base = await mkdtemp(join(tmpdir(), 'cf-restore-confinement-'))
   root = join(base, 'ws')
   const store = async () => new Response('bytes')
-  service = createWorkspaceService({ workspace: root, store: 'http://workspace.internal', launch: () => { throw new Error('not launched') }, exit: () => {}, fetch: store as unknown as typeof fetch })
+  service = createWorkspaceService({ workspace: root, store: 'http://workspace.internal', launch: () => { throw new Error('not launched') }, exit: () => {}, mountCold: async () => {}, fetch: store as unknown as typeof fetch })
   server = http.createServer(service.handle)
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
