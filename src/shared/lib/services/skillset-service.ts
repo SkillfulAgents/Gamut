@@ -1167,7 +1167,7 @@ export async function installSkillFromSkillset(
   }
 
   // Copy all files from the skill directory; the copy creates the destination.
-  await copyHostDirIntoWorkspace(files, skillDirInRepo, destDir, { followSymlinks: true })
+  await copyHostDirIntoWorkspace(files, skillDirInRepo, destDir, { followSymlinks: true, confineTo: repoDir })
 
   // One read of the installed package gives both its hash and its SKILL.md.
   const packageFiles = await readWorkspaceSkillPackageFiles(files, destDir)
@@ -1527,7 +1527,7 @@ export async function refreshAgentSkills(
           }
           const mergedFiles = await getRepoSkillPackageFiles(skillRepoDir, meta.skillPath)
           if (mergedFiles) {
-            await copyHostDirIntoWorkspace(files, path.join(skillRepoDir, path.dirname(meta.skillPath)), skillDir, { followSymlinks: true })
+            await copyHostDirIntoWorkspace(files, path.join(skillRepoDir, path.dirname(meta.skillPath)), skillDir, { followSymlinks: true, confineTo: skillRepoDir })
             meta.originalContentHash = hashSkillPackageFiles(mergedFiles)
             const mergedContent = getSkillMdFromPackageFiles(mergedFiles)
             await files.putDoc(originalMdPath, mergedContent)
@@ -1574,7 +1574,7 @@ export async function refreshAgentSkills(
         && cacheHash !== currentHash
         && cacheHash !== meta.originalContentHash) {
       const skillDirInRepo = path.join(skillRepoDir, path.dirname(meta.skillPath))
-      await copyHostDirIntoWorkspace(files, skillDirInRepo, skillDir, { followSymlinks: true })
+      await copyHostDirIntoWorkspace(files, skillDirInRepo, skillDir, { followSymlinks: true, confineTo: skillRepoDir })
       const freshContent = await readWorkspaceText(files, joinWorkspacePath(skillDir, 'SKILL.md'))
       meta.originalContentHash = cacheHash
       meta.openPrUrl = undefined
