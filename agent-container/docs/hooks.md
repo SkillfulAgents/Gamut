@@ -80,6 +80,21 @@ and print JSON on stdout; see the reference.
 The command runs inside this container as the agent's user, in `/workspace`,
 with `$CLAUDE_PROJECT_DIR` set to the workspace root.
 
+## Checks That Need Judgment
+
+When a check needs judgment rather than a pattern ("does this command delete
+files outside /workspace?", "is this message asking to send money?"), have a
+command hook ask the decision model with `/opt/gamut/bin/decide.py`. It reads
+the hook's input JSON from stdin, asks one yes/no question about it, and prints
+the answer as JSON:
+`{"source": "decision-model", "answers": {"answer": {"type": "yesno", "probability": 0.93}}}`.
+
+- Write the question so that yes means block.
+- When the model gives no answer, it exits `1` with the reason on stderr. As a
+  hook's exit code that is a non-blocking error, so work continues.
+- Each run is one decision call, billed like any other model call. Keep the
+  matcher narrow, and use a plain command hook when a pattern is enough.
+
 ## Scope and Timing
 
 Hooks apply to every session of this agent: scheduled tasks, webhook triggers,

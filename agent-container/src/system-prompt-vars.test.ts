@@ -398,11 +398,14 @@ describe('generateSystemPrompt rendering', () => {
   })
 
   // Same failure as a missing guide, one step worse: the agent runs the command
-  // and gets "No such file". The prompt, the guide, and bin/ must name the same
+  // and gets "No such file". The prompt, the guides, and bin/ must name the same
   // scripts, in every gate combination.
   it('never names an /opt/gamut/bin script the image does not ship', () => {
     const referenced = new Set<string>()
-    const sources = [readFileSync(join(__dirname, '..', 'docs', 'session-history.md'), 'utf8')]
+    const docsDir = join(__dirname, '..', 'docs')
+    const sources = readdirSync(docsDir)
+      .filter((name) => name.endsWith('.md'))
+      .map((name) => readFileSync(join(docsDir, name), 'utf8'))
     for (const subagents of ['allow', 'block'] as const) {
       process.env.PLATFORM_AUTH_ACTIVE = 'true'
       process.env.WEBHOOK_RELAY_AVAILABLE = 'true'
