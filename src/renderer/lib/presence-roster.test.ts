@@ -10,8 +10,8 @@ const scout: MemberAgent = { slug: 'scout', name: 'Scout', avatar: { color: 'ton
 
 const input = {
   selfId: 'maya',
-  participants: [profile('maya', 'Maya Chen'), profile('sam', 'Sam Rivera'), profile('gone', 'Former Member')],
-  agentParticipants: [triage],
+  participants: [profile('maya', 'Maya Chen'), { ...profile('sam', 'Sam Rivera'), lastWroteAt: '2026-12-07T10:00:00.000Z', lastMessageId: 'm-sam' }, profile('gone', 'Former Member')],
+  agentParticipants: [{ ...triage, lastWroteAt: '2026-12-07T11:00:00.000Z', lastMessageId: 'm-triage' }],
   members: [member('maya', 'Maya Chen', 'owner'), member('sam', 'Sam Rivera', 'user'), member('nora', 'Nora Patel', 'viewer'), member('ivy', 'Ivy', 'user', true)],
   memberAgents: [scout, { ...triage, role: 'user' as const, readDecision: 'allow' as const }],
 }
@@ -40,6 +40,24 @@ describe('buildSessionRoster', () => {
   it('marks the viewer, and leaves them out of the row but not the list', () => {
     expect(roster.tookPart.find(entry => entry.type === 'person' && entry.isSelf)?.key).toBe('user:maya')
     expect(rosterRowEntries(roster).map(rosterEntryName)).toEqual(['Sam Rivera', 'Former Member', 'Support Triage'])
+  })
+
+  it('carries each writer\'s last message, and none for someone who never wrote', () => {
+    const last = Object.fromEntries([...roster.tookPart, ...roster.hasAccess].map(entry => [entry.key, entry.lastWrote]))
+    expect(last['user:sam']).toEqual({ at: '2026-12-07T10:00:00.000Z', messageId: 'm-sam' })
+    expect(last['agent:triage']).toEqual({ at: '2026-12-07T11:00:00.000Z', messageId: 'm-triage' })
+    expect(last['user:nora']).toBeNull()
+    expect(last['agent:scout']).toBeNull()
+  })
+
+  it('keeps each person\'s stored color, for a writer and for a member who never wrote', () => {
+    const colored = buildSessionRoster({
+      ...input,
+      participants: [{ ...profile('sam', 'Sam Rivera'), avatarColor: 'tonal-pink' }],
+      members: [{ ...member('nora', 'Nora Patel', 'viewer'), avatarColor: 'tonal-teal' }],
+    })
+    const colors = Object.fromEntries([...colored.tookPart, ...colored.hasAccess].flatMap(entry => entry.type === 'person' ? [[entry.person.id, entry.person.avatarColor]] : []))
+    expect(colors).toEqual({ sam: 'tonal-pink', nora: 'tonal-teal' })
   })
 
   it('says the row in words', () => {

@@ -23,6 +23,9 @@ vi.mock('@renderer/hooks/use-sessions', () => ({
 }))
 vi.mock('@renderer/hooks/use-agent-members', () => ({ useAgentMembers: () => ({ data: state.members }) }))
 vi.mock('@renderer/hooks/use-agent-member-agents', () => ({ useAgentMemberAgents: () => state.memberAgents }))
+const navigate = vi.hoisted(() => vi.fn())
+vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
+vi.mock('@renderer/hooks/use-minute-clock', () => ({ useMinuteClock: () => undefined }))
 vi.mock('@renderer/hooks/use-mobile', () => ({ useIsMobile: () => false }))
 vi.mock('@renderer/lib/env', () => ({ getApiBaseUrl: () => '' }))
 vi.mock('@renderer/components/agents/agent-share-popover', () => ({ AgentSharePopover: ({ trigger }: { trigger: React.ReactNode }) => trigger }))
@@ -31,8 +34,19 @@ const profile = (id: string, name: string) => ({ id, name, email: `${id}@example
 const triage = { slug: 'triage', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' } } as const
 const props = { agentSlug: 'revenue', agentName: 'Revenue Analyst', sessionId: 's1' }
 
+/** Their last message: `minutes` ago, as the single-session read gives it. */
+const wrote = (messageId: string, minutes: number) => ({ lastMessageId: messageId, lastWroteAt: new Date(Date.now() - minutes * 60_000).toISOString() })
+
 beforeEach(() => {
-  state.session = { id: 's1', participants: [profile('maya', 'Maya Chen'), profile('sam', 'Sam Rivera'), profile('priya', 'Priya Shah')], agentParticipants: [triage] }
+  navigate.mockClear()
+  state.session = {
+    id: 's1',
+    participants: [
+      { ...profile('maya', 'Maya Chen'), ...wrote('m-maya', 1) }, { ...profile('sam', 'Sam Rivera'), ...wrote('m-sam', 5) },
+      { ...profile('priya', 'Priya Shah'), ...wrote('m-priya', 180) },
+    ],
+    agentParticipants: [{ ...triage, ...wrote('m-triage', 60 * 24 * 2) }],
+  }
   state.members = [
     { ...profile('maya', 'Maya Chen'), role: 'owner' }, { ...profile('sam', 'Sam Rivera'), role: 'user' },
     { ...profile('priya', 'Priya Shah'), role: 'user' }, { ...profile('nora', 'Nora Patel'), role: 'viewer' },
@@ -66,13 +80,41 @@ describe('SessionPresence', () => {
     const list = screen.getByTestId('session-presence-list')
     const tookPart = within(list).getByRole('region', { name: 'Took part' })
     expect(within(tookPart).getAllByRole('listitem').map(item => item.textContent)).toEqual([
-      'MCMaya Chen (you)maya@example.testowner',
-      'SRSam Riverasam@example.testuser',
-      'PSPriya Shahpriya@example.testuser',
-      'Support TriageWrote in this sessionAgent',
+      'MCMaya Chen (you)Last wrote 1m agoowner',
+      'SRSam RiveraLast wrote 5m agouser',
+      'PSPriya ShahLast wrote 3h agouser',
+      'Support TriageLast wrote 2d agoAgent',
     ])
     const hasAccess = within(list).getByRole('region', { name: 'Has access' })
     expect(within(hasAccess).getAllByRole('listitem').map(item => item.textContent)).toEqual(['NPNora PatelHas not written hereviewer'])
+  })
+
+  it('goes to a person\'s last message, keeping the rest of the URL, and closes the list', () => {
+    render(<SessionPresence {...props} />)
+    fireEvent.click(row())
+    const sam = screen.getByRole('button', { name: 'Sam Rivera. Last wrote 5m ago. Go to their last message' })
+    fireEvent.click(sam)
+
+    expect(navigate).toHaveBeenCalledTimes(1)
+    const { to, search } = navigate.mock.calls[0]![0] as { to: string; search: (prev: Record<string, unknown>) => unknown }
+    expect(to).toBe('.')
+    expect(search({ tab: 'files' })).toEqual({ tab: 'files', message: 'm-sam' })
+    expect(screen.queryByTestId('session-presence-list')).toBeNull()
+  })
+
+  it('goes to another agent\'s last message too', () => {
+    render(<SessionPresence {...props} />)
+    fireEvent.click(row())
+    fireEvent.click(screen.getByTestId('session-presence-jump-agent:triage'))
+    const { search } = navigate.mock.calls[0]![0] as { search: (prev: Record<string, unknown>) => unknown }
+    expect(search({})).toEqual({ message: 'm-triage' })
+  })
+
+  it('offers no jump for someone who has access and never wrote', () => {
+    render(<SessionPresence {...props} />)
+    fireEvent.click(row())
+    const hasAccess = screen.getByRole('region', { name: 'Has access' })
+    expect(within(hasAccess).queryByRole('button', { name: /Go to their last message/ })).toBeNull()
   })
 
   it('lists an agent that has access and never wrote under has access', () => {

@@ -1,10 +1,17 @@
 import type { AgentMember } from '@shared/lib/agent-members-schema'
-import type { ApiMessageSender, ApiSessionAgentParticipant } from '@shared/lib/types/api'
+import type { ApiLastWrote, ApiMessageSender, ApiSessionAgentParticipant, ApiSessionParticipant } from '@shared/lib/types/api'
 import type { MemberAgent } from '@shared/lib/types/agent-sharing'
+
+/** A writer's last message in the session; null for someone who never wrote here. */
+export interface RosterLastWrote {
+  at: string
+  messageId: string
+}
 
 /** A person in a session's roster. `role` is null for someone who wrote here and has since lost access. */
 export interface RosterPerson {
   type: 'person'
+  lastWrote: RosterLastWrote | null
   key: string
   person: ApiMessageSender
   role: AgentMember['role'] | null
@@ -14,6 +21,7 @@ export interface RosterPerson {
 /** Another agent in a session's roster. Never the session's own agent. */
 export interface RosterAgent {
   type: 'agent'
+  lastWrote: RosterLastWrote | null
   key: string
   agent: ApiSessionAgentParticipant
 }
@@ -42,16 +50,22 @@ export function rosterEntryName(entry: RosterEntry): string {
  */
 export function buildSessionRoster({ selfId, participants, agentParticipants, members, memberAgents }: {
   selfId: string | null
-  participants: readonly ApiMessageSender[]
+  participants: readonly ApiSessionParticipant[]
   agentParticipants: readonly ApiSessionAgentParticipant[]
   members: readonly AgentMember[]
   memberAgents: readonly MemberAgent[]
 }): SessionRoster {
   const roles = new Map(members.map(member => [member.id, member.role]))
-  const person = (profile: ApiMessageSender): RosterPerson => ({
-    type: 'person', key: `user:${profile.id}`, person: profile, role: roles.get(profile.id) ?? null, isSelf: profile.id === selfId,
+  const lastWrote = ({ lastWroteAt, lastMessageId }: ApiLastWrote): RosterLastWrote | null =>
+    lastWroteAt && lastMessageId ? { at: lastWroteAt, messageId: lastMessageId } : null
+  const person = (profile: ApiMessageSender & ApiLastWrote): RosterPerson => ({
+    type: 'person', key: `user:${profile.id}`, lastWrote: lastWrote(profile),
+    person: { id: profile.id, name: profile.name, email: profile.email, image: profile.image, avatarColor: profile.avatarColor },
+    role: roles.get(profile.id) ?? null, isSelf: profile.id === selfId,
   })
-  const agent = ({ slug, name, avatar }: ApiSessionAgentParticipant): RosterAgent => ({ type: 'agent', key: `agent:${slug}`, agent: { slug, name, avatar } })
+  const agent = (from: ApiSessionAgentParticipant): RosterAgent => ({
+    type: 'agent', key: `agent:${from.slug}`, lastWrote: lastWrote(from), agent: { slug: from.slug, name: from.name, avatar: from.avatar },
+  })
 
   const tookPart: RosterEntry[] = [...participants.map(person), ...agentParticipants.map(agent)]
   const listed = new Set(tookPart.map(entry => entry.key))

@@ -1,5 +1,9 @@
-import { UserPlus } from 'lucide-react'
+import { Close as PopoverClose } from '@radix-ui/react-popover'
+import { useNavigate } from '@tanstack/react-router'
+import { ArrowUpRight, UserPlus } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { formatCompactDistance } from '@renderer/components/connections/utils'
+import { useMinuteClock } from '@renderer/hooks/use-minute-clock'
 import { AgentFace } from '@renderer/components/agents/agent-face'
 import { AgentSharePopover } from '@renderer/components/agents/agent-share-popover'
 import { MemberRosterPopover } from '@renderer/components/sharing/member-roster-popover'
@@ -29,20 +33,54 @@ function Group({ title, action, children }: { title: string; action?: ReactNode;
   )
 }
 
+/**
+ * One person or agent in the list. Someone who wrote here is a button: it
+ * takes the thread to their last message, through the `message` search
+ * parameter the thread already lands on (a mention's click target), which
+ * loads older pages of a long thread until the message is there.
+ */
 function EntryRow({ entry, kind, detail }: { entry: RosterEntry; kind: AvatarFaceKind; detail: string }) {
-  return (
-    <li className="flex items-center gap-2 px-2 py-1.5">
+  const navigate = useNavigate()
+  const name = rosterEntryName(entry)
+  const wrote = entry.lastWrote ? `Last wrote ${formatCompactDistance(new Date(entry.lastWrote.at))}` : null
+  const body = (
+    <>
       {entry.type === 'agent'
         ? <AgentFace agent={entry.agent} size={28} className={AVATAR_FACE_KIND_CLASS[kind]} />
         : <UserAvatar user={entry.person} size={28} className={AVATAR_FACE_KIND_CLASS[kind]} />}
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-xs font-medium">
-          {rosterEntryName(entry)}
+      <span className="min-w-0 flex-1 text-left">
+        <span className="block truncate text-xs font-medium">
+          {name}
           {entry.type === 'person' && entry.isSelf && <span className="font-normal text-muted-foreground"> (you)</span>}
-        </p>
-        <p className="truncate text-[11px] text-muted-foreground">{detail}</p>
-      </div>
+        </span>
+        <span className="block truncate text-[11px] text-muted-foreground">{wrote ?? detail}</span>
+      </span>
+      {entry.lastWrote && (
+        <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 group-hover/entry:opacity-100 group-focus-visible/entry:opacity-100" aria-hidden="true" />
+      )}
       <span className="shrink-0 text-[11px] capitalize text-muted-foreground">{entry.type === 'agent' ? 'Agent' : entry.role}</span>
+    </>
+  )
+  const messageId = entry.lastWrote?.messageId
+  return (
+    <li>
+      {messageId
+        ? (
+          // Closing the list shows the thread it would otherwise cover.
+          <PopoverClose asChild>
+            <button
+              type="button"
+              className="group/entry flex w-full items-center gap-2 rounded-item px-2 py-1.5 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+              title="Go to their last message"
+              aria-label={`${name}. ${wrote}. Go to their last message`}
+              data-testid={`session-presence-jump-${entry.key}`}
+              onClick={() => void navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, message: messageId }) })}
+            >
+              {body}
+            </button>
+          </PopoverClose>
+        )
+        : <div className="flex items-center gap-2 px-2 py-1.5">{body}</div>}
     </li>
   )
 }
@@ -65,6 +103,8 @@ export function SessionPresence({ agentSlug, agentName, sessionId }: {
   const { data: session } = useSession(shared ? sessionId : null, agentSlug)
   const { data: members } = useAgentMembers(agentSlug, shared)
   const memberAgents = useAgentMemberAgents(agentSlug)
+  // "Last wrote 5m ago" keeps moving while the list is open.
+  useMinuteClock()
   if (!shared || !session) return null
 
   const roster = buildSessionRoster({
@@ -104,7 +144,7 @@ export function SessionPresence({ agentSlug, agentName, sessionId }: {
       <div className="max-h-[420px] overflow-y-auto">
         <Group title="Took part">
           {roster.tookPart.map(entry => (
-            <EntryRow key={entry.key} entry={entry} kind="away" detail={entry.type === 'agent' ? 'Wrote in this session' : entry.person.email} />
+            <EntryRow key={entry.key} entry={entry} kind="away" detail="Wrote in this session" />
           ))}
         </Group>
         {(roster.hasAccess.length > 0 || canInvite) && (

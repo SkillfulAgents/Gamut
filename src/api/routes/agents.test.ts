@@ -11998,8 +11998,8 @@ describe('session existence guards read metadata, not the transcript', () => {
 
   it('answers who took part, people and other agents, in auth mode', async () => {
     mockIsAuthMode.mockReturnValue(true)
-    const sam = { id: 'sam', name: 'Sam', email: 'sam@co.com', image: null }
-    const triage = { slug: 'triage', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' } }
+    const sam = { id: 'sam', name: 'Sam', email: 'sam@co.com', image: null, lastWroteAt: '2026-12-07T10:00:00.000Z', lastMessageId: 'm-sam' }
+    const triage = { slug: 'triage', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' }, lastWroteAt: '2026-12-07T11:00:00.000Z', lastMessageId: 'm-triage' }
     mockGetSessionRoster.mockResolvedValueOnce({ people: [sam], agents: [triage] })
 
     const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')

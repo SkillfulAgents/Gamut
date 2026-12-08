@@ -258,7 +258,36 @@ describe('getSessionRoster', () => {
 
     expect(roster.people.map(p => p.id)).toEqual(['bob', 'ann'])
     expect(roster.people[0]).toMatchObject({ name: 'BOB', email: 'bob@co.com' })
-    expect(roster.agents).toEqual([{ slug: 'agent-b', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' } }])
+    expect(roster.agents).toMatchObject([{ slug: 'agent-b', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' } }])
+  })
+
+  it('gives each writer the time and id of their last message', async () => {
+    await authored('s1', 'bob', 100)
+    await agentAuthored('s1', 'agent-b', 150)
+    await authored('s1', 'ann', 200)
+    await authored('s1', 'bob', 300)
+    const bobLast = `m-${seq}`
+    await agentAuthored('s1', 'agent-b', 400)
+    const agentLast = `m-${seq}`
+
+    const roster = await getSessionRoster('agent-a', 's1')
+
+    expect(roster.people.map(p => [p.id, p.lastWroteAt, p.lastMessageId])).toEqual([
+      ['bob', new Date(300).toISOString(), bobLast],
+      ['ann', new Date(200).toISOString(), `m-${seq - 2}`],
+    ])
+    expect(roster.agents.map(a => [a.slug, a.lastWroteAt, a.lastMessageId])).toEqual([['agent-b', new Date(400).toISOString(), agentLast]])
+  })
+
+  it('names one last message when two were written in the same instant', async () => {
+    await authored('s1', 'ann', 100)
+    await authored('s1', 'ann', 100)
+
+    const [ann] = (await getSessionRoster('agent-a', 's1')).people
+
+    // Ties break on the id, so the answer does not change between reads.
+    expect(ann?.lastMessageId).toBe([`m-${seq - 1}`, `m-${seq}`].sort().at(-1))
+    expect((await getSessionRoster('agent-a', 's1')).people[0]?.lastMessageId).toBe(ann?.lastMessageId)
   })
 
   it('leaves out the session\'s own agent, integrations, and the person billed for an agent\'s message', async () => {

@@ -1,4 +1,26 @@
 import { test, expect, type BrowserContext } from '@playwright/test'
+import * as fs from 'fs'
+import * as path from 'path'
+
+// Mirrors the `auth-collaboration` project's dataDir in playwright.auth.config.ts.
+const DATA_DIR = path.join(path.resolve(process.env.SUPERAGENT_DATA_DIR ?? path.join(process.cwd(), '.e2e-data-auth')), 'collaboration')
+
+/**
+ * Appends `turns` user/assistant pairs to a session's transcript, so what was
+ * written before them falls off the first page (300 items) and has to be
+ * paged to. Written to the JSONL directly, as message-pagination.spec.ts does:
+ * the point is a long transcript, not how it got that way.
+ */
+function appendHistory(agentSlug: string, sessionId: string, turns: number): void {
+  const file = path.join(DATA_DIR, 'agents', agentSlug, 'workspace', '.claude', 'projects', '-workspace', `${sessionId}.jsonl`)
+  const at = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString()
+  const rows: string[] = []
+  for (let i = 0; i < turns; i++) {
+    rows.push(JSON.stringify({ type: 'user', uuid: `later-u-${i}`, timestamp: at(i * 2), sessionId, parentUuid: null, message: { role: 'user', content: `later turn ${i}` } }))
+    rows.push(JSON.stringify({ type: 'assistant', uuid: `later-a-${i}`, timestamp: at(i * 2 + 1), sessionId, parentUuid: `later-u-${i}`, message: { role: 'assistant', content: [{ type: 'text', text: `later reply ${i}` }] } }))
+  }
+  fs.appendFileSync(file, `${rows.join('\n')}\n`)
+}
 
 /** Three accounts on one server: the page's own (the owner), a member who writes, a viewer who never does. */
 async function signUpTeam(page: import('@playwright/test').Page, browser: import('@playwright/test').Browser, baseURL: string | undefined, label: string) {
@@ -68,10 +90,55 @@ test('a shared session\'s header shows who took part, and lists who has access',
     await expect(list.getByRole('region', { name: 'Took part' }).getByRole('listitem')).toHaveText([/Mark Member/, /Olive Owner \(you\)/])
     await expect(list.getByRole('region', { name: 'Has access' }).getByRole('listitem')).toHaveText([/Vera Viewer.*Has not written here.*viewer/])
 
+    // The member's row says when they last wrote, and takes the thread to that message.
+    await expect(list.getByRole('button', { name: /^Mark Member\. Last wrote .*\. Go to their last message$/ })).toBeVisible()
+    await page.getByTestId(`session-presence-jump-user:${member.id}`).click()
+    await expect(list).toHaveCount(0)
+    await expect(page.getByTestId('message-user').filter({ hasText: 'Mark starts this one' })).toBeInViewport()
+    // The thread lands once, then the URL drops the target.
+    await expect(page).not.toHaveURL(/message=/)
+
     // A viewer sees the same row: reading who took part needs only read access.
     const viewerPage = await viewer.context.newPage()
     await viewerPage.goto(`/agents/${slug}/sessions/${jointId}`)
     await expect(viewerPage.getByTestId('session-presence')).toHaveAccessibleName('Took part: Mark Member, Olive Owner. Show everyone', { timeout: 15_000 })
+  } finally {
+    await team.close()
+  }
+})
+
+test('the jump reaches a last message that is on an older page of a long thread', async ({ browser, page, baseURL }) => {
+  test.setTimeout(120_000)
+  const team = await signUpTeam(page, browser, baseURL, 'presence-jump')
+  try {
+    const [, member] = team.users
+    const created = await page.request.post('/api/agents', { data: { name: 'Presence Jump' } })
+    expect(created.ok()).toBeTruthy()
+    const { slug } = await created.json()
+    const endpoint = `/api/agents/${slug}`
+    expect((await page.request.post(`${endpoint}/access`, { data: { userId: member.id, role: 'user' } })).ok()).toBeTruthy()
+
+    const joint = await member.context.request.post(`${endpoint}/sessions`, { data: { message: 'Mark wrote this long ago' } })
+    expect(joint.ok()).toBeTruthy()
+    const sessionId = (await joint.json()).id as string
+    // Wait for the mock agent's reply, so the appended rows follow a finished turn.
+    await expect.poll(async () => {
+      const body = await (await page.request.get(`${endpoint}/sessions/${sessionId}`)).json() as { isActive?: boolean }
+      return body.isActive
+    }, { timeout: 30_000 }).toBe(false)
+    // 400 items after it: the first page holds the newest 300, so Mark's message is not on it.
+    appendHistory(slug, sessionId, 200)
+
+    await page.goto(`/agents/${slug}/sessions/${sessionId}`)
+    await expect(page.getByText('later reply 199', { exact: true })).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByTestId('message-user').filter({ hasText: 'Mark wrote this long ago' })).toHaveCount(0)
+
+    const olderPage = page.waitForResponse(response => /\/messages\?.*cursor=/.test(response.url()))
+    await page.getByTestId('session-presence').click()
+    await page.getByTestId(`session-presence-jump-user:${member.id}`).click()
+    await olderPage
+    await expect(page.getByTestId('message-user').filter({ hasText: 'Mark wrote this long ago' })).toBeInViewport({ timeout: 20_000 })
+    await expect(page).not.toHaveURL(/message=/)
   } finally {
     await team.close()
   }
