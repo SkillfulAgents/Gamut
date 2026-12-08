@@ -82,9 +82,11 @@ test.describe('turn end jump recorder', () => {
 
     expect(rec).toBeTruthy()
     expect(rec!.length).toBeGreaterThan(50)
-    // The reading line may travel smoothly (the send glide moves it ~15px a
-    // frame) but must never teleport. Pre-fix this measured +116 at
-    // materialization and +120 at turn end.
+    // The reading line may travel smoothly but must never teleport. Pre-fix
+    // this measured +116 at materialization and +120 at turn end. The send
+    // glide covers those 120px too, ~15px a frame, but a slow frame makes its
+    // next step longer: up to 59% of the way (71px) for the 64ms it counts at
+    // most (glideToLiveEdge). The limit is between that and a teleport.
     let maxFrameJump = 0
     for (let i = 1; i < rec!.length; i++) {
       // A frame where a user row mounts or unmounts legitimately changes
@@ -95,7 +97,7 @@ test.describe('turn end jump recorder', () => {
       const b = rec![i].userTopInViewport as number
       if (a >= 0 && b >= 0) maxFrameJump = Math.max(maxFrameJump, Math.abs(b - a))
     }
-    expect(maxFrameJump).toBeLessThan(60)
+    expect(maxFrameJump).toBeLessThan(90)
     // Zero input in this test: the pill must never appear.
     expect(rec!.every((f) => f.pill === 0)).toBe(true)
   })

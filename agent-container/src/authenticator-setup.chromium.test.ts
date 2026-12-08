@@ -12,6 +12,7 @@ import { chromium, type BrowserContext, type Locator, type Page } from 'playwrig
 import { decodeQr, readAuthenticatorSetup } from './authenticator-setup'
 import { CdpConnection } from './login-cdp'
 import type { LoginFillDeps } from './login-fill'
+import { devtoolsEndpoint } from './testing/devtools-endpoint'
 
 function findChromium(): string | null {
   const candidates = [
@@ -133,9 +134,7 @@ describe.skipIf(!CHROMIUM)('reading an authenticator setup in real Chromium', { 
       headless: true,
       args: ['--no-sandbox', '--remote-debugging-port=0'],
     })
-    const portFile = path.join(userDataDir, 'DevToolsActivePort')
-    for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await new Promise((resolve) => setTimeout(resolve, 100))
-    devtools = `http://127.0.0.1:${fs.readFileSync(portFile, 'utf8').split('\n')[0]}`
+    devtools = (await devtoolsEndpoint(userDataDir)).http
     page = context.pages()[0] ?? await context.newPage()
   }, 60_000)
 
