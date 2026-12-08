@@ -1,5 +1,5 @@
 /**
- * Agent Integration Message Service — integration authorship of user messages.
+ * Agent Integration Message Service — cards for incoming messages and sent receipts.
  *
  * A message an integration delivered has a `message_author` row naming the
  * integration instead of a user, keyed by the uuid it was sent with, and the

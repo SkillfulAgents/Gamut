@@ -41,7 +41,7 @@ import { background } from '@shared/lib/background'
 import { PassTask, Task, taskManager, type Service, type TaskResult } from '@shared/lib/background-work'
 import { restoreStreamPayloadSchema, type RestoreStreamPayload } from './restore-stream-schema'
 import { recordIntegrationMessage } from '@shared/lib/services/agent-integration-message-service'
-import { INTEGRATION_MESSAGE_DISPLAY_VERSION, INTEGRATION_MESSAGE_LIMITS, clampIntegrationText, type IntegrationMessageDisplay } from './message-display-schema'
+import type { IntegrationMessageDisplay } from './message-display-schema'
 import { continuationPrompt } from './continuation-prompt'
 import { answerSetupRequests } from './setup-request'
 // ── Sentry helpers ─────────────────────────────────────────────────────
@@ -1481,16 +1481,7 @@ export class AgentIntegrationManager implements Service {
     if (!input.display) return null
     return recordIntegrationMessage({
       id: uuid, sessionId, agentSlug: integration.agentSlug,
-      display: {
-        ...input.display,
-        version: INTEGRATION_MESSAGE_DISPLAY_VERSION,
-        integration: {
-          id: integration.id,
-          name: clampIntegrationText(this.registry.displayName(integration), INTEGRATION_MESSAGE_LIMITS.name),
-          provider: integration.provider,
-          family: connector.definition.family,
-        },
-      } satisfies IntegrationMessageDisplay,
+      display: this.registry.messageDisplay(integration, input.display, connector.definition.family),
     })
   }
 

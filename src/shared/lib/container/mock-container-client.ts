@@ -4042,6 +4042,7 @@ West</textarea></label>
     if (options?.shouldQuery === false) {
       this.writeJsonlEntry(sessionId, {
         type: 'user',
+        queueTranscriptOnly: true,
         ...(uuid ? { uuid } : {}),
         message: { role: 'user', content },
         timestamp: new Date().toISOString(),

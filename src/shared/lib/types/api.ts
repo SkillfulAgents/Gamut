@@ -377,10 +377,19 @@ export interface ApiMonitorEvent {
   forked?: boolean
 }
 
-/**
- * Union type for all message-like items in the API response
- */
-export type ApiMessageOrBoundary = ApiMessage | ApiCompactBoundary | ApiMemoryRecall | ApiInformational | ApiMonitorEvent
+/** A message sent through a chat integration and recorded in the destination session. */
+export interface ApiOutboundChatMessage {
+  id: string
+  type: 'outbound_chat_message'
+  content: ApiMessageContent
+  /** The destination card, when the host knows which integration sent the message. */
+  integration?: IntegrationMessageDisplay
+  createdAt: Date
+  forked?: boolean
+}
+
+/** All message-like items in the API response. */
+export type ApiMessageOrBoundary = ApiMessage | ApiCompactBoundary | ApiMemoryRecall | ApiInformational | ApiMonitorEvent | ApiOutboundChatMessage
 
 // ============================================================================
 // Secret API Types

@@ -9,7 +9,7 @@ const MODEL_TEXT = 'Task event: invocation\nRequest: Can you fix the build?\n\nI
 
 function card(display: IntegrationMessageDisplay) {
   const message = createUserMessage({ content: { text: MODEL_TEXT }, integration: display, createdAt: new Date('2026-09-22T10:00:00Z') })
-  return render(<IntegrationMessage text={MODEL_TEXT} message={message} renderMarkdown={(text) => <p>{text}</p>} />)
+  return render(<IntegrationMessage message={message} renderMarkdown={(text) => <p>{text}</p>} />)
 }
 
 const slack: IntegrationMessageDisplay = {
@@ -134,8 +134,32 @@ describe('IntegrationMessage', () => {
     expect(root).toHaveTextContent('#ops')
   })
 
+  it.each(['slack', 'imessage', 'telegram', 'teams', 'platform-email', 'custom-chat'])(
+    'shows the complete outbound text in the %s preview, with its destination and no agent-input toggle', (provider) => {
+      const text = `${'Daily report. '.repeat(320)}\nLast line of the report.`
+      const integration: IntegrationMessageDisplay = {
+        ...slack,
+        integration: { ...slack.integration, provider },
+        direction: 'sent',
+        event: { type: 'sent', label: 'Sent by agent' },
+        source: { kind: 'direct', title: 'Operations' },
+        request: { text: '', author: { name: 'Reporting agent' } },
+      }
+      render(<IntegrationMessage
+        message={{ id: 'report', type: 'outbound_chat_message', content: { text }, createdAt: new Date(), integration }}
+        renderMarkdown={value => <p>{value}</p>}
+      />)
+      const root = screen.getByTestId('integration-message')
+      expect(root).toHaveAttribute('data-provider', provider)
+      expect(root).toHaveTextContent('Sent by agent')
+      expect(root).toHaveTextContent('Operations')
+      expect(root.textContent).toContain(text)
+      expect(within(root).queryByRole('button', { name: 'Agent input' })).not.toBeInTheDocument()
+    },
+  )
+
   it('renders nothing without card data', () => {
-    const { container } = render(<IntegrationMessage text="x" message={createUserMessage()} renderMarkdown={(text) => text} />)
+    const { container } = render(<IntegrationMessage message={createUserMessage()} renderMarkdown={(text) => text} />)
     expect(container).toBeEmptyDOMElement()
   })
 })

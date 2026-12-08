@@ -647,8 +647,8 @@ export interface MessageOps {
   /** `removeToolCall` */
   removeToolCall(sessionId: string, toolCallId: string): Promise<boolean>
   /** `appendAssistantEntry` (session-transcript-append) — an assistant message delivered out of band, recorded so the transcript shows it. */
-  appendAssistant(sessionId: string, text: string): Promise<void>
-  /** Each user message of a forked transcript: its uuid in the fork and the one it had in the source. */
+  appendAssistant(sessionId: string, text: string, uuid?: string): Promise<void>
+  /** Entries with authorship (user messages and outbound receipts): their fork and source uuids. */
   forkedUserUuids(sessionId: string): Promise<Array<{ newUuid: string; oldUuid: string }>>
   /** The transcript file's bytes for the debug view, or null when there is no transcript. */
   rawLog(sessionId: string): Promise<{ size: number; stream: ReadableStream<Uint8Array> } | null>
