@@ -12,6 +12,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@renderer/components/ui/popover'
+import { PickerTrigger, type PickerVariant } from '@renderer/components/ui/picker-trigger'
 
 type PolicyDecision = 'allow' | 'review' | 'block' | 'default'
 
@@ -137,10 +138,13 @@ export function PolicyDecisionDropdown({
   disabledValues = [],
   inheritedValue,
   inheritedLabel,
+  variant = 'outline',
 }: {
   value: PolicyDecision
   onChange: (value: PolicyDecision) => void
   className?: string
+  /** `row` draws the trigger as a settings row's value: muted text and a chevron, no box. */
+  variant?: PickerVariant
   /**
    * When false, the "Reset to default" menu item is omitted — for strict
    * three-way policies with no inherit tier, mirroring the toggle's
@@ -163,29 +167,53 @@ export function PolicyDecisionDropdown({
   return (
     <Popover open={open} onOpenChange={(next) => !disabled && setOpen(next)}>
       <PopoverTrigger asChild>
-        <button
-          type="button"
-          disabled={disabled}
-          data-testid="policy-dropdown-trigger"
-          data-decision={value}
-          data-inherited={inheriting}
-          className={cn(
-            'flex h-7 w-36 items-center gap-1.5 whitespace-nowrap rounded-control border border-input bg-transparent px-2 text-xs shadow-sm focus:outline-none focus:ring-1 focus:ring-ring',
-            disabled && 'cursor-wait opacity-60',
-            className,
-          )}
-        >
-          {current && CurrentIcon ? (
-            <CurrentIcon className={cn('h-3.5 w-3.5 shrink-0', current.activeColor, inheriting && 'opacity-60')} />
-          ) : (
-            <CircleDashed className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          )}
-          <span className={cn('truncate', inheriting && 'text-muted-foreground')}>
-            {current ? current.tooltip : 'Default'}
-            {inheriting && inheritedLabel && ` (${inheritedLabel})`}
-          </span>
-          <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 opacity-50" />
-        </button>
+        {variant === 'row' ? (
+          <PickerTrigger
+            variant="row"
+            disabled={disabled}
+            data-testid="policy-dropdown-trigger"
+            data-decision={value}
+            data-inherited={inheriting}
+            className={cn('gap-1.5', disabled && 'cursor-wait', className)}
+          >
+            {/* Keyed by what it shows, so a new value fades in where the old one was. */}
+            <span key={`${current?.value ?? 'default'}:${inheriting}`} className="flex min-w-0 items-center gap-1.5 duration-200 animate-in fade-in-0 motion-reduce:animate-none">
+              {current && CurrentIcon ? (
+                <CurrentIcon className={cn('h-3.5 w-3.5 shrink-0', current.activeColor, inheriting && 'opacity-60')} />
+              ) : (
+                <CircleDashed className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">
+                {current ? current.tooltip : 'Default'}
+                {inheriting && inheritedLabel && ` (${inheritedLabel})`}
+              </span>
+            </span>
+          </PickerTrigger>
+        ) : (
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="policy-dropdown-trigger"
+            data-decision={value}
+            data-inherited={inheriting}
+            className={cn(
+              'flex h-7 w-36 items-center gap-1.5 whitespace-nowrap rounded-control border border-input bg-transparent px-2 text-xs shadow-sm focus:outline-none focus:ring-1 focus:ring-ring',
+              disabled && 'cursor-wait opacity-60',
+              className,
+            )}
+          >
+            {current && CurrentIcon ? (
+              <CurrentIcon className={cn('h-3.5 w-3.5 shrink-0', current.activeColor, inheriting && 'opacity-60')} />
+            ) : (
+              <CircleDashed className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            )}
+            <span className={cn('truncate', inheriting && 'text-muted-foreground')}>
+              {current ? current.tooltip : 'Default'}
+              {inheriting && inheritedLabel && ` (${inheritedLabel})`}
+            </span>
+            <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 opacity-50" />
+          </button>
+        )}
       </PopoverTrigger>
       <PopoverContent align="end" className="w-40 p-1">
         {options.map((opt) => {

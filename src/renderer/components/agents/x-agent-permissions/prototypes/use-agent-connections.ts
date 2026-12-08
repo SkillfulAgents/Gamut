@@ -34,6 +34,8 @@ export interface Peer {
   in: ConnectionSide
   /** May this person allow more in each direction (a User of both agents)? */
   canWiden: boolean
+  /** May this person open the agent's own page? Not one they only learn of because it calls this agent. */
+  canOpen: boolean
 }
 
 export interface ConnectionsModel {
@@ -93,9 +95,9 @@ export function useAgentConnections(agentSlug: string): ConnectionsModel {
     const globalOf = (operation: Operation) => policies.find((p) => p.operation === operation && p.targetAgentSlug === null)?.decision ?? 'review'
     const rowOf = (operation: Operation, target: string): DecisionOrDefault => policies.find((p) => p.operation === operation && p.targetAgentSlug === target)?.decision ?? 'default'
     const callers = new Map((inbound.data?.callers ?? []).map((caller) => [caller.slug, caller]))
-    const listed = new Map<string, { slug: string; name: string; displaySlug: string; avatar?: AgentAvatar | null }>()
-    for (const agent of agents.data ?? []) if (agent.slug !== agentSlug) listed.set(agent.slug, agent)
-    for (const caller of callers.values()) if (!listed.has(caller.slug)) listed.set(caller.slug, caller)
+    const listed = new Map<string, { slug: string; name: string; displaySlug: string; avatar?: AgentAvatar | null; canOpen: boolean }>()
+    for (const agent of agents.data ?? []) if (agent.slug !== agentSlug) listed.set(agent.slug, { ...agent, canOpen: true })
+    for (const caller of callers.values()) if (!listed.has(caller.slug)) listed.set(caller.slug, { ...caller, canOpen: caller.canAccess })
     return [...listed.values()]
       .map((agent) => ({
         ...agent,

@@ -11,6 +11,7 @@ import { Switch } from '@renderer/components/ui/switch'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { PolicyDecisionDropdown } from '@renderer/components/ui/policy-decision-toggle'
 import { IntegrationList, IntegrationRow } from '@renderer/components/connections/integration-row'
+import { ContentCanvas } from '@renderer/components/layout/content-shell'
 import { PageTitle, SettingsPageContainer } from '@renderer/components/layout/settings-page'
 import { startViewTransition } from '@renderer/lib/view-transition'
 import { useUser } from '@renderer/context/user-context'
@@ -25,6 +26,7 @@ import { SegmentedControl, type SegmentedOption } from '@renderer/components/ui/
 import { HubView } from './prototypes/hub-view'
 import { MapView } from './prototypes/map-view'
 import { LanesView } from './prototypes/lanes-view'
+import { TreeView } from './prototypes/tree-view'
 
 type Operation = 'list' | 'read' | 'invoke'
 type Decision = 'allow' | 'review' | 'block'
@@ -57,12 +59,13 @@ function policyKey(operation: Operation, targetSlug: string | null): string {
 }
 
 type Direction = 'outbound' | 'inbound'
-type PrototypeView = 'list' | 'hub' | 'map' | 'lanes'
+type PrototypeView = 'list' | 'hub' | 'map' | 'lanes' | 'tree'
 const VIEWS: SegmentedOption<PrototypeView>[] = [
   { value: 'list', label: 'List' },
   { value: 'hub', label: 'Hub' },
   { value: 'map', label: 'Map' },
   { value: 'lanes', label: 'Lanes' },
+  { value: 'tree', label: 'Tree' },
 ]
 
 /**
@@ -76,6 +79,8 @@ export function XAgentPermissionsView({ agentSlug }: XAgentPermissionsViewProps)
   const { track } = useAnalyticsTracking()
   const [direction, setDirection] = useState<Direction>('outbound')
   const [view, setView] = useState<PrototypeView>('list')
+  // Where a view puts its main action: the title row's right end (as Settings' sections do, SettingsHeaderActions).
+  const [titleActions, setTitleActions] = useState<HTMLElement | null>(null)
 
   useEffect(() => {
     track('agent_permissions_viewed', { agentSlug })
@@ -88,6 +93,8 @@ export function XAgentPermissionsView({ agentSlug }: XAgentPermissionsViewProps)
 
   return (
     <SettingsPageContainer>
+      {/* Agent Home's off-white page, so the cards here lift off it as they do there. */}
+      <ContentCanvas />
       <PageTitle
         title="Agent-to-agent connections"
         back={{
@@ -96,14 +103,12 @@ export function XAgentPermissionsView({ agentSlug }: XAgentPermissionsViewProps)
           },
           testId: 'x-agent-permissions-back-button',
         }}
+        actions={<div ref={setTitleActions} className="flex items-center gap-2 empty:hidden" />}
       />
-      {/* PROTOTYPE: the view switcher and the three map views are design explorations. */}
-      <div className="mb-4 flex justify-end">
-        <SegmentedControl aria-label="View" value={view} options={VIEWS} onChange={setView} data-testid="x-agent-view-switcher" />
-      </div>
       {view === 'hub' ? <HubView agentSlug={agentSlug} />
         : view === 'map' ? <MapView agentSlug={agentSlug} />
           : view === 'lanes' ? <LanesView agentSlug={agentSlug} />
+          : view === 'tree' ? <TreeView agentSlug={agentSlug} titleActions={titleActions} />
             : (
               <Tabs value={direction} onValueChange={(value) => setDirection(value as Direction)}>
                 <TabsList aria-label="Direction">
@@ -118,6 +123,10 @@ export function XAgentPermissionsView({ agentSlug }: XAgentPermissionsViewProps)
                 </TabsContent>
               </Tabs>
             )}
+      {/* PROTOTYPE: the view switcher and the map views are design explorations. Pinned to the window's bottom corner, out of the page's layout, so each view shows as it would ship. */}
+      <div className="fixed bottom-4 right-6 z-10 rounded-control shadow-md">
+        <SegmentedControl aria-label="View" value={view} options={VIEWS} onChange={setView} data-testid="x-agent-view-switcher" />
+      </div>
     </SettingsPageContainer>
   )
 }
