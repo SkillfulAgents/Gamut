@@ -491,6 +491,14 @@ export class ContainerRuntime {
     this.sentVolumes = [...send, ...this.sentVolumes.filter((v) => mounted.includes(v.volumeId) && !send.some((w) => w.volumeId === v.volumeId))]
     this.missingDrives = [...listed.notMounted, ...notMountedAll(send.filter((v) => !mounted.includes(v.volumeId)), 'failed in the agent')]
     globalFeed.publish({ type: 'agent_updated', agentSlug: slug })
+    this.readAfterFirstCopy(listed.notMounted)
+  }
+
+  /** A drive still making its first copy is read again once the copy lands, which mounts it. */
+  private readAfterFirstCopy(notMounted: NotMountedVolume[]): void {
+    const slug = this.slug
+    // A retry of a failed first copy still reports the old failure, so any preparing reason counts.
+    if (notMounted.some((volume) => volume.reason.startsWith('preparing'))) background(firstCopies(slug).then(() => listVolumes(slug)), { name: 'container-runtime.read-after-first-copy' })
   }
 
   /** The ids mounted after the container took the list, or null when it could not: the agent is then marked for a restart. */
@@ -970,8 +978,7 @@ export class ContainerRuntime {
       console.warn(`[ContainerRuntime] ${this.missingDrives.length} volume(s) not mounted for ${slug}:`, this.missingDrives.map((v) => `${v.name} (${v.reason})`))
       globalFeed.publish({ type: 'agent_updated', agentSlug: slug })
     }
-    // A retry of a failed first copy still reports the old failure, so any preparing reason counts.
-    if (notMounted.some((volume) => volume.reason.startsWith('preparing'))) background(firstCopies(slug).then(() => listVolumes(slug)), { name: 'container-runtime.read-after-first-copy' })
+    this.readAfterFirstCopy(notMounted)
 
     return client
   }

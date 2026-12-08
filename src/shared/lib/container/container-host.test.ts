@@ -664,6 +664,21 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     expect(mockFirstCopies).not.toHaveBeenCalled()
   })
 
+  it('reads the drives again once a drive a live sync found still copying has its first copy', async () => {
+    const runtime = agents.runtime('test-agent')
+    await runtime.ensureRunning()
+    let copied!: () => void
+    mockFirstCopies.mockReturnValueOnce(new Promise<void>((resolve) => { copied = resolve }))
+    mockGetMounts.mockResolvedValue([{ id: 'm1' }])
+    mockListVolumes.mockResolvedValue({ volumes: [], notMounted: [{ name: 'repo', reason: 'preparing', driveId: 'd1' }] })
+    syncAnswers([])
+    await runtime.syncDrives()
+    expect(mockListVolumes).toHaveBeenCalledTimes(2)
+
+    copied()
+    await vi.waitFor(() => expect(mockListVolumes).toHaveBeenCalledTimes(3))
+  })
+
   it('asks for a restart when a container found running still holds a drive the agent no longer has', async () => {
     const runtime = agents.runtime('test-agent')
     runtime.updateCachedStatus('running', 8080)
