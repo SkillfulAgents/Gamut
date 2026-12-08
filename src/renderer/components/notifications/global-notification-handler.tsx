@@ -45,6 +45,8 @@ import {
   updateAgentRuntimeCache,
   type SessionStatusPatch,
 } from '@renderer/lib/agent-cache'
+import { agentPresenceQueryKey } from '@renderer/hooks/use-presence'
+import { PRESENCE_CHANGED_EVENT, presenceChangedEventSchema } from '@shared/lib/presence/presence-schema'
 import { createInvalidationCoalescer } from '@renderer/lib/invalidation-coalescer'
 import type { UserSettingsData } from '@shared/lib/services/user-settings-service'
 import {
@@ -344,6 +346,14 @@ export function GlobalNotificationHandler() {
             queryClient.invalidateQueries({ queryKey: ['my-agent-roles'] })
             // An agent this tab does not list yet (it was just shared) refreshes everything.
             invalidateNotificationCaches(queryClient, change.agentSlug)
+            break
+          }
+
+          case PRESENCE_CHANGED_EVENT: {
+            // A hint, then a refetch, like agent_members_changed. Coalesced:
+            // several people arriving or leaving within the delay cost one read.
+            const parsed = presenceChangedEventSchema.safeParse(data)
+            if (parsed.success) confirmations.invalidate(agentPresenceQueryKey(parsed.data.agentSlug), { exact: true })
             break
           }
 

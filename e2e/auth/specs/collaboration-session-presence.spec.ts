@@ -82,12 +82,13 @@ test('a shared session\'s header shows who took part, and lists who has access',
 
     await page.goto(`/agents/${slug}/sessions/${jointId}`)
     const row = page.getByTestId('session-presence')
-    await expect(row).toHaveAccessibleName('Took part: Mark Member. Show everyone', { timeout: 15_000 })
+    await expect(row).toHaveAccessibleName('Nobody else is here. Took part: Mark Member. Show everyone', { timeout: 15_000 })
     await expect(row.getByRole('img', { includeHidden: true })).toHaveCount(1)
 
     await row.click()
     const list = page.getByTestId('session-presence-list')
-    await expect(list.getByRole('region', { name: 'Took part' }).getByRole('listitem')).toHaveText([/Mark Member/, /Olive Owner \(you\)/])
+    await expect(list.getByRole('region', { name: 'Here now' }).getByRole('listitem')).toHaveText([/Olive Owner \(you\)/])
+    await expect(list.getByRole('region', { name: 'Took part' }).getByRole('listitem')).toHaveText([/Mark Member/])
     await expect(list.getByRole('region', { name: 'Has access' }).getByRole('listitem')).toHaveText([/Vera Viewer.*Has not written here.*viewer/])
 
     // The member's row says when they last wrote, and takes the thread to that message.
@@ -101,7 +102,8 @@ test('a shared session\'s header shows who took part, and lists who has access',
     // A viewer sees the same row: reading who took part needs only read access.
     const viewerPage = await viewer.context.newPage()
     await viewerPage.goto(`/agents/${slug}/sessions/${jointId}`)
-    await expect(viewerPage.getByTestId('session-presence')).toHaveAccessibleName('Took part: Mark Member, Olive Owner. Show everyone', { timeout: 15_000 })
+    // The owner still has the session open in the other browser, so the viewer sees them here.
+    await expect(viewerPage.getByTestId('session-presence')).toHaveAccessibleName('Here now: Olive Owner. Took part: Mark Member. Show everyone', { timeout: 15_000 })
   } finally {
     await team.close()
   }
@@ -139,6 +141,67 @@ test('the jump reaches a last message that is on an older page of a long thread'
     await olderPage
     await expect(page.getByTestId('message-user').filter({ hasText: 'Mark wrote this long ago' })).toBeInViewport({ timeout: 20_000 })
     await expect(page).not.toHaveURL(/message=/)
+  } finally {
+    await team.close()
+  }
+})
+
+test('the header shows who has the session open now, and moves them to took part when they leave', async ({ browser, page, baseURL }) => {
+  test.setTimeout(120_000)
+  const team = await signUpTeam(page, browser, baseURL, 'presence-here')
+  try {
+    const [, member, viewer] = team.users
+    const created = await page.request.post('/api/agents', { data: { name: 'Presence Here' } })
+    expect(created.ok()).toBeTruthy()
+    const { slug } = await created.json()
+    const endpoint = `/api/agents/${slug}`
+    expect((await page.request.post(`${endpoint}/access`, { data: { userId: member.id, role: 'user' } })).ok()).toBeTruthy()
+    expect((await page.request.post(`${endpoint}/access`, { data: { userId: viewer.id, role: 'viewer' } })).ok()).toBeTruthy()
+    const joint = await member.context.request.post(`${endpoint}/sessions`, { data: { message: 'Mark starts this one' } })
+    expect(joint.ok()).toBeTruthy()
+    const sessionUrl = `/agents/${slug}/sessions/${(await joint.json()).id as string}`
+
+    // The owner is alone in the session: the member took part and is away.
+    await page.goto(sessionUrl)
+    const row = page.getByTestId('session-presence')
+    await expect(row).toHaveAccessibleName('Nobody else is here. Took part: Mark Member. Show everyone', { timeout: 15_000 })
+
+    // The member opens it: the owner's header shows them here, with no reload.
+    const memberPage = await member.context.newPage()
+    await memberPage.goto(sessionUrl)
+    await expect(row).toHaveAccessibleName('Here now: Mark Member. Show everyone', { timeout: 15_000 })
+    await expect(memberPage.getByTestId('session-presence')).toHaveAccessibleName('Here now: Olive Owner. Show everyone', { timeout: 15_000 })
+    await row.click()
+    const list = page.getByTestId('session-presence-list')
+    await expect(list.getByRole('region', { name: 'Here now' }).getByRole('listitem')).toHaveText([/Olive Owner \(you\)/, /Mark Member/])
+    await expect(list.getByRole('region', { name: 'Took part' })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+
+    // The member goes to the agent's home: they are no longer in this session.
+    await memberPage.goto(`/agents/${slug}`)
+    await expect(row).toHaveAccessibleName('Nobody else is here. Took part: Mark Member. Show everyone', { timeout: 15_000 })
+
+    // A viewer who only looks is shown as here like anyone else, and sees the same.
+    const viewerPage = await viewer.context.newPage()
+    await viewerPage.goto(sessionUrl)
+    await expect(row).toHaveAccessibleName('Here now: Vera Viewer. Took part: Mark Member. Show everyone', { timeout: 15_000 })
+    await expect(viewerPage.getByTestId('session-presence')).toHaveAccessibleName('Here now: Olive Owner. Took part: Mark Member. Show everyone', { timeout: 15_000 })
+
+    // Closing the tab is a clean leave: noticed at once, not after the entry runs out.
+    await viewerPage.close({ runBeforeUnload: true })
+    await expect(row).toHaveAccessibleName('Nobody else is here. Took part: Mark Member. Show everyone', { timeout: 15_000 })
+
+    // Someone who cannot open the agent cannot report into it or read it.
+    const outsider = await browser.newContext({ baseURL })
+    try {
+      expect((await outsider.request.post('/api/auth/sign-up/email', { data: { name: 'Otto Outsider', email: `presence-outsider-${Date.now()}@example.test`, password: 'CollaborationTesting123!' } })).ok()).toBeTruthy()
+      const report = await outsider.request.post(`${endpoint}/presence`, { data: { state: 'here', tabId: 'outsider-tab-0001', place: { kind: 'session', sessionId: sessionUrl.split('/').pop() } } })
+      expect(report.status()).toBe(403)
+      const read = await (await outsider.request.post('/api/agents/presence/batch', { data: { agentSlugs: [slug] } })).json() as Record<string, { status: number }>
+      expect(read[slug]).toEqual({ status: 403 })
+    } finally {
+      await outsider.close()
+    }
   } finally {
     await team.close()
   }

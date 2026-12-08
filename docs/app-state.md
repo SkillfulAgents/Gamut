@@ -156,6 +156,10 @@ The GitHub and Linear clients use it, each with a 30 s lease:
 
 - **`reduceRecord(key, reduce)`** (`reduce-record.ts`): the compare-and-set loop for a strong record that several writers change. `reduce` gets the stored value (null when absent) and returns `{ result }` to write nothing, `{ result, value, expiry? }` to write `value`, or `{ result, value: null }` to delete the record. The write is conditional on the revision the decision was made from. After a conflict, `reduce` decides again from the `current` the conflict returned, up to 64 times, then it throws. `reduce` can run more than once, so it must have no side effects: act on the result once `reduceRecord` resolves.
 
+## Presence
+
+Who has a session or a dashboard open now (`src/shared/lib/presence/presence-store.ts`; [docs/presence.md](presence.md) has the rules). The strong namespace `presence:agent`, key part the agent's slug, holds one record per agent with an entry per visible tab: the user, a random tab id, the place and `expiresAt`. Every report goes through `reduceRecord` and drops the entries that have run out. An entry counts for 75 s from its last renewal by the reading process's clock; the record itself expires 75 s after its last write (`reset`), so an agent nobody is in holds nothing. A change of who-is-where is announced as `agent_presence_changed` on the agent's feed channel.
+
 ## Voice session admission
 
 A user may hold four Live voice sessions at once, counting the ones a provider is still creating (`src/shared/lib/voice/live-session-admission.ts`). The ticket's `voice:owner:{userId}:sessions` is the strong namespace `voice:owner:sessions` with key part `userId`: one record per user, listing that user's sessions. Each transition goes through `reduceRecord`, so two processes cannot both admit a fifth session, and a late write cannot undo a newer one.

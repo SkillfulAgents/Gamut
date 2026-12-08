@@ -12,6 +12,7 @@ import { CmdHintProvider } from '@renderer/context/cmd-hint-context'
 import { MenuCommandHandler } from '@renderer/components/menu-command-handler'
 import { PackageImportHandler } from '@renderer/components/package-import-handler'
 import { HistoryNavigationHandler } from '@renderer/components/history-navigation-handler'
+import { PresenceHeartbeat } from '@renderer/hooks/use-presence'
 import { GlobalNotificationHandler } from '@renderer/components/notifications/global-notification-handler'
 import { AgentStatusPush } from '@renderer/components/notifications/agent-status-push'
 import { SignupHandoffConsumer } from '@renderer/components/signup-handoff-consumer'
@@ -183,6 +184,8 @@ function RootLayoutContent() {
             <PackageImportHandler />
             <HistoryNavigationHandler />
             <GlobalNotificationHandler />
+            {/* Tells the server which session, dashboard or agent home this tab shows (docs/presence.md). */}
+            <PresenceHeartbeat />
             <AgentStatusPush />
             <ContainerSetupHandler />
             <WindowControls />

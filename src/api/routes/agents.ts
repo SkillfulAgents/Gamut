@@ -8,6 +8,7 @@ import { loadTargetContext } from '@shared/lib/proxy/rules/service'
 import { requiresOneTimeXAgentReview, xAgentPickSchema, xAgentReviewNamesTarget, type XAgentPick, type XAgentReview } from '@shared/lib/proxy/x-agent-review'
 import { resolveSelection } from '@shared/lib/llm-provider/connection-schema'
 import agentMembers, { agentMembersBatch, agentShareStacks, agentShares } from './agent-members'
+import agentPresence, { agentPresenceBatch } from './agent-presence'
 import { notifySessionMentions, readSessionMentions } from './session-mentions'
 import { deleteMessageAuthorBestEffort, insertMessageAuthorBestEffort } from '@shared/lib/services/message-author'
 import { parseMentions } from '@shared/lib/utils/mentions'
@@ -1015,6 +1016,7 @@ agents.use('*', Authenticated())
 
 // Collection roster reads must be mounted before /:id/* resolution.
 agents.route('/members/batch', agentMembersBatch)
+agents.route('/presence/batch', agentPresenceBatch)
 agents.route('/member-agents', agentShareStacks)
 
 // ============================================================
@@ -1739,6 +1741,7 @@ agents.put('/:id/preferences', AgentAdmin(), async (c) => {
 // ============================================================
 
 agents.route('/:id/members', agentMembers)
+agents.route('/:id/presence', agentPresence)
 agents.route('/:id/member-agents', agentShares)
 
 // GET /api/agents/:id/access - List users with roles on this agent
