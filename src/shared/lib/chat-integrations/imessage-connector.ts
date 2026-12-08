@@ -29,6 +29,9 @@ import { getAgentRecord } from '../services/agent-service'
 import { buildAgentContactCard, resolveAgentWebUrl } from './contact-card'
 import { displaySlug } from '../utils/file-storage'
 import { sanitizeUploadFilename } from '../utils/path-safety'
+import { tryParseUrl, type DiscoveryHostPolicy } from '../utils/url-safety'
+import { mcpSafeFetch } from '../mcp/mcp-safe-fetch'
+import { isAuthMode } from '../auth/mode'
 
 import WebSocket from 'ws'
 import { Marked, type Token, type Tokens } from 'marked'
@@ -75,7 +78,7 @@ const MAX_HANDLED_EVENTS = 1000
 // ── Reaction tag parsing ────────────────────────────────────────────────
 
 const REACTION_TAG_RE = /\[\[reaction:([^\]\s]+)\]\]/g
-const EMOJI_START_RE = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3)/u
+const EMOJI_START_RE = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|[0-9#*]\u{FE0F}?\u{20E3})/u
 const GRAPHEMES = new Intl.Segmenter()
 
 /** Whether a reaction tag holds exactly one emoji, which goes out as a custom tapback. */
@@ -337,6 +340,25 @@ export class IMessageConnector extends ChatAgentIntegration {
     private integration?: Pick<AgentIntegrationRecord, 'id' | 'agentSlug' | 'createdByUserId'>,
   ) {
     super()
+  }
+
+  /**
+   * Media parts name a URL in the gateway's payload, and the gateway is whatever
+   * `gatewayUrl` the installation was configured with. Only that origin is
+   * fetched, through mcpSafeFetch: the socket is pinned to the vetted address
+   * and every redirect hop is checked again. A multi-user deployment refuses
+   * private, loopback and link-local addresses outright; the desktop app and a
+   * single-user server allow them, since there the owner configured the gateway
+   * (possibly one they run on their own machine or LAN) for themselves.
+   */
+  protected fetchAttachment(url: string): Promise<Response> {
+    const gateway = tryParseUrl(this.config.gatewayUrl)
+    const target = tryParseUrl(url)
+    if (!gateway || !target || (target.protocol !== 'https:' && target.protocol !== 'http:') || target.origin !== gateway.origin) {
+      return Promise.reject(new Error(`iMessage attachment URL is not on the configured gateway (${gateway?.origin ?? 'invalid gateway URL'})`))
+    }
+    const policy: DiscoveryHostPolicy = isAuthMode() ? { allowLocalhost: false } : { allowPrivateNetwork: true }
+    return mcpSafeFetch(target.href, undefined, policy)
   }
 
   // ── Lifecycle ───────────────────────────────────────────────────────
