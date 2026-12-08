@@ -7,7 +7,7 @@ import type { MemberAgent } from '@shared/lib/types/agent-sharing'
 import type { PresentPerson } from '@shared/lib/presence/presence-schema'
 import { UserAvatar } from '@renderer/components/ui/user-avatar'
 import { AVATAR_FACE_KIND_CLASS } from '@renderer/components/ui/user-avatar-stack'
-import { SessionPresence } from './session-presence'
+import { DashboardPresence, SessionPresence } from './session-presence'
 
 const state = vi.hoisted(() => ({
   session: undefined as Partial<ApiSession> | undefined,
@@ -254,5 +254,60 @@ describe('SessionPresence', () => {
     expect(state.memberAgentReads).toBeGreaterThan(0)
     expect(state.presenceReads).toContain('revenue')
     expect(state.clockSubscriptions).toBeGreaterThan(0)
+  })
+})
+
+describe('DashboardPresence', () => {
+  const dashboard = { agentSlug: 'revenue', agentName: 'Revenue Analyst', dashboardSlug: 'q3' }
+  const onDashboard = (id: string, name: string, dashboardSlug = 'q3'): PresentPerson => ({ ...profile(id, name), place: { kind: 'dashboard', dashboardSlug } })
+
+  it('draws the other people who have this dashboard open, in full color', () => {
+    state.presence = [onDashboard('sam', 'Sam Rivera'), onDashboard('nora', 'Nora Patel', 'another'), inSession('priya', 'Priya Shah'), onDashboard('maya', 'Maya Chen')]
+    render(<DashboardPresence {...dashboard} />)
+    const trigger = screen.getByTestId('dashboard-presence')
+    const faces = within(trigger).getAllByRole('img', { hidden: true })
+    expect(faces.map(face => face.getAttribute('aria-label'))).toEqual(['Sam Rivera'])
+    expect(faces[0]).not.toHaveClass(AVATAR_FACE_KIND_CLASS.away)
+    expect(trigger).toHaveAccessibleName('Here now: Sam Rivera. Show everyone')
+  })
+
+  it('lists who is here and who has access, with no took part group and no last-wrote line', () => {
+    state.presence = [onDashboard('sam', 'Sam Rivera')]
+    render(<DashboardPresence {...dashboard} />)
+    fireEvent.click(screen.getByTestId('dashboard-presence'))
+    const list = screen.getByTestId('dashboard-presence-list')
+    expect(list).toHaveAccessibleName('People in this dashboard')
+    expect(within(within(list).getByRole('region', { name: 'Here now' })).getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'MCMaya Chen (you)maya@example.testowner',
+      'SRSam Riverasam@example.testuser',
+    ])
+    expect(within(list).queryByRole('region', { name: 'Took part' })).toBeNull()
+    expect(within(within(list).getByRole('region', { name: 'Has access' })).getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'PSPriya Shahpriya@example.testuser',
+      'NPNora Patelnora@example.testviewer',
+    ])
+    expect(within(list).queryByRole('button', { name: /Go to their last message/ })).toBeNull()
+  })
+
+  it('draws nothing when nobody else has the dashboard open', () => {
+    state.presence = [onDashboard('maya', 'Maya Chen'), inSession('sam', 'Sam Rivera')]
+    render(<DashboardPresence {...dashboard} />)
+    expect(screen.queryByTestId('dashboard-presence')).toBeNull()
+  })
+
+  it('draws nothing and reads nothing for an agent only one person can open', () => {
+    state.user = { ...state.user, agentMemberCount: () => 1 }
+    state.presence = [onDashboard('sam', 'Sam Rivera')]
+    render(<DashboardPresence {...dashboard} />)
+    expect(screen.queryByTestId('dashboard-presence')).toBeNull()
+    expect(state.presenceReads).toEqual([])
+    expect(state.memberAgentReads).toBe(0)
+  })
+
+  it('does not keep the minute clock: a dashboard has no "last wrote" line', () => {
+    state.presence = [onDashboard('sam', 'Sam Rivera')]
+    render(<DashboardPresence {...dashboard} />)
+    expect(screen.getByTestId('dashboard-presence')).toBeInTheDocument()
+    expect(state.clockSubscriptions).toBe(0)
   })
 })

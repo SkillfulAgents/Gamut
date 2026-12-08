@@ -5,6 +5,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
 import { ChevronDown, Loader2, Eye, MoreHorizontal, Search } from 'lucide-react'
 import { useSessions } from '@renderer/hooks/use-sessions'
+import { usePeopleHereBySession } from '@renderer/hooks/use-presence'
 import { agentAvatarState } from '@shared/lib/types/agent-activity-status'
 import { AgentIdentityEditor, type AgentIdentityEditorHandle } from '@renderer/components/agents/agent-avatar/agent-identity-editor'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
@@ -59,6 +60,9 @@ export function AgentHome({ agent, onSessionCreated }: AgentHomeProps) {
   const draftsStore = useDraftsStore()
   const { canUseAgent, canAdminAgent, isAuthMode, isAdmin, agentMemberCount } = useUser()
   const showSessionParticipants = isAuthMode && agentMemberCount(agent.slug) > 1
+  // Who is in each of this agent's sessions now, for its session rows. Asked
+  // only where a second person can open the agent: nobody else could be here.
+  const peopleHereBySession = usePeopleHereBySession(agent.slug, showSessionParticipants)
   const isViewOnly = !canUseAgent(agent.slug)
   const isOwner = canAdminAgent(agent.slug)
   useRefreshWidgetsOnVisit(isOwner ? agent.slug : null)
@@ -343,6 +347,7 @@ export function AgentHome({ agent, onSessionCreated }: AgentHomeProps) {
                         searchQuery={sessionSearch}
                         sortOrder={sessionSort}
                         showParticipants={showSessionParticipants}
+                        peopleHereBySession={peopleHereBySession}
                         // A search looks through every session, a page at a time.
                         pageSize={allSessions || sessionSearch ? ALL_SESSIONS_PAGE : RECENT_SESSIONS}
                         limit={allSessions || sessionSearch ? undefined : RECENT_SESSIONS}

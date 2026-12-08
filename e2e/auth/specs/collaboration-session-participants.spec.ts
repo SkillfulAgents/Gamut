@@ -49,9 +49,10 @@ test('agent home rows show who wrote in each session of a shared agent', async (
 
     await page.reload()
     const jointFaces = page.getByTestId(`session-participants-${jointId}`)
-    await expect(jointFaces).toHaveAttribute('title', `${member.name}, ${owner.name}`, { timeout: 15_000 })
+    // Nobody has either session open (the owner is on the agent's home), so everyone who wrote is away.
+    await expect(jointFaces).toHaveAttribute('title', `Took part: ${member.name}, ${owner.name}`, { timeout: 15_000 })
     await expect(jointFaces.getByRole('img', { includeHidden: true })).toHaveCount(2)
-    await expect(page.getByTestId(`session-participants-${soloId}`)).toHaveAttribute('title', owner.name)
+    await expect(page.getByTestId(`session-participants-${soloId}`)).toHaveAttribute('title', `Took part: ${owner.name}`)
   } finally {
     await Promise.all(contexts.map(context => context.close()))
   }

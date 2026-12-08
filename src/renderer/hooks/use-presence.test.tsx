@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render } from '@testing-library/react'
-import { PRESENCE_HEARTBEAT_MS } from '@shared/lib/presence/presence-schema'
-import { PresenceHeartbeat, presencePlaceOf } from './use-presence'
+import { cleanup, render, renderHook } from '@testing-library/react'
+import { useQuery } from '@tanstack/react-query'
+import { PRESENCE_HEARTBEAT_MS, type PresentPerson } from '@shared/lib/presence/presence-schema'
+import { PresenceHeartbeat, presencePlaceOf, usePeopleHereBySession } from './use-presence'
 
 const state = vi.hoisted(() => ({
   location: { selectedAgentSlug: 'revenue' as string | null, view: { kind: 'session', id: 's1' } as { kind: string; id?: string; slug?: string } },
@@ -32,6 +33,7 @@ const PATH = '/api/agents/revenue/presence'
 beforeEach(() => {
   vi.useFakeTimers()
   apiFetch.mockClear()
+  vi.mocked(useQuery).mockReset()
   state.location = { selectedAgentSlug: 'revenue', view: { kind: 'session', id: 's1' } }
   state.user = { isAuthMode: true, agentMemberCount: () => 3 }
   Object.defineProperty(document, 'hidden', { configurable: true, get: () => false })
@@ -155,5 +157,35 @@ describe('usePresenceHeartbeat', () => {
     await vi.advanceTimersByTimeAsync(PRESENCE_HEARTBEAT_MS)
     // The failure does not stop the reports after it.
     expect(reports()).toEqual([`${PATH} here s1`, `${PATH} here s1`])
+  })
+})
+
+describe('usePeopleHereBySession', () => {
+  const person = (id: string, place: PresentPerson['place']): PresentPerson => ({ id, name: id, email: `${id}@example.test`, image: null, avatarColor: 'tonal-blue', place })
+  const read = (data: PresentPerson[] | undefined) => vi.mocked(useQuery).mockReturnValue({ data } as ReturnType<typeof useQuery>)
+
+  it('groups the people in sessions by session, in the order they were read, and leaves out dashboards', () => {
+    read([
+      person('sam', { kind: 'session', sessionId: 's1' }),
+      person('nora', { kind: 'dashboard', dashboardSlug: 'q3' }),
+      person('priya', { kind: 'session', sessionId: 's2' }),
+      person('maya', { kind: 'session', sessionId: 's1' }),
+    ])
+    const { result } = renderHook(() => usePeopleHereBySession('revenue', true))
+    expect([...result.current].map(([sessionId, here]) => [sessionId, here.map(p => p.id)])).toEqual([['s1', ['sam', 'maya']], ['s2', ['priya']]])
+    // One read, of this agent.
+    expect(vi.mocked(useQuery)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(useQuery).mock.calls[0][0]).toMatchObject({ queryKey: ['agent-presence', 'revenue'], enabled: true })
+  })
+
+  it.each([
+    ['for an agent only one person can open', () => {}, false],
+    ['outside auth mode', () => { state.user = { ...state.user, isAuthMode: false } }, true],
+  ])('reads nothing %s', (_name, arrange, enabled) => {
+    arrange()
+    read(undefined)
+    const { result } = renderHook(() => usePeopleHereBySession('revenue', enabled))
+    expect(result.current.size).toBe(0)
+    expect(vi.mocked(useQuery).mock.calls[0][0]).toMatchObject({ enabled: false })
   })
 })

@@ -115,6 +115,18 @@ export function nameAFewAndCountTheRest(names: readonly string[]): string {
   return rest > 0 ? `${said} and ${rest} more` : said
 }
 
+/**
+ * A row of faces with no list behind it, in words: "Here now: Sam Rivera.
+ * Took part: Priya Shah", with only the parts that have someone. Each part
+ * counts its own rest.
+ */
+export function hereAndTookPartInWords(here: readonly string[], tookPart: readonly string[]): string {
+  return [
+    here.length ? `Here now: ${nameAFewAndCountTheRest(here)}` : '',
+    tookPart.length ? `Took part: ${nameAFewAndCountTheRest(tookPart)}` : '',
+  ].filter(Boolean).join('. ')
+}
+
 /** The row in words, for a screen reader: the faces themselves are decoration. Each group counts its own rest. */
 export function rosterSentence(roster: SessionRoster): string {
   const names = (group: RosterGroup) => rosterRowEntries(roster).filter(entry => entry.group === group).map(rosterEntryName)

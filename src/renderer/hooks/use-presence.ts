@@ -4,7 +4,7 @@
  * `usePresenceHeartbeat` tells the server where this tab is while the page is
  * visible. `useAgentPresence` reads who is in an agent.
  */
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useUser } from '@renderer/context/user-context'
 import { useResolvedAgentId } from '@renderer/hooks/use-agents'
@@ -134,4 +134,25 @@ export function useAgentPresence(agentSlug: string, enabled = true) {
     staleTime: PRESENCE_HEARTBEAT_MS,
     refetchInterval: 2 * PRESENCE_HEARTBEAT_MS,
   })
+}
+
+const NOBODY: readonly PresentPerson[] = []
+
+/**
+ * Who has each session of an agent open now, by session id: what the session
+ * rows on an agent's home mark. One read for the whole list, not one per row.
+ * The viewer is in it like anyone else when a tab of theirs is in a session.
+ */
+export function usePeopleHereBySession(agentSlug: string, enabled: boolean): ReadonlyMap<string, readonly PresentPerson[]> {
+  const { data } = useAgentPresence(agentSlug, enabled)
+  return useMemo(() => {
+    const bySession = new Map<string, PresentPerson[]>()
+    for (const person of data ?? NOBODY) {
+      if (person.place.kind !== 'session') continue
+      const here = bySession.get(person.place.sessionId)
+      if (here) here.push(person)
+      else bySession.set(person.place.sessionId, [person])
+    }
+    return bySession
+  }, [data])
 }

@@ -41,7 +41,8 @@ async function fetchBatch(requests: PendingRead[]) {
  * One request for every agent whose presence is asked for in the same tick.
  * The route answers several agents at once, like the members roster's
  * (agent-members-loader.ts), and this is its one caller. Today a page reads
- * one agent, the one whose session is open, so a request carries one slug.
+ * one agent (the one whose session, dashboard or home is open), so a request
+ * carries one slug.
  */
 function createLoader() {
   let pending: PendingRead[] = []

@@ -4,12 +4,24 @@ Presence says who has a session or a dashboard open **right now**, next to who t
 
 Auth mode only, and only for an agent a second person can open (the rule the member stack uses). Desktop and unshared agents send and show nothing.
 
+## Where it shows
+
+| Surface | What it shows | Reads |
+|---|---|---|
+| A session's header (`SessionPresence`) | Who is in the session now, who took part, and a list of everyone | Presence, the session, the members |
+| A dashboard's header (`DashboardPresence`) | Who has the dashboard open now, and a list with who has access | Presence, the members |
+| The session rows on an agent's home (`RelatedSessions`) | Who is in each session now, then who wrote in it | Presence, once for the whole list (`usePeopleHereBySession`) |
+
+Nothing else shows presence. The sidebar does not: an agent's member faces there and on its home say who has access, and its session and dashboard rows carry no faces.
+
+The header rows leave the viewer out, who knows they are there. The rows on an agent's home draw the viewer like anyone else: that page is not the session, so they are here only when another tab of theirs is. A row fades the people who are away only while someone is in that session; with nobody in it, every face is drawn plainly, as before presence.
+
 ## The three states
 
 | State | Comes from | Where it shows |
 |---|---|---|
-| **Here now** | Presence (this document) | The row of faces, in full color; the list's first group |
-| **Took part** | `message_author`: who wrote in the session, people and other agents (`getSessionRoster`) | The row, faded; the list's second group, with when they last wrote |
+| **Here now** | Presence (this document) | The row of faces, in full color and first; the list's first group |
+| **Took part** | `message_author`: who wrote in the session, people and other agents (`getSessionRoster`; the session list carries the people) | The row, faded; the list's second group, with when they last wrote |
 | **Has access** | The agent's members and member agents | The list's third group only |
 
 Everyone is in exactly one group (`buildSessionRoster`, `src/renderer/lib/presence-roster.ts`). How a face of each kind is drawn is one table, `AVATAR_FACE_KIND_CLASS` in `user-avatar-stack.tsx`: change the drawing there.
@@ -28,7 +40,7 @@ Everyone is in exactly one group (`buildSessionRoster`, `src/renderer/lib/presen
 1. **Report.** A visible tab posts `POST /api/agents/:id/presence` with `{ state: 'here', tabId, place }` when it arrives, again every 30 s (`PRESENCE_HEARTBEAT_MS`), and `{ state: 'left', tabId }` when the place changes, the page is hidden or it goes away (`usePresenceHeartbeat`, mounted once at the root). A place is a session or a dashboard, and nothing else: a tab on the agent's home or its settings reports nothing. `tabId` is random per tab, so one person's second tab does not remove the first. A tab sends its reports one at a time, in order: sent side by side, a "left" could land after the "here" that followed it and hide the person until the next heartbeat. A session place must be one of the agent's own sessions (404 otherwise).
 2. **Hold.** `reportPresence` keeps one strong AppState record per agent (`presence:agent`, key part the agent's slug) with an entry per tab. Every change is one conditional write through `reduceRecord`, so two tabs reporting at once cannot lose each other's entry. An entry counts for 75 s (`PRESENCE_TTL_MS`) from its last renewal; the record expires 75 s after its last write.
 3. **Announce.** When who-is-where changed (not on a renewal, and not for a second tab in the same place), the route publishes `agent_presence_changed` on the agent's channel of the global feed. The notifications stream already sends an agent's events only to people who can open that agent, and checks again on every event.
-4. **Read.** On the hint, browsers refetch `POST /api/agents/presence/batch` (`useAgentPresence`; requests of one tick are sent together). It answers each agent for itself (200 with the people and their places, 403, 404), with each person's name and image, so someone who is here without being a member (an admin) still has a face.
+4. **Read.** On the hint, the browsers that are showing that agent's presence refetch `POST /api/agents/presence/batch` (`useAgentPresence`; requests of one tick are sent together). A page that shows none (the app's home, an agent's settings) reads nothing. Every surface of a page reads the same agent, so they share one cache entry and one request. It answers each agent for itself (200 with the people and their places, 403, 404), with each person's name and image, so someone who is here without being a member (an admin) still has a face.
 
 ## Leaving
 

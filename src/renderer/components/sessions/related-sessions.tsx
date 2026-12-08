@@ -17,6 +17,7 @@ import { SessionContextMenu } from '@renderer/components/sessions/session-contex
 import { sortSessionsByActivity, type SessionSortOrder } from '@shared/lib/session-ordering'
 import { UnreadDot } from '@renderer/components/agents/status-indicators'
 import { UserAvatarStack } from '@renderer/components/ui/user-avatar-stack'
+import { hereAndTookPartInWords } from '@renderer/lib/presence-roster'
 import { cn } from '@shared/lib/utils/cn'
 import type { ApiSession } from '@shared/lib/types/api'
 import type { UserSummary } from '@shared/lib/user-profile-schema'
@@ -69,15 +70,23 @@ interface RelatedSessionsProps {
   awaitingFirst?: boolean
   /** Shown right under the last row, above the page controls. */
   afterRows?: ReactNode
-  /** Draw each row's participants, as the sidebar draws a shared agent's members. */
+  /**
+   * Draw on each row the faces of who has the session open now and who wrote
+   * in it, by the rule the session's own header uses.
+   */
   showParticipants?: boolean
+  /** Who has each session open now, by session id (`usePeopleHereBySession`). Read only with `showParticipants`. */
+  peopleHereBySession?: ReadonlyMap<string, readonly UserSummary[]>
 }
+
+const NOBODY_HERE: ReadonlyMap<string, readonly UserSummary[]> = new Map()
+const NO_PEOPLE: readonly UserSummary[] = []
 
 export type SortOrder = SessionSortOrder
 
 const DEFAULT_PAGE_SIZE = 10
 
-export function RelatedSessions({ sessions, formatDate, className, showIcon = true, title, showHeader = true, agentSlug, searchQuery, sortOrder: sortOrderProp, dateAsTitle = false, formatSubtext, pageSize = DEFAULT_PAGE_SIZE, limit, awaitingFirst = false, afterRows, showParticipants = false }: RelatedSessionsProps) {
+export function RelatedSessions({ sessions, formatDate, className, showIcon = true, title, showHeader = true, agentSlug, searchQuery, sortOrder: sortOrderProp, dateAsTitle = false, formatSubtext, pageSize = DEFAULT_PAGE_SIZE, limit, awaitingFirst = false, afterRows, showParticipants = false, peopleHereBySession = NOBODY_HERE }: RelatedSessionsProps) {
   const [page, setPage] = useState(0)
   const [sortOrderInternal, setSortOrder] = useState<SortOrder>('newest')
   const sortOrder = sortOrderProp ?? sortOrderInternal
@@ -133,7 +142,7 @@ export function RelatedSessions({ sessions, formatDate, className, showIcon = tr
             searchQuery={searchQuery}
             dateAsTitle={dateAsTitle}
             formatSubtext={formatSubtext}
-            showParticipants={showParticipants}
+            participantFaces={showParticipants ? { here: peopleHereBySession.get(session.id) ?? NO_PEOPLE, wrote: session.participants ?? NO_PEOPLE } : undefined}
           />
         ))}
       </div>
@@ -171,7 +180,7 @@ export function RelatedSessions({ sessions, formatDate, className, showIcon = tr
   )
 }
 
-function SessionRow({ session, showIcon, formatDate, agentSlug: agentSlugProp, searchQuery, dateAsTitle = false, formatSubtext, showParticipants = false }: { session: SessionItem; showIcon: boolean; formatDate: (date: string) => string; agentSlug?: string; searchQuery?: string; dateAsTitle?: boolean; formatSubtext?: (date: string) => string; showParticipants?: boolean }) {
+function SessionRow({ session, showIcon, formatDate, agentSlug: agentSlugProp, searchQuery, dateAsTitle = false, formatSubtext, participantFaces }: { session: SessionItem; showIcon: boolean; formatDate: (date: string) => string; agentSlug?: string; searchQuery?: string; dateAsTitle?: boolean; formatSubtext?: (date: string) => string; participantFaces?: { here: readonly UserSummary[]; wrote: readonly UserSummary[] } }) {
   const { selectedAgentSlug } = useRouteLocation()
   const navigate = useNavigate()
   const agentSlug = agentSlugProp ?? selectedAgentSlug
@@ -233,9 +242,7 @@ function SessionRow({ session, showIcon, formatDate, agentSlug: agentSlugProp, s
           </div>
         )}
       </div>
-      {showParticipants && !!session.participants?.length && (
-        <ParticipantFaces participants={session.participants} hasMenu={!!agentSlug} sessionId={session.id} />
-      )}
+      {participantFaces && <ParticipantFaces {...participantFaces} hasMenu={!!agentSlug} sessionId={session.id} />}
       {agentSlug && (
         <div className="absolute right-1 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 touch:opacity-100 transition-opacity">
           {/* Three-dot = the same session menu a right-click on this row (or
@@ -291,8 +298,27 @@ function participantName(person: UserSummary): string {
   return person.name || person.email || 'Someone'
 }
 
-function ParticipantFaces({ participants, hasMenu, sessionId }: { participants: UserSummary[]; hasMenu: boolean; sessionId: string }) {
-  const names = participants.map(participantName).join(', ')
+/**
+ * A row's faces: who has the session open now, in full color and first, then
+ * who wrote in it and is away, faded. The session header's rule, drawn through
+ * the stack's per-face kind (`AVATAR_FACE_KIND_CLASS`), but only while someone
+ * is in the session: with nobody in it there is no one to tell apart, so the
+ * faces are drawn plainly, as they were before presence. Fading them all would
+ * gray out most of the list and read as disabled. The viewer is among them
+ * like anyone else: this page is not the session, so they are here only with
+ * another tab in it. Renders nothing for a session with nobody to show.
+ */
+function ParticipantFaces({ here, wrote, hasMenu, sessionId }: {
+  here: readonly UserSummary[]
+  /** Everyone who wrote, in the order they first did. Whoever is also `here` is drawn once, as here. */
+  wrote: readonly UserSummary[]
+  hasMenu: boolean
+  sessionId: string
+}) {
+  const hereIds = new Set(here.map(person => person.id))
+  const away = wrote.filter(person => !hereIds.has(person.id))
+  if (here.length + away.length === 0) return null
+  const text = hereAndTookPartInWords(here.map(participantName), away.map(participantName))
   return (
     // Laid out beside the options button's spot, so the name truncates before
     // it either way; at rest the faces slide into that spot, flush right, and
@@ -303,11 +329,14 @@ function ParticipantFaces({ participants, hasMenu, sessionId }: { participants: 
         'shrink-0',
         hasMenu && 'mr-7 translate-x-7 transition-transform duration-200 ease-out group-hover:translate-x-0 group-has-[:focus-visible]:translate-x-0 touch:translate-x-0 motion-reduce:transition-none',
       )}
-      title={names}
+      title={text}
       data-testid={`session-participants-${sessionId}`}
     >
-      <UserAvatarStack users={participants} />
-      <span className="sr-only">, with {names}</span>
+      <UserAvatarStack
+        users={[...here, ...away]}
+        kindOf={here.length === 0 ? undefined : face => ('userId' in face && hereIds.has(face.userId) ? 'here' : 'away')}
+      />
+      <span className="sr-only">, {text}</span>
     </span>
   )
 }
