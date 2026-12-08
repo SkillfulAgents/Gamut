@@ -680,8 +680,10 @@ vi.mock('@shared/lib/services/webhook-trigger-service', () => ({
 }))
 
 const mockGetSessionParticipants = vi.hoisted(() => vi.fn(async (_agentSlug: string, _sessionIds: string[]) => new Map()))
+const mockGetSessionRoster = vi.hoisted(() => vi.fn(async (_agentSlug: string, _sessionId: string): Promise<{ people: unknown[]; agents: unknown[] }> => ({ people: [], agents: [] })))
 vi.mock('@shared/lib/services/session-participants-service', () => ({
   getSessionParticipants: mockGetSessionParticipants,
+  getSessionRoster: mockGetSessionRoster,
 }))
 
 vi.mock('@shared/lib/services/notification-service', () => ({
@@ -11992,6 +11994,40 @@ describe('session existence guards read metadata, not the transcript', () => {
     const body = await res.json()
     expect(body.forkedFromSessionId).toBe('src-1')
     expect(body).not.toHaveProperty('forkedFromSessionName')
+  })
+
+  it('answers who took part, people and other agents, in auth mode', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    const sam = { id: 'sam', name: 'Sam', email: 'sam@co.com', image: null }
+    const triage = { slug: 'triage', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' } }
+    mockGetSessionRoster.mockResolvedValueOnce({ people: [sam], agents: [triage] })
+
+    const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ participants: [sam], agentParticipants: [triage] })
+    expect(mockGetSessionRoster).toHaveBeenCalledWith('test-agent', 'sess-1')
+  })
+
+  it('does not look up who took part outside auth mode', async () => {
+    mockIsAuthMode.mockReturnValue(false)
+    mockGetSessionRoster.mockClear()
+
+    const body = await (await getReq(app, '/api/agents/test-agent/sessions/sess-1')).json()
+
+    expect(mockGetSessionRoster).not.toHaveBeenCalled()
+    expect(body).not.toHaveProperty('participants')
+    expect(body).not.toHaveProperty('agentParticipants')
+  })
+
+  it('still answers the session when the lookup of who took part fails', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    mockGetSessionRoster.mockRejectedValueOnce(new Error('db down'))
+
+    const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).not.toHaveProperty('participants')
   })
 
   it('renames a session with a single session read', async () => {

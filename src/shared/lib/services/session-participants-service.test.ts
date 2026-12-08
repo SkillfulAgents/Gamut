@@ -12,7 +12,7 @@ vi.mock('../db', () => ({
   get db() { return testDb },
 }))
 
-import { getSessionParticipants, sessionParticipantsQuery } from './session-participants-service'
+import { getSessionParticipants, getSessionRoster, sessionParticipantsQuery, sessionRosterQuery } from './session-participants-service'
 import { getUserSummaries } from './user-profile-service'
 
 /**
@@ -221,5 +221,83 @@ describe('getSessionParticipants', () => {
     expect(details.some(detail => /^SEARCH message_author USING .*INDEX sqlite_autoindex_message_author_1 \(agent_slug=\?/.test(detail))).toBe(true)
     expect(details.some(detail => /^SEARCH user USING INDEX sqlite_autoindex_user_1 \(id=\?\)/.test(detail))).toBe(true)
     expect(details.some(detail => detail.startsWith('SCAN message_author') || detail.startsWith('SCAN user'))).toBe(false)
+  })
+})
+
+describe('getSessionRoster', () => {
+  async function agentAuthored(sessionId: string, authorAgentSlug: string, at: number, agentSlug = 'agent-a') {
+    seq++
+    await testDb.insert(schema.messageAuthor).values({ id: `m-${seq}`, sessionId, agentSlug, authorAgentSlug, billedUserId: 'ann', createdAt: new Date(at) }).run()
+  }
+
+  beforeEach(async () => {
+    handle = await createTestDatabase()
+    testDb = handle.db
+    for (const id of ['ann', 'bob', 'cat']) {
+      await testDb.insert(schema.user).values({ id, name: id.toUpperCase(), email: `${id}@co.com`, emailVerified: true }).run()
+    }
+    const at = new Date(0)
+    await testDb.insert(schema.agents).values([
+      { slug: 'agent-a', name: 'Revenue', avatarColor: 'tonal-blue', avatarShape: 'circle', createdAt: at },
+      { slug: 'agent-b', name: 'Support Triage', avatarColor: 'tonal-brown', avatarShape: 'triangle', createdAt: at },
+    ]).run()
+  })
+
+  afterEach(async () => {
+    await handle.close()
+  })
+
+  it('lists the people and the other agents that wrote, each once, in the order they first wrote', async () => {
+    await authored('s1', 'bob', 100)
+    await agentAuthored('s1', 'agent-b', 150)
+    await authored('s1', 'ann', 200)
+    await authored('s1', 'bob', 300)
+    await agentAuthored('s1', 'agent-b', 400)
+
+    const roster = await getSessionRoster('agent-a', 's1')
+
+    expect(roster.people.map(p => p.id)).toEqual(['bob', 'ann'])
+    expect(roster.people[0]).toMatchObject({ name: 'BOB', email: 'bob@co.com' })
+    expect(roster.agents).toEqual([{ slug: 'agent-b', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' } }])
+  })
+
+  it('leaves out the session\'s own agent, integrations, and the person billed for an agent\'s message', async () => {
+    await agentAuthored('s1', 'agent-a', 100)
+    await authored('s1', null, 200)
+    await agentAuthored('s1', 'agent-b', 300)
+
+    const roster = await getSessionRoster('agent-a', 's1')
+
+    expect(roster.people).toEqual([])
+    expect(roster.agents.map(a => a.slug)).toEqual(['agent-b'])
+  })
+
+  it('leaves out other sessions and the same session id under another agent', async () => {
+    await authored('s2', 'ann', 100)
+    await authored('s1', 'cat', 100, 'agent-b')
+
+    expect(await getSessionRoster('agent-a', 's1')).toEqual({ people: [], agents: [] })
+  })
+
+  it('leaves out an agent that has been deleted', async () => {
+    await agentAuthored('s1', 'agent-gone', 100)
+    await authored('s1', 'ann', 200)
+
+    const roster = await getSessionRoster('agent-a', 's1')
+
+    expect(roster.agents).toEqual([])
+    expect(roster.people.map(p => p.id)).toEqual(['ann'])
+  })
+
+  it('reads in one statement, through the primary key', async () => {
+    await authored('s1', 'ann', 100)
+    const statements = countStatements()
+    await getSessionRoster('agent-a', 's1')
+    expect(statements()).toBe(1)
+
+    const plan = await testDb.all<{ detail: string }>(sql`explain query plan ${sessionRosterQuery('agent-a', 's1').getSQL()}`)
+    const details = plan.map(row => row.detail)
+    expect(details.some(detail => /^SEARCH message_author USING .*INDEX sqlite_autoindex_message_author_1 \(agent_slug=\? AND session_id=\?/.test(detail))).toBe(true)
+    expect(details.some(detail => detail.startsWith('SCAN message_author') || detail.startsWith('SCAN user') || detail.startsWith('SCAN agents'))).toBe(false)
   })
 })

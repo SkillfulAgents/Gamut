@@ -1,7 +1,8 @@
-import { and, asc, eq, isNotNull, min } from 'drizzle-orm'
+import { and, asc, eq, isNotNull, min, ne, or } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
-import { messageAuthor, user } from '@shared/lib/db/schema'
+import { agents, messageAuthor, user } from '@shared/lib/db/schema'
+import { agentAvatarSchema, type AgentAvatar } from '@shared/lib/types/agent-avatar'
 import { toUserProfile, userProfileFields } from '@shared/lib/services/user-profile-service'
 
 /**
@@ -68,4 +69,70 @@ export async function getSessionParticipants(
     else bySession.set(sessionId, [profile])
   }
   return bySession
+}
+
+/** Another agent that wrote in a session, as its messages show it in the thread. */
+export interface SessionAgentParticipant {
+  slug: string
+  name: string
+  avatar: AgentAvatar
+}
+
+/** Everyone who wrote in one session: the people, and the agents other than the session's own. */
+export interface SessionRoster {
+  people: SessionParticipant[]
+  agents: SessionAgentParticipant[]
+}
+
+/** Exported for tests of the statement's shape. */
+export function sessionRosterQuery(agentSlug: string, sessionId: string) {
+  // Grouped before the joins, so each writer is looked up once, not once per message.
+  const wrote = db
+    .select({
+      userId: messageAuthor.userId,
+      authorAgentSlug: messageAuthor.authorAgentSlug,
+      firstAt: min(messageAuthor.createdAt).as('first_at'),
+    })
+    .from(messageAuthor)
+    .where(and(
+      eq(messageAuthor.agentSlug, agentSlug),
+      eq(messageAuthor.sessionId, sessionId),
+      // An integration's rows have neither. The session's own agent is not a
+      // participant of its own session, whatever wrote the row.
+      or(isNotNull(messageAuthor.userId), ne(messageAuthor.authorAgentSlug, agentSlug)),
+    ))
+    .groupBy(messageAuthor.userId, messageAuthor.authorAgentSlug)
+    .as('wrote')
+  return db
+    .select({
+      authorAgentSlug: wrote.authorAgentSlug,
+      firstAt: wrote.firstAt,
+      profile: userProfileFields(),
+      agent: { name: agents.name, color: agents.avatarColor, shape: agents.avatarShape },
+    })
+    .from(wrote)
+    .leftJoin(user, eq(user.id, wrote.userId))
+    .leftJoin(agents, eq(agents.slug, wrote.authorAgentSlug))
+    .orderBy(asc(wrote.firstAt), asc(wrote.userId), asc(wrote.authorAgentSlug))
+}
+
+/**
+ * Who took part in one session, each in the order they first wrote: people,
+ * and other agents (`message_author.author_agent_slug` records an agent's
+ * message). One statement. An agent that has since been deleted is left out,
+ * as a deleted person is: there is no name or avatar left to show.
+ * Callers authorize the agent first; the session must belong to it.
+ */
+export async function getSessionRoster(agentSlug: string, sessionId: string): Promise<SessionRoster> {
+  const rows = await sessionRosterQuery(agentSlug, sessionId).all()
+  const roster: SessionRoster = { people: [], agents: [] }
+  for (const row of rows) {
+    if (row.authorAgentSlug !== null) {
+      const avatar = row.agent && agentAvatarSchema.safeParse({ color: row.agent.color, shape: row.agent.shape }).data
+      if (row.agent && avatar) roster.agents.push({ slug: row.authorAgentSlug, name: row.agent.name, avatar })
+    } else if (row.profile) {
+      roster.people.push(toUserProfile(row.profile))
+    }
+  }
+  return roster
 }

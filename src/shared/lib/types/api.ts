@@ -195,8 +195,20 @@ export interface ApiSession extends RuntimeOptions {
   pendingWakeTaskId?: string
   pendingWakeNote?: string
   pendingWakeSummary?: string
-  /** Auth mode, list only: the people who wrote in it, in the order they first did. */
+  /** Auth mode: the people who wrote in it, in the order they first did. */
   participants?: ApiMessageSender[]
+  /**
+   * Auth mode, single read only: the other agents that wrote in it, in the
+   * order they first did. Never the session's own agent.
+   */
+  agentParticipants?: ApiSessionAgentParticipant[]
+}
+
+/** Another agent that wrote in a session, as the thread shows it on its messages. */
+export interface ApiSessionAgentParticipant {
+  slug: string
+  name: string
+  avatar: AgentAvatar
 }
 
 // ============================================================================

@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { render } from '@testing-library/react'
 import type { MemberAgent } from '@shared/lib/types/agent-sharing'
-import { UserAvatarStack } from './user-avatar-stack'
+import { AVATAR_FACE_KIND_CLASS, UserAvatarStack, type AvatarFaceKind } from './user-avatar-stack'
 
 const person = { id: 'u1', name: 'Ada Lovelace', email: 'ada@example.com' }
 const agent = (slug: string, color: MemberAgent['avatar']['color'], shape: MemberAgent['avatar']['shape']): MemberAgent => (
@@ -37,5 +37,42 @@ describe('UserAvatarStack', () => {
     const [first, last] = [...container.querySelectorAll<HTMLElement>('[data-agent-face]')]
     expect(first.style.maskImage).toContain('radial-gradient')
     expect(last.style.maskImage).toBe('')
+  })
+
+  describe('face kinds', () => {
+    const people = [{ id: 'u1', name: 'Ada' }, { id: 'u2', name: 'Bo' }, { id: 'u3', name: 'Cy' }]
+    const kinds = (here: string[]) => (face: { userId: string } | { agentSlug: string }): AvatarFaceKind =>
+      here.includes('userId' in face ? face.userId : face.agentSlug) ? 'here' : 'away'
+    const faded = AVATAR_FACE_KIND_CLASS.away
+
+    it('fades a face that is away and leaves one that is here in full color', () => {
+      const { getByLabelText } = render(<UserAvatarStack users={people} kindOf={kinds(['u2'])} />)
+      expect(getByLabelText('Bo')).not.toHaveClass(faded)
+      expect(getByLabelText('Ada')).toHaveClass(faded)
+    })
+
+    it('puts the faces that are here first, keeping the given order within each kind', () => {
+      const { container } = render(<UserAvatarStack users={people} agents={[agent('scout', 'tonal-red', 'circle')]} kindOf={kinds(['u3', 'scout'])} />)
+      const order = [...container.firstElementChild!.children].map(face => face.getAttribute('aria-label') ?? face.getAttribute('data-agent-face'))
+      // People and agents alternate (Ada, scout, Bo, Cy) before the here-first cut.
+      expect(order).toEqual(['scout', 'Cy', 'Ada', 'Bo'])
+    })
+
+    it('fades an agent that is away like a person', () => {
+      const { container } = render(<UserAvatarStack users={[]} agents={[agent('scout', 'tonal-red', 'circle')]} kindOf={kinds([])} />)
+      expect(container.querySelector('[data-agent-face="scout"]')).toHaveClass(faded)
+    })
+
+    it('keeps someone who is here out of the overflow circle', () => {
+      const { container, queryByLabelText } = render(<UserAvatarStack users={people} maxFaces={2} kindOf={kinds(['u3'])} overflowTestId="more" />)
+      expect(queryByLabelText('Cy')).toBeInTheDocument()
+      expect(queryByLabelText('Ada')).not.toBeInTheDocument()
+      expect(container.querySelector('[data-testid="more"]')).toHaveTextContent('3')
+    })
+
+    it('draws every face plain when no kind is given', () => {
+      const { getByLabelText } = render(<UserAvatarStack users={people} />)
+      expect(getByLabelText('Ada').className).not.toContain('opacity-')
+    })
   })
 })
