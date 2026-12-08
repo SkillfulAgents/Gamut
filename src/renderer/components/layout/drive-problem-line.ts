@@ -11,7 +11,7 @@ export function driveProblemLine({ name, reason }: NotMountedVolume): { text: st
     case 'start failed with folders':
       return { text: `${name} didn't mount. Restart to try again.`, restart: true }
     case 'not accessible':
-      return { text: `${name} can't be reached. Check its account or folder access, then restart.`, restart: false }
+      return { text: `Drive "${name}" isn't mounted because access was denied. Reconnect its account or share its folder again, then restart the agent.`, restart: false }
     case 'not found':
       return { text: `${name}'s folder no longer exists.`, restart: false }
     case 'pick the folder again':
