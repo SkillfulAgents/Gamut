@@ -124,6 +124,8 @@ async function readUnmounted(client: ContainerClient, volumes: ContainerVolume[]
 export class ContainerRuntime {
   /** The drives last sent to the container, at its start or a sync: a later list is compared with it to spot a remount. */
   private sentVolumes: ContainerVolume[] = []
+  /** False only when the container holds no drive: its start sent none and no sync has posted one since. */
+  private volumesPresent: boolean | undefined
   private driveSync: Promise<void> | null = null
   private driveSyncOwed = false
   private client: ContainerClient | null = null
@@ -425,6 +427,7 @@ export class ContainerRuntime {
       this.stale = false
       this.missingDrives = []
       this.sentVolumes = []
+      this.volumesPresent = undefined
       this.agent.containerWatch.stopHealth()
     }
   }
@@ -491,6 +494,7 @@ export class ContainerRuntime {
 
   /** The ids mounted after the container took the list, or null when it could not: the agent is then marked for a restart. */
   private async postDrives(client: ContainerClient, volumes: ContainerVolume[], lifecycle: number): Promise<string[] | null> {
+    if (volumes.length > 0) this.volumesPresent = true
     for (let attempt = 1; ; attempt++) {
       if (lifecycle !== this.lifecycle) return null
       try {
@@ -546,7 +550,7 @@ export class ContainerRuntime {
       // even if the runner setting has moved on since; only a runtime without
       // one builds a client for the runner configured now.
       const client = this.client ?? await this.getClient()
-      await prepareVolumeStop(client, slug)
+      if (this.volumesPresent !== false) await prepareVolumeStop(client, slug)
       // Stop the host browser before the container so it closes gracefully
       // instead of getting a "socket hang up" when the container dies
       const beforeStop = this.host.onBeforeContainerStop
@@ -945,6 +949,7 @@ export class ContainerRuntime {
     }
     await remounted(slug)
     this.sentVolumes = volumesDropped ? [] : volumes
+    this.volumesPresent = !volumesDropped && volumes.length > 0
     let failed: NotMountedVolume[] = []
     if (volumesDropped) {
       failed = notMountedAll(volumes, 'start failed with folders')
@@ -1056,6 +1061,7 @@ export class ContainerRuntime {
    */
   dispose(): void {
     this.host.disposed(this)
+    this.volumesPresent = undefined
     this.disposed = true
     this.lifecycle++
     this.client = null

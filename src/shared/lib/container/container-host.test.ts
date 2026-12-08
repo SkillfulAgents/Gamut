@@ -522,15 +522,41 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     mockMcpWhere.mockResolvedValue([])
   })
 
-  it('sends no volumes and reads no report when nothing is mounted, and still asks for the drain a live drive may need', async () => {
-    await agents.runtime('test-agent').ensureRunning()
+  it('sends no volumes and reads no report when nothing is mounted, and asks for the drain only once a drive may be held', async () => {
+    const runtime = agents.runtime('test-agent')
+    await runtime.ensureRunning()
 
     expect(mockStart.mock.calls[0][0].volumes).toEqual([])
     expect(mountWarnings()).toEqual([])
     expect(mockHealth).not.toHaveBeenCalled()
-    mockStop.mockResolvedValueOnce({ forceStopUsed: false, stopped: true })
-    await agents.runtime('test-agent').stopContainer()
+    mockStop.mockResolvedValue({ forceStopUsed: false, stopped: true })
+    await runtime.stopContainer()
+    expect(mockVolumeStop).not.toHaveBeenCalled()
+
+    // What a stopped container held says nothing about the next one seen running.
+    runtime.updateCachedStatus('running', 8080)
+    await runtime.stopContainer()
     expect(mockVolumeStop).toHaveBeenCalledExactlyOnceWith('/volumes/prepare-stop', expect.anything())
+    mockVolumeStop.mockClear()
+
+    // A container found running may hold drives from an earlier start.
+    mockStart.mockImplementationOnce(async (options: { onAlreadyRunning?: () => void }) => {
+      options.onAlreadyRunning?.()
+      return { status: 'running', port: 3000 }
+    })
+    await runtime.ensureRunning()
+    await runtime.stopContainer()
+    expect(mockVolumeStop).toHaveBeenCalledExactlyOnceWith('/volumes/prepare-stop', expect.anything())
+
+    // A sync that posted a drive may have mounted it, answered or not.
+    mockVolumeStop.mockClear()
+    await runtime.ensureRunning()
+    mockGetMounts.mockResolvedValue([{ id: 'm1' }])
+    mockListVolumes.mockResolvedValue({ volumes: [{ volumeId: 'm1', name: 'a' }], notMounted: [] })
+    mockVolumeStop.mockImplementation(async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError') })
+    await runtime.syncDrives()
+    await runtime.stopContainer()
+    expect(mockVolumeStop).toHaveBeenLastCalledWith('/volumes/prepare-stop', expect.anything())
   })
 
   // A later banner replaces an earlier one, so the one banner lists every folder left out.
