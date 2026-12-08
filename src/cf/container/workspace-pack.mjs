@@ -190,7 +190,8 @@ export async function unpack(body, workspace, skip, stallMs = PACK_STALL_MS) {
       write(chunk, _encoding, done) {
         if (tarEnded) return done()
         tar.stdin.write(chunk, (error) => {
-          if (error?.code !== 'EPIPE') return done(error)
+          // EPIPE while tar is exiting; ERR_STREAM_DESTROYED once Node has seen tar exit and closed its input.
+          if (error?.code !== 'EPIPE' && error?.code !== 'ERR_STREAM_DESTROYED') return done(error)
           exited.then((code) => {
             tarEnded = code === 0
             done(tarEnded ? null : error)

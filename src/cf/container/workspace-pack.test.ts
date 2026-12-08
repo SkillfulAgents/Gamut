@@ -87,6 +87,27 @@ describe('unpack', () => {
     expect(readFileSync(join(out, 'notes.md'), 'utf8')).toBe('# Notes')
   })
 
+  it('takes a pack whose padding arrives after tar has exited', async () => {
+    const src = mkdtempSync(join(tmpdir(), 'pack-src-'))
+    writeFileSync(join(src, 'notes.md'), '# Notes')
+    const tar = spawnSync('tar', ['-c', '-f', '-', '-C', src, '--format=posix', 'notes.md']).stdout
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(zstdCompressSync(tar))
+        // After tar has read its end marker and exited, so the zeros meet an input Node has already closed.
+        setTimeout(() => {
+          controller.enqueue(zstdCompressSync(Buffer.alloc(1024 ** 2)))
+          controller.close()
+        }, 500)
+      },
+    })
+    const out = mkdtempSync(join(tmpdir(), 'pack-out-'))
+
+    await unpack(body, out, [])
+
+    expect(readFileSync(join(out, 'notes.md'), 'utf8')).toBe('# Notes')
+  })
+
   it('fails when the pack is cut inside an entry: tar does not end with 0', async () => {
     const src = mkdtempSync(join(tmpdir(), 'pack-src-'))
     writeFileSync(join(src, 'report.bin'), Buffer.alloc(64 * 1024, 7))
