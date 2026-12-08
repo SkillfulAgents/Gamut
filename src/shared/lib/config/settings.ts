@@ -9,6 +9,11 @@ import { getDefaultAgentImage, AGENT_IMAGE_REGISTRY } from './version'
 import { captureException } from '@shared/lib/error-reporting'
 import { persistedSettingsSchema } from './settings-schema'
 import {
+  isValidCpuLimit,
+  isValidImageReference,
+  isValidMemoryLimit,
+} from '@shared/lib/container/container-settings-validation'
+import {
   compareAndSetRecord,
   insertRecordIfAbsent,
   parseRecordValue,
@@ -595,28 +600,44 @@ function migrateLegacyDispatchShortcut(value: string): string {
  * check minimal.
  */
 function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
+  // The image and limits reach container CLI shell commands. Values saved
+  // before the settings API validated them fall back to the defaults.
+  let agentImage: string | undefined = loaded.container?.agentImage
+  if (agentImage !== undefined && !isValidImageReference(agentImage)) {
+    console.warn('Stored container.agentImage is not a valid image reference; using the default image')
+    agentImage = undefined
+  }
   // Migrate agent image tag: if the saved image uses the default GHCR registry
   // with a :main or :semver tag, update it to the current version's default.
   // This ensures upgrades automatically pull the matching agent container.
-  let agentImage = loaded.container?.agentImage
   if (agentImage && agentImage.startsWith(AGENT_IMAGE_REGISTRY + ':')) {
     const savedTag = agentImage.split(':').pop()
     if (savedTag === 'main' || /^\d+\.\d+\.\d+/.test(savedTag!)) {
       agentImage = getDefaultAgentImage()
     }
   }
+  const resourceLimits = {
+    ...DEFAULT_SETTINGS.container.resourceLimits,
+    ...loaded.container?.resourceLimits,
+  }
+  if (!isValidCpuLimit(resourceLimits.cpu)) {
+    console.warn('Stored container.resourceLimits.cpu is invalid; using the default')
+    resourceLimits.cpu = DEFAULT_SETTINGS.container.resourceLimits.cpu
+  }
+  if (!isValidMemoryLimit(resourceLimits.memory)) {
+    console.warn('Stored container.resourceLimits.memory is invalid; using the default')
+    resourceLimits.memory = DEFAULT_SETTINGS.container.resourceLimits.memory
+  }
   const modelCatalog = parseModelCatalogSettings(loaded.modelCatalog)
 
-  // Merge with defaults to ensure all fields exist
+  // Merge with defaults to ensure all fields exist. The checked/migrated image
+  // above always replaces the stored one.
   return {
     container: {
       ...DEFAULT_SETTINGS.container,
       ...loaded.container,
-      ...(agentImage && { agentImage }),
-      resourceLimits: {
-        ...DEFAULT_SETTINGS.container.resourceLimits,
-        ...loaded.container?.resourceLimits,
-      },
+      agentImage: agentImage || DEFAULT_SETTINGS.container.agentImage,
+      resourceLimits,
       // Ensure runtimeSettings exists (may be missing in old settings files)
       runtimeSettings: loaded.container?.runtimeSettings ?? {},
     },
