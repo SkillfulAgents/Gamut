@@ -1,11 +1,12 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import * as http from 'http'
 import { spawn } from 'child_process'
 import { EventEmitter } from 'events'
-import { cacheHoldsUnsent, fitIndex, mountVolumes, mountedVolumeIds, parseVolumes, readIndex, rcloneMountArgs, untilMountAnswers, volumeAnswers, waitForUploads } from './volume-mounts'
+import { cacheHoldsUnsent, fitIndex, mountVolumes, mountedVolumeIds, parseVolumes, readIndex, rcloneMountArgs, syncVolumes, untilMountAnswers, volumeAnswers, waitForUploads } from './volume-mounts'
+import { createVolumeCache } from './volume-recovery'
 
 vi.mock('child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('child_process')>()),
@@ -288,3 +289,101 @@ describe('cacheHoldsUnsent', () => {
   })
 })
 
+describe('syncVolumes', () => {
+  const roots: string[] = []
+  const servers: http.Server[] = []
+  // Each drive's cache sits under its own workspace, so a recovered cache lands beside it.
+  const caches = new Map<string, string>()
+  const drive = (volumeId: string, name = volumeId) => ({ volumeId, name, cacheMode: 'local' as const })
+
+  beforeEach(async () => {
+    await mountVolumes([])
+    const realMkdir = fs.promises.mkdir
+    vi.spyOn(fs.promises, 'mkdir').mockImplementation((async (dir: fs.PathLike, options?: fs.MakeDirectoryOptions) =>
+      String(dir).startsWith('/mounts/') ? undefined : realMkdir(dir, options)) as typeof fs.promises.mkdir)
+    vi.spyOn(fs.promises, 'rmdir').mockResolvedValue(undefined)
+    // The first look at a folder finds it unmounted, every later one finds rclone's mount.
+    const seen = new Set<string>()
+    vi.spyOn(fs.promises, 'stat').mockImplementation((async (file: fs.PathLike) => {
+      const first = !seen.has(String(file))
+      seen.add(String(file))
+      return { dev: first ? 1 : 2 } as fs.Stats
+    }) as typeof fs.promises.stat)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 207 })))
+    vi.mocked(createVolumeCache).mockImplementation(async (volume) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-'))
+      roots.push(root)
+      const cache = path.join(root, '.volume-cache', `${volume.volumeId}-1`)
+      fs.mkdirSync(path.join(cache, 'vfsMeta', 'remote'), { recursive: true })
+      fs.writeFileSync(path.join(cache, 'vfsMeta', 'remote', 'a.md'), '{"Dirty":false}')
+      caches.set(volume.volumeId, cache)
+      return cache
+    })
+    vi.mocked(spawn).mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: vi.fn(() => child.emit('exit', null, 'SIGKILL')) })
+      return child as never
+    })
+  })
+  afterEach(() => {
+    for (const server of servers.splice(0)) server.close()
+    for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
+    caches.clear()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  // rclone's control socket, answering the upload queue. Started after the mount, which clears a stale socket.
+  function uploadQueue(volumeId: string, queue: () => unknown[] = () => []) {
+    const socket = `/tmp/rclone-${volumeId}.sock`
+    fs.rmSync(socket, { force: true })
+    servers.push(http.createServer((req, res) => { req.resume(); req.on('end', () => res.end(JSON.stringify({ queue: queue() }))) }).listen(socket))
+  }
+
+  it('drops a drive neither wanted nor left, keeps one it is told to leave, and skips a folder another mount holds', async () => {
+    await syncVolumes([drive('a'), drive('b'), drive('c')], [])
+    expect(mountedVolumeIds()).toEqual(['a', 'b', 'c'])
+    uploadQueue('c')
+    vi.mocked(spawn).mockClear()
+
+    expect((await syncVolumes([drive('a'), drive('d', 'b')], ['b'])).changed).toBe(true)
+    expect(mountedVolumeIds()).toEqual(['a', 'b'])
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it('removes the cache of a drive that uploaded everything, and keeps one rclone still marks unsent', async () => {
+    await syncVolumes([drive('clean'), drive('dirty')], [])
+    uploadQueue('clean')
+    uploadQueue('dirty')
+    fs.writeFileSync(path.join(caches.get('dirty')!, 'vfsMeta', 'remote', 'a.md'), '{"Dirty":true}')
+    const clean = caches.get('clean')!
+    const dirty = caches.get('dirty')!
+
+    expect(await syncVolumes([], [])).toEqual({ changed: true, recovered: 1, recoveryErrors: 0 })
+    expect(fs.existsSync(clean)).toBe(false)
+    expect(fs.existsSync(path.join(path.dirname(path.dirname(clean)), 'recovered-volume-uploads'))).toBe(false)
+    expect(fs.existsSync(path.join(path.dirname(path.dirname(dirty)), 'recovered-volume-uploads', path.basename(dirty), 'vfsMeta'))).toBe(true)
+  })
+
+  it('counts a cache it could not move to recovery', async () => {
+    await syncVolumes([drive('stuck')], [])
+    uploadQueue('stuck')
+    const stuck = caches.get('stuck')!
+    fs.writeFileSync(path.join(stuck, 'vfsMeta', 'remote', 'a.md'), '{"Dirty":true}')
+    // A file where the recovery folder goes makes the move fail.
+    fs.writeFileSync(path.join(path.dirname(path.dirname(stuck)), 'recovered-volume-uploads'), '')
+
+    expect(await syncVolumes([], [])).toEqual({ changed: true, recovered: 0, recoveryErrors: 1 })
+  })
+
+  it('keeps the cache of a drive whose uploads miss the drain deadline', async () => {
+    await syncVolumes([drive('slow')], [])
+    const slow = caches.get('slow')!
+    vi.useFakeTimers({ toFake: ['Date'] })
+    // The first look at the queue lands past the deadline with an upload still running.
+    uploadQueue('slow', () => { vi.setSystemTime(Date.now() + 20_000); return [{ id: 1, name: 'big.bin', expiry: 0, uploading: true }] })
+
+    expect(await syncVolumes([], [])).toEqual({ changed: true, recovered: 1, recoveryErrors: 0 })
+    expect(fs.existsSync(path.join(path.dirname(path.dirname(slow)), 'recovered-volume-uploads', path.basename(slow)))).toBe(true)
+  })
+})
