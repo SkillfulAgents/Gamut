@@ -2,6 +2,7 @@ import { relations, sql } from 'drizzle-orm'
 import { sqliteTable, text, integer, real, uniqueIndex, index, check, primaryKey, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
 import { AGENT_INTEGRATION_PROVIDERS } from '@shared/lib/agent-integrations/provider-types'
 import { NOTIFICATION_TYPES } from '@shared/lib/notifications/notification-filters'
+import { DEFAULT_PERSON_COLOR, PERSON_COLORS } from '@shared/lib/person-color'
 
 // =============================================================================
 // Better Auth tables (user, session, account, verification)
@@ -16,6 +17,10 @@ export const user = sqliteTable('user', {
   emailVerified: integer('email_verified', { mode: 'boolean' }).default(false).notNull(),
   image: text('image'),
   avatarOverride: text('avatar_override'),
+  // The person's color, the same on every screen (shared/lib/person-color.ts).
+  // Given when the row is made (auth/person-color-assignment.ts); the default
+  // is what a row gets if that is ever skipped.
+  avatarColor: text('avatar_color', { enum: PERSON_COLORS }).notNull().default(DEFAULT_PERSON_COLOR),
   createdAt: integer('created_at', { mode: 'timestamp_ms' })
     .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
     .notNull(),

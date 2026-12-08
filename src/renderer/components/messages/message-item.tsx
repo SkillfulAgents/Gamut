@@ -209,7 +209,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
   // A message that opened on a teammate only notified them: the agent did not run.
   const silentMention = !!userParts?.silent
   const senderFromPrefix = userParts?.sender ?? null
-  // A mirror prefix carries only a name, so it hashes the name for an initials avatar.
+  // A mirror prefix carries only a name: initials on the default color, as for anyone with no account.
   const sender = message.agentSender ?? message.sender ?? (senderFromPrefix ? { id: senderFromPrefix, name: senderFromPrefix } : null)
   const attachedFiles = userParts?.attachedFiles ?? []
   const mountedFolders = userParts?.mountedFolders ?? []

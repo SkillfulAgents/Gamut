@@ -515,7 +515,7 @@ describe('the last assistant reply after a boundary', () => {
 
 describe('toListedAgent', () => {
   it('caps the roster at 25 with people first, counts automated sessions, and treats a pending review as needing input', () => {
-    const people = Array.from({ length: 26 }, (_, i) => ({ id: `u${i}`, name: `Person ${i}`, email: `p${i}@test`, image: null, role: 'user' as const, ...(i === 0 && { invited: true as const }) }))
+    const people = Array.from({ length: 26 }, (_, i) => ({ id: `u${i}`, name: `Person ${i}`, email: `p${i}@test`, image: null, avatarColor: 'tonal-blue' as const, role: 'user' as const, ...(i === 0 && { invited: true as const }) }))
     const agent = toListedAgent(
       { slug: TARGET, name: 'Target', avatar: { color: 'tonal-red', shape: 'squircle' }, createdAt: new Date(0), placement: { runtime: 'local', workspaceHandle: null } },
       {

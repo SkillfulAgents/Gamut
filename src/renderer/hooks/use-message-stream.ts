@@ -17,6 +17,7 @@ import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { applySessionActivityStatus, invalidateAgentSessionLists } from '@renderer/lib/agent-cache'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
 import { integrationMessageDisplaySchema, type IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
+import type { PersonColor } from '@shared/lib/person-color'
 import {
   providerErrorPresentationSchema,
   type ProviderErrorPresentation,
@@ -51,7 +52,7 @@ export interface PeerUserMessage {
   uuid: string
   content: string
   /** Absent when an integration, not a person in the app, sent it. */
-  sender?: { id: string; name?: string; email?: string; image?: string | null }
+  sender?: { id: string; name?: string; email?: string; image?: string | null; avatarColor?: PersonColor }
   /** Card data for a message an integration delivered. */
   integration?: IntegrationMessageDisplay
   /** Sent while the agent was mid-turn — rendered as a queued ghost. */
@@ -81,7 +82,7 @@ interface StreamState {
   contextUsage: SessionUsage | null // Latest context window usage data
   activeSubagents: SubagentInfo[] // Currently running subagent(s) info
   completedSubagents: Set<string> | null // parentToolIds of completed subagents (for status logic)
-  typingUser: { id: string; name?: string; image?: string | null } | null // User currently typing (auth mode shared agents)
+  typingUser: { id: string; name?: string; image?: string | null; avatarColor?: PersonColor } | null // User currently typing (auth mode shared agents)
   peerUserMessages: PeerUserMessage[] // Messages from other users not yet seen in fetched messages
   apiRetry: ApiRetryInfo | null // Non-null while API is retrying a transient error
   backgroundTasks: BackgroundTaskRef[] // Every live background task the runtime lists: Bash commands, dynamic workflows, background subagents

@@ -12,6 +12,7 @@ import { appBaseUrlFrom, trustedOriginsFrom } from './config'
 import { getSettings, type AuthSettings } from '@shared/lib/config/settings'
 import { resolveAuthSettings } from './auth-settings'
 import { firstUserPromotionApplies, platformJoinRole } from './platform-role'
+import { leastUsedPersonColor } from './person-color-assignment'
 import { PENDING_APPROVAL_BAN_REASON } from './clear-pending-approval-bans'
 import { enforceMaxConcurrentSessions } from './session-enforcement'
 import { auditSessionCreated, resolveSessionCreationMethod } from './session-audit'
@@ -178,6 +179,9 @@ function createAuthInstance({ authSettings, trustedOrigins, baseURL, oauthProvid
     user: {
       additionalFields: {
         avatarOverride: { type: 'string', required: false, input: false },
+        // Declared so the session's user carries it to whoever draws them
+        // (the sender of a live message, the typing indicator).
+        avatarColor: { type: 'string', required: false, input: false },
         mustChangePassword: {
           type: 'boolean',
           required: false,
@@ -258,7 +262,8 @@ function createAuthInstance({ authSettings, trustedOrigins, baseURL, oauthProvid
             // and of two sign-ups racing on an empty table only one wins.
             const role = platformJoinRole()
               ?? (firstUserPromotionApplies() ? sql`(CASE WHEN EXISTS (SELECT 1 FROM user) THEN ${defaultRole} ELSE 'admin' END)` : undefined)
-            return role ? { data: { ...newUser, role } } : undefined
+            // The same INSERT gives the row its color (person-color-assignment.ts).
+            return { data: { ...newUser, ...(role ? { role } : {}), avatarColor: leastUsedPersonColor() } }
           },
           after: async (createdUser) => {
             // Invited rows are made outside Better Auth and join when claimed

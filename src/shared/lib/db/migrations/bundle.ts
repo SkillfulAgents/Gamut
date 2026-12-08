@@ -926,5 +926,13 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1796236426869,
     "hash": "59412ff69a01f325761b417bc6dd098bbe5eb2fa410156f86fae6d00fb635a4c"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `user` ADD `avatar_color` text DEFAULT 'tonal-grey' NOT NULL;"
+    ],
+    "bps": true,
+    "folderMillis": 1796692725558,
+    "hash": "21b2e93a692db9fd5bbf9e8869f2f6843dcecad891f5f80c5064e9828617b9dc"
   }
 ]

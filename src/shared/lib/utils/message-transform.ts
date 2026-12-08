@@ -14,6 +14,7 @@ import { makeThinkingBlockId } from '@shared/lib/utils/thinking-block-id'
 import { isSyntheticPlaceholderMessage } from '@shared/lib/utils/synthetic-message'
 import { parseMonitorNotification, type MonitorNotification } from '@shared/lib/utils/monitor-notifications'
 import { unansweredQuestionsFrom, type UnansweredReason } from '@shared/lib/tools/types'
+import type { PersonColor } from '@shared/lib/person-color'
 
 export interface TransformedThinkingBlock {
   /** Stable live↔persisted identity when the SDK message id is available. */
@@ -43,6 +44,7 @@ export interface TransformedMessage {
   createdAt: Date
   sender?: {
     image?: string | null
+    avatarColor?: PersonColor
     id: string
     name: string
     email: string
