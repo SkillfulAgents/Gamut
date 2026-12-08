@@ -494,8 +494,11 @@ export class ContainerRuntime {
     const leave = rows.map((row) => row.id).filter((id) => !this.releasing.has(id) && !volumes.some((v) => v.volumeId === id))
     const sent = new Map(this.sentVolumes.map((v) => [v.volumeId, v]))
     const replaced = volumes.filter((v) => sent.has(v.volumeId) && mountShape(sent.get(v.volumeId)!) !== mountShape(v))
-    // A replaced drive comes out first, so its per-mount state resets between its old mount and its new one.
-    if (replaced.length > 0 && !await this.postDrives(client, rows, volumes.filter((v) => !replaced.includes(v)), leave, lifecycle)) return
+    const leaving = replaced.length > 0 || this.sentVolumes.some((v) => !volumes.some((w) => w.volumeId === v.volumeId) && !leave.includes(v.volumeId))
+    const staying = volumes.filter((v) => !replaced.includes(v)).map((v) => v.volumeId)
+    // Drives leaving come out in a post that mounts nothing: a removal's drain and a mount's wait do not both fit one post.
+    // A replaced drive's per-mount state then resets between its old mount and its new one.
+    if (leaving && volumes.length > 0 && !await this.postDrives(client, rows, [], [...leave, ...staying], lifecycle)) return
     const mounted = await this.postDrives(client, rows, volumes, leave, lifecycle)
     if (!mounted) return
     this.sentVolumes = [...volumes, ...this.sentVolumes.filter((v) => leave.includes(v.volumeId))]

@@ -709,7 +709,44 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     mockListVolumes.mockResolvedValue({ volumes: [{ volumeId: 'm1', name: 'a' }], notMounted: [] })
     syncAnswers(['m1'])
     await runtime.syncDrives()
-    expect(mockRemounted).toHaveBeenLastCalledWith('test-agent', [{ id: 'm2' }])
+    expect(mockRemounted.mock.calls.flatMap(([, rows]) => rows as { id: string }[])).toContainEqual({ id: 'm2' })
+  })
+
+  it('takes a drive out in a post that mounts nothing, then sends the full list', async () => {
+    mockListVolumes.mockResolvedValueOnce({ volumes: [{ volumeId: 'm1', name: 'a' }, { volumeId: 'm2', name: 'b' }], notMounted: [] })
+    mockHealth.mockResolvedValueOnce({ status: 'ok', volumes: ['m1', 'm2'] })
+    const runtime = agents.runtime('test-agent')
+    await runtime.ensureRunning()
+
+    mockGetMounts.mockResolvedValue([{ id: 'm1' }, { id: 'm3' }])
+    mockListVolumes.mockResolvedValue({ volumes: [{ volumeId: 'm1', name: 'a' }, { volumeId: 'm3', name: 'c' }], notMounted: [] })
+    mockRemounted.mockClear()
+    const answers = [['m1'], ['m1', 'm3']]
+    mockVolumeStop.mockImplementation(async (path: string) =>
+      path === '/volumes/sync' ? Response.json({ volumes: answers.shift(), recovered: 0, recoveryErrors: 0 }) : Response.json({ drained: true, recovered: 0, recoveryErrors: 0 }))
+    await runtime.syncDrives()
+    expect(syncBodies()).toEqual([
+      { volumes: [], leave: ['m1', 'm3'] },
+      { volumes: [{ volumeId: 'm1', name: 'a' }, { volumeId: 'm3', name: 'c' }], leave: [] },
+    ])
+    expect(mockRemounted.mock.calls.flatMap(([, rows]) => rows as { id: string }[]).some((row) => row.id === 'm1')).toBe(false)
+
+    // Adding alone is one post.
+    mockVolumeStop.mockClear()
+    mockListVolumes.mockResolvedValue({ volumes: [{ volumeId: 'm1', name: 'a' }, { volumeId: 'm3', name: 'c' }, { volumeId: 'm4', name: 'd' }], notMounted: [] })
+    syncAnswers(['m1', 'm3', 'm4'])
+    await runtime.syncDrives()
+    expect(syncBodies()).toHaveLength(1)
+
+    // The removal lands and the full list fails: the agent is marked for a restart, and the failure is not asked again.
+    mockVolumeStop.mockClear()
+    mockListVolumes.mockResolvedValue({ volumes: [{ volumeId: 'm1', name: 'a' }], notMounted: [] })
+    let posts = 0
+    mockVolumeStop.mockImplementation(async (path: string) =>
+      path === '/volumes/sync' && ++posts === 2 ? new Response('down', { status: 500 }) : Response.json({ volumes: ['m1'], recovered: 0, recoveryErrors: 0 }))
+    await runtime.syncDrives()
+    expect(syncBodies()).toHaveLength(2)
+    expect(runtime.isStale()).toBe(true)
   })
 
   it('reports a removed drive whose unsent files the container kept in recovery', async () => {

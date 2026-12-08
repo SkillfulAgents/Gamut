@@ -3,8 +3,9 @@ import type { ContainerClient } from './types'
 import { volumeStopResponseSchema, volumeSyncResponseSchema } from './volume-stop-schema'
 import type { ContainerVolume } from '@shared/lib/types/mount'
 
-// Each drive waits up to 10 s to mount, then 10 s to read its index, drives side by side. With the
-// 20 s wait for a first copy before it, one sync stays under the 60 s cut cloud puts on the request that made it.
+// Each drive waits up to 10 s to mount, then 10 s to read its index, drives side by side. A removal drains up to
+// 15 s in a post that mounts nothing. With the 20 s wait for a first copy before them, a sync whose posts answer
+// stays under the 60 s cut cloud puts on the request that made it. A post that times out marks the agent for a restart.
 const SYNC_TIMEOUT_MS = 30_000
 
 /** The agent gets 15s to stop writers/drain and 3s to preserve its cache. This
