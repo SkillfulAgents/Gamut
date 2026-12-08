@@ -806,10 +806,24 @@ export class ClaudeCodeProcess extends EventEmitter {
     this.refreshSystemPrompt();
   }
 
-  private driveNote(): string | undefined {
+  /**
+   * Appends a note, with no turn, when the drives differ from the ones this query was told of. Pushed onto the
+   * queue directly: a send could rebuild the query and end the running turn. A cold process gets the current
+   * list when its query is rebuilt.
+   */
+  tellDriveChange(): void {
+    if (this.isCold()) return;
     const note = drivesChangedNote(this.drivesSeen);
-    if (note) this.drivesSeen = drivesSeen();
-    return note;
+    if (!note) return;
+    this.drivesSeen = drivesSeen();
+    this.messageQueue!.push({
+      type: 'user',
+      session_id: this.claudeSessionId || this.sessionId,
+      message: { role: 'user', content: [{ type: 'text', text: `${SYSTEM_MESSAGE_PREFIX}${note}` }] },
+      parent_tool_use_id: null,
+      shouldQuery: false,
+    });
+    this.emit('outbound-message', { expectsResponse: false });
   }
 
   /**
@@ -1556,27 +1570,10 @@ export class ClaudeCodeProcess extends EventEmitter {
               },
             ],
           },
-          {
-            hooks: [
-              async () => {
-                const note = this.driveNote();
-                return note ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit' as const, additionalContext: note } } : {};
-              },
-            ],
-          },
           ...this.hintHooks.UserPromptSubmit,
         ],
         PreToolUse: [
           ...this.hintHooks.PreToolUse,
-          {
-            // Whichever comes first, the next message or the next tool call, tells the agent its drives changed.
-            hooks: [
-              async () => {
-                const note = this.driveNote();
-                return note ? { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, additionalContext: note } } : {};
-              },
-            ],
-          },
           {
             matcher: 'mcp__user-input__.*',
             hooks: [
@@ -1879,6 +1876,8 @@ export class ClaudeCodeProcess extends EventEmitter {
     // would stay "working" forever. Keying on the last result's error-ness (not
     // "any result seen") also resets per turn: a success clears it.
     let lastResultWasError = false;
+    // The first init of this query: a drive sync between building it and now found no session to tell.
+    let initSeen = false;
 
     try {
       for await (const message of this.queryInstance) {
@@ -1910,6 +1909,10 @@ export class ClaudeCodeProcess extends EventEmitter {
           await this.loadCliCommands();
           // The host rebuilds a live session's menu from this frame's list.
           message.slash_commands = this.rebuildSlashCommands();
+          if (!initSeen) {
+            initSeen = true;
+            this.tellDriveChange();
+          }
           this.emit('init-complete');
         }
 
