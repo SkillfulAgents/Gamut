@@ -18,6 +18,7 @@ interface StreamedSubagent {
   parentToolId: string
   agentId: string | null
   streamingToolUse: { id: string; name: string; partialInput: string } | null
+  lastToolName: string | null
 }
 
 // What the session stream holds now. A test replaces `activeSubagents` and
@@ -103,12 +104,18 @@ function makeSubagentMessage(id: string, subagentId: string): ApiMessage {
   } as unknown as ApiMessage
 }
 
-/** A subagent the stream shows in the middle of a tool call. */
+/** A subagent whose progress in the stream names the tool it last called. */
 function subagentCalling(agentId: string, toolName: string): StreamedSubagent {
+  return { parentToolId: `task-${agentId}`, agentId, streamingToolUse: null, lastToolName: toolName }
+}
+
+/** A subagent whose tool input is being streamed. */
+function subagentStreaming(agentId: string, toolName: string): StreamedSubagent {
   return {
     parentToolId: `task-${agentId}`,
     agentId,
     streamingToolUse: { id: `streaming-${agentId}`, name: toolName, partialInput: '' },
+    lastToolName: null,
   }
 }
 
@@ -213,6 +220,17 @@ describe('BrowserActivityLog', () => {
     await waitFor(() => expect(screen.getAllByRole('button')).toHaveLength(2))
     expect(transcriptRequests('sub-1')).toHaveLength(1)
     expect(transcriptRequests('sub-2')).toHaveLength(0)
+  })
+
+  it('reads the transcript of a subagent whose browser tool input is streaming', async () => {
+    mockSubagentMessages['sub-1'] = [
+      makeBrowserToolMessage('sub-msg-1', [{ id: 'tc-1', name: 'mcp__browser__open' }]),
+    ]
+    mockStream.activeSubagents = [subagentStreaming('sub-1', 'mcp__browser__click')]
+    render(<BrowserActivityLog sessionId="s1" agentSlug="agent-1" />, { wrapper: Wrapper })
+
+    await waitFor(() => expect(screen.getAllByRole('button')).toHaveLength(1))
+    expect(transcriptRequests('sub-1')).toHaveLength(1)
   })
 
   it('keeps the activity of a subagent after it leaves the stream', async () => {

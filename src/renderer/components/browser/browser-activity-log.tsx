@@ -201,16 +201,16 @@ function sameStreamingTools(a: StreamingTool[], b: StreamingTool[]): boolean {
  * subscribes to it re-renders per token. This component is that subscriber;
  * the log hears from it only when the browser tools being streamed (the main
  * agent's first, then each subagent's) actually change, and once for each
- * subagent that starts streaming one.
+ * subagent that starts calling one.
  */
 function StreamingBrowserToolsWatcher({ sessionId, agentSlug, onChange, onSubagentsStarted }: BrowserActivityLogProps & {
   onChange: (tools: StreamingTool[]) => void
-  /** Subagents that were not streaming a browser tool a moment ago and are now. */
+  /** Subagents that were not on a browser tool a moment ago and are now. */
   onSubagentsStarted: (agentIds: string[]) => void
 }) {
   const { streamingToolUses, activeSubagents } = useMessageStream(sessionId, agentSlug, STREAMING_TOOL_FIELDS)
   const reported = useRef(NO_STREAMING_TOOLS)
-  const streamingSubagents = useRef(NO_SUBAGENTS)
+  const browserSubagents = useRef(NO_SUBAGENTS)
 
   // Before paint, so the log never shows a frame without a tool that has started.
   useLayoutEffect(() => {
@@ -218,17 +218,20 @@ function StreamingBrowserToolsWatcher({ sessionId, agentSlug, onChange, onSubage
     for (const tool of streamingToolUses) {
       if (tool.name.startsWith(BROWSER_TOOL_PREFIX)) tools.push(tool)
     }
-    const streaming = new Set<string>()
+    const onBrowserTool = new Set<string>()
     const started: string[] = []
     for (const sub of activeSubagents ?? []) {
       const tool = sub.streamingToolUse
-      if (!tool?.name.startsWith(BROWSER_TOOL_PREFIX)) continue
-      tools.push(tool)
-      if (!sub.agentId) continue
-      streaming.add(sub.agentId)
-      if (!streamingSubagents.current.has(sub.agentId)) started.push(sub.agentId)
+      const streamsBrowserTool = !!tool?.name.startsWith(BROWSER_TOOL_PREFIX)
+      if (tool && streamsBrowserTool) tools.push(tool)
+      // A subagent's calls reach the stream as progress, which names the last
+      // tool it called. Its tool input may not be streamed at all.
+      const callsBrowserTool = streamsBrowserTool || !!sub.lastToolName?.startsWith(BROWSER_TOOL_PREFIX)
+      if (!sub.agentId || !callsBrowserTool) continue
+      onBrowserTool.add(sub.agentId)
+      if (!browserSubagents.current.has(sub.agentId)) started.push(sub.agentId)
     }
-    streamingSubagents.current = streaming
+    browserSubagents.current = onBrowserTool
     if (started.length > 0) onSubagentsStarted(started)
     if (sameStreamingTools(reported.current, tools)) return
     reported.current = tools

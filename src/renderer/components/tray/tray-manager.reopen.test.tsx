@@ -48,8 +48,8 @@ vi.mock('@renderer/hooks/use-agents', async (importOriginal) => ({
   useAgents: () => ({ data: [] }),
   useAgent: () => ({ data: null }),
 }))
-// The subagents the session stream shows now, each in the middle of a tool call.
-const streamedSubagents: Array<{ parentToolId: string; agentId: string; streamingToolUse: { id: string; name: string; partialInput: string } }> = []
+// The subagents the session stream shows now, each with the tool it last called.
+const streamedSubagents: Array<{ parentToolId: string; agentId: string; streamingToolUse: null; lastToolName: string }> = []
 vi.mock('@renderer/hooks/use-message-stream', () => ({
   useMessageStream: () => ({ browserActive: true, isActive: true, streamingToolUses: [], activeSubagents: streamedSubagents, completedSubagents: null, workflows: [] }),
 }))
@@ -194,7 +194,8 @@ describe('TrayManager with the real browser tray', () => {
     streamedSubagents.push(...Array.from({ length: 40 }, (_, index) => ({
       parentToolId: `task-${index}`,
       agentId: `sub-${index}`,
-      streamingToolUse: { id: 'browser-click', name: 'mcp__browser__click', partialInput: '' },
+      streamingToolUse: null,
+      lastToolName: 'mcp__browser__click',
     })))
     const user = userEvent.setup()
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 5000 } } })

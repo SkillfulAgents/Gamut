@@ -225,10 +225,10 @@ function seedLongSession() {
   server.subagents['sub-1'] = Array.from({ length: 60 }, (_, i) => assistant(`s-${i}`, [browserCall(`sub-${i}`)]))
 }
 
-/** The stream shows a subagent making a browser call that its transcript already holds. */
-function sendBrowserCall(parentToolId: string, agentId: string, toolId: string) {
+/** The stream shows a subagent that has called a browser tool: its progress names the tool. */
+function sendBrowserCall(parentToolId: string, agentId: string) {
   send({ type: 'subagent_started', parentToolId, agentId, subagentType: 'web-browser' })
-  send({ type: 'subagent_tool_use_start', parentToolId, agentId, toolId, toolName: 'mcp__browser__click', partialInput: '' })
+  send({ type: 'subagent_progress', parentToolId, agentId, lastToolName: 'mcp__browser__click' })
 }
 
 async function mountLongSession() {
@@ -238,7 +238,7 @@ async function mountLongSession() {
   // A subagent is at work, as it is whenever the drawer is open. The log
   // reads its transcript once the stream shows it calling a browser tool.
   send({ type: 'session_active' })
-  sendBrowserCall('task-m-task', 'sub-1', 'sub-59')
+  sendBrowserCall('task-m-task', 'sub-1')
   send({ type: 'subagent_stream_start', parentToolId: 'task-m-task', agentId: 'sub-1' })
   await waitFor(() => expect(rows()).toHaveLength(80))
   resetProbes()
@@ -367,8 +367,8 @@ describe('BrowserActivityLog renders', () => {
     await mount()
     await waitFor(() => expect(rows()).toHaveLength(60))
     send({ type: 'session_active' })
-    sendBrowserCall('task-m-task', 'sub-1', 'sub-59')
-    sendBrowserCall('task-m-task-2', 'sub-2', 'other-0')
+    sendBrowserCall('task-m-task', 'sub-1')
+    sendBrowserCall('task-m-task-2', 'sub-2')
     await waitFor(() => expect(rows()).toHaveLength(80))
     await waitFor(() => expect(rowLabels()[79]).toContain('other-0'))
 
@@ -392,8 +392,7 @@ describe('BrowserActivityLog renders', () => {
     await mount()
     await waitFor(() => expect(fetched.length).toBeGreaterThan(0))
     send({ type: 'session_active' })
-    sendBrowserCall('task-m-task', 'sub-1', 'sub-early')
-    send({ type: 'subagent_stream_start', parentToolId: 'task-m-task', agentId: 'sub-1' })
+    sendBrowserCall('task-m-task', 'sub-1')
 
     const showEarlier = await screen.findByText('Show earlier activity')
     expect(screen.queryByText('No browser activity yet')).toBeNull()
@@ -412,8 +411,7 @@ describe('BrowserActivityLog renders', () => {
     await mount()
     await waitFor(() => expect(fetched.length).toBeGreaterThan(0))
     send({ type: 'session_active' })
-    sendBrowserCall('task-m-task', 'sub-1', 'sub-early')
-    send({ type: 'subagent_stream_start', parentToolId: 'task-m-task', agentId: 'sub-1' })
+    sendBrowserCall('task-m-task', 'sub-1')
     await waitFor(() => expect(rowLabels().some((label) => label?.includes('sub-late'))).toBe(true))
     const showEarlier = await screen.findByText('Show earlier activity')
     resetProbes()
@@ -437,8 +435,7 @@ describe('BrowserActivityLog renders', () => {
     await mount()
     await waitFor(() => expect(rows()).toHaveLength(80))
     send({ type: 'session_active' })
-    sendBrowserCall('task-m-task', 'sub-1', 'sub-early')
-    send({ type: 'subagent_stream_start', parentToolId: 'task-m-task', agentId: 'sub-1' })
+    sendBrowserCall('task-m-task', 'sub-1')
 
     const showEarlier = await screen.findByText('Show earlier activity')
     await act(async () => {
@@ -464,7 +461,7 @@ describe('BrowserActivityLog renders', () => {
     await waitFor(() => expect(fetched.length).toBeGreaterThan(0))
     // The subagent is in the middle of a browser call, before and after the reopen.
     send({ type: 'session_active' })
-    sendBrowserCall('task-m-task', 'sub-1', 'sub-0')
+    sendBrowserCall('task-m-task', 'sub-1')
     await waitFor(() => expect(rows()).toHaveLength(1))
     first.unmount()
 
