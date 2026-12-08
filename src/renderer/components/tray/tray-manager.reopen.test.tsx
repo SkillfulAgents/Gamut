@@ -3,7 +3,7 @@
 // the real tray content through the flow that was reported to break: full
 // screen, hide the panel, show it again.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, act, waitFor } from '@testing-library/react'
+import { render, screen, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ApiMessage } from '@shared/lib/types/api'
@@ -49,7 +49,13 @@ vi.mock('@renderer/hooks/use-agents', async (importOriginal) => ({
   useAgent: () => ({ data: null }),
 }))
 // The subagents the session stream shows now, each with the tool it last called.
-const streamedSubagents: Array<{ parentToolId: string; agentId: string; streamingToolUse: null; lastToolName: string }> = []
+const streamedSubagents: Array<{
+  parentToolId: string
+  agentId: string
+  streamingToolUse: null
+  lastToolName: string
+  usage: { total_tokens: number; tool_uses: number; duration_ms: number }
+}> = []
 vi.mock('@renderer/hooks/use-message-stream', () => ({
   useMessageStream: () => ({ browserActive: true, isActive: true, streamingToolUses: [], activeSubagents: streamedSubagents, completedSubagents: null, workflows: [] }),
 }))
@@ -180,23 +186,15 @@ describe('TrayManager with the real browser tray', () => {
     errors.mockRestore()
   })
 
-  it('preserves log rows and avoids refetching subagent transcripts after full screen', async () => {
-    historyMessages.push({
-      id: 'history',
-      type: 'assistant',
-      content: { text: '' },
-      createdAt: new Date(),
-      toolCalls: [
-        { id: 'browser-click', name: 'mcp__browser__click', input: {}, result: 'Persistent browser result' },
-      ],
-    })
-    // The log reads the transcripts of the subagents it sees calling a browser tool.
-    streamedSubagents.push(...Array.from({ length: 40 }, (_, index) => ({
-      parentToolId: `task-${index}`,
-      agentId: `sub-${index}`,
+  it('preserves log rows after full screen and reads no transcript', async () => {
+    // A subagent's progress in the stream names the browser tool it last called.
+    streamedSubagents.push({
+      parentToolId: 'task-1',
+      agentId: 'sub-1',
       streamingToolUse: null,
       lastToolName: 'mcp__browser__click',
-    })))
+      usage: { total_tokens: 100, tool_uses: 1, duration_ms: 10 },
+    })
     const user = userEvent.setup()
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 5000 } } })
     const view = render(
@@ -205,10 +203,7 @@ describe('TrayManager with the real browser tray', () => {
       </QueryClientProvider>,
     )
     await flushFrames()
-    await waitFor(() => expect(client.isFetching()).toBe(0))
-    expect(mockApiFetch).toHaveBeenCalledTimes(40)
-    await user.click(screen.getByRole('button', { name: 'click' }))
-    const detail = screen.getByText('Persistent browser result')
+    const row = screen.getByText('click')
     const scrollViewport = screen
       .getByTestId('browser-activity-region')
       .querySelector('[data-radix-scroll-area-viewport]')!
@@ -216,17 +211,13 @@ describe('TrayManager with the real browser tray', () => {
 
     await user.click(screen.getByLabelText('Full screen'))
     expect(screen.getByTestId('browser-activity-region')).toHaveClass('hidden')
-    // Exceed the application's five-second stale time without slowing the test.
-    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000)
     try {
       await user.click(screen.getByLabelText('Exit full screen'))
-      await waitFor(() => expect(client.isFetching()).toBe(0))
-      expect(mockApiFetch).toHaveBeenCalledTimes(40)
-      expect(screen.getByText('Persistent browser result')).toBe(detail)
+      expect(screen.getByText('click')).toBe(row)
       expect(screen.getByTestId('browser-activity-region')).not.toHaveClass('hidden')
       expect(scrollViewport.scrollTop).toBe(80)
+      expect(mockApiFetch.mock.calls.filter(([url]) => url.includes('/subagent/'))).toHaveLength(0)
     } finally {
-      now.mockRestore()
       view.unmount()
       client.clear()
     }
