@@ -333,41 +333,44 @@ export async function cacheHoldsUnsent(cache: string): Promise<boolean> {
 }
 
 // A live removal keeps the agent's sessions running, so a write can land after the drain: rclone's own record decides once it has stopped.
-async function removeVolume(volume: (typeof mounted)[number]): Promise<void> {
+async function removeVolume(volume: (typeof mounted)[number]): Promise<'removed' | 'recovered' | 'failed'> {
   const mountPath = path.join(MOUNTS_DIR, volume.name);
   // rclone's control socket can stop answering. The deadline holds then too, and the cache is kept.
   const drained = await withinStopDeadline(drainUploads(volume.volumeId, Date.now() + REMOVE_DRAIN_MS), AbortSignal.timeout(REMOVE_DRAIN_MS)).catch(() => false);
   await stopRclone(volume.rclone);
   await execFileAsync('fusermount3', ['-uz', mountPath]).catch(() => {});
+  let settled: Awaited<ReturnType<typeof removeVolume>>;
   try {
-    await settleCache(volume.cache, drained && !(await cacheHoldsUnsent(volume.cache)));
+    settled = await settleCache(volume.cache, drained && !(await cacheHoldsUnsent(volume.cache)));
   } catch (error) {
     console.error(`[volumes] Could not finalize ${mountPath}'s cache; it remains in the workspace:`, error);
+    settled = 'failed';
   }
   // An empty folder left here would take writes that never reach the volume.
   await fs.promises.rmdir(mountPath).catch(() => {});
+  return settled;
 }
 
 let syncing: Promise<unknown> = Promise.resolve();
 
 /**
  * Mounts and unmounts so the container holds `volumes`, and keeps what it has mounted for an id in `leave`.
- * One sync runs at a time. Returns whether anything the agent sees changed.
+ * One sync runs at a time. Returns whether anything the agent sees changed, and how many removed drives kept unsent files in recovery.
  */
-export function syncVolumes(volumes: ContainerMount[], leave: string[]): Promise<boolean> {
+export function syncVolumes(volumes: ContainerMount[], leave: string[]): Promise<{ changed: boolean; recovered: number; recoveryErrors: number }> {
   const run = syncing.then(() => reconcile(volumes, new Set(leave)));
   syncing = run.catch(() => {});
   return run;
 }
 
-async function reconcile(volumes: ContainerMount[], leave: Set<string>): Promise<boolean> {
+async function reconcile(volumes: ContainerMount[], leave: Set<string>): Promise<{ changed: boolean; recovered: number; recoveryErrors: number }> {
   const before = JSON.stringify(mountedDrives());
   const wanted = new Map(volumes.map((v) => [v.volumeId, v]));
   const drop = mounted.filter((m) => {
     if (leave.has(m.volumeId)) return false;
     return !wanted.has(m.volumeId);
   });
-  await Promise.all(drop.map(removeVolume));
+  const removed = await Promise.all(drop.map(removeVolume));
   mounted = mounted.filter((m) => !drop.includes(m)).map((m) => {
     const want = wanted.get(m.volumeId);
     return want ? { ...want, rclone: m.rclone, cache: m.cache, index: m.index } : m;
@@ -376,7 +379,11 @@ async function reconcile(volumes: ContainerMount[], leave: Set<string>): Promise
   const added = await Promise.all(volumes.filter((v) => !mounted.some((m) => m.volumeId === v.volumeId || m.name === v.name)).map(mountVolume));
   mounted.push(...await Promise.all(added.filter((m): m is NonNullable<typeof m> => m !== undefined)
     .map(async (m) => ({ ...m, index: await readIndex(path.join(MOUNTS_DIR, m.name)) }))));
-  return JSON.stringify(mountedDrives()) !== before;
+  return {
+    changed: JSON.stringify(mountedDrives()) !== before,
+    recovered: removed.filter((r) => r === 'recovered').length,
+    recoveryErrors: removed.filter((r) => r === 'failed').length,
+  };
 }
 
 export function mountedDrives(): { name: string; path: string; readOnly: boolean; sourceLabel?: string; agentNote?: string }[] {

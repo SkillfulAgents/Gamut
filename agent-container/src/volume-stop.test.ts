@@ -9,7 +9,7 @@ function setup(timeout = 40) {
     stopWriters: vi.fn(async () => {}),
     drain: vi.fn(async () => true),
     finish: vi.fn(async (drained: boolean) => ({ drained, recovered: drained ? 0 : 1, recoveryErrors: 0 })),
-    sync: vi.fn(async () => {}),
+    sync: vi.fn(async () => ({ recovered: 1, recoveryErrors: 0 })),
     mountedIds: () => ['v1'],
   };
   const app = new Hono();
@@ -61,7 +61,7 @@ describe('bounded volume stop', () => {
     const sync = (body: unknown) => app.request('/volumes/sync', { method: 'POST', body: JSON.stringify(body) });
     const volumes = [{ volumeId: 'v1', name: 'notes' }];
     const response = await sync({ volumes, leave: ['v2'] });
-    expect(await response.json()).toEqual({ volumes: ['v1'] });
+    expect(await response.json()).toEqual({ volumes: ['v1'], recovered: 1, recoveryErrors: 0 });
     expect(d.sync).toHaveBeenCalledExactlyOnceWith([{ ...volumes[0], cacheMode: 'local' }], ['v2']);
     expect((await sync({ volumes: [{ volumeId: 'v1', name: '..' }], leave: [] })).status).toBe(400);
     await app.request('/volumes/prepare-stop', { method: 'POST' });

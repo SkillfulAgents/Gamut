@@ -6,4 +6,4 @@ export const volumeStopResponseSchema = z.object({
   recoveryErrors: z.number().int().nonnegative(),
 })
 
-export const volumeSyncResponseSchema = z.object({ volumes: z.array(z.string()) })
+export const volumeSyncResponseSchema = volumeStopResponseSchema.omit({ drained: true }).extend({ volumes: z.array(z.string()) })

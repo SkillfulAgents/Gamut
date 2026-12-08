@@ -517,7 +517,7 @@ export class ContainerRuntime {
     for (let attempt = 1; ; attempt++) {
       if (lifecycle !== this.lifecycle) return null
       try {
-        const mounted = await syncVolumes(client, volumes, leave)
+        const mounted = await syncVolumes(client, this.slug, volumes, leave)
         if (lifecycle !== this.lifecycle) return null
         // A drive the reply does not list has no mount: its record is reset, so no later mount reads or keeps an old one's.
         const seen = new Map([...this.syncedRows, ...rows].map((row) => [row.id, row]))

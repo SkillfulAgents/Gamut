@@ -497,7 +497,7 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
   // The drives the agent's banner lists.
   const mountWarnings = () => agents.runtime('test-agent').getMissingDrives()
   const syncAnswers = (volumes: string[]) => mockVolumeStop.mockImplementation(async (path: string) =>
-    path === '/volumes/sync' ? Response.json({ volumes }) : Response.json({ drained: true, recovered: 0, recoveryErrors: 0 }))
+    path === '/volumes/sync' ? Response.json({ volumes, recovered: 0, recoveryErrors: 0 }) : Response.json({ drained: true, recovered: 0, recoveryErrors: 0 }))
   const syncBodies = () => (mockVolumeStop.mock.calls as unknown as [string, RequestInit][])
     .filter(([path]) => path === '/volumes/sync').map(([, init]) => JSON.parse(String(init.body)))
 
@@ -652,7 +652,7 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     let dropped = false
     mockVolumeStop.mockImplementation(async (path: string) => {
       if (path === '/volumes/sync' && !dropped) { dropped = true; throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) }) }
-      return Response.json({ volumes: ['m1'] })
+      return Response.json({ volumes: ['m1'], recovered: 0, recoveryErrors: 0 })
     })
     await runtime.syncDrives({ restore: ['m1'] })
     expect(syncBodies().slice(2)).toEqual([{ volumes: [{ volumeId: 'm1', name: 'a' }], leave: [] }, { volumes: [{ volumeId: 'm1', name: 'a' }], leave: [] }])
@@ -712,6 +712,25 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     expect(mockRemounted).toHaveBeenLastCalledWith('test-agent', [{ id: 'm2' }])
   })
 
+  it('reports a removed drive whose unsent files the container kept in recovery', async () => {
+    mockListVolumes.mockResolvedValueOnce({ volumes: [{ volumeId: 'm1', name: 'a' }], notMounted: [] })
+    mockHealth.mockResolvedValueOnce({ status: 'ok', volumes: ['m1'] })
+    const runtime = agents.runtime('test-agent')
+    await runtime.ensureRunning()
+
+    mockCaptureMessage.mockClear()
+    mockGetMounts.mockResolvedValue([{ id: 'm1' }])
+    mockListVolumes.mockResolvedValue({ volumes: [{ volumeId: 'm1', name: 'a' }], notMounted: [] })
+    for (const [recovered, recoveryErrors] of [[0, 0], [1, 0], [0, 1]]) {
+      mockVolumeStop.mockImplementation(async () => Response.json({ volumes: [], recovered, recoveryErrors }))
+      await runtime.syncDrives({ release: ['m1'] })
+      if (recovered + recoveryErrors === 0) expect(mockCaptureMessage).not.toHaveBeenCalled()
+      else expect(mockCaptureMessage).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({
+        tags: { component: 'volumes', operation: 'remove-recovery' }, extra: { agentId: 'test-agent', recovered, recoveryErrors },
+      }))
+    }
+  })
+
   it('takes a renamed drive out before its per-mount state resets, and mounts it again after', async () => {
     mockListVolumes.mockResolvedValueOnce({ volumes: [{ volumeId: 'm1', name: 'a' }], notMounted: [] })
     mockHealth.mockResolvedValueOnce({ status: 'ok', volumes: ['m1'] })
@@ -723,7 +742,7 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     // The container answers the first post without the drive, the second with it.
     const answers = [[], ['m1']]
     mockVolumeStop.mockImplementation(async (path: string) =>
-      path === '/volumes/sync' ? Response.json({ volumes: answers.shift() }) : Response.json({ drained: true, recovered: 0, recoveryErrors: 0 }))
+      path === '/volumes/sync' ? Response.json({ volumes: answers.shift(), recovered: 0, recoveryErrors: 0 }) : Response.json({ drained: true, recovered: 0, recoveryErrors: 0 }))
     mockRemounted.mockClear()
     await runtime.syncDrives()
 

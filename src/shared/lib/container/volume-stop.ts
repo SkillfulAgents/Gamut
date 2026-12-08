@@ -49,7 +49,7 @@ export class DriveSyncRefusedError extends Error {
 }
 
 /** Sends a running container the drives it should hold. Returns the ids it has mounted. */
-export async function syncVolumes(client: Pick<ContainerClient, 'fetch'>, volumes: ContainerVolume[], leave: string[]): Promise<string[]> {
+export async function syncVolumes(client: Pick<ContainerClient, 'fetch'>, agentId: string, volumes: ContainerVolume[], leave: string[]): Promise<string[]> {
   const response = await client.fetch('/volumes/sync', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -58,6 +58,13 @@ export async function syncVolumes(client: Pick<ContainerClient, 'fetch'>, volume
   })
   const answer = response.ok ? volumeSyncResponseSchema.safeParse(await response.json().catch(() => null)) : null
   if (!answer?.success) throw new DriveSyncRefusedError(response.status)
-  return answer.data.volumes
+  const { volumes: mounted, ...recovery } = answer.data
+  if (recovery.recovered > 0 || recovery.recoveryErrors > 0) {
+    captureMessage('Volume uploads unfinished at removal; workspace recovery required', {
+      level: 'warning', tags: { component: 'volumes', operation: 'remove-recovery' },
+      extra: { agentId, ...recovery },
+    })
+  }
+  return mounted
 }
 
