@@ -2740,8 +2740,8 @@ agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), a
     )
     const transformed = transformMessages(messageEntries)
     await attachProviderErrorPresentations(transformed, actor, sessionId)
-    // Fanned out in parallel across all subagent ids by the activity log, so
-    // stream the serialization instead of building one JSON string per request.
+    // A client that does not page gets the whole transcript here, so stream
+    // the serialization instead of building one JSON string per request.
     return streamJsonArrayResponse(c, transformed, {
       logLabel: 'subagent messages',
       tags: { component: 'agents', operation: 'stream-subagent-messages' },
