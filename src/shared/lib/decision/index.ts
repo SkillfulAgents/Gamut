@@ -21,10 +21,10 @@ export function getDecisionProvider(id: DecisionProviderId): BaseDecisionProvide
   return providers[id]
 }
 
-/** The selected decision provider (unset means Platform) when it has credentials, else null. */
+/** The selected decision provider (unset means Platform) when it is configured, else null. */
 export function configuredDecisionProviderFrom(
   settings: Pick<AppSettings, 'decision' | 'apiKeys' | 'platformAuth'>,
 ): BaseDecisionProvider | null {
   const provider = providers[settings.decision?.provider ?? DEFAULT_DECISION_PROVIDER]
-  return provider.apiKeyStatusFrom(settings).isConfigured ? provider : null
+  return provider.isConfiguredFrom(settings) ? provider : null
 }

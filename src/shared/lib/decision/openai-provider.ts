@@ -29,9 +29,9 @@ const responseSchema = z.object({ answers: z.array(answerSchema) })
 export class OpenaiDecisionProvider extends BaseDecisionProvider {
   readonly id: DecisionProviderId = 'openai'
   readonly name: string = 'OpenAI'
-  // Shared with OpenAI voice: one OpenAI key serves both.
-  protected readonly settingsKeyField = 'openaiApiKey' as const
-  protected readonly envVarName = 'OPENAI_API_KEY'
+  // Its own key and env var: `openaiApiKey` and `OPENAI_API_KEY` belong to OpenAI voice.
+  protected readonly settingsKeyField = 'openaiDecisionApiKey' as const
+  protected readonly envVarName = 'OPENAI_DECISION_API_KEY'
 
   /** Where the OpenAI endpoints live; a proxying subclass points this elsewhere. */
   protected apiBaseUrl(): string {

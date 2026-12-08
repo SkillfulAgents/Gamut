@@ -86,6 +86,8 @@ export interface ApiKeySettings {
   accountProviderUserId?: string
   exaApiKey?: string
   ydcApiKey?: string
+  /** For the decision model only; `openaiApiKey` is OpenAI voice's. */
+  openaiDecisionApiKey?: string
   typesafeApiKey?: string
   cloudflareApiToken?: string
   /** Not a secret; Clef needs it with the token. */

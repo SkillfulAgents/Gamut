@@ -82,7 +82,7 @@ describe('summarizer fallback', () => {
     summarizer.createSummarizerText.mockResolvedValue(JSON.stringify({
       should_run: { probability: 0.1 },
       folder: { probabilities: { inbox: 0.2, archive: 0.8 } },
-      priority: { probabilities: [0.7, 0.2, 0.1] },
+      priority: { probabilities: { 0: 0.7, 1: 0.2, 2: 0.1 } },
     }))
 
     await decide(request)
@@ -112,7 +112,14 @@ describe('summarizer fallback', () => {
           type: 'object',
           additionalProperties: false,
           required: ['probabilities'],
-          properties: { probabilities: { type: 'array', items: { type: 'number' } } },
+          properties: {
+            probabilities: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['0', '1', '2'],
+              properties: { 0: { type: 'number' }, 1: { type: 'number' }, 2: { type: 'number' } },
+            },
+          },
         },
       },
     })
@@ -122,7 +129,7 @@ describe('summarizer fallback', () => {
     summarizer.createSummarizerText.mockResolvedValue(JSON.stringify({
       should_run: { probability: 0.1 },
       folder: { probabilities: { inbox: 0.125, archive: 0.375 } },
-      priority: { probabilities: [0.5, 0.25, 0.25] },
+      priority: { probabilities: { 0: 0.5, 1: 0.25, 2: 0.25 } },
     }))
 
     const result = await decide(request)

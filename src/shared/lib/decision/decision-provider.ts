@@ -33,6 +33,11 @@ export abstract class BaseDecisionProvider {
     return { isConfigured: false, source: 'none' }
   }
 
+  /** Whether it can be called: it has a key, and whatever else the provider needs. */
+  isConfiguredFrom(settings: DecisionProviderSettings): boolean {
+    return this.apiKeyStatusFrom(settings).isConfigured
+  }
+
   /** The key to call with: settings take precedence over the env var. */
   effectiveApiKeyFrom(settings: DecisionProviderSettings): string | undefined {
     return settings.apiKeys?.[this.settingsKeyField] || process.env[this.envVarName]

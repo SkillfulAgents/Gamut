@@ -20,7 +20,7 @@ const request: DecisionRequest = {
 }
 const isBugOnly: DecisionRequest = { ...request, questions: { is_bug: request.questions.is_bug } }
 
-const settings = { apiKeys: { openaiApiKey: 'oai-key' } }
+const settings = { apiKeys: { openaiDecisionApiKey: 'oai-key' } }
 const calls: Array<{ url: string; auth: string | null; body: unknown }> = []
 
 function respond(status: number, body: unknown) {
@@ -33,7 +33,7 @@ function respond(status: number, body: unknown) {
 beforeEach(() => {
   calls.length = 0
   platformToken.current = 'platform-token'
-  for (const name of ['OPENAI_API_KEY', 'TYPESAFE_API_KEY', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID']) vi.stubEnv(name, '')
+  for (const name of ['OPENAI_API_KEY', 'OPENAI_DECISION_API_KEY', 'TYPESAFE_API_KEY', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID']) vi.stubEnv(name, '')
 })
 
 afterEach(() => {
@@ -101,6 +101,19 @@ describe('OpenAI', () => {
       team: { type: 'choice', choice: 'payments', confidence: 0.93, probabilities: { payments: 0.95, frontend: 0.05 } },
       urgency: { type: 'score', score: 1.1, confidence: 0.55, probabilities: [0.1, 0.7, 0.2] },
     })
+  })
+
+  it("does not use OpenAI voice's key, saved or from the environment", () => {
+    const provider = getDecisionProvider('openai')
+    vi.stubEnv('OPENAI_API_KEY', 'voice-env-key')
+    const voiceOnly = { apiKeys: { openaiApiKey: 'voice-key' } }
+
+    expect(provider.apiKeyStatusFrom(voiceOnly)).toEqual({ isConfigured: false, source: 'none' })
+    expect(provider.effectiveApiKeyFrom(voiceOnly)).toBeFalsy()
+
+    vi.stubEnv('OPENAI_DECISION_API_KEY', 'decision-env-key')
+    expect(provider.apiKeyStatusFrom(voiceOnly)).toEqual({ isConfigured: true, source: 'env' })
+    expect(provider.effectiveApiKeyFrom(voiceOnly)).toBe('decision-env-key')
   })
 
   it('keeps a refusal as refused instead of probability 0', async () => {
@@ -258,5 +271,16 @@ describe('configuredDecisionProviderFrom', () => {
   it('is null when the picked provider has no key', () => {
     expect(configuredDecisionProviderFrom({ decision: { provider: 'openai' } })).toBeNull()
     expect(configuredDecisionProviderFrom({ decision: { provider: 'openai' }, ...settings })?.id).toBe('openai')
+  })
+
+  it('needs both a token and an account ID for Cloudflare', () => {
+    const decision = { provider: 'cloudflare' as const }
+
+    expect(configuredDecisionProviderFrom({ decision, apiKeys: { cloudflareApiToken: 'cf-token' } })).toBeNull()
+    expect(configuredDecisionProviderFrom({ decision, apiKeys: { cloudflareAccountId: 'acct-1' } })).toBeNull()
+    expect(configuredDecisionProviderFrom({ decision, apiKeys: { cloudflareApiToken: 'cf-token', cloudflareAccountId: 'acct-1' } })?.id).toBe('cloudflare')
+
+    vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'acct-env')
+    expect(configuredDecisionProviderFrom({ decision, apiKeys: { cloudflareApiToken: 'cf-token' } })?.id).toBe('cloudflare')
   })
 })

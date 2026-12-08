@@ -136,6 +136,7 @@ export const apiKeySettingsPatchSchema = z.object({
   accountProviderUserId: z.string(),
   exaApiKey: z.string(),
   ydcApiKey: z.string(),
+  openaiDecisionApiKey: z.string(),
   typesafeApiKey: z.string(),
   cloudflareApiToken: z.string(),
   cloudflareAccountId: z.string(),
