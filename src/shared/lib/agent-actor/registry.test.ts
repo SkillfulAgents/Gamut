@@ -123,7 +123,6 @@ function fakeDeps() {
     holdsDrives: vi.fn().mockReturnValue(true),
     isStarting: vi.fn().mockReturnValue(false),
     markStale: vi.fn(),
-    restartContainer: vi.fn().mockResolvedValue(undefined),
     runHealthCheck: vi.fn().mockResolvedValue(undefined),
     syncAgentStatus: vi.fn().mockResolvedValue({ status: 'running', port: 4321 }),
     isStopping: vi.fn().mockReturnValue(false),

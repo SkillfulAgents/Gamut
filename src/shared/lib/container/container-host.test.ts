@@ -1002,42 +1002,6 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
 })
 
 // ============================================================================
-// restartContainer
-// ============================================================================
-
-describe('ContainerRuntime.restartContainer', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    agents.drop('test-agent')
-    mockListVolumes.mockResolvedValue({ volumes: [], notMounted: [] })
-    mockGetOrCreateProxyToken.mockResolvedValue('token')
-    mockGetContainerHostUrl.mockReturnValue('127.0.0.1')
-    mockGetAppPort.mockReturnValue(3000)
-    mockDbInnerJoin.mockReturnValue({ where: mockDbWhere })
-    mockDbWhere.mockResolvedValue([])
-    mockMcpInnerJoin.mockReturnValue({ where: mockMcpWhere })
-    mockMcpWhere.mockResolvedValue([])
-  })
-
-  it('calls stop then ensureRunning', async () => {
-    agents.runtime('test-agent').getClient()
-    agents.runtime('test-agent').updateCachedStatus('running', 4001)
-    mockStop.mockResolvedValue({ forceStopUsed: false })
-    mockGetInfoFromRuntime.mockResolvedValue({ status: 'running', port: 4002 })
-    mockStart.mockResolvedValue(undefined)
-
-    await agents.runtime('test-agent').restartContainer()
-
-    expect(mockStop).toHaveBeenCalledOnce()
-    expect(mockStart).toHaveBeenCalledOnce()
-    // Stop should have been called before start
-    const stopOrder = mockStop.mock.invocationCallOrder[0]
-    const startOrder = mockStart.mock.invocationCallOrder[0]
-    expect(stopOrder).toBeLessThan(startOrder)
-  })
-})
-
-// ============================================================================
 // Status caching — getCachedInfo / updateCachedStatus / markAsStopped
 // ============================================================================
 

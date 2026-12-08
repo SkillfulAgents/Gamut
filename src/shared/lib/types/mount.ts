@@ -120,7 +120,7 @@ export type NotMountedReason =
   | 'start failed with folders'
   | 'failed in the agent'
   | 'not confirmed'
-  /** Missed this start, and its health is fine now: the next start mounts it. */
+  /** Missed this start, and its health is fine now: a drive sync is mounting it. The name is from when that took a restart, and clients read it. */
   | 'ready after a restart'
 
 /** A volume the container does not have, with why. */

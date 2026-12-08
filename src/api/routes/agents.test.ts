@@ -241,7 +241,6 @@ const mockClientWarmSession = vi.fn()
 // The container's view of a session, which an uncertain send asks for. Unknown unless a test says.
 const mockClientGetSession = vi.fn(async (..._args: unknown[]): Promise<unknown> => null)
 const mockGetCachedInfo = vi.fn(() => ({ status: 'running', port: 8080 }))
-const mockRestartContainer = vi.fn()
 const mockSyncDrives = vi.fn(async (..._args: unknown[]) => {})
 // The actor reaches the client through getClient after start(), so the
 // create-session fake lives here rather than on ensureRunning's resolved value.
@@ -267,7 +266,6 @@ vi.mock('@shared/lib/container/container-host', async () => {
     }),
     ensureRunning: (...args: unknown[]) => mockEnsureRunning(...args),
     getCachedInfo: () => mockGetCachedInfo(),
-    restartContainer: (...args: unknown[]) => mockRestartContainer(...args),
     syncDrives: (...args: unknown[]) => mockSyncDrives(...args),
     removeClient: vi.fn(),
     clearClients: vi.fn(),
@@ -12828,14 +12826,13 @@ describe('drive changes on a running agent', () => {
     expect((await change(createApp(), slug)).ok).toBe(true)
     expect(mockSyncDrives).toHaveBeenCalled()
     expect(mockSyncDrives.mock.calls.every(([agent]) => agent === slug)).toBe(true)
-    expect(mockRestartContainer).not.toHaveBeenCalled()
     expect((await agentRegistry.get(slug).live()).container.stale).toBe(false)
   })
 
-  it('takes an older client\'s restart flag and still restarts nothing', async () => {
+  it('takes an older client\'s restart flag and asks for no restart', async () => {
     expect((await postJson(createApp(), '/api/agents/drives-restart/mounts', { volumeId: 'v1', restart: true })).ok).toBe(true)
     expect(mockSyncDrives).toHaveBeenCalledOnce()
-    expect(mockRestartContainer).not.toHaveBeenCalled()
+    expect((await agentRegistry.get('drives-restart').live()).container.stale).toBe(false)
   })
 
   it('lets a running agent upload and unmount a drive before removing it, asking no other agent', async () => {

@@ -103,7 +103,7 @@ export function useSetMountReadOnly() {
   })
 }
 
-/** Stop, then start: a running container takes drive changes only at its start. */
+/** Stop, then start: for a drive the running container could not mount, or a change it could not take. */
 export function useRestartAgent() {
   const queryClient = useQueryClient()
 

@@ -632,15 +632,6 @@ export class ContainerRuntime {
   }
 
   /**
-   * Restart the container by stopping and re-starting it.
-   * Volume attachments are re-loaded from SQLite on start.
-   */
-  async restartContainer(): Promise<ContainerClient> {
-    await this.stopContainer()
-    return this.ensureRunning()
-  }
-
-  /**
    * Sync this agent's status with reality by querying the runtime.
    * Broadcasts status change if the actual status differs from cached.
    *

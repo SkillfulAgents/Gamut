@@ -42,7 +42,6 @@ const PER_AGENT_METHODS = [
   'updateCachedStatus',
   'markAsStopped',
   'stopContainer',
-  'restartContainer',
   'syncAgentStatus',
   'getHealthWarnings',
   'getMissingDrives',
