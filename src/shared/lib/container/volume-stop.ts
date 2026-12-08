@@ -49,12 +49,12 @@ export class DriveSyncRefusedError extends Error {
   }
 }
 
-/** Sends a running container the drives it should hold. Returns the ids it has mounted. */
-export async function syncVolumes(client: Pick<ContainerClient, 'fetch'>, agentId: string, volumes: ContainerVolume[], leave: string[]): Promise<string[]> {
+/** Sends a running container the drives it should hold. Returns the ids it has mounted. A `quiet` step tells no session: a later sync completes its change. */
+export async function syncVolumes(client: Pick<ContainerClient, 'fetch'>, agentId: string, volumes: ContainerVolume[], leave: string[], quiet = false): Promise<string[]> {
   const response = await client.fetch('/volumes/sync', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ volumes, leave }),
+    body: JSON.stringify({ volumes, leave, ...(quiet && { quiet }) }),
     signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
   })
   const answer = response.ok ? volumeSyncResponseSchema.safeParse(await response.json().catch(() => null)) : null

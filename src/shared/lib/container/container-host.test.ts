@@ -783,7 +783,7 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     mockRemounted.mockClear()
     await runtime.syncDrives()
 
-    expect(syncBodies()).toEqual([{ volumes: [], leave: [] }, { volumes: [{ volumeId: 'm1', name: 'a2' }], leave: [] }])
+    expect(syncBodies()).toEqual([{ volumes: [], leave: [], quiet: true }, { volumes: [{ volumeId: 'm1', name: 'a2' }], leave: [] }])
     const posts = mockVolumeStop.mock.invocationCallOrder
     const resetAt = mockRemounted.mock.calls.findIndex(([, rows]) => (rows as { id: string }[]).some((row) => row.id === 'm1'))
     const reset = mockRemounted.mock.invocationCallOrder[resetAt]

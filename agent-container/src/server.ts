@@ -148,6 +148,7 @@ installVolumeStop(app, {
     if (changed) await sessionManager.discardPrewarmed('drives changed');
     return recovery;
   },
+  announce: () => sessionManager.announceDriveChange(),
   mountedIds: mountedVolumeIds,
 });
 

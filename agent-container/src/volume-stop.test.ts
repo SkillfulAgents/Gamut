@@ -10,6 +10,7 @@ function setup(timeout = 40) {
     drain: vi.fn(async () => true),
     finish: vi.fn(async (drained: boolean) => ({ drained, recovered: drained ? 0 : 1, recoveryErrors: 0 })),
     sync: vi.fn(async () => ({ recovered: 1, recoveryErrors: 0 })),
+    announce: vi.fn(),
     mountedIds: () => ['v1'],
   };
   const app = new Hono();
@@ -63,9 +64,13 @@ describe('bounded volume stop', () => {
     const response = await sync({ volumes, leave: ['v2'] });
     expect(await response.json()).toEqual({ volumes: ['v1'], recovered: 1, recoveryErrors: 0 });
     expect(d.sync).toHaveBeenCalledExactlyOnceWith([{ ...volumes[0], cacheMode: 'local' }], ['v2']);
+    expect(d.announce).toHaveBeenCalledOnce();
+    // The first step of a two-step change: sessions hear of the change once, after the second.
+    await sync({ volumes, leave: [], quiet: true });
+    expect(d.announce).toHaveBeenCalledOnce();
     expect((await sync({ volumes: [{ volumeId: 'v1', name: '..' }], leave: [] })).status).toBe(400);
     await app.request('/volumes/prepare-stop', { method: 'POST' });
     expect((await sync({ volumes, leave: [] })).status).toBe(503);
-    expect(d.sync).toHaveBeenCalledOnce();
+    expect(d.sync).toHaveBeenCalledTimes(2);
   });
 });

@@ -10,6 +10,7 @@ export function installVolumeStop(app: Hono, dependencies: {
   drain: (deadline: number) => Promise<boolean>;
   finish: (drained: boolean) => Promise<{ drained: boolean; recovered: number; recoveryErrors: number }>;
   sync: (volumes: ContainerMount[], leave: string[]) => Promise<{ recovered: number; recoveryErrors: number }>;
+  announce: () => void;
   mountedIds: () => string[];
 }, timeoutMs = 15_000): void {
   let preparing: ReturnType<typeof dependencies.finish> | undefined;
@@ -27,6 +28,8 @@ export function installVolumeStop(app: Hono, dependencies: {
     const body = volumeSyncSchema.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: 'Invalid drive list' }, 400);
     const recovery = await dependencies.sync(body.data.volumes, body.data.leave);
+    // Running sessions hear of any full sync: each compares against the drives it last saw, so a quiet step's change is not lost.
+    if (!body.data.quiet) dependencies.announce();
     return c.json({ volumes: dependencies.mountedIds(), ...recovery });
   });
   app.post('/volumes/prepare-stop', async c => {

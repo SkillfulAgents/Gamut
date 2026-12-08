@@ -497,8 +497,8 @@ export class ContainerRuntime {
     const leaving = replaced.length > 0 || this.sentVolumes.some((v) => !volumes.some((w) => w.volumeId === v.volumeId) && !leave.includes(v.volumeId))
     const staying = volumes.filter((v) => !replaced.includes(v)).map((v) => v.volumeId)
     // Drives leaving come out in a post that mounts nothing: a removal's drain and a mount's wait do not both fit one post.
-    // A replaced drive's per-mount state then resets between its old mount and its new one.
-    if (leaving && volumes.length > 0 && !await this.postDrives(client, rows, [], [...leave, ...staying], lifecycle)) return
+    // A replaced drive's per-mount state then resets between its old mount and its new one, and sessions hear of it once, after the full list.
+    if (leaving && volumes.length > 0 && !await this.postDrives(client, rows, [], [...leave, ...staying], lifecycle, replaced.length > 0)) return
     const mounted = await this.postDrives(client, rows, volumes, leave, lifecycle)
     if (!mounted) return
     this.sentVolumes = [...volumes, ...this.sentVolumes.filter((v) => leave.includes(v.volumeId))]
@@ -515,12 +515,12 @@ export class ContainerRuntime {
   }
 
   /** The ids mounted after the container took the list, or null when it could not: the agent is then marked for a restart. */
-  private async postDrives(client: ContainerClient, rows: MountedVolume[], volumes: ContainerVolume[], leave: string[], lifecycle: number): Promise<string[] | null> {
+  private async postDrives(client: ContainerClient, rows: MountedVolume[], volumes: ContainerVolume[], leave: string[], lifecycle: number, quiet = false): Promise<string[] | null> {
     if (volumes.length > 0) this.volumesPresent = true
     for (let attempt = 1; ; attempt++) {
       if (lifecycle !== this.lifecycle) return null
       try {
-        const mounted = await syncVolumes(client, this.slug, volumes, leave)
+        const mounted = await syncVolumes(client, this.slug, volumes, leave, quiet)
         if (lifecycle !== this.lifecycle) return null
         // A drive the reply does not list has no mount: its record is reset, so no later mount reads or keeps an old one's.
         const seen = new Map([...this.syncedRows, ...rows].map((row) => [row.id, row]))
