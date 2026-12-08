@@ -6,7 +6,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ApiMessage } from '@shared/lib/types/api'
 
 const stream = {
   aspectRatio: '16 / 9',
@@ -68,12 +67,7 @@ vi.mock('@shared/lib/tools/request-browser-input/use-browser-input-actions', () 
     decline: vi.fn(),
   }),
 }))
-const historyMessages: ApiMessage[] = []
-vi.mock('@renderer/hooks/use-messages', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@renderer/hooks/use-messages')>()),
-  useMessages: () => ({ data: historyMessages }),
-}))
-// Transcript reads answer with a page; every other read with a list.
+// A transcript read, which the log must not make, answers with a page; every other read with a list.
 const mockApiFetch = vi.fn((url: string) =>
   Promise.resolve({ ok: true, json: () => Promise.resolve(url.includes('/messages') ? { messages: [], nextCursor: null } : []) }),
 )
@@ -120,7 +114,6 @@ describe('TrayManager with the real browser tray', () => {
     sidebar.open = true
     sidebar.setOpen.mockClear()
     localStorage.clear()
-    historyMessages.length = 0
     streamedSubagents.length = 0
     mockApiFetch.mockClear()
     Element.prototype.scrollIntoView = vi.fn()
