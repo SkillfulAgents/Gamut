@@ -42,7 +42,14 @@ function fakeStore() {
     }
     if (pathname.startsWith('/pack/')) {
       const name = pathname.slice('/pack/'.length)
-      if (init.method !== 'PUT') return packs.has(name) ? new Response(packs.get(name)) : new Response(null, { status: 404 })
+      if (init.method !== 'PUT') {
+        const bytes = packs.get(name)
+        if (!bytes) return new Response(null, { status: 404 })
+        const range = /^bytes=(\d+)-(\d+)$/.exec(init.headers?.range ?? '')
+        if (!range) return new Response(bytes)
+        const end = Math.min(Number(range[2]), bytes.length - 1)
+        return new Response(bytes.slice(Number(range[1]), end + 1), { status: 206, headers: { 'content-range': `bytes ${range[1]}-${end}/${bytes.length}` } })
+      }
       packs.set(name, new Uint8Array(await new Response(init.body as BodyInit).arrayBuffer()))
       return new Response(null, { status: 204 })
     }
@@ -139,11 +146,11 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function running(store = fakeStore(), mountCold?: (files: Array<{ path: string }>) => Promise<void>, batchMs = 20) {
+async function running(store = fakeStore(), mountCold?: (files: Array<{ path: string }>) => Promise<void>, batchMs = 20, packStallMs?: number) {
   root = await mkdtemp(join(tmpdir(), 'cf-workspace-'))
   const agent = new FakeAgent()
   const exits: number[] = []
-  service = createWorkspaceService({ workspace: root, store: 'http://workspace.internal', launch: () => agent, exit: (code: number) => void exits.push(code), mountCold, fetch: store.fetch as unknown as typeof fetch, batchMs })
+  service = createWorkspaceService({ workspace: root, store: 'http://workspace.internal', launch: () => agent, exit: (code: number) => void exits.push(code), mountCold, fetch: store.fetch as unknown as typeof fetch, batchMs, packStallMs })
   server = http.createServer(service.handle)
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -1145,6 +1152,42 @@ describe('the cf-workspace-server with a pack', () => {
     await vi.waitFor(() => expect(store.files.get('notes.md')?.text).toBe('# Notes, day 2'), { timeout: 5_000 })
 
     expect(store.expected).toEqual([{ key: 'notes.md', expected: 'v-old', found: 'v-new' }])
+  })
+
+  it('ends a pack download that stops sending bytes, and the retry restores the files', async () => {
+    const store = fakeStore()
+    store.files.set('reports/q3.md', { text: '# Q3 report', version: 'v-q3' })
+    store.files.set('reports/', { text: '', version: 'v-reports' })
+    const first = await running(store)
+    await first.post('/restore', { files: [
+      { path: 'reports', size: 0, mode: 0o755, kind: 'dir', version: 'v-reports' },
+      { path: 'reports/q3.md', size: 11, mode: 0o600, kind: 'file', version: 'v-q3' },
+    ] })
+    await first.post('/launch')
+    await writeFile(join(root, 'notes.md'), '# Notes')
+    await vi.waitFor(() => expect(store.files.get('notes.md')?.text).toBe('# Notes'), { timeout: 5_000 })
+    service!.stop('SIGTERM')
+    await vi.waitFor(() => expect(first.exits).toEqual([0]), { timeout: 10_000 })
+    const { generation } = store.seals[0]
+
+    let packReads = 0
+    const stalling = { ...store, fetch: async (input: string, init?: Parameters<typeof store.fetch>[1]) => {
+      if (new URL(input).pathname === `/pack/${generation}.tar.zst` && ++packReads === 1) {
+        const bytes = store.packs.get(`${generation}.tar.zst`)!
+        // Half of the pack arrives, then the connection goes quiet without closing.
+        return new Response(new ReadableStream({ start(controller) { controller.enqueue(bytes.slice(0, bytes.length >> 1)) } }))
+      }
+      return store.fetch(input, init)
+    } }
+    const next = await nextContainer(stalling, undefined, 20, 300)
+    const restored = await next.post('/restore-pack', { generation, changed: [], files: [], cold: [] })
+
+    expect(await restored.json()).toEqual({
+      summary: 'unpacked 3 entries; restored 0 from the store; kept 0 in the store',
+      firstError: expect.stringContaining('no bytes of the pack arrived for 300 ms'),
+    })
+    expect(packReads).toBe(2)
+    expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# Notes')
   })
 
   it('packs only what the agent object keeps on the disk, takes the changed paths from the store, and leaves in it what the object names cold', async () => {

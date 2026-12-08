@@ -87,10 +87,17 @@ const WORKSPACE = 'workspace.internal'
 // The container's requests for one saved entry: under the files, or held until it has exited.
 const SAVED = /^\/(files|held)\/(.+)$/
 const BYTE_RANGE = /^bytes=(\d+)-(\d+)$/
-// On a start the container copies files to its disk up to this many bytes, and leaves the rest in
-// R2 until the agent uses them (container/cold-files.mjs). Of the instance's 16 GB disk about
-// 13 GiB is free: the rest is room for what a session writes.
-const DISK_BUDGET_BYTES = 6 * 1024 ** 3
+// On a start the container copies files to its disk for about this long, and leaves the rest in R2
+// until the agent uses them (container/cold-files.mjs). A deployment picks another time with
+// RESTORE_BUDGET_MS, up to the most a start should spend on it.
+const DEFAULT_RESTORE_BUDGET_MS = 2_000
+const MAX_RESTORE_BUDGET_MS = 3_000
+// What a start from the pack spends per file, measured in an agent container (2026-12-07): with the
+// download in parts, a 300 MiB pack restored at 112 to 166 MiB a second, held back by unpacking and
+// writing, not the download; files unpack at about 7,500 a second. A file counts at its own size, not
+// its packed size: text packs smaller, so it costs less than this.
+const RESTORE_BYTES_PER_SECOND = 100 * 1024 ** 2
+const RESTORE_FILES_PER_SECOND = 7_500
 // What the agent reads when it starts: its settings, skills, memory and session records (.claude),
 // its dashboards (artifacts), and the files named here. A start copies these before any other
 // file, so that it reads none of them over the network.
@@ -123,21 +130,31 @@ const FIRST_IDLE_CHECK_MS = 60_000
 // A failed idle check is tried again after a wait that doubles up to this.
 const IDLE_CHECK_RETRY_MAX_MS = 15 * 60_000
 
+/** The time a start may spend copying files, from a deployment's RESTORE_BUDGET_MS. */
+export function restoreBudgetMs(value: string | undefined): number {
+  const ms = Number(value?.trim() || NaN)
+  return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, MAX_RESTORE_BUDGET_MS) : DEFAULT_RESTORE_BUDGET_MS
+}
+
+/** How long a start takes to copy `file` to its disk, in ms. */
+const restoreCostMs = (file: WorkspaceFile) => (file.size / RESTORE_BYTES_PER_SECOND + 1 / RESTORE_FILES_PER_SECOND) * 1000
+
 /**
  * The files a start leaves in R2 (its cold files). The container copies the others to its disk:
- * first the files the agent reads at its start, then the smallest first, while they fit `budget`
- * bytes. The disk holds the same number of bytes whichever files are picked, so the smallest leave
- * the fewest files that are read over the network later.
+ * first the files the agent reads at its start, then the smallest first, while copying them fits
+ * `budgetMs`. Smallest first keeps the most files on the disk for the time, so the fewest are read
+ * over the network later.
  */
-export function coldFiles(files: WorkspaceFile[], budget = DISK_BUDGET_BYTES): WorkspaceFile[] {
+export function coldFiles(files: WorkspaceFile[], budgetMs = DEFAULT_RESTORE_BUDGET_MS): WorkspaceFile[] {
   const cold: WorkspaceFile[] = []
-  let used = 0
+  let spentMs = 0
   const copyOrder = files
     .filter((file) => (file.kind ?? 'file') === 'file')
     .sort((a, b) => Number(readAtStart(b.path)) - Number(readAtStart(a.path)) || a.size - b.size)
   for (const file of copyOrder) {
-    if (used + file.size > budget) cold.push(file)
-    else used += file.size
+    const costMs = restoreCostMs(file)
+    if (spentMs + costMs > budgetMs) cold.push(file)
+    else spentMs += costMs
   }
   return cold
 }
@@ -172,14 +189,20 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
     return new Response(null, { status: 204 })
   }
   if (pack && request.method === 'GET') {
-    const object = await workspace.packBytes(pack[1])
-    return object ? new Response(object.body) : new Response(null, { status: 404 })
+    // A range with both ends: the container downloads a large pack in parts, several at once.
+    const range = BYTE_RANGE.exec(request.headers.get('range') ?? '')
+    const start = range ? Number(range[1]) : 0
+    const object = await workspace.packBytes(pack[1], range ? { offset: start, length: Number(range[2]) - start + 1 } : undefined)
+    if (!object) return new Response(null, { status: 404 })
+    if (!range) return new Response(object.body)
+    const end = Math.min(Number(range[2]), object.size - 1)
+    return new Response(object.body, { status: 206, headers: { 'content-range': `bytes ${start}-${end}/${object.size}` } })
   }
   if (pathname === '/pack/plan' && request.method === 'POST') {
     // The pack holds what the next start keeps on its disk: the same pick as a start's.
     const plan = workspacePackPlanSchema.safeParse(await request.json().catch(() => null))
     if (!plan.success) return new Response('malformed files', { status: 400 })
-    return Response.json({ cold: coldFiles(plan.data.files.map((file) => ({ ...file, mode: 0o644, kind: 'file' as const }))).map((file) => file.path) })
+    return Response.json({ cold: coldFiles(plan.data.files.map((file) => ({ ...file, mode: 0o644, kind: 'file' as const })), restoreBudgetMs(env.RESTORE_BUDGET_MS)).map((file) => file.path) })
   }
   if (pathname === '/pack/seal' && request.method === 'POST') {
     const seal = workspacePackSealSchema.safeParse(await request.json().catch(() => null))
@@ -911,7 +934,7 @@ export class AgentDurableObject extends DurableObject<Env> {
     const kept = entries.flatMap((entry) => (entry.kind === 'file' && !changed(entry.path)
       ? [{ path: entry.path, size: entry.size, mode: entry.mode ?? 0o644, kind: 'file' as const }]
       : []))
-    return coldFiles([...kept, ...changedFiles]).map((file) => file.path)
+    return coldFiles([...kept, ...changedFiles], restoreBudgetMs(this.env.RESTORE_BUDGET_MS)).map((file) => file.path)
   }
 
   private async restoreFileByFile(): Promise<void> {
@@ -922,7 +945,7 @@ export class AgentDurableObject extends DurableObject<Env> {
     const files = await this.workspace.list((await listing.json()) as ListedObject[])
     if (files.length === 0) return
     // The files the container will keep only in R2, and read there when the agent uses them.
-    const cold = coldFiles(files)
+    const cold = coldFiles(files, restoreBudgetMs(this.env.RESTORE_BUDGET_MS))
     const response = await this.containerFetch(new Request('http://container/restore', { method: 'POST', body: JSON.stringify({ files, cold: cold.map((file) => file.path) }) }), WORKSPACE_SERVER_PORT)
     if (!response.ok) throw new Error(`Workspace restore failed: ${await response.text()}`)
   }

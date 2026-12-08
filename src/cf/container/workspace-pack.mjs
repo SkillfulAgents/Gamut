@@ -7,11 +7,14 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Readable, Transform } from 'node:stream'
+import { Readable, Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 
 const ZSTD_LEVEL = 3
+// A pack download that sends no bytes for this long is ended. A connection cut on the way can leave
+// the reader waiting for minutes (fetch's own body timeout), and the retry waits behind it.
+export const PACK_STALL_MS = 30_000
 
 /**
  * What a pack can hold, from the saved entries of a container that saved everything: each entry with
@@ -66,11 +69,80 @@ export function packStream(workspace, paths) {
   return { stream, done }
 }
 
+// A pack is downloaded in parts of this size, this many at a time. One connection carries about 30
+// to 60 MiB/s, and 16 parts at once about 130 to 180 MiB/s, about as fast as the unpack writes
+// (measured in a prod container, 2026-12-07). At most this many parts are held: 128 MiB.
+export const PACK_PART_BYTES = 8 * 1024 ** 2
+export const PACK_PARTS_AT_ONCE = 16
+
+/**
+ * The pack at `url` as one stream of its bytes in order, downloaded with `fetch` in parts of
+ * `partBytes`, `atOnce` at a time. A store that answers the first part with the whole pack (no
+ * ranges) is streamed as it is. Cancelling the stream stops the parts still downloading.
+ */
+export function packDownload(url, fetch, { partBytes = PACK_PART_BYTES, atOnce = PACK_PARTS_AT_ONCE } = {}) {
+  const stop = new AbortController()
+  const get = async (start, end) => {
+    const response = await fetch(url, { headers: { range: `bytes=${start}-${end}` }, signal: stop.signal })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new Error(`reading the pack: ${response.status}`)
+    }
+    return response
+  }
+  // The parts asked for and not yet given, in order; the whole pack's body when the store has no ranges.
+  const downloading = []
+  let whole = null
+  let next = 0
+  let total = 0
+  const more = () => {
+    while (downloading.length < atOnce && next < total) {
+      const start = next
+      next += partBytes
+      const part = get(start, Math.min(start + partBytes, total) - 1).then((response) => response.arrayBuffer())
+      // Given in order below; one that fails while the ones before it are read is not left unhandled.
+      part.catch(() => {})
+      downloading.push(part)
+    }
+  }
+  return new ReadableStream({
+    async start() {
+      const first = await get(0, partBytes - 1)
+      if (first.status !== 206) {
+        whole = first.body.getReader()
+        return
+      }
+      total = Number(/\/(\d+)$/.exec(first.headers.get('content-range') ?? '')?.[1])
+      if (!Number.isFinite(total)) throw new Error('reading the pack: the store gave no size')
+      next = partBytes
+      downloading.push(first.arrayBuffer())
+      more()
+    },
+    async pull(controller) {
+      if (whole) {
+        const { done, value } = await whole.read()
+        if (done) controller.close()
+        else controller.enqueue(value)
+        return
+      }
+      if (!downloading.length) return controller.close()
+      const part = await downloading.shift()
+      more()
+      controller.enqueue(new Uint8Array(part))
+    },
+    // Called also while a part is awaited: the downloads stop at once, and so does a whole pack's body.
+    cancel(reason) {
+      stop.abort(reason)
+      whole?.cancel(reason).catch(() => {})
+    },
+  }, { highWaterMark: 0 })
+}
+
 /**
  * Unpacks a tar.zst `body` (a web stream) into `workspace`, with the modes and times it holds,
  * leaving out `skip` and everything under each of those paths.
  */
-export async function unpack(body, workspace, skip) {
+export async function unpack(body, workspace, skip, stallMs = PACK_STALL_MS) {
   const args = ['-x', '-f', '-', '-C', workspace, '-p', '--no-same-owner']
   let list = null
   if (skip.length > 0) {
@@ -92,14 +164,50 @@ export async function unpack(body, workspace, skip) {
       tar.on('close', resolve)
     })
     let received = 0
+    let stall = null
     const counting = new Transform({
       transform(chunk, _encoding, done) {
         received += chunk.length
+        stall.refresh()
         done(null, chunk)
+      },
+      flush(done) {
+        clearTimeout(stall)
+        done()
+      },
+      destroy(error, done) {
+        clearTimeout(stall)
+        done(error)
+      },
+    })
+    stall = setTimeout(() => counting.destroy(new Error(`no bytes of the pack arrived for ${stallMs} ms`)), stallMs)
+    // tar stops at the archive's end marker and closes its input while the zeros padding the pack after it
+    // may still be arriving. Once tar has ended with 0, the rest is read and dropped, so the unpack still
+    // waits for the whole download and fails when the download fails.
+    let tarEnded = false
+    tar.stdin.on('error', () => {})
+    const toTar = new Writable({
+      write(chunk, _encoding, done) {
+        if (tarEnded) return done()
+        tar.stdin.write(chunk, (error) => {
+          if (error?.code !== 'EPIPE') return done(error)
+          exited.then((code) => {
+            tarEnded = code === 0
+            done(tarEnded ? null : error)
+          }, done)
+        })
+      },
+      final(done) {
+        if (!tarEnded) tar.stdin.end()
+        done()
+      },
+      destroy(error, done) {
+        tar.stdin.destroy()
+        done(error)
       },
     })
     try {
-      await pipeline(Readable.fromWeb(body), counting, zlib.createZstdDecompress(), tar.stdin)
+      await pipeline(Readable.fromWeb(body), counting, zlib.createZstdDecompress(), toTar)
     } catch (error) {
       // The pipeline says only that a stream closed early; tar's exit says whether tar or the download stopped.
       const code = await exited

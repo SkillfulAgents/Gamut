@@ -61,6 +61,8 @@ export interface Env {
   CONTAINER_SNAPSHOT?: string
   /** The instance type of each agent's container; unset: the one cloudflare-agent.ts names. */
   AGENT_INSTANCE_TYPE?: string
+  /** How long, in ms, a start may spend copying an agent's files to its disk (at most 3000); unset: 2000 (cloudflare-agent.ts coldFiles). */
+  RESTORE_BUDGET_MS?: string
   /** The settings a new org starts from, as JSON: its deployment's choice (seed-settings.ts). */
   SEED_SETTINGS?: string
   /** The secret the deploy step sends: a Worker secret. Without it the deploy step is refused, and the first API request of each isolate runs the step. */

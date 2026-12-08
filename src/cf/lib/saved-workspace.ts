@@ -111,8 +111,9 @@ export class SavedWorkspace {
     await this.putInParts(this.packs + name, body)
   }
 
-  packBytes(name: string): Promise<{ body: ReadableStream<Uint8Array> } | null> {
-    return this.bucket.get(this.packs + name)
+  /** A pack or manifest, or with `range` part of it; `size` is the whole object's. */
+  packBytes(name: string, range?: { offset: number; length: number }): Promise<{ body: ReadableStream<Uint8Array>; size: number } | null> {
+    return this.bucket.get(this.packs + name, range ? { range } : undefined)
   }
 
   /** Removes every pack and manifest but those of `keep`. */
