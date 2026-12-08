@@ -2,6 +2,7 @@ import { createElement, useContext, useMemo, useState, type ReactNode } from 're
 import ReactMarkdown, { type Components, type Options as ReactMarkdownOptions } from 'react-markdown'
 import { REMARK_PLUGINS } from '@renderer/lib/remark-plugins'
 import { createMarkdownUrlTransform, hasUrlScheme, markdownUrlTransform } from '@renderer/lib/markdown-url-transform'
+import { rehypePictureLayout } from '@renderer/lib/rehype-picture-layout'
 import { Link, type LinkProps } from '@tanstack/react-router'
 import { isAgentPageHref, settingsTabFromHref } from '@renderer/lib/in-app-link'
 import { DialogContext } from '@renderer/context/dialog-context'
@@ -42,13 +43,13 @@ function AgentFileLink({ children, href, filePath, agentSlug }: { children?: Rea
   )
 }
 
-// A reply's picture: with loading and failure states, and opening its file when it is one.
-function FramedImage({ src, alt, filePath, agentSlug }: { src: string; alt?: string; filePath?: string; agentSlug?: string }) {
+// A reply's picture, or a list item's thumbnail: with loading and failure states, and opening its file when it is one.
+function FramedImage({ src, alt, filePath, agentSlug, thumb }: { src: string; alt?: string; filePath?: string; agentSlug?: string; thumb: boolean }) {
   const opener = useAgentFileOpener()
   const open = opener && filePath && agentSlug ? () => opener.openFile(filePath, agentSlug) : undefined
   const name = alt?.trim() || filePath?.split('/').pop() || ''
   // Keyed by source, so a replaced screenshot loads afresh instead of keeping the old one's state.
-  return <LoadingImage key={src} src={src} isRef={!src.startsWith('data:')} alt={name} variant="reply" onOpen={open} />
+  return <LoadingImage key={src} src={src} isRef={!src.startsWith('data:')} alt={name} variant={thumb ? 'thumb' : 'reply'} onOpen={open} />
 }
 
 // target="_blank" is the only path that reaches the Electron shell opener.
@@ -112,9 +113,9 @@ export function Markdown({ children, components, rehypePlugins, imageAliases, ag
   // Kept apart from the aliases: new components would remount every picture and drop its loaded state.
   const merged = useMemo(() => {
     const given = components ? { ...DEFAULT_COMPONENTS, ...components } : DEFAULT_COMPONENTS
-    const img: Components['img'] = ({ src, alt }) =>
+    const img: Components['img'] = ({ src, alt, node }) =>
       typeof src === 'string' && src
-        ? <FramedImage src={src} alt={alt} filePath={agentFileLinks.get(src)} agentSlug={agentSlug} />
+        ? <FramedImage src={src} alt={alt} filePath={agentFileLinks.get(src)} agentSlug={agentSlug} thumb={node?.properties.dataLayout === 'thumb'} />
         : <img alt={alt} />
     const base = imageFrame ? { ...given, img } : given
     if (!agentSlug) return base
@@ -135,7 +136,7 @@ export function Markdown({ children, components, rehypePlugins, imageAliases, ag
     return imageAliases ? createMarkdownUrlTransform({ aliases: imageAliases }) : markdownUrlTransform
   }, [imageAliases, agentSlug, folder, agentFileLinks])
   return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={merged} urlTransform={urlTransform}>
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={imageFrame ? [rehypePictureLayout, ...(rehypePlugins ?? [])] : rehypePlugins} components={merged} urlTransform={urlTransform}>
       {children}
     </ReactMarkdown>
   )

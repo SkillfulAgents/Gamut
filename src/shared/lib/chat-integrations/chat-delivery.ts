@@ -5,7 +5,7 @@ import type { SessionActivity } from '../types/agent'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
 import { agents, readWorkspaceFile, WorkspaceFileError, workspaceBasename } from '../agent-actor'
 import { MAX_FILE_DOWNLOAD_SIZE } from './chat-input'
-import { NoImageError, segments, type ChatSegment, type VisualSegment } from './chat-visuals'
+import { NoImageError, segments, segmentsSource, type ChatSegment, type VisualSegment } from './chat-visuals'
 import { getToolDefinition, getToolPresentation } from '@shared/lib/tools/registry'
 import { formatToolName } from '@shared/lib/tools/types'
 import { requestCardFromRegistry } from './request-card'
@@ -553,7 +553,7 @@ export async function finalizeStreaming(managed: ManagedConnector): Promise<void
   if (!undelivered.length) return
   // The chat was unreachable. Put what did not arrive back in front of anything
   // streamed since, so the next finalize retries it, and re-throw so callers log it.
-  const restored = undelivered.map((segment) => segment.source).join('')
+  const restored = segmentsSource(undelivered)
   managed.streamingState = {
     currentMessageId: draftId ?? managed.streamingState.currentMessageId,
     accumulatedText: restored + managed.streamingState.accumulatedText,
@@ -569,7 +569,7 @@ export class UndeliveredMessageError extends Error {
   constructor(undelivered: ChatSegment[], cause: unknown) {
     super('Message not fully sent', { cause })
     this.name = 'UndeliveredMessageError'
-    this.undeliveredText = undelivered.map((segment) => segment.source).join('').trim()
+    this.undeliveredText = segmentsSource(undelivered).trim()
   }
 }
 
@@ -598,7 +598,7 @@ export async function deliverMarkdown(
     try {
       if (Date.now() >= deadline) {
         // Out of time: the rest goes out as one text, any visual in it as its source.
-        const rest = all.slice(index).map(({ source }) => source).join('')
+        const rest = segmentsSource(all.slice(index))
         if (rest.trim()) rememberId(await sendText(connector, chatId, rest, draftId, { alsoSendToChannel, turn, proactive }))
         return { messageId, undelivered: [] }
       }

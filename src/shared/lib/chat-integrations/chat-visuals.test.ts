@@ -6,7 +6,7 @@ vi.mock('../agent-actor', async (importOriginal) => ({
   agents: { require: () => ({ container: { status: async () => ({ status: 'running' }), fetch: fetchMock } }) },
 }))
 
-const { segments, NoImageError } = await import('./chat-visuals')
+const { segments, segmentsSource, NoImageError } = await import('./chat-visuals')
 
 const shape = (text: string, settledOnly: boolean) => {
   const split = segments(text, { settledOnly })
@@ -66,7 +66,9 @@ describe('segments', () => {
     for (const text of [
       '**See ![a](/workspace/a.png) here**',
       '[See ![a](/workspace/a.png)](https://example.com)',
+      '- one ![a](/workspace/a.png)\n- three',
       '- one\n- ![a](/workspace/a.png)\n- three',
+      '- one\n  - ![a](/workspace/a.png)',
       '> ![a](/workspace/a.png)',
       '# Title ![a](/workspace/a.png)',
       '[![a](/workspace/a.png)][docs]',
@@ -115,6 +117,17 @@ describe('segments', () => {
       { kind: 'text', source: 'Here:\n' },
       { kind: 'visual', source: '```mermaid\nA --> B\n```' },
     ])
+  })
+
+  it("sends a list item's thumbnail after its list, which stays one message, and rejoins it as a picture for a retry", () => {
+    const text = '- ![a](/workspace/a.png) **A** - one\n- **B** - two\n\nNext'
+    expect(shape(text, false).segments).toEqual([
+      { kind: 'text', source: '-  **A** - one\n- **B** - two' },
+      { kind: 'visual', source: '![a](/workspace/a.png)' },
+      { kind: 'text', source: '\n\nNext' },
+    ])
+    expect(segmentsSource(segments(text, { settledOnly: false }).segments)).toBe('-  **A** - one\n- **B** - two\n\n![a](/workspace/a.png)\n\nNext')
+    expect(shape('- ![a](/workspace/a.png) ![b](/workspace/b.png) **A**', false).segments.map(({ kind }) => kind)).toEqual(['text', 'visual', 'visual'])
   })
 
   it('splits two images in a row', () => {
