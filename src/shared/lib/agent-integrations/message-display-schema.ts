@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 /**
- * Display metadata for a message an integration delivered into an agent session.
+ * Display metadata for a message the host received or sent through an integration.
  *
  * The host stores it beside the transcript, keyed by the message uuid; the text
  * the agent received is never changed. Only the host writes it, so a card can
@@ -119,6 +119,8 @@ export const integrationMessagePresentationSchema = z.object({
 
 export const integrationMessageDisplaySchema = integrationMessagePresentationSchema.extend({
   version: z.literal(INTEGRATION_MESSAGE_DISPLAY_VERSION),
+  /** The host marks a sent receipt; existing provider input cards have no direction field. */
+  direction: z.literal('sent').optional(),
   integration: z.object({
     id: z.string().min(1).max(200),
     /** Name when the message arrived; kept after a rename or deletion. */

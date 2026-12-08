@@ -6,6 +6,7 @@ import type { AppDatabase } from '../db/drivers/types'
 import { createTestDatabase, type TestDatabase } from '../db/testing/create-test-database'
 import type { IntegrationMessageDisplay } from '../agent-integrations/message-display-schema'
 import type { TransformedItem, TransformedMessage } from '../utils/message-transform'
+import type { ApiOutboundChatMessage } from '../types/api'
 
 let testDb: AppDatabase
 let handle: TestDatabase
@@ -23,6 +24,8 @@ import {
   recordIntegrationMessage,
 } from './agent-integration-message-service'
 import { annotateMessageAuthors } from './message-author-annotation-service'
+import { createAgentIntegration } from './agent-integration-service'
+import { archiveAgentIntegrationSession, createAgentIntegrationSession } from './agent-integration-session-service'
 import { captureException } from '@shared/lib/error-reporting'
 
 const AGENT = 'agent-a'
@@ -41,6 +44,10 @@ function display(text: string, overrides: Partial<IntegrationMessageDisplay> = {
 
 function user(id: string, text: string, extra: Partial<TransformedMessage> = {}): TransformedMessage {
   return { id, type: 'user', content: { text }, toolCalls: [], createdAt: new Date('2026-09-22T10:00:00Z'), ...extra }
+}
+
+function receipt(id: string, forked = false): ApiOutboundChatMessage {
+  return { id, type: 'outbound_chat_message', content: { text: 'Scheduled report' }, forked, createdAt: new Date() }
 }
 
 async function record(id: string, text: string, overrides: { sessionId?: string; agentSlug?: string; display?: IntegrationMessageDisplay } = {}) {
@@ -92,6 +99,34 @@ describe('agent-integration-message-service', () => {
     await annotateIntegrationMessages(AGENT, SESSION, [spoof])
 
     expect(spoof.integration).toBeUndefined()
+  })
+
+  it('uses a sent snapshot without a live installation, including in a fork', async () => {
+    const saved = display('', { direction: 'sent', event: { type: 'sent', label: 'Sent by agent' } })
+    await record('receipt', '', { display: saved })
+    const message = receipt('receipt', true)
+    await annotateIntegrationMessages(AGENT, SESSION, [message])
+    expect(message.integration).toEqual(saved)
+    expect(message.content.text).toBe('Scheduled report')
+  })
+
+  it('recovers old receipts from this agent’s archived chat mapping, excluding inherited history', async () => {
+    const integrationId = await createAgentIntegration({ agentSlug: AGENT, provider: 'telegram', name: 'Reports', config: { botToken: 'test-token' } })
+    const mappingId = await createAgentIntegrationSession({ integrationId, sessionId: SESSION, externalChatId: '-12345', displayName: 'Operations' })
+    await archiveAgentIntegrationSession(mappingId)
+    const first = receipt('daily')
+    const second = receipt('weekly')
+    const inherited = receipt('before-fork', true)
+    const otherAgent = receipt('weekly')
+    await annotateIntegrationMessages(AGENT, SESSION, [first, second, inherited])
+    await annotateIntegrationMessages('another-agent', SESSION, [otherAgent])
+    expect(first.integration).toMatchObject({
+      event: { type: 'sent' }, integration: { id: integrationId, provider: 'telegram' },
+      source: { kind: 'group', title: 'Operations' },
+    })
+    expect(second.integration).toEqual(first.integration)
+    expect(inherited.integration).toBeUndefined()
+    expect(otherAgent.integration).toBeUndefined()
   })
 
   it('joins a message queued mid-turn by the uuid it was sent with, which the CLI keeps', async () => {

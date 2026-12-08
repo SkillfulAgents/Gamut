@@ -584,6 +584,8 @@ describe('createAgentRegistry', () => {
       const store = expect.objectContaining({ slug: 'a', files: actor.files })
       await actor.messages.appendAssistant('s1', 'delivered elsewhere')
       expect(fake.appendAssistantEntry).toHaveBeenCalledWith(store, 's1', 'delivered elsewhere')
+      await actor.messages.appendAssistant('s1', 'sent to chat', 'message-1')
+      expect(fake.appendAssistantEntry).toHaveBeenCalledWith(store, 's1', 'sent to chat', 'message-1')
       await actor.sessions.recordActivity('s1')
       expect(fake.recordSessionActivity).toHaveBeenCalledWith(store, 's1')
       await actor.sessions.recordActivity('s1', 1234)

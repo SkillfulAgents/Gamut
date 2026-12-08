@@ -14,6 +14,7 @@ import { openMediaBlob, type MediaRef } from '@shared/lib/services/session-media
 import { buildWorkflowTree } from '@shared/lib/workflows/workflow-tree'
 import type { WorkflowTree } from '@shared/lib/workflows/workflow-schemas'
 import { isQueuedUserPrompt, type JsonlEntry } from '@shared/lib/types/agent'
+import { outboundChatBody } from '@shared/lib/utils/outbound-chat-message'
 import { captureException } from '@shared/lib/error-reporting'
 import { chunksOf, isAbsentFile, readJsonl, streamJsonl, streamLines } from './jsonl-files'
 import { sessionDirPath, sessionFilePath, transcriptPath, type SessionStore } from './session-store'
@@ -265,11 +266,12 @@ async function copiedEntryUuids(store: SessionStore, sourceSessionId: string, ta
   return uuids
 }
 
-/** Each user message of a forked transcript: its uuid in the fork and the one it had in the source. */
+/** The source and fork uuids of entries that can have an author row, including outbound receipts. */
 export async function forkedUserUuids(store: SessionStore, sessionId: string): Promise<Array<{ newUuid: string; oldUuid: string }>> {
   const pairs: Array<{ newUuid: string; oldUuid: string }> = []
   for await (const raw of streamJsonl<JsonlEntry>(store.files, transcriptPath(store, sessionId))) {
-    if (!raw || (raw.type !== 'user' && !isQueuedUserPrompt(raw))) continue
+    if (!raw) continue
+    if (raw.type !== 'user' && !isQueuedUserPrompt(raw) && !(raw.type === 'assistant' && outboundChatBody(raw) !== null)) continue
     const parsed = forkedEntrySchema.safeParse(raw)
     if (!parsed.success) continue
     // The SDK re-keys the attachment line, but preserves its queue ID on every fork.

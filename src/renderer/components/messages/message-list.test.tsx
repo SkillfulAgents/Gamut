@@ -289,6 +289,30 @@ describe('MessageList', () => {
     expect(screen.getByText('Hello!')).toBeInTheDocument()
   })
 
+  it('shows outbound reports beside the completed conversation, with the time each was sent', () => {
+    const originalTurn = [
+      createUserMessage({ content: { text: 'Check the report' } }),
+      createAssistantMessage({ content: { text: 'Checking' } }),
+      createAssistantMessage({ content: { text: 'Review complete' } }),
+    ]
+    mockMessagesData.data = originalTurn
+    const { rerender } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+    const sentAt = new Date('2026-12-07T14:30:50.814Z')
+    mockMessagesData.data = [
+      ...originalTurn,
+      createUserMessage({ content: { text: '[SYSTEM] Internal bookkeeping' } }),
+      { type: 'outbound_chat_message', id: 'digest', content: { text: '**Weekly digest**\nAll clear.' }, createdAt: sentAt },
+    ]
+    rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+    const sent = screen.getByText('Sent to chat').closest('[data-message-id="digest"]')
+    expect(sent).toHaveTextContent('Weekly digest')
+    expect(sent).toHaveTextContent('All clear.')
+    expect(sent?.querySelector('time')).toHaveAttribute('datetime', sentAt.toISOString())
+    expect(screen.getByText('Review complete')).toBeVisible()
+    expect(screen.queryByText(/Internal bookkeeping/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Checking')).not.toBeInTheDocument()
+  })
+
   it.each(['connected-accounts', 'remote-mcps'] as const)('replaces the adjacent interrupt badge with a %s notice when it arrives', (kind) => {
     const interrupted = [
       createUserMessage({ content: { text: 'Read the shared connection' } }),

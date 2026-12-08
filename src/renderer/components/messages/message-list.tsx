@@ -23,6 +23,7 @@ import { CompactBoundaryItem } from './compact-boundary-item'
 import { MemoryRecallItem } from './memory-recall-item'
 import { MonitorEventItem } from './monitor-event-item'
 import { InformationalItem } from './informational-item'
+import { OutboundChatMessage } from './outbound-chat-message'
 import { ForkBoundaryItem, forkBoundaryIndex } from './fork-boundary'
 import { MessageErrorBoundary } from './message-error-boundary'
 import { ArrowDown, ChevronRight, FileX2, Loader2, WifiOff } from 'lucide-react'
@@ -1126,6 +1127,12 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
               renderedItem = <InformationalItem item={item as ApiInformational} agentSlug={agentSlug} />
             } else if (item.type === 'monitor_event') {
               renderedItem = <MonitorEventItem item={item as ApiMonitorEvent} />
+            } else if (item.type === 'outbound_chat_message') {
+              renderedItem = (
+                <MessageErrorBoundary kind="message" raw={item} itemId={item.id}>
+                  <OutboundChatMessage item={item} agentSlug={agentSlug} />
+                </MessageErrorBoundary>
+              )
             } else {
               const message = item as ApiMessage
               // Collapsed answer shapes are memoized with the turn grouping so

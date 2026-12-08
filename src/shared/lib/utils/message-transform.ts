@@ -9,7 +9,8 @@ import { ContentBlock, JsonlMessageEntry, JsonlSystemEntry } from '@shared/lib/t
 import type { ProviderErrorPresentation } from '@shared/lib/llm-provider/error-presentation'
 import type { IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
 import { subagentReport } from './subagent-report'
-import type { ApiAgent, ApiToolCall } from '@shared/lib/types/api'
+import type { ApiAgent, ApiOutboundChatMessage, ApiToolCall } from '@shared/lib/types/api'
+import { outboundChatBody } from './outbound-chat-message'
 import { makeThinkingBlockId } from '@shared/lib/utils/thinking-block-id'
 import { isSyntheticPlaceholderMessage } from '@shared/lib/utils/synthetic-message'
 import { parseMonitorNotification, type MonitorNotification } from '@shared/lib/utils/monitor-notifications'
@@ -134,6 +135,7 @@ export type TransformedItem =
   | TransformedMemoryRecall
   | TransformedInformational
   | TransformedMonitorEvent
+  | ApiOutboundChatMessage
 
 /**
  * Parse a user message that may contain SDK-injected slash command XML tags.
@@ -598,6 +600,18 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
           ...(entry.forkedFrom && { forked: true }),
         })
       }
+      continue
+    }
+
+    const sentText = outboundChatBody(entry)
+    if (sentText !== null) {
+      result.push({
+        id: entry.uuid,
+        type: 'outbound_chat_message',
+        content: { text: sentText },
+        createdAt: new Date(entry.timestamp),
+        ...(entry.forkedFrom && { forked: true }),
+      })
       continue
     }
 

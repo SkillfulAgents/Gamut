@@ -537,7 +537,7 @@ function createMessageOps(
       sessionService.findLastSessionEntry(store, sessionId, matchesTranscriptQuery(query), options),
     remove: (sessionId, messageUuid) => sessionService.removeMessage(store, sessionId, messageUuid),
     removeToolCall: (sessionId, toolCallId) => sessionService.removeToolCall(store, sessionId, toolCallId),
-    appendAssistant: (sessionId, text) => appendAssistantEntry(store, sessionId, text),
+    appendAssistant: (...args) => appendAssistantEntry(store, ...args),
     forkedUserUuids: (sessionId) => transcripts.forkedUserUuids(store, sessionId),
     rawLog: (sessionId) => transcripts.openRawLog(store, sessionId),
     media: (...args) => transcripts.openMedia(store, ...args),
