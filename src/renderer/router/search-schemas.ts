@@ -163,6 +163,7 @@ export const SETTINGS_TABS = [
   'computer-use',
   'account-provider',
   'voice',
+  'decision',
   'skillsets',
   'analytics',
   'audit-log',

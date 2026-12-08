@@ -1699,3 +1699,15 @@ describe('globalInstructions', () => {
     warn.mockRestore()
   })
 })
+
+describe('decision', () => {
+  it('loads a known provider', async () => {
+    await storeSettings(JSON.stringify({ decision: { provider: 'openai' } }))
+    expect((await getSettings()).decision).toEqual({ provider: 'openai' })
+  })
+
+  it('reads an unknown provider from a newer version as unset', async () => {
+    await storeSettings(JSON.stringify({ decision: { provider: 'some-future-provider' } }))
+    expect((await getSettings()).decision).toBeUndefined()
+  })
+})
