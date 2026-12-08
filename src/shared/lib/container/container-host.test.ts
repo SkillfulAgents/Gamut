@@ -636,7 +636,7 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     expect(runtime.isStale()).toBe(true)
   })
 
-  it('asks again only a sync that got no answer', async () => {
+  it('asks again only a sync that never reached the container', async () => {
     mockListVolumes.mockResolvedValueOnce({ volumes: [{ volumeId: 'm1', name: 'a' }], notMounted: [] })
     mockHealth.mockResolvedValueOnce({ status: 'ok', volumes: ['m1'] })
     const runtime = agents.runtime('test-agent')
@@ -646,12 +646,22 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     mockListVolumes.mockResolvedValue({ volumes: [{ volumeId: 'm1', name: 'a' }], notMounted: [] })
     let dropped = false
     mockVolumeStop.mockImplementation(async (path: string) => {
-      if (path === '/volumes/sync' && !dropped) { dropped = true; throw new Error('socket hang up') }
+      if (path === '/volumes/sync' && !dropped) { dropped = true; throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) }) }
       return Response.json({ volumes: ['m1'] })
     })
     await runtime.syncDrives()
     expect(syncBodies()).toEqual([{ volumes: [{ volumeId: 'm1', name: 'a' }] }, { volumes: [{ volumeId: 'm1', name: 'a' }] }])
     expect(runtime.isStale()).toBe(false)
+
+    // One cut off or timed out may still be mounting, so it is not asked again.
+    mockVolumeStop.mockImplementation(async () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) }) })
+    await runtime.syncDrives()
+    expect(syncBodies()).toHaveLength(3)
+    mockVolumeStop.mockImplementation(async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError') })
+    await runtime.syncDrives()
+    expect(syncBodies()).toHaveLength(4)
+    expect(runtime.isStale()).toBe(true)
+    expect(mockFirstCopies).not.toHaveBeenCalled()
   })
 
   it('asks for a restart when a container found running still holds a drive the agent no longer has', async () => {

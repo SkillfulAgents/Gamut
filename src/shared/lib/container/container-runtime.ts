@@ -48,7 +48,8 @@ import { runsInAppSandbox } from '@shared/lib/facts/capabilities'
 import { getServerCapabilities, getServerFacts } from '@shared/lib/facts/server-facts'
 import { buildConnectedAccountsProjection, listAgentMcpConnections } from './connection-runtime-projections'
 import { recoverFromUnexpectedDeath } from './runtime-recovery'
-import { DriveSyncRefusedError, prepareVolumeStop, syncVolumes } from './volume-stop'
+import { prepareVolumeStop, syncVolumes } from './volume-stop'
+import { requestWasNotDispatched } from './message-dispatch-error'
 
 /**
  * Max age (in ms) of a cached 'running' status before ensureRunning re-verifies
@@ -502,8 +503,8 @@ export class ContainerRuntime {
         return lifecycle === this.lifecycle ? mounted : null
       } catch (error) {
         if (lifecycle !== this.lifecycle) return null
-        // Only a request that got no answer is asked again: an answer would be the same.
-        if (attempt < 2 && !(error instanceof DriveSyncRefusedError)) continue
+        // Only a request that never reached the container is asked again: an answer would be the same, and one cut off or timed out may still be mounting.
+        if (attempt < 2 && requestWasNotDispatched(error)) continue
         console.warn(`[ContainerRuntime] Could not change ${this.slug}'s drives live; it needs a restart:`, error)
         this.markStale()
         globalFeed.publish({ type: 'agent_updated', agentSlug: this.slug })
