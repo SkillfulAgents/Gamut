@@ -6,7 +6,7 @@ describe('driveProblemLine', () => {
   it.each<[NotMountedReason, string, boolean]>([
     ['ready after a restart', 'Notes is back. Restart the agent to mount it.', true],
     ['unreadable', "Notes didn't mount. Restart to try again.", true],
-    ['not accessible', "Notes can't be reached. Check its account or folder access, then restart.", false],
+    ['not accessible', 'Drive "Notes" isn\'t mounted because access was denied. Reconnect its account or share its folder again, then restart the agent.', false],
     ['not found', "Notes's folder no longer exists.", false],
     ['pick the folder again', "Choose Notes's folder again.", false],
     ['invalid name', 'Rename Notes to mount it.', false],
