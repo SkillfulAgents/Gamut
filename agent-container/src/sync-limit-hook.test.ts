@@ -13,12 +13,15 @@ const cached = (files: Record<string, number>) => new Map(Object.entries(files).
 
 beforeEach(() => {
   vi.resetAllMocks()
-  mounts.mountedDrives.mockReturnValue([{ name: 'repo', path: '/mounts/repo', readOnly: false, syncLimit: { bytes: 700_000, note: 'stays local.' } }])
 })
 
-it('adds no hooks without a drive that has a sync limit', () => {
+it('names a write on a drive mounted after the session started', async () => {
   mounts.mountedDrives.mockReturnValue([{ name: 'drive', path: '/mounts/drive', readOnly: false }])
-  expect(syncLimitHooks()).toEqual({ UserPromptSubmit: [], PostToolUse: [] })
+  const hooks = syncLimitHooks()
+  mounts.oversizedFiles.mockResolvedValue(cached({}))
+  await turnStarts(hooks)
+  mounts.oversizedFiles.mockResolvedValue(cached({ '/mounts/repo/big.png': 800 }))
+  expect(await afterTool(hooks)).toEqual({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: '"/mounts/repo/big.png" stays local.' } })
 })
 
 it('names a file written during the turn once, again only after another write, and never on a subagent result', async () => {

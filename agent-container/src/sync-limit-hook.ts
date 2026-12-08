@@ -1,5 +1,5 @@
 import type { HookCallbackMatcher } from '@anthropic-ai/claude-agent-sdk'
-import { mountedDrives, oversizedFiles } from './volume-mounts'
+import { oversizedFiles } from './volume-mounts'
 
 const WRITING_TOOLS = '^(Bash|Write|Edit|NotebookEdit|Task|Agent)$'
 
@@ -8,7 +8,7 @@ const WRITING_TOOLS = '^(Bash|Write|Edit|NotebookEdit|Task|Agent)$'
  * A subagent's or background job's writes are named on the next main-thread result.
  */
 export function syncLimitHooks(): { UserPromptSubmit: HookCallbackMatcher[]; PostToolUse: HookCallbackMatcher[] } {
-  if (!mountedDrives().some((drive) => drive.syncLimit)) return { UserPromptSubmit: [], PostToolUse: [] }
+  // Always on: a drive can be mounted while the session runs. Its cache starts empty, so everything in it is new.
   // By size: a read through the mount touches a cached copy's times, never its size. Null until a scan succeeds, and
   // the first success only records: files already there belong to earlier sessions.
   let seen: Map<string, number> | null = null
