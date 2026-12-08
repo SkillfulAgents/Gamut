@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Readable, Transform } from 'node:stream'
+import { Readable, Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import zlib from 'node:zlib'
 
@@ -181,15 +181,36 @@ export async function unpack(body, workspace, skip, stallMs = PACK_STALL_MS) {
       },
     })
     stall = setTimeout(() => counting.destroy(new Error(`no bytes of the pack arrived for ${stallMs} ms`)), stallMs)
+    // tar stops at the archive's end marker and closes its input while the zeros padding the pack after it
+    // may still be arriving. Once tar has ended with 0, the rest is read and dropped, so the unpack still
+    // waits for the whole download and fails when the download fails.
+    let tarEnded = false
+    tar.stdin.on('error', () => {})
+    const toTar = new Writable({
+      write(chunk, _encoding, done) {
+        if (tarEnded) return done()
+        tar.stdin.write(chunk, (error) => {
+          if (error?.code !== 'EPIPE') return done(error)
+          exited.then((code) => {
+            tarEnded = code === 0
+            done(tarEnded ? null : error)
+          }, done)
+        })
+      },
+      final(done) {
+        if (!tarEnded) tar.stdin.end()
+        done()
+      },
+      destroy(error, done) {
+        tar.stdin.destroy()
+        done(error)
+      },
+    })
     try {
-      await pipeline(Readable.fromWeb(body), counting, zlib.createZstdDecompress(), tar.stdin)
+      await pipeline(Readable.fromWeb(body), counting, zlib.createZstdDecompress(), toTar)
     } catch (error) {
       // The pipeline says only that a stream closed early; tar's exit says whether tar or the download stopped.
       const code = await exited
-      // tar stops at the archive's end marker and closes its input while the zeros padding the pack after
-      // it may still be arriving: the pipeline then fails, but the archive was read whole. A pack cut
-      // between two entries also ends tar with 0; restoreFromPack then finds the entries missing.
-      if (code === 0) return
       throw new Error(`unpacking stopped after ${received} bytes of the pack (${error.message}); tar exited with ${code}${stderr ? `: ${stderr.slice(0, 500)}` : ''}`, { cause: error })
     }
     const code = await exited

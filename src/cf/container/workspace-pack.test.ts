@@ -96,4 +96,23 @@ describe('unpack', () => {
 
     await expect(unpack(new Response(pack).body, out, [])).rejects.toThrow(/tar exited with [1-9]/)
   })
+  it('fails when the download fails between two entries, though tar ends with 0 at that point', async () => {
+    const src = mkdtempSync(join(tmpdir(), 'pack-src-'))
+    writeFileSync(join(src, 'notes.md'), '# Notes')
+    spawnSync('ln', ['-s', 'notes.md', join(src, 'zz-latest.md')])
+    const first = spawnSync('tar', ['-c', '-f', '-', '-b', '1', '-C', src, '--format=posix', 'notes.md']).stdout
+    const both = spawnSync('tar', ['-c', '-f', '-', '-b', '1', '-C', src, '--format=posix', 'notes.md', 'zz-latest.md']).stdout
+    // The download breaks right after notes.md, before the symlink's entry: tar sees a clean end.
+    const sent = zstdCompressSync(both.subarray(0, first.length - 1024))
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(sent)
+        // After tar has read all it was sent and waits for more.
+        setTimeout(() => controller.error(new Error('part 2 of the pack failed')), 300)
+      },
+    })
+    const out = mkdtempSync(join(tmpdir(), 'pack-out-'))
+
+    await expect(unpack(body, out, [])).rejects.toThrow(/part 2 of the pack failed/)
+  })
 })
