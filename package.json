@@ -217,7 +217,7 @@
     "markdown-it": "^14.3.3",
     "monaco-editor": "0.55.1",
     "p-limit": "^3.1.0",
-    "postal-mime": "^4.0.6",
+    "postal-mime": "^4.0.8",
     "postcss": "^8.5.23",
     "prosemirror-commands": "^1.7.2",
     "prosemirror-history": "^1.5.1",
