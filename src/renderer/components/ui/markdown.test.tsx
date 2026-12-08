@@ -126,6 +126,71 @@ describe('Markdown', () => {
     expect(screen.getByRole('status').textContent).toBe(`file:sales-helper:${filePath}`)
   })
 
+  it('frames a reply picture at full width, and opens its file in the side panel', () => {
+    render(
+      <FilePreviewProvider>
+        <Markdown agentSlug="sales-helper" imageFrame>{'![Tram 28](/workspace/images/tram.jpg)'}</Markdown>
+        <OpenTabs />
+      </FilePreviewProvider>,
+    )
+    const picture = screen.getByRole('img', { name: 'Tram 28' })
+    const frame = screen.getByRole('button', { name: 'Tram 28' })
+    expect(picture).toHaveClass('opacity-0')
+    fireEvent.load(picture)
+    expect(picture).not.toHaveClass('opacity-0')
+    expect(picture).toHaveClass('h-auto', 'max-w-full')
+    fireEvent.click(frame)
+    expect(screen.getByRole('status').textContent).toBe('file:sales-helper:/workspace/images/tram.jpg')
+  })
+
+  it("frames pictures only in an agent's reply", () => {
+    render(<AgentMarkdown text={'![Tram 28](/workspace/images/tram.jpg)'} mode="settled" agentSlug="sales-helper" />)
+    expect(screen.getByRole('img', { name: 'Tram 28' })).not.toHaveClass('opacity-0')
+    cleanup()
+    render(<AgentMarkdown text={'![Tram 28](/workspace/images/tram.jpg)'} mode="settled" agentSlug="sales-helper" imageFrame />)
+    expect(screen.getByRole('img', { name: 'Tram 28' })).toHaveClass('opacity-0')
+  })
+
+  it('keeps a loaded picture, linked or not, when a new screenshot alias arrives', () => {
+    const text = '[![Tram 28](/workspace/images/tram.jpg)](/workspace/output/report.md)'
+    const { rerender } = render(<Markdown agentSlug="sales-helper" imageFrame imageAliases={new Map()}>{text}</Markdown>)
+    fireEvent.load(screen.getByRole('img', { name: 'Tram 28' }))
+    rerender(<Markdown agentSlug="sales-helper" imageFrame imageAliases={new Map([['/tmp/shot.png', 'data:image/png;base64,AA==']])}>{text}</Markdown>)
+    expect(screen.getByRole('img', { name: 'Tram 28' })).not.toHaveClass('opacity-0')
+  })
+
+  it('loads a replaced screenshot afresh after the old one failed', () => {
+    const text = '![Shot](/tmp/shot.png)'
+    const { rerender } = render(<Markdown agentSlug="sales-helper" imageFrame imageAliases={new Map([['/tmp/shot.png', 'data:image/png;base64,AA==']])}>{text}</Markdown>)
+    fireEvent.error(screen.getByRole('img', { name: 'Shot' }))
+    rerender(<Markdown agentSlug="sales-helper" imageFrame imageAliases={new Map([['/tmp/shot.png', 'data:image/png;base64,BB==']])}>{text}</Markdown>)
+    expect(screen.queryByText("Couldn't load image")).toBeNull()
+  })
+
+  it('stops opening a file for a screenshot once its path holds a newer one', () => {
+    const text = '![New](/workspace/shot.png)\n\n![Old](/tmp/shot.png)'
+    const aliases = (workspace: string) => new Map([['/workspace/shot.png', workspace], ['/tmp/shot.png', 'data:image/png;base64,AA==']])
+    const { rerender } = render(<FilePreviewProvider><Markdown agentSlug="sales-helper" imageFrame imageAliases={aliases('data:image/png;base64,AA==')}>{text}</Markdown></FilePreviewProvider>)
+    expect(screen.getByRole('button', { name: 'Old' })).toBeInTheDocument()
+    rerender(<FilePreviewProvider><Markdown agentSlug="sales-helper" imageFrame imageAliases={aliases('data:image/png;base64,BB==')}>{text}</Markdown></FilePreviewProvider>)
+    expect(screen.queryByRole('button', { name: 'Old' })).toBeNull()
+  })
+
+  it('opens a linked picture as its own file, named by the file when it has no alt', () => {
+    render(
+      <FilePreviewProvider>
+        <Markdown agentSlug="sales-helper" imageFrame>{'[![](/workspace/images/tram.jpg)](/workspace/output/report.md)'}</Markdown>
+        <OpenTabs />
+      </FilePreviewProvider>,
+    )
+    fireEvent.error(screen.getByRole('img', { name: 'tram.jpg' }))
+    expect(screen.getByText("Couldn't load image")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(screen.getByRole('status').textContent).toBe('')
+    fireEvent.click(screen.getByRole('button', { name: 'tram.jpg' }))
+    expect(screen.getByRole('status').textContent).toBe('file:sales-helper:/workspace/images/tram.jpg')
+  })
+
   it('leaves a modifier-click on a file link to the browser', () => {
     render(
       <FilePreviewProvider>

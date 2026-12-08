@@ -1,35 +1,51 @@
 import { useState } from 'react'
 import { ImageOff } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
-import { Skeleton } from '@renderer/components/ui/skeleton'
-import type { ParsedToolResultImage } from '@renderer/lib/parse-tool-result'
+import { openableProps } from '@renderer/lib/openable'
 
-/** A tool result's image. Refs load from the media endpoint the first time the
- * card is expanded — the expanded branch is what mounts this, so nothing is
- * fetched for a collapsed call, and the immutable response is cached for every
- * later expand.
+interface LoadingImageProps {
+  /** Ready for an <img> src: a data: URL, or a URL that is fetched. */
+  src: string
+  /** Fetched rather than inline: only a fetched image has a gap worth covering, or a URL a retry can bust. */
+  isRef: boolean
+  alt: string
+  /** Intrinsic pixel size when known, so the box is held before the bytes arrive. */
+  width?: number
+  height?: number
+  /** A picture in a reply: drawn as a plain reply image is, at most a screen tall. */
+  variant?: 'reply'
+  /** Opens the picture's file. The failed state never opens, so its Retry stays a plain button. */
+  onOpen?: () => void
+}
+
+/** A fetched or inline image with its loading and failure states.
  *
  * An <img> error event carries no reason: offline, a 5xx, a decode failure and
  * an actually-deleted image all arrive the same way. So the failure state says
- * only that it didn't load and offers a retry, rather than asserting the
- * transcript no longer has it. */
-export function ToolResultImage({ image }: { image: ParsedToolResultImage }) {
+ * only that it didn't load and offers a retry, rather than asserting the image
+ * no longer exists.
+ *
+ * Spans throughout, since Markdown draws an image inside a paragraph. */
+export function LoadingImage({ src, isRef, alt, width, height, variant, onOpen }: LoadingImageProps) {
   const [failed, setFailed] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [attempt, setAttempt] = useState(0)
 
   if (failed) {
     return (
-      <div
+      <span
         role="status"
         aria-live="polite"
-        className="flex items-center gap-2 rounded-item border border-dashed border-border/70 px-3 py-2 text-xs text-muted-foreground"
+        className={cn('flex items-center gap-2 rounded-item border border-dashed border-border/70 px-3 py-2 text-xs text-muted-foreground', variant && 'w-fit')}
       >
         <ImageOff className="h-3.5 w-3.5 shrink-0" />
         <span>Couldn&apos;t load image</span>
         <button
           type="button"
-          onClick={() => {
+          onClick={(event) => {
+            // Inside a linked picture, Retry is not a click on the link.
+            event.preventDefault()
+            event.stopPropagation()
             setFailed(false)
             setLoaded(false)
             setAttempt((n) => n + 1)
@@ -38,43 +54,43 @@ export function ToolResultImage({ image }: { image: ParsedToolResultImage }) {
         >
           Retry
         </button>
-      </div>
+      </span>
     )
   }
 
   // Cache-busting is for the fetched kind only: a query suffix on a data: URL
   // becomes part of the base64 payload and breaks an image that was fine. An
   // inline retry is just a remount, which `key` below already forces.
-  const src =
-    image.isRef && attempt > 0
-      ? `${image.src}${image.src.includes('?') ? '&' : '?'}retry=${attempt}`
-      : image.src
+  const url = isRef && attempt > 0 ? `${src}${src.includes('?') ? '&' : '?'}retry=${attempt}` : src
 
-  // Inline images arrive with the payload and paint immediately; only a fetched
-  // one has a gap worth covering.
-  const pending = image.isRef && !loaded
-  const sized = image.width !== undefined && image.height !== undefined
+  const pending = isRef && !loaded
+  const sized = width !== undefined && height !== undefined
 
   return (
-    <div
-      className="relative overflow-hidden rounded-item border"
+    <span
+      {...(onOpen && openableProps(onOpen, { stopPropagation: true }))}
+      className={cn(
+        'relative block overflow-hidden',
+        variant === 'reply' ? cn('mb-1 max-w-full rounded-card', pending ? 'w-full' : 'w-fit') : 'rounded-item border',
+        onOpen && 'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+      )}
       style={
         sized
           ? // The exact box, held from first paint: the width the image will
             // actually occupy, and its own aspect ratio for the height. Without
             // this the element is a 2px sliver until the bytes land and then
             // displaces everything below it.
-            { width: image.width, maxWidth: '100%', aspectRatio: `${image.width} / ${image.height}` }
-          : // Nothing to go on — reserve enough that the card doesn't collapse.
+            { width, maxWidth: '100%', aspectRatio: `${width} / ${height}` }
+          : // Nothing to go on — reserve enough that the frame doesn't collapse.
             { minHeight: pending ? '8rem' : undefined }
       }
     >
-      {pending && <Skeleton className="absolute inset-0 h-full w-full rounded-none" />}
+      {pending && <span className="absolute inset-0 block animate-pulse bg-primary/10" />}
       <img
         key={attempt}
-        src={src}
-        alt="Tool result"
-        {...(sized ? { width: image.width, height: image.height } : {})}
+        src={url}
+        alt={alt}
+        {...(sized ? { width, height } : {})}
         loading="lazy"
         decoding="async"
         onLoad={() => setLoaded(true)}
@@ -84,9 +100,12 @@ export function ToolResultImage({ image }: { image: ParsedToolResultImage }) {
           sized ? 'h-full w-full' : 'h-auto',
           // Held invisible rather than unmounted, so the browser is actually
           // fetching it while the skeleton shows.
-          pending && 'opacity-0'
+          pending && 'opacity-0',
+          variant && 'not-prose',
+          // A portrait stays within a screen. A landscape picture is width-bound before it gets here.
+          variant === 'reply' && 'max-h-[30rem] w-auto',
         )}
       />
-    </div>
+    </span>
   )
 }

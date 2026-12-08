@@ -6,7 +6,7 @@ import { getToolPresentation } from '@shared/lib/tools/registry'
 import { getToolRenderer } from '@shared/lib/tools/renderers'
 import { parseToolResult, type ParsedToolResultDocument, type ToolResultMediaContext } from '@renderer/lib/parse-tool-result'
 import { Skeleton } from '@renderer/components/ui/skeleton'
-import { ToolResultImage } from '@renderer/components/ui/loading-image'
+import { LoadingImage } from '@renderer/components/ui/loading-image'
 import { useElapsedTimer } from '@renderer/hooks/use-elapsed-timer'
 import type { ApiToolCall } from '@shared/lib/types/api'
 import { formatToolName } from '@shared/lib/tools/types'
@@ -307,11 +307,12 @@ function ToolCallItemComponent({ toolCall, messageCreatedAt, agentSlug, sessionI
               )}
             </div>
           )}
-          {/* Render images from tool results */}
+          {/* Render images from tool results. Refs load from the media endpoint the first time the card is
+              expanded, so nothing is fetched for a collapsed call, and the immutable response is cached for every later expand. */}
           {resultImages.length > 0 && (
             <div className="mt-2 space-y-2">
               {resultImages.map((img, i) => (
-                <ToolResultImage key={`${i}:${img.src}`} image={img} />
+                <LoadingImage key={`${i}:${img.src}`} src={img.src} isRef={img.isRef} width={img.width} height={img.height} alt="Tool result" />
               ))}
             </div>
           )}
