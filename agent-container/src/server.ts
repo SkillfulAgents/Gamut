@@ -4784,13 +4784,14 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
             modifiers: data.modifiers || 0,
           }));
         } else if (data.type === 'input_keyboard') {
+          // Omit nativeVirtualKeyCode in both keyboard paths to keep preview input in the page.
+          // A native keydown can open About Chrome on macOS, hiding the tab we are streaming.
           cdpScreencast.cdpWs.send(cdpMsg(cdpScreencast, 'Input.dispatchKeyEvent', {
             type: data.eventType,
             key: data.key,
             code: data.code,
             text: data.text,
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: data.modifiers || 0,
           }));
         } else if (data.type === 'input_press') {
@@ -4807,7 +4808,6 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
             text: isPrintable ? data.key : '',
             unmodifiedText: isPrintable ? data.key : '',
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: mods,
             commands,
           }));
@@ -4815,7 +4815,6 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
           cdpScreencast.cdpWs.send(cdpMsg(cdpScreencast, 'Input.dispatchKeyEvent', {
             type: 'keyUp', key: data.key, code: data.code,
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: mods,
           }));
         } else if (data.type === 'input_paste' && data.text) {
