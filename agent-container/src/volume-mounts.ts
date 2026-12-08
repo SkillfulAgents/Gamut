@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { vfsItemSchema, volumesEnvSchema, type ContainerMount } from './volume-mounts-schema';
 import { withinStopDeadline } from './stop-deadline';
 import { createVolumeCache, preserveVolumeCache } from './volume-recovery';
+import { mountGitDrive, shareGitDriveAuth } from './git-drive';
 
 const execFileAsync = promisify(execFile);
 
@@ -16,6 +17,8 @@ const INDEX_MAX_CHARS = 20_000;
 const INJECT_END = '<!-- inject:end -->';
 // Same budget as a stop gives its drain.
 const REMOVE_DRAIN_MS = 15_000;
+// The host cuts a live sync's post at 30 s, and the index read after a mount takes up to 10 s.
+const LIVE_GIT_MOUNT_MS = 20_000;
 
 /** A folder's root INDEX.md as the system prompt shows it. */
 export interface VolumeIndex {
@@ -23,7 +26,8 @@ export interface VolumeIndex {
   truncated: boolean;
 }
 
-let mounted: (ContainerMount & { rclone: ChildProcess; cache: string; index?: VolumeIndex })[] = [];
+// A git drive has no rclone and no cache: its clone lives in /workspace, and nothing of it stops.
+let mounted: (ContainerMount & { rclone?: ChildProcess; cache?: string; index?: VolumeIndex })[] = [];
 let finished: Promise<{ drained: boolean; recovered: number; recoveryErrors: number }> | undefined;
 
 export function parseVolumes(raw: string | undefined): ContainerMount[] {
@@ -151,9 +155,18 @@ export async function readIndex(mountPath: string): Promise<VolumeIndex | undefi
   }
 }
 
-async function mountVolume(volume: ContainerMount): Promise<(typeof mounted)[number] | undefined> {
-  const { volumeId, name, cacheMode, caseInsensitive, ignoreSize, dirCacheSeconds, readOnly } = volume;
+async function mountVolume(volume: ContainerMount, gitTimeoutMs?: number): Promise<(typeof mounted)[number] | undefined> {
+  const { volumeId, name, cacheMode, caseInsensitive, ignoreSize, dirCacheSeconds, readOnly, git } = volume;
   const mountPath = path.join(MOUNTS_DIR, name);
+  if (git) {
+    try {
+      await mountGitDrive({ volumeId, mountPath, git, readOnly }, `${process.env.SUPERAGENT_HOST_API_URL ?? ''}/volume-git/${volumeId}`, undefined, gitTimeoutMs);
+      return volume;
+    } catch (error) {
+      console.error(`[volumes] Leaving out ${mountPath}:`, error);
+      return undefined;
+    }
+  }
   let rclone: ChildProcess | undefined;
   let timer: NodeJS.Timeout | undefined;
   const stop = new AbortController();
@@ -192,7 +205,12 @@ async function mountVolume(volume: ContainerMount): Promise<(typeof mounted)[num
 }
 
 export async function mountVolumes(mounts: ContainerMount[]): Promise<void> {
-  const processes = await Promise.all(mounts.map(mountVolume));
+  // Before any session starts: a session's CLI keeps the env it started with, and a live sync can add a git drive later.
+  shareGitDriveAuth(process.env, process.env.SUPERAGENT_HOST_API_URL ?? '', process.env.PROXY_TOKEN ?? '', {
+    id: process.env.SUPERAGENT_AGENT_ID ?? '',
+    name: process.env.SUPERAGENT_AGENT_NAME || (process.env.SUPERAGENT_AGENT_ID ?? ''),
+  });
+  const processes = await Promise.all(mounts.map((v) => mountVolume(v)));
   // Read after the mount settles, so a slow index never delays noticing that rclone exited.
   mounted = await Promise.all(processes.filter((m): m is NonNullable<typeof m> => m !== undefined)
     .map(async (m) => ({ ...m, index: await readIndex(path.join(MOUNTS_DIR, m.name)) })));
@@ -263,7 +281,7 @@ function drainUploads(volumeId: string, deadline: number): Promise<boolean> {
 export async function drainVolumeUploads(deadline: number): Promise<boolean> {
   // A sync in flight changes what is mounted: let it land first.
   await syncing;
-  const drained = await Promise.all(mounted.map(({ volumeId }) => drainUploads(volumeId, deadline)));
+  const drained = await Promise.all(mounted.filter((m) => m.rclone).map(({ volumeId }) => drainUploads(volumeId, deadline)));
   return drained.every(Boolean);
 }
 
@@ -288,6 +306,7 @@ export function finishVolumeStop(drained: boolean): Promise<{ drained: boolean; 
   return finished ??= (async () => {
     const result = { drained, recovered: 0, recoveryErrors: 0 };
     await Promise.all(mounted.map(async ({ rclone, cache }) => {
+      if (!rclone || !cache) return;
       await stopRclone(rclone);
       try {
         if (await settleCache(cache, drained) === 'recovered') result.recovered++;
@@ -335,6 +354,11 @@ export async function cacheHoldsUnsent(cache: string): Promise<boolean> {
 // A live removal keeps the agent's sessions running, so a write can land after the drain: rclone's own record decides once it has stopped.
 async function removeVolume(volume: (typeof mounted)[number]): Promise<'removed' | 'recovered' | 'failed'> {
   const mountPath = path.join(MOUNTS_DIR, volume.name);
+  // A git drive's clone stays in /workspace, as at a stop: only its link goes.
+  if (!volume.rclone || !volume.cache) {
+    await fs.promises.rm(mountPath, { force: true });
+    return 'removed';
+  }
   // rclone's control socket can stop answering. The deadline holds then too, and the cache is kept.
   const drained = await withinStopDeadline(drainUploads(volume.volumeId, Date.now() + REMOVE_DRAIN_MS), AbortSignal.timeout(REMOVE_DRAIN_MS)).catch(() => false);
   await stopRclone(volume.rclone);
@@ -376,7 +400,7 @@ async function reconcile(volumes: ContainerMount[], leave: Set<string>): Promise
     return want ? { ...want, rclone: m.rclone, cache: m.cache, index: m.index } : m;
   });
   // A folder another mount holds waits for a restart: a failed mount over it would take the other down.
-  const added = await Promise.all(volumes.filter((v) => !mounted.some((m) => m.volumeId === v.volumeId || m.name === v.name)).map(mountVolume));
+  const added = await Promise.all(volumes.filter((v) => !mounted.some((m) => m.volumeId === v.volumeId || m.name === v.name)).map((v) => mountVolume(v, LIVE_GIT_MOUNT_MS)));
   mounted.push(...await Promise.all(added.filter((m): m is NonNullable<typeof m> => m !== undefined)
     .map(async (m) => ({ ...m, index: await readIndex(path.join(MOUNTS_DIR, m.name)) }))));
   return {

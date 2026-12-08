@@ -1,7 +1,6 @@
 import { z } from 'zod'
-import { GithubMountableVolume, prepareGithubVolume } from './github-mountable-volume'
+import { forgetGithubGitListing, GithubGitMountableVolume, prepareGithubVolume, removeOldCopy } from './github-git-mountable-volume'
 import { githubVolumeConfigSchema } from './github-schema'
-import { removeGithubSync } from './github-sync'
 import { S3MountableVolume } from './s3-mountable-volume'
 import { s3VolumeConfigSchema, s3StoredConfigSchema } from './s3-schema'
 import { s3Namespace } from './s3-client'
@@ -72,10 +71,13 @@ function volumeType<C, S = C>(
 
 const volumeTypes: Record<VolumeType, VolumeTypeEntry> = {
   github: {
-    ...volumeType(githubVolumeConfigSchema, (row, config, agentSlug) => new GithubMountableVolume(row.id, row.name, config,
-      'volumeId' in row && typeof row.volumeId === 'string' ? row.volumeId : row.id, agentSlug), prepareGithubVolume,
-      config => [config.accountId, config.repoId, config.branch, config.path], { browseFolders: GithubMountableVolume.browseFolders, createFolder: GithubMountableVolume.createFolder }),
-    remove: removeGithubSync,
+    ...volumeType(githubVolumeConfigSchema, (row, config) => {
+      const volumeId = 'volumeId' in row && typeof row.volumeId === 'string' ? row.volumeId : row.id
+      return new GithubGitMountableVolume(row.id, row.name, config, volumeId)
+    }, prepareGithubVolume,
+      config => [config.accountId, config.repoId, config.branch, config.path], { browseFolders: GithubGitMountableVolume.browseFolders, createFolder: GithubGitMountableVolume.createFolder }),
+    // The drive's old host copy, if it had one, goes with it.
+    remove: async id => { await forgetGithubGitListing(id); await removeOldCopy(id) },
   },
   s3: volumeType(s3VolumeConfigSchema, (row, config, agentSlug) => new S3MountableVolume(row.id, row.name, config, agentSlug), prepareS3Volume,
     config => [s3Namespace(config), config.prefix], { stored: s3StoredConfigSchema, validate: validateS3Volume }),

@@ -44,6 +44,8 @@ export abstract class BaseMountableVolume<C> {
   readonly readOnly: boolean = false
   /** How long the mount trusts a folder listing, when the cache policy's default is wrong for the source. */
   readonly dirCacheSeconds: number | null = null
+  /** Set when the container holds the volume as a git clone instead of mounting it. */
+  readonly git: { branch: string; path: string } | null = null
 
   constructor(readonly id: string, readonly name: string, readonly config: C) {}
 
@@ -71,14 +73,15 @@ export abstract class BaseMountableVolume<C> {
     return null
   }
 
+  /** What an agent must know about this one drive, said even when it is read only, or null. */
+  get driveNote(): string | null {
+    return null
+  }
+
   abstract list(path: string): Promise<VolumeEntry[]>
   abstract stat(path: string): Promise<VolumeEntry>
   /** Advisory root health for settings and mount status. Remote drivers may cache it. */
   health(): Promise<VolumeEntry> { return this.stat('') }
-  /** Settles once the volume can be mounted, or once its attempt to get there ends. Only a source copied first waits. */
-  whenReady(): Promise<void> { return Promise.resolve() }
-  /** The agent's container just mounted this volume afresh, holding nothing from its earlier mounts. */
-  remounted(): void {}
   abstract read(path: string): Promise<VolumeFile>
   /** Replace a whole file. `signal` aborts when the client stops waiting for the write. */
   abstract write(path: string, body: ReadableStream<Uint8Array>, signal?: AbortSignal): Promise<void>

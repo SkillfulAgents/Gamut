@@ -13,9 +13,6 @@ import { prepareVolumeDefinition, reusableVolume, selectableVolumes, storedDefin
 
 export { volumeSummary } from '@shared/lib/volumes/volume-health'
 
-/** How long a container start waits for drives still making their first copy. Past it, the start goes on without them. */
-const FIRST_COPY_WAIT_MS = 20_000
-
 /** Reserve the current global names, which have no attachment rows. Allocate
  * inside the INSERT so concurrent attachments still see each other's names.
  * Attaching a drive the agent already has globally keeps its existing name. */
@@ -207,40 +204,22 @@ async function judgeVolumes(slug: string) {
   return Promise.all((await getMounts(slug)).map(async row => ({ row, reason: await volumeProblem(row, slug) })))
 }
 
-/** The agent's container just mounted its drives, each with an empty cache. Returns the attachments it read. */
-export async function remounted(slug: string): Promise<MountedVolume[]> {
-  const rows = await getMounts(slug)
-  remountedRows(slug, rows)
-  return rows
-}
-
-/** The same for mounts already read, with no await between the caller's check and the reset. */
-export function remountedRows(slug: string, rows: MountedVolume[]): void {
-  for (const row of rows) instantiateVolume(row, slug)?.remounted()
-}
-
-/** Settles once each of the agent's drives that is copied first has a copy, or has stopped trying for now. */
-export async function firstCopies(slug: string): Promise<void> {
-  await Promise.all((await getMounts(slug)).map(row => instantiateVolume(row, slug)?.whenReady()))
-}
-
 /** `beforeRead` runs just before the drives are read: a change after it reaches a started agent through a drive sync. */
 export async function listVolumes(slug: string, beforeRead?: () => void): Promise<{ volumes: ContainerVolume[]; notMounted: NotMountedVolume[] }> {
-  // A drive mounts as soon as it is read, so a read right after adding one waits for its first copy.
-  let timer: ReturnType<typeof setTimeout> | undefined
-  await Promise.race([firstCopies(slug), new Promise<void>(resolve => { timer = setTimeout(resolve, FIRST_COPY_WAIT_MS) })])
-  clearTimeout(timer)
   beforeRead?.()
   const judged = await judgeVolumes(slug)
   return {
     volumes: judged.flatMap(({ row, reason }) => {
       if (reason !== null) return []
       const driver = instantiateVolume(row)
+      const driveNote = driver?.driveNote
       return [{ volumeId: row.id, name: row.name, volumeName: row.volumeName, cacheMode: driver?.cacheMode ?? 'local',
         ...(driver?.caseInsensitive ? { caseInsensitive: true } : {}),
         ...(driver?.ignoreSize ? { ignoreSize: true } : {}),
         ...(driver?.dirCacheSeconds ? { dirCacheSeconds: driver.dirCacheSeconds } : {}),
-        ...(row.readOnly || driver?.readOnly ? { readOnly: true } : driver?.agentNote && driver.sourceLabel ? { sourceLabel: driver.sourceLabel, agentNote: driver.agentNote } : {}) }]
+        ...(driver?.git ? { git: driver.git } : {}),
+        ...(row.readOnly || driver?.readOnly ? { readOnly: true, ...(driveNote ? { agentNote: driveNote } : {}) }
+          : driver?.agentNote && driver.sourceLabel ? { sourceLabel: driver.sourceLabel, agentNote: [driver.agentNote, driveNote].filter(Boolean).join(' ') } : {}) }]
     }),
     notMounted: judged.flatMap(({ row, reason }) => reason === null ? [] : [{ name: row.name, reason, driveId: row.volumeId }]),
   }

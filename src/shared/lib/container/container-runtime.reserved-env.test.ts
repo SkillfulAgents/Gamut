@@ -151,7 +151,6 @@ vi.mock('@shared/lib/services/timezone-resolver', () => ({
 const drives = vi.hoisted(() => ({ onList: null as null | (() => void) }))
 vi.mock('@shared/lib/services/mount-service', () => ({
   listVolumes: async (_slug: string, beforeRead?: () => void) => { beforeRead?.(); drives.onList?.(); return { volumes: [], notMounted: [] } },
-  remounted: async () => {},
 }))
 
 const serverFacts = vi.hoisted(() => ({ distribution: 'direct' as 'direct' | 'mac-app-store' }))

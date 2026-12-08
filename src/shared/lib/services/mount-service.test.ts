@@ -13,6 +13,7 @@ import { addMount, agentsWithVolume, attachMount, getMounts, getMountsWithHealth
 import { createVolumeDefinition, updateVolumeDefinition } from './volume-service'
 import { volumeHealth } from '@shared/lib/volumes/volume-health'
 import { BaseMountableVolume } from '@shared/lib/volumes/base-mountable-volume'
+import { GithubGitMountableVolume } from '@shared/lib/volumes/github-git-mountable-volume'
 
 let handle: TestDatabase
 let tmpDir: string
@@ -124,6 +125,23 @@ describe('SQLite mount attachments', () => {
     expect((await listVolumes('test-agent')).volumes[0]).toMatchObject({ sourceLabel: 'Repo · team', agentNote: 'Writes are commits.' })
     await setMountReadOnly('test-agent', mount.id, true, viewer)
     expect((await listVolumes('test-agent')).volumes[0]).not.toHaveProperty('agentNote')
+  })
+  it('sends a git drive its branch and folder, so the container clones it', async () => {
+    vi.spyOn(GithubGitMountableVolume.prototype, 'health').mockResolvedValue({ name: '', kind: 'directory', size: 0, mtimeMs: 0 })
+    await storedMount('g1', 'handbook', { accountId: 'a1', repoId: 7, owner: 'acme', repo: 'handbook', branch: 'main', path: 'docs', git: true }, 'github')
+    expect((await listVolumes('test-agent')).volumes[0]).toMatchObject({ name: 'handbook', git: { branch: 'main', path: 'docs' } })
+  })
+  it("adds a GitHub drive's old-changes line to its git note, and sends the line alone to a read-only attachment", async () => {
+    vi.stubEnv('SUPERAGENT_DATA_DIR', tmpDir)
+    vi.spyOn(GithubGitMountableVolume.prototype, 'health').mockResolvedValue({ name: '', kind: 'directory', size: 0, mtimeMs: 0 })
+    await storedMount('g1', 'handbook', { accountId: 'a1', repoId: 7, owner: 'acme', repo: 'handbook', branch: 'main', path: 'docs' }, 'github')
+    fs.mkdirSync(path.join(tmpDir, 'volumes', 'g1'), { recursive: true })
+    fs.writeFileSync(path.join(tmpDir, 'volumes', 'g1', 'edits.json'), JSON.stringify({ version: 1, unpushed: { 'a.md': {} }, held: {} }))
+    const line = '"/mounts/handbook": Changes saved before this drive moved to git were not on GitHub. Ask the person to recover them.'
+    expect((await listVolumes('test-agent')).volumes[0].agentNote).toMatch(/^Drives whose source starts with "GitHub git clone".* "\/mounts\/handbook": Changes saved before/)
+    await setMountReadOnly('test-agent', 'g1', true, viewer)
+    expect((await listVolumes('test-agent')).volumes[0]).toMatchObject({ readOnly: true, agentNote: line })
+    vi.unstubAllEnvs()
   })
   it('attaches read-only when asked, an attachment the agent already had included', async () => {
     const mount = await add(folder('brain'))
@@ -288,28 +306,6 @@ describe('volume health and stored configuration', () => {
       notMounted: [{ name: 'gone', reason: 'not found', driveId: 'v2' }, { name: 'bad', reason: 'unreadable', driveId: 'v3' }, { name: '', reason: 'invalid name', driveId: 'v4' }],
     })
     expect((await getMountsWithHealth('test-agent', viewer)).map(m => m.health)).toEqual(['ok', 'missing', 'missing', 'missing'])
-  })
-  it('waits for a drive making its first copy before listing what to mount, for 20 s at most', async () => {
-    await add(folder('notes'))
-    let copied!: () => void
-    const ready = vi.spyOn(BaseMountableVolume.prototype, 'whenReady').mockReturnValueOnce(new Promise<void>(resolve => { copied = resolve }))
-    let listed = false
-    const listing = listVolumes('test-agent').then(result => { listed = true; return result })
-    await new Promise(resolve => setTimeout(resolve, 20))
-    expect(listed).toBe(false)
-    copied()
-    expect((await listing).volumes).toHaveLength(1)
-
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      ready.mockReturnValueOnce(new Promise<void>(() => {}))
-      const stuck = listVolumes('test-agent')
-      await vi.advanceTimersByTimeAsync(20_000)
-      expect((await stuck).volumes).toHaveLength(1)
-    } finally {
-      vi.useRealTimers()
-      ready.mockRestore()
-    }
   })
   it('shows a first copy in progress as preparing, and a failed one as missing', () => {
     expect([volumeHealth(null), volumeHealth('preparing'), volumeHealth('preparing: GitHub refused access'), volumeHealth('not found')])
