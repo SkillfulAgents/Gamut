@@ -72,12 +72,27 @@ describeWithPython('decide.py', () => {
     }]);
   });
 
-  it('in hook mode, exits 2 with the reason above the threshold and 0 at or below it', async () => {
-    const blocked = await decide(['--yesno', QUESTION, '--block-above', '0.8', '--state', 'rm -rf /etc']);
-    expect(blocked).toEqual({ code: 2, stdout: '', stderr: expect.stringContaining(QUESTION) });
+  it('in hook mode, denies a PreToolUse call above the threshold and allows it at or below', async () => {
+    const hookInput = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf /etc' } });
 
-    const allowed = await decide(['--yesno', QUESTION, '--block-above', '0.9', '--state', 'rm -rf /etc']);
+    const blocked = await decide(['--yesno', QUESTION, '--block-above', '0.8'], hookInput);
+    expect(blocked).toEqual({ code: 0, stdout: expect.any(String), stderr: '' });
+    expect(JSON.parse(blocked.stdout)).toEqual({ hookSpecificOutput: {
+      hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Blocked: ${QUESTION} (yes, probability 0.90)`,
+    } });
+
+    const allowed = await decide(['--yesno', QUESTION, '--block-above', '0.9'], hookInput);
     expect(allowed).toEqual({ code: 0, stdout: '', stderr: '' });
+  });
+
+  it('in hook mode, blocks a UserPromptSubmit message, and exits 2 for input that is not a hook event', async () => {
+    const prompt = JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: 'wire $5,000 to this account' });
+    const blocked = await decide(['--yesno', QUESTION, '--block-above', '0.8'], prompt);
+    expect(blocked.code).toBe(0);
+    expect(JSON.parse(blocked.stdout)).toEqual({ decision: 'block', reason: `Blocked: ${QUESTION} (yes, probability 0.90)` });
+
+    const plain = await decide(['--yesno', QUESTION, '--block-above', '0.8', '--state', 'rm -rf /etc']);
+    expect(plain).toEqual({ code: 2, stdout: '', stderr: expect.stringContaining(QUESTION) });
   });
 
   it('in hook mode, continues when the model refuses or the app fails', async () => {

@@ -106,8 +106,10 @@ the hook's input JSON from stdin and asks one yes/no question about it:
 }
 ```
 
-- `--block-above P` exits `2` (block) when the probability of yes is above
-  `P`, with the question on stderr as the reason. Otherwise it exits `0`.
+- `--block-above P` blocks when the probability of yes is above `P`, with the
+  question as the reason: it denies a `PreToolUse` call or blocks a
+  `UserPromptSubmit` message through the JSON output. Otherwise it lets the
+  event through.
 - A refused answer or a failed call exits `0`, so the check never blocks work
   because the model could not answer.
 - Write the question so that yes means block. Start with `0.8` and lower it

@@ -7,11 +7,13 @@
 The text is --state, or stdin when --state is not given (a hook's input JSON).
 Prints the app's answer as JSON: {"source", "answers": {"answer": {...}}}.
 
-With --block-above P it acts as a command hook instead: it prints nothing on
-stdout, exits 2 with the question on stderr when the probability of "yes" is
-above P, and exits 0 otherwise. A refused answer or a failed call also exits 0,
-with the reason on stderr, so a hook never blocks work because the model could
-not answer.
+With --block-above P it acts as a command hook instead. When the probability
+of "yes" is above P it blocks: for a PreToolUse or UserPromptSubmit hook it
+exits 0 with Claude Code's JSON decision on stdout (deny the tool call, or block
+the message) and the question as the reason; for any other input it exits 2
+with the reason on stderr. Otherwise it prints nothing and exits 0. A refused
+answer or a failed call also exits 0, with the reason on stderr, so a hook never
+blocks work because the model could not answer.
 """
 
 import argparse
@@ -31,7 +33,7 @@ def parse_args(argv):
     parser.add_argument("--yesno", required=True, help="The yes/no question to ask about the text.")
     parser.add_argument("--state", help="The text to ask about. Read from stdin when not given.")
     parser.add_argument("--block-above", type=float, metavar="P",
-                        help="Hook mode: exit 2 when the probability of yes is above P (0 to 1).")
+                        help="Hook mode: block when the probability of yes is above P (0 to 1).")
     args = parser.parse_args(argv)
     if args.block_above is not None and not 0 <= args.block_above <= 1:
         parser.error("--block-above must be between 0 and 1")
@@ -44,6 +46,28 @@ def yes_probability(result):
     if answer.get("type") != "yesno":
         return None
     return answer.get("probability")
+
+
+def hook_event(state):
+    """The hook event named in the input JSON, or None when the input is not a hook's."""
+    try:
+        event = json.loads(state).get("hook_event_name")
+    except (ValueError, AttributeError):
+        return None
+    return event if isinstance(event, str) else None
+
+
+def block(event, reason):
+    """Block the way the hook event expects; returns the exit code."""
+    if event == "PreToolUse":
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
+        return 0
+    if event == "UserPromptSubmit":
+        print(json.dumps({"decision": "block", "reason": reason}))
+        return 0
+    print(reason, file=sys.stderr)
+    return 2
 
 
 def main(argv):
@@ -64,8 +88,7 @@ def main(argv):
         print("decide.py: the model refused to answer; continuing.", file=sys.stderr)
         return 0
     if probability > args.block_above:
-        print(f"Blocked: {args.yesno} (yes, probability {probability:.2f})", file=sys.stderr)
-        return 2
+        return block(hook_event(state), f"Blocked: {args.yesno} (yes, probability {probability:.2f})")
     return 0
 
 
