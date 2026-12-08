@@ -343,21 +343,21 @@ export class IMessageConnector extends ChatAgentIntegration {
   }
 
   /**
-   * Media parts name a URL in the gateway's payload, and the gateway is whatever
-   * `gatewayUrl` the installation was configured with. Only that origin is
-   * fetched, through mcpSafeFetch: the socket is pinned to the vetted address
-   * and every redirect hop is checked again. A multi-user deployment refuses
-   * private, loopback and link-local addresses outright; the desktop app and a
-   * single-user server allow them, since there the owner configured the gateway
-   * (possibly one they run on their own machine or LAN) for themselves.
+   * Media parts carry the URL Linq gave the gateway, which passes it through
+   * unchanged (today `https://cdn.linqapp.com/...`), so it is usually not on the
+   * gateway's origin. Every download goes through mcpSafeFetch: the socket is
+   * pinned to the vetted address and every redirect hop is checked again.
+   * Private, loopback and link-local addresses are refused, except on the
+   * desktop app or a single-user server for a URL on the configured gateway
+   * itself, which the owner may run on their own machine or LAN.
    */
   protected fetchAttachment(url: string): Promise<Response> {
-    const gateway = tryParseUrl(this.config.gatewayUrl)
     const target = tryParseUrl(url)
-    if (!gateway || !target || (target.protocol !== 'https:' && target.protocol !== 'http:') || target.origin !== gateway.origin) {
-      return Promise.reject(new Error(`iMessage attachment URL is not on the configured gateway (${gateway?.origin ?? 'invalid gateway URL'})`))
+    if (!target || (target.protocol !== 'https:' && target.protocol !== 'http:')) {
+      return Promise.reject(new Error('iMessage attachment URL is not an http(s) URL'))
     }
-    const policy: DiscoveryHostPolicy = isAuthMode() ? { allowLocalhost: false } : { allowPrivateNetwork: true }
+    const onGateway = target.origin === tryParseUrl(this.config.gatewayUrl)?.origin
+    const policy: DiscoveryHostPolicy = !isAuthMode() && onGateway ? { allowPrivateNetwork: true } : { allowLocalhost: false }
     return mcpSafeFetch(target.href, undefined, policy)
   }
 
