@@ -954,7 +954,7 @@ import type { ApiAgent } from '@shared/lib/types/api'
 import { getAgent, getAgentRecord, getAgentWithListing, getAgentWithStatus, listAgentsToList, listAgentsWithStatus, updateAgentAvatar } from '@shared/lib/services/agent-service'
 import { countMembersWithMinRole, countOtherMembers, listAgentMembers } from '@shared/lib/services/agent-members-service'
 import { loginFillAccountSchema } from '../../../agent-container/src/login-schema'
-import { attachMount, canRemoveMount, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
+import { attachMount, canRemoveMount, getMounts, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { appendMentions } from '@shared/lib/utils/mentions'
 import { appendComputerUseNote } from '@shared/lib/utils/computer-use-note'
@@ -12838,13 +12838,22 @@ describe('drive changes on a running agent', () => {
     expect(mockRestartContainer).not.toHaveBeenCalled()
   })
 
-  it('lets a running agent upload and unmount a drive before removing it', async () => {
-    holdingDrives.add('drives-release')
+  it('lets a running agent upload and unmount a drive before removing it, asking no other agent', async () => {
+    holdingDrives.add('drives-release').add('drives-bystander')
+    vi.mocked(getMounts).mockClear()
     expect((await changes[2][1](createApp(), 'drives-release')).ok).toBe(true)
+    expect(getMounts).not.toHaveBeenCalled()
     expect(mockSyncDrives.mock.calls).toEqual([['drives-release', { release: ['m1'] }], ['drives-release', { restore: ['m1'] }]])
     const removal = vi.mocked(removeMount).mock.invocationCallOrder.at(-1)!
     expect(mockSyncDrives.mock.invocationCallOrder[0]).toBeLessThan(removal)
     expect(removal).toBeLessThan(mockSyncDrives.mock.invocationCallOrder[1])
+  })
+
+  it('gives the agent its drive back when the removal fails', async () => {
+    holdingDrives.add('drives-fail')
+    vi.mocked(removeMount).mockRejectedValueOnce(new Error('database unavailable'))
+    expect((await changes[2][1](createApp(), 'drives-fail')).ok).toBe(false)
+    expect(mockSyncDrives.mock.calls).toEqual([['drives-fail', { release: ['m1'] }], ['drives-fail', { restore: ['m1'] }]])
   })
 
   it('adds a drive read-only when asked', async () => {

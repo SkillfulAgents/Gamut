@@ -190,7 +190,7 @@ import { serveVolumeFile, volumeFailure } from '../lib/volume-file'
 import { addMountSchema, updateMountSchema } from '@shared/lib/services/mount-schema'
 import { releaseVolume, VolumeError } from '@shared/lib/services/volume-service'
 import { volumeViewer } from '../lib/volume-access'
-import { afterMountChange, changeDrives } from '../lib/mount-change'
+import { afterMountChange, changeAgentDrive, changeDrives } from '../lib/mount-change'
 import { readAgentHooks, removeAgentHook } from '@shared/lib/services/agent-hooks-service'
 import { removeAgentHookSchema } from '@shared/lib/services/agent-hooks-schema'
 import {
@@ -7041,7 +7041,7 @@ agents.delete('/:id/mounts/:mountId', AgentUser(), async (c) => {
     const viewer = volumeViewer(c)
     const role = getAuthorizedAgentRole(c)
     if (!(await canRemoveMount(agentSlug, mountId, viewer, role))) return c.json({ error: 'Drive not found' }, 404)
-    const removed = await changeDrives(() => removeMount(agentSlug, mountId, viewer, role), { removes: (row, agent) => agent === agentSlug && row.id === mountId })
+    const removed = await changeAgentDrive(agentSlug, mountId, () => removeMount(agentSlug, mountId, viewer, role))
     if (!removed) return c.json({ error: 'Drive not found' }, 404)
 
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'mount', objectId: `${agentSlug}/${mountId}`, action: 'deleted' })

@@ -50,6 +50,29 @@ async function heldMounts(options?: { orStarting?: boolean }): Promise<Map<strin
   }))
 }
 
+/** The agents let these drives go before the change, so their last writes upload while the app still serves them. A change that fails gives them back. */
+async function whileReleased<T>(releasing: Map<string, string[]>, change: () => Promise<T>): Promise<T> {
+  const settle = async (works: Promise<void>[]) => {
+    for (const result of await Promise.allSettled(works)) {
+      if (result.status === 'rejected') console.error('[volumes] Could not release or restore a drive on an agent:', result.reason)
+    }
+  }
+  await settle([...releasing].map(([slug, ids]) => syncDrives(slug, { release: ids })))
+  try {
+    return await change()
+  } finally {
+    // Done or refused, the released drives leave the list of what to keep out: gone from the agent, or given back.
+    await settle([...releasing].map(([slug, ids]) => syncDrives(slug, { restore: ids })))
+  }
+}
+
+/** Removes one agent's attachment, asking only that agent: no other agent's drives change. */
+export async function changeAgentDrive<T>(agentSlug: string, mountId: string, change: () => Promise<T>): Promise<T> {
+  const result = await whileReleased(new Map([[agentSlug, [mountId]]]), change)
+  globalFeed.publish({ type: 'volume_attention_changed' })
+  return result
+}
+
 /**
  * Runs a change to drive settings, then syncs each running agent whose
  * drives it changed: a rename, global on or off, a drive gone. Saving the same
@@ -57,8 +80,7 @@ async function heldMounts(options?: { orStarting?: boolean }): Promise<Map<strin
  * first read includes starts not yet at their drive read, so one that reads
  * during the change is compared too. Only a start that begins during the change reads the drives itself.
  *
- * `removes` picks each agent's drives the change takes away. Agents holding them let them go first,
- * so their last writes upload while the app still serves them. A change that fails gives them back.
+ * `removes` picks each agent's drives the change takes away.
  */
 export async function changeDrives<T>(change: () => Promise<T>, { accessChanged = false, removes }: { accessChanged?: boolean; removes?: (row: MountRow, agentSlug: string) => boolean } = {}): Promise<T> {
   const before = await heldMounts({ orStarting: true })
@@ -66,19 +88,7 @@ export async function changeDrives<T>(change: () => Promise<T>, { accessChanged 
     const ids = removes && mounts ? mounts.filter(row => removes(row, slug)).map(row => row.id) : []
     return ids.length > 0 ? [[slug, ids] as const] : []
   }))
-  const settle = async (works: Promise<void>[]) => {
-    for (const result of await Promise.allSettled(works)) {
-      if (result.status === 'rejected') console.error('[volumes] Could not release or restore a drive on an agent:', result.reason)
-    }
-  }
-  await settle([...releasing].map(([slug, ids]) => syncDrives(slug, { release: ids })))
-  let result: T
-  try {
-    result = await change()
-  } finally {
-    // Done or refused, the released drives leave the list of what to keep out: gone from the agent, or given back.
-    await settle([...releasing].map(([slug, ids]) => syncDrives(slug, { restore: ids })))
-  }
+  const result = await whileReleased(releasing, change)
   // Older clients refresh their drive lists too. ACL-aware clients also recheck files and sharing.
   globalFeed.publish({ type: 'volume_attention_changed', ...(accessChanged && { accessChanged: true }) })
   const after = await heldMounts()
