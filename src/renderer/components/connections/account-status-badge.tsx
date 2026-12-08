@@ -1,6 +1,7 @@
 import { AlertTriangle, RefreshCw, Loader2 } from 'lucide-react'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@renderer/components/ui/tooltip'
 import { cn } from '@shared/lib/utils/cn'
+import { useConnectNotice } from './connect-notice-dialog'
 
 type UnhealthyStatus = 'expired' | 'revoked'
 
@@ -22,37 +23,47 @@ const STATUS_COPY: Record<UnhealthyStatus, { label: string; headline: string; cl
 interface AccountStatusBadgeProps {
   status?: 'active' | 'expired' | 'revoked' | null
   onReconnect?: () => void
+  /**
+   * The account's catalog service. When its entry has a connect notice
+   * (Google's), the notice shows before `onReconnect` runs.
+   */
+  toolkit?: string
   onCancelReconnect?: () => void
   loading?: boolean
 }
 
-export function AccountStatusBadge({ status, onReconnect, onCancelReconnect, loading }: AccountStatusBadgeProps) {
+export function AccountStatusBadge({ status, toolkit, onReconnect, onCancelReconnect, loading }: AccountStatusBadgeProps) {
+  const connectNotice = useConnectNotice()
   if (!status || status === 'active') return null
+  const reconnect = onReconnect && (() => { connectNotice.beforeLogin(toolkit, onReconnect) })
   const { label, headline, className, hoverClassName } = STATUS_COPY[status]
 
   if (loading) {
     return (
-      <span
-        className={cn(
-          'inline-flex items-center gap-1 shrink-0 rounded-full px-1.5 py-0 text-2xs',
-          className,
-        )}
-      >
-        <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
-        Reconnecting…
-        {onCancelReconnect && (
-          <button
-            type="button"
-            className="ml-1 underline underline-offset-2 hover:text-foreground"
-            onClick={(e) => {
-              e.stopPropagation()
-              onCancelReconnect()
-            }}
-          >
-            Cancel
-          </button>
-        )}
-      </span>
+      <>
+        <span
+          className={cn(
+            'inline-flex items-center gap-1 shrink-0 rounded-full px-1.5 py-0 text-2xs',
+            className,
+          )}
+        >
+          <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+          Reconnecting…
+          {onCancelReconnect && (
+            <button
+              type="button"
+              className="ml-1 underline underline-offset-2 hover:text-foreground"
+              onClick={(e) => {
+                e.stopPropagation()
+                onCancelReconnect()
+              }}
+            >
+              Cancel
+            </button>
+          )}
+        </span>
+        {connectNotice.dialog}
+      </>
     )
   }
 
@@ -65,8 +76,8 @@ export function AccountStatusBadge({ status, onReconnect, onCancelReconnect, loa
       )}
       role={onReconnect ? 'button' : undefined}
       tabIndex={onReconnect ? 0 : undefined}
-      onClick={onReconnect ? (e) => { e.stopPropagation(); onReconnect() } : undefined}
-      onKeyDown={onReconnect ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); onReconnect() } } : undefined}
+      onClick={reconnect ? (e) => { e.stopPropagation(); reconnect() } : undefined}
+      onKeyDown={reconnect ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); reconnect() } } : undefined}
     >
       <AlertTriangle className="h-2.5 w-2.5 group-hover/badge:hidden" aria-hidden="true" />
       <RefreshCw className="h-2.5 w-2.5 hidden group-hover/badge:block" aria-hidden="true" />
@@ -88,5 +99,10 @@ export function AccountStatusBadge({ status, onReconnect, onCancelReconnect, loa
     )
   }
 
-  return pill
+  return (
+    <>
+      {pill}
+      {connectNotice.dialog}
+    </>
+  )
 }

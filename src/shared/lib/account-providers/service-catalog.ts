@@ -31,10 +31,116 @@ export interface Provider {
    * /settings/connections. Connections connects it on arrival.
    */
   arrivalParam?: string
+  /**
+   * What the person is told, and agrees to, before this service's login opens.
+   * Only for a service whose provider requires an in-product notice right
+   * before its consent page (Google's). The dialog renders this field and
+   * nothing else, so it has no per-service code.
+   */
+  connectNotice?: ConnectNotice
 }
 
+export interface NoticeLink {
+  text: string
+  href: string
+}
+
+/** A run of notice text, or a link inside it. */
+export type NoticePart = string | NoticeLink
+
+/**
+ * A pre-connect notice: what is shown before a service's own login opens, and
+ * agreed to by continuing. Google's API Services User Data Policy wants such a
+ * disclosure in the app itself, prominent, timely and in context: right before
+ * the consent page, not only in a privacy policy. The notice lives in the
+ * catalog, next to the service it describes, so a provider with a similar rule
+ * (Plaid, say) needs only this field on its entry, and no new dialog. Keep
+ * every line true to the permissions the login asks for and to the privacy
+ * policy: promise nothing about training, retention or deletion.
+ */
+export interface ConnectNotice {
+  /**
+   * Whose page the login continues to. Ends "You’ll sign in and confirm
+   * permissions on {signInWith}’s page." and labels the button "Agree and
+   * continue to {signInWith}".
+   */
+  signInWith: string
+  /** What Gamut and its agents can see and change, with an example. */
+  access: string
+  /** Who else gets the data. */
+  sharing: string
+  /**
+   * What continuing agrees to, for a service whose own API policy requires
+   * saying so. Shown above the sign-in line.
+   */
+  terms?: readonly NoticePart[]
+  /** Shown under the sign-in line: the privacy policy, and how to take the access back. */
+  links: readonly NoticeLink[]
+}
+
+const GAMUT_PRIVACY_POLICY_URL = 'https://www.gamut.so/pages/privacy-policy'
+
+// What every Google notice shares.
+const GOOGLE_LINKS: readonly NoticeLink[] = [
+  { text: 'Privacy policy', href: GAMUT_PRIVACY_POLICY_URL },
+  { text: 'How to disconnect and delete your data', href: 'https://www.gamut.so/docs/connections/google-data' },
+]
+
+// "This data", not "Sheets data": several logins reach past the service they are named after.
+const GOOGLE_SHARING = 'Any of this data an agent needs is shared with the AI model you use and the company that provides it.'
+
+// Connected accounts are named after their Google account.
+const GOOGLE_EMAIL = 'Gamut also sees the email address of the Google account you choose.'
+
+/**
+ * The notice for a login on Google's consent page. `access` is the one
+ * sentence each service states for itself: it must cover the permissions that
+ * service's login asks for, so change it when those change.
+ */
+function googleConnectNotice(
+  access: string,
+  { terms }: { terms?: readonly NoticePart[] } = {},
+): ConnectNotice {
+  return {
+    signInWith: 'Google',
+    access: `${access} ${GOOGLE_EMAIL}`,
+    sharing: GOOGLE_SHARING,
+    ...(terms && { terms }),
+    links: GOOGLE_LINKS,
+  }
+}
+
+/**
+ * For a Google login without wording of its own. Some of these ask for more
+ * than the service itself (Maps and BigQuery ask for all of Google Cloud), so
+ * it points at the list on Google's page.
+ */
+function genericGoogleAccess(serviceName: string): string {
+  return `Gamut will get the permissions listed on Google’s page, so your agents can do things like look up or update your ${serviceName} data. Some permissions may let agents see, change or delete data in other Google services too, so check the list before you allow it.`
+}
+
+/**
+ * The YouTube API Services Developer Policies ask for more than Google's
+ * general ones: say that the connection uses YouTube API Services, that
+ * continuing agrees to the YouTube Terms of Service, link Google's privacy
+ * policy (III.A.1, III.A.2), and say how to revoke access from Google's
+ * security settings (III.D.2).
+ */
+const YOUTUBE_TERMS: readonly NoticePart[] = [
+  'This connection uses YouTube API Services. By continuing, you agree to the ',
+  { text: 'YouTube Terms of Service', href: 'https://www.youtube.com/t/terms' },
+  ' and ',
+  { text: 'Gamut’s privacy policy', href: GAMUT_PRIVACY_POLICY_URL },
+  '. The ',
+  { text: 'Google Privacy Policy', href: 'https://www.google.com/policies/privacy' },
+  ' also applies. You can remove Gamut’s access at any time, in Gamut or from ',
+  { text: 'Google’s security settings', href: 'https://security.google.com/settings/security/permissions' },
+  '.',
+]
+
 export const SUPPORTED_PROVIDERS: Provider[] = [
-  // Google Workspace
+  // Google Workspace. Each notice's access sentence must cover the permissions
+  // that service's login asks for.
   {
     slug: 'gmail',
     displayName: 'Gmail',
@@ -43,6 +149,9 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     category: 'Google Workspace',
     composioSlug: 'gmail',
     nangoSlug: 'google-mail',
+    connectNotice: googleConnectNotice(
+      'Gamut will be able to read, send and change your email and move it to trash, and change Gmail settings such as filters and signatures, so your agents can do things like summarize your inbox or draft a reply.',
+    ),
   },
   {
     slug: 'googlecalendar',
@@ -52,6 +161,9 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     category: 'Google Workspace',
     composioSlug: 'googlecalendar',
     nangoSlug: 'google-calendar',
+    connectNotice: googleConnectNotice(
+      'Gamut will be able to see, change, share and delete your calendars and events, so your agents can do things like find a free time or book a meeting.',
+    ),
   },
   {
     slug: 'googledrive',
@@ -61,6 +173,9 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     category: 'Google Workspace',
     composioSlug: 'googledrive',
     nangoSlug: 'google-drive',
+    connectNotice: googleConnectNotice(
+      'Gamut will be able to see, create, change, share and delete all files in your Google Drive, so your agents can do things like find a document or save a report to a folder.',
+    ),
   },
   {
     slug: 'googlesheets',
@@ -70,6 +185,9 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     category: 'Google Workspace',
     composioSlug: 'googlesheets',
     nangoSlug: 'google-sheets',
+    connectNotice: googleConnectNotice(
+      'Gamut will be able to see, create, change and delete your spreadsheets, so your agents can do things like analyze a spreadsheet or add new rows.',
+    ),
   },
   {
     slug: 'googledocs',
@@ -79,6 +197,9 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     category: 'Google Workspace',
     composioSlug: 'googledocs',
     nangoSlug: 'google-docs',
+    connectNotice: googleConnectNotice(
+      'Gamut will be able to see, create, change and delete your documents, so your agents can do things like summarize a document or write a first draft.',
+    ),
   },
   {
     slug: 'googleslides',
@@ -88,6 +209,9 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     category: 'Google Workspace',
     composioSlug: 'googleslides',
     nangoSlug: 'google-slides',
+    connectNotice: googleConnectNotice(
+      'Gamut will be able to see, create, change and delete your presentations and all other files in your Google Drive, so your agents can do things like build a presentation or update a slide.',
+    ),
   },
   {
     slug: 'googlemeet',
@@ -97,6 +221,9 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     category: 'Google Workspace',
     composioSlug: 'googlemeet',
     nangoSlug: 'google-meet',
+    connectNotice: googleConnectNotice(
+      'Gamut will be able to create meetings, change your meeting settings, and see meeting details such as who joined, recordings and transcripts, so your agents can do things like set up a meeting link or check who attended.',
+    ),
   },
   {
     slug: 'googletasks',
@@ -106,6 +233,9 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     category: 'Google Workspace',
     composioSlug: 'googletasks',
     nangoSlug: 'google-tasks',
+    connectNotice: googleConnectNotice(
+      'Gamut will be able to see, create, change and delete your tasks and task lists, so your agents can do things like add a to-do or list what is due this week.',
+    ),
   },
   {
     slug: 'youtube',
@@ -115,6 +245,10 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     category: 'Google Workspace',
     composioSlug: 'youtube',
     nangoSlug: 'youtube',
+    connectNotice: googleConnectNotice(
+      'Gamut will be able to see and manage your YouTube channel, including uploading, changing and deleting videos, playlists, comments and captions, and seeing your channel analytics, so your agents can do things like upload a video or reply to a comment.',
+      { terms: YOUTUBE_TERMS },
+    ),
   },
 
   // Microsoft
@@ -732,6 +866,7 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     description: 'Advertising campaigns and performance reporting',
     category: 'Content & Marketing',
     composioSlug: 'googleads',
+    connectNotice: googleConnectNotice(genericGoogleAccess('Google Ads')),
   },
   {
     slug: 'kit',
@@ -1050,6 +1185,7 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     description: 'Website and app traffic reports',
     category: 'Analytics & Data',
     composioSlug: 'google_analytics',
+    connectNotice: googleConnectNotice(genericGoogleAccess('Google Analytics')),
   },
   {
     slug: 'googlebigquery',
@@ -1058,6 +1194,7 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     description: 'Cloud data warehouse and SQL queries',
     category: 'Analytics & Data',
     composioSlug: 'googlebigquery',
+    connectNotice: googleConnectNotice(genericGoogleAccess('Google BigQuery')),
   },
   {
     slug: 'google_search_console',
@@ -1066,6 +1203,7 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     description: 'Search performance, sitemaps, and URL inspection',
     category: 'Analytics & Data',
     composioSlug: 'google_search_console',
+    connectNotice: googleConnectNotice(genericGoogleAccess('Google Search Console')),
   },
   {
     slug: 'notebook_lm',
@@ -1074,6 +1212,7 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     description: 'Enterprise notebooks and sources in a Google Cloud project',
     category: 'Analytics & Data',
     composioSlug: 'notebook_lm',
+    connectNotice: googleConnectNotice(genericGoogleAccess('NotebookLM Enterprise')),
   },
 
   // Google Workspace — additional Composio-managed OAuth services
@@ -1084,6 +1223,7 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     description: 'Classes, coursework, and student submissions',
     category: 'Google Workspace',
     composioSlug: 'google_classroom',
+    connectNotice: googleConnectNotice(genericGoogleAccess('Google Classroom')),
   },
   {
     slug: 'googlephotos',
@@ -1092,6 +1232,7 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     description: 'Photo albums and media management',
     category: 'Google Workspace',
     composioSlug: 'googlephotos',
+    connectNotice: googleConnectNotice(genericGoogleAccess('Google Photos')),
   },
   {
     slug: 'googlesuper',
@@ -1100,6 +1241,7 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     description: 'Multiple Google services through one connection',
     category: 'Google Workspace',
     composioSlug: 'googlesuper',
+    connectNotice: googleConnectNotice(genericGoogleAccess('Google Super')),
   },
 
   // Maps & Location — additional Composio-managed OAuth services
@@ -1110,6 +1252,7 @@ export const SUPPORTED_PROVIDERS: Provider[] = [
     description: 'Location data, places, and directions',
     category: 'Maps & Location',
     composioSlug: 'google_maps',
+    connectNotice: googleConnectNotice(genericGoogleAccess('Google Maps')),
   },
 
   // Recruiting — additional Composio-managed OAuth services
