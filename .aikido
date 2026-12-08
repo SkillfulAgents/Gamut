@@ -1,0 +1,6 @@
+exclude:
+  paths:
+    - e2e/
+    - .qagent/
+    - perf/
+    - .claude/skills/

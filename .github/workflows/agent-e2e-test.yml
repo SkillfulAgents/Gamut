@@ -8,8 +8,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
+# Read-only by default: detect-changes and happy-path build and run PR code.
+# Only deploy-report writes (gh-pages push + PR comment) and asks for it below.
 permissions:
-  contents: write
+  contents: read
   packages: read
 
 concurrency:
@@ -19,18 +21,25 @@ concurrency:
 jobs:
   detect-changes:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       agent-changed: ${{ steps.check.outputs.agent-changed }}
       container-changed: ${{ steps.check.outputs.container-changed }}
     steps:
-      - uses: actions/checkout@v6
-        with: { fetch-depth: 0 }
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
 
       - name: Check if container-related files changed
         id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            DIFF_BASE="origin/${{ github.event.pull_request.base.ref }}"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            DIFF_BASE="origin/$BASE_REF"
           else
             DIFF_BASE="HEAD~1"
           fi
@@ -62,13 +71,15 @@ jobs:
 
     steps:
       # ── Checkout & toolchain ────────────────────────────────────
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       # Host Node stays on 20: qagent v0.1.2's hook loader trips Node 22's
       # require(esm)-in-cycle restriction when loading .qagent/hooks/*.ts.
       # The app under test runs in Docker (node:22-slim) regardless, so
       # product coverage is unaffected. Bump to 22 once qagent supports it.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "20"
           cache: "npm"
@@ -100,7 +111,7 @@ jobs:
         run: node -v && claude --version && qagent --help
 
       # ── Docker images ───────────────────────────────────────────
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -108,14 +119,20 @@ jobs:
 
       - name: Pull agent image
         if: needs.detect-changes.outputs.agent-changed == 'false'
-        run: docker pull "${{ steps.agent-image.outputs.image }}"
+        env:
+          AGENT_IMAGE_REF: ${{ steps.agent-image.outputs.image }}
+        run: docker pull "$AGENT_IMAGE_REF"
 
       - name: Build agent image from source
         if: needs.detect-changes.outputs.agent-changed == 'true'
-        run: docker build -t "${{ steps.agent-image.outputs.image }}" ./agent-container
+        env:
+          AGENT_IMAGE_REF: ${{ steps.agent-image.outputs.image }}
+        run: docker build -t "$AGENT_IMAGE_REF" ./agent-container
 
       - name: Set agent image env
-        run: echo "AGENT_IMAGE=${{ steps.agent-image.outputs.image }}" >> "$GITHUB_ENV"
+        env:
+          AGENT_IMAGE_REF: ${{ steps.agent-image.outputs.image }}
+        run: echo "AGENT_IMAGE=$AGENT_IMAGE_REF" >> "$GITHUB_ENV"
 
       # ── Run ─────────────────────────────────────────────────────
       - name: Build and start SuperAgent
@@ -229,7 +246,7 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-results
           path: .qagent/results/
@@ -248,8 +265,10 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          # Kept on purpose: this job commits and pushes to gh-pages below.
+          persist-credentials: true # zizmor: ignore[artipacked]
           ref: gh-pages
           fetch-depth: 1
         continue-on-error: true
@@ -268,7 +287,7 @@ jobs:
           fi
 
       - name: Download results artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: e2e-results
           path: _artifact
@@ -337,7 +356,7 @@ jobs:
 
       - name: Comment report link on PR
         if: github.event.pull_request.number
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             const prNum = context.payload.pull_request.number;
