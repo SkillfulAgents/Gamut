@@ -1,10 +1,8 @@
 import { memo, useCallback, useMemo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Loader2, ChevronRight, ChevronDown } from 'lucide-react'
 import { ScrollArea } from '@renderer/components/ui/scroll-area'
-import { useMessages } from '@renderer/hooks/use-messages'
+import { useMessages, useSubagentMessages } from '@renderer/hooks/use-messages'
 import { useMessageStream } from '@renderer/hooks/use-message-stream'
-import { useQueries, type UseQueryResult } from '@tanstack/react-query'
-import { apiFetch } from '@renderer/lib/api'
 import { getToolRenderer } from '@shared/lib/tools/renderers'
 import { parseToolResult } from '@renderer/lib/parse-tool-result'
 import { cn } from '@shared/lib/utils/cn'
@@ -33,12 +31,16 @@ interface BrowserActivityLogProps {
   agentSlug: string
 }
 
-// Only each transcript's data, so the result keeps its identity until a
-// transcript's content changes: without `combine`, useQueries returns a new
-// array on every render and a fetch starting or ending re-renders the log.
-function subagentTranscripts(results: UseQueryResult<ApiMessageOrBoundary[]>[]) {
-  return results.map((result) => result.data)
+/** What one subagent's transcript gives the log: its loaded messages, and its older pages. */
+interface SubagentTranscript {
+  messages: ApiMessageOrBoundary[] | undefined
+  hasOlder: boolean
+  fetchOlder: () => Promise<boolean>
 }
+
+type SubagentTranscripts = Readonly<Record<string, SubagentTranscript>>
+
+const NO_SUBAGENT_TRANSCRIPTS: SubagentTranscripts = {}
 
 export function BrowserActivityLog({ sessionId, agentSlug }: BrowserActivityLogProps) {
   const { data: messages } = useMessages(sessionId, agentSlug)
@@ -51,9 +53,9 @@ export function BrowserActivityLog({ sessionId, agentSlug }: BrowserActivityLogP
   // is open, oldest first. The log reads only their transcripts: a subagent
   // that finished before the log opened adds nothing to it, and a session can
   // hold hundreds of those.
-  const [browserSubagentIds, setBrowserSubagentIds] = useState<string[]>([])
+  const [subagentIds, setSubagentIds] = useState<string[]>([])
   const followSubagents = useCallback((agentIds: string[]) => {
-    setBrowserSubagentIds((followed) => {
+    setSubagentIds((followed) => {
       const added = agentIds.filter((id) => !followed.includes(id))
       // Each one adds at least the call it was seen making, so the rows shown
       // come from the newest MAX_ENTRIES of them.
@@ -61,28 +63,30 @@ export function BrowserActivityLog({ sessionId, agentSlug }: BrowserActivityLogP
     })
   }, [])
 
-  const transcripts = useQueries({
-    queries: browserSubagentIds.map((subId) => ({
-      queryKey: ['subagent-messages', sessionId, agentSlug, subId],
-      queryFn: async () => {
-        const res = await apiFetch(
-          `/api/agents/${agentSlug}/sessions/${sessionId}/subagent/${subId}/messages`
-        )
-        if (!res.ok) throw new Error('Failed to fetch subagent messages')
-        return res.json() as Promise<ApiMessageOrBoundary[]>
-      },
-      refetchInterval: false as const,
-    })),
-    combine: subagentTranscripts,
-  })
+  // Reported by one SubagentTranscriptWatcher per subagent: the same
+  // transcripts the subagent cards read, refreshed with deltas.
+  const [subagentTranscripts, setSubagentTranscripts] = useState(NO_SUBAGENT_TRANSCRIPTS)
+  const reportSubagentTranscript = useCallback((subagentId: string, transcript: SubagentTranscript | undefined) => {
+    setSubagentTranscripts((current) => {
+      const next = { ...current }
+      if (transcript) next[subagentId] = transcript
+      else delete next[subagentId]
+      return next
+    })
+  }, [])
+  const transcripts = useMemo(
+    () => subagentIds.map((subId) => subagentTranscripts[subId]?.messages),
+    [subagentIds, subagentTranscripts],
+  )
 
   // Extract browser tool calls from all sources, deduplicated and in message order
-  const flatItems = useMemo(() => {
+  const { flatItems, laterCounts } = useMemo(() => {
     const seen = new Set<string>()
     const items: FlatItem[] = []
 
     const extractBrowserTools = (msgs: ApiMessageOrBoundary[] | undefined) => {
-      if (!msgs) return
+      const before = items.length
+      if (!msgs) return 0
       for (const msg of msgs) {
         if (msg.type !== 'assistant') continue
         const apiMsg = msg as ApiMessage
@@ -93,18 +97,29 @@ export function BrowserActivityLog({ sessionId, agentSlug }: BrowserActivityLogP
           }
         }
       }
+      return items.length - before
     }
 
     // Process main messages first (they're in chronological order)
     extractBrowserTools(messages)
 
     // Then add any browser tools from subagents that aren't already included
-    for (const transcript of transcripts) {
-      extractBrowserTools(transcript)
-    }
+    const counts = transcripts.map((transcript) => extractBrowserTools(transcript))
+    // For each subagent: the entries shown from it and every subagent after it.
+    const later: number[] = []
+    for (let i = counts.length - 1, sum = 0; i >= 0; i--) later[i] = sum += counts[i]
 
-    return items.slice(-MAX_ENTRIES)
+    return { flatItems: items.slice(-MAX_ENTRIES), laterCounts: later }
   }, [messages, transcripts])
+
+  // A subagent's older page lands just before its loaded entries, so it still
+  // shows while fewer than the cap come from it and the subagents after it.
+  const olderTranscripts = subagentIds
+    .map((subId, i) => (laterCounts[i] < MAX_ENTRIES ? subagentTranscripts[subId] : undefined))
+    .filter((transcript) => transcript?.hasOlder)
+  const showEarlier = () => {
+    for (const transcript of olderTranscripts) void transcript?.fetchOlder()
+  }
 
   // Streaming browser tool (from active subagent or main agent)
   const streamingBrowserTool = useMemo(() => {
@@ -118,9 +133,12 @@ export function BrowserActivityLog({ sessionId, agentSlug }: BrowserActivityLogP
   // By id: the tool's object is replaced with every delta of its input, and
   // each replacement would start another smooth scroll.
   const streamingBrowserToolId = streamingBrowserTool?.id
+  // By the newest row, not the count: an earlier page adds rows above it, and
+  // whoever asked for that page is reading the top of the log.
+  const newestKey = flatItems[flatItems.length - 1]?.key
   useEffect(() => {
     bottomSentinelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [flatItems.length, streamingBrowserToolId])
+  }, [newestKey, streamingBrowserToolId])
 
   // One position for the watcher in both states below: remounting it would drop what it last reported.
   return (
@@ -131,13 +149,31 @@ export function BrowserActivityLog({ sessionId, agentSlug }: BrowserActivityLogP
         onChange={setStreamingBrowserTools}
         onSubagentsStarted={followSubagents}
       />
-      {flatItems.length === 0 && !streamingBrowserTool ? (
+      {subagentIds.map((subId) => (
+        <SubagentTranscriptWatcher
+          key={subId}
+          sessionId={sessionId}
+          agentSlug={agentSlug}
+          subagentId={subId}
+          onChange={reportSubagentTranscript}
+        />
+      ))}
+      {flatItems.length === 0 && !streamingBrowserTool && olderTranscripts.length === 0 ? (
         <div className="flex-1 min-h-0 flex items-center justify-center px-4 py-4">
           <span className="text-xs text-muted-foreground">No browser activity yet</span>
         </div>
       ) : (
         <ScrollArea className="flex-1 min-h-0">
           <div className="px-4 py-2 space-y-2.5">
+            {olderTranscripts.length > 0 && (
+              <button
+                type="button"
+                onClick={showEarlier}
+                className="text-xs text-foreground hover:text-foreground/70 font-medium transition-colors py-1"
+              >
+                Show earlier activity
+              </button>
+            )}
             {flatItems.map((item) => (
               <CompactToolCall key={item.key} toolCall={item.toolCall} />
             ))}
@@ -198,6 +234,42 @@ function StreamingBrowserToolsWatcher({ sessionId, agentSlug, onChange, onSubage
     reported.current = tools
     onChange(tools.length > 0 ? tools : NO_STREAMING_TOOLS)
   }, [streamingToolUses, activeSubagents, onChange, onSubagentsStarted])
+
+  return null
+}
+
+function sameMessages(a: ApiMessageOrBoundary[] | undefined, b: ApiMessageOrBoundary[] | undefined): boolean {
+  return a === b || (!!a && !!b && a.length === b.length && a.every((message, i) => message === b[i]))
+}
+
+/**
+ * Renders nothing. Reports one subagent's transcript to the log, only when
+ * its messages or older pages change: a refetch that brings nothing new keeps
+ * every message's identity, and does not re-render the log.
+ */
+function SubagentTranscriptWatcher({ sessionId, agentSlug, subagentId, onChange }: BrowserActivityLogProps & {
+  subagentId: string
+  onChange: (subagentId: string, transcript: SubagentTranscript | undefined) => void
+}) {
+  const { data, hasOlder, fetchOlder } = useSubagentMessages(sessionId, agentSlug, subagentId)
+  const reported = useRef<SubagentTranscript | undefined>(undefined)
+  // fetchOlder changes with every page; the log calls it only on a click.
+  const latestFetchOlder = useRef(fetchOlder)
+  const stableFetchOlder = useCallback(() => latestFetchOlder.current(), [])
+
+  useLayoutEffect(() => {
+    latestFetchOlder.current = fetchOlder
+    const last = reported.current
+    if (last && sameMessages(last.messages, data) && last.hasOlder === hasOlder) return
+    reported.current = { messages: data, hasOlder, fetchOlder: stableFetchOlder }
+    onChange(subagentId, reported.current)
+  }, [data, hasOlder, fetchOlder, stableFetchOlder, subagentId, onChange])
+
+  // Forget what was reported too: a remount with the same data must report it again.
+  useLayoutEffect(() => () => {
+    reported.current = undefined
+    onChange(subagentId, undefined)
+  }, [subagentId, onChange])
 
   return null
 }

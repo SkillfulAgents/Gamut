@@ -9,7 +9,8 @@ import type { ApiMessage } from '@shared/lib/types/api'
 const mockMessages: ApiMessage[] = []
 const mockSubagentMessages: Record<string, ApiMessage[]> = {}
 
-vi.mock('@renderer/hooks/use-messages', () => ({
+vi.mock('@renderer/hooks/use-messages', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@renderer/hooks/use-messages')>()),
   useMessages: () => ({ data: mockMessages }),
 }))
 
@@ -37,7 +38,7 @@ const mockApiFetch = vi.fn((url: string) => {
   const msgs = subId ? mockSubagentMessages[subId] ?? [] : []
   return Promise.resolve({
     ok: true,
-    json: () => Promise.resolve(msgs),
+    json: () => Promise.resolve({ messages: msgs, nextCursor: null }),
   })
 })
 
