@@ -2931,6 +2931,19 @@ describe('MessageList', () => {
       expect(t.onSettled).toHaveBeenCalledWith('landed')
     })
 
+    it('lands on the entry that carries a send delivered inside another send', () => {
+      // Two people wrote while the agent was mid-turn: one entry, under the
+      // first send's id, carrying the second in mergedSendUuids.
+      mockMessagesData.data = rows(50).map((m) => (m.id === 'm10' ? { ...m, mergedSendUuids: ['second-send'] } : m))
+      mockMessagesData.hasOlder = true
+      const t = target('second-send')
+      renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" messageTarget={t} />)
+      expect(t.onSettled).toHaveBeenCalledWith('landed')
+      expect(row('m10')?.querySelector('.ring-2')).toBeInTheDocument()
+      // Found among what is loaded: no paging back through the thread.
+      expect(mockFetchOlder).not.toHaveBeenCalled()
+    })
+
     it('stops where the reader is when the message is not in the history', () => {
       mockMessagesData.data = rows(50)
       const t = target('gone')

@@ -2920,6 +2920,53 @@ describe('useMessageStream', () => {
       ])
     })
 
+    it('rereads the session when a teammate writes, so who took part and when is current', async () => {
+      const { useMessageStream } = await getHookModule()
+      const wrapper = createWrapper()
+      const before = { id: 'peer-roster', participants: [{ id: 'u1', lastWroteAt: '2026-12-08T10:00:00Z' }] }
+      const after = { id: 'peer-roster', participants: [{ id: 'u2', lastWroteAt: '2026-12-08T10:05:00Z' }, ...before.participants] }
+      const readDetail = vi.fn().mockResolvedValueOnce(before).mockResolvedValue(after)
+      const detail = ['session', 'peer-roster', 'agent-1']
+      renderHook(() => {
+        useMessageStream('peer-roster', 'agent-1')
+        return useQuery({ queryKey: detail, queryFn: readDetail })
+      }, { wrapper })
+      await vi.waitFor(() => expect(wrapper.queryClient.getQueryData(detail)).toEqual(before))
+      const es = MockEventSource.instances[MockEventSource.instances.length - 1]
+
+      await act(async () => {
+        es.simulateMessage({ type: 'connected', isActive: true })
+        es.simulateMessage({ type: 'user_message', uuid: 'peer-uuid-9', content: 'Hello', sender: { id: 'u2', name: 'Alice' } })
+      })
+
+      await vi.waitFor(() => expect(wrapper.queryClient.getQueryData(detail)).toEqual(after))
+    })
+
+    it('does not reread the session for a message no person sent (an integration, the host)', async () => {
+      const { useMessageStream } = await getHookModule()
+      const wrapper = createWrapper()
+      const readDetail = vi.fn().mockResolvedValue({ id: 'peer-no-sender' })
+      const readMessages = vi.fn().mockResolvedValue([])
+      const detail = ['session', 'peer-no-sender', 'agent-1']
+      renderHook(() => {
+        useMessageStream('peer-no-sender', 'agent-1')
+        useQuery({ queryKey: ['messages', 'peer-no-sender'], queryFn: readMessages })
+        return useQuery({ queryKey: detail, queryFn: readDetail })
+      }, { wrapper })
+      await vi.waitFor(() => expect(readDetail).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(readMessages).toHaveBeenCalledTimes(1))
+      const es = MockEventSource.instances[MockEventSource.instances.length - 1]
+
+      await act(async () => {
+        es.simulateMessage({ type: 'connected', isActive: true })
+        es.simulateMessage({ type: 'user_message', uuid: 'slack-uuid-1', content: 'From Slack' })
+      })
+
+      // The event was handled (the thread refetched), and the session read was left alone.
+      await vi.waitFor(() => expect(readMessages.mock.calls.length).toBeGreaterThan(1))
+      expect(readDetail).toHaveBeenCalledTimes(1)
+    })
+
     it('accumulates multiple peer messages and dedupes by uuid', async () => {
       const { result, es } = await setupHook('peer-s2')
 

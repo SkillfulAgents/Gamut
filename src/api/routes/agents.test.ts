@@ -685,8 +685,10 @@ vi.mock('@shared/lib/services/webhook-trigger-service', () => ({
 }))
 
 const mockGetSessionParticipants = vi.hoisted(() => vi.fn(async (_agentSlug: string, _sessionIds: string[]) => new Map()))
+const mockGetSessionRoster = vi.hoisted(() => vi.fn(async (_agentSlug: string, _sessionId: string): Promise<{ people: unknown[]; agents: unknown[] }> => ({ people: [], agents: [] })))
 vi.mock('@shared/lib/services/session-participants-service', () => ({
   getSessionParticipants: mockGetSessionParticipants,
+  getSessionRoster: mockGetSessionRoster,
 }))
 
 vi.mock('@shared/lib/services/notification-service', () => ({
@@ -7977,6 +7979,23 @@ describe('cancel queued message — DELETE /:id/sessions/:sessionId/queued-messa
     expect(withdrawSessionMentions).not.toHaveBeenCalled()
   })
 
+  describe('the author row, in auth mode', () => {
+    beforeEach(() => mockIsAuthMode.mockReturnValue(true))
+    afterEach(() => mockIsAuthMode.mockReturnValue(false))
+
+    it('is removed with the cancelled message, so its author is not listed as having taken part', async () => {
+      mockCancelQueuedMessage.mockResolvedValue(true)
+      expect((await deleteReq(app, URL)).status).toBe(200)
+      expect(mockDeleteAuthor.mock.calls).toEqual([['test-agent', 'sess-1', UUID]])
+    })
+
+    it('stays when the message was already picked up', async () => {
+      mockCancelQueuedMessage.mockResolvedValue(false)
+      expect(await (await deleteReq(app, URL)).json()).toEqual({ cancelled: false })
+      expect(mockDeleteAuthor).not.toHaveBeenCalled()
+    })
+  })
+
   it('rejects a malformed uuid with 400 without calling the container', async () => {
     const res = await deleteReq(app, '/api/agents/test-agent/sessions/sess-1/queued-messages/not-a-uuid')
     expect(res.status).toBe(400)
@@ -11997,6 +12016,40 @@ describe('session existence guards read metadata, not the transcript', () => {
     const body = await res.json()
     expect(body.forkedFromSessionId).toBe('src-1')
     expect(body).not.toHaveProperty('forkedFromSessionName')
+  })
+
+  it('answers who took part, people and other agents, in auth mode', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    const sam = { id: 'sam', name: 'Sam', email: 'sam@co.com', image: null, lastWroteAt: '2026-12-07T10:00:00.000Z', lastMessageId: 'm-sam' }
+    const triage = { slug: 'triage', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' }, lastWroteAt: '2026-12-07T11:00:00.000Z', lastMessageId: 'm-triage' }
+    mockGetSessionRoster.mockResolvedValueOnce({ people: [sam], agents: [triage] })
+
+    const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ participants: [sam], agentParticipants: [triage] })
+    expect(mockGetSessionRoster).toHaveBeenCalledWith('test-agent', 'sess-1')
+  })
+
+  it('does not look up who took part outside auth mode', async () => {
+    mockIsAuthMode.mockReturnValue(false)
+    mockGetSessionRoster.mockClear()
+
+    const body = await (await getReq(app, '/api/agents/test-agent/sessions/sess-1')).json()
+
+    expect(mockGetSessionRoster).not.toHaveBeenCalled()
+    expect(body).not.toHaveProperty('participants')
+    expect(body).not.toHaveProperty('agentParticipants')
+  })
+
+  it('still answers the session when the lookup of who took part fails', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    mockGetSessionRoster.mockRejectedValueOnce(new Error('db down'))
+
+    const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).not.toHaveProperty('participants')
   })
 
   it('renames a session with a single session read', async () => {

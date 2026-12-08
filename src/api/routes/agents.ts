@@ -20,7 +20,7 @@ import { getUserSummaries, toUserSender, userExists, type UserSenderSource } fro
 import { searchInviteCandidates } from '@shared/lib/team-directory/invite-candidates'
 import { DirectoryInviteError, inviteDirectoryPerson, notifyInvitedUser } from '@shared/lib/team-directory/invited-users'
 import { directoryRefSchema } from '@shared/lib/team-directory/candidate-schema'
-import { getSessionParticipants } from '@shared/lib/services/session-participants-service'
+import { getSessionParticipants, getSessionRoster } from '@shared/lib/services/session-participants-service'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
@@ -2477,6 +2477,16 @@ async function sessionParticipantsBestEffort(agentSlug: string, sessionIds: stri
   }
 }
 
+// The session header's row of who took part is decoration too: the session opens without it.
+async function sessionRosterBestEffort(agentSlug: string, sessionId: string) {
+  try {
+    return await getSessionRoster(agentSlug, sessionId)
+  } catch (error) {
+    captureException(error, { tags: { component: 'agents', operation: 'session-roster' }, level: 'warning' })
+    return undefined
+  }
+}
+
 // One message_author read for cards and senders. Integration cards are
 // decoration: without auth a failed read leaves the messages as text. With
 // auth the same read names who wrote each message, and its failure fails the
@@ -2967,7 +2977,13 @@ agents.delete('/:id/sessions/:sessionId/queued-messages/:uuid', AgentUser(), asy
       console.error('Failed to withdraw mentions:', error)
     })
     const cancelled = await actor.messages.cancelQueued(sessionId, uuidParam.data)
-    if (cancelled) await withdrawMentions()
+    if (cancelled) {
+      await withdrawMentions()
+      // Nor did its author write in the session: left behind, the row would
+      // list them as having taken part, with a "last wrote" that jumps to a
+      // message the thread does not have.
+      if (isAuthMode()) await deleteMessageAuthorBestEffort(getAgentId(c), sessionId, uuidParam.data)
+    }
     return c.json({ cancelled })
   } catch (error) {
     console.error('Failed to cancel queued message:', error)
@@ -3026,13 +3042,15 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       }
     }
     // None of these reads needs another's answer, so none waits for another.
-    const [live, effective, pendingWake, invokingAgent, forkSource] = await Promise.all([
+    const [live, effective, pendingWake, invokingAgent, forkSource, roster] = await Promise.all([
       actor.sessions.live(sessionId),
       displayDefaults(),
       getPendingWakeForSession(agentSlug, sessionId),
       // Only its name is used, which the catalog holds: its instructions are not read.
       metadata?.invokedByAgentSlug ? getAgentRecord(metadata.invokedByAgentSlug) : null,
       metadata?.forkedFromSessionId ? actor.sessions.metadata(metadata.forkedFromSessionId) : null,
+      // Authors are recorded in auth mode only.
+      isAuthMode() ? sessionRosterBestEffort(agentSlug, sessionId) : undefined,
     ])
 
     return c.json({
@@ -3065,6 +3083,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       speed: metadata?.speed,
       model: effective?.model ?? metadata?.model,
       llmProviderId: effective?.llmProviderId ?? metadata?.llmProviderId,
+      ...(roster ? { participants: roster.people, agentParticipants: roster.agents } : {}),
       ...(pendingWake
         ? {
             pendingWakeAt: pendingWake.nextExecutionAt.toISOString(),

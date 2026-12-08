@@ -1118,6 +1118,13 @@ function getOrCreateEventSource(
         }
         // Refetch to pick up the persisted message shortly
         invalidateMessagesThrottled(queryClient, sessionId)
+        // The session read lists who wrote here and when, and only a person's
+        // message changes that: an integration's message or one the host
+        // sends carries no sender, and rereading for those would cost every
+        // install a request per message for a row most never see. The author
+        // row is stored before this echo is sent, so the read already has the
+        // sender.
+        if (data.sender?.id) void invalidateSnapshot(queryClient, ['session', sessionId])
       }
       else if (data.type === 'user_typing') {
         // Another user is typing in this shared session

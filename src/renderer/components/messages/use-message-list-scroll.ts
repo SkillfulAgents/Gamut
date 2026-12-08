@@ -170,8 +170,8 @@ interface ScrollSample {
   clientHeight: number
 }
 
-interface MessageListScrollOptions<T> {
-  /** A message to land on, with its index in visibleMessages (-1 while not loaded). A new id starts a new request. */
+interface MessageListScrollOptions<T extends { id: string }> {
+  /** A message to land on, with the index in visibleMessages of the row that carries it (-1 while not loaded). A new id starts a new request. */
   target?: { id: string; index: number }
   onTargetSettled?: (outcome: LocateOutcome) => void
   /** Messages after visibility filtering — what the trailing window slices. */
@@ -213,7 +213,7 @@ interface MessageListScrollOptions<T> {
  * `overflow-anchor: none` — the browser's own scroll anchoring is otherwise a
  * third scrollTop writer the engine cannot attribute.
  */
-export function useMessageListScroll<T>(options: MessageListScrollOptions<T>) {
+export function useMessageListScroll<T extends { id: string }>(options: MessageListScrollOptions<T>) {
   const {
     target,
     onTargetSettled,
@@ -844,7 +844,9 @@ export function useMessageListScroll<T>(options: MessageListScrollOptions<T>) {
       void fetchOlder?.(capturePrepend).then((added) => { if (!added && locateRef.current === locate) settle('stopped') })
     } else if (step === 'stop') settle('stopped')
     else if (step === 'place') {
-      const row = contentBodyRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(locate.id)}"]`)
+      // The row at the target's index, not the target's id: a send delivered
+      // inside another send's entry has no row under its own id.
+      const row = contentBodyRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(visibleMessages[target.index].id)}"]`)
       if (!row) return settle('stopped')
       releaseFollow()
       const rowBox = row.getBoundingClientRect()
@@ -853,7 +855,7 @@ export function useMessageListScroll<T>(options: MessageListScrollOptions<T>) {
       rememberPosition()
       settle('landed')
     }
-  }, [target, isFetchingOlder, visibleMessages.length, windowSize, hasOlder, onTargetSettled, fetchOlder, capturePrepend, releaseFollow, writeScrollTop, bottomInset, rememberPosition])
+  }, [target, isFetchingOlder, visibleMessages, windowSize, hasOlder, onTargetSettled, fetchOlder, capturePrepend, releaseFollow, writeScrollTop, bottomInset, rememberPosition])
 
   useLayoutEffect(() => {
     loadAboveIfShortRef.current = loadAboveIfShort

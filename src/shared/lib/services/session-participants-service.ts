@@ -1,7 +1,8 @@
-import { and, asc, eq, isNotNull, min } from 'drizzle-orm'
+import { and, asc, eq, isNotNull, min, ne, or, sql } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
-import { messageAuthor, user } from '@shared/lib/db/schema'
+import { agents, messageAuthor, user } from '@shared/lib/db/schema'
+import { agentAvatarSchema, type AgentAvatar } from '@shared/lib/types/agent-avatar'
 import { toUserProfile, userProfileFields } from '@shared/lib/services/user-profile-service'
 
 /**
@@ -68,4 +69,92 @@ export async function getSessionParticipants(
     else bySession.set(sessionId, [profile])
   }
   return bySession
+}
+
+/** When a writer last wrote in the session, and which message it was (the thread can land on it). */
+export interface LastWrote {
+  /** ISO time of their last message. */
+  lastWroteAt: string
+  /** That message's transcript id. */
+  lastMessageId: string
+}
+
+export type SessionRosterPerson = SessionParticipant & LastWrote
+
+/** Another agent that wrote in a session, as its messages show it in the thread. */
+export interface SessionAgentParticipant extends LastWrote {
+  slug: string
+  name: string
+  avatar: AgentAvatar
+}
+
+/** Everyone who wrote in one session: the people, and the agents other than the session's own. */
+export interface SessionRoster {
+  people: SessionRosterPerson[]
+  agents: SessionAgentParticipant[]
+}
+
+/** Exported for tests of the statement's shape. */
+export function sessionRosterQuery(agentSlug: string, sessionId: string) {
+  // One row per message, each carrying its writer's first instant and its own
+  // place among that writer's messages, newest first. SQLite groups NULLs
+  // together in a window's partition, as it does in GROUP BY, so a person
+  // (no agent slug) and an agent (no user id) each get their own partition.
+  // The id breaks a tie between two messages of one instant.
+  const writer = sql`partition by ${messageAuthor.userId}, ${messageAuthor.authorAgentSlug}`
+  const messages = db
+    .select({
+      userId: messageAuthor.userId,
+      authorAgentSlug: messageAuthor.authorAgentSlug,
+      messageId: messageAuthor.id,
+      createdAt: messageAuthor.createdAt,
+      firstAt: sql<number>`min(${messageAuthor.createdAt}) over (${writer})`.as('first_at'),
+      recency: sql<number>`row_number() over (${writer} order by ${messageAuthor.createdAt} desc, ${messageAuthor.id} desc)`.as('recency'),
+    })
+    .from(messageAuthor)
+    .where(and(
+      eq(messageAuthor.agentSlug, agentSlug),
+      eq(messageAuthor.sessionId, sessionId),
+      // An integration's rows have neither. The session's own agent is not a
+      // participant of its own session, whatever wrote the row.
+      or(isNotNull(messageAuthor.userId), ne(messageAuthor.authorAgentSlug, agentSlug)),
+    ))
+    .as('messages')
+  // Each writer's newest message is the one row kept, so each is looked up once.
+  return db
+    .select({
+      authorAgentSlug: messages.authorAgentSlug,
+      lastMessageId: messages.messageId,
+      lastWroteAt: messages.createdAt,
+      profile: userProfileFields(),
+      agent: { name: agents.name, color: agents.avatarColor, shape: agents.avatarShape },
+    })
+    .from(messages)
+    .leftJoin(user, eq(user.id, messages.userId))
+    .leftJoin(agents, eq(agents.slug, messages.authorAgentSlug))
+    .where(eq(messages.recency, 1))
+    .orderBy(asc(messages.firstAt), asc(messages.userId), asc(messages.authorAgentSlug))
+}
+
+/**
+ * Who took part in one session, each in the order they first wrote and with
+ * their last message: people, and other agents (`message_author.author_agent_slug`
+ * records an agent's message). One statement. An agent that has since been
+ * deleted is left out, as a deleted person is: there is no name or avatar
+ * left to show.
+ * Callers authorize the agent first; the session must belong to it.
+ */
+export async function getSessionRoster(agentSlug: string, sessionId: string): Promise<SessionRoster> {
+  const rows = await sessionRosterQuery(agentSlug, sessionId).all()
+  const roster: SessionRoster = { people: [], agents: [] }
+  for (const row of rows) {
+    const last: LastWrote = { lastWroteAt: row.lastWroteAt.toISOString(), lastMessageId: row.lastMessageId }
+    if (row.authorAgentSlug !== null) {
+      const avatar = row.agent && agentAvatarSchema.safeParse({ color: row.agent.color, shape: row.agent.shape }).data
+      if (row.agent && avatar) roster.agents.push({ slug: row.authorAgentSlug, name: row.agent.name, avatar, ...last })
+    } else if (row.profile) {
+      roster.people.push({ ...toUserProfile(row.profile), ...last })
+    }
+  }
+  return roster
 }

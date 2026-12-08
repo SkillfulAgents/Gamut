@@ -29,6 +29,7 @@ import { ScrollAwareNavTitle } from './scroll-aware-title'
 import { HeaderTraySlot } from './content-shell'
 import { ForkedFromIndicator } from './forked-from-indicator'
 import { TodoSessionBack, TodoSessionControls } from '@renderer/components/todo/todo-session-chrome'
+import { SessionPresence } from '@renderer/components/presence/session-presence'
 
 interface AgentHeaderProps {
   slug: string
@@ -400,6 +401,8 @@ export function AgentHeader({ slug, isViewOnly, startAgent, stopAgent }: AgentHe
       </div>
       <div className="flex items-center gap-0 md:gap-2 shrink-0 app-no-drag">
         {/* …and the board's stepper and the item's action. */}
+        {/* Who took part in this session. Draws nothing for an agent only one person can open. */}
+        {sessionId && agent && <SessionPresence agentSlug={agent.slug} agentName={agent.name} sessionId={sessionId} />}
         {sessionId && <TodoSessionControls agentSlug={slug} sessionId={sessionId} />}
         <DashboardHeaderActions agentSlug={slug} dashboardSlug={dashboardSlug} />
         {dashboardHeader?.actions && (
