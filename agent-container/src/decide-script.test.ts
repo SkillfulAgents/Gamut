@@ -5,8 +5,9 @@ import type { AddressInfo } from 'net';
 import * as path from 'path';
 
 /**
- * The decide helper the image installs at /opt/gamut/bin: how code in the
- * container asks the decision model through the app.
+ * The decide helper the image installs at /opt/gamut/bin: how a command hook
+ * asks the decision model through the app. In hook mode its exit code is the
+ * hook's answer, so a wrong code either blocks work or lets a check through.
  */
 
 const DECIDE = path.join(__dirname, '..', 'bin', 'decide.py');
@@ -71,13 +72,27 @@ describeWithPython('decide.py', () => {
     }]);
   });
 
-  it('sends --state when given, instead of stdin', async () => {
-    await decide(['--yesno', QUESTION, '--state', 'rm -rf /etc'], 'ignored');
+  it('in hook mode, exits 2 with the reason above the threshold and 0 at or below it', async () => {
+    const blocked = await decide(['--yesno', QUESTION, '--block-above', '0.8', '--state', 'rm -rf /etc']);
+    expect(blocked).toEqual({ code: 2, stdout: '', stderr: expect.stringContaining(QUESTION) });
 
-    expect(calls.map((call) => call.body)).toEqual([{ state: 'rm -rf /etc', questions: { answer: { type: 'yesno', instructions: QUESTION } } }]);
+    const allowed = await decide(['--yesno', QUESTION, '--block-above', '0.9', '--state', 'rm -rf /etc']);
+    expect(allowed).toEqual({ code: 0, stdout: '', stderr: '' });
   });
 
-  it('fails with exit 1 when the app fails', async () => {
+  it('in hook mode, continues when the model refuses or the app fails', async () => {
+    answer = { status: 200, body: { source: 'decision-model', answers: { answer: { type: 'refused' } } } };
+    expect(await decide(['--yesno', QUESTION, '--block-above', '0.5', '--state', 'ls'])).toEqual({
+      code: 0, stdout: '', stderr: expect.stringContaining('refused'),
+    });
+
+    answer = { status: 502, body: { error: 'Neither the decision model nor the summarizer model could answer.' } };
+    expect(await decide(['--yesno', QUESTION, '--block-above', '0.5', '--state', 'ls'])).toEqual({
+      code: 0, stdout: '', stderr: expect.stringContaining('HTTP 502'),
+    });
+  });
+
+  it('without hook mode, fails with exit 1 when the app fails', async () => {
     answer = { status: 502, body: { error: 'Neither the decision model nor the summarizer model could answer.' } };
 
     const { code, stderr } = await decide(['--yesno', QUESTION, '--state', 'ls']);
