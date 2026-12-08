@@ -5,6 +5,7 @@
 // answers every fetch with freshly parsed objects, as the network does, so a
 // row that skips a re-render here does so because the query layer kept its
 // tool call's identity, not because a mock handed the same object back.
+import { StrictMode } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -50,6 +51,8 @@ interface ServerMessage {
 const server = {
   messages: [] as ServerMessage[],
   subagents: {} as Record<string, ServerMessage[]>,
+  /** A subagent's page before its trailing one, served for `?cursor=older`. */
+  olderSubagents: {} as Record<string, ServerMessage[]>,
   /** Answer `?after=` with a delta window instead of a plain trailing page. */
   deltas: false,
 }
@@ -61,16 +64,17 @@ vi.mock('@renderer/lib/api', () => ({
   apiFetch: (url: string) => {
     fetched.push(url)
     const subagent = url.match(/subagent\/([^/]+)\/messages/)
-    let body: unknown
-    if (subagent) {
-      body = clone(server.subagents[subagent[1]] ?? [])
-    } else {
-      const after = new URL(url, 'http://test').searchParams.get('after')
-      const from = after ? server.messages.findIndex((m) => m.id === after) : -1
-      body = server.deltas && after && from >= 0
-        ? { messages: clone(server.messages.slice(from)), anchor: after }
-        : { messages: clone(server.messages), nextCursor: null }
+    const params = new URL(url, 'http://test').searchParams
+    const older = subagent ? server.olderSubagents[subagent[1]] : undefined
+    if (older && params.get('cursor') === 'older') {
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ messages: clone(older), nextCursor: null }) })
     }
+    const messages = subagent ? server.subagents[subagent[1]] ?? [] : server.messages
+    const after = params.get('after')
+    const from = after ? messages.findIndex((m) => m.id === after) : -1
+    const body = server.deltas && after && from >= 0
+      ? { messages: clone(messages.slice(from)), anchor: after }
+      : { messages: clone(messages), nextCursor: older ? 'older' : null }
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) })
   },
 }))
@@ -195,6 +199,7 @@ beforeEach(() => {
   sessionId = `session-${++sessionCounter}`
   server.messages = []
   server.subagents = {}
+  server.olderSubagents = {}
   server.deltas = false
   fetched.length = 0
   MockEventSource.instances = []
@@ -363,9 +368,82 @@ describe('BrowserActivityLog renders', () => {
     ]
     expect(rowLabels().map((label) => label?.replace('tool', ''))).toEqual(expected)
     expect(fetched.filter((url) => url.includes('/subagent/')).sort()).toEqual([
-      `/api/agents/${AGENT}/sessions/${sessionId}/subagent/sub-1/messages`,
-      `/api/agents/${AGENT}/sessions/${sessionId}/subagent/sub-2/messages`,
+      `/api/agents/${AGENT}/sessions/${sessionId}/subagent/sub-1/messages?limit=300&media=ref`,
+      `/api/agents/${AGENT}/sessions/${sessionId}/subagent/sub-2/messages?limit=300&media=ref`,
     ])
+  })
+
+  it('offers a subagent\'s earlier browser activity when its trailing page has none', async () => {
+    server.messages = [task('m-task', 'sub-1')]
+    server.olderSubagents['sub-1'] = [assistant('s-0', [browserCall('sub-early')])]
+    server.subagents['sub-1'] = [assistant('s-1', [{ id: 'r', name: 'Read', input: { marker: 'r' } }])]
+    await mount()
+
+    const showEarlier = await screen.findByText('Show earlier activity')
+    expect(screen.queryByText('No browser activity yet')).toBeNull()
+    await act(async () => {
+      fireEvent.click(showEarlier)
+    })
+
+    await waitFor(() => expect(rowLabels().some((label) => label?.includes('sub-early'))).toBe(true))
+    expect(screen.queryByText('Show earlier activity')).toBeNull()
+  })
+
+  it('leaves the reader at the top when earlier activity loads above the newest row', async () => {
+    server.messages = [task('m-task', 'sub-1')]
+    server.olderSubagents['sub-1'] = [assistant('s-0', [browserCall('sub-early')])]
+    server.subagents['sub-1'] = [assistant('s-1', [browserCall('sub-late')])]
+    await mount()
+    await waitFor(() => expect(rowLabels().some((label) => label?.includes('sub-late'))).toBe(true))
+    const showEarlier = await screen.findByText('Show earlier activity')
+    resetProbes()
+
+    await act(async () => {
+      fireEvent.click(showEarlier)
+    })
+
+    await waitFor(() => expect(rowLabels().some((label) => label?.includes('sub-early'))).toBe(true))
+    expect(rowLabels().at(-1)).toContain('sub-late')
+    expect(scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  it('offers a subagent\'s earlier call that displaces the oldest of 80 main-agent calls', async () => {
+    server.messages = [
+      ...Array.from({ length: 80 }, (_, i) => assistant(`m-${i}`, [browserCall(`main-${i}`)])),
+      task('m-task', 'sub-1'),
+    ]
+    server.olderSubagents['sub-1'] = [assistant('s-0', [browserCall('sub-early')])]
+    server.subagents['sub-1'] = [assistant('s-1', [{ id: 'r', name: 'Read', input: { marker: 'r' } }])]
+    await mount()
+    await waitFor(() => expect(rows()).toHaveLength(80))
+
+    const showEarlier = await screen.findByText('Show earlier activity')
+    await act(async () => {
+      fireEvent.click(showEarlier)
+    })
+
+    await waitFor(() => expect(rowLabels().at(-1)).toContain('sub-early'))
+    expect(rowLabels()[0]).toContain('main-1')
+    expect(screen.queryByText('Show earlier activity')).toBeNull()
+  })
+
+  it('shows cached subagent activity again when the drawer reopens under Strict Mode', async () => {
+    server.messages = [task('m-task', 'sub-1')]
+    server.subagents['sub-1'] = [assistant('s-0', [browserCall('sub-0')])]
+    const tree = () => (
+      <StrictMode>
+        <QueryClientProvider client={queryClient}>
+          <BrowserActivityLog sessionId={sessionId} agentSlug={AGENT} />
+        </QueryClientProvider>
+      </StrictMode>
+    )
+    const first = render(tree())
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    first.unmount()
+
+    render(tree())
+    await waitFor(() => expect(rows()).toHaveLength(1))
+    expect(screen.queryByText('No browser activity yet')).toBeNull()
   })
 
   it('shows a subagent\'s streaming browser tool, renders only that row per input delta, and scrolls once', async () => {
