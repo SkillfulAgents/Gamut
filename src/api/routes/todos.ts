@@ -208,13 +208,14 @@ todosRouter.post('/', async (c) => {
 })
 
 // POST /api/todos/suggest-agent — the agent the decision model clearly
-// prefers for a todo, among those the person can see. `null` when none does.
+// prefers for a todo, among those the person can run. `null` when none does.
 todosRouter.post('/suggest-agent', async (c) => {
   const input = await parseBody(c, suggestTodoAgentSchema)
   if (!input) return c.json({ error: 'Invalid todo' }, 400)
   const all = await agents.list()
-  const readable = await getReadableAgentIds(c, all.map((agent) => agent.slug))
-  const candidates = await Promise.all(all.filter((agent) => readable.has(agent.slug)).map(async (agent) => ({
+  // The pick is applied unasked, so it is never an agent the person may read but not start.
+  const usable = await Promise.all(all.map((agent) => canUseAgent(c, agent.slug)))
+  const candidates = await Promise.all(all.filter((_, i) => usable[i]).map(async (agent) => ({
     slug: agent.slug,
     name: agent.name,
     description: agent.description,

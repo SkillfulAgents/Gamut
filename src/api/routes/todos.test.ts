@@ -464,8 +464,10 @@ describe('adding a session that already exists', () => {
 describe('suggesting an agent', () => {
   const suggest = (body: unknown, user = 'alice') => call('/suggest-agent', 'POST', body, user)
 
-  it('offers only the agents the person can see', async () => {
+  it('offers only the agents the person can run', async () => {
     state.agentProbabilities = { 'agent-a': 1 }
+    state.readable.set('bob', new Set(['agent-a', 'agent-b']))
+    state.usable.set('bob', new Set(['agent-a']))
     const res = await suggest({ title: 'Write the quarterly report for the board' }, 'bob')
     expect(await res.json()).toEqual({ suggestion: { agentSlug: 'agent-a' } })
     expect(Object.keys(state.decisions[0].questions.agent.options ?? {})).toEqual(['agent-a'])

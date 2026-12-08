@@ -86,35 +86,39 @@ const wordCount = (text: string) => [...WORDS.segment(text)].filter((segment) =>
 
 /**
  * The agent the decision model clearly prefers for a todo being written, or
- * null. Asked once the person stops typing a todo of about a sentence.
+ * null, and whether it is being asked right now. Asked once the person stops
+ * typing a todo of about a sentence; an answer to text since changed is dropped.
  */
-export function useTodoAgentSuggestion(todo: { title: string; description: string }, enabled: boolean): string | null {
+export function useTodoAgentSuggestion(
+  todo: { title: string; description: string },
+  enabled: boolean,
+): { agentSlug: string | null; deciding: boolean } {
   const text = { title: todo.title.trim(), description: todo.description.trim() }
   const ready = enabled && wordCount(`${text.title} ${text.description}`) >= SUGGEST_MIN_WORDS
   const [settled, setSettled] = useState<typeof text | null>(null)
   useEffect(() => {
-    if (!ready) {
-      setSettled(null)
-      return
-    }
+    if (!ready) return
     const timer = window.setTimeout(() => setSettled(text), SUGGEST_DELAY_MS)
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+      setSettled(null)
+    }
   // `text` is rebuilt every render; its fields are the dependencies.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, text.title, text.description])
-  const { data } = useQuery({
+  const asking = ready && settled !== null
+  const { data, isFetching } = useQuery({
     // Not under the board's key: refreshing the board must not ask again.
     queryKey: ['todo-agent-suggestion', settled],
     queryFn: async () =>
       (await send<{ suggestion: { agentSlug: string } | null }>('/api/todos/suggest-agent', 'POST', settled, 'Failed to suggest an agent'))
         .suggestion?.agentSlug ?? null,
-    enabled: ready && settled !== null,
+    enabled: asking,
     staleTime: Infinity,
+    // A failure shows nothing (queries do not toast unless asked to): the person picks.
     retry: false,
-    // No suggestion is the same as none to show: the person picks.
-    meta: { skipGlobalErrorToast: true },
   })
-  return ready ? data ?? null : null
+  return { agentSlug: asking ? data ?? null : null, deciding: asking && isFetching }
 }
 
 export function useCreateTodo() {

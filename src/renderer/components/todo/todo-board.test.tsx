@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   // The agent each connections read was scoped to.
   connectionsAsked: [] as (string | undefined)[],
   suggestion: null as string | null,
+  deciding: false,
 }))
 
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
@@ -50,7 +51,7 @@ vi.mock('@renderer/hooks/use-todos', () => ({
   useUpdateTodo: () => ({ mutateAsync: state.update }),
   useDeleteTodo: () => ({ mutate: vi.fn() }),
   useRenameTodo: () => ({ mutateAsync: state.rename, isPending: false }),
-  useTodoAgentSuggestion: (_todo: unknown, enabled: boolean) => (enabled ? state.suggestion : null),
+  useTodoAgentSuggestion: (_todo: unknown, enabled: boolean) => ({ agentSlug: enabled ? state.suggestion : null, deciding: enabled && state.deciding }),
 }))
 
 import { TodoBoard } from './todo-board'
@@ -94,6 +95,7 @@ beforeEach(() => {
   state.starting = new Set()
   state.connectionsAsked = []
   state.suggestion = null
+  state.deciding = false
 })
 
 describe('TodoBoard', () => {
@@ -492,21 +494,80 @@ describe('TodoBoard', () => {
     expect(state.connectionsAsked.every((slug) => slug === undefined || slug === 'ops')).toBe(true)
   })
 
-  it('gives a draft with no agent to the suggested agent with Tab', async () => {
-    state.update.mockResolvedValue(undefined)
-    state.suggestion = 'ops'
-    state.todos = [todo({ id: 'n', column: 'drafts', agentSlug: null })]
-    renderWithProviders(<TodoBoard />)
-    fireEvent.click(screen.getByRole('button', { name: 'Open Task n' }))
-    expect(screen.getByTestId('todo-agent-suggestion')).toHaveTextContent('TabOps')
+  describe('auto-selecting the agent', () => {
+    const picker = () => screen.getByTestId('todo-assign-agent')
+    const type = (title: string) => fireEvent.change(screen.getByTestId('todo-draft-title'), { target: { value: title } })
+    const open = (partial: Partial<TodoView> = {}) => {
+      state.update.mockResolvedValue(undefined)
+      state.todos = [todo({ id: 'n', column: 'drafts', agentSlug: null, ...partial })]
+      renderWithProviders(<TodoBoard />)
+      fireEvent.click(screen.getByRole('button', { name: 'Open Task n' }))
+    }
 
-    fireEvent.keyDown(screen.getByTestId('todo-draft-title'), { key: 'Tab', shiftKey: true })
-    expect(screen.getByTestId('todo-assign-agent')).toHaveTextContent('Assign agent')
+    it('outlines the picker while deciding, then selects the agent, says so and saves it', async () => {
+      state.deciding = true
+      open()
+      expect(screen.getByTestId('deciding-outline')).toHaveAttribute('data-active', 'true')
+      expect(picker()).toHaveTextContent('Assign agent')
+      expect(screen.queryByTestId('todo-agent-auto-selected')).not.toBeInTheDocument()
 
-    fireEvent.keyDown(screen.getByTestId('todo-draft-title'), { key: 'Tab' })
-    expect(screen.getByTestId('todo-assign-agent')).toHaveTextContent('Ops')
-    expect(screen.queryByTestId('todo-agent-suggestion')).not.toBeInTheDocument()
-    await waitFor(() => expect(state.update).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'n', agentSlug: 'ops', newAgent: false })))
+      state.deciding = false
+      state.suggestion = 'ops'
+      type('Restart the staging servers')
+      expect(picker()).toHaveTextContent('Ops')
+      expect(screen.getByTestId('todo-agent-auto-selected')).toHaveTextContent('Auto selected')
+      await waitFor(() => expect(screen.queryByTestId('deciding-outline')).not.toBeInTheDocument())
+
+      fireEvent.click(screen.getByTestId('todo-draft-save'))
+      await waitFor(() => expect(screen.queryByTestId('todo-draft-dialog')).not.toBeInTheDocument())
+      expect(state.update).toHaveBeenCalledWith(expect.objectContaining({ id: 'n', agentSlug: 'ops', newAgent: false }))
+    })
+
+    it('follows the text to a clearer agent, and keeps its pick when no agent is clear', () => {
+      state.suggestion = 'ops'
+      open()
+      expect(picker()).toHaveTextContent('Ops')
+      state.suggestion = null
+      type('Something less clear')
+      expect(picker()).toHaveTextContent('Ops')
+      state.suggestion = 'analyst'
+      type('Explain the drop in signups')
+      expect(picker()).toHaveTextContent('Analyst')
+      expect(screen.getByTestId('todo-agent-auto-selected')).toBeInTheDocument()
+    })
+
+    it('leaves the agent alone once the person picks one, even the one it selected', async () => {
+      state.suggestion = 'ops'
+      open()
+      fireEvent.click(picker())
+      fireEvent.click(await screen.findByTestId('todo-agent-option-ops'))
+      expect(screen.queryByTestId('todo-agent-auto-selected')).not.toBeInTheDocument()
+      state.suggestion = 'analyst'
+      type('Explain the drop in signups')
+      expect(picker()).toHaveTextContent('Ops')
+    })
+
+    it('never replaces the agent a draft was saved with', () => {
+      state.suggestion = 'ops'
+      open({ agentSlug: 'analyst' })
+      type('Restart the staging servers')
+      expect(picker()).toHaveTextContent('Analyst')
+      expect(screen.queryByTestId('todo-agent-auto-selected')).not.toBeInTheDocument()
+    })
+
+    it('does not choose where files waiting for an agent are uploaded', () => {
+      // jsdom has no layout, and the list shown in place scrolls to its active row.
+      Element.prototype.scrollIntoView ??= () => {}
+      open()
+      fireEvent.paste(screen.getByTestId('todo-draft-title'), {
+        clipboardData: { items: [{ kind: 'file', getAsFile: () => new File(['x'], 'payroll.csv') }] },
+      })
+      expect(screen.getByTestId('todo-pick-agent-to-attach')).toBeInTheDocument()
+      state.suggestion = 'ops'
+      type('Restart the staging servers')
+      expect(screen.getByTestId('todo-pick-agent-to-attach')).toBeInTheDocument()
+      expect(picker()).toHaveTextContent('Assign agent')
+    })
   })
 
   it('saves a draft and closes with Save draft', async () => {
