@@ -21,6 +21,8 @@ interface User {
   email: string
   image?: string | null
   avatarOverride?: string | null
+  /** Their stored color, as the session carries it (person-color.ts). */
+  avatarColor?: string | null
   role?: string
   mustChangePassword?: boolean
 }

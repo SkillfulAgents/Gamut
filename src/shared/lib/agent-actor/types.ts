@@ -81,6 +81,7 @@ import type { WidgetRefreshOutcome, WidgetRefreshRequest } from '@shared/lib/wid
 import type { McpProxySession } from '@shared/lib/mcp/agent-mcp-sessions'
 import type { SessionContext } from '@shared/lib/container/context-breakdown-schema'
 import type { VolumeUploadOutcome } from '@shared/lib/volumes/volume-upload-guard'
+import type { PersonColor } from '@shared/lib/person-color'
 
 /** The agent's directory-name slug. Not the URL `displaySlug`. */
 export type AgentSlug = string
@@ -729,7 +730,7 @@ export type DeliverResult = (
 export interface UserMessageEcho {
   content: string
   /** Who sent it, where several people share the agent. */
-  sender?: { id: string; name: string; image?: string | null }
+  sender?: { id: string; name: string; image?: string | null; avatarColor?: PersonColor }
   /** The integration card the message arrived with. */
   integration?: unknown
 }

@@ -2936,7 +2936,7 @@ describe('ACL — POST /:id/access (invite user)', () => {
     beforeEach(() => {
       mockIsAuthMode.mockReturnValue(true)
       vi.mocked(userExists).mockResolvedValue(true)
-      vi.mocked(getUserSummaries).mockResolvedValue(new Map([['test-user-id', { id: 'test-user-id', name: 'Ada Admin', email: 'ada@acme.test', image: null }]]))
+      vi.mocked(getUserSummaries).mockResolvedValue(new Map([['test-user-id', { id: 'test-user-id', name: 'Ada Admin', email: 'ada@acme.test', image: null, avatarColor: 'tonal-blue' as const }]]))
       vi.mocked(inviteDirectoryPerson).mockResolvedValue({ userId: 'invited-dana', invited: true })
     })
     afterEach(() => mockIsAuthMode.mockReturnValue(false))
@@ -2980,10 +2980,10 @@ describe('ACL — POST /:id/access (invite user)', () => {
     })
 
     it('names the invited user for a mention chip', async () => {
-      vi.mocked(getUserSummaries).mockResolvedValue(new Map([['invited-dana', { id: 'invited-dana', name: 'Dana', email: 'dana@acme.test', image: null, invited: true }]]))
+      vi.mocked(getUserSummaries).mockResolvedValue(new Map([['invited-dana', { id: 'invited-dana', name: 'Dana', email: 'dana@acme.test', image: null, avatarColor: 'tonal-blue' as const, invited: true as const }]]))
       const res = await postJson(app, `${INVITE_URL}/invitees`, { directoryRef })
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ id: 'invited-dana', name: 'Dana', email: 'dana@acme.test', image: null, invited: true })
+      expect(await res.json()).toEqual({ id: 'invited-dana', name: 'Dana', email: 'dana@acme.test', image: null, avatarColor: 'tonal-blue' as const, invited: true as const })
     })
   })
 })
@@ -7703,7 +7703,7 @@ describe('user message SSE broadcast — POST /:id/sessions/:sessionId/messages'
     expect(mockLiveSessions.emit).toHaveBeenCalledWith('test-agent', 'sess-1', {
       type: 'user_message',
       content: 'hello everyone',
-      sender: { id: 'test-user-id', name: 'Test User', image: null },
+      sender: { id: 'test-user-id', name: 'Test User', image: null, avatarColor: 'tonal-grey' },
       uuid: expect.any(String),
       queued: false,
     })
@@ -7776,7 +7776,7 @@ describe('mentions — POST /:id/sessions/:sessionId/messages and POST /:id/sess
   let app: ReturnType<typeof createApp>
   const URL = '/api/agents/test-agent/sessions/sess-1/messages'
   const mike = { kind: 'user' as const, id: 'mike-id', name: 'Mike Smith', email: 'mike@acme.com' }
-  const member = (id: string, name: string) => ({ id, name, email: `${id}@acme.com`, image: null, role: 'user' as const })
+  const member = (id: string, name: string) => ({ id, name, email: `${id}@acme.com`, image: null, avatarColor: 'tonal-blue' as const, role: 'user' as const })
   let triggerSessionMention: ReturnType<typeof vi.spyOn>
 
   beforeEach(() => {
@@ -8007,7 +8007,7 @@ describe('typing indicator — POST /:id/sessions/:sessionId/typing', () => {
 
     expect(mockLiveSessions.emit).toHaveBeenCalledWith('test-agent', 'sess-1', {
       type: 'user_typing',
-      sender: { id: 'test-user-id', name: 'Test User', image: null },
+      sender: { id: 'test-user-id', name: 'Test User', image: null, avatarColor: 'tonal-grey' },
     })
   })
 

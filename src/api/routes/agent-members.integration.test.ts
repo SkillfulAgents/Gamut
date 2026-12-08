@@ -1,3 +1,4 @@
+import { PERSON_COLORS } from '@shared/lib/person-color'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -107,8 +108,10 @@ describe('authorized agent roster', () => {
     for (const name of ['owner', 'user', 'viewer', 'admin']) {
       const response = await get(name, 'members', `launch-${agentSlug}`)
       expect(response.status).toBe(200)
-      expect(await response.json()).toEqual(['owner', 'user', 'viewer'].map((role) => ({
+      // Signed up second, third and fourth (after the admin), so the second to fourth colors handed out.
+      expect(await response.json()).toEqual(['owner', 'user', 'viewer'].map((role, index) => ({
         id: people[role].id, name: role, email: `${role}@example.test`, role, image: role === 'viewer' ? override : null,
+        avatarColor: PERSON_COLORS[index + 1],
       })))
     }
   })

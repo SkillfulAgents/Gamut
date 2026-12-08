@@ -14,6 +14,7 @@ import type { ApiAgentWidget } from '@shared/lib/widgets/widget-schema'
 import type { UnansweredReason } from '@shared/lib/tools/types'
 import type { IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
 import type { AgentAvatar } from './agent-avatar'
+import type { PersonColor } from '@shared/lib/person-color'
 import type { NotificationTypeName } from '@shared/lib/notifications/notification-filters'
 
 export type { ApiAgentWidget }
@@ -240,6 +241,7 @@ export interface ApiMessageContent {
  */
 export interface ApiMessageSender {
   image?: string | null
+  avatarColor?: PersonColor
   id: string
   name: string
   email: string

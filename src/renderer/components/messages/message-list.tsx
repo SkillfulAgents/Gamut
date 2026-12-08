@@ -933,7 +933,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     text: string
     sentAt: number
     queued?: boolean
-    sender?: { id: string; name: string; email: string; image?: string | null }
+    sender?: { id: string; name: string; email: string; image?: string | null; avatarColor?: string | null }
     integration?: ApiMessage['integration']
     testId?: string
     /** Set for own queued ghosts once the server uuid is known — enables Cancel. */
