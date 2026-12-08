@@ -428,6 +428,59 @@ describe('DashboardManager log stream lifecycle', () => {
     expect(info.status).not.toBe('running')
   })
 
+  describe('the restart after a crash', () => {
+    /** A dashboard that has just crashed, its restart due in a second of fake time. */
+    async function crashedDashboard(): Promise<string> {
+      const slug = await scaffoldDashboard()
+      await manager.startDashboard(slug, { forceInstall: false })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      procs[0].exit(1, null)
+      return slug
+    }
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('starts the dashboard again a second later', async () => {
+      const slug = await crashedDashboard()
+      expect(manager.getDashboardStatus(slug)).toBe('stopped')
+
+      vi.advanceTimersByTime(1000)
+
+      await vi.waitFor(() => expect(manager.getDashboardStatus(slug)).toBe('running'))
+      expect(procs).toHaveLength(2)
+    })
+
+    it('does not bring back a dashboard that was stopped in the meantime', async () => {
+      const slug = await crashedDashboard()
+      await manager.stopDashboard(slug)
+
+      vi.advanceTimersByTime(1000)
+
+      expect(manager.getDashboardStatus(slug)).toBeNull()
+    })
+
+    it('does not bring back a dashboard after stopAll', async () => {
+      const slug = await crashedDashboard()
+      await manager.stopAll()
+
+      vi.advanceTimersByTime(1000)
+
+      expect(manager.getDashboardStatus(slug)).toBeNull()
+    })
+
+    it('leaves alone a dashboard that was started again in the meantime', async () => {
+      const slug = await crashedDashboard()
+      await manager.startDashboard(slug, { forceInstall: false })
+
+      vi.advanceTimersByTime(1000)
+
+      expect(procs[1].kill).not.toHaveBeenCalled()
+      expect(manager.getDashboardStatus(slug)).toBe('running')
+    })
+  })
+
   describe('waitForStartupOutcome', () => {
     it('resolves immediately for an untracked dashboard', async () => {
       const start = Date.now()

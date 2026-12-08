@@ -13,6 +13,7 @@ import { chromium } from 'playwright-core'
 import { BrowserWatch } from './browser-watch'
 import { DownloadWatcher } from './download-watcher'
 import { CdpConnection } from './login-cdp'
+import { devtoolsEndpoint } from './testing/devtools-endpoint'
 
 function findChromium(): string | null {
   const candidates = [
@@ -63,10 +64,7 @@ describe.skipIf(!CHROMIUM)('BrowserWatch against Chromium', () => {
     userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'watch-chromium-'))
     // In a process group of its own, so its helpers can be killed with it.
     chrome = spawn(CHROMIUM!, ['--headless=new', '--no-sandbox', '--remote-debugging-port=0', `--user-data-dir=${userDataDir}`, 'about:blank'], { stdio: 'ignore', detached: true })
-    const portFile = path.join(userDataDir, 'DevToolsActivePort')
-    for (let i = 0; i < 200 && !fs.existsSync(portFile); i++) await new Promise((resolve) => setTimeout(resolve, 50))
-    const [port, browserPath] = fs.readFileSync(portFile, 'utf8').trim().split('\n')
-    browserWs = `ws://127.0.0.1:${port}${browserPath}`
+    browserWs = (await devtoolsEndpoint(userDataDir)).ws
   }
 
   afterEach(async () => {
