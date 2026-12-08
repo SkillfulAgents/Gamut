@@ -45,6 +45,7 @@ import {
   releaseStartSchema,
   renameTodoSchema,
   startTodoSchema,
+  suggestTodoAgentSchema,
   todoAskFor,
   todoColumn,
   todoStatusChangeSchema,
@@ -52,6 +53,7 @@ import {
   type TodoAttachment,
   type TodoView,
 } from '@shared/lib/todos/todo-schema'
+import { suggestTodoAgent } from '@shared/lib/todos/suggest-agent'
 import type { SessionMetadataMap } from '@shared/lib/types/agent'
 import { Authenticated, canUseAgent, getReadableAgentIds } from '../middleware/auth'
 
@@ -203,6 +205,24 @@ todosRouter.post('/', async (c) => {
   if (refusal) return refusal
   const row = await createTodo(getCurrentUserId(c), input)
   return c.json(await viewOf(c, row), 201)
+})
+
+// POST /api/todos/suggest-agent — the agent the decision model clearly
+// prefers for a todo, among those the person can run. `null` when none does.
+todosRouter.post('/suggest-agent', async (c) => {
+  const input = await parseBody(c, suggestTodoAgentSchema)
+  if (!input) return c.json({ error: 'Invalid todo' }, 400)
+  const all = await agents.list()
+  // The pick is applied unasked, so it is never an agent the person may read but not start.
+  const usable = await Promise.all(all.map((agent) => canUseAgent(c, agent.slug)))
+  const candidates = await Promise.all(all.filter((_, i) => usable[i]).map(async (agent) => ({
+    slug: agent.slug,
+    name: agent.name,
+    description: agent.description,
+    lastActivityAt: (await agent.sessions.summary()).lastActivityAt,
+  })))
+  const agentSlug = await suggestTodoAgent(input, candidates)
+  return c.json({ suggestion: agentSlug ? { agentSlug } : null })
 })
 
 // POST /api/todos/sessions — put a session that already exists on the board,
