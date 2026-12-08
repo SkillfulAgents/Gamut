@@ -56,7 +56,7 @@ export function MountChoiceDialog({ open, onChoice, folderName }: MountChoiceDia
                 <span className="rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 px-2 py-0.5 text-2xs font-medium leading-none">Read &amp; Write</span>
               </div>
               <div className="text-xs text-muted-foreground">
-                Gives the agent direct read-write access. Requires a container restart if the agent is running.
+                Gives the agent direct read-write access.
               </div>
             </div>
           </button>

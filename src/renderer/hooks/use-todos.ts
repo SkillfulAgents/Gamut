@@ -249,7 +249,7 @@ export function useStartTodo() {
       try {
         for (const att of list) {
           if (att.kind !== 'mount') continue
-          const result = await addMount.mutateAsync({ agentSlug: slug, hostPath: att.hostPath, restart: true })
+          const result = await addMount.mutateAsync({ agentSlug: slug, hostPath: att.hostPath })
           bound.push({ mountId: result.id, containerPath: mountPathOf(result.name), hostPath: att.hostPath, unchanged: result.unchanged })
         }
         try {
@@ -266,7 +266,7 @@ export function useStartTodo() {
         }
       } catch (error) {
         // A drive the agent already had stays.
-        await Promise.all(bound.filter((mount) => !mount.unchanged).map((mount) => removeMount.mutateAsync({ agentSlug: slug, mountId: mount.mountId, restart: true }).catch(() => {})))
+        await Promise.all(bound.filter((mount) => !mount.unchanged).map((mount) => removeMount.mutateAsync({ agentSlug: slug, mountId: mount.mountId }).catch(() => {})))
         void apiFetch(`/api/todos/${todo.id}/release`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

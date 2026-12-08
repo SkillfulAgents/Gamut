@@ -1295,6 +1295,11 @@ export class SessionManager extends EventEmitter {
     return Array.from(this.sessions.values()).map((data) => data.session);
   }
 
+  /** Tells each running session its drives changed, without starting a turn. */
+  announceDriveChange(): void {
+    for (const data of this.sessions.values()) data.process.tellDriveChange();
+  }
+
   isSessionRunning(sessionId: string): boolean {
     const sessionData = this.sessions.get(sessionId);
     if (!sessionData) return false;

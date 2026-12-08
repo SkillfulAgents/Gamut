@@ -106,8 +106,14 @@ vi.mock('./tools/browser', () => ({ createBrowserTools: () => [] }))
 vi.mock('./tools/computer-use', () => ({ COMPUTER_USE_SERVER: 'agent-desktop', COMPUTER_USE_TOOL_PREFIX: 'mcp__agent-desktop__', computerUseTools: [] }))
 vi.mock('./file-hooks', () => ({ fileHooks: {}, resolveToolFilePath: () => '' }))
 vi.mock('./input-manager', () => ({ inputManager: {}, HUMAN_INPUT_TTL_MS: 24 * 60 * 60 * 1000 }))
+vi.mock('./volume-mounts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./volume-mounts')>(),
+  mountedDrives: vi.fn(() => []),
+  mountedVolumeIndexes: vi.fn(() => []),
+}))
 
 import { ClaudeCodeProcess } from './claude-code'
+import { mountedDrives } from './volume-mounts'
 
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms))
 
@@ -334,6 +340,21 @@ describe('ClaudeCodeProcess soft interrupt', () => {
     expect(outcome.discardedUuids).toEqual(['11111111-1111-4111-8111-111111111111'])
     expect(discarded).toEqual(['11111111-1111-4111-8111-111111111111'])
     expect(outcome.processKept).toBe(true)
+  })
+
+  it('tells a starting session of a drive mounted before its first init', async () => {
+    const session = new ClaudeCodeProcess({ sessionId: 's1', workingDirectory: '/tmp' })
+    proc = session
+    await session.start()
+    vi.mocked(mountedDrives).mockReturnValue([{ name: 'Team', path: '/mounts/Team', readOnly: true }])
+    queries[0].push(initFrame(['interrupt_receipt_v1']))
+    await tick()
+
+    const queue = (queryCalls[0] as unknown as { prompt: AsyncIterable<{ shouldQuery?: boolean; message: { content: { text: string }[] } }> }).prompt[Symbol.asyncIterator]()
+    const next = await Promise.race([queue.next(), tick(50).then(() => null)])
+    expect(next?.value.message.content[0].text).toContain('<drives-changed>')
+    expect(next?.value.shouldQuery).toBe(false)
+    vi.mocked(mountedDrives).mockReturnValue([])
   })
 
   it('still reports the messages a soft attempt cancelled when it falls back to the restart', async () => {

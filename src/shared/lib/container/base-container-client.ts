@@ -835,7 +835,8 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       // Find an available port
       let port = await this.findAvailablePort()
 
-      // The volume list travels with the volume run flags: a run that drops one drops both.
+      // Every run gets the mount rights, so a drive added to a running agent can mount. A run that drops them drops the volume list too.
+      let volumeFlags = this.volumeRunFlags()
       let volumes = options?.volumes?.length ? options.volumes : undefined
       // Write env vars to a temp file (avoids command length limits on Windows)
       const envFile = () => this.buildEnvFile(withVolumesEnv(options?.envVars, volumes), options?.agentName, startSettings)
@@ -854,7 +855,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
           '-v', shellEscape(`${this.hostPathForRuntime(workspaceDir)}:/workspace${this.getVolumeMountSuffix()}`),
           resourceFlags,
           additionalFlags,
-          volumes ? this.volumeRunFlags() : null,
+          volumeFlags,
           envFileFlag,
           image,
         ].filter(Boolean).join(' ')
@@ -895,17 +896,20 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
 
             // 2. The runtime refused the volume flags: run once more without them, so the folders are left out, not the agent.
             //    Before subclass recovery, whose VM-fault text match would rebuild a VM over a missing /dev/fuse.
-            if (volumes && refusedVolumeFlags(runError, this.volumeRunFlags() ?? '')) {
-              volumes = undefined
-              cleanupEnvFile()
-              ;({ flag: envFileFlag, cleanup: cleanupEnvFile } = await envFile())
+            if (volumeFlags && refusedVolumeFlags(runError, volumeFlags)) {
+              volumeFlags = null
               const error = String(runError?.message || runError).slice(0, 2000)
-              console.warn(`[Container] Run failed with volumes, retrying without them: ${error}`)
-              captureMessage('Container run failed with volumes, retrying without them', {
+              console.warn(`[Container] Run failed with volume flags, retrying without them: ${error}`)
+              captureMessage('Container run failed with volume flags, retrying without them', {
                 level: 'warning',
                 tags: { component: 'volumes', operation: 'run' },
                 extra: { agentId: this.config.agentId, error },
               })
+              if (volumes) {
+                volumes = undefined
+                cleanupEnvFile()
+                ;({ flag: envFileFlag, cleanup: cleanupEnvFile } = await envFile())
+              }
               options?.onVolumesDropped?.()
               continue
             }

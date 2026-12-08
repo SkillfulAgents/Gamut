@@ -349,7 +349,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
       try {
         for (const a of mounts) {
           try {
-            const result = await addMountMutation.mutateAsync({ agentSlug, hostPath: a.hostPath, restart: true })
+            const result = await addMountMutation.mutateAsync({ agentSlug, hostPath: a.hostPath })
             mountResults.push({ containerPath: mountPathOf(result.name), hostPath: a.hostPath })
           } catch (error) {
             const message = error instanceof Error ? error.message : 'Mount failed. Please try again.'

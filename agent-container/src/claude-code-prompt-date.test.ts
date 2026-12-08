@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
-type MockQueryCall = { options: Record<string, unknown> }
+type MockQueryCall = { options: Record<string, unknown>; prompt?: unknown }
 const calls: MockQueryCall[] = []
 const warm = { spawned: 0, claimed: 0, closed: 0 }
 
@@ -33,7 +33,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => {
   }
   return {
     query: vi.fn((args: { prompt: unknown; options: Record<string, unknown> }) => {
-      calls.push({ options: args.options })
+      calls.push({ options: args.options, prompt: args.prompt })
       return makeQuery(args)
     }),
     startup: vi.fn((args: { options: Record<string, unknown> }) => {
@@ -62,7 +62,14 @@ vi.mock('./tools/computer-use', () => ({ COMPUTER_USE_SERVER: 'agent-desktop', C
 vi.mock('./file-hooks', () => ({ fileHooks: {}, resolveToolFilePath: () => '' }))
 vi.mock('./input-manager', () => ({ inputManager: {}, HUMAN_INPUT_TTL_MS: 24 * 60 * 60 * 1000 }))
 
+vi.mock('./volume-mounts', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./volume-mounts')>(),
+  mountedDrives: vi.fn(() => []),
+  mountedVolumeIndexes: vi.fn(() => []),
+}))
+
 import { ClaudeCodeProcess } from './claude-code'
+import { mountedDrives } from './volume-mounts'
 
 // The process zone is pinned and the instants carry its offset explicitly, so
 // the cases below straddle LOCAL midnight without straddling UTC midnight (and
@@ -125,5 +132,57 @@ describe('ClaudeCodeProcess system prompt date', () => {
     expect(warm).toEqual({ spawned: 1, claimed: 0, closed: 1 })
     expect(calls).toHaveLength(1)
     expect(calls[0].options.systemPrompt.prompt).toContain('Today is Friday, 2026-09-11')
+  })
+})
+
+// A drive mounted in a running container reaches a running session once, as a note that starts no turn. The host hands
+// each send a runtime, which renders the prompt again without a new query: that must not count as the session having seen it.
+const runtime = { llmProviderId: 'a', generation: 0, provider: 'generic', model: 'model', env: {},
+  browserModel: 'model', dashboardBuilderModel: 'model', modelPromptHints: [], subagentModels: [], modelContextWindows: {} }
+const team = { name: 'Team', path: '/mounts/Team', readOnly: true }
+
+async function queued(count: number): Promise<{ message: { content: { text: string }[] }; shouldQuery?: boolean }[]> {
+  const queue = (calls.at(-1)!.prompt as AsyncIterable<never>)[Symbol.asyncIterator]()
+  const out = []
+  for (let i = 0; i < count; i++) out.push((await queue.next()).value)
+  return out
+}
+
+describe('drive change note', () => {
+  beforeEach(() => {
+    calls.length = 0
+    vi.mocked(mountedDrives).mockReturnValue([])
+  })
+
+  it('appends one note, with no turn, for a drive mounted after the query started, though every send renders the prompt again', async () => {
+    const session = new ClaudeCodeProcess({ sessionId: 'drives', workingDirectory: '/tmp', llmRuntime: runtime })
+    await session.start()
+    await session.sendMessage('hi', undefined, { llmRuntime: runtime })
+    session.tellDriveChange()
+
+    vi.mocked(mountedDrives).mockReturnValue([team])
+    await session.sendMessage('which drives?', undefined, { llmRuntime: runtime })
+    session.tellDriveChange()
+    session.tellDriveChange()
+    await session.sendMessage('thanks', undefined, { llmRuntime: runtime })
+
+    expect(calls).toHaveLength(1)
+    const [, , note, next] = await queued(4)
+    expect(note.message.content[0].text).toBe('[SYSTEM] <drives-changed>\n- "Team" at "/mounts/Team" (read only)\n</drives-changed>')
+    expect(note.shouldQuery).toBe(false)
+    expect(next.message.content[0].text).toBe('thanks')
+  })
+
+  it('leaves a stopped session to the prompt its next query renders, without restarting it', async () => {
+    const session = new ClaudeCodeProcess({ sessionId: 'cold', workingDirectory: '/tmp', llmRuntime: runtime })
+    await session.start()
+    await session.stop()
+
+    vi.mocked(mountedDrives).mockReturnValue([team])
+    session.tellDriveChange()
+    expect(calls).toHaveLength(1)
+    await session.sendMessage('hi', undefined, { llmRuntime: runtime })
+    expect(calls).toHaveLength(2)
+    expect(calls[1].options.systemPrompt.prompt).toContain('- "Team" at "/mounts/Team" (read only)')
   })
 })

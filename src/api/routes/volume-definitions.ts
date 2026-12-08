@@ -103,14 +103,14 @@ routes.patch('/:id', async c => {
   const viewer = volumeViewer(c)
   await assertManageableVolume(id, viewer)
   const body = await c.req.json()
-  await changeDrives(() => updateVolumeDefinition(id, body, viewer), { accessChanged: body?.visibility !== undefined })
+  await changeDrives(() => updateVolumeDefinition(id, body, viewer), { accessChanged: body?.visibility !== undefined, ...(body?.global === null && viewer.admin && { removes: row => row.global === true && row.volumeId === id }) })
   await logAuditEvent({ userId: getCurrentUserId(c), object: 'volume', objectId: id, action: 'updated' })
   return c.json({ success: true })
 })
 routes.post('/:id/reconnect', async c => {
   const id = c.req.param('id')
   await reconnectLocalVolume(id, await c.req.json(), volumeViewer(c))
-  // An agent that started while the folder couldn't be opened has no mount for it until it restarts.
+  // An agent that started while the folder couldn't be opened mounts it now.
   await afterVolumeChange(id)
   await logAuditEvent({ userId: getCurrentUserId(c), object: 'volume', objectId: id, action: 'updated' })
   return c.json({ success: true })
@@ -119,7 +119,7 @@ routes.delete('/:id', async c => {
   const id = c.req.param('id')
   const viewer = volumeViewer(c)
   await assertManageableVolume(id, viewer)
-  await changeDrives(() => deleteVolumeDefinition(id, viewer), { accessChanged: true })
+  await changeDrives(() => deleteVolumeDefinition(id, viewer), { accessChanged: true, removes: row => row.global === true && row.volumeId === id })
   await logAuditEvent({ userId: getCurrentUserId(c), object: 'volume', objectId: id, action: 'deleted' })
   return c.json({ success: true })
 })

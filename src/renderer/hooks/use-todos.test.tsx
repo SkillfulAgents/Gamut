@@ -245,7 +245,7 @@ describe('useStartTodo', () => {
     state.createSession.mockRejectedValue(new Error('The agent could not start'))
     const { result } = renderHook(() => useStartTodo(), { wrapper: wrapper() })
     await expect(result.current.mutateAsync(draft())).rejects.toThrow('The agent could not start')
-    await waitFor(() => expect(state.calls).toContainEqual({ path: '/api/agents/analyst/mounts/mount-1?restart=true', method: 'DELETE', body: undefined }))
+    await waitFor(() => expect(state.calls).toContainEqual({ path: '/api/agents/analyst/mounts/mount-1', method: 'DELETE', body: undefined }))
   })
 
   it('gives the claim back when the session could not be created', async () => {

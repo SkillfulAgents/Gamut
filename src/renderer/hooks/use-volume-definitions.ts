@@ -64,7 +64,7 @@ export function useReconnectLocalVolume() {
       client.invalidateQueries({ queryKey: ['volume-definitions'] })
       client.invalidateQueries({ queryKey: ['mounts'] })
       client.invalidateQueries({ queryKey: ['volume-files', id] })
-      // The host marks running agents with the drive stale, which their restart prompt reads.
+      // Running agents with the drive mount it now, which changes what their banners say.
       client.invalidateQueries({ queryKey: ['agents'] })
     },
   })
