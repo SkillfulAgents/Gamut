@@ -5,6 +5,8 @@ import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { usePlatformAuthStatus } from '@renderer/hooks/use-platform-auth'
 import { defaultDecisionModel } from '@shared/lib/decision/builtin-catalogs'
 import { DEFAULT_DECISION_PROVIDER, type DecisionProviderId } from '@shared/lib/decision/types'
+import type { GlobalSettingsResponse } from '@shared/lib/config/settings'
+import { RequestError } from '@shared/lib/tools/requests/request-error'
 import { ProviderApiKeyInput } from './provider-api-key-input'
 import { ProviderCard } from './provider-card'
 import { SettingsSection } from './setting-row'
@@ -14,7 +16,13 @@ const DECISION_PROVIDERS: {
   label: string
   note: string
   /** Absent for Gamut, which uses the platform login instead of a key. */
-  key?: { settingsField: string; envVarName: string; label: string; placeholder: string }
+  key?: {
+    settingsField: string
+    statusKey: keyof GlobalSettingsResponse['apiKeyStatus']
+    envVarName: string
+    label: string
+    placeholder: string
+  }
 }[] = [
   {
     value: 'platform',
@@ -24,20 +32,20 @@ const DECISION_PROVIDERS: {
   {
     value: 'openai',
     label: 'OpenAI',
-    note: 'Uses your OpenAI API key, shared with OpenAI voice.',
-    key: { settingsField: 'openaiApiKey', envVarName: 'OPENAI_API_KEY', label: 'OpenAI API Key', placeholder: 'sk-...' },
+    note: 'Uses its own OpenAI API key, separate from OpenAI voice.',
+    key: { settingsField: 'openaiDecisionApiKey', statusKey: 'openaiDecision', envVarName: 'OPENAI_DECISION_API_KEY', label: 'OpenAI API Key', placeholder: 'sk-...' },
   },
   {
     value: 'typesafe',
     label: 'TypeSafe',
     note: 'Uses your TypeSafe API key.',
-    key: { settingsField: 'typesafeApiKey', envVarName: 'TYPESAFE_API_KEY', label: 'TypeSafe API Key', placeholder: 'Enter your TypeSafe API key' },
+    key: { settingsField: 'typesafeApiKey', statusKey: 'typesafe', envVarName: 'TYPESAFE_API_KEY', label: 'TypeSafe API Key', placeholder: 'Enter your TypeSafe API key' },
   },
   {
     value: 'cloudflare',
     label: 'Cloudflare',
     note: 'Uses your Cloudflare account ID and API token.',
-    key: { settingsField: 'cloudflareApiToken', envVarName: 'CLOUDFLARE_API_TOKEN', label: 'Cloudflare API Token', placeholder: 'Enter your Cloudflare API token' },
+    key: { settingsField: 'cloudflareApiToken', statusKey: 'cloudflare', envVarName: 'CLOUDFLARE_API_TOKEN', label: 'Cloudflare API Token', placeholder: 'Enter your Cloudflare API token' },
   },
 ]
 
@@ -50,12 +58,17 @@ function CloudflareAccountIdInput() {
 
   const save = () => {
     const trimmed = value.trim()
-    if (trimmed !== saved) updateSettings.mutate({ apiKeys: { cloudflareAccountId: trimmed } })
+    if (trimmed === saved) return
+    updateSettings.mutate(
+      { apiKeys: { cloudflareAccountId: trimmed } },
+      // Clearing a saved ID can bring back the environment variable's.
+      { onSuccess: (next) => setValue(next.cloudflareAccountId ?? '') },
+    )
   }
 
   return (
     <div className="space-y-2">
-      <Label htmlFor="cloudflare-account-id">Cloudflare Account ID</Label>
+      <Label htmlFor="cloudflare-account-id" className="text-xs font-medium text-foreground">Cloudflare Account ID</Label>
       <Input
         id="cloudflare-account-id"
         value={value}
@@ -64,6 +77,9 @@ function CloudflareAccountIdInput() {
         onBlur={save}
         onKeyDown={(e) => { if (e.key === 'Enter') save() }}
       />
+      {settings?.apiKeyStatus.cloudflare.isConfigured && !saved && (
+        <RequestError message="Enter your account ID too. Until then, the summarizer model answers instead." label={null} severity="warning" variant="compact" />
+      )}
     </div>
   )
 }
@@ -113,7 +129,7 @@ export function DecisionTab() {
                       providerId={provider.value}
                       label={key.label}
                       apiKeySettingsField={key.settingsField}
-                      apiKeyStatusKey={provider.value}
+                      apiKeyStatusKey={key.statusKey}
                       validationEndpoint="/api/settings/validate-decision-key"
                       validationBody={(apiKey) => ({ provider: provider.value, apiKey })}
                       envVarName={key.envVarName}

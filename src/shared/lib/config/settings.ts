@@ -456,7 +456,10 @@ export interface GlobalSettingsResponse {
     openai: ApiKeyStatus
     exa: ApiKeyStatus
     youcom: ApiKeyStatus
+    /** The decision model's OpenAI key; `openai` is OpenAI voice's. */
+    openaiDecision: ApiKeyStatus
     typesafe: ApiKeyStatus
+    /** The token alone; `cloudflareAccountId` is the other half. */
     cloudflare: ApiKeyStatus
   }
   composioUserId?: string
@@ -467,7 +470,7 @@ export interface GlobalSettingsResponse {
   accountProviderUserId?: string
   voice?: VoiceSettings
   decision?: DecisionSettings
-  /** Saved Cloudflare account ID for Clef. Not a secret — echoed so the Settings UI can display/edit it. */
+  /** The Cloudflare account Clef runs on, saved or from `CLOUDFLARE_ACCOUNT_ID`. Not a secret — echoed so Settings can show it. */
   cloudflareAccountId?: string
   models: ModelSettings
   agentLimits: AgentLimitsSettings

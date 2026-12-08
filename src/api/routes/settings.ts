@@ -53,6 +53,7 @@ import { deleteRecord } from '@shared/lib/app-records/records'
 import { PLATFORM_CLIENT_INSTANCE_ID_RECORD_KEY, SETTINGS_RECORD_KEY } from '@shared/lib/app-records/record-schemas'
 import { getVoiceProvider } from '@shared/lib/voice'
 import { DECISION_PROVIDER_IDS, getDecisionProvider } from '@shared/lib/decision'
+import { cloudflareAccountIdFrom } from '@shared/lib/decision/cloudflare-provider'
 import {
   findWebProvider,
   getWebProvider,
@@ -361,6 +362,7 @@ async function buildSettingsResponse(
       openai: getVoiceProvider('openai').apiKeyStatusFrom(appSettings),
       exa: getWebProvider('exa').apiKeyStatusFrom(appSettings),
       youcom: getWebProvider('youcom').apiKeyStatusFrom(appSettings),
+      openaiDecision: getDecisionProvider('openai').apiKeyStatusFrom(appSettings),
       typesafe: getDecisionProvider('typesafe').apiKeyStatusFrom(appSettings),
       cloudflare: getDecisionProvider('cloudflare').apiKeyStatusFrom(appSettings),
     },
@@ -377,7 +379,7 @@ async function buildSettingsResponse(
     auth: appSettings.auth,
     voice: appSettings.voice ?? {},
     decision: appSettings.decision,
-    cloudflareAccountId: appSettings.apiKeys?.cloudflareAccountId,
+    cloudflareAccountId: cloudflareAccountIdFrom(appSettings),
     tenantId: await getTenantId(),
     computerUse: appSettings.computerUse,
     shareAnalytics: appSettings.shareAnalytics !== false,
