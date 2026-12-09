@@ -16,7 +16,7 @@ import { z } from 'zod'
 import { Marked, type Token, type Tokens } from 'marked'
 import type { UserRequestEvent } from '@shared/lib/tools/types'
 import type { SessionActivity } from '@shared/lib/types/agent'
-import type { AgentIntegrationRecord, IntegrationInputResult } from '../agent-integrations/types'
+import type { AgentIntegrationRecord, IntegrationInputResult, IntegrationSessionContext } from '../agent-integrations/types'
 import type { IntegrationRelayAttachment, IntegrationRelayBinding } from '../agent-integrations/transport'
 import { relayAcceptResult } from '../agent-integrations/relay-transport'
 import type { RelayAcceptResult, RelayEvent } from '../webhook-relay'
@@ -327,7 +327,7 @@ export function routeSlackMessage(params: SlackMessageRoutingParams): SlackMessa
     // anchor in effectiveChatId makes the destination travel immutably with the
     // session: resolveSlackChannel recovers it by parsing the composite id, so
     // routing never depends on shared state a later message could clobber (SUP-282).
-    if (config.newSessionPerThread || (!config.answerInThread && inExistingThread)) {
+    if (usesSlackThreadSession(config, inExistingThread)) {
       effectiveChatId = `${chatId}|${threadAnchor}`
     }
     threadContext = { channel: chatId, threadTs: threadAnchor }
@@ -340,6 +340,10 @@ export function routeSlackMessage(params: SlackMessageRoutingParams): SlackMessa
   const isNewThreadEntry = !!(threadKey && threadTs && !activeThreads.has(threadKey))
 
   return { shouldProcess: true, effectiveChatId, threadContext, threadKey, isNewThreadEntry }
+}
+
+function usesSlackThreadSession(config: SlackMessageRoutingParams['config'], inExistingThread: boolean): boolean {
+  return !!config.newSessionPerThread || (!config.answerInThread && inExistingThread)
 }
 
 export function resolveSlackChannel(
@@ -749,19 +753,7 @@ export class SlackConnector extends ChatAgentIntegration {
       if (routing.threadContext) {
         touchAndCapMap(this.threadContextMap, effectiveChatId, routing.threadContext, SlackConnector.MAX_TRACKED_THREADS)
       }
-      if (routing.threadKey) {
-        touchAndCapSet(this.activeThreads, routing.threadKey, SlackConnector.MAX_TRACKED_THREADS)
-        // Persist on receipt, not disconnect: abrupt process exits must retain
-        // participation too. A disk error must not swallow the current message.
-        if (this.threadState && this.botUserId) {
-          try {
-            await this.threadState.save(this.botUserId, [...this.activeThreads])
-          } catch (err) {
-            console.error('[SlackConnector] Failed to persist thread participation:', err)
-            captureException(err, { tags: { component: 'slack', operation: 'save-thread-state' } })
-          }
-        }
-      }
+      if (routing.threadKey) await this.rememberThread(routing.threadKey)
 
       // Resolve real user and channel names
       const userName = await this.resolveUserName(userId)
@@ -1062,6 +1054,42 @@ export class SlackConnector extends ChatAgentIntegration {
   }
 
   // ── Message sending ─────────────────────────────────────────────────
+
+  async outboundSessionDestination({ externalId }: IntegrationSessionContext, messageId?: string): Promise<string> {
+    if (!messageId || this.disconnecting) return externalId
+    const { channel, threadTs } = this.resolveChannel(externalId)
+    const kind = classifySlackChatId(channel)
+    if (kind !== 'channel' && kind !== 'group') return externalId
+
+    const anchor = threadTs ?? messageId
+    if (!/^\d+\.\d+$/.test(anchor)) return externalId
+    const threadKey = `${channel}|${anchor}`
+    // A reply to a message the bot posted belongs to the conversation even
+    // when the channel only accepts mentions in threads it hasn't joined.
+    await this.rememberThread(threadKey)
+    if (!usesSlackThreadSession(this.config, true)) return channel
+
+    if (kind === 'channel' || threadTs) return threadKey
+    // A G id can name either a legacy private channel or a group DM. Only
+    // private channel threads get a separate key on inbound events.
+    const info = await this.app?.client.conversations.info({ channel }).catch(() => undefined)
+    const details = info?.channel
+    return !details?.is_mpim && (details?.is_group || details?.is_channel) ? threadKey : channel
+  }
+
+  private async rememberThread(threadKey: string): Promise<void> {
+    touchAndCapSet(this.activeThreads, threadKey, SlackConnector.MAX_TRACKED_THREADS)
+    // Save each participation while handling it, so reconnects and restarts
+    // accept the next reply. A store failure cannot undo a post or receipt.
+    if (this.threadState && this.botUserId) {
+      try {
+        await this.threadState.save(this.botUserId, [...this.activeThreads])
+      } catch (err) {
+        console.error('[SlackConnector] Failed to persist thread participation:', err)
+        captureException(err, { tags: { component: 'slack', operation: 'save-thread-state' } })
+      }
+    }
+  }
 
   async sendMessage(chatId: string, message: OutgoingMessage): Promise<string> {
     if (!this.app) throw new Error('Slack app not connected')

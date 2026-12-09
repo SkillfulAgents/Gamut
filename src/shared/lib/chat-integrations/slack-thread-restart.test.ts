@@ -16,6 +16,7 @@ const slack = vi.hoisted(() => ({
   onStart: undefined as (() => Promise<void>) | undefined,
   replies: vi.fn(async () => ({ ok: true, messages: [] as unknown[] })),
   postMessage: vi.fn(async (_message: unknown) => ({ ok: true, ts: '2000.001' })),
+  info: vi.fn<() => Promise<{ channel: { name: string; is_group?: boolean; is_mpim?: boolean } }>>(async () => ({ channel: { name: 'test' } })),
 }))
 
 vi.mock('@slack/bolt', async () => {
@@ -28,7 +29,7 @@ vi.mock('@slack/bolt', async () => {
       client = {
         auth: { test: async () => ({ ok: true, user_id: 'U_BOT' }) },
         users: { info: async () => ({ user: { real_name: 'Tester' } }) },
-        conversations: { info: async () => ({ channel: { name: 'test' } }), replies: slack.replies },
+        conversations: { info: slack.info, replies: slack.replies },
         chat: { postMessage: slack.postMessage, update: vi.fn(async () => ({ ok: true })) },
       }
       event() {}
@@ -161,6 +162,36 @@ describe('Slack thread participation across connector recreation (SUP-861)', () 
     const otherIntegration = await connect(config, memoryStore())
     await otherIntegration.receive({ text: 'same thread, different integration', ts: '1000.005', thread_ts: '1000.001' })
     expect(otherIntegration.received).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { answerInThread: true, newSessionPerThread: true, expectedChatId: 'C123|2000.001' },
+    { answerInThread: true, newSessionPerThread: false, expectedChatId: 'C123' },
+    { answerInThread: false, newSessionPerThread: false, expectedChatId: 'C123|2000.001' },
+  ])('maps a reply to a proactive post to the receipt session: %j', async ({ expectedChatId, ...config }) => {
+    const store = memoryStore()
+    const first = await connect(config, store)
+    const messageId = await first.connector.sendMessage('C123', { text: 'Hello from Gamut' })
+    const sessionKey = await first.connector.outboundSessionDestination({ externalId: 'C123', integration: {} as AgentIntegrationRecord }, messageId)
+    expect(sessionKey).toBe(expectedChatId)
+    await first.connector.disconnect()
+
+    const restarted = await connect(config, store)
+    await restarted.receive({ text: 'Thanks!', ts: '2000.002', thread_ts: messageId })
+    expect(restarted.received).toHaveBeenCalledWith(expect.objectContaining({ chatId: sessionKey, text: 'Thanks!' }))
+  })
+
+  it.each([
+    { channelType: 'group', isMpim: false, expectedChatId: 'G123|2000.001' },
+    { channelType: 'mpim', isMpim: true, expectedChatId: 'G123' },
+  ])('matches the inbound route for a proactive post in a Slack $channelType', async ({ channelType, isMpim, expectedChatId }) => {
+    slack.info.mockResolvedValueOnce({ channel: { name: 'test', is_group: true, is_mpim: isMpim } })
+    const { connector, receive, received } = await connect({ answerInThread: true, newSessionPerThread: true }, memoryStore())
+    const messageId = await connector.sendMessage('G123', { text: 'Hello from Gamut' })
+    const sessionKey = await connector.outboundSessionDestination({ externalId: 'G123', integration: {} as AgentIntegrationRecord }, messageId)
+    expect(sessionKey).toBe(expectedChatId)
+    await receive({ text: 'Thanks!', ts: '2000.002', thread_ts: messageId, channel: 'G123', channel_type: channelType })
+    expect(received).toHaveBeenCalledWith(expect.objectContaining({ chatId: sessionKey, text: 'Thanks!' }))
   })
 
   it('persists a newly started thread before shutdown, including shared-session mode', async () => {

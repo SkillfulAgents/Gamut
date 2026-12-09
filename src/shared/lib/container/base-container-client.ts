@@ -1450,7 +1450,10 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       const controller = new AbortController()
       timeoutId = setTimeout(() => controller.abort(), timeoutMs)
 
-      const url = `${this.getBaseUrl(port)}/sessions`
+      // Older images ignore unknown body fields on POST /sessions. Use a
+      // dedicated endpoint so they cannot turn a receipt into a model prompt.
+      const transcriptOnly = options.initialShouldQuery === false
+      const url = `${this.getBaseUrl(port)}/sessions${transcriptOnly ? '/transcript-only' : ''}`
       const request: RequestInit = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...hostAuthHeaders },
@@ -1497,6 +1500,10 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       const response = await this.request(url, request)
 
       clearTimeout(timeoutId)
+
+      if (transcriptOnly && response.status === 404) {
+        throw Object.assign(new MessageNotAcceptedError('rejected', 'Container does not support transcript-only session creation'), { status: 404 })
+      }
 
       if (!response.ok) {
         // Try to get more details from response body

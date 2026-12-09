@@ -80,6 +80,7 @@ export interface CreateSessionRequest {
   availableEnvVars?: string[]; // List of env var names available to the agent
   initialMessage: string; // Required: first message to send (triggers session ID generation)
   initialMessageUuid?: UUID; // Optional UUID for message author attribution
+  initialShouldQuery?: false; // Persist the first message without starting a model turn
   model?: string; // Claude model to use for this session
   browserModel?: string; // Model for browser subagent
   dashboardBuilderModel?: string; // Model for the dashboard-builder subagent

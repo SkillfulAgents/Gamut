@@ -41,7 +41,10 @@ import { background } from '@shared/lib/background'
 import { PassTask, Task, taskManager, type Service, type TaskResult } from '@shared/lib/background-work'
 import { restoreStreamPayloadSchema, type RestoreStreamPayload } from './restore-stream-schema'
 import { recordIntegrationMessage } from '@shared/lib/services/agent-integration-message-service'
-import type { IntegrationMessageDisplay } from './message-display-schema'
+import type { IntegrationMessageDisplay, IntegrationMessagePresentation } from './message-display-schema'
+import { sentMessageDisplay } from './sent-message-display'
+import { buildOutboundChatNotice } from '@shared/lib/utils/outbound-chat-message'
+import type { CreateSessionOptions } from '@shared/lib/container/types'
 import { continuationPrompt } from './continuation-prompt'
 import { answerSetupRequests } from './setup-request'
 // ── Sentry helpers ─────────────────────────────────────────────────────
@@ -627,6 +630,103 @@ export class AgentIntegrationManager implements Service {
     })
 
     return sessionId
+  }
+
+  /** Record a provider-accepted message without starting an assistant turn. */
+  async recordOutboundMessage(
+    integrationId: string,
+    externalId: string,
+    receipt: { message: string; context?: string; title?: string | null; presentation?: IntegrationMessagePresentation; replyTarget?: IntegrationSessionContext['replyTarget'] },
+  ): Promise<void> {
+    // Inbound dispatch and concurrent sends agree on one destination mapping.
+    await this.enqueueChatWork(integrationId, externalId, async () => {
+      const generation = this.generationOf(integrationId)
+      const integration = await getIntegration(integrationId)
+      if (!integration || integration.status === 'paused' || integration.status === 'disconnected') return
+      const context = { integration, externalId, replyTarget: receipt.replyTarget }
+      if (!(await this.registry.isAllowed(context))) return
+
+      const displayName = receipt.title ?? await getLastDisplayName(integrationId, externalId)
+      const route = { externalId, displayName, replyTarget: receipt.replyTarget }
+      const policy = this.registry.sessionPolicy(integration, route)
+      const existing = await resolveActiveSession(integrationId, externalId, policy.timeoutHours, (archivedId) => {
+        background(this.teardownManagedSession(integrationId, externalId), { name: 'integration-manager.teardown-session' })
+        this.lastSessionTouch.delete(archivedId)
+      })
+      const actor = await agents.require(integration.agentSlug)
+      const uuid = crypto.randomUUID()
+      const content = buildOutboundChatNotice(receipt.message, receipt.context)
+      const recordCard = async (sessionId: string) => {
+        try {
+          const display = await sentMessageDisplay(integration, {
+            externalId, senderName: actor.name, title: displayName, presentation: receipt.presentation,
+          })
+          await recordIntegrationMessage({ id: uuid, agentSlug: integration.agentSlug, sessionId, display })
+        } catch (error) {
+          reportError(error, 'outbound-display', { integrationId, externalId }, 'warning')
+        }
+      }
+
+      if (existing) {
+        if (this.generationOf(integrationId) !== generation || this.clearedSessionRows.has(existing.id)) return
+        await recordCard(existing.sessionId)
+        try {
+          await actor.messages.deliver({ sessionId: existing.sessionId, uuid, content, options: { shouldQuery: false } })
+        } catch (error) {
+          if (deliveryFailure(error)?.accepted !== false) throw error
+          await actor.messages.appendAssistant(existing.sessionId, content, uuid)
+          await actor.sessions.recordActivity(existing.sessionId)
+        }
+        await touchIntegrationSession(existing.id)
+        await actor.messages.broadcastEvent(existing.sessionId, { type: 'messages_updated' })
+        return
+      }
+
+      const connector = this.connections.get(integrationId)?.connector
+      const started = connector && await actor.container.start().then(() => true, (error: unknown) => {
+        reportError(error, 'outbound-start', { integrationId, externalId }, 'warning')
+        return false
+      })
+      if (this.generationOf(integrationId) !== generation) return
+      const created = started && connector
+        ? await actor.sessions.create({
+          ...await integrationSessionOptions(integration, connector.outboundSessionPrompt(context)),
+          initialMessage: content,
+          initialMessageUuid: uuid,
+          initialShouldQuery: false,
+        }).catch((error: unknown) => {
+          // Older containers refuse the silent endpoint. An uncertain receipt
+          // stays with the SDK so we never record it twice.
+          if (deliveryFailure(error)?.accepted !== false) throw error
+          return undefined
+        })
+        : undefined
+
+      const current = await getIntegration(integrationId)
+      if (this.generationOf(integrationId) !== generation || !current || current.config !== integration.config
+        || current.status === 'paused' || current.status === 'disconnected'
+        || !(await this.registry.isAllowed({ ...context, integration: current }))) {
+        if (created) {
+          const { deleteSessionAndRecords } = await import('@shared/lib/services/session-deletion')
+          await deleteSessionAndRecords(integration.agentSlug, created.id)
+        }
+        return
+      }
+
+      const sessionId = created?.id ?? crypto.randomUUID()
+      await actor.sessions.register(sessionId, policy.name)
+      await actor.sessions.updateMetadata(sessionId, {
+        ...policy.metadata,
+        isAgentIntegrationSession: true,
+        agentIntegrationId: integration.id,
+        ...(integration.createdByUserId ? { createdByUserId: integration.createdByUserId } : {}),
+      })
+      await recordCard(sessionId)
+      if (!created) await actor.messages.appendAssistant(sessionId, content, uuid)
+      await actor.sessions.recordActivity(sessionId)
+      await createIntegrationSession({ integrationId, externalId, sessionId, displayName })
+      await actor.messages.broadcastEvent(sessionId, { type: 'messages_updated' })
+    })
   }
 
   async pauseIntegration(id: string): Promise<void> {
@@ -1329,9 +1429,13 @@ export class AgentIntegrationManager implements Service {
   // ── Message queue (serial per integration+chat) ─────────────────────
 
   private enqueueMessage(integrationId: string, message: IntegrationInputEvent, route: IntegrationRoute, attempt: DeliveryAttempt): Promise<void> {
-    const queueKey = `${integrationId}:${route.externalId}`
+    return this.enqueueChatWork(integrationId, route.externalId, () => this.handleIncomingMessage(integrationId, message, route, attempt))
+  }
+
+  private enqueueChatWork(integrationId: string, externalId: string, work: () => Promise<void>): Promise<void> {
+    const queueKey = this.getChatSessionKey(integrationId, externalId)
     const current = this.messageQueues.get(queueKey) ?? Promise.resolve()
-    const next = current.catch(() => {}).then(() => this.handleIncomingMessage(integrationId, message, route, attempt))
+    const next = current.catch(() => {}).then(work)
     this.messageQueues.set(queueKey, next)
     this.scheduleQueueEviction(queueKey, next)
     return next
@@ -1495,38 +1599,22 @@ export class AgentIntegrationManager implements Service {
     check: () => void,
     replacesOutboundSession?: string,
   ): Promise<void> {
-    const { getSettings } = await import('@shared/lib/config/settings')
-    const { getSecretEnvVars } = await import('@shared/lib/services/secrets-service')
-    const { resolveSessionDefaults } = await import('@shared/lib/services/session-defaults')
-
     const connector = this.connections.get(integration.id)?.connector
     if (!connector) throw new DeliveryCancelled()
     const chatId = route.externalId
     const chatKey = this.getChatSessionKey(integration.id, chatId)
     const continuesFrom = this.replacedSessions.get(chatKey)
-    const availableEnvVars = await getSecretEnvVars(integration.agentSlug)
     // Provider-specific session context (DM vs channel vs thread, delivery
     // semantics) — owned by each connector class, not the manager.
     const previous = continuesFrom ? continuationPrompt(continuesFrom) : null
     const systemPrompt = [input.systemPrompt, previous].filter(Boolean).join('\n\n') || undefined
-    // One read of the settings for this session's start.
-    // Model/effort/speed preference order: integration override > agent default > global default.
-    const { models, resolve, agentEnvVars } = await resolveSessionDefaults(await getSettings(), integration.agentSlug)
-    const resolved = await resolve({ model: integration.model, llmProviderId: integration.llmProviderId, effort: integration.effort, speed: integration.speed })
+    const options = await integrationSessionOptions(integration, systemPrompt)
 
     check()
     const containerSession = await attempt.handoff(undefined, () => actor.sessions.create({
-      customEnvVars: agentEnvVars,
+      ...options,
       initialMessage: input.text,
       initialMessageUuid: attempt.id,
-      availableEnvVars: availableEnvVars.length > 0 ? availableEnvVars : undefined,
-      model: resolved.model,
-      llmProviderId: resolved.llmProviderId,
-      browserModel: models.browserModel,
-      dashboardBuilderModel: models.dashboardBuilderModel,
-      effort: resolved.effort,
-      ...(resolved.speed ? { speed: resolved.speed } : {}),
-      ...(systemPrompt ? { systemPrompt } : {}),
     }), check)
 
     // Retain the returned ID before any fallible registration/stream work, so
@@ -1894,6 +1982,30 @@ export class AgentIntegrationManager implements Service {
         sessionId, integration.agentSlug, name, event, detail,
       ).catch(() => {}), { name: 'integration-manager.trigger-notification' })
     }).catch(() => {}), { name: 'integration-manager.emit-notification' })
+  }
+}
+
+async function integrationSessionOptions(
+  integration: AgentIntegrationRecord,
+  systemPrompt?: string,
+): Promise<Omit<CreateSessionOptions, 'initialMessage'>> {
+  const { getSettings } = await import('@shared/lib/config/settings')
+  const { getSecretEnvVars } = await import('@shared/lib/services/secrets-service')
+  const { resolveSessionDefaults } = await import('@shared/lib/services/session-defaults')
+
+  const availableEnvVars = await getSecretEnvVars(integration.agentSlug)
+  const { models, resolve, agentEnvVars } = await resolveSessionDefaults(await getSettings(), integration.agentSlug)
+  const resolved = await resolve({ model: integration.model, llmProviderId: integration.llmProviderId, effort: integration.effort, speed: integration.speed })
+  return {
+    customEnvVars: agentEnvVars,
+    availableEnvVars: availableEnvVars.length > 0 ? availableEnvVars : undefined,
+    model: resolved.model,
+    llmProviderId: resolved.llmProviderId,
+    browserModel: models.browserModel,
+    dashboardBuilderModel: models.dashboardBuilderModel,
+    effort: resolved.effort,
+    ...(resolved.speed ? { speed: resolved.speed } : {}),
+    ...(systemPrompt ? { systemPrompt } : {}),
   }
 }
 

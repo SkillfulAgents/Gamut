@@ -13,17 +13,18 @@
  * imessage-webhooks.ts and imessage-gateway-client.ts.
  */
 
-import type { AgentIntegrationRecord, IntegrationInputEvent, IntegrationInputResult } from '../agent-integrations/types'
+import type { AgentIntegrationRecord, IntegrationInputEvent, IntegrationInputResult, IntegrationSessionContext, IntegrationTool } from '../agent-integrations/types'
 import type { IntegrationRelayAttachment, IntegrationRelayHost } from '../agent-integrations/transport'
 import { relayAcceptResult } from '../agent-integrations/relay-transport'
 import { IntegrationSetupError } from '../agent-integrations/setup-types'
 import type { RelayAcceptResult, RelayEvent } from '../webhook-relay'
-import type { IMessageConfig } from './config-schema'
+import { IMESSAGE_GATEWAY_URL, type IMessageConfig } from './config-schema'
 import { IMESSAGE_WEBHOOK_EVENTS, checkIMessageWebhook, ensureIMessageWebhook } from './imessage-webhooks'
 import { incomingMessageSchema } from './message-schema'
+import { getIMessageSetupDestination, saveIMessageSetupDestination } from './imessage-setup-destination'
 import {
   markGatewayChatRead, registerGatewayWebhook, requestGatewayUpload, sendGatewayMessage, sendGatewayReaction, startGatewayTyping,
-  GatewayRequestError, type GatewayMessagePart, type GatewayTextDecoration, type GatewayUpload,
+  GatewayRequestError, type GatewayMessagePart, type GatewaySentMessage, type GatewayTextDecoration, type GatewayUpload,
 } from './imessage-gateway-client'
 import { getAgentRecord } from '../services/agent-service'
 import { buildAgentContactCard, resolveAgentWebUrl } from './contact-card'
@@ -272,12 +273,33 @@ export class IMessageConnector extends ChatAgentIntegration {
       appUrl: await resolveAgentWebUrl(displaySlug(agent.name, integration.agentSlug)) })
     const filename = `${sanitizeUploadFilename(name)}.vcf`
     const caption = "Save me as a contact so I'm not just a number. Text me anytime."
+    // The HTTP response identifies this exact send. A socket event may be a replay
+    // or confirmation of a different message, so it cannot establish the default chat.
+    const confirmsDestination = this.mode === 'webhooks' || this.config.gatewayUrl.replace(/\/+$/, '') === IMESSAGE_GATEWAY_URL
+    let sent: GatewaySentMessage | undefined
     try {
-      await this.sendFile('', card, filename, caption)
+      if (confirmsDestination) {
+        const { parts, decorations } = await this.uploadFileParts(card, filename, caption, true)
+        sent = await sendGatewayMessage(this.config, { parts, ...(decorations.length > 0 && { textDecorations: decorations }) })
+      } else {
+        await this.sendFile('', card, filename, caption)
+      }
     } catch (err) {
       captureException(err, { tags: { component: 'chat-integration', operation: 'imessage-send-file' } })
-      await this.sendMessage('', { text: `[File: ${filename}] — ${caption}` })
+      const text = `[File: ${filename}] — ${caption}`
+      if (confirmsDestination) sent = await sendGatewayMessage(this.config, { parts: [{ type: 'text', value: text }] })
+      else await this.sendMessage('', { text })
     }
+    if (sent?.chatId) await saveIMessageSetupDestination(integration.id, this.config, sent.chatId)
+  }
+
+  override getTools(context: IntegrationSessionContext): readonly IntegrationTool[] {
+    return [...super.getTools(context), {
+      name: 'default_destination',
+      description: 'Resolve the direct conversation established during iMessage setup.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      execute: async () => getIMessageSetupDestination(context.integration, this.config),
+    }]
   }
 
   readonly provider = 'imessage' as const
@@ -602,13 +624,18 @@ export class IMessageConnector extends ChatAgentIntegration {
 
   async sendFile(chatId: string, fileData: Buffer, filename: string, caption?: string): Promise<string> {
     const targetChatId = chatId || this.lastChatId || undefined
+    const { parts, decorations } = await this.uploadFileParts(fileData, filename, caption)
+    await this.postMessage(targetChatId, parts, decorations)
+    return `file-${Date.now()}`
+  }
+
+  private async uploadFileParts(fileData: Buffer, filename: string, caption?: string, useGatewayHttp = false): Promise<{ parts: GatewayMessagePart[]; decorations: GatewayTextDecoration[] }> {
     const mimeType = guessMimeType(filename)
     const { text: captionText, decorations } = markdownToIMessage(caption ?? '')
 
-    // 1. Request upload URL
-    const uploadInfo = await this.requestUpload({ filename, contentType: mimeType, sizeBytes: fileData.length })
+    const file = { filename, contentType: mimeType, sizeBytes: fileData.length }
+    const uploadInfo = useGatewayHttp ? await requestGatewayUpload(this.config, file) : await this.requestUpload(file)
 
-    // 2. Upload the file
     const uploadHeaders = new Headers(uploadInfo.requiredHeaders)
     // Fetch computes the byte body's length; forwarding it duplicates the header with Undici's dispatcher.
     uploadHeaders.delete('content-length')
@@ -621,7 +648,6 @@ export class IMessageConnector extends ChatAgentIntegration {
       throw new Error(`File upload failed: ${uploadRes.status}`)
     }
 
-    // 3. Send message with attachment
     const parts: GatewayMessagePart[] = [
       { type: 'media', attachmentId: uploadInfo.attachmentId },
     ]
@@ -629,8 +655,7 @@ export class IMessageConnector extends ChatAgentIntegration {
       parts.push({ type: 'text', value: captionText })
     }
 
-    await this.postMessage(targetChatId, parts, decorations)
-    return `file-${Date.now()}`
+    return { parts, decorations }
   }
 
   // ── User request cards ──────────────────────────────────────────────

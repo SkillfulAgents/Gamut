@@ -164,8 +164,8 @@ export abstract class ChatAgentIntegration extends AgentIntegration {
    * conversation it is serving (e.g. Slack DM vs channel thread) and any
    * provider conventions (delivery semantics, reaction tags, …).
    *
-   * Static rather than an instance method: the prompt derives from the
-   * incoming message alone and must not depend on live connection state.
+   * The prompt derives from the conversation alone and does not depend on
+   * live connection state.
    */
   static generateSystemPrompt?: (message: SystemPromptContext) => string
 
@@ -375,6 +375,10 @@ export abstract class ChatAgentIntegration extends AgentIntegration {
 
   sessionPolicy(integration: AgentIntegrationRecord, route: Partial<IntegrationRoute>): IntegrationSessionPolicy {
     return chatIntegrationPolicy.sessionPolicy(integration, route)
+  }
+
+  outboundSessionPrompt(context: IntegrationSessionContext): string | undefined {
+    return (this.constructor as ChatConnectorClass).generateSystemPrompt?.({ chatId: context.externalId })
   }
 
   shouldUpdateDisplayName(current: string | null | undefined): boolean {

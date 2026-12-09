@@ -4,6 +4,12 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 
+const mockGetSessionMessages = vi.hoisted(() => vi.fn())
+vi.mock('@anthropic-ai/claude-agent-sdk', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@anthropic-ai/claude-agent-sdk')>(),
+  getSessionMessages: mockGetSessionMessages,
+}))
+
 const mockReleaseBrowserSession = vi.fn(() => false)
 vi.mock('./browser-state', () => ({
   releaseBrowserSession: (...args: unknown[]) => mockReleaseBrowserSession(...(args as [])),
@@ -14,6 +20,9 @@ vi.mock('./session-persistence', () => ({
   SessionPersistence: class {
     saveSession(meta: { sessionId: string } & Record<string, unknown>) {
       persistedSessions.set(meta.sessionId, meta)
+    }
+    saveSessionChecked(meta: { sessionId: string } & Record<string, unknown>) {
+      this.saveSession(meta)
     }
     getSession(id: string) { return persistedSessions.get(id) ?? null }
     deleteSession() {}
@@ -33,6 +42,7 @@ class MockClaudeProcess extends EventEmitter {
   disposeCalls = 0
   sendMessageCalls = 0
   sentContents: string[] = []
+  lastSendOptions?: { shouldQuery?: boolean }
   lastStopOptions: { graceful?: boolean } | undefined
   sessionId: string
 
@@ -57,9 +67,10 @@ class MockClaudeProcess extends EventEmitter {
     this.emit('query-start')
   }
 
-  async sendMessage(content?: string): Promise<void> {
+  async sendMessage(content?: string, _uuid?: string, options?: { shouldQuery?: boolean }): Promise<void> {
     this.sendMessageCalls++
     this.sentContents.push(content ?? '')
+    this.lastSendOptions = options
     if (nextInitFailure) {
       const err = nextInitFailure
       nextInitFailure = null
@@ -132,6 +143,7 @@ describe('SessionManager idle eviction', () => {
     workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-manager-test-'))
     spawnedProcesses.length = 0
     persistedSessions.clear()
+    mockGetSessionMessages.mockReset()
     mockReleaseBrowserSession.mockClear()
     nextInitFailure = null
     nextStartFailure = null
@@ -424,6 +436,27 @@ describe('SessionManager idle eviction', () => {
 
     expect(proc.stopCalls).toBe(1)
     expect(manager.hasActiveSession(id)).toBe(true)
+  })
+
+  it('waits for the SDK to persist a transcript-only first message and starts idle', async () => {
+    const uuid = '8bd39c29-45b0-45be-a6e4-2b32f789fce5'
+    mockGetSessionMessages.mockResolvedValue([{ uuid }])
+    const creating = manager.createSession({ initialMessage: 'outbound receipt', initialMessageUuid: uuid, initialShouldQuery: false })
+    await vi.waitFor(() => expect(spawnedProcesses[0]?.lastSendOptions).toEqual({ shouldQuery: false }))
+    const [proc] = spawnedProcesses
+
+    expect(manager.hasSession(proc.sessionId)).toBe(false)
+    expect(mockGetSessionMessages).not.toHaveBeenCalled()
+    proc.emit('message', { type: 'result', subtype: 'success', is_error: false })
+
+    const session = await creating
+    expect(session.id).toBe(proc.sessionId)
+    expect(mockGetSessionMessages).toHaveBeenCalledWith(session.id, { dir: workDir })
+    expect(manager.hasSession(session.id)).toBe(true)
+    expect(manager.isTurnInFlight(session.id)).toBe(false)
+    await pastThreshold()
+    await manager.evictIdleSessions()
+    expect(proc.stopCalls).toBe(1)
   })
 
   it("task_notification 'stopped' (TaskStop) clears the background hold", async () => {

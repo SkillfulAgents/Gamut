@@ -8,6 +8,7 @@ import { MessageNotAcceptedError } from '../container/message-dispatch-error'
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { eq } from 'drizzle-orm'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
@@ -477,6 +478,67 @@ describe('Chat integration E2E', () => {
   })
 
   describe('outbound MCP send (shouldQuery: false)', () => {
+    it('records first contact in an SDK session, then hands an immediate reply to that same session', async () => {
+      const integrationId = await createTestIntegration()
+      await agentIntegrationManager.addIntegration(integrationId)
+      const create = mockContainerClient.createSession.bind(mockContainerClient)
+      const { promise: resumeCreation, resolve } = Promise.withResolvers<void>()
+      const createSession = vi.spyOn(mockContainerClient as MockContainerClient, 'createSession').mockImplementationOnce(async (options) => {
+        await resumeCreation
+        return create(options)
+      })
+
+      const receipt = agentIntegrationManager.recordOutboundMessage(integrationId, 'chat-1', {
+        message: 'The report is ready.', context: 'Internal notes', title: 'Weekly report',
+      })
+      await vi.waitFor(() => expect(mockContainerClient.createSession).toHaveBeenCalled())
+      mockConnector.simulateIncomingMessage('Please summarize it.', 'chat-1', 'user-1')
+      resolve()
+      await receipt
+
+      const rows = await listAgentIntegrationSessions(integrationId)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({ externalChatId: 'chat-1', displayName: 'Weekly report', archivedAt: null })
+      const sessionId = rows[0].sessionId
+      const [first] = createSession.mock.calls[0]
+      expect(first).toMatchObject({
+        initialShouldQuery: false,
+        initialMessage: '[SYSTEM] A message was sent to the user on your behalf via chat integration.\nInternal context: "Internal notes"\n\nThe report is ready.',
+      })
+      expect(first.initialMessageUuid).toBeTruthy()
+      const card = await testDb.select().from(schema.messageAuthor).where(eq(schema.messageAuthor.id, first.initialMessageUuid!)).get()
+      expect(card).toMatchObject({ integrationId, sessionId })
+      expect(card?.display).not.toContain('Internal notes')
+
+      await vi.waitFor(() => expect(MockContainerClient.sendMessageCalls).toContainEqual(expect.objectContaining({
+        sessionId, content: 'Please summarize it.',
+      })))
+      await vi.waitFor(() => {
+        const replies = [
+          ...mockConnector.sentMessages.map(message => message.message.text),
+          ...mockConnector.finalizedMessages.map(message => message.finalText),
+        ]
+        expect(replies).toEqual([expect.stringContaining('This is a mock response')])
+      })
+      expect(MockContainerClient.createSessionCalls).toHaveLength(1)
+    })
+
+    it('keeps a receipt when an older image refuses silent creation', async () => {
+      const integrationId = await createTestIntegration()
+      await agentIntegrationManager.addIntegration(integrationId)
+      vi.spyOn(mockContainerClient, 'createSession').mockRejectedValueOnce(
+        new MessageNotAcceptedError('rejected', 'Not found'),
+      )
+
+      await agentIntegrationManager.recordOutboundMessage(integrationId, 'chat-1', { message: 'First contact' })
+
+      const [row] = await listAgentIntegrationSessions(integrationId)
+      expect(row).toMatchObject({ externalChatId: 'chat-1', archivedAt: null })
+      const transcript = await fs.promises.readFile(path.join(testDir, 'agents', 'test-agent', 'workspace', '.claude', 'projects', '-workspace', `${row.sessionId}.jsonl`), 'utf8')
+      expect(transcript).toContain('First contact')
+      expect(MockContainerClient.createSessionCalls).toHaveLength(0)
+    })
+
     it('injects a notification into the live session without triggering a response', async () => {
       const integrationId = await createTestIntegration()
       await agentIntegrationManager.addIntegration(integrationId)
