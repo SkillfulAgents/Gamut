@@ -309,6 +309,13 @@ describe('the agent\'s mark', () => {
     expect(rows[0]).toMatchObject({ id, kind: 'request', changed: { selector: '#chart', note: 'Each bar is now split by region.', at: T0 + 9 } })
   })
 
+  it('moves a row that began as a mark to the dashboard the agent marks next, so a wrong slug is put right', async () => {
+    expect(await markDashboardChange({ agentSlug: 'agent-a', dashboardSlug: 'revenue-dashboard', sessionId: 'chat-typo', selector: '#a', note: 'first', now: T0 })).toBe(true)
+    expect(await markDashboardChange({ ...REF, sessionId: 'chat-typo', selector: '#a', note: 'again', now: T0 + 1 })).toBe(true)
+    expect(await listDashboardRequests({ agentSlug: 'agent-a', dashboardSlug: 'revenue-dashboard' }, OWNER, T0 + 1)).toEqual([])
+    expect(await listDashboardRequests(REF, OWNER, T0 + 1)).toMatchObject([{ kind: 'mark', sessionId: 'chat-typo', changed: { note: 'again' } }])
+  })
+
   it('makes a row for work that was not started from the dashboard, and the latest mark replaces the one before', async () => {
     expect(await markDashboardChange({ ...REF, sessionId: 'chat', selector: '#a', note: 'first', now: T0 })).toBe(true)
     expect(await markDashboardChange({ ...REF, sessionId: 'chat', selector: '#b', note: 'second', now: T0 + 1 })).toBe(true)

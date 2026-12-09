@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { Check, ChevronDown, Clock, Loader2, MessageSquarePlus, X } from 'lucide-react'
+import { Check, ChevronDown, Clock, Loader2, MessageSquarePlus, Minus, X } from 'lucide-react'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
 import { deriveActivityStatus } from '@renderer/components/messages/activity-orb'
 import { AppLink } from '@renderer/components/ui/app-link'
@@ -208,6 +208,12 @@ const BADGE: Record<DashboardRequestView['status'], ReactNode> = {
   withdrawn: null,
 }
 
+/** Work that ended without the agent marking a change: over, but nothing says it was done. */
+const UNMARKED_BADGE = <span className="dashboard-point-pin-badge"><Minus className="h-2.5 w-2.5" strokeWidth={3} /></span>
+function endedUnmarked(request: DashboardRequestView): boolean {
+  return request.status === 'done' && !request.changed
+}
+
 const STATUS_WORDS: Record<DashboardRequestView['status'], string> = {
   pending: 'waiting for approval',
   approved: 'approved, the agent is working on it',
@@ -319,10 +325,14 @@ function RequestCard({ request, agent, routeAgentSlug, canDecide, onDecide, onWi
       </div>
     )
   }
+  // The work is over. Only the agent's mark says something changed: a turn also
+  // ends on an error, a stop, or a question, as the requester's notification says.
   return (
-    <div className="dashboard-point-card" data-testid="dashboard-request-card" data-status="done">
+    <div className="dashboard-point-card" data-testid="dashboard-request-card" data-status="done" data-marked={request.changed ? 'true' : 'false'}>
       <span className="flex items-center gap-2 text-sm font-medium text-foreground">
-        <Check className="h-4 w-4 text-green-600" strokeWidth={2.5} /> Done
+        {request.changed
+          ? <><Check className="h-4 w-4 text-green-600" strokeWidth={2.5} /> Done</>
+          : <><Minus className="h-4 w-4 text-muted-foreground" strokeWidth={2.5} /> Ended with no change marked</>}
       </span>
       <span className="text-xs text-muted-foreground">Requested by {asker} · approved by {decider}</span>
       <Quote>{request.body}</Quote>
@@ -401,7 +411,7 @@ export function DashboardPointingLayer({
             style={{ left: at.x, top: at.y }}
             onClick={() => onOpenRequest(isOpen ? null : request.id)}
             aria-expanded={isOpen}
-            aria-label={`${request.mine ? 'Your' : `${request.requester?.name ?? 'A teammate'}’s`} request: ${STATUS_WORDS[request.status]}`}
+            aria-label={`${request.mine ? 'Your' : `${request.requester?.name ?? 'A teammate'}’s`} request: ${endedUnmarked(request) ? 'ended with no change marked' : STATUS_WORDS[request.status]}`}
             data-testid="dashboard-request-pin"
             data-request-id={request.id}
             data-status={request.status}
@@ -409,7 +419,7 @@ export function DashboardPointingLayer({
             <span className={cn('dashboard-point-pin-bubble', (request.status === 'done' || request.status === 'declined') && 'dashboard-point-pin-closed')}>
               {request.requester && <UserAvatar user={request.requester} size={22} />}
             </span>
-            {BADGE[request.status]}
+            {endedUnmarked(request) ? UNMARKED_BADGE : BADGE[request.status]}
           </button>
         )
       })}

@@ -267,4 +267,14 @@ describe('a request\'s card', () => {
     // The turn is over: the agent is no longer at the element.
     expect(screen.queryByTestId('dashboard-point-agent')).toBeNull()
   })
+
+  it('does not call a request done when its work ended with nothing marked', () => {
+    locate({ 'anchor:r1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    show([request({ status: 'done', sessionId: 's1', decidedBy: MAYA, closedAt: Date.now(), changed: null })], { openRequestId: 'r1' })
+    const card = screen.getByTestId('dashboard-request-card')
+    expect(card).toHaveTextContent('Ended with no change marked')
+    expect(card).not.toHaveTextContent('Done')
+    expect(screen.getByTestId('dashboard-request-pin')).toHaveAccessibleName('Nora Patel’s request: ended with no change marked')
+    expect(card.querySelector('a')).toHaveAttribute('href', '/agents/revenue-analyst/sessions/s1')
+  })
 })

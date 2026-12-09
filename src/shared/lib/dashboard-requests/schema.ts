@@ -48,16 +48,28 @@ function singleLine(max: number) {
 }
 
 /**
+ * The only selectors the inspector's `selectorOf` writes: `body`, an id or a
+ * `data-testid` of plain characters, then `tag:nth-child(n)` steps. A Viewer's
+ * browser posts the selector and the Owner's card never shows it, so anything
+ * else, words above all, is refused rather than handed to the agent.
+ */
+const INSPECTOR_NAME = '[A-Za-z_][A-Za-z0-9_-]{0,99}'
+const INSPECTOR_SELECTOR = new RegExp(`^(?:body|#${INSPECTOR_NAME}|\\[data-testid="${INSPECTOR_NAME}"\\])(?: > [A-Za-z][A-Za-z0-9._-]*:nth-child\\([0-9]{1,6}\\))*$`)
+/** A route is a URL's path, query and fragment, which a browser writes without spaces. */
+export const DASHBOARD_ROUTE_MAX = 1000
+const ROUTE = /^\/\S*$/
+
+/**
  * Where a request or comment points: an anchor (`dashboard-inspect-schema.ts`),
  * the dashboard's own route it was made on, and how the element read at the
  * time, which is what the agent and the card are told when the element itself
  * can no longer be found.
  */
 export const dashboardRequestAnchorSchema = dashboardAnchorPointSchema.extend({
-  selector: singleLine(DASHBOARD_SELECTOR_MAX).min(1),
+  selector: z.string().max(DASHBOARD_SELECTOR_MAX).regex(INSPECTOR_SELECTOR, 'must be a selector the dashboard wrote'),
   /** The dashboard's own route (`dashboardRoute`): an anchor is drawn only on the page it was made on. */
-  route: singleLine(2000),
-  /** `div#total.card.wide` */
+  route: z.string().max(DASHBOARD_ROUTE_MAX).regex(ROUTE, 'must be a path'),
+  /** `div#total.card.wide`. For the card only: it is free text from the page, so the agent is never given it. */
   tag: singleLine(300),
   /** The words the element was known by when it was pointed at: its own text, else its label, else the text around it. */
   text: singleLine(400),

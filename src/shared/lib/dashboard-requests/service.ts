@@ -268,8 +268,12 @@ export async function withdrawRequestsOfFormerMember(agentSlug: string, userId: 
  * The agent's mark on what it changed, on the row of the session that called
  * the tool. A session with no row (work started from chat) gets one. The mark
  * also says the session is at work again, so a row closed by an earlier turn
- * reopens until this turn ends. False when the session's row is on another
- * dashboard: its work was asked for there, and one row has one dashboard.
+ * reopens until this turn ends.
+ *
+ * A row that began as a mark follows the agent: marking another dashboard
+ * moves it there, so a wrong slug on the first call is put right by the next.
+ * A comment or request was made on a dashboard and stays on it: false when the
+ * session's row is one of those and on another dashboard.
  */
 export async function markDashboardChange(params: DashboardRef & { sessionId: string; selector: string; note: string; now?: number }): Promise<boolean> {
   const now = params.now ?? Date.now()
@@ -285,8 +289,8 @@ export async function markDashboardChange(params: DashboardRef & { sessionId: st
     createdAt: new Date(now),
   }).onConflictDoUpdate({
     target: [dashboardRequests.agentSlug, dashboardRequests.sessionId],
-    set: { changed, status: 'approved', closedAt: null },
-    setWhere: eq(dashboardRequests.dashboardSlug, params.dashboardSlug),
+    set: { dashboardSlug: params.dashboardSlug, changed, status: 'approved', closedAt: null },
+    setWhere: or(eq(dashboardRequests.dashboardSlug, params.dashboardSlug), eq(dashboardRequests.kind, 'mark')),
   }).run()
   return changesOf(result) === 1
 }

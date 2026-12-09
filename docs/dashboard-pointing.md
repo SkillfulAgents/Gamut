@@ -63,6 +63,12 @@ picks the winner, and only the winner starts the session, through the same funct
 `POST /:id/sessions`, in the approver's name. The Viewer's words arrive as a quotation
 (`request-message.ts`). If the session cannot be started the request goes back to `pending`.
 
+The anchor also comes from the Viewer's browser, and the Owner's card shows only its text. So
+the schema takes a selector only in the shapes the inspector writes (`body`, `#id`,
+`[data-testid="…"]`, then `tag:nth-child(n)` steps) and a route only as a path with no spaces;
+both reach the agent in backticks, labelled as data. The element's tag is free text from the
+page: it is stored for the card and never given to the agent.
+
 One person may have 10 requests waiting on an agent at a time
 (`DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON`); the next is refused with 429 until one is decided
 or withdrawn. The count is part of the insert, so requests sent at once cannot pass it together.
@@ -88,7 +94,9 @@ selector and ask it to call the tool.
 
 The session id in the event is the container's word, so the host takes a mark only for a session
 that is at work now (409 otherwise): a made-up id adds no row, and a closed row of another
-session is not reopened. The tool refuses a selector that is the whole page (`html`, `body`,
+session is not reopened. A row that began as a mark follows the agent: marking another dashboard
+moves it there, so a wrong slug on the first call is put right by the next. A comment's or
+request's row stays on its dashboard (409 for a mark elsewhere). The tool refuses a selector that is the whole page (`html`, `body`,
 `:root`).
 
 ## Telling people
@@ -102,6 +110,8 @@ session is not reopened. The tool refuses a selector that is the whole page (`ht
 - When the work ends the requester is told it is "finished" only if the agent marked a change
   and the turn did not fail. A turn also ends on an error, a stop, or a question; then the
   notification says the agent stopped working on the request. A later turn that marks another
-  change reopens the row and, when it ends, tells the requester again.
+  change reopens the row and, when it ends, tells the requester again. The card and the pin's
+  badge follow the same rule: "Done" with a check only when a change was marked, otherwise
+  "Ended with no change marked".
 - These requests are not in the pending-requests store: that one models the agent blocked on a
   person, and lives with a running session.

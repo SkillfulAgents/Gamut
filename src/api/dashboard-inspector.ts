@@ -140,7 +140,8 @@ export function getDashboardInspectorJs(): string {
   // stable attribute names (an id or data-testid, when exactly one element has it), or
   // from body, down nth-child steps. Position among siblings survives restyling and new
   // data; it does not survive the markup being rebuilt, and then the element is not found.
-  var PLAIN = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+  // As the app accepts them (INSPECTOR_SELECTOR in dashboard-requests/schema.ts): a longer or stranger name is stepped past, not sent.
+  var PLAIN = /^[A-Za-z_][A-Za-z0-9_-]{0,99}$/;
   function only(selector) {
     try { return document.querySelectorAll(selector).length === 1; } catch (_e) { return false; }
   }
