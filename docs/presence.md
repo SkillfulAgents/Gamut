@@ -54,8 +54,9 @@ Everyone is in exactly one group (`buildSessionRoster`, `src/renderer/lib/presen
 - One person holds at most 8 entries in one agent's record (`PRESENCE_ENTRIES_PER_PERSON_MAX`). The tab id is the browser's to choose, so without this one person could fill the record and hide everyone else. A new tab past the bound takes the place of that person's own entry that runs out soonest. Only visible tabs report, so honest use stays far below it; a ninth visible tab would take turns with the oldest.
 - One person may post 240 reports a minute over all their tabs and agents (`PRESENCE_REPORTS_PER_MINUTE`, a fixed window keyed on the user id). Past it the route answers 429 until the window ends, and the entries run out by themselves if it lasts.
 - Entry expiry is judged by the clock of the process that reads, against a time another process may have written.
-- Every change makes the browsers that are showing that agent's presence refetch (a session of it open, here). A member with nothing of the agent open reads nothing. Fine at team size; the client coalesces a burst into one read.
-- A dashboard slug in a report is not checked against the agent's dashboards: that would cost a workspace listing per heartbeat, and a slug no dashboard has is shown nowhere.
+- Every change makes the browsers that are showing that agent's presence refetch (a session, a dashboard or the agent's home open). A member with nothing of the agent open reads nothing. Fine at team size; the client coalesces a burst into one read.
+- A dashboard slug in a report is not checked against the agent's dashboards: that would cost a workspace listing per heartbeat. Two people on the same mistyped dashboard URL therefore show to each other in that page's header, and to nobody else.
+- A dashboard opened outside the app's own page (its own window in the desktop app, or a new browser tab) has no header and reports nothing: the people looking at it there are not shown as here.
 - The iOS app sends no heartbeat, so its users are never shown as here.
 
 ## What is signaled
