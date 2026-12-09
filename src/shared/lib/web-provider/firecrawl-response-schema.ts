@@ -39,4 +39,8 @@ export const FirecrawlFailureSchema = z.object({
   code: z.string().optional().catch(undefined),
   error: z.string().optional().catch(undefined),
   details: z.array(z.object({ message: z.string() })).optional().catch(undefined),
+  // The keyless free tier's limit sends these with its 429; a per-minute rate limit does not.
+  reason: z.string().optional().catch(undefined),
+  signup_url: z.string().optional().catch(undefined),
+  retry_after_seconds: z.number().optional().catch(undefined),
 })

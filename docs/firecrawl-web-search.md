@@ -4,7 +4,8 @@ Choose **Settings → Web → Firecrawl** and start a new agent session. Firecra
 serves both web tools, search and page reading, with every model.
 
 Without a key, Firecrawl allows a number of requests and credits per day for each IP
-address and does not publish the numbers. They reset at 00:00 UTC. Everyone behind
+address and does not publish the numbers. The reply to a request over the limit says
+when they reset, which need not be 00:00 UTC. Everyone behind
 the same address shares them, so a deployment used by several people should have a
 key. Add one in Settings or set `FIRECRAWL_API_KEY` to use your Firecrawl account's
 credits and limits. A saved key takes precedence over the environment variable.
@@ -48,8 +49,10 @@ as Markdown.
 
 In the cloud the agent's request to the host is cut at 30 seconds, so each call has 25
 seconds for everything, and Firecrawl is asked to give up after 20. Only a fault on
-Firecrawl's side is retried, once. A reached limit is not: the agent is told that the
-free daily limit is used up and that a key lifts it.
+Firecrawl's side is retried, once. A reached limit is not: the agent is told which limit
+it reached, when Firecrawl says it resets, and, without a key, that a key raises it. Only
+a reply that marks the keyless free tier's limit is called the free daily limit; a
+per-minute rate limit is called a rate limit.
 
 The allowed and blocked sites policy applies to both tools. A blocked URL is never sent
 to Firecrawl, and a page that redirected to a blocked site is withheld.

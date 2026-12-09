@@ -57,18 +57,39 @@ function withDetail(message: string, detail: string | undefined): string {
   return line ? `${message}: ${line}` : message
 }
 
+/** The text (already trimmed by withDetail) as a sentence that ends in a full stop, for another to follow. */
+function sentence(text: string): string {
+  return `${text.replace(/\.$/, '')}.`
+}
+
+/** A wait in seconds as words: "about 12 hours", "about 5 minutes", "40 seconds". */
+function waitInWords(seconds: number): string {
+  if (seconds >= 90 * 60) return `about ${Math.round(seconds / 3600)} hours`
+  if (seconds >= 90) return `about ${Math.round(seconds / 60)} minutes`
+  const whole = Math.max(1, Math.ceil(seconds))
+  return `${whole} second${whole === 1 ? '' : 's'}`
+}
+
 /** Firecrawl refused the request and said why. Asking again at once would get the same answer. */
 class FirecrawlRefusal extends NonRetryableError {
   readonly code: string | undefined
   readonly detail: string | undefined
+  /** The keyless free tier's own limit, rather than a per-minute rate limit. */
+  readonly isKeylessLimit: boolean
+  /** When a 429's limit resets, from the reply. */
+  readonly retryAfterSeconds: number | undefined
 
-  constructor(status: number, body: unknown) {
+  constructor(status: number, body: unknown, retryAfterHeader?: string | null) {
     super(`Firecrawl request failed: ${status}`, status)
     this.name = 'FirecrawlRefusal'
     const failure = FirecrawlFailureSchema.safeParse(body).data
     this.code = failure?.code
     // `error` is only "Invalid request body" when the reason is in `details`.
     this.detail = failure?.details?.[0]?.message ?? failure?.error
+    this.isKeylessLimit = Boolean(failure?.signup_url || failure?.reason)
+    const header = retryAfterHeader && /^\d+$/.test(retryAfterHeader.trim()) ? Number(retryAfterHeader) : undefined
+    const seconds = failure?.retry_after_seconds ?? header
+    this.retryAfterSeconds = seconds !== undefined && seconds > 0 ? seconds : undefined
   }
 
   /** Firecrawl tried the page, with its own retries, and could not read it. */
@@ -85,9 +106,17 @@ function readableError(err: unknown, operation: 'search' | 'scrape', hasKey: boo
   if (!(err instanceof FirecrawlRefusal)) return err
   const { status, detail } = err
   if (status === 429) {
-    if (hasKey) return new Error(withDetail("The Firecrawl account's rate limit was reached (HTTP 429)", detail), { cause: err })
-    const limit = withDetail("Firecrawl's free daily limit for use without an API key was reached (HTTP 429)", detail)
-    return new Error(`${limit.replace(/\.$/, '')}. It resets at 00:00 UTC. A Firecrawl API key, added under the Web provider setting in Settings, lifts it.`, { cause: err })
+    // Firecrawl's reply says when the limit resets, which need not be 00:00 UTC.
+    const resets = err.retryAfterSeconds ? ` It resets in ${waitInWords(err.retryAfterSeconds)}.` : ''
+    const limit = hasKey
+      ? "The Firecrawl account's rate limit was reached (HTTP 429)"
+      : err.isKeylessLimit
+        ? "Firecrawl's free daily limit for use without an API key was reached (HTTP 429)"
+        : "Firecrawl's rate limit for use without an API key was reached (HTTP 429)"
+    const keyHint = hasKey
+      ? ''
+      : ` A Firecrawl API key, added under the Web provider setting in Settings, ${err.isKeylessLimit ? 'lifts' : 'raises'} it.`
+    return new Error(`${sentence(withDetail(limit, detail))}${resets}${keyHint}`, { cause: err })
   }
   if (status === 401) {
     return new Error(hasKey
@@ -209,7 +238,7 @@ export class FirecrawlWebProvider extends BaseWebProvider {
    * 429 stands, and a page it could not read (a 5xx with a SCRAPE_ code) has had its own retries.
    */
   protected override async statusError(res: Response): Promise<Error> {
-    const refusal = new FirecrawlRefusal(res.status, await res.json().catch(() => undefined))
+    const refusal = new FirecrawlRefusal(res.status, await res.json().catch(() => undefined), res.headers.get('Retry-After'))
     return res.status >= 500 && !refusal.isAboutPage ? super.statusError(res) : refusal
   }
 }
