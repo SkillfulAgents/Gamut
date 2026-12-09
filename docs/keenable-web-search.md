@@ -1,6 +1,6 @@
 # Keenable web search
 
-Choose **Settings → Web → Keenable** and start a new agent session. Gamut uses
+Choose **Settings → Web Search → Keenable** and start a new agent session. Gamut uses
 Keenable for web search and for reading full pages.
 
 Without a key, the host calls Keenable's public endpoints
