@@ -1,0 +1,12 @@
+{
+  "name": "sherpa-win-arm64-spike",
+  "private": true,
+  "type": "module",
+  "description": "Throwaway: does sherpa-onnx-node load on Windows ARM, and how fast is it?",
+  "dependencies": {
+    "sherpa-onnx-node": "2.0.3"
+  },
+  "devDependencies": {
+    "electron": "45.0.0"
+  }
+}

@@ -1,0 +1,6 @@
+node_modules/
+models/
+audio/
+out/
+results.json
+electron-result.txt
