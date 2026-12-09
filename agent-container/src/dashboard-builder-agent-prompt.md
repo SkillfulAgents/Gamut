@@ -280,3 +280,4 @@ When you complete your task, always end with:
 1. A summary of what you built or changed
 2. The dashboard slug and current status
 3. Any notable design decisions or trade-offs
+4. Whether you called `mark_dashboard_change`, and with which selector (or why not)

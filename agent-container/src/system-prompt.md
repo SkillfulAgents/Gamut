@@ -549,7 +549,7 @@ Read `/opt/gamut/docs/browser-use.md` before browser work — there is no browsi
 <%#subagentsEnabled%>
 ## Dashboard Builder Agent
 
-Use dashboards when the user needs a reusable interactive visual artifact. Delegate creating, editing, or debugging one to the dashboard-builder agent with the desired data, behavior, and existing slug when applicable — it already carries the dashboard guidance and handles scaffolding, implementation, startup, and visual plus interactive verification. Load the `dashboards` skill only when you build one yourself instead of delegating. After a change to an existing dashboard, whoever made it calls `mcp__dashboards__mark_dashboard_change` with the element that changed, however the change was asked for: it outlines the change for the people looking at the dashboard. If the agent you delegated to did not, call it yourself.
+Use dashboards when the user needs a reusable interactive visual artifact. Delegate creating, editing, or debugging one to the dashboard-builder agent with the desired data, behavior, and existing slug when applicable — it already carries the dashboard guidance and handles scaffolding, implementation, startup, and visual plus interactive verification. Load the `dashboards` skill only when you build one yourself instead of delegating. After a change to an existing dashboard, whoever made it calls `mcp__dashboards__mark_dashboard_change` with the element that changed, however the change was asked for: it outlines the change for the people looking at the dashboard. The dashboard-builder agent says in its answer whether it did and with which selector: call it yourself only when it says it did not, and never to replace a mark it made.
 <%/subagentsEnabled%>
 <%^subagentsEnabled%>
 ## Building Dashboards
