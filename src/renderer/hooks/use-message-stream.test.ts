@@ -2943,18 +2943,19 @@ describe('useMessageStream', () => {
       expect(result.current.peerUserMessages).toEqual([])
     })
 
-    it('clears the typing indicator when the peer message arrives', async () => {
+    it('takes only the sender out of the typing list when their message arrives', async () => {
       const { result, es } = await setupHook('peer-s4')
 
       act(() => {
         es.simulateMessage({ type: 'user_typing', sender: { id: 'u2', name: 'Alice' } })
+        es.simulateMessage({ type: 'user_typing', sender: { id: 'u3', name: 'Bo' } })
       })
-      expect(result.current.typingUser).toEqual({ id: 'u2', name: 'Alice' })
+      expect(result.current.typingUsers).toEqual([{ id: 'u2', name: 'Alice' }, { id: 'u3', name: 'Bo' }])
 
       act(() => {
         es.simulateMessage({ type: 'user_message', uuid: 'p1', content: 'done typing', sender: { id: 'u2', name: 'Alice' } })
       })
-      expect(result.current.typingUser).toBeNull()
+      expect(result.current.typingUsers).toEqual([{ id: 'u3', name: 'Bo' }])
     })
 
     it('preserves peer messages across unrelated stream events', async () => {
@@ -4145,23 +4146,97 @@ describe('useMessageStream — extended thinking blocks', () => {
 
 
 describe('typing leases', () => {
-  it('keeps the latest photo and typing event alive for a full five seconds, then cleans up on unmount', async () => {
+  const ada = { id: 'u2', name: 'Ada' }
+  const bo = { id: 'u3', name: 'Bo' }
+
+  it('keeps the latest photo and typing event alive for a full five seconds', async () => {
     const { useMessageStream } = await getHookModule()
     vi.useFakeTimers()
     try {
       const { result, unmount } = renderHook(() => useMessageStream('typing-session', 'agent-1'), { wrapper: createWrapper() })
       const es = MockEventSource.instances[0]
-      act(() => es.simulateMessage({ type: 'user_typing', sender: { id: 'u2', name: 'Ada', image: 'https://example.com/ada.png' } }))
+      act(() => es.simulateMessage({ type: 'user_typing', sender: { ...ada, image: 'https://example.com/ada.png' } }))
       act(() => vi.advanceTimersByTime(3000))
-      act(() => es.simulateMessage({ type: 'user_typing', sender: { id: 'u2', name: 'Ada', image: 'https://example.com/new.png' } }))
+      act(() => es.simulateMessage({ type: 'user_typing', sender: { ...ada, image: 'https://example.com/new.png' } }))
       act(() => vi.advanceTimersByTime(2500))
-      expect(result.current.typingUser?.image).toBe('https://example.com/new.png')
+      expect(result.current.typingUsers).toEqual([{ ...ada, image: 'https://example.com/new.png' }])
       act(() => vi.advanceTimersByTime(2500))
-      expect(result.current.typingUser).toBeNull()
-      act(() => es.simulateMessage({ type: 'user_typing', sender: { id: 'u2', name: 'Ada' } }))
+      expect(result.current.typingUsers).toEqual([])
       unmount()
-      const remounted = renderHook(() => useMessageStream('typing-session', 'agent-1'), { wrapper: createWrapper() })
-      expect(remounted.result.current.typingUser).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps two people typing at once, in the order they started, each expiring five seconds after their own last event', async () => {
+    const { useMessageStream } = await getHookModule()
+    vi.useFakeTimers()
+    try {
+      const { result, unmount } = renderHook(() => useMessageStream('typing-two', 'agent-1'), { wrapper: createWrapper() })
+      const es = MockEventSource.instances[0]
+      act(() => es.simulateMessage({ type: 'user_typing', sender: ada }))
+      act(() => vi.advanceTimersByTime(2000))
+      act(() => es.simulateMessage({ type: 'user_typing', sender: bo }))
+      expect(result.current.typingUsers).toEqual([ada, bo])
+
+      // Bo's later events neither move Bo ahead of Ada nor extend Ada's five
+      // seconds, and change nothing a reader would have to draw again.
+      const listed = result.current.typingUsers
+      act(() => vi.advanceTimersByTime(2000))
+      act(() => es.simulateMessage({ type: 'user_typing', sender: bo }))
+      expect(result.current.typingUsers).toBe(listed)
+      act(() => vi.advanceTimersByTime(1000))
+      expect(result.current.typingUsers).toEqual([bo])
+
+      // Bo's five seconds run from Bo's own last event.
+      act(() => vi.advanceTimersByTime(3999))
+      expect(result.current.typingUsers).toEqual([bo])
+      act(() => vi.advanceTimersByTime(1))
+      expect(result.current.typingUsers).toEqual([])
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['session_active', { type: 'session_active' }],
+    ['session_idle', { type: 'session_idle' }],
+    ['session_waiting_background', { type: 'session_waiting_background' }],
+    ['session_error', { type: 'session_error', error: 'boom' }],
+  ])('keeps the people typing through %s: the agent\'s turn says nothing about them', async (_name, event) => {
+    const { useMessageStream } = await getHookModule()
+    const { result, unmount } = renderHook(() => useMessageStream('typing-through-turn', 'agent-1'), { wrapper: createWrapper() })
+    const es = MockEventSource.instances[0]
+    act(() => {
+      es.simulateMessage({ type: 'connected', isActive: true })
+      es.simulateMessage({ type: 'user_typing', sender: ada })
+      es.simulateMessage({ type: 'user_typing', sender: bo })
+    })
+    act(() => es.simulateMessage(event))
+    expect(result.current.typingUsers).toEqual([ada, bo])
+    unmount()
+  })
+
+  it('forgets everyone and leaves no timer when the stream closes', async () => {
+    const { useMessageStream } = await getHookModule()
+    vi.useFakeTimers()
+    try {
+      const { unmount } = renderHook(() => useMessageStream('typing-close', 'agent-1'), { wrapper: createWrapper() })
+      const es = MockEventSource.instances[0]
+      const timersBeforeTyping = vi.getTimerCount()
+      act(() => {
+        es.simulateMessage({ type: 'user_typing', sender: ada })
+        es.simulateMessage({ type: 'user_typing', sender: bo })
+      })
+      expect(vi.getTimerCount()).toBe(timersBeforeTyping + 2)
+      // Ada's message takes her out of the list, and her timer with her.
+      act(() => es.simulateMessage({ type: 'user_message', uuid: 'p1', content: 'sent', sender: ada }))
+      unmount()
+      expect(vi.getTimerCount()).toBeLessThanOrEqual(timersBeforeTyping)
+
+      const remounted = renderHook(() => useMessageStream('typing-close', 'agent-1'), { wrapper: createWrapper() })
+      expect(remounted.result.current.typingUsers).toEqual([])
       remounted.unmount()
     } finally {
       vi.useRealTimers()
