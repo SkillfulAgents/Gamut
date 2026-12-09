@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono, type Context } from 'hono'
 import * as schema from '@shared/lib/db/schema'
+import { DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON } from '@shared/lib/dashboard-requests/schema'
 import type { AppDatabase } from '@shared/lib/db/drivers/types'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
 
@@ -194,6 +195,19 @@ describe('raising', () => {
     // A Viewer cannot pin a session either: that body is not a request.
     expect((await call('POST', BASE, 'viewer', { anchor: ANCHOR, sessionId: 's' })).status).toBe(400)
     expect((await listed('owner')).requests).toEqual([])
+  })
+
+  it('answers 429 once a Viewer has the limit waiting, tells nobody about the refused one, and leaves another Viewer free to ask', async () => {
+    for (let i = 0; i < DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON; i++) await raise()
+    mocks.notified.length = 0
+    mocks.tracked.length = 0
+    const refused = await call('POST', BASE, 'viewer', { anchor: ANCHOR, body: 'one more' })
+    expect(refused.status).toBe(429)
+    expect(await refused.json()).toEqual({ error: `You have ${DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON} requests waiting on this agent. Withdraw one, or wait for the owner to decide.` })
+    expect(mocks.notified).toEqual([])
+    expect(mocks.tracked).toEqual([])
+    expect((await listed('owner')).requests).toHaveLength(DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON)
+    await raise('viewer2')
   })
 
   it.each(['member', 'owner', 'admin'])('records where a %s\'s comment points without storing words, asking anyone or starting a session', async (user) => {

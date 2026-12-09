@@ -19,6 +19,7 @@ import { AgentAdmin, AgentRead, getAgentId, getAuthorizedAgentRole, getResolvedA
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 import {
+  DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON,
   decideDashboardRequestBodySchema,
   raiseDashboardRequestBodySchema,
   recordDashboardCommentBodySchema,
@@ -102,6 +103,9 @@ export function registerDashboardRequestRoutes(agents: Hono, { startSession }: D
         const body = raiseDashboardRequestBodySchema.safeParse(json)
         if (!body.success) return c.json({ error: 'Invalid request' }, 400)
         const id = await raiseDashboardRequest({ ...ref, requesterUserId: userId, anchor: body.data.anchor, body: body.data.body })
+        if (!id) {
+          return c.json({ error: `You have ${DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON} requests waiting on this agent. Withdraw one, or wait for the owner to decide.` }, 429)
+        }
         publishDashboardRequestsChanged(ref)
         trackServerEvent('dashboard_request_raised', {})
         await notifyRequestRaised(ref, { id, requesterName: await nameOf(userId), body: body.data.body })

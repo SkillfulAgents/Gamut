@@ -11,10 +11,10 @@
  * reading its list, which catches a turn whose end the host never saw (a
  * restart) or that ended before the row was written (a comment's quick turn).
  */
-import { and, desc, eq, gt, isNotNull, isNull, ne, notInArray, or, type SQL } from 'drizzle-orm'
+import { and, desc, eq, gt, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import type { z } from 'zod'
 import { db } from '@shared/lib/db'
-import { changesOf } from '@shared/lib/db/batch'
+import { changesOf, insertWhere } from '@shared/lib/db/batch'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { dashboardRequests, type DashboardRequestRow } from '@shared/lib/db/schema'
 import { captureException } from '@shared/lib/error-reporting'
@@ -23,6 +23,7 @@ import { getUserSummaries } from '@shared/lib/services/user-profile-service'
 import {
   DASHBOARD_REQUESTS_CHANGED_EVENT,
   DASHBOARD_REQUEST_VISIBLE_AFTER_CLOSE_MS,
+  DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON,
   dashboardChangeMarkSchema,
   dashboardRequestAnchorSchema,
   type DashboardChangeMark,
@@ -65,15 +66,26 @@ export function publishDashboardRequestsChanged({ agentSlug, dashboardSlug }: Da
   globalFeed.publish({ type: DASHBOARD_REQUESTS_CHANGED_EVENT, agentSlug, dashboardSlug })
 }
 
-/** A Viewer's request: stored and waiting. Nothing reaches the agent. */
+/**
+ * A Viewer's request: stored and waiting. Nothing reaches the agent. Null when
+ * the person already has {@link DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON}
+ * waiting on this agent; the count and the insert are one statement, so
+ * requests sent at once cannot pass the limit together.
+ */
 export async function raiseDashboardRequest(params: DashboardRef & {
   requesterUserId: string
   anchor: DashboardRequestAnchor
   body: string
   now?: number
-}): Promise<string> {
+}): Promise<string | null> {
   const id = crypto.randomUUID()
-  await db.insert(dashboardRequests).values({
+  const waiting = db.select({ count: sql<number>`count(*)` }).from(dashboardRequests).where(and(
+    eq(dashboardRequests.agentSlug, params.agentSlug),
+    eq(dashboardRequests.requesterUserId, params.requesterUserId),
+    eq(dashboardRequests.kind, 'request'),
+    eq(dashboardRequests.status, 'pending'),
+  ))
+  const result = await insertWhere(dashboardRequests, {
     id,
     agentSlug: params.agentSlug,
     dashboardSlug: params.dashboardSlug,
@@ -83,8 +95,8 @@ export async function raiseDashboardRequest(params: DashboardRef & {
     anchor: JSON.stringify(dashboardRequestAnchorSchema.parse(params.anchor)),
     status: 'pending',
     createdAt: new Date(params.now ?? Date.now()),
-  })
-  return id
+  }, sql`(${waiting}) < ${DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON}`).run()
+  return changesOf(result) === 1 ? id : null
 }
 
 /**

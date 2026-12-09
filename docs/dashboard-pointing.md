@@ -63,6 +63,10 @@ picks the winner, and only the winner starts the session, through the same funct
 `POST /:id/sessions`, in the approver's name. The Viewer's words arrive as a quotation
 (`request-message.ts`). If the session cannot be started the request goes back to `pending`.
 
+One person may have 10 requests waiting on an agent at a time
+(`DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON`); the next is refused with 429 until one is decided
+or withdrawn. The count is part of the insert, so requests sent at once cannot pass it together.
+
 Requests need sign-in and a Viewer, so they exist only in multi-user installs. The agent at its
 work and its marks also show for the desktop app's one person.
 

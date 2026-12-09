@@ -24,7 +24,7 @@ import {
   returnApprovedRequestToPending,
   withdrawDashboardRequest,
 } from './service'
-import { DASHBOARD_REQUEST_VISIBLE_AFTER_CLOSE_MS, type DashboardRequestAnchor } from './schema'
+import { DASHBOARD_REQUEST_VISIBLE_AFTER_CLOSE_MS, DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON, type DashboardRequestAnchor } from './schema'
 
 const REF = { agentSlug: 'agent-a', dashboardSlug: 'revenue' }
 const ANCHOR: DashboardRequestAnchor = { selector: '#chart', fx: 0.25, fy: 0.5, route: '/', tag: 'div#chart', text: 'Weekly bookings' }
@@ -47,8 +47,11 @@ afterEach(async () => {
   await handle.close()
 })
 
-const raise = (body = 'Split each bar by region', requesterUserId = 'nora', now = T0) =>
-  raiseDashboardRequest({ ...REF, requesterUserId, anchor: ANCHOR, body, now })
+async function raise(body = 'Split each bar by region', requesterUserId = 'nora', now = T0): Promise<string> {
+  const id = await raiseDashboardRequest({ ...REF, requesterUserId, anchor: ANCHOR, body, now })
+  if (!id) throw new Error('the request was refused: the person is at the limit of waiting requests')
+  return id
+}
 const statusOf = async (id: string) => (await getDashboardRequest(REF, id))?.status
 
 describe('raising and reading', () => {
@@ -71,6 +74,44 @@ describe('raising and reading', () => {
     await raise()
     expect(await listDashboardRequests({ ...REF, dashboardSlug: 'other' }, OWNER, T0)).toEqual([])
     expect(await listDashboardRequests({ ...REF, agentSlug: 'agent-b' }, OWNER, T0)).toEqual([])
+  })
+})
+
+describe('the limit on waiting requests', () => {
+  const raiseOn = (dashboardSlug: string, requesterUserId = 'nora', agentSlug = REF.agentSlug) =>
+    raiseDashboardRequest({ agentSlug, dashboardSlug, requesterUserId, anchor: ANCHOR, body: 'x' })
+
+  it('refuses one person\'s next request once they have the limit waiting across the agent\'s dashboards, and stores nothing', async () => {
+    for (let i = 0; i < DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON; i++) expect(await raiseOn(i % 2 ? 'revenue' : 'costs')).not.toBeNull()
+    expect(await raiseOn('revenue')).toBeNull()
+    expect(await raiseOn('pipeline')).toBeNull()
+    const rows = await testDb.select().from(schema.dashboardRequests).all()
+    expect(rows).toHaveLength(DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON)
+  })
+
+  it('counts each person and each agent on their own', async () => {
+    for (let i = 0; i < DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON; i++) await raise()
+    expect(await raiseOn('revenue', 'vic')).not.toBeNull()
+    expect(await raiseOn('revenue', 'nora', 'agent-b')).not.toBeNull()
+  })
+
+  it('counts only requests that still wait: a decided or withdrawn one makes room', async () => {
+    const ids: string[] = []
+    for (let i = 0; i < DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON; i++) ids.push(await raise())
+    await approveDashboardRequest(REF, ids[0], 'maya')
+    expect(await raiseOn('revenue')).not.toBeNull()
+    expect(await raiseOn('revenue')).toBeNull()
+    await declineDashboardRequest(REF, ids[1], 'maya', undefined)
+    await withdrawDashboardRequest(REF, ids[2], 'nora')
+    expect(await raiseOn('revenue')).not.toBeNull()
+    expect(await raiseOn('revenue')).not.toBeNull()
+    expect(await raiseOn('revenue')).toBeNull()
+  })
+
+  it('lets through only as many as the limit leaves when several are sent at once', async () => {
+    for (let i = 0; i < DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON - 1; i++) await raise()
+    const results = await Promise.all([raiseOn('revenue'), raiseOn('revenue'), raiseOn('revenue')])
+    expect(results.filter((id) => id !== null)).toHaveLength(1)
   })
 })
 

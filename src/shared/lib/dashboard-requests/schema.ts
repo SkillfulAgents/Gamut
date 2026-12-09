@@ -15,6 +15,14 @@ export const DASHBOARD_REQUEST_BODY_MAX = 2000
 export const DASHBOARD_REQUEST_DECLINE_REASON_MAX = 500
 export const DASHBOARD_CHANGE_NOTE_MAX = 200
 
+/**
+ * How many requests one person may have waiting on one agent at a time. A
+ * waiting request costs the Owner a notification and a decision, and a Viewer
+ * needs no one's leave to raise one, so without a limit one person could bury
+ * the Owner's inbox and every dashboard of the agent in pins.
+ */
+export const DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON = 10
+
 export const DASHBOARD_REQUEST_KINDS = ['request', 'comment', 'mark'] as const
 export type DashboardRequestKind = (typeof DASHBOARD_REQUEST_KINDS)[number]
 
