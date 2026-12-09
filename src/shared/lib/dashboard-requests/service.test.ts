@@ -233,7 +233,7 @@ describe('the end of the work', () => {
     await recordDashboardComment({ ...REF, userId: 'maya', anchor: ANCHOR, sessionId: 'session-2', now: T0 })
 
     const closed = await closeDashboardWork('agent-a', { ended: 'session-1' }, T0 + 60_000)
-    expect(closed).toEqual([{ id, dashboardSlug: 'revenue', kind: 'request', requesterUserId: 'nora', sessionId: 'session-1' }])
+    expect(closed).toEqual([{ id, dashboardSlug: 'revenue', kind: 'request', requesterUserId: 'nora', sessionId: 'session-1', marked: false }])
     expect(await getDashboardRequest(REF, id)).toMatchObject({ status: 'done' })
     expect((await getDashboardRequest(REF, id))?.closedAt?.getTime()).toBe(T0 + 60_000)
     expect((await listDashboardRequests(REF, OWNER, T0)).find((r) => r.sessionId === 'session-2')?.status).toBe('approved')
@@ -241,6 +241,27 @@ describe('the end of the work', () => {
     expect(await closeDashboardWork('agent-a', { ended: 'session-1' })).toEqual([])
     // Another agent may have a session with the same id.
     expect(await closeDashboardWork('agent-b', { ended: 'session-2' })).toEqual([])
+  })
+
+  it('says whether the agent marked a change on the work that closed', async () => {
+    const id = await raise()
+    await approveDashboardRequest(REF, id, 'maya', T0)
+    await attachSessionToApprovedRequest(REF, id, 'session-1')
+    await markDashboardChange({ ...REF, sessionId: 'session-1', selector: '#chart', note: 'Split by region.', now: T0 + 1 })
+    expect(await closeDashboardWork('agent-a', { ended: 'session-1' }, T0 + 2)).toMatchObject([{ id, marked: true }])
+  })
+
+  it('withdraws what a former member still had waiting on the agent, and nothing else', async () => {
+    const waiting = await raise('still waiting')
+    const approved = await raise('already approved')
+    await approveDashboardRequest(REF, approved, 'maya', T0)
+    const { withdrawRequestsOfFormerMember } = await import('./service')
+    await withdrawRequestsOfFormerMember('agent-b', 'nora', T0 + 1)
+    await withdrawRequestsOfFormerMember('agent-a', 'someone-else', T0 + 1)
+    expect(await statusOf(waiting)).toBe('pending')
+    await withdrawRequestsOfFormerMember('agent-a', 'nora', T0 + 1)
+    expect(await statusOf(waiting)).toBe('withdrawn')
+    expect(await statusOf(approved)).toBe('approved')
   })
 
   it('on a read, closes work whose session is no longer active and leaves the rest', async () => {

@@ -94,7 +94,7 @@ async function hostWorkFor(event: GlobalFeedEvent): Promise<void> {
   // A turn ended or failed: what the session was doing on a dashboard is over.
   if ((event.type === 'session_idle' || event.type === 'session_error') && typeof event.agentSlug === 'string' && typeof event.sessionId === 'string') {
     const { dashboardWorkEnded } = await import('@shared/lib/dashboard-requests/lifecycle')
-    await dashboardWorkEnded(event.agentSlug, event.sessionId)
+    await dashboardWorkEnded(event.agentSlug, event.sessionId, event.type === 'session_error')
   }
   // A widget's refresh ran and its script failed: that is the agent's code, and
   // no turn is going to notice on its own. Ask the agent to fix it.

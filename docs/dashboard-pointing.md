@@ -67,6 +67,13 @@ One person may have 10 requests waiting on an agent at a time
 (`DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON`); the next is refused with 429 until one is decided
 or withdrawn. The count is part of the insert, so requests sent at once cannot pass it together.
 
+A comment's pin goes on the session the caller started by sending it: with sign-in, pinning a
+session someone else started answers 404, as a missing session does.
+
+A request is from someone on the agent. When a member is removed or leaves, what they still had
+waiting is withdrawn (`memberLeftAgent`), and deciding a request whose requester has no role
+closes it with 409 instead. Work already approved goes on.
+
 Requests need sign-in and a Viewer, so they exist only in multi-user installs. The agent at its
 work and its marks also show for the desktop app's one person.
 
@@ -77,7 +84,12 @@ Nothing maps a file edit to a place on the page, so the agent says what it chang
 (`agent-container/src/tools/mark-dashboard-change.ts`) posts the container's
 `dashboard-change-marked` event (`routes/agent-bootstrap.ts`), and the host stores the mark on
 the calling session's row. The comment and request messages give the agent the element's
-selector and ask it to call the tool. Whether agents do so reliably has not been measured.
+selector and ask it to call the tool.
+
+The session id in the event is the container's word, so the host takes a mark only for a session
+that is at work now (409 otherwise): a made-up id adds no row, and a closed row of another
+session is not reopened. The tool refuses a selector that is the whole page (`html`, `body`,
+`:root`).
 
 ## Telling people
 
@@ -87,5 +99,9 @@ selector and ask it to call the tool. Whether agents do so reliably has not been
   declined, done → the requester) is a targeted row that opens the dashboard at the request
   (`?request=<id>`). Its `session_id` is the working session, or empty when there is none.
   It is not pushed to phones and does not count toward the unread badge.
+- When the work ends the requester is told it is "finished" only if the agent marked a change
+  and the turn did not fail. A turn also ends on an error, a stop, or a question; then the
+  notification says the agent stopped working on the request. A later turn that marks another
+  change reopens the row and, when it ends, tells the requester again.
 - These requests are not in the pending-requests store: that one models the agent blocked on a
   person, and lives with a running session.

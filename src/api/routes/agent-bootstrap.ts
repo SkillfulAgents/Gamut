@@ -130,6 +130,7 @@ agentBootstrap.post('/:agentSlug/events/widget-snapshot-ready', async (c) => {
 // The agent marked the element of a dashboard it changed (mark_dashboard_change).
 // The mark goes on the calling session's work; open dashboards read again and
 // outline the element. 409 tells the tool the mark was not taken.
+// The session id is the container's word, so it is checked against what the host knows is running.
 agentBootstrap.post('/:agentSlug/events/dashboard-change-marked', async (c) => {
   const agentSlug = c.req.param('agentSlug')
   const token = c.req.header('Authorization')?.replace('Bearer ', '')
@@ -143,6 +144,12 @@ agentBootstrap.post('/:agentSlug/events/dashboard-change-marked', async (c) => {
 
   const { dashboardSlug, sessionId, selector, note } = parsed.data
   try {
+    // The tool runs inside a turn, so the session it names is at work now. An
+    // id the container made up, or another session's that has ended, is neither:
+    // without this, such a mark would add a row or reopen one that is closed.
+    if (!(await (await agents.require(agentSlug)).sessions.live(sessionId)).isActive) {
+      return c.json({ error: 'This session is not at work' }, 409)
+    }
     if (!(await markDashboardChange({ agentSlug, dashboardSlug, sessionId, selector, note }))) {
       return c.json({ error: 'This session\'s work is on another dashboard' }, 409)
     }

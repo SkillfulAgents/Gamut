@@ -368,6 +368,7 @@ describe('POST /:agentSlug/events/dashboard-change-marked', () => {
 
   it('stores the mark on the calling session\'s work and tells open dashboards', async () => {
     validateProxyToken.mockResolvedValue('agent-a')
+    isActive.mockReturnValue(true)
     const res = await post(PATH, MARK, AUTH)
     expect(res.status).toBe(204)
     expect(markDashboardChange).toHaveBeenCalledWith({ agentSlug: 'agent-a', ...MARK })
@@ -382,8 +383,18 @@ describe('POST /:agentSlug/events/dashboard-change-marked', () => {
     expect(markDashboardChange).not.toHaveBeenCalled()
   })
 
+  it('refuses a mark for a session that is not at work: a made-up id, or one whose turn is over', async () => {
+    validateProxyToken.mockResolvedValue('agent-a')
+    isActive.mockReturnValue(false)
+    expect((await post(PATH, MARK, AUTH)).status).toBe(409)
+    expect(isActive).toHaveBeenCalledWith('session-1')
+    expect(markDashboardChange).not.toHaveBeenCalled()
+    expect(publish).not.toHaveBeenCalled()
+  })
+
   it('tells the tool when the mark was not taken, and tells no dashboard', async () => {
     validateProxyToken.mockResolvedValue('agent-a')
+    isActive.mockReturnValue(true)
     markDashboardChange.mockResolvedValue(false)
     expect((await post(PATH, MARK, AUTH)).status).toBe(409)
     expect(publish).not.toHaveBeenCalled()
@@ -391,6 +402,7 @@ describe('POST /:agentSlug/events/dashboard-change-marked', () => {
 
   it('reports a failure with the agent and dashboard, never the note', async () => {
     validateProxyToken.mockResolvedValue('agent-a')
+    isActive.mockReturnValue(true)
     markDashboardChange.mockRejectedValue(new Error('database is locked'))
     expect((await post(PATH, MARK, AUTH)).status).toBe(500)
     expect(captureException).toHaveBeenCalledOnce()

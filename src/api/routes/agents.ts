@@ -31,6 +31,7 @@ import { zValidator } from '@hono/zod-validator'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
 import { startWithCreationSetup } from '@shared/lib/services/session-creation-setup'
 import { registerDashboardRequestRoutes } from './dashboard-requests'
+import { memberLeftAgent } from '@shared/lib/dashboard-requests/lifecycle'
 import { completeAgentCreation, reserveAgentCreation } from './agent-creation-request'
 import { getPolyfillJs } from '../speech-recognition-polyfill'
 import accountReauth from './account-reauth'
@@ -1910,6 +1911,7 @@ agents.delete('/:id/access/:userId', AgentAdmin(), async (c) => {
     if (outcome === 'not-a-member') return c.json({ error: 'User does not have access to this agent' }, 404)
     if (outcome === 'last-owner') return c.json({ error: 'Cannot remove access: agent must have at least one owner' }, 400)
     await notifyAgentMembersChanged(slug, targetUserId)
+    await memberLeftAgent(slug, targetUserId)
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'agent_access', objectId: slug, action: 'revoked', details: { targetUserId } })
     return c.body(null, 204)
   } catch (error) {
@@ -1928,6 +1930,7 @@ agents.post('/:id/leave', AgentRead(), async (c) => {
     if (outcome === 'not-a-member') return c.json({ error: 'You do not have access to this agent' }, 400)
     if (outcome === 'last-owner') return c.json({ error: 'Cannot leave: you are the only owner' }, 400)
     await notifyAgentMembersChanged(slug, userId)
+    await memberLeftAgent(slug, userId)
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'agent_access', objectId: slug, action: 'revoked', details: { targetUserId: userId } })
     return c.body(null, 204)
   } catch (error) {

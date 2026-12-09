@@ -9,7 +9,7 @@ import { agentAcl, user } from '@shared/lib/db/schema'
 import { captureException } from '@shared/lib/error-reporting'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { getAgentRecord } from '@shared/lib/services/agent-service'
-import { closeDashboardWork, publishDashboardRequestsChanged, type ClosedDashboardWork, type DashboardRef } from './service'
+import { closeDashboardWork, publishDashboardRequestsChanged, withdrawRequestsOfFormerMember, type ClosedDashboardWork, type DashboardRef } from './service'
 
 /** Never request text: a tag or a log line is read by people the request was not for. */
 export function reportDashboardRequestError(error: unknown, operation: string, ref: { agentSlug: string; dashboardSlug?: string }): void {
@@ -77,8 +77,14 @@ export function notifyRequestDecided(
   })
 }
 
-/** Rows that just closed: their dashboards read again, and a Viewer whose request is done is told. */
-export async function announceClosedDashboardWork(agentSlug: string, closed: readonly ClosedDashboardWork[]): Promise<void> {
+/**
+ * Rows that just closed: their dashboards read again, and a Viewer whose
+ * request is over is told how it ended. "Finished" is said only when the agent
+ * marked a change and the turn did not fail: a turn also ends on an error, on
+ * a stop, and on the agent asking a question, and none of those is the request
+ * done. `failed` is known only when the host saw the turn end.
+ */
+export async function announceClosedDashboardWork(agentSlug: string, closed: readonly ClosedDashboardWork[], turn: { failed: boolean } = { failed: false }): Promise<void> {
   if (closed.length === 0) return
   for (const dashboardSlug of new Set(closed.map((row) => row.dashboardSlug))) publishDashboardRequestsChanged({ agentSlug, dashboardSlug })
   for (const row of closed) {
@@ -90,21 +96,38 @@ export async function announceClosedDashboardWork(agentSlug: string, closed: rea
       requestId: row.id,
       ...(row.sessionId ? { sessionId: row.sessionId } : {}),
       recipientUserIds: [requesterUserId],
-      title: `${await agentName(agentSlug)} finished your request`,
-      body: 'Open the dashboard to see what changed.',
+      ...(row.marked && !turn.failed
+        ? { title: `${await agentName(agentSlug)} finished your request`, body: 'Open the dashboard to see what changed.' }
+        : {
+            title: `${await agentName(agentSlug)} stopped working on your request`,
+            body: turn.failed ? 'It ran into an error before it finished.' : 'It did not mark a change on the dashboard. Open the session to see what it said.',
+          }),
     }))
   }
 }
 
 /**
- * A session's turn ended (or failed): the dashboard work it was doing is over.
+ * A session's turn ended (or `failed`): the dashboard work it was doing is over.
  * Called for every session of every agent, so it is one indexed update that
  * usually changes nothing. Never throws: a turn's end must not fail on it.
  */
-export async function dashboardWorkEnded(agentSlug: string, sessionId: string): Promise<void> {
+export async function dashboardWorkEnded(agentSlug: string, sessionId: string, failed = false): Promise<void> {
   try {
-    await announceClosedDashboardWork(agentSlug, await closeDashboardWork(agentSlug, { ended: sessionId }))
+    await announceClosedDashboardWork(agentSlug, await closeDashboardWork(agentSlug, { ended: sessionId }), { failed })
   } catch (error) {
     reportDashboardRequestError(error, 'work-ended', { agentSlug })
+  }
+}
+
+/**
+ * A member was removed from the agent, or left: their waiting requests go with
+ * them. Never throws: losing access must not fail on it, and a request it
+ * missed is still refused when an Owner tries to decide it.
+ */
+export async function memberLeftAgent(agentSlug: string, userId: string): Promise<void> {
+  try {
+    await withdrawRequestsOfFormerMember(agentSlug, userId)
+  } catch (error) {
+    reportDashboardRequestError(error, 'member-left', { agentSlug })
   }
 }

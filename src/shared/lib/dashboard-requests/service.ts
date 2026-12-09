@@ -210,6 +210,8 @@ export interface ClosedDashboardWork {
   kind: DashboardRequestRow['kind']
   requesterUserId: string | null
   sessionId: string | null
+  /** The agent marked a change on this row: the only sign the host has that something on the page changed. */
+  marked: boolean
 }
 
 /**
@@ -230,7 +232,7 @@ export async function closeDashboardWork(
         isNotNull(dashboardRequests.sessionId),
         which.stillActive.length > 0 ? notInArray(dashboardRequests.sessionId, [...which.stillActive]) : undefined,
       )
-  return db.update(dashboardRequests)
+  const closed = await db.update(dashboardRequests)
     .set({ status: 'done', closedAt: new Date(now) })
     .where(and(eq(dashboardRequests.agentSlug, agentSlug), eq(dashboardRequests.status, 'approved'), sessions))
     .returning({
@@ -239,7 +241,27 @@ export async function closeDashboardWork(
       kind: dashboardRequests.kind,
       requesterUserId: dashboardRequests.requesterUserId,
       sessionId: dashboardRequests.sessionId,
+      changed: dashboardRequests.changed,
     })
+  return closed.map(({ changed, ...row }) => ({ ...row, marked: changed !== null }))
+}
+
+/**
+ * Someone no longer has a role on the agent: what they asked for and nobody
+ * has decided is withdrawn, so an Owner is not left approving a request for a
+ * person who can no longer see the dashboard. Work already approved goes on.
+ */
+export async function withdrawRequestsOfFormerMember(agentSlug: string, userId: string, now = Date.now()): Promise<void> {
+  const withdrawn = await db.update(dashboardRequests)
+    .set({ status: 'withdrawn', closedAt: new Date(now) })
+    .where(and(
+      eq(dashboardRequests.agentSlug, agentSlug),
+      eq(dashboardRequests.requesterUserId, userId),
+      eq(dashboardRequests.kind, 'request'),
+      eq(dashboardRequests.status, 'pending'),
+    ))
+    .returning({ dashboardSlug: dashboardRequests.dashboardSlug })
+  for (const dashboardSlug of new Set(withdrawn.map((row) => row.dashboardSlug))) publishDashboardRequestsChanged({ agentSlug, dashboardSlug })
 }
 
 /**

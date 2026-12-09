@@ -64,6 +64,9 @@ vi.mock('@shared/lib/error-reporting', () => ({
 import { Authenticated, ResolveAgent } from '../middleware/auth'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import { registerDashboardRequestRoutes } from './dashboard-requests'
+import { eq } from 'drizzle-orm'
+import { markDashboardChange } from '@shared/lib/dashboard-requests/service'
+import { dashboardWorkEnded, memberLeftAgent } from '@shared/lib/dashboard-requests/lifecycle'
 
 const AGENT = 'a1b2c3d4e5'
 const BASE = `/agents/${AGENT}/dashboards/revenue/requests`
@@ -73,6 +76,8 @@ const SECRET_TEXT = 'Split each bar by region please'
 /** What the fake agent says is running, and the sessions it has. */
 let activeSessionIds: string[]
 let sessions: Set<string>
+/** Who started a session, where that was recorded. */
+let sessionStarters: Map<string, string>
 /** Every session the routes started: who for, and with what first message. */
 let started: Array<{ userId: string; message: string }>
 let startSession: (c: Context, message: string) => Promise<Response>
@@ -87,7 +92,10 @@ function app(): Hono {
       slug: AGENT,
       name: 'Revenue Analyst',
       live: async () => ({ activeSessionIds }),
-      sessions: { get: async (id: string) => (sessions.has(id) ? { id } : null) },
+      sessions: {
+        get: async (id: string) => (sessions.has(id) ? { id } : null),
+        metadata: async (id: string) => (sessions.has(id) ? { createdByUserId: sessionStarters.get(id) } : null),
+      },
     } as never)
     return next()
   })
@@ -121,6 +129,7 @@ beforeEach(async () => {
   authMode = true
   activeSessionIds = []
   sessions = new Set()
+  sessionStarters = new Map()
   started = []
   startSession = async (c, message) => {
     const id = `session-${started.length + 1}`
@@ -212,6 +221,7 @@ describe('raising', () => {
 
   it.each(['member', 'owner', 'admin'])('records where a %s\'s comment points without storing words, asking anyone or starting a session', async (user) => {
     sessions.add('their-session')
+    sessionStarters.set('their-session', user)
     activeSessionIds.push('their-session')
     const res = await call('POST', BASE, user, { anchor: ANCHOR, sessionId: 'their-session' })
     expect(res.status).toBe(201)
@@ -226,9 +236,35 @@ describe('raising', () => {
     expect((await call('POST', BASE, 'member', { anchor: ANCHOR, sessionId: 'unknown' })).status).toBe(404)
     expect((await listed('owner')).requests).toEqual([])
   })
+
+  it('does not let someone pin a session another person started, or one with no starter recorded', async () => {
+    sessions.add('owners-session').add('scheduled-run')
+    sessionStarters.set('owners-session', 'owner')
+    for (const sessionId of ['owners-session', 'scheduled-run']) {
+      const res = await call('POST', BASE, 'member', { anchor: ANCHOR, sessionId })
+      expect(res.status).toBe(404)
+      expect(await res.json()).toEqual({ error: 'Session not found' })
+    }
+    expect((await listed('owner')).requests).toEqual([])
+  })
 })
 
 describe('deciding', () => {
+  it.each(['approve', 'decline'] as const)('closes a request instead of taking a %s once its requester has no role on the agent', async (decision) => {
+    const id = await raise()
+    const other = await raise('viewer', 'a second one')
+    await testDb.delete(schema.agentAcl).where(eq(schema.agentAcl.userId, 'viewer')).run()
+    mocks.notified.length = 0
+    const res = await call('POST', `${BASE}/${id}/decision`, 'owner', { decision })
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'The person who asked no longer has access to this agent, so their request was closed.' })
+    expect(started).toEqual([])
+    expect(mocks.notified).toEqual([])
+    const rows = await testDb.select().from(schema.dashboardRequests).all()
+    expect(rows.map((row) => [row.id, row.status]).sort()).toEqual([[id, 'withdrawn'], [other, 'withdrawn']].sort())
+    expect((await listed('owner')).requests).toEqual([])
+  })
+
   it.each(['viewer', 'viewer2', 'member'])('does not let a %s decide', async (user) => {
     const id = await raise()
     expect((await call('POST', `${BASE}/${id}/decision`, user, { decision: 'approve' })).status).toBe(403)
@@ -320,6 +356,7 @@ describe('deciding', () => {
     expect((await call('POST', `${BASE}/nope/decision`, 'owner', { decision: 'approve' })).status).toBe(404)
     expect((await call('POST', `/agents/${AGENT}/dashboards/other/requests/${id}/decision`, 'owner', { decision: 'approve' })).status).toBe(404)
     sessions.add('s')
+    sessionStarters.set('s', 'member')
     activeSessionIds.push('s')
     await call('POST', BASE, 'member', { anchor: ANCHOR, sessionId: 's' })
     const comment = (await listed('owner')).requests.find((r) => r.kind === 'comment')!
@@ -351,11 +388,38 @@ describe('reading', () => {
     mocks.published.length = 0
     activeSessionIds = []
     expect((await listed('viewer2')).requests[0]).toMatchObject({ id, status: 'done' })
-    expect(mocks.notified).toMatchObject([{ requestId: id, recipientUserIds: ['viewer'], sessionId: 'session-1', title: 'Revenue Analyst finished your request' }])
+    // Nothing was marked, so nothing says the request is done: the turn may have ended on a question or a stop.
+    expect(mocks.notified).toMatchObject([{ requestId: id, recipientUserIds: ['viewer'], sessionId: 'session-1', title: 'Revenue Analyst stopped working on your request' }])
     expect(mocks.published).toEqual([{ type: 'dashboard_requests_changed', agentSlug: AGENT, dashboardSlug: 'revenue' }])
     // Read again: nothing more to close, nobody told twice.
     await listed('viewer')
     expect(mocks.notified).toHaveLength(1)
+  })
+
+  it('says the request is finished only when the agent marked a change', async () => {
+    const id = await raise()
+    await call('POST', `${BASE}/${id}/decision`, 'owner', { decision: 'approve' })
+    await markDashboardChange({ agentSlug: AGENT, dashboardSlug: 'revenue', sessionId: 'session-1', selector: '#chart', note: 'Split by region.' })
+    mocks.notified.length = 0
+    activeSessionIds = []
+    await listed('viewer')
+    expect(mocks.notified).toMatchObject([{ requestId: id, title: 'Revenue Analyst finished your request', body: 'Open the dashboard to see what changed.' }])
+  })
+
+  it('does not say finished when the turn failed, marked or not', async () => {
+    const id = await raise()
+    await call('POST', `${BASE}/${id}/decision`, 'owner', { decision: 'approve' })
+    await markDashboardChange({ agentSlug: AGENT, dashboardSlug: 'revenue', sessionId: 'session-1', selector: '#chart', note: 'Split by region.' })
+    mocks.notified.length = 0
+    await dashboardWorkEnded(AGENT, 'session-1', true)
+    expect(mocks.notified).toMatchObject([{ requestId: id, title: 'Revenue Analyst stopped working on your request', body: 'It ran into an error before it finished.' }])
+  })
+
+  it('withdraws what a member had waiting when they are removed', async () => {
+    const id = await raise()
+    await memberLeftAgent(AGENT, 'viewer')
+    expect((await listed('owner')).requests).toEqual([])
+    expect((await testDb.select().from(schema.dashboardRequests).all())[0]).toMatchObject({ id, status: 'withdrawn' })
   })
 
   it('keeps a request whose notification failed, and reports the failure with the agent and dashboard and none of the request\'s words', async () => {

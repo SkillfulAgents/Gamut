@@ -17,6 +17,8 @@ import type { Context, Hono } from 'hono'
 import { z } from 'zod'
 import { AgentAdmin, AgentRead, getAgentId, getAuthorizedAgentRole, getResolvedAgent } from '../middleware/auth'
 import { getCurrentUserId } from '@shared/lib/auth/config'
+import { isAuthMode } from '@shared/lib/auth/mode'
+import { getUserAgentRole } from '@shared/lib/services/agent-acl-role'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 import {
   DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON,
@@ -39,6 +41,7 @@ import {
   returnApprovedRequestToPending,
   returnStalledApprovalsToPending,
   withdrawDashboardRequest,
+  withdrawRequestsOfFormerMember,
   type DashboardRef,
 } from '@shared/lib/dashboard-requests/service'
 import {
@@ -118,8 +121,12 @@ export function registerDashboardRequestRoutes(agents: Hono, { startSession }: D
 
       const body = recordDashboardCommentBodySchema.safeParse(json)
       if (!body.success) return c.json({ error: 'Invalid comment' }, 400)
-      // The session is the comment's own: one the caller could not have started is not theirs to pin.
-      if (!(await getResolvedAgent(c).sessions.get(body.data.sessionId))) return c.json({ error: 'Session not found' }, 404)
+      // The session is the comment's own: the one the caller just started by
+      // sending it. Someone else's session is not theirs to pin, and answers
+      // as a missing one does. Without sign-in there is one person and no starter recorded.
+      const agentSessions = getResolvedAgent(c).sessions
+      if (!(await agentSessions.get(body.data.sessionId))) return c.json({ error: 'Session not found' }, 404)
+      if (isAuthMode() && (await agentSessions.metadata(body.data.sessionId))?.createdByUserId !== userId) return c.json({ error: 'Session not found' }, 404)
       await recordDashboardComment({ ...ref, userId, anchor: body.data.anchor, sessionId: body.data.sessionId })
       publishDashboardRequestsChanged(ref)
       return c.json({ status: 'approved' }, 201)
@@ -140,6 +147,14 @@ export function registerDashboardRequestRoutes(agents: Hono, { startSession }: D
       const request = await getDashboardRequest(ref, requestId)
       const anchor = request && anchorOfDashboardRequest(request)
       if (!request || request.kind !== 'request' || !request.requesterUserId || !anchor) return c.json({ error: 'Request not found' }, 404)
+      // A request is from someone on the agent. Its requester may have lost
+      // their role since (removed, or left); removal withdraws what waits, and
+      // this catches one it missed, so nothing is started for a person who
+      // can no longer see the dashboard.
+      if (request.status === 'pending' && !(await getUserAgentRole(request.requesterUserId, ref.agentSlug))) {
+        await withdrawRequestsOfFormerMember(ref.agentSlug, request.requesterUserId)
+        return c.json({ error: 'The person who asked no longer has access to this agent, so their request was closed.' }, 409)
+      }
       const requester = { id: request.id, requesterUserId: request.requesterUserId, deciderName: await nameOf(userId) }
 
       if (body.data.decision === 'decline') {
