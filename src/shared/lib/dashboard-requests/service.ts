@@ -11,7 +11,7 @@
  * reading its list, which catches a turn whose end the host never saw (a
  * restart) or that ended before the row was written (a comment's quick turn).
  */
-import { and, desc, eq, gt, isNotNull, isNull, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, gt, isNotNull, isNull, lt, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
 import type { z } from 'zod'
 import { db } from '@shared/lib/db'
 import { changesOf, insertWhere } from '@shared/lib/db/batch'
@@ -22,6 +22,7 @@ import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { getUserSummaries } from '@shared/lib/services/user-profile-service'
 import {
   DASHBOARD_REQUESTS_CHANGED_EVENT,
+  DASHBOARD_REQUEST_APPROVAL_START_GRACE_MS,
   DASHBOARD_REQUEST_VISIBLE_AFTER_CLOSE_MS,
   DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON,
   dashboardChangeMarkSchema,
@@ -182,6 +183,24 @@ export async function returnApprovedRequestToPending(ref: DashboardRef, requestI
     eq(dashboardRequests.status, 'approved'),
     isNull(dashboardRequests.sessionId),
   )).run()
+}
+
+/**
+ * An approval that never got its session, on this dashboard, older than
+ * {@link DASHBOARD_REQUEST_APPROVAL_START_GRACE_MS}: the request waits again.
+ * The approving request itself returns one that failed while it could still
+ * answer ({@link returnApprovedRequestToPending}); this catches the ones it
+ * could not, when the dashboard is next read. True when any row changed.
+ */
+export async function returnStalledApprovalsToPending(ref: DashboardRef, now = Date.now()): Promise<boolean> {
+  const result = await db.update(dashboardRequests).set({ status: 'pending', decidedByUserId: null, decidedAt: null }).where(and(
+    onDashboard(ref),
+    eq(dashboardRequests.kind, 'request'),
+    eq(dashboardRequests.status, 'approved'),
+    isNull(dashboardRequests.sessionId),
+    lt(dashboardRequests.decidedAt, new Date(now - DASHBOARD_REQUEST_APPROVAL_START_GRACE_MS)),
+  )).run()
+  return changesOf(result) > 0
 }
 
 /** A row whose work just ended, for the hint and for telling the person who asked. */

@@ -62,6 +62,8 @@ describe('buildDashboardCommentMessage', () => {
     expect(parts.dashboardContext).toContain('- Page: `/#/regions?q=3`')
     expect(parts.dashboardContext).toContain('- Viewport: 1000×600 CSS px, dark theme')
     expect(parts.dashboardContext).toContain('Not pinned to a spot')
+    // No element to start from, and still asked to mark what it changes.
+    expect(parts.dashboardContext).toContain('call it with dashboard "revenue", the CSS selector of the element you changed, and one line')
     expect(parts.dashboardContext).toContain('Screenshot of what they saw (before the comment overlay): /workspace/uploads/dashboard-comment-revenue.png')
     expect(parts.dashboardContext).toContain('They are not watching this conversation')
   })

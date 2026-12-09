@@ -22,9 +22,13 @@ export const makeMarkDashboardChangeTool = (getCallerSessionId: () => string) =>
   'mark_dashboard_change',
   `Mark the element of a dashboard that you changed, with one line saying what changed. People looking at the dashboard see that element outlined for 24 hours, with your line.
 
-Call it after the change is live (after start_dashboard), when your work changed something on the page a person could point at. A later call in the same conversation replaces the earlier mark.
+Call it whenever you changed something on a dashboard's page that a person could point at, however the work was asked for (a comment on the dashboard, an approved request, or a plain message in chat), once the change is in the files. Do not call it when you changed nothing, for example when you only answered a question. A later call in the same conversation replaces the earlier mark.
 
-selector is a CSS selector that finds the changed element in the dashboard's page. When the work came from a comment or a request made on the dashboard, its message gives the selector of the element the person pointed at: use it if that element is still the one you changed, otherwise give the selector of the new one.`,
+selector is a CSS selector that finds exactly one element in the dashboard's page: the one you changed.
+- Prefer an id or a data-testid ("#weekly-bookings"). If the element has neither and you are editing it anyway, give it an id and use that. Avoid long positional chains (":nth-child" steps): they stop matching when the page changes.
+- When the work came from a comment or a request made on the dashboard, its message gives the selector of the element the person pointed at: use it if that element is still the one you changed, otherwise give the selector of the new one.
+- If you removed an element, mark the closest element that still exists and contained it (its card or section), not the whole page.
+- If you changed several elements, mark the smallest element that contains them all, or the most important one, and name the others in the note.`,
   {
     dashboard: z.string().describe('The slug of the dashboard you changed'),
     selector: z.string().min(1).max(SELECTOR_MAX).describe('A CSS selector that finds the changed element in the dashboard page, e.g. "#weekly-bookings"'),

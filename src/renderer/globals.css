@@ -1557,11 +1557,15 @@ html[data-keyboard-open] [data-composer-footer] {
    down once, brackets lock onto the corners, and the box rises in. Everything
    but the box and the pin ignores the pointer; the overlay itself takes the
    clicks that place the pin. */
-/* While a dashboard is captured for a comment, the app's floating layers that
-   can sit over it (tooltips, menus, toasts) hide, so the capture is the
-   dashboard alone. See captureDashboardFrame. */
+/* While a dashboard is captured for a comment, the app's layers that can sit
+   over it hide, so the capture is the dashboard alone: tooltips, menus and
+   toasts, and what the app draws at the dashboard's elements (pins, the agent,
+   its marks, an open request card). The capture goes to the agent, and a
+   Viewer's request must not reach it before the Owner approves.
+   See captureDashboardFrame. */
 [data-capturing-dashboard] [data-radix-popper-content-wrapper],
-[data-capturing-dashboard] [data-sonner-toaster] {
+[data-capturing-dashboard] [data-sonner-toaster],
+[data-capturing-dashboard] .dashboard-point-layer {
   visibility: hidden !important;
 }
 

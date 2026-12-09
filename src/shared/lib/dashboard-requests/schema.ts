@@ -23,6 +23,14 @@ export const DASHBOARD_CHANGE_NOTE_MAX = 200
  */
 export const DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON = 10
 
+/**
+ * How long an approval may go without a session before the request waits
+ * again. Starting the session takes seconds; an approval still without one
+ * after this was cut off (the server stopped, or the write that attaches the
+ * session failed) and nobody could otherwise decide, withdraw or close it.
+ */
+export const DASHBOARD_REQUEST_APPROVAL_START_GRACE_MS = 5 * 60 * 1000
+
 export const DASHBOARD_REQUEST_KINDS = ['request', 'comment', 'mark'] as const
 export type DashboardRequestKind = (typeof DASHBOARD_REQUEST_KINDS)[number]
 

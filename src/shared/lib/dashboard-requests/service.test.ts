@@ -22,9 +22,10 @@ import {
   raiseDashboardRequest,
   recordDashboardComment,
   returnApprovedRequestToPending,
+  returnStalledApprovalsToPending,
   withdrawDashboardRequest,
 } from './service'
-import { DASHBOARD_REQUEST_VISIBLE_AFTER_CLOSE_MS, DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON, type DashboardRequestAnchor } from './schema'
+import { DASHBOARD_REQUEST_APPROVAL_START_GRACE_MS, DASHBOARD_REQUEST_VISIBLE_AFTER_CLOSE_MS, DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON, type DashboardRequestAnchor } from './schema'
 
 const REF = { agentSlug: 'agent-a', dashboardSlug: 'revenue' }
 const ANCHOR: DashboardRequestAnchor = { selector: '#chart', fx: 0.25, fy: 0.5, route: '/', tag: 'div#chart', text: 'Weekly bookings' }
@@ -184,6 +185,28 @@ describe('deciding', () => {
     expect(await getDashboardRequest(REF, failed)).toMatchObject({ status: 'pending', decidedByUserId: null, decidedAt: null })
     expect(await statusOf(started)).toBe('approved')
     expect(await approveDashboardRequest(REF, failed, 'maya')).toBe(true)
+  })
+})
+
+describe('an approval cut off before its session existed', () => {
+  it('waits again once the grace has passed, and can then be approved, declined or withdrawn', async () => {
+    const id = await raise()
+    await approveDashboardRequest(REF, id, 'maya', T0)
+    expect(await returnStalledApprovalsToPending(REF, T0 + DASHBOARD_REQUEST_APPROVAL_START_GRACE_MS)).toBe(false)
+    expect(await statusOf(id)).toBe('approved')
+    expect(await returnStalledApprovalsToPending(REF, T0 + DASHBOARD_REQUEST_APPROVAL_START_GRACE_MS + 1)).toBe(true)
+    expect(await getDashboardRequest(REF, id)).toMatchObject({ status: 'pending', decidedByUserId: null, decidedAt: null })
+    expect(await withdrawDashboardRequest(REF, id, 'nora')).toBe(true)
+  })
+
+  it('leaves alone an approval that has its session, however old, and one on another dashboard', async () => {
+    const working = await raise()
+    await approveDashboardRequest(REF, working, 'maya', T0)
+    await attachSessionToApprovedRequest(REF, working, 'session-1')
+    const elsewhere = await raiseDashboardRequest({ agentSlug: REF.agentSlug, dashboardSlug: 'costs', requesterUserId: 'nora', anchor: ANCHOR, body: 'x' })
+    await approveDashboardRequest({ ...REF, dashboardSlug: 'costs' }, elsewhere!, 'maya', T0)
+    expect(await returnStalledApprovalsToPending(REF, T0 + 24 * 60 * 60 * 1000)).toBe(false)
+    expect(await statusOf(working)).toBe('approved')
   })
 })
 

@@ -37,6 +37,7 @@ import {
   raiseDashboardRequest,
   recordDashboardComment,
   returnApprovedRequestToPending,
+  returnStalledApprovalsToPending,
   withdrawDashboardRequest,
   type DashboardRef,
 } from '@shared/lib/dashboard-requests/service'
@@ -80,6 +81,9 @@ export function registerDashboardRequestRoutes(agents: Hono, { startSession }: D
       // host saw its turn end (see the service's header).
       const live = await getResolvedAgent(c).live()
       await announceClosedDashboardWork(ref.agentSlug, await closeDashboardWork(ref.agentSlug, { stillActive: live.activeSessionIds, dashboardSlug: ref.dashboardSlug }))
+
+      // An approval cut off before its session existed waits again, so it can be decided or withdrawn.
+      if (await returnStalledApprovalsToPending(ref)) publishDashboardRequestsChanged(ref)
 
       const canDecide = getAuthorizedAgentRole(c) === 'owner'
       const list: DashboardRequestList = {

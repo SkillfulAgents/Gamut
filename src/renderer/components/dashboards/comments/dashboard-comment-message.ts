@@ -143,11 +143,13 @@ export function buildDashboardCommentMessage(input: DashboardCommentInput): stri
     lines.push(`- Pinned at (${px}, ${py}) px in the viewport, ${Math.round(pin.x)}% across and ${Math.round(pin.y)}% down${marked}`)
     const under = elementLine(sent)
     if (under) lines.push(under)
-    // The dashboard shows the agent at this element while it works; this asks it to say what it changed there.
-    if (sent?.element?.selector) lines.push(markChangeInstruction(dashboard.slug, sent.element.selector))
   } else {
     lines.push('- Not pinned to a spot: the comment is about what was on screen as a whole')
   }
+  // The dashboard outlines what the agent says it changed. A pinned comment
+  // names the element to start from; without one the agent names it itself
+  // (measured: with no such line, agents leave an unpinned comment unmarked).
+  lines.push(markChangeInstruction(dashboard.slug, pin ? sent?.element?.selector : undefined))
   if (page?.selection) lines.push(`- Text they had selected: ${quote(page.selection, 500)}`)
   if (input.screenshotPath) {
     lines.push(`- Screenshot of what they saw (before the comment overlay): ${input.screenshotPath}`)
