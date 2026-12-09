@@ -46,8 +46,8 @@ the element is not found and nothing is drawn, though the row is still returned 
 `approved` means the agent is at work in `session_id`. A row becomes `done` when that session is
 no longer active: the host closes it when the turn ends (`session_idle` / `session_error`, in
 `host/local-host-port.ts`), and a dashboard's read closes any the host missed (a restart, or a
-turn that ended before the row was written). A closed row leaves the dashboard 24 hours after
-`closed_at`. Rows go with their session and their agent.
+turn that ended before the row was written). A closed row leaves the list 24 hours after
+`closed_at`; on the dashboard, finished work leaves much sooner (see below). Rows go with their session and their agent.
 
 ## Who may do what
 
@@ -112,21 +112,29 @@ request's row stays on its dashboard (409 for a mark elsewhere). The tool refuse
 
 Work in progress stays: a waiting request's pin, the agent at its element (the element is outlined
 while it works), and a mark made by a turn that is still running. Finished work is a notice: its
-outline and a done request's pin are shown for 4 seconds on an open dashboard, fade, and are not
-shown to that person again, on any device. The time runs whether or not the tab is in front,
-but not while the person is reading it (a card open, or the pointer on an outline's tag): the 4
-seconds start again when they let go.
+outline and a done request's pin are shown for 4 seconds, fade, and are not shown to that person
+again, on any device.
+
+The 4 seconds belong to work that is drawn on a loaded page and that nobody is reading
+(`use-seen-dashboard-work.ts`). They do not run while the frame is loading or refreshing, while
+nothing finished is on screen (its element is on another page of the dashboard, out of view, or
+not found), or while the person reads it: a change's card open, the pointer on a finished
+outline's tag, or a done request's card on screen. Each time they start, what is easing out is
+drawn anew, so the fade and the removal start together. They run whether or not the tab is in
+front. A change's card closes on Escape, a click elsewhere, or a click into the dashboard.
 
 How far a person has seen is kept per account in `dashboard_work_seen` (one row per person per
 dashboard: `seen_through`). The list carries it (`seenThrough`), the app hides finished rows at or
-before it, and after showing newer ones it reports them with `POST …/requests/seen`
-(`use-seen-dashboard-work.ts`). It only moves forward and never past the server's now. A request
-opened from its notification stays while its card is open. A declined request stays for its
-requester and the Owner for the day the list keeps it. The list itself still returns closed rows
-for 24 hours, so each person gets their one showing.
+before it, and after showing newer ones it reports the latest one it drew with
+`POST …/requests/seen`. It only moves forward and never past the server's now. It is one mark,
+not a list: finished work that ended before something the person was shown counts as seen even if
+it was never drawn for them (its element was not found, or the agent is hidden with the header's
+switch). A request opened from its notification stays while its card is open. A declined request
+stays for its requester and the Owner for the day the list keeps it.
 
-When the agent marks a change, and when that work ends, an open dashboard reloads its frame so the
-page shows the change (`changeSignal`). A reload loses what the person had done inside the page
+When the agent marks a change, and when that work ends, an open dashboard refreshes its frame as
+the header's Refresh button does, so the page shows the change (`changeSignal`, counted from this
+view's own first read of the list). A reload loses what the person had done inside the page
 (scroll position, a filter).
 
 ## Telling people

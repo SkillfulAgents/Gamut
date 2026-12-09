@@ -24,6 +24,8 @@ interface DashboardPointingOptions {
   frameRef: RefObject<HTMLIFrameElement | null>
   /** Changes each time the frame loads a document. */
   frameLoads: number
+  /** The frame is showing a loaded page, not on its way to one. */
+  frameReady: boolean
   /** The agent's canonical slug, and the slug the app's routes use for it. */
   agentSlug: string
   routeAgentSlug: string
@@ -63,11 +65,11 @@ export interface DashboardPointing {
  * needs sign-in and a second member: a Viewer).
  */
 export function useDashboardPointing({
-  frameRef, frameLoads, agentSlug, routeAgentSlug, agent, dashboardSlug, canInstruct, active, openRequestId,
+  frameRef, frameLoads, frameReady, agentSlug, routeAgentSlug, agent, dashboardSlug, canInstruct, active, openRequestId,
 }: DashboardPointingOptions): DashboardPointing {
   const { isAuthMode } = useUser()
   const mayRequest = isAuthMode && !canInstruct
-  const { data } = useDashboardRequests(agentSlug, dashboardSlug, active)
+  const { data, isFetchedAfterMount } = useDashboardRequests(agentSlug, dashboardSlug, active)
   const { raise, decide, withdraw, markSeen } = useDashboardRequestActions(agentSlug, dashboardSlug)
   const [agentHidden, setAgentHidden] = useState(readAgentHidden)
   const [openId, setOpenId] = useState<string | null>(openRequestId ?? null)
@@ -105,13 +107,21 @@ export function useDashboardPointing({
   // Finished work is shown to a person once and then leaves the dashboard; a
   // request opened on purpose (from its notification) stays while it is open.
   const reportSeen = markSeen.mutate
-  // While the person reads finished work (an outline's card, or a done
-  // request's card), it stays: its few seconds start when they let go.
-  const [readingMark, setReadingMark] = useState(false)
-  const holding = readingMark || listed.some((request) => request.id === openId && request.status === 'done')
-  const alreadySeen = useSeenDashboardWork(listed, data?.seenThrough ?? 0, active && !!data && !holding, reportSeen)
+  // The layer says what it has drawn and whether the person is reading it
+  // (an outline's card, or a done request's card): finished work stays while
+  // it is read, and its few seconds run only while it is on a loaded page.
+  const [holding, setHolding] = useState(false)
+  const [drawnThrough, setDrawnThrough] = useState(0)
+  const { seen: alreadySeen, showing } = useSeenDashboardWork({
+    seenThrough: data?.seenThrough ?? 0,
+    drawnThrough,
+    running: active && frameReady && !holding,
+    onSeen: reportSeen,
+  })
   const requests = useMemo(() => listed.filter((request) => !alreadySeen(request) || request.id === openId), [listed, alreadySeen, openId])
-  const changeSignal = data
+  // From this view's own read of the list, not a cached one: a change made
+  // while the dashboard was closed is already in the page the frame loads.
+  const changeSignal = data && isFetchedAfterMount
     ? listed.reduce((latest, request) => (request.changed ? Math.max(latest, request.changed.at, request.closedAt ?? 0) : latest), 0)
     : null
   const agentIsHere = requests.some((request) => request.changed || (request.status === 'approved' && request.sessionId && request.anchor))
@@ -136,7 +146,9 @@ export function useDashboardPointing({
           busy={decide.isPending || withdraw.isPending}
           error={(decide.error ?? withdraw.error)?.message ?? null}
           holding={holding}
-          onHold={setReadingMark}
+          onHold={setHolding}
+          showing={showing}
+          onFinishedDrawn={setDrawnThrough}
         />
       )}
       {composerState.phase === 'open' && (

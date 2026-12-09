@@ -300,6 +300,44 @@ describe('a request\'s card', () => {
     expect(onHold).toHaveBeenLastCalledWith(false)
   })
 
+  it('says what finished work is drawn: nothing while its element is not found, never work still going', () => {
+    const onFinishedDrawn = vi.fn()
+    const mark = finishedMark()
+    locate({})
+    show([mark], { onFinishedDrawn })
+    expect(onFinishedDrawn).toHaveBeenLastCalledWith(0)
+
+    locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }), 'mark:m2': box({ x: 0, y: 0, width: 10, height: 10 }), 'anchor:r1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    const drawn = vi.fn()
+    show([
+      mark,
+      request({ id: 'm2', kind: 'mark', status: 'approved', anchor: null, requester: null, sessionId: 's2', changed: { selector: '#b', note: 'n', at: Date.now() + 60_000 } }),
+      request({ status: 'done', sessionId: 's1', closedAt: (mark.changed?.at ?? 0) + 5, changed: null }),
+    ], { onFinishedDrawn: drawn })
+    // The done request's pin is the latest finished thing on screen; the mark still going does not count.
+    expect(drawn).toHaveBeenLastCalledWith((mark.changed?.at ?? 0) + 5)
+  })
+
+  it('holds for a done request\'s card only while the card is on screen', () => {
+    const done = request({ status: 'done', sessionId: 's1', decidedBy: MAYA, closedAt: Date.now(), changed: null })
+    const offPage = vi.fn()
+    locate({})
+    show([done], { openRequestId: 'r1', onHold: offPage })
+    expect(screen.queryByTestId('dashboard-request-card')).toBeNull()
+    expect(offPage).not.toHaveBeenCalledWith(true)
+
+    const onPage = vi.fn()
+    locate({ 'anchor:r1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    show([done], { openRequestId: 'r1', onHold: onPage })
+    expect(onPage).toHaveBeenLastCalledWith(true)
+  })
+
+  it('draws the element the agent is working on with an outline until it says what it changed', () => {
+    locate({ 'anchor:r1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    show([request({ status: 'approved', sessionId: 's1' })])
+    expect(screen.getByTestId('dashboard-point-working')).toBeInTheDocument()
+  })
+
   it('does not ease out finished work that is being held', () => {
     locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) })
     show([finishedMark()], { holding: true })

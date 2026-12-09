@@ -26,7 +26,7 @@ function text(value: string, isError = false) {
  */
 export const makeMarkDashboardChangeTool = (getCallerSessionId: () => string) => tool(
   'mark_dashboard_change',
-  `Mark the element of a dashboard that you changed, with one line saying what changed. People looking at the dashboard see that element outlined for 24 hours, with your line.
+  `Mark the element of a dashboard that you changed, with one line saying what changed. People with the dashboard open see that element outlined while you work, and each person is shown it once, briefly, when you are done; your line shows when they open it.
 
 Call it whenever you changed something on a dashboard's page that a person could point at, however the work was asked for (a comment on the dashboard, an approved request, or a plain message in chat), once the change is in the files. Do not call it when you changed nothing, for example when you only answered a question. A later call in the same conversation replaces the earlier mark.
 

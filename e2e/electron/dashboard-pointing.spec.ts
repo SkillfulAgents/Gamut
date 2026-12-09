@@ -259,10 +259,17 @@ test('the desktop app draws the agent and its mark at a cross-origin dashboard e
     await expect(outline).toBeVisible()
     await page.keyboard.press('Escape')
 
-    // The turn ends: the agent leaves the element, and its mark stays.
+    // The turn ends with the change's card open: the agent leaves the element, and what it changed stays while it is read.
+    await page.getByTestId('dashboard-point-changed-tag').click()
+    await expect(page.getByTestId('dashboard-point-changed-card')).toBeVisible()
     expect((await api.post(`/api/agents/${agentSlug}/sessions/${sessionId}/interrupt`)).ok()).toBeTruthy()
     await expect(agentAtWork).toHaveCount(0, { timeout: 15_000 })
     await expect(outline).toBeVisible()
+    // Let go of it, and it leaves.
+    await page.keyboard.press('Escape')
+    // The pointer is still on its tag from the click, which also holds it: move away.
+    await page.mouse.move(2, 2)
+    await expect(outline).toHaveCount(0, { timeout: 20_000 })
     await api.dispose()
   } catch (error) {
     if (explain) console.log(`[failure] ${JSON.stringify(await explain().catch(String))}`)

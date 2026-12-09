@@ -6,6 +6,7 @@ import type { DashboardRequestList, DashboardRequestView } from '@shared/lib/das
 const mocks = vi.hoisted(() => ({
   isAuthMode: true,
   list: undefined as unknown,
+  fetchedAfterMount: true,
   enabled: [] as boolean[],
   raise: vi.fn(async () => ({})),
   decide: vi.fn(),
@@ -16,7 +17,7 @@ vi.mock('@renderer/context/user-context', () => ({ useUser: () => ({ isAuthMode:
 vi.mock('./use-dashboard-requests', () => ({
   useDashboardRequests: (_agent: string, _dashboard: string, enabled: boolean) => {
     mocks.enabled.push(enabled)
-    return { data: mocks.list }
+    return { data: mocks.list, isFetchedAfterMount: mocks.fetchedAfterMount }
   },
   useDashboardRequestActions: () => ({
     raise: { mutateAsync: mocks.raise },
@@ -44,7 +45,7 @@ const frameRef = { current: null }
 const agent = { slug: 'agent-a', name: 'Revenue Analyst', avatar: undefined }
 function renderPointing(options: { canInstruct?: boolean; active?: boolean } = {}) {
   return renderHook(() => useDashboardPointing({
-    frameRef, frameLoads: 0, agentSlug: 'agent-a', routeAgentSlug: 'agent-a', agent, dashboardSlug: 'revenue',
+    frameRef, frameLoads: 0, frameReady: true, agentSlug: 'agent-a', routeAgentSlug: 'agent-a', agent, dashboardSlug: 'revenue',
     canInstruct: options.canInstruct ?? false, active: options.active ?? true,
   }))
 }
@@ -52,6 +53,7 @@ function renderPointing(options: { canInstruct?: boolean; active?: boolean } = {
 beforeEach(() => {
   mocks.isAuthMode = true
   mocks.list = list([])
+  mocks.fetchedAfterMount = true
   mocks.enabled = []
   window.localStorage.clear()
 })
@@ -102,6 +104,11 @@ describe('the agent on the dashboard', () => {
   it('says when the page in the frame is out of date: at a new mark and when marked work ends, never for what was there on opening', () => {
     mocks.list = undefined
     expect(renderPointing().result.current.changeSignal).toBeNull()
+    // A list cached from an earlier visit is not where things stand now.
+    mocks.list = list([row({ kind: 'mark', anchor: null, status: 'done', sessionId: 's', changed: { selector: '#a', note: 'n', at: 10 }, closedAt: 20 })])
+    mocks.fetchedAfterMount = false
+    expect(renderPointing().result.current.changeSignal).toBeNull()
+    mocks.fetchedAfterMount = true
     mocks.list = list([row({ status: 'done', closedAt: 50 })])
     expect(renderPointing().result.current.changeSignal).toBe(0)
     mocks.list = list([row({ kind: 'mark', anchor: null, status: 'approved', sessionId: 's', changed: { selector: '#a', note: 'n', at: 100 } })])

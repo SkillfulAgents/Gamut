@@ -73,6 +73,12 @@ export function useDashboardRequestActions(agentSlug: string, dashboardSlug: str
   // The person's own bookkeeping: nothing anyone sees changes, so the list is not read again.
   const markSeen = useMutation({
     mutationFn: (through: number) => send(`${url}/seen`, { through }),
+    // The cached list knows at once, so coming back to this dashboard before the next read does not show it again.
+    onMutate: (through) => {
+      queryClient.setQueryData<DashboardRequestList>(dashboardRequestsKey(agentSlug, dashboardSlug), (list) => (
+        list ? { ...list, seenThrough: Math.max(list.seenThrough, through) } : list
+      ))
+    },
     meta: { skipGlobalErrorToast: true },
   })
   return { raise, decide, withdraw, markSeen }

@@ -18,6 +18,7 @@ import { cn } from '@shared/lib/utils/cn'
 import { deriveTaskList } from '@shared/lib/utils/derive-task-list'
 import { useDashboardAnchorBoxes } from '../comments/dashboard-frame'
 import { anchorLabel } from './anchor'
+import { dashboardWorkFinishedAt } from './use-seen-dashboard-work'
 import './dashboard-pointing.css'
 
 /**
@@ -57,12 +58,16 @@ export interface DashboardPointingLayerProps {
   /** Why the last one failed, shown on the open card. */
   error: string | null
   /**
-   * Finished work is being looked at (a card is open, or the pointer is on an
-   * outline): it stays, and its time to leave starts again when that ends.
+   * Finished work is being read (a card of it is open, or the pointer is on
+   * its outline's tag): it stays, and its time to leave starts again when that ends.
    */
   holding?: boolean
-  /** The person started or stopped looking at one of the agent's outlines. */
+  /** The person started or stopped reading finished work that is on screen. */
   onHold?: (held: boolean) => void
+  /** Changes each time finished work's few seconds start: what is easing out starts again with them. */
+  showing?: number
+  /** The latest finished work drawn right now, as when it ended (`dashboardWorkFinishedAt`); 0 when none is drawn. */
+  onFinishedDrawn?: (through: number) => void
 }
 
 const anchorKey = (id: string) => `anchor:${id}`
@@ -161,6 +166,17 @@ function AgentAtWork({ agent, agentSlug, routeAgentSlug, sessionId, at, besidePi
   )
 }
 
+/** The holder that is not an outline: a done request's open card. */
+const OPEN_CARD = 'open-card'
+
+/**
+ * Finished work is drawn anew each time its few seconds start, so its fade
+ * starts with them. Work that is waiting or going keeps one element.
+ */
+function leavingKey(request: DashboardRequestView, showing: number): string {
+  return request.status === 'done' ? `${request.id}:${showing}` : request.id
+}
+
 /** The outline on what the agent says it changed, with its one line on a click. */
 function ChangedMark({ agent, routeAgentSlug, request, box, holding, onHold }: {
   agent: Agent | undefined
@@ -193,8 +209,8 @@ function ChangedMark({ agent, routeAgentSlug, request, box, holding, onHold }: {
       window.removeEventListener('blur', close)
     }
   }, [open])
-  // Its card is open or the pointer is on its tag: the person is reading it.
-  const held = open || pointed
+  // Finished, and its card is open or the pointer is on its tag: the person is reading it.
+  const held = request.status === 'done' && (open || pointed)
   useEffect(() => {
     onHold(id, held)
     return () => onHold(id, false)
@@ -389,15 +405,15 @@ function RequestCard({ request, agent, routeAgentSlug, canDecide, onDecide, onWi
 
 export function DashboardPointingLayer({
   frameRef, frameLoads, agentSlug, routeAgentSlug, agent, requests, canDecide, agentHidden,
-  openRequestId, onOpenRequest, onDecide, onWithdraw, busy, error, holding = false, onHold,
+  openRequestId, onOpenRequest, onDecide, onWithdraw, busy, error, holding = false, onHold, showing = 0, onFinishedDrawn,
 }: DashboardPointingLayerProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   // Which outlines are being read. One report for all of them: any one holds the rest too.
-  const heldMarks = useRef(new Set<string>())
+  const reading = useRef(new Set<string>())
   const holdMark = useCallback((id: string, held: boolean) => {
-    if (held) heldMarks.current.add(id)
-    else heldMarks.current.delete(id)
-    onHold?.(heldMarks.current.size > 0)
+    if (held) reading.current.add(id)
+    else reading.current.delete(id)
+    onHold?.(reading.current.size > 0)
   }, [onHold])
   const cardRef = useRef<HTMLDivElement>(null)
 
@@ -424,6 +440,24 @@ export function DashboardPointingLayer({
   const open = pins.find((request) => request.id === openRequestId) ?? null
   const openAt = open ? placeOf(open) : null
 
+  // A done request's card holds only while it is really on screen: an open id
+  // whose pin cannot be placed shows no card, and must not keep everything else.
+  const readingDoneCard = !!open && !!openAt && open.status === 'done'
+  useEffect(() => {
+    holdMark(OPEN_CARD, readingDoneCard)
+    return () => holdMark(OPEN_CARD, false)
+  }, [readingDoneCard, holdMark])
+
+  // What finished work is drawn now: only that is being shown to the person.
+  const finishedDrawn = Math.max(
+    0,
+    ...marks.flatMap((request) => (request.status === 'done' && boxes.has(markKey(request.id)) ? [dashboardWorkFinishedAt(request)] : [])),
+    ...pins.flatMap((request) => (request.status === 'done' && placeOf(request) ? [dashboardWorkFinishedAt(request)] : [])),
+  )
+  useEffect(() => {
+    onFinishedDrawn?.(finishedDrawn)
+  }, [finishedDrawn, onFinishedDrawn])
+
   // The open card sits beside its pin, on the side with room, and always inside the frame.
   useLayoutEffect(() => {
     const card = cardRef.current
@@ -443,7 +477,7 @@ export function DashboardPointingLayer({
       {marks.map((request) => {
         const located = boxes.get(markKey(request.id))
         if (!located || !request.changed) return null
-        return <ChangedMark key={request.id} agent={agent} routeAgentSlug={routeAgentSlug} request={{ ...request, changed: request.changed }} box={located.rect} holding={holding} onHold={holdMark} />
+        return <ChangedMark key={leavingKey(request, showing)} agent={agent} routeAgentSlug={routeAgentSlug} request={{ ...request, changed: request.changed }} box={located.rect} holding={holding} onHold={holdMark} />
       })}
 
       {pins.map((request) => {
@@ -452,7 +486,7 @@ export function DashboardPointingLayer({
         const isOpen = request.id === openRequestId
         return (
           <button
-            key={request.id}
+            key={leavingKey(request, showing)}
             type="button"
             className={cn('dashboard-point-pin', isOpen && 'dashboard-point-pin-open', request.status === 'done' && !holding && 'dashboard-point-leaving')}
             style={{ left: at.x, top: at.y }}

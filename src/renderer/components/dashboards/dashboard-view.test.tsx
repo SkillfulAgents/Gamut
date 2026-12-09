@@ -486,6 +486,37 @@ describe('DashboardView restart', () => {
     expect(screen.getByRole('button', { name: 'Refresh dashboard' })).not.toBeDisabled()
   })
 
+  it('refreshes the frame, as the Refresh button does, when the agent changes the dashboard while it is open', async () => {
+    mocks.dashboardStatus = 'running'
+    mocks.pointing = { drawsAtAnchors: false, changeSignal: null }
+    renderDashboard()
+    const first = document.querySelector('iframe')!
+    // The frame is on its way to a page: nothing finished is being shown yet.
+    expect(mocks.pointingOptions).toMatchObject({ frameReady: false })
+
+    // The list arrives: where things stood when the dashboard opened is not news.
+    mocks.pointing = { drawsAtAnchors: false, changeSignal: 100 }
+    fireEvent.load(first)
+    await act(async () => {})
+    expect(document.querySelector('iframe')).toBe(first)
+    expect(mocks.pointingOptions).toMatchObject({ frameReady: true })
+
+    // The agent marks a change: a fresh frame, and no whole-page navigation.
+    mocks.pointing = { drawsAtAnchors: false, changeSignal: 150 }
+    fireEvent.load(first)
+    await act(async () => {})
+    const second = document.querySelector('iframe')!
+    expect(second).not.toBe(first)
+    expect(screen.getByRole('button', { name: 'Refreshing dashboard' })).toBeDisabled()
+    expect(mocks.pointingOptions).toMatchObject({ frameReady: false })
+
+    // The new page loads with nothing newer: it is not refreshed again.
+    fireEvent.load(second)
+    await act(async () => {})
+    expect(document.querySelector('iframe')).toBe(second)
+    expect(screen.getByRole('button', { name: 'Refresh dashboard' })).not.toBeDisabled()
+  })
+
   it('moves dashboard actions into the shared header and omits the description chrome', async () => {
     mocks.dashboardStatus = 'running'
     mocks.dashboardDescription = 'Day-by-day calorie and macro tracking'

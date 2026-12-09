@@ -206,6 +206,8 @@ export function DashboardView({ agentSlug, dashboardSlug, openRequestId }: Dashb
   const pointing = useDashboardPointing({
     frameRef: iframeRef,
     frameLoads,
+    // A refresh is over when the new document loads, whatever a probe of the old one said meanwhile.
+    frameReady: !frameLoading && !refreshing,
     agentSlug: dashboardAgentSlug,
     routeAgentSlug: agentSlug,
     agent,

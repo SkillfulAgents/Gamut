@@ -216,14 +216,27 @@ test.describe('dashboard comments', () => {
     await expect(agentAtWork).toBeVisible()
     await page.keyboard.press('Escape')
 
-    // The turn ends: the agent leaves the element, and its mark stays.
+    // The turn ends with the change's card open: the agent leaves the element, and what it changed stays while it is read.
+    await page.getByTestId('dashboard-point-changed-tag').click()
+    await expect(page.getByTestId('dashboard-point-changed-card')).toBeVisible()
     expect((await page.request.post(`/api/agents/${agentSlug}/sessions/${sessionId}/interrupt`)).ok()).toBeTruthy()
     await expect(agentAtWork).toHaveCount(0, { timeout: 15_000 })
     await expect(outline).toBeVisible()
-    // It is a notice, not a part of the dashboard: shown for a while to whoever is looking, then gone, and not shown again.
+    // Let go of it: it is a notice, not a part of the dashboard. A few seconds, then gone.
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('dashboard-point-changed-card')).toHaveCount(0)
+    // The pointer is still on its tag from the click, which also holds it: move away.
+    await page.mouse.move(2, 2)
     await expect(outline).toHaveCount(0, { timeout: 20_000 })
+    // The account remembers, so it is not shown again: not after a reload, nor on another device.
+    const requestsUrl = `/api/agents/${agentSlug}/dashboards/revenue/requests`
+    await expect.poll(async () => (await (await page.request.get(requestsUrl)).json() as { seenThrough: number }).seenThrough).toBeGreaterThan(0)
+    const listed = page.waitForResponse((response) => response.url().endsWith(requestsUrl) && response.request().method() === 'GET')
     await page.reload()
+    await listed
     await expect(page.frameLocator('iframe').getByTestId('emea-value')).toBeVisible({ timeout: 30_000 })
+    // Long enough for the page to have been asked where the element is, had it been listed as unseen.
+    await page.waitForFunction(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))
     await expect(outline).toHaveCount(0)
   })
 })
