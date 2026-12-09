@@ -4,6 +4,7 @@ import { ExaWebProvider } from './exa-web-provider'
 import { ParallelWebProvider } from './parallel-web-provider'
 import { YouComWebProvider } from './youcom-web-provider'
 import { PlatformWebProvider } from './platform-web-provider'
+import { TavilyWebProvider } from './tavily-web-provider'
 import type { WebProviderId } from './types'
 
 type WebVendorId = Exclude<WebProviderId, 'native'>
@@ -13,6 +14,7 @@ const WEB_PROVIDERS: Record<WebVendorId, BaseWebProvider> = {
   parallel: new ParallelWebProvider(),
   platform: new PlatformWebProvider(),
   youcom: new YouComWebProvider(),
+  tavily: new TavilyWebProvider(),
 }
 
 function isVendorId(id: string): id is WebVendorId {

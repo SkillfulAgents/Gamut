@@ -244,6 +244,7 @@ it('reads the metadata itself when the caller passes none', async () => {
 
 it.each([
   ['parallel', { webSearchProvider: 'parallel', webFetchProvider: 'parallel' }],
+  ['tavily', { webSearchProvider: 'tavily', webFetchProvider: 'tavily' }],
   ['youcom', { webSearchProvider: 'youcom' }],
   ['native', {}],
 ] as const)('tells a new session which web tools the host serves: %s', async (webProvider, expected) => {
