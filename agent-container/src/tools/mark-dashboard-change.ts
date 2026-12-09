@@ -6,6 +6,12 @@ import { notifyDashboardChangeMarked } from '../host-events'
 const SELECTOR_MAX = 600
 const NOTE_MAX = 200
 
+/**
+ * The whole page, however it is spelled. An outline around everything tells a
+ * viewer nothing, and it is what a model reaches for after removing an element.
+ */
+const WHOLE_PAGE_SELECTOR = /^(?:html|body|:root|html\s*>?\s*body)$/i
+
 function text(value: string, isError = false) {
   return { content: [{ type: 'text' as const, text: value }], ...(isError ? { isError: true } : {}) }
 }
@@ -35,16 +41,20 @@ selector is a CSS selector that finds exactly one element in the dashboard's pag
     note: z.string().min(1).max(NOTE_MAX).describe('One line saying what changed, e.g. "Each bar is now split by region."'),
   },
   async (args) => {
+    const selector = args.selector.trim()
+    if (WHOLE_PAGE_SELECTOR.test(selector)) {
+      return text(`Not marked: "${selector}" is the whole page. Mark the smallest element that contains what you changed. If you removed an element, mark the card or section it was in.`, true)
+    }
     try {
       const sent = await notifyDashboardChangeMarked({
         dashboardSlug: args.dashboard,
         sessionId: getCallerSessionId(),
-        selector: args.selector.trim(),
+        selector,
         note: args.note.trim(),
       })
       // Only what was observed: the mark was handed over, or it could not be.
       return sent
-        ? text(`Marked ${args.selector.trim()} on the "${args.dashboard}" dashboard.`)
+        ? text(`Marked ${selector} on the "${args.dashboard}" dashboard.`)
         : text('The mark was not sent: this container has no connection to the app.', true)
     } catch (error) {
       return text(`The mark was not recorded: ${error instanceof Error ? error.message : String(error)}`, true)

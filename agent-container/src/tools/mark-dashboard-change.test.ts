@@ -37,6 +37,20 @@ describe('mark_dashboard_change', () => {
     expect(await handlerOf(() => 's')({ dashboard: 'revenue', selector: '#chart', note: 'n' })).toMatchObject({ isError: true })
   })
 
+  it.each(['body', ' BODY ', 'html', ':root', 'html > body', 'html body'])('refuses %j, the whole page, and says what to mark instead', async (selector) => {
+    const notify = vi.spyOn(hostEvents, 'notifyDashboardChangeMarked').mockResolvedValue(true)
+    const result = await handlerOf(() => 's')({ dashboard: 'revenue', selector, note: 'Removed the footer.' })
+    expect(result.isError).toBe(true)
+    expect(result.content[0].text).toContain('the card or section it was in')
+    expect(notify).not.toHaveBeenCalled()
+  })
+
+  it('still marks an element inside the body', async () => {
+    const notify = vi.spyOn(hostEvents, 'notifyDashboardChangeMarked').mockResolvedValue(true)
+    expect((await handlerOf(() => 's')({ dashboard: 'revenue', selector: 'body > main', note: 'n' })).isError).toBeUndefined()
+    expect(notify).toHaveBeenCalledOnce()
+  })
+
   it('posts the event to the host on the container\'s own event path, with its token', async () => {
     vi.stubEnv('SUPERAGENT_HOST_API_URL', 'http://host:47891/')
     vi.stubEnv('PROXY_TOKEN', 'token-1')
