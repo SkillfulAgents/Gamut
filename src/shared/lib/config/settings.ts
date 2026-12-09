@@ -47,7 +47,10 @@ import { getCatalogDefaultModels } from '../llm-provider/model-catalog-defaults'
 import {
   capabilityPolicySchema,
   DEFAULT_AGENT_CAPABILITIES,
+  resolveAgentCapabilities,
+  type AgentCapabilityOverride,
   type AgentCapabilitySettings,
+  type CapabilityPolicy,
 } from './capability-policy-schema'
 
 export type { AgentCapabilitySettings, CapabilityPolicy } from './capability-policy-schema'
@@ -375,6 +378,12 @@ export interface AppSettings {
   enableToolSearch?: boolean
   /** Launch policies for subagents (Task/Agent) and workflows (Workflow tool). */
   agentCapabilities?: AgentCapabilitySettings
+  /**
+   * Per-agent launch policies keyed by agent slug, set by the agent's owners or
+   * an admin. Host-side on purpose: the agent can write its own workspace
+   * preferences, and must not be able to loosen its own policy.
+   */
+  agentCapabilityOverrides?: Record<string, AgentCapabilityOverride>
   /**
    * Guidance appended to every agent's system prompt (its "Global Guidance"
    * section). Admin-edited; readable by every signed-in user.
@@ -734,6 +743,22 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
         const parsed = capabilityPolicySchema.safeParse(raw)
         if (parsed.success) out[key] = parsed.data
         else console.warn(`Invalid agentCapabilities.${key} in settings; using default:`, raw)
+      }
+      return out
+    })(),
+    agentCapabilityOverrides: (() => {
+      if (loaded.agentCapabilityOverrides === undefined) return undefined
+      const out: Record<string, AgentCapabilityOverride> = {}
+      for (const [slug, raw] of Object.entries(loaded.agentCapabilityOverrides ?? {})) {
+        const entry: AgentCapabilityOverride = {}
+        for (const key of Object.keys(DEFAULT_AGENT_CAPABILITIES) as (keyof AgentCapabilitySettings)[]) {
+          const value = (raw as Record<string, unknown> | null)?.[key]
+          if (value === undefined) continue
+          const parsed = capabilityPolicySchema.safeParse(value)
+          if (parsed.success) entry[key] = parsed.data
+          else console.warn(`Invalid agentCapabilityOverrides.${slug}.${key} in settings; using the global policy:`, value)
+        }
+        if (Object.keys(entry).length > 0) out[slug] = entry
       }
       return out
     })(),
@@ -1198,10 +1223,39 @@ export async function getApnsRelayConfig(): Promise<{ url: string | null; enable
   return { url, enabled }
 }
 
-/** Resolved launch policies for subagents/workflows (defaults applied). */
-export async function getAgentCapabilitySettings(): Promise<AgentCapabilitySettings> {
-  const settings = await getSettings()
-  return settings.agentCapabilities ?? DEFAULT_AGENT_CAPABILITIES
+/** The launch policies in effect for one agent: its overrides over the global policy. */
+export async function getAgentCapabilitySettings(agentSlug: string): Promise<AgentCapabilitySettings> {
+  return resolveAgentCapabilities(await getSettings(), agentSlug)
+}
+
+/** Apply a patch to one agent's overrides: a policy sets a key, null clears it. */
+export async function updateAgentCapabilityOverride(
+  agentSlug: string,
+  patch: Partial<Record<keyof AgentCapabilitySettings, CapabilityPolicy | null>>,
+): Promise<AgentCapabilityOverride> {
+  const { after } = await updateSettings((draft) => {
+    const overrides = { ...draft.agentCapabilityOverrides }
+    const entry: AgentCapabilityOverride = { ...(Object.hasOwn(overrides, agentSlug) ? overrides[agentSlug] : {}) }
+    for (const [key, value] of Object.entries(patch) as [keyof AgentCapabilitySettings, CapabilityPolicy | null | undefined][]) {
+      if (value === undefined) continue
+      if (value === null) delete entry[key]
+      else entry[key] = value
+    }
+    if (Object.keys(entry).length > 0) overrides[agentSlug] = entry
+    else delete overrides[agentSlug]
+    draft.agentCapabilityOverrides = overrides
+  })
+  return after.agentCapabilityOverrides?.[agentSlug] ?? {}
+}
+
+/** Drop a deleted agent's overrides so a new agent reusing the slug starts on the global policy. */
+export async function clearAgentCapabilityOverride(agentSlug: string): Promise<void> {
+  await updateSettings((draft) => {
+    if (!draft.agentCapabilityOverrides || !Object.hasOwn(draft.agentCapabilityOverrides, agentSlug)) return false
+    const overrides = { ...draft.agentCapabilityOverrides }
+    delete overrides[agentSlug]
+    draft.agentCapabilityOverrides = overrides
+  })
 }
 
 /** The global guidance every agent receives; '' when none is set. */
