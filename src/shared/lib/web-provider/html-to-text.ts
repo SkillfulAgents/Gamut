@@ -20,7 +20,15 @@ function decodeEntities(text: string): string {
 
 /** True when the text is a whole HTML document, as opposed to text that mentions HTML. */
 export function isHtmlDocument(text: string): boolean {
-  return /^\s*(?:<\?xml[^>]*>\s*)?<(?:!doctype\s+html|html)[\s>]/i.test(text)
+  let at = /^\s*(?:<\?xml[^>]*>)?\s*/.exec(text)?.[0].length ?? 0
+  // Comments can come before the doctype: some site generators sign the page there.
+  while (text.startsWith('<!--', at)) {
+    const end = text.indexOf('-->', at + 4)
+    if (end === -1) return false
+    at = end + 3
+    while (/\s/.test(text.charAt(at))) at++
+  }
+  return /^<(?:!doctype\s+html|html)[\s>]/i.test(text.slice(at, at + 64))
 }
 
 /**
