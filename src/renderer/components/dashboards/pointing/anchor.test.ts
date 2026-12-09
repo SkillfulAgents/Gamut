@@ -29,6 +29,11 @@ describe('anchorAt', () => {
     expect(anchorAt(snapshot({ rect: { x: 5, y: 5, width: 0, height: 0 } }), { x: 5, y: 5 })).toMatchObject({ fx: 0.5, fy: 0.5 })
   })
 
+  it('puts a label written on several lines on one, and has no anchor for a name the server would refuse', () => {
+    expect(anchorAt(snapshot({ text: '', label: 'Bookings\n  by week' }), { x: 200, y: 250 })).toMatchObject({ text: 'Bookings by week' })
+    expect(anchorAt(snapshot({ selector: 'body > my-élément:nth-child(1)' }), { x: 200, y: 250 })).toBeNull()
+  })
+
   it('knows an element with no words of its own by its label, else by the text around it', () => {
     expect(anchorAt(snapshot({ text: '', label: 'Bookings by week' }), { x: 200, y: 250 })).toMatchObject({ text: 'Bookings by week' })
     expect(anchorAt(snapshot({ text: '', context: 'Weekly bookings' }), { x: 200, y: 250 })).toMatchObject({ text: 'Weekly bookings' })

@@ -278,6 +278,10 @@ export async function withdrawRequestsOfFormerMember(agentSlug: string, userId: 
 export async function markDashboardChange(params: DashboardRef & { sessionId: string; selector: string; note: string; now?: number }): Promise<boolean> {
   const now = params.now ?? Date.now()
   const changed = JSON.stringify(dashboardChangeMarkSchema.parse({ selector: params.selector, note: params.note, at: now } satisfies DashboardChangeMark))
+  // Where the session's row is now, to tell that dashboard if the mark leaves
+  // it. Only for the hint: the statement below decides on its own.
+  const before = await db.select({ dashboardSlug: dashboardRequests.dashboardSlug }).from(dashboardRequests)
+    .where(and(eq(dashboardRequests.agentSlug, params.agentSlug), eq(dashboardRequests.sessionId, params.sessionId))).get()
   const result = await db.insert(dashboardRequests).values({
     id: crypto.randomUUID(),
     agentSlug: params.agentSlug,
@@ -292,7 +296,11 @@ export async function markDashboardChange(params: DashboardRef & { sessionId: st
     set: { dashboardSlug: params.dashboardSlug, changed, status: 'approved', closedAt: null },
     setWhere: or(eq(dashboardRequests.dashboardSlug, params.dashboardSlug), eq(dashboardRequests.kind, 'mark')),
   }).run()
-  return changesOf(result) === 1
+  const taken = changesOf(result) === 1
+  if (taken && before && before.dashboardSlug !== params.dashboardSlug) {
+    publishDashboardRequestsChanged({ agentSlug: params.agentSlug, dashboardSlug: before.dashboardSlug })
+  }
+  return taken
 }
 
 /**

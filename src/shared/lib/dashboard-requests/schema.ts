@@ -51,13 +51,21 @@ function singleLine(max: number) {
  * The only selectors the inspector's `selectorOf` writes: `body`, an id or a
  * `data-testid` of plain characters, then `tag:nth-child(n)` steps. A Viewer's
  * browser posts the selector and the Owner's card never shows it, so anything
- * else, words above all, is refused rather than handed to the agent.
+ * else is refused rather than handed to the agent. Shape cannot rule out
+ * words joined by `_` or `-` in a name; it rules out prose, and the message
+ * labels what is left as data.
  */
 const INSPECTOR_NAME = '[A-Za-z_][A-Za-z0-9_-]{0,99}'
-const INSPECTOR_SELECTOR = new RegExp(`^(?:body|#${INSPECTOR_NAME}|\\[data-testid="${INSPECTOR_NAME}"\\])(?: > [A-Za-z][A-Za-z0-9._-]*:nth-child\\([0-9]{1,6}\\))*$`)
-/** A route is a URL's path, query and fragment, which a browser writes without spaces. */
-export const DASHBOARD_ROUTE_MAX = 1000
-const ROUTE = /^\/\S*$/
+const INSPECTOR_SELECTOR = new RegExp(`^(?:body|#${INSPECTOR_NAME}|\\[data-testid="${INSPECTOR_NAME}"\\])(?: > [A-Za-z][A-Za-z0-9._-]{0,39}:nth-child\\([0-9]{1,6}\\))*$`)
+/**
+ * A route is a URL's path, query and fragment, which a browser writes in
+ * printable ASCII (the rest percent-encoded): no spaces, and no characters
+ * that only look like one.
+ */
+const DASHBOARD_ROUTE_MAX = 2000
+const ROUTE = /^\/[\x21-\x7E]*$/
+/** How much of an element's text a card shows and the agent is given: the Owner approves what they saw. */
+export const DASHBOARD_ANCHOR_LABEL_MAX = 40
 
 /**
  * Where a request or comment points: an anchor (`dashboard-inspect-schema.ts`),

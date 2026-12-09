@@ -1,5 +1,5 @@
 import { appendDashboardCommentContext } from '@shared/lib/utils/dashboard-comment'
-import type { DashboardRequestAnchor } from './schema'
+import { DASHBOARD_ANCHOR_LABEL_MAX, type DashboardRequestAnchor } from './schema'
 
 /** The tool with which the agent says what it changed (`agent-container/src/tools/mark-dashboard-change.ts`). */
 export const MARK_DASHBOARD_CHANGE_TOOL = 'mark_dashboard_change'
@@ -55,7 +55,8 @@ export interface ApprovedRequestMessageInput {
  * short line.
  *
  * What describes the element also came from the Viewer's browser. Its text is
- * on the Owner's card; its selector and route are not, so the schema holds
+ * on the Owner's card, cut short, and the agent is given no more of it than
+ * the card showed; its selector and route are not, so the schema holds
  * them to the shapes the dashboard itself writes (no words, no spaces), and
  * they are written inside backticks and labelled as data. Its tag is free
  * text from the page and is left out: the selector already names the element.
@@ -69,7 +70,7 @@ export function buildApprovedRequestMessage({ requesterName: rawRequesterName, d
     quotation,
   ].join('\n')
   // Its own text, or its label, or the text around it: whichever the page had.
-  const element = [...(anchor.text ? [`at the text ${quoted(anchor.text, 200)}`] : []), `CSS selector ${code(anchor.selector)}`]
+  const element = [...(anchor.text ? [`at the text ${quoted(anchor.text.trim(), DASHBOARD_ANCHOR_LABEL_MAX)}`] : []), `CSS selector ${code(anchor.selector)}`]
   const context = [
     `- Requested by: ${requesterName}, a Viewer of this agent. Approved by the person sending this message`,
     `- Dashboard: files in /workspace/artifacts/${dashboardSlug}/`,

@@ -65,8 +65,11 @@ picks the winner, and only the winner starts the session, through the same funct
 
 The anchor also comes from the Viewer's browser, and the Owner's card shows only its text. So
 the schema takes a selector only in the shapes the inspector writes (`body`, `#id`,
-`[data-testid="…"]`, then `tag:nth-child(n)` steps) and a route only as a path with no spaces;
-both reach the agent in backticks, labelled as data. The element's tag is free text from the
+`[data-testid="…"]`, then `tag:nth-child(n)` steps) and a route only as a path in printable
+ASCII; both reach the agent in backticks, labelled as data. Shape rules out prose, not words
+joined by `_` or `-` inside a name. The agent is given no more of the element's text than the
+card shows (40 characters). The app checks an anchor with the same schema before anyone types,
+so an element it cannot name is refused at the click. The element's tag is free text from the
 page: it is stored for the card and never given to the agent.
 
 One person may have 10 requests waiting on an agent at a time
@@ -95,7 +98,7 @@ selector and ask it to call the tool.
 The session id in the event is the container's word, so the host takes a mark only for a session
 that is at work now (409 otherwise): a made-up id adds no row, and a closed row of another
 session is not reopened. A row that began as a mark follows the agent: marking another dashboard
-moves it there, so a wrong slug on the first call is put right by the next. A comment's or
+moves it there, so a wrong slug on the first call is put right by the next. The dashboard it left is told to read again. A comment's or
 request's row stays on its dashboard (409 for a mark elsewhere). The tool refuses a selector that is the whole page (`html`, `body`,
 `:root`).
 

@@ -314,6 +314,8 @@ describe('the agent\'s mark', () => {
     expect(await markDashboardChange({ ...REF, sessionId: 'chat-typo', selector: '#a', note: 'again', now: T0 + 1 })).toBe(true)
     expect(await listDashboardRequests({ agentSlug: 'agent-a', dashboardSlug: 'revenue-dashboard' }, OWNER, T0 + 1)).toEqual([])
     expect(await listDashboardRequests(REF, OWNER, T0 + 1)).toMatchObject([{ kind: 'mark', sessionId: 'chat-typo', changed: { note: 'again' } }])
+    // The dashboard it left is told to read again; a mark that stays put tells nobody from here.
+    expect(published).toEqual([{ type: 'dashboard_requests_changed', agentSlug: 'agent-a', dashboardSlug: 'revenue-dashboard' }])
   })
 
   it('makes a row for work that was not started from the dashboard, and the latest mark replaces the one before', async () => {

@@ -342,7 +342,7 @@ describe('deciding', () => {
     expect((await call('POST', `${BASE}/${without}/decision`, 'owner', { decision: 'approve' })).status).toBe(409)
   })
 
-  it('hides a declined request from another Viewer, and shows it to its requester, a User\'s Owner and the Owner', async () => {
+  it('hides a declined request from another Viewer, and from a User, and shows it to its requester and the Owner', async () => {
     const id = await raise()
     await call('POST', `${BASE}/${id}/decision`, 'owner', { decision: 'decline', reason: 'Not now' })
     expect((await listed('viewer2')).requests).toEqual([])
