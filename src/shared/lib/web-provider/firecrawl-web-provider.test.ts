@@ -218,11 +218,9 @@ describe('limits and faults', () => {
 
   it.each(['search', 'fetch'] as const)('explains the free daily limit on %s and does not retry it', async (operation) => {
     const fetchMock = mockFetch(() => reply({ success: false, error: 'Daily limit\nreached.' }, 429))
-    const message = await calls[operation](keyless).then(() => '', (err: Error) => err.message)
-    expect(message).toContain('free daily limit for use without an API key was reached (HTTP 429)')
-    expect(message).toContain('resets at 00:00 UTC')
-    expect(message).toContain('A Firecrawl API key')
-    expect(message).toContain('Daily limit reached.')
+    expect(await calls[operation](keyless).then(() => '', (err: Error) => err.message)).toBe(
+      "Firecrawl's free daily limit for use without an API key was reached (HTTP 429): Daily limit reached. It resets at 00:00 UTC. "
+      + 'A Firecrawl API key, added under the Web provider setting in Settings, lifts it.')
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
@@ -235,7 +233,7 @@ describe('limits and faults', () => {
 
   it('copes with an error body that is not JSON', async () => {
     mockFetch(() => new Response('<html>slow down</html>', { status: 429 }))
-    await expect(provider.search('q', {}, keyless)).rejects.toThrow('free daily limit')
+    await expect(provider.search('q', {}, keyless)).rejects.toThrow('was reached (HTTP 429). It resets at 00:00 UTC. A Firecrawl API key')
   })
 
   it("retries a fault on Firecrawl's side once", async () => {

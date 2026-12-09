@@ -85,9 +85,9 @@ function readableError(err: unknown, operation: 'search' | 'scrape', hasKey: boo
   if (!(err instanceof FirecrawlRefusal)) return err
   const { status, detail } = err
   if (status === 429) {
-    return new Error(withDetail(hasKey
-      ? "The Firecrawl account's rate limit was reached (HTTP 429)"
-      : "Firecrawl's free daily limit for use without an API key was reached (HTTP 429). It resets at 00:00 UTC. A Firecrawl API key, added under the Web provider setting in Settings, lifts it. Firecrawl's reply", detail), { cause: err })
+    if (hasKey) return new Error(withDetail("The Firecrawl account's rate limit was reached (HTTP 429)", detail), { cause: err })
+    const limit = withDetail("Firecrawl's free daily limit for use without an API key was reached (HTTP 429)", detail)
+    return new Error(`${limit.replace(/\.$/, '')}. It resets at 00:00 UTC. A Firecrawl API key, added under the Web provider setting in Settings, lifts it.`, { cause: err })
   }
   if (status === 401) {
     return new Error(hasKey
