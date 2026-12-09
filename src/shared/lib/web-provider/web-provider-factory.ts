@@ -1,6 +1,7 @@
 import { getSettings, type AppSettings } from '../config/settings'
 import type { BaseWebProvider } from './base-web-provider'
 import { ExaWebProvider } from './exa-web-provider'
+import { FirecrawlWebProvider } from './firecrawl-web-provider'
 import { ParallelWebProvider } from './parallel-web-provider'
 import { YouComWebProvider } from './youcom-web-provider'
 import { PlatformWebProvider } from './platform-web-provider'
@@ -13,6 +14,7 @@ const WEB_PROVIDERS: Record<WebVendorId, BaseWebProvider> = {
   parallel: new ParallelWebProvider(),
   platform: new PlatformWebProvider(),
   youcom: new YouComWebProvider(),
+  firecrawl: new FirecrawlWebProvider(),
 }
 
 function isVendorId(id: string): id is WebVendorId {

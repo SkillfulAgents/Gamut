@@ -37,6 +37,12 @@ const WEB_PROVIDERS: {
     docsUrl: 'https://you.com/docs/agents/mcp-server',
   },
   {
+    value: 'firecrawl',
+    label: 'Firecrawl',
+    note: 'Free web search and full page reading without an API key, up to a daily limit. Works with every model. Add an API key to use your Firecrawl account’s credits and limits. Your agents’ searches and the URLs they read are sent to Firecrawl.',
+    docsUrl: 'https://docs.firecrawl.dev/rate-limits',
+  },
+  {
     value: 'native',
     label: 'Native',
     note: "Uses the model's built-in web tools. Nothing to set up, but not all models have them.",
@@ -120,6 +126,19 @@ export function WebTab() {
                     envVarName="YDC_API_KEY"
                     helpText="Saving a key runs one search to verify access."
                     placeholder="Enter your You.com API key"
+                    showNotConfiguredAlert={false}
+                  />
+                ) : provider.value === 'firecrawl' ? (
+                  <ProviderApiKeyInput
+                    providerId="firecrawl"
+                    label="Firecrawl API Key (optional)"
+                    apiKeySettingsField="firecrawlApiKey"
+                    apiKeyStatusKey="firecrawl"
+                    validationEndpoint="/api/settings/validate-web-key"
+                    validationBody={(apiKey) => ({ provider: 'firecrawl', apiKey })}
+                    envVarName="FIRECRAWL_API_KEY"
+                    helpText="Saving a key checks it without using credits."
+                    placeholder="Enter your Firecrawl API key"
                     showNotConfiguredAlert={false}
                   />
                 ) : null}

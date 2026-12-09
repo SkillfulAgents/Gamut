@@ -18,8 +18,8 @@ const webFetch = new Hono()
 webFetch.use('*', IsAgent())
 
 // POST /fetch — allow/deny on the TARGET host before dispatch. Host egress is the fixed vendor
-// host (api.exa.ai / platform proxy / search.parallel.ai), so the internal-range SSRF guard is
-// deferred until a direct/in-container fetch backend lands.
+// host (api.exa.ai / platform proxy / search.parallel.ai / api.firecrawl.dev), so the internal-range
+// SSRF guard is deferred until a direct/in-container fetch backend lands.
 webFetch.post('/fetch', async (c) => {
   let raw: unknown
   try {
