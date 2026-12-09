@@ -149,9 +149,11 @@ describe('Markdown', () => {
       'Prose.',
       '- ![Belem](/workspace/images/belem.jpg) **Belem Tower** - riverside fort\n- ![Gate](/workspace/images/gate.jpg) ![Tower](/workspace/images/tower.jpg) **Two views**',
       '- **Alfama** ![Alley](/workspace/images/alley.jpg)\n  - ![Nested](/workspace/images/nested.jpg) in a nested list, as chat apps send it',
+      '![Sensor](/workspace/images/sensor.jpg)\nThe icon ![Warning](/workspace/images/warning.png) means it needs attention.',
     ].join('\n\n')
     const { container } = render(<Markdown agentSlug="sales-helper" imageFrame>{text}</Markdown>)
-    expect([...container.querySelectorAll('p[data-picture]')].map((p) => [p.querySelector('img')?.alt, p.textContent?.trim()])).toEqual([['Tram', 'Source: Wikimedia'], ['Bridge', 'Source: Flickr']])
+    expect([...container.querySelectorAll('p[data-picture]')].map((p) => [p.querySelector('img')?.alt, p.textContent?.trim()])).toEqual([['Tram', 'Source: Wikimedia'], ['Bridge', 'Source: Flickr'], ['Sensor', 'The icon  means it needs attention.']])
+    expect(screen.getByRole('img', { name: 'Warning' }).closest('[data-picture-frame]')).toBeNull()
     for (const name of ['Belem', 'Gate', 'Tower']) expect(screen.getByRole('img', { name })).toHaveClass('size-full', 'object-cover')
     expect(screen.getByRole('img', { name: 'Alley' })).not.toHaveClass('object-cover')
     expect(screen.getByRole('img', { name: 'Nested' })).not.toHaveClass('object-cover')

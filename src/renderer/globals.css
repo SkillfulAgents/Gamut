@@ -270,21 +270,41 @@ p[data-picture] + p[data-picture] {
   vertical-align: top;
   /* The credit wraps to its picture's width rather than widening the cell. */
   width: min-content;
+  /* A row always fits its column: each picture gets its share, a wider one cropped to it.
+     The share leaves room for the margin and the space between cells. */
+  --picture-share: calc(50% - 1rem);
   /* A tall picture is narrow. Its credit still gets two words to a line. */
-  min-width: 10rem;
-  max-width: 100%;
+  min-width: min(10rem, var(--picture-share));
+  max-width: var(--picture-share);
   margin-top: 0;
   margin-right: 0.75rem;
 }
 
-:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) img {
+p[data-picture]:has(+ p[data-picture] + p[data-picture]),
+p[data-picture] + p[data-picture]:has(+ p[data-picture]),
+p[data-picture] + p[data-picture] + p[data-picture] {
+  --picture-share: calc(33.333% - 1rem);
+}
+
+:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) > [data-picture-frame]:first-child {
+  display: flex;
+  justify-content: center;
+}
+
+/* The rules below size the cell's picture, not an icon in its credit. A failed picture's note wraps within its cell rather than running into the next. */
+:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) > [role='status']:first-child {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) > [data-picture-frame]:first-child img {
   height: 10rem;
   width: auto;
   /* A percentage cap gives a picture no width in a cell sized to its content. The frame clips a panorama. */
   max-width: none;
 }
 
-:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) [data-picture-frame][data-pending] {
+:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) > [data-picture-frame][data-pending]:first-child {
   width: 15rem;
 }
 

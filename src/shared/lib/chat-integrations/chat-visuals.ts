@@ -183,12 +183,27 @@ const CHAT_VISUALS: ChatVisual[] = [image, fence('mermaid', ['mermaid']), fence(
 /**
  * Agent markdown as ordered text and visual segments, and the tail left unsplit.
  * The sources and the tail concatenate back to `text`, except that a list's thumbnails
- * follow their block's text, so each block's length stays where it was. With `settledOnly`,
- * the block still streaming stays in the tail, as the app leaves it unrendered.
+ * follow the list's text. With `settledOnly`, the block still streaming stays in the tail,
+ * as the app leaves it unrendered, and so does a list with thumbnails a later block may continue.
  */
 export function segments(text: string, { settledOnly }: { settledOnly: boolean }): { segments: ChatSegment[]; tail: string } {
   const split = splitStreamingMarkdown(text)
-  const blocks = settledOnly ? split.settled : [...split.settled, split.tail]
+  const content = (tokens: Token[]) => tokens.filter(({ type }) => type !== 'space')
+  // A loose list settles one item per block. A block the lexer takes into the list before it joins that list's block.
+  const blocks: Array<{ start: number; end: number; tokens: Token[] }> = []
+  for (const source of settledOnly ? split.settled : [...split.settled, split.tail]) {
+    const prev = blocks.at(-1)
+    const start = text.indexOf(source, prev?.end ?? 0)
+    const end = start + source.length
+    if (prev && content(prev.tokens).at(-1)?.type === 'list') {
+      const joined = chatMarked.lexer(text.slice(prev.start, end))
+      if (content(joined).length === content(prev.tokens).length) {
+        Object.assign(prev, { end, tokens: joined })
+        continue
+      }
+    }
+    blocks.push({ start, end, tokens: chatMarked.lexer(source) })
+  }
   const result: ChatSegment[] = []
   // One message per stretch of text, also around a thumbnail cut from it.
   const pushText = (source: string) => {
@@ -197,19 +212,24 @@ export function segments(text: string, { settledOnly }: { settledOnly: boolean }
     else if (source) result.push({ kind: 'text', source })
   }
   let cut = 0
-  let blockEnd = 0
-  for (const block of blocks) {
-    const blockStart = text.indexOf(block, blockEnd)
-    blockEnd = blockStart + block.length
-    const tokens = place(block, chatMarked.lexer(block))
-    const found = CHAT_VISUALS.flatMap((visual) => visual.match(tokens)).sort((a, b) => a.start - b.start)
+  let held: number | undefined
+  for (const [index, { start: blockStart, end: blockEnd, tokens }] of blocks.entries()) {
+    const block = text.slice(blockStart, blockEnd)
+    const found = CHAT_VISUALS.flatMap((visual) => visual.match(place(block, tokens))).sort((a, b) => a.start - b.start)
+    // A list may still grow by the next block: its thumbnails wait to follow all of it.
+    if (settledOnly && index === blocks.length - 1 && found.some(({ after }) => after) && content(tokens).at(-1)?.type === 'list') {
+      held = blockStart
+      break
+    }
     const after: VisualSegment[] = []
     for (const visual of found) {
       pushText(text.slice(cut, blockStart + visual.start))
-      const segment: VisualSegment = { kind: 'visual', source: block.slice(visual.start, visual.end), draw: visual.draw, ...(visual.after && { after: true }) }
+      // A thumbnail takes the spaces after it: a wider item indent would un-nest the item's sub-items.
+      const end = visual.after ? visual.end + /^[ \t]*/.exec(block.slice(visual.end))![0].length : visual.end
+      const segment: VisualSegment = { kind: 'visual', source: block.slice(visual.start, end), draw: visual.draw, ...(visual.after && { after: true }) }
       if (visual.after) after.push(segment)
       else result.push(segment)
-      cut = blockStart + visual.end
+      cut = blockStart + end
     }
     if (after.length) {
       pushText(text.slice(cut, blockEnd))
@@ -217,7 +237,7 @@ export function segments(text: string, { settledOnly }: { settledOnly: boolean }
       cut = blockEnd
     }
   }
-  const end = settledOnly && split.tail ? text.indexOf(split.tail, blockEnd) : text.length
+  const end = held ?? (settledOnly && split.tail ? text.indexOf(split.tail, blocks.at(-1)?.end ?? 0) : text.length)
   pushText(text.slice(cut, end))
   return { segments: result, tail: text.slice(end) }
 }

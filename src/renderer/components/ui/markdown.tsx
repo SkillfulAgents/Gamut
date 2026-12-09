@@ -114,7 +114,9 @@ export function Markdown({ children, components, rehypePlugins, imageAliases, ag
   const merged = useMemo(() => {
     const given = components ? { ...DEFAULT_COMPONENTS, ...components } : DEFAULT_COMPONENTS
     const img: Components['img'] = ({ src, alt, node }) =>
-      typeof src === 'string' && src
+      node?.properties.dataLayout === 'inline'
+        ? <img src={src} alt={alt} />
+        : typeof src === 'string' && src
         ? <FramedImage src={src} alt={alt} filePath={agentFileLinks.get(src)} agentSlug={agentSlug} thumb={node?.properties.dataLayout === 'thumb'} />
         : <img alt={alt} />
     const base = imageFrame ? { ...given, img } : given
