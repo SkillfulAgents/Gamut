@@ -15,10 +15,14 @@ const state = vi.hoisted(() => ({
   glass: false,
   computerUse: true,
   experimentOn: false,
+  autoAgentOn: false,
+  decisionModelConfigured: true,
+  suggestion: { agentSlug: null as string | null, deciding: false, pending: false },
+  suggestAsked: null as { path: string; text: Record<string, string>; enabled: boolean } | null,
   refreshUserSettings: vi.fn(),
   auto: undefined as Record<string, unknown> | undefined,
   judge: { tier: null as string | null, deciding: false, decide: async () => null },
-  judged: null as { agentSlug: string; attachments: string[] } | null,
+  judged: null as { agentSlug: string; attachments: string[]; hold?: boolean } | null,
   modelOptions: null as Record<string, unknown> | null,
 }))
 
@@ -49,7 +53,7 @@ const composerMock = vi.hoisted(() => ({
   },
   mountDialog: { open: false, onChoice: vi.fn(), folderName: undefined },
   dragHandlers: { onDrop: vi.fn() },
-  potentialSecrets: [],
+  potentialSecrets: [] as unknown[],
 }))
 
 const createSessionMock = vi.hoisted(() => ({
@@ -66,7 +70,18 @@ vi.mock('@renderer/hooks/use-auto-model-tier', () => ({
     return state.judge
   },
 }))
-vi.mock('@renderer/hooks/use-experiment', () => ({ useExperiment: (id: string) => id === 'auto-model' && state.experimentOn }))
+vi.mock('@renderer/hooks/use-experiment', () => ({
+  useExperiment: (id: string) => (id === 'auto-model' && state.experimentOn) || (id === 'dispatch-auto-agent' && state.autoAgentOn),
+}))
+vi.mock('@renderer/hooks/use-settings', () => ({ useModelSettings: () => ({ data: { decisionModelConfigured: state.decisionModelConfigured } }) }))
+// Like the real one: nothing is said while it is off.
+vi.mock('@renderer/hooks/use-agent-suggestion', () => ({
+  SUGGEST_AGENT_MIN_WORDS: 4,
+  useAgentSuggestion: (path: string, text: Record<string, string>, enabled: boolean) => {
+    state.suggestAsked = { path, text, enabled }
+    return enabled ? state.suggestion : { agentSlug: null, deciding: false, pending: false }
+  },
+}))
 vi.mock('@renderer/hooks/use-user-settings', () => ({ useRefreshUserSettings: () => state.refreshUserSettings }))
 vi.mock('@renderer/hooks/use-agents', () => ({ useAgents: () => ({ data: state.agents }) }))
 vi.mock('./launcher-glass', () => ({ launcherHasGlass: () => state.glass }))
@@ -103,7 +118,8 @@ vi.mock('@renderer/components/messages/composer-options', () => ({
 // The inline menus + heavy children pull in their own deps; stub them since these
 // tests never open a menu. EFFORT_LABELS must stay a real map (read in the footer).
 vi.mock('./quick-dispatch-menus', () => ({
-  AgentMenu: () => null,
+  AgentMenu: ({ agents, onSelect }: { agents: { slug: string; name: string }[]; onSelect: (slug: string) => void }) =>
+    agents.map((a) => <button key={a.slug} onClick={() => onSelect(a.slug)}>{`Choose ${a.name}`}</button>),
   AttachMenu: () => null,
   ModelEffortMenu: () => null,
   EFFORT_LABELS: { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max' },
@@ -172,10 +188,14 @@ beforeEach(() => {
   state.speed = 'normal'
   state.computerUse = true
   state.experimentOn = false
+  state.autoAgentOn = false
+  state.decisionModelConfigured = true
+  state.suggestion = { agentSlug: null, deciding: false, pending: false }
   state.auto = undefined
   state.judge = { tier: null, deciding: false, decide: async () => null }
   composerMock.message = ''
   composerMock.attachments = []
+  composerMock.potentialSecrets = []
   // Attaching shows the chip on the next render, as the real composer does.
   composerMock.addFiles.mockImplementation((files: { file: File }[]) => {
     composerMock.attachments = [
@@ -573,5 +593,137 @@ describe('Auto model', () => {
     expect(state.refreshUserSettings).not.toHaveBeenCalled()
     act(() => listeners.shown())
     expect(state.refreshUserSettings).toHaveBeenCalledOnce()
+  })
+})
+
+describe('Auto agent', () => {
+  const TEXT = 'reconcile the March invoices'
+  const agentTrigger = () => screen.getByTestId('quick-dispatch-agent-trigger')
+  const tag = () => screen.queryByTestId('quick-dispatch-agent-auto-selected')
+  const suggests = (agentSlug: string | null) => ({ agentSlug, deciding: false, pending: false })
+
+  /** The launcher with text typed, and a way to type on or get an answer. */
+  function mount(message = TEXT) {
+    const listeners = installElectronAPI()
+    composerMock.message = message
+    const view = render(<QuickDispatch />)
+    const update = (next: { message?: string; suggestion?: typeof state.suggestion } = {}) => {
+      if (next.message !== undefined) composerMock.message = next.message
+      if (next.suggestion) state.suggestion = next.suggestion
+      view.rerender(<QuickDispatch />)
+    }
+    const choose = (name: string) => {
+      fireEvent.click(agentTrigger())
+      fireEvent.click(screen.getByText(`Choose ${name}`))
+    }
+    return { listeners, update, choose }
+  }
+
+  beforeEach(() => {
+    state.autoAgentOn = true
+    state.agents = [
+      { slug: 'sales', name: 'Sales', lastActivityAt: '2024-03-01T00:00:00Z' },
+      { slug: 'finance', name: 'Finance', lastActivityAt: '2024-02-01T00:00:00Z' },
+      { slug: 'ops', name: 'Ops', lastActivityAt: '2024-01-01T00:00:00Z' },
+    ]
+  })
+
+  it('runs the outline while deciding, then selects the agent under the tag', () => {
+    const { update } = mount()
+    expect(state.suggestAsked).toEqual({ path: '/api/agent-suggestion', text: { message: TEXT }, enabled: true })
+    update({ suggestion: { agentSlug: null, deciding: true, pending: true } })
+    expect(agentTrigger()).toHaveTextContent('Sales')
+    expect(screen.getAllByTestId('deciding-outline')[0]).toHaveAttribute('data-active', 'true')
+    expect(tag()).not.toBeInTheDocument()
+    expect(state.judged).toMatchObject({ agentSlug: 'sales', hold: true })
+
+    update({ suggestion: suggests('finance') })
+    expect(agentTrigger()).toHaveTextContent('Finance')
+    expect(tag()).toHaveTextContent('Auto selected')
+    expect(composerOptionsSpy.value).toMatchObject({ agentSlug: 'finance' })
+    expect(state.judged).toMatchObject({ agentSlug: 'finance', hold: false })
+  })
+
+  it('keeps its pick while more is typed without a clear answer, and takes a clear new one', () => {
+    const { update } = mount()
+    update({ suggestion: suggests('finance') })
+    update({ message: `${TEXT} and`, suggestion: suggests(null) })
+    expect(agentTrigger()).toHaveTextContent('Finance')
+    update({ message: `${TEXT} and restart the server`, suggestion: suggests('ops') })
+    expect(agentTrigger()).toHaveTextContent('Ops')
+    expect(tag()).toBeInTheDocument()
+  })
+
+  it('goes back to the agent it started from when the text is cleared', () => {
+    const { update } = mount()
+    update({ suggestion: suggests('finance') })
+    update({ message: '', suggestion: suggests(null) })
+    expect(agentTrigger()).toHaveTextContent('Sales')
+    expect(tag()).not.toBeInTheDocument()
+  })
+
+  it('never replaces an agent chosen by hand, even the one it had picked', () => {
+    const { update, choose } = mount()
+    update({ suggestion: suggests('finance') })
+    choose('Ops')
+    expect(agentTrigger()).toHaveTextContent('Ops')
+    expect(tag()).not.toBeInTheDocument()
+    update({ message: `${TEXT} for the board` })
+    expect(state.suggestAsked?.enabled).toBe(false)
+    expect(agentTrigger()).toHaveTextContent('Ops')
+  })
+
+  it('holds a choice by hand for its message, and picks again for the next one', async () => {
+    const { listeners, update, choose } = mount()
+    choose('Ops')
+    // Hidden and shown again with the same text: still that message.
+    act(() => listeners.shown())
+    update()
+    expect(state.suggestAsked?.enabled).toBe(false)
+    // Typed on: still that message.
+    update({ message: `${TEXT} today` })
+    expect(state.suggestAsked?.enabled).toBe(false)
+    // Shown again and typed over: another one.
+    act(() => listeners.shown())
+    update({ message: 'write to the Acme team', suggestion: suggests('sales') })
+    expect(state.suggestAsked?.enabled).toBe(true)
+    expect(agentTrigger()).toHaveTextContent('Sales')
+  })
+
+  it('starts the next message from the agent just used, free to pick again', async () => {
+    const { update, choose } = mount()
+    choose('Ops')
+    const submit = composerOptionsSpy.value?.onSubmit as (content: string, sent: { text: string }) => Promise<void>
+    await act(() => submit(TEXT, { text: TEXT }))
+    expect(createSessionMock.mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ agentSlug: 'ops' }))
+    update({ message: '' })
+    expect(agentTrigger()).toHaveTextContent('Ops')
+    update({ message: TEXT, suggestion: suggests('finance') })
+    expect(agentTrigger()).toHaveTextContent('Finance')
+  })
+
+  it.each([
+    ['the experiment is off', () => { state.autoAgentOn = false }],
+    ['there is no decision model', () => { state.decisionModelConfigured = false }],
+    ['there is one agent', () => { state.agents = state.agents.slice(0, 1) }],
+    ['files are attached, which go to the agent at once', () => { composerMock.attachments = [{ type: 'file', id: 'f', file: new File(['x'], 'a.pdf') }] }],
+    ['the text may hold a password', () => { composerMock.potentialSecrets = [{}] }],
+  ])('asks nothing while %s', (_when, arrange) => {
+    arrange()
+    state.suggestion = suggests('finance')
+    mount()
+    expect(state.suggestAsked?.enabled).toBe(false)
+    expect(agentTrigger()).toHaveTextContent('Sales')
+  })
+
+  it('does not change the agent under someone choosing one, or pick one the launcher does not list', () => {
+    const { update } = mount()
+    fireEvent.click(agentTrigger())
+    expect(state.suggestAsked?.enabled).toBe(false)
+    fireEvent.click(agentTrigger())
+    update({ suggestion: suggests('deleted') })
+    expect(state.suggestAsked?.enabled).toBe(true)
+    expect(agentTrigger()).toHaveTextContent('Sales')
+    expect(tag()).not.toBeInTheDocument()
   })
 })

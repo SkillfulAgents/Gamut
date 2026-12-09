@@ -53,7 +53,7 @@ import {
   type TodoAttachment,
   type TodoView,
 } from '@shared/lib/todos/todo-schema'
-import { suggestTodoAgent } from '@shared/lib/todos/suggest-agent'
+import { agentSuggestion } from './agent-suggestion'
 import type { SessionMetadataMap } from '@shared/lib/types/agent'
 import { Authenticated, canUseAgent, getReadableAgentIds } from '../middleware/auth'
 
@@ -212,17 +212,7 @@ todosRouter.post('/', async (c) => {
 todosRouter.post('/suggest-agent', async (c) => {
   const input = await parseBody(c, suggestTodoAgentSchema)
   if (!input) return c.json({ error: 'Invalid todo' }, 400)
-  const all = await agents.list()
-  // The pick is applied unasked, so it is never an agent the person may read but not start.
-  const usable = await Promise.all(all.map((agent) => canUseAgent(c, agent.slug)))
-  const candidates = await Promise.all(all.filter((_, i) => usable[i]).map(async (agent) => ({
-    slug: agent.slug,
-    name: agent.name,
-    description: agent.description,
-    lastActivityAt: (await agent.sessions.summary()).lastActivityAt,
-  })))
-  const agentSlug = await suggestTodoAgent(input, candidates)
-  return c.json({ suggestion: agentSlug ? { agentSlug } : null })
+  return c.json({ suggestion: await agentSuggestion(c, { todo: input }) })
 })
 
 // POST /api/todos/sessions — put a session that already exists on the board,

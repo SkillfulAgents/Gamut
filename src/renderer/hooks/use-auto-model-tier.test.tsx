@@ -75,6 +75,20 @@ describe('judging a message as it is written', () => {
     expect(result.current.tier).toBe('fast')
   })
 
+  it('waits while the agent may still change, then asks at once, for that agent only', async () => {
+    const { result, type } = mount({ message: 'run the weekly report', hold: true })
+    await wait(2000)
+    expect(api.fetch).not.toHaveBeenCalled()
+    expect(result.current).toMatchObject({ tier: null, deciding: false })
+    // Off for a moment while the new agent's models load: the pause is not served twice.
+    type('run the weekly report', { agentSlug: 'finance', hold: false, enabled: false })
+    type('run the weekly report', { agentSlug: 'finance', hold: false })
+    await wait(0)
+    await wait(0)
+    expect(api.fetch.mock.calls.map(([url]) => url)).toEqual(['/api/agents/finance/suggest-model-tier'])
+    expect(result.current.tier).toBe('strongest')
+  })
+
   it('says nothing about a word or two, and nothing at all while it is off', async () => {
     const { result, type } = mount({ message: 'hello there' })
     await wait(1000)

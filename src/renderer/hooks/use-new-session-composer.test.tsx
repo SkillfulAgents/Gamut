@@ -228,8 +228,8 @@ describe('useNewSessionComposer', () => {
     const setTier = vi.fn()
     const auto = { offered: true, ready: true, fallback: 'balanced', selected: true, tier: null, setTier }
     beforeEach(() => { mocks.auto = auto })
-    const mount = () => renderHook(() => useNewSessionComposer({
-      agentSlug: 'writer', draftKey: 'home:writer', autoModel: true, onSessionCreated: vi.fn(),
+    const mount = (agentPending?: boolean) => renderHook(() => useNewSessionComposer({
+      agentSlug: 'writer', draftKey: 'home:writer', autoModel: true, agentPending, onSessionCreated: vi.fn(),
     }), { wrapper: withDraft('home:writer', {}) })
 
     it('hands the picker the tier the text was judged to need, and whether it is being judged', () => {
@@ -237,9 +237,14 @@ describe('useNewSessionComposer', () => {
       const { result } = mount()
       act(() => result.current.composer.setMessage('Plan the launch'))
       expect(mocks.modelOptions).toHaveBeenLastCalledWith(expect.objectContaining({ allowAuto: true }))
-      expect(mocks.judged).toHaveBeenLastCalledWith({ agentSlug: 'writer', message: 'Plan the launch', attachments: [], enabled: true })
+      expect(mocks.judged).toHaveBeenLastCalledWith({ agentSlug: 'writer', message: 'Plan the launch', attachments: [], enabled: true, hold: false })
       expect(setTier).toHaveBeenLastCalledWith('strongest')
       expect(result.current.composerOptions.auto).toMatchObject({ selected: true, deciding: true })
+    })
+
+    it('holds its judging while the agent may still change', () => {
+      mount(true)
+      expect(mocks.judged).toHaveBeenLastCalledWith(expect.objectContaining({ hold: true }))
     })
 
     it('sends on the tier of the final text, and takes one send while it is judged', async () => {
