@@ -16,6 +16,7 @@ describe('useKeepAlive', () => {
   beforeEach(() => {
     visibilityState = 'visible'
     vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibilityState)
+    mocks.apiFetch.mockClear()
     mocks.apiFetch.mockResolvedValue(new Response(null, { status: 200 }))
   })
 
