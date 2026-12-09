@@ -10,6 +10,10 @@ import { useAgents, type ApiAgent } from '@renderer/hooks/use-agents'
 import { useNewSessionComposer } from '@renderer/hooks/use-new-session-composer'
 import { AttachmentPreview } from '@renderer/components/messages/attachment-preview'
 import { findCatalogModel } from '@renderer/components/messages/composer-options'
+import { autoModelLabel } from '@renderer/components/messages/auto-model-label'
+import { AutoSelected } from '@renderer/components/ui/auto-selected'
+import { useExperiment } from '@renderer/hooks/use-experiment'
+import { useRefreshUserSettings } from '@renderer/hooks/use-user-settings'
 import { VoiceInputButton, VoiceInputError } from '@renderer/components/ui/voice-input-button'
 import { useIsVoiceConfigured } from '@renderer/hooks/use-voice-input'
 import { UploadError } from '@renderer/components/ui/upload-error'
@@ -134,6 +138,7 @@ export function QuickDispatch() {
     draftKey: 'quick-dispatch',
     computerUse,
     surface: 'quick_dispatch',
+    autoModel: useExperiment('auto-model'),
     // Re-adopt defaults when the selected agent changes, then lock them while typing.
     waitForAgentDefaults: true,
     onSessionCreated: ({ agentSlug: dispatchedSlug, session }) => {
@@ -152,20 +157,24 @@ export function QuickDispatch() {
     findCatalogModel(composerOptions.defaultModel, composerOptions.catalog) ??
     composerOptions.catalog[0]
   const speedLabel: string | undefined = composerOptions.speed !== 'normal' ? SPEED_LABELS[composerOptions.speed] : undefined
+  const { label: modelLabel, picked: autoPicked } = autoModelLabel(composerOptions.auto, selectedModel?.label)
   const modelDetail = `${EFFORT_LABELS[composerOptions.effort]}${speedLabel ? ` · ${speedLabel}` : ''}`
 
   // Refocus + select the input each time the launcher is re-shown (autoFocus
-  // only fires on the first mount; the window is hidden, not destroyed).
+  // only fires on the first mount; the window is hidden, not destroyed). An
+  // experiment switched in the main window since is not known here: read again.
+  const refreshUserSettings = useRefreshUserSettings()
   useEffect(() => {
     const unsub = window.electronAPI?.onQuickDispatchShown?.(() => {
       setOpenMenu(null)
+      refreshUserSettings()
       const el = editorRef.current
       if (el) {
         selectAllMarkdownComposer(el)
       }
     })
     return () => unsub?.()
-  }, [])
+  }, [refreshUserSettings])
 
   // Second global-shortcut press while the launcher is already open toggles
   // dictation (main sends `toggle-dictation` instead of hiding). Refs keep the
@@ -521,20 +530,28 @@ export function QuickDispatch() {
               </Tooltip>
             </TooltipProvider>
           )}
-          <ModelTooltip line={selectedModel ? `${selectedModel.label} · ${modelDetail}` : undefined} connection={composerOptions.connections?.find(c => c.id === composerOptions.llmProviderId)}>
-            {/* TriggerButton does not forward a ref, so the tooltip anchors to this wrapper. */}
-            <span className="inline-flex min-w-0">
-              <TriggerButton active={openMenu === 'model'} onClick={() => toggleMenu('model')} testId="composer-options-trigger">
-                <span className="truncate">
-                  {selectedModel?.label}
-                  <span className="text-muted-foreground">
-                    {selectedModel?.label ? ' · ' : ''}{modelDetail}
+          <AutoSelected
+            deciding={!!composerOptions.auto?.selected && !!composerOptions.auto.deciding}
+            selected={autoPicked}
+            // On Liquid Glass the trigger is a capsule.
+            className={cn('min-w-0', glass && '[--deciding-outline-radius:16.5px]')}
+            tagTestId="composer-model-auto-selected"
+          >
+            <ModelTooltip line={modelLabel ? `${modelLabel} · ${modelDetail}` : undefined} connection={composerOptions.connections?.find(c => c.id === composerOptions.llmProviderId)}>
+              {/* TriggerButton does not forward a ref, so the tooltip anchors to this wrapper. */}
+              <span className="inline-flex min-w-0">
+                <TriggerButton active={openMenu === 'model'} onClick={() => toggleMenu('model')} testId="composer-options-trigger">
+                  <span className="truncate">
+                    {modelLabel}
+                    <span className="text-muted-foreground">
+                      {modelLabel ? ' · ' : ''}{modelDetail}
+                    </span>
                   </span>
-                </span>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-              </TriggerButton>
-            </span>
-          </ModelTooltip>
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                </TriggerButton>
+              </span>
+            </ModelTooltip>
+          </AutoSelected>
           <div className="ml-auto flex items-center gap-2">
             <span className="inline-flex">
               <VoiceInputButton voiceInput={composer.voiceInput} message={composer.message} disabled={isDisabled} glass={glass} onSend={() => { if (composer.canSubmit) void composer.handleSubmit({ preventDefault() {} }) }} />

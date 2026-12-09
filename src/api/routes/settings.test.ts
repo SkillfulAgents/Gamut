@@ -2642,6 +2642,17 @@ describe('settings reads per request', () => {
     expect(body.models.agentModel).toBe('opus')
   })
 
+  it('names the model an Auto default falls back to, for clients that know only models, and flags it', async () => {
+    const catalog = ['haiku', 'sonnet', 'opus'].map((family) => ({ id: `${family}-5`, label: family, family, isLatest: true, supportedEfforts: ['low'] }))
+    vi.mocked(listConnectionsWithSelection).mockResolvedValueOnce({
+      connections: [{ id: 'work', provider: 'anthropic', catalog, autoModels: { fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'balanced' } }] as never,
+      defaultSelection: { llmProviderId: 'work', model: 'gamut:auto' }, summarizerSelection: null,
+    })
+    const body = await (await app.request('http://localhost/api/settings/models')).json()
+    expect(body).toMatchObject({ defaultSelection: { llmProviderId: 'work', model: 'sonnet-5' }, defaultSelectionAuto: true, models: { agentModel: 'sonnet-5' } })
+    expect(JSON.stringify(body)).not.toContain('gamut:auto')
+  })
+
   it('answers a PUT that syncs providers with the settings the sync left, without reading them again', async () => {
     // A field only the sync's settings carry shows which settings the answer came from.
     const synced = { ...defaultSettings(), llmProvider: 'openrouter', customEnvVars: { FROM_SYNC: 'yes' } }

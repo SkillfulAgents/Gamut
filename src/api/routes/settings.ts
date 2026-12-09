@@ -1,6 +1,7 @@
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { resolveSelection } from '@shared/lib/llm-provider/connection-schema'
+import { AUTO_MODEL, defaultSelectionForClients } from '@shared/lib/llm-provider/auto-model'
 import { mergeCatalog } from '@shared/lib/llm-provider/catalog-merge'
 import { listConnectionsWithSelection } from '@shared/lib/llm-provider/connections'
 import { syncProviderSettings } from '@shared/lib/llm-provider/connection-settings'
@@ -52,7 +53,7 @@ import { getTenantId } from '@shared/lib/analytics/tenant-id'
 import { deleteRecord } from '@shared/lib/app-records/records'
 import { PLATFORM_CLIENT_INSTANCE_ID_RECORD_KEY, SETTINGS_RECORD_KEY } from '@shared/lib/app-records/record-schemas'
 import { getVoiceProvider } from '@shared/lib/voice'
-import { DECISION_PROVIDER_IDS, getDecisionProvider } from '@shared/lib/decision'
+import { DECISION_PROVIDER_IDS, configuredDecisionProviderFrom, getDecisionProvider } from '@shared/lib/decision'
 import { cloudflareAccountIdFrom } from '@shared/lib/decision/cloudflare-provider'
 import {
   findWebProvider,
@@ -154,14 +155,17 @@ settings.get('/model-icons/:fileName', Authenticated(), serveUploadedModelIcon)
 settings.get('/models', Authenticated(), async (c) => {
   try {
     const appSettings = await getSettings()
-    const { connections, defaultSelection } = await listConnectionsWithSelection({ userId: getCurrentUserId(c), admin: false }, appSettings)
+    const { connections, defaultSelection: savedDefault } = await listConnectionsWithSelection({ userId: getCurrentUserId(c), admin: false }, appSettings)
+    const { defaultSelection, defaultSelectionAuto } = defaultSelectionForClients(savedDefault, connections)
     const root = connections.find(connection => connection.id === defaultSelection?.llmProviderId)
     const response: ModelPickerSettingsResponse = {
       enableToolSearch: appSettings.enableToolSearch ?? true,
       modelPricing: appSettings.modelPricing ?? {},
       connections,
       defaultSelection: defaultSelection ?? undefined,
+      defaultSelectionAuto,
       legacyLlmProviderId: appSettings.llmLegacyProviderId,
+      decisionModelConfigured: configuredDecisionProviderFrom(appSettings) !== null,
       llmProvider: root?.provider ?? appSettings.llmProvider ?? 'anthropic',
       // Each provider's effective catalog is built once; the default connection's replaces its provider's.
       llmProviderStatus: allProviderInfoFrom(appSettings).map(p => root?.provider === p.id ? { ...p, catalog: root.catalog } : p),
@@ -475,7 +479,8 @@ settings.put(
           const provider = root.llmProviderId.slice('legacy-'.length) as LlmProviderId
           if (Object.hasOwn(body.modelCatalog, provider)) {
             const catalog = mergeCatalog(getLlmProvider(provider).getBuiltinCatalog(), after.modelCatalog?.[provider]?.overrides ?? [])
-            if (!resolveSelection(root, [{ id: root.llmProviderId, catalog }])) {
+            // Auto names no model: a tier that loses its own goes to the provider's default or the fallback.
+            if (root.model !== AUTO_MODEL && !resolveSelection(root, [{ id: root.llmProviderId, catalog }])) {
               problem = { status: 400, message: 'Change the app default before removing its model' }
               return false
             }

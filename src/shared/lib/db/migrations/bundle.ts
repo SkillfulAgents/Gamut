@@ -934,5 +934,13 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1796692725558,
     "hash": "21b2e93a692db9fd5bbf9e8869f2f6843dcecad891f5f80c5064e9828617b9dc"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `llm_connections` ADD `auto_models` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1796771357607,
+    "hash": "f90ec325e6da1c7a4bbbf6f9e3585fff6abf7f8e911853de217200dc912cd442"
   }
 ]
