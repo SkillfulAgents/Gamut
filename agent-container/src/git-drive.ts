@@ -9,7 +9,7 @@ const CLONES_DIR = '/workspace/.drives';
 // The host waits 60 s for every mount before it fails the agent's start, so one deadline covers a whole mount.
 const MOUNT_TIMEOUT_MS = 40_000;
 
-export interface GitDrive {
+interface GitDrive {
   volumeId: string;
   mountPath: string;
   git: { branch: string; path: string };
@@ -21,13 +21,11 @@ function git(signal: AbortSignal, dir: string, ...args: string[]): Promise<unkno
 }
 
 /**
- * Has git send the container's token to the host's drive route only, and sign commits as the agent. Set in the process
- * env, which the agent's shell inherits, so the token is never in a command line, a log or a clone's config.
+ * Has git send the container's token to the host's drive route only. Set in the process env, which the agent's shell
+ * inherits, so the token is never in a command line, a log or a clone's config.
  */
-export function shareGitDriveAuth(env: NodeJS.ProcessEnv, hostApiUrl: string, token: string, agent: { id: string; name: string }): void {
+export function shareGitDriveAuth(env: NodeJS.ProcessEnv, hostApiUrl: string, token: string): void {
   setGitConfig(env, `http.${hostApiUrl}/volume-git/.extraHeader`, `Authorization: Bearer ${token}`);
-  setGitConfig(env, 'user.name', agent.name);
-  setGitConfig(env, 'user.email', `${agent.id}@agents.gamut.invalid`);
 }
 
 function setGitConfig(env: NodeJS.ProcessEnv, key: string, value: string): void {
@@ -43,7 +41,7 @@ function setGitConfig(env: NodeJS.ProcessEnv, key: string, value: string): void 
  * earlier start is only fetched, and fast-forwarded if read-only, never reset, so the agent's commits and uncommitted
  * edits survive a restart.
  */
-export async function mountGitDrive(drive: GitDrive, remote: string, clonesDir = CLONES_DIR, timeoutMs = MOUNT_TIMEOUT_MS): Promise<void> {
+export async function mountGitDrive(drive: GitDrive, remote: string, author: { id: string; name: string }, clonesDir = CLONES_DIR, timeoutMs = MOUNT_TIMEOUT_MS): Promise<void> {
   const dir = path.join(clonesDir, drive.volumeId);
   const signal = AbortSignal.timeout(timeoutMs);
   if (fs.existsSync(path.join(dir, '.git'))) {
@@ -61,6 +59,9 @@ export async function mountGitDrive(drive: GitDrive, remote: string, clonesDir =
     if (drive.git.path) await git(signal, partial, 'sparse-checkout', 'set', '--cone', '--', drive.git.path);
     await fs.promises.rename(partial, dir);
   }
+  // In the clone's own config, so the agent commits as itself in its drives only. Local, so it takes no deadline.
+  await execFileAsync('git', ['-C', dir, 'config', 'user.name', author.name]);
+  await execFileAsync('git', ['-C', dir, 'config', 'user.email', `${author.id}@agents.gamut.invalid`]);
   // The agent never pulls a read-only drive, so it moves to the branch here, unless that would replace commits or files of
   // its own. Its files then refuse writes. chmod and find take no deadline, so a fetch that used it up still leaves the
   // tree read-only.

@@ -160,7 +160,8 @@ async function mountVolume(volume: ContainerMount, gitTimeoutMs?: number): Promi
   const mountPath = path.join(MOUNTS_DIR, name);
   if (git) {
     try {
-      await mountGitDrive({ volumeId, mountPath, git, readOnly }, `${process.env.SUPERAGENT_HOST_API_URL ?? ''}/volume-git/${volumeId}`, undefined, gitTimeoutMs);
+      const author = { id: process.env.SUPERAGENT_AGENT_ID ?? '', name: process.env.SUPERAGENT_AGENT_NAME || (process.env.SUPERAGENT_AGENT_ID ?? '') };
+      await mountGitDrive({ volumeId, mountPath, git, readOnly }, `${process.env.SUPERAGENT_HOST_API_URL ?? ''}/volume-git/${volumeId}`, author, undefined, gitTimeoutMs);
       return volume;
     } catch (error) {
       console.error(`[volumes] Leaving out ${mountPath}:`, error);
@@ -206,10 +207,7 @@ async function mountVolume(volume: ContainerMount, gitTimeoutMs?: number): Promi
 
 export async function mountVolumes(mounts: ContainerMount[]): Promise<void> {
   // Before any session starts: a session's CLI keeps the env it started with, and a live sync can add a git drive later.
-  shareGitDriveAuth(process.env, process.env.SUPERAGENT_HOST_API_URL ?? '', process.env.PROXY_TOKEN ?? '', {
-    id: process.env.SUPERAGENT_AGENT_ID ?? '',
-    name: process.env.SUPERAGENT_AGENT_NAME || (process.env.SUPERAGENT_AGENT_ID ?? ''),
-  });
+  shareGitDriveAuth(process.env, process.env.SUPERAGENT_HOST_API_URL ?? '', process.env.PROXY_TOKEN ?? '');
   const processes = await Promise.all(mounts.map((v) => mountVolume(v)));
   // Read after the mount settles, so a slow index never delays noticing that rclone exited.
   mounted = await Promise.all(processes.filter((m): m is NonNullable<typeof m> => m !== undefined)

@@ -413,7 +413,7 @@ describe('git drives', () => {
     await syncVolumes([repo], [])
     expect(mountedVolumeIds()).toEqual(['g'])
     // A live mount fits the host's 30 s post with its index read.
-    expect(mountGitDrive).toHaveBeenLastCalledWith(expect.objectContaining({ volumeId: 'g', readOnly: true }), expect.any(String), undefined, 20_000)
+    expect(mountGitDrive).toHaveBeenLastCalledWith(expect.objectContaining({ volumeId: 'g', readOnly: true }), expect.any(String), expect.any(Object), undefined, 20_000)
 
     expect(await syncVolumes([], [])).toEqual({ changed: true, recovered: 0, recoveryErrors: 0 })
     expect(rm).toHaveBeenCalledExactlyOnceWith('/mounts/repo', { force: true })
