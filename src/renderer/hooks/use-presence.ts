@@ -31,6 +31,8 @@ const TAB_ID = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.
  * the tab until its next heartbeat.
  */
 let lastReport: Promise<unknown> = Promise.resolve()
+/** A "left" set aside by a place's cleanup until the same commit shows whether the tab moved within the agent. */
+let leaving: { agentSlug: string } | null = null
 /** Well under the heartbeat, so a stuck report costs at most one renewal. */
 const REPORT_TIMEOUT_MS = 10_000
 
@@ -62,8 +64,10 @@ export function presencePlaceOf(view: { kind: string; id?: string; slug?: string
 
 /**
  * Reports this tab's place: on arrival, every 30 s while the page stays
- * visible, and "left" when the place changes, the page is hidden or it goes
- * away. Mounted once, at the root.
+ * visible, and "left" when the tab stops being anywhere: the page is hidden,
+ * goes away, or moves to a view that is not a place. A move from one place to
+ * another in the same agent is one report, the new place: the server moves
+ * the tab in one write and announces it once. Mounted once, at the root.
  *
  * "Here" means visible, not merely open: a hidden tab stops reporting at once
  * instead of renewing on the slowed timers browsers give background tabs,
@@ -88,6 +92,12 @@ export function usePresenceHeartbeat(): void {
     const start = () => {
       if (reporting || document.hidden) return
       reporting = true
+      // Arriving from another place of this agent: the "here" below says so by
+      // itself, so the "left" that place's cleanup set aside is not sent.
+      // From another agent, that "left" goes out now, ahead of this "here".
+      const left = leaving
+      leaving = null
+      if (left && left.agentSlug !== agentSlug) send(left.agentSlug, { state: 'left', tabId: TAB_ID })
       here()
       timer = setInterval(here, PRESENCE_HEARTBEAT_MS)
     }
@@ -105,7 +115,19 @@ export function usePresenceHeartbeat(): void {
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', onPageHide)
-      stop()
+      if (!reporting) return
+      reporting = false
+      clearInterval(timer)
+      // Not sent yet: the next place's effect runs in this same commit, and
+      // takes this over if it is in the same agent. Otherwise it goes out
+      // right after (a microtask, so still ahead of anything else queued).
+      const mine = { agentSlug }
+      leaving = mine
+      queueMicrotask(() => {
+        if (leaving !== mine) return
+        leaving = null
+        send(agentSlug, { state: 'left', tabId: TAB_ID })
+      })
     }
     // `place` is fully described by `placeKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps

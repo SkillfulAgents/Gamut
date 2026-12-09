@@ -74,12 +74,29 @@ describe('usePresenceHeartbeat', () => {
     expect(tabIds[0]!.length).toBeGreaterThanOrEqual(8)
   })
 
-  it('says it left the old place and is in the new one when the route changes', async () => {
+  it('reports only the new place when the route moves within the agent', async () => {
     const view = render(<PresenceHeartbeat />)
     state.location = { selectedAgentSlug: 'revenue', view: { kind: 'dashboard', slug: 'q3' } }
     view.rerender(<PresenceHeartbeat />)
     await sent()
-    expect(reports()).toEqual([`${PATH} here s1`, `${PATH} left`, `${PATH} here q3`])
+    // One report: the server moves the tab and announces the change once.
+    expect(reports()).toEqual([`${PATH} here s1`, `${PATH} here q3`])
+  })
+
+  it('says it left when the route moves to a view that is not a place, or to another agent', async () => {
+    const view = render(<PresenceHeartbeat />)
+    state.location = { selectedAgentSlug: 'revenue', view: { kind: 'home' } }
+    view.rerender(<PresenceHeartbeat />)
+    await sent()
+    expect(reports()).toEqual([`${PATH} here s1`, `${PATH} left`])
+    state.location = { selectedAgentSlug: 'support', view: { kind: 'session', id: 's9' } }
+    view.rerender(<PresenceHeartbeat />)
+    await sent()
+    state.location = { selectedAgentSlug: 'revenue', view: { kind: 'session', id: 's1' } }
+    view.rerender(<PresenceHeartbeat />)
+    await sent()
+    // Leaving one agent for another is a "left" there and a "here" here.
+    expect(reports().slice(2)).toEqual(['/api/agents/support/presence here s9', '/api/agents/support/presence left', `${PATH} here s1`])
   })
 
   it('leaves when the page is hidden, stops renewing, and comes back when it shows again', async () => {
@@ -117,6 +134,9 @@ describe('usePresenceHeartbeat', () => {
     apiFetch.mockImplementation(() => new Promise<Response>(resolve => { answers.push(resolve) }))
     // Arrive, leave and arrive again before the server has answered anything.
     const view = render(<PresenceHeartbeat />)
+    state.location = { selectedAgentSlug: 'revenue', view: { kind: 'home' } }
+    view.rerender(<PresenceHeartbeat />)
+    await sent()
     state.location = { selectedAgentSlug: 'revenue', view: { kind: 'dashboard', slug: 'q3' } }
     view.rerender(<PresenceHeartbeat />)
     await sent()

@@ -258,23 +258,25 @@ describe('the presence hint on the notifications stream', () => {
   })
 
   it('stops reaching someone whose access was revoked, who can no longer read or report', async () => {
-    const viewer = await openFeed('viewer')
+    // The owner's stream is the control: once the hint has reached it, it has
+    // been sent, and the revoked viewer either got it too or never will.
+    const [viewer, owner] = await Promise.all([openFeed('viewer'), openFeed('owner')])
     try {
       expect(await members.removeMember(agentSlug, people.viewer.id)).toBe('done')
       await members.notifyAgentMembersChanged(agentSlug, people.viewer.id)
       await backgroundSettled()
       // The stream reloads its agents on the membership hint.
       await vi.waitFor(async () => expect((await batch('viewer', [agentSlug])).body?.[agentSlug]).toEqual({ status: 403 }))
-      await new Promise(resolve => setTimeout(resolve, 50))
 
       await hereIn('user', sessionPlace)
       await backgroundSettled()
-      await new Promise(resolve => setTimeout(resolve, 50))
+      await vi.waitFor(() => expect(owner.presenceHints()).toEqual([{ type: 'agent_presence_changed', agentSlug }]))
       expect(viewer.presenceHints()).toEqual([])
       expect((await hereIn('viewer', sessionPlace)).status).toBe(403)
       await leave('user')
     } finally {
       viewer.close()
+      owner.close()
     }
   })
 })

@@ -184,7 +184,7 @@ function RootLayoutContent() {
             <PackageImportHandler />
             <HistoryNavigationHandler />
             <GlobalNotificationHandler />
-            {/* Tells the server which session, dashboard or agent home this tab shows (docs/presence.md). */}
+            {/* Tells the server which session or dashboard this tab shows (docs/presence.md). */}
             <PresenceHeartbeat />
             <AgentStatusPush />
             <ContainerSetupHandler />
