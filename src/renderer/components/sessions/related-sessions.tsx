@@ -301,11 +301,11 @@ function participantName(person: UserSummary): string {
 /**
  * A row's faces: who has the session open now, in full color and first, then
  * who wrote in it and is away, faded. The session header's rule, drawn through
- * the stack's per-face kind (`AVATAR_FACE_KIND_CLASS`), but only while someone
- * is in the session: with nobody in it there is no one to tell apart, so the
- * faces are drawn plainly, as they were before presence. Fading them all would
- * gray out most of the list and read as disabled. The viewer is among them
- * like anyone else: this page is not the session, so they are here only with
+ * the stack's per-face kind (`AVATAR_FACE_KIND_CLASS`), and the ticket's:
+ * anyone who took part has a face, faded when they are not in the session and
+ * at full strength when they are. So a session nobody is in shows every face
+ * faded, as the session's own header would. The viewer is among them like
+ * anyone else: this page is not the session, so they are here only with
  * another tab in it. Renders nothing for a session with nobody to show.
  */
 function ParticipantFaces({ here, wrote, hasMenu, sessionId }: {
@@ -332,10 +332,7 @@ function ParticipantFaces({ here, wrote, hasMenu, sessionId }: {
       title={text}
       data-testid={`session-participants-${sessionId}`}
     >
-      <UserAvatarStack
-        users={[...here, ...away]}
-        kindOf={here.length === 0 ? undefined : face => ('userId' in face && hereIds.has(face.userId) ? 'here' : 'away')}
-      />
+      <UserAvatarStack users={[...here, ...away]} kindOf={face => ('userId' in face && hereIds.has(face.userId) ? 'here' : 'away')} />
       <span className="sr-only">, {text}</span>
     </span>
   )

@@ -14,7 +14,7 @@ Auth mode only, and only for an agent a second person can open (the rule the mem
 
 Nothing else shows presence. The sidebar does not: an agent's member faces there and on its home say who has access, and its session and dashboard rows carry no faces.
 
-The header rows leave the viewer out, who knows they are there. The rows on an agent's home draw the viewer like anyone else: that page is not the session, so they are here only when another tab of theirs is. A row fades the people who are away only while someone is in that session; with nobody in it, every face is drawn plainly, as before presence.
+The header rows leave the viewer out, who knows they are there. The rows on an agent's home draw the viewer like anyone else: that page is not the session, so they are here only when another tab of theirs is. A row fades everyone who is away, as the session's header does, so a session nobody is in shows every face faded.
 
 ## The three states
 

@@ -32,6 +32,7 @@ async function addDashboard(page: Page, team: BigTeam): Promise<void> {
 
 const names = (people: BigTeamPerson[]) => people.map(person => person.name)
 const inFullColor = (people: BigTeamPerson[]) => people.map(person => ({ name: person.name, faded: false }))
+const faded = (people: BigTeamPerson[]) => people.map(person => ({ name: person.name, faded: true }))
 /** The circle after a stack's faces, which says how many the stack stands for and does not draw. */
 const countCircle = (stack: Locator) => stack.locator('[aria-hidden="true"] > span:not([role="img"])')
 
@@ -48,8 +49,8 @@ test('a session a big team wrote in keeps four circles on the agent\'s home, wit
     // Nobody has the session open. Four circles: three faces and "+7" for the
     // rest of the ten who wrote. The words name three and count the rest.
     await expect(rowFaces).toHaveAttribute('title', `Took part: ${names([ada, ben, cleo]).join(', ')} and 7 more`, { timeout: 20_000 })
-    // Nobody is in it, so nobody is faded.
-    expect(await stackFaces(rowFaces)).toEqual(inFullColor([ada, ben, cleo]))
+    // Nobody is in it, so everyone is away.
+    expect(await stackFaces(rowFaces)).toEqual(faded([ada, ben, cleo]))
     await expect(countCircle(rowFaces)).toHaveText('+7')
     await expect(countCircle(rowFaces)).toHaveAttribute('title', '7 more')
 

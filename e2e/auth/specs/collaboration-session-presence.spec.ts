@@ -248,11 +248,11 @@ test('agent home\'s session rows and a dashboard\'s header show who is where, an
     await expect(page.getByTestId(`sidebar-members-${slug}`)).toBeVisible()
     expect(asked).toEqual({ reads: 0, reports: 0 })
 
-    // The agent's home. Its row for the session: the member wrote and nobody is in it, so nobody is faded.
+    // The agent's home. Its row for the session: the member wrote and is away.
     await page.goto(`/agents/${slug}`)
     const rowFaces = page.getByTestId(`session-participants-${sessionId}`)
     await expect(rowFaces).toHaveAttribute('title', 'Took part: Mark Member', { timeout: 20_000 })
-    expect(await stackFaces(rowFaces)).toEqual([{ name: 'Mark Member', faded: false }])
+    expect(await stackFaces(rowFaces)).toEqual([{ name: 'Mark Member', faded: true }])
     // One read for the whole list. The agent's home is not a place, so the page reports nothing.
     await expect.poll(() => asked.reads).toBe(1)
     expect(asked.reports).toBe(0)

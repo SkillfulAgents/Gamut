@@ -67,14 +67,14 @@ describe('RelatedSessions', () => {
   const drawn = (sessionId: string) => [...screen.getByTestId(`session-participants-${sessionId}`).querySelectorAll('[role="img"]')]
     .map(face => [face.getAttribute('aria-label'), face.classList.contains(AVATAR_FACE_KIND_CLASS.away)])
 
-  it('draws who wrote only when asked, in order and in full color while nobody is here, and names them', () => {
+  it('draws who wrote only when asked, in order and faded while nobody is here, and names them', () => {
     const { rerender } = render(<RelatedSessions sessions={shared} formatDate={formatDate} agentSlug="agent-a" />)
     expect(screen.queryByTestId('session-participants-a')).toBeNull()
 
     rerender(<RelatedSessions sessions={shared} formatDate={formatDate} agentSlug="agent-a" showParticipants />)
     expect(screen.getByTestId('session-participants-a')).toHaveAttribute('title', 'Took part: Ann Lee, Bob Roy')
-    // Nobody is in the session: nothing to tell apart, so nobody is faded.
-    expect(drawn('a')).toEqual([['Ann Lee', false], ['Bob Roy', false]])
+    // Nobody is in the session: everyone who wrote is away, as in the session's header.
+    expect(drawn('a')).toEqual([['Ann Lee', true], ['Bob Roy', true]])
     expect(screen.getByRole('button', { name: /Chat A.*, Took part: Ann Lee, Bob Roy/ })).toBeInTheDocument()
     expect(screen.queryByTestId('session-participants-b')).toBeNull()
   })
