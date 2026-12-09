@@ -125,9 +125,9 @@ describe('useTodoAgentSuggestion', () => {
     )
     await waitFor(() => expect(result.current.agentSlug).toBe('finance-bot'), { timeout: 2000 })
     rerender({ title: 'Reply to the Acme invoice email', enabled: false })
-    expect(result.current).toEqual({ agentSlug: null, deciding: false })
+    expect(result.current).toMatchObject({ agentSlug: null, deciding: false })
     rerender({ title: 'Acme invoice', enabled: true })
-    expect(result.current).toEqual({ agentSlug: null, deciding: false })
+    expect(result.current).toMatchObject({ agentSlug: null, deciding: false })
     expect(suggestCalls()).toHaveLength(1)
   })
 
@@ -145,7 +145,7 @@ describe('useTodoAgentSuggestion', () => {
     expect(result.current.deciding).toBe(false)
     await act(async () => answer())
     expect(suggestCalls()).toHaveLength(1)
-    expect(result.current).toEqual({ agentSlug: null, deciding: false })
+    expect(result.current).toMatchObject({ agentSlug: null, deciding: false })
   })
 })
 

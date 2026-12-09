@@ -319,13 +319,13 @@ html[data-keyboard-open] [data-composer-footer] {
   transition-duration: 120ms;
 }
 
-/* Centered on the control's 1px border. */
+/* Centered on the control's 1px border. A control with other corners than a 34px button's sets the radius. */
 .deciding-outline rect {
   x: 0.5px;
   y: 0.5px;
   width: calc(100% - 1px);
   height: calc(100% - 1px);
-  rx: 6.3px;
+  rx: var(--deciding-outline-radius, 6.3px);
   fill: none;
   stroke: hsl(var(--muted-foreground));
   stroke-width: 1.5px;

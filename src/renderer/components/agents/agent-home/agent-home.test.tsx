@@ -34,6 +34,8 @@ const mockUpdateAgentMutateAsync = vi.fn()
 const mockDeleteAgentMutate = vi.fn()
 
 // The cards read the page's search; these tests render Agent Home without a router.
+vi.mock('@renderer/hooks/use-experiment', () => ({ useExperiment: () => false }))
+vi.mock('@renderer/hooks/use-auto-model-tier', () => ({ useAutoModelTier: () => ({ tier: null, deciding: false, decide: async () => null }) }))
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@tanstack/react-router')>()),
   useRouterState: ({ select }: { select: (s: { location: { href: string } }) => unknown }) => select({ location: { href: '/agents/test-agent' } }),

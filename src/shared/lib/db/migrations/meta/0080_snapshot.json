@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "523fb838-695a-47e1-b584-0f6b5dda1bc8",
+  "id": "a0218eee-2150-4db1-9c70-37bee86deea3",
   "prevId": "545dec45-5b63-4b25-aac3-38eb34ab91e4",
   "tables": {
     "agent_acl": {
@@ -2126,140 +2126,6 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "dashboard_requests": {
-      "name": "dashboard_requests",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "agent_slug": {
-          "name": "agent_slug",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "dashboard_slug": {
-          "name": "dashboard_slug",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "requester_user_id": {
-          "name": "requester_user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "body": {
-          "name": "body",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "''"
-        },
-        "anchor": {
-          "name": "anchor",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "decided_by_user_id": {
-          "name": "decided_by_user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "decided_at": {
-          "name": "decided_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "decline_reason": {
-          "name": "decline_reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "session_id": {
-          "name": "session_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "changed": {
-          "name": "changed",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "closed_at": {
-          "name": "closed_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "dashboard_requests_dashboard_idx": {
-          "name": "dashboard_requests_dashboard_idx",
-          "columns": [
-            "agent_slug",
-            "dashboard_slug",
-            "closed_at"
-          ],
-          "isUnique": false
-        },
-        "dashboard_requests_session_idx": {
-          "name": "dashboard_requests_session_idx",
-          "columns": [
-            "agent_slug",
-            "session_id"
-          ],
-          "isUnique": true
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
     "data_migrations": {
       "name": "data_migrations",
       "columns": {
@@ -2572,6 +2438,13 @@
         },
         "dashboard_model": {
           "name": "dashboard_model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "auto_models": {
+          "name": "auto_models",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -3206,20 +3079,6 @@
         },
         "message_uuid": {
           "name": "message_uuid",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "dashboard_slug": {
-          "name": "dashboard_slug",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "dashboard_request_id": {
-          "name": "dashboard_request_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

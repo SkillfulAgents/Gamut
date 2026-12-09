@@ -241,3 +241,14 @@ it('reads the metadata itself when the caller passes none', async () => {
   expect(state.writes).toEqual([])
   expect(requireAgent).toHaveBeenCalledOnce()
 })
+
+it.each([
+  ['parallel', { webSearchProvider: 'parallel', webFetchProvider: 'parallel' }],
+  ['youcom', { webSearchProvider: 'youcom' }],
+  ['native', {}],
+] as const)('tells a new session which web tools the host serves: %s', async (webProvider, expected) => {
+  state.settings = { ...state.settings, webProvider }
+  await new Client({ agentId: 'agent' }).createSession({ initialMessage: 'hello' })
+  const { webSearchProvider, webFetchProvider } = requests[0]
+  expect({ webSearchProvider, webFetchProvider }).toEqual(expected)
+})

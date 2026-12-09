@@ -59,6 +59,8 @@ export const llmConnections = sqliteTable('llm_connections', {
   modelOverrides: text('model_overrides').notNull().default('[]'),
   browserModel: text('browser_model'),
   dashboardModel: text('dashboard_model'),
+  // JSON (storedAutoModelsSchema): the models "Auto" picks from, where they differ from the provider's defaults.
+  autoModels: text('auto_models'),
   generation: integer('generation').notNull().default(0),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),

@@ -4,7 +4,7 @@ import { getContainerModelPromptHints } from '../container/resolve-model'
 import { parseConnectionJson } from './connection-schema'
 import { getSettings, type AppSettings, type ModelSettings } from '../config/settings'
 import { getRequestUserId } from '../platform-attribution/request-context'
-import { resolveRuntimeInherit } from '../container/runtime-options'
+import { clampEffortForDisplay, clampSpeedForDisplay, resolveRuntimeInherit } from '../container/runtime-options'
 import type { AgentPreferences } from '../types/agent-preferences'
 import { getSubagentModelCatalog } from '../container/subagent-model-catalog'
 import { connectionConfigSchema, resolveSelection } from './connection-schema'
@@ -37,6 +37,11 @@ export async function resolveConnectionRuntimeInherit(
     await storedSelection(surface.model, surface.llmProviderId, current),
     await storedSelection(agent?.defaultModel, agent?.defaultLlmProviderId, current)
   )
+  if (resolved.viaAuto) {
+    const model = connectionCatalogFrom(resolved.connection, current).find(m => m.id === resolved.wireModel)
+    if (knobs.effort) knobs.effort = clampEffortForDisplay(knobs.effort, model?.supportedEfforts)
+    if (knobs.speed) knobs.speed = clampSpeedForDisplay(knobs.speed, model)
+  }
   return { ...knobs, model: resolved.model, llmProviderId: resolved.llmProviderId, wireModel: resolved.wireModel,
     // What the catalog needs, never the row: its config holds the connection's credentials.
     connection: { provider: resolved.connection.provider, modelOverrides: resolved.connection.modelOverrides } }

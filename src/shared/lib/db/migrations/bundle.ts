@@ -937,6 +937,14 @@ export const migrationBundle: readonly MigrationMeta[] = [
   },
   {
     "sql": [
+      "ALTER TABLE `llm_connections` ADD `auto_models` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1796771357607,
+    "hash": "f90ec325e6da1c7a4bbbf6f9e3585fff6abf7f8e911853de217200dc912cd442"
+  },
+  {
+    "sql": [
       "CREATE TABLE `dashboard_requests` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`agent_slug` text NOT NULL,\n\t`dashboard_slug` text NOT NULL,\n\t`kind` text NOT NULL,\n\t`requester_user_id` text,\n\t`body` text DEFAULT '' NOT NULL,\n\t`anchor` text,\n\t`status` text NOT NULL,\n\t`decided_by_user_id` text,\n\t`decided_at` integer,\n\t`decline_reason` text,\n\t`session_id` text,\n\t`changed` text,\n\t`created_at` integer NOT NULL,\n\t`closed_at` integer\n);\n",
       "\nCREATE INDEX `dashboard_requests_dashboard_idx` ON `dashboard_requests` (`agent_slug`,`dashboard_slug`,`closed_at`);",
       "\nCREATE UNIQUE INDEX `dashboard_requests_session_idx` ON `dashboard_requests` (`agent_slug`,`session_id`);",
@@ -944,7 +952,7 @@ export const migrationBundle: readonly MigrationMeta[] = [
       "\nALTER TABLE `notifications` ADD `dashboard_request_id` text;"
     ],
     "bps": true,
-    "folderMillis": 1796776630287,
+    "folderMillis": 1796838982437,
     "hash": "b4e492019a35b8b55233994791f33d849d9478a8cb7e3e5f5ce89dd34d70ef80"
   }
 ]
