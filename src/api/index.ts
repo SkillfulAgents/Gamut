@@ -2,6 +2,7 @@ import voiceTranscripts from './routes/voice-transcripts'
 import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import agents from './routes/agents'
+import agentCapabilities from './routes/agent-capabilities'
 import xAgent from './routes/x-agent'
 import xAgentChat from './routes/x-agent-chat'
 import xAgentRules from './routes/x-agent-rules'
@@ -240,6 +241,7 @@ app.get('/api/llm/anthropic-sdk.js', async (c) => {
 
 // Mount route handlers
 app.route('/api/agents', agents)
+app.route('/api/agents/:id/capabilities', agentCapabilities)
 // Signed, user-bound file URLs: the token in the path is the credential, so the
 // router has no Authenticated(); it re-checks the bound user's access itself.
 app.route('/api/signed-files', signedFiles)
