@@ -237,6 +237,17 @@ export function DashboardView({ agentSlug, dashboardSlug, openRequestId }: Dashb
     }
   }, [])
 
+  // The agent changed this dashboard while it is open: show the new page
+  // without anyone pressing Refresh. The first value is where things stood
+  // when the dashboard opened, which the frame already shows.
+  const shownChangeSignal = useRef<number | null>(null)
+  const { changeSignal } = pointing
+  useEffect(() => {
+    if (changeSignal === null) return
+    if (shownChangeSignal.current !== null && changeSignal > shownChangeSignal.current) handleRefresh()
+    shownChangeSignal.current = changeSignal
+  }, [changeSignal, handleRefresh])
+
   const handlePopOut = useCallback(() => {
     openDashboardExternal(dashboardAgentSlug, dashboardSlug, dashboard?.name)
   }, [dashboardAgentSlug, dashboardSlug, dashboard?.name])

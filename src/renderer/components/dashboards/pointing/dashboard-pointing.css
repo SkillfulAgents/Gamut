@@ -219,3 +219,28 @@
   box-shadow: 0 0 0 1px rgb(255 255 255 / 0.7), 0 0 0 2px rgb(14 165 233 / 0.7);
   pointer-events: none;
 }
+
+/* The element the agent is working on, before it says what it changed: the
+   same outline, quieter, with no tag. */
+.dashboard-point-working {
+  background: rgb(var(--point-hud) / 0.03);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.7), 0 0 0 2px rgb(var(--point-hud) / 0.45);
+}
+
+/* Finished work leaves: shown for a while to whoever has the dashboard open,
+   then gone (DASHBOARD_FINISHED_WORK_SHOWN_MS in use-seen-dashboard-work.ts
+   removes it; this only eases it out). Runs once. */
+.dashboard-point-leaving {
+  animation: dashboard-point-leave 10s linear forwards;
+}
+
+@keyframes dashboard-point-leave {
+  0%, 80% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* An open card is read, not passed over: it sits above pins and outlines. */
+.dashboard-point-changed:has(.dashboard-point-changed-card),
+.dashboard-point-card-popover {
+  z-index: 3;
+}

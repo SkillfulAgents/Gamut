@@ -220,5 +220,10 @@ test.describe('dashboard comments', () => {
     expect((await page.request.post(`/api/agents/${agentSlug}/sessions/${sessionId}/interrupt`)).ok()).toBeTruthy()
     await expect(agentAtWork).toHaveCount(0, { timeout: 15_000 })
     await expect(outline).toBeVisible()
+    // It is a notice, not a part of the dashboard: shown for a while to whoever is looking, then gone, and not shown again.
+    await expect(outline).toHaveCount(0, { timeout: 20_000 })
+    await page.reload()
+    await expect(page.frameLocator('iframe').getByTestId('emea-value')).toBeVisible({ timeout: 30_000 })
+    await expect(outline).toHaveCount(0)
   })
 })

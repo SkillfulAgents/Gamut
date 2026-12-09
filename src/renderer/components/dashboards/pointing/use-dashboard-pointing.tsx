@@ -7,6 +7,7 @@ import { DashboardCommentOverlay } from '../comments/dashboard-comment-overlay'
 import { DashboardPointingLayer } from './dashboard-pointing-layer'
 import { useDashboardRequestActions, useDashboardRequests } from './use-dashboard-requests'
 import { useDashboardRequestComposer } from './use-dashboard-request-composer'
+import { useSeenDashboardWork } from './use-seen-dashboard-work'
 
 /** Per browser, for every dashboard: it changes only what this person sees. */
 const AGENT_HIDDEN_KEY = 'gamut:dashboard-agent-hidden'
@@ -43,6 +44,12 @@ export interface DashboardPointing {
   request?: { onToggle: () => void; state: 'idle' | 'open' | 'sending'; disabled: boolean }
   /** The header's switch, offered once the agent has something on this dashboard. */
   agentOnDashboard?: { hidden: boolean; onToggle: () => void }
+  /**
+   * Rises when the agent marks a change on this dashboard and when that work
+   * ends: the page in the frame is then out of date. Null until the list has
+   * loaded, so what was already there when the dashboard opened is not news.
+   */
+  changeSignal: number | null
   /** Close the request composer: the dashboard under it changed. */
   closeRequest: () => void
   /** Over the frame, inside its positioned container. */
@@ -94,7 +101,14 @@ export function useDashboardPointing({
     else if (!composerState.sending) closeRequest()
   }, [composerState, openComposer, closeRequest])
 
-  const requests = useMemo(() => data?.requests ?? [], [data])
+  const listed = useMemo(() => data?.requests ?? [], [data])
+  // Finished work is shown to a person once and then leaves the dashboard; a
+  // request opened on purpose (from its notification) stays while it is open.
+  const alreadySeen = useSeenDashboardWork(listed, active)
+  const requests = useMemo(() => listed.filter((request) => !alreadySeen(request) || request.id === openId), [listed, alreadySeen, openId])
+  const changeSignal = data
+    ? listed.reduce((latest, request) => (request.changed ? Math.max(latest, request.changed.at, request.closedAt ?? 0) : latest), 0)
+    : null
   const agentIsHere = requests.some((request) => request.changed || (request.status === 'approved' && request.sessionId && request.anchor))
   const drawsAtAnchors = active && requests.some((request) => request.anchor || request.changed)
 
@@ -149,6 +163,7 @@ export function useDashboardPointing({
     drawsAtAnchors,
     ...(request ? { request } : {}),
     ...(agentOnDashboard ? { agentOnDashboard } : {}),
+    changeSignal,
     closeRequest,
     overlays,
   }

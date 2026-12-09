@@ -98,6 +98,17 @@ describe('the agent on the dashboard', () => {
     expect(renderPointing().result.current.agentOnDashboard).toMatchObject({ hidden: false })
   })
 
+  it('says when the page in the frame is out of date: at a new mark and when marked work ends, never for what was there on opening', () => {
+    mocks.list = undefined
+    expect(renderPointing().result.current.changeSignal).toBeNull()
+    mocks.list = list([row({ status: 'done', closedAt: 50 })])
+    expect(renderPointing().result.current.changeSignal).toBe(0)
+    mocks.list = list([row({ kind: 'mark', anchor: null, status: 'approved', sessionId: 's', changed: { selector: '#a', note: 'n', at: 100 } })])
+    expect(renderPointing().result.current.changeSignal).toBe(100)
+    mocks.list = list([row({ kind: 'mark', anchor: null, status: 'done', sessionId: 's', changed: { selector: '#a', note: 'n', at: 100 }, closedAt: 180 })])
+    expect(renderPointing().result.current.changeSignal).toBe(180)
+  })
+
   it('is hidden by the switch for this browser, and stays hidden on the next visit', () => {
     mocks.list = list([row({ status: 'approved', sessionId: 's1' })])
     const { result, rerender } = renderPointing()

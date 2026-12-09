@@ -165,7 +165,8 @@ function ChangedMark({ agent, routeAgentSlug, request, box }: {
   const { changed } = request
   return (
     <span
-      className="dashboard-point-changed"
+      // Finished work is on its way out (use-seen-dashboard-work.ts); work still going stays.
+      className={cn('dashboard-point-changed', request.status === 'done' && 'dashboard-point-leaving')}
       style={{ left: box.x - 8, top: box.y - 8, width: box.width + 16, height: box.height + 16 }}
       data-testid="dashboard-point-changed"
     >
@@ -407,7 +408,7 @@ export function DashboardPointingLayer({
           <button
             key={request.id}
             type="button"
-            className={cn('dashboard-point-pin', isOpen && 'dashboard-point-pin-open')}
+            className={cn('dashboard-point-pin', isOpen && 'dashboard-point-pin-open', request.status === 'done' && !isOpen && 'dashboard-point-leaving')}
             style={{ left: at.x, top: at.y }}
             onClick={() => onOpenRequest(isOpen ? null : request.id)}
             aria-expanded={isOpen}
@@ -421,6 +422,21 @@ export function DashboardPointingLayer({
             </span>
             {endedUnmarked(request) ? UNMARKED_BADGE : BADGE[request.status]}
           </button>
+        )
+      })}
+
+      {work.map((request) => {
+        // The element being worked on is outlined until the agent says what it changed.
+        const located = boxes.get(anchorKey(request.id))
+        if (!placeOf(request) || !located || request.changed) return null
+        const box = located.rect
+        return (
+          <span
+            key={`working:${request.id}`}
+            className="dashboard-point-changed dashboard-point-working"
+            style={{ left: box.x - 8, top: box.y - 8, width: box.width + 16, height: box.height + 16 }}
+            data-testid="dashboard-point-working"
+          />
         )
       })}
 
