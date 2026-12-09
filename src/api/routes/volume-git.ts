@@ -4,8 +4,7 @@ import { agentsWithVolume, getMounts, resolveVolume } from '@shared/lib/services
 import { agents } from '@shared/lib/agent-actor'
 import { SYSTEM_MESSAGE_PREFIX } from '@shared/lib/utils/system-message'
 import { background } from '@shared/lib/background'
-import { forgetGithubGitListing, GithubGitMountableVolume } from '@shared/lib/volumes/github-git-mountable-volume'
-import { githubDriveToken } from '@shared/lib/volumes/github-drive-token'
+import { forgetGithubGitListing } from '@shared/lib/volumes/github-git-mountable-volume'
 import { VolumeError } from '@shared/lib/volumes/volume-error'
 import type { HttpBindings } from '@hono/node-server'
 import { allowStreamingUpload } from '@shared/lib/streaming-upload-timeout'
@@ -97,7 +96,7 @@ async function checkedPush(body: ReadableStream<Uint8Array>, branch: string): Pr
 }
 
 /** Passes the reply through unchanged and calls `seen` the first time `needle` passes, even across chunks. */
-export function watchReply(body: ReadableStream<Uint8Array>, needle: string, seen: () => void): ReadableStream<Uint8Array> {
+function watchReply(body: ReadableStream<Uint8Array>, needle: string, seen: () => void): ReadableStream<Uint8Array> {
   const target = Buffer.from(needle)
   let tail: Buffer | null = Buffer.alloc(0)
   return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -120,8 +119,10 @@ async function noticePush(volumeId: string, pusher: string, branch: string): Pro
       const live = await actor.live()
       const sessionIds = new Set([...live.activeSessionIds, ...live.awaitingSessionIds])
       if (sessionIds.size === 0) return
-      const name = (await getMounts(actor.slug)).find(mount => mount.volumeId === volumeId)?.name
-      if (!name) return
+      // A read-only clone cannot pull. It moves to the branch at its next start.
+      const mount = (await getMounts(actor.slug)).find(mount => mount.volumeId === volumeId)
+      if (!mount || mount.readOnly) return
+      const { name } = mount
       // The mount name is user text: quoted, it cannot read as prompt structure.
       const content = `${SYSTEM_MESSAGE_PREFIX}Another agent pushed to the GitHub drive at ${JSON.stringify(`/mounts/${name}`)} (branch ${JSON.stringify(branch)}). Run \`git pull --rebase\` there before you change it.`
       await Promise.all([...sessionIds].map(sessionId => actor.messages.deliver({ sessionId, content, options: { shouldQuery: false } })))
@@ -140,12 +141,12 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
 
 async function forward(c: Context<Env>, volumeId: string, service: Service | null, rest: string): Promise<Response> {
   const mount = await resolveVolume(c.get('agentSlug'), volumeId)
-  if (!mount || !(mount.ops instanceof GithubGitMountableVolume)) return c.body(null, 403)
+  if (!mount?.ops.git) return c.body(null, 403)
   if (!service) return c.body(null, 404)
   // Git prints a text/plain error body as the remote's message.
   if (service === 'git-receive-pack' && mount.readOnly) return c.text('this drive is read-only', 403)
-  const { owner, repo, branch } = mount.ops.config
-  const driveId = mount.ops.volumeId
+  const { branch } = mount.ops.git
+  const driveId = mount.volumeId
 
   let body: ReadableStream<Uint8Array> | null = c.req.raw.body
   let moves = false
@@ -167,21 +168,21 @@ async function forward(c: Context<Env>, volumeId: string, service: Service | nul
     moves = checked.moves
   }
 
-  let token: string
+  let remote: { url: string; authorization: string }
   try {
-    token = await githubDriveToken(mount.ops.config)
+    remote = await mount.ops.gitRemote()
   } catch (error) {
     if (error instanceof VolumeError) return c.body(null, error.status)
     throw error
   }
-  const headers = new Headers({ Authorization: `Basic ${Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64')}` })
+  const headers = new Headers({ Authorization: remote.authorization })
   for (const name of ['accept', 'content-type', 'content-encoding', 'git-protocol']) {
     const value = c.req.header(name)
     if (value) headers.set(name, value)
   }
   let upstream: Response
   try {
-    upstream = await fetch(`https://github.com/${owner}/${repo}.git/${rest}`, {
+    upstream = await fetch(`${remote.url}/${rest}`, {
       method: c.req.method, headers, body, redirect: 'manual', signal: c.req.raw.signal,
       // A ReadableStream body is rejected by Node's fetch without this.
       ...(body ? { duplex: 'half' } : {}),

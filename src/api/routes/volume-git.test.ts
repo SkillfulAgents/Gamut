@@ -18,14 +18,15 @@ vi.mock('@shared/lib/proxy/token-store', () => ({
 }))
 
 // A test can stand in a GitHub drive; otherwise the real lookup runs.
-const mockDrive = vi.hoisted(() => ({ ops: null as unknown, readOnly: false, name: '' }))
+const mockDrive = vi.hoisted(() => ({ ops: null as unknown, readOnly: false, name: '', othersReadOnly: false }))
 vi.mock('@shared/lib/services/mount-service', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@shared/lib/services/mount-service')>()
   return {
     ...actual,
-    resolveVolume: (agentSlug: string, volumeId: string) => mockDrive.ops ? { ops: mockDrive.ops, readOnly: mockDrive.readOnly } : actual.resolveVolume(agentSlug, volumeId),
-    agentsWithVolume: async () => ['agent-a', 'agent-b'],
-    getMounts: async (slug: string) => [{ volumeId: 'drive-1', name: mockDrive.name || `${slug}-handbook` }],
+    resolveVolume: (agentSlug: string, volumeId: string) => // The URL names the mount. The drive behind it has its own id, as a global mount's does.
+    mockDrive.ops ? { ops: mockDrive.ops, readOnly: mockDrive.readOnly, volumeId: 'vol-1' } : actual.resolveVolume(agentSlug, volumeId),
+    agentsWithVolume: async (volumeId: string) => volumeId === 'vol-1' ? ['agent-a', 'agent-b'] : [],
+    getMounts: async (slug: string) => [{ volumeId: 'vol-1', name: mockDrive.name || `${slug}-handbook`, readOnly: mockDrive.othersReadOnly }],
   }
 })
 
@@ -36,7 +37,8 @@ import { addMount } from '@shared/lib/services/mount-service'
 import { forgetGithubGitListing, GithubGitMountableVolume } from '@shared/lib/volumes/github-git-mountable-volume'
 import volumeGit, { pushRefusal } from './volume-git'
 import { agents as agentCatalog } from '@shared/lib/agent-actor'
-import { agentRegistry } from '@shared/lib/agent-actor/registry'
+import { backgroundSettled } from '@shared/lib/background'
+import { viaTestTransport } from '@shared/lib/agent-actor/testing/via-test-transport'
 
 const OLD = 'a'.repeat(40)
 const NEW = 'b'.repeat(40)
@@ -92,6 +94,7 @@ describe('/api/volume-git', () => {
     mockDrive.ops = new GithubGitMountableVolume('drive-1', 'handbook', { accountId: 'acct', repoId: 1, owner: 'acme', repo: 'handbook', branch: 'main', path: 'docs', git: true })
     mockDrive.readOnly = false
     mockDrive.name = ''
+    mockDrive.othersReadOnly = false
     vi.mocked(allowStreamingUpload).mockClear()
     upstream = vi.fn(async (_url: string, init: RequestInit) => {
       const sent = init.body ? await new Response(init.body).text() : ''
@@ -221,14 +224,13 @@ describe('/api/volume-git', () => {
     beforeEach(() => {
       deliver.mockClear()
       vi.mocked(forgetGithubGitListing).mockClear()
-      getMany = vi.spyOn(agentCatalog, 'getMany')
-      for (const slug of ['agent-a', 'agent-b']) {
-        const actor = agentRegistry.get(slug)
-        const live = actor.live.bind(actor)
+      // Handed out as callers reach a real actor, through the serializing transport in the transport suite.
+      getMany = vi.spyOn(agentCatalog, 'getMany').mockImplementation(async slugs => slugs.map(slug => viaTestTransport({
+        slug,
         // A session waiting on the user mid-turn is in both lists.
-        vi.spyOn(actor, 'live').mockImplementation(async () => ({ ...await live(), activeSessionIds: [`${slug}-running`, `${slug}-asking`], awaitingSessionIds: [`${slug}-asking`, `${slug}-waiting`] }))
-        vi.spyOn(actor.messages, 'deliver').mockImplementation(deliver)
-      }
+        live: async () => ({ activeSessionIds: [`${slug}-running`, `${slug}-asking`], awaitingSessionIds: [`${slug}-asking`, `${slug}-waiting`] }),
+        messages: { deliver },
+      })) as never)
     })
     afterEach(() => vi.restoreAllMocks())
 
@@ -249,7 +251,7 @@ describe('/api/volume-git', () => {
       })
       expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'agent-b-asking' }))
       expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'agent-b-waiting' }))
-      expect(forgetGithubGitListing).toHaveBeenCalledExactlyOnceWith('drive-1')
+      expect(forgetGithubGitListing).toHaveBeenCalledExactlyOnceWith('vol-1')
     })
 
     it('quotes the mount name, so a name with a newline cannot read as a new instruction', async () => {
@@ -276,6 +278,15 @@ describe('/api/volume-git', () => {
       await new Promise(resolve => setTimeout(resolve, 20))
       expect(getMany).not.toHaveBeenCalled()
       expect(forgetGithubGitListing).not.toHaveBeenCalled()
+    })
+
+    it('tells no agent that holds the drive read-only, since its clone cannot pull', async () => {
+      mockDrive.othersReadOnly = true
+      reply(pkt('unpack ok\n') + pkt('ok refs/heads/main\n') + '0000')
+      await (await push([`${OLD} ${NEW} refs/heads/main\0report-status`])).text()
+      await backgroundSettled()
+      expect(getMany).toHaveBeenCalled()
+      expect(deliver).not.toHaveBeenCalled()
     })
 
     it("keeps the pusher's reply when telling another agent fails", async () => {

@@ -186,7 +186,7 @@ export async function resolveVolume(slug: string, mountId: string) {
   const row = await mountById(slug, mountId)
   if (!row) return null
   const ops = instantiateVolume(row, slug)
-  return ops && { ops, readOnly: row.readOnly }
+  return ops && { ops, readOnly: row.readOnly, volumeId: row.volumeId }
 }
 
 /** A person following a mount path needs direct access to the drive it resolves to. */

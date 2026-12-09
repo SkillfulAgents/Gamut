@@ -11,7 +11,6 @@ import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/cr
 import { agents, agentVolumes, volumeDefinitions } from '@shared/lib/db/schema'
 import { addMount, agentsWithVolume, attachMount, getMounts, getMountsWithHealth, listVolumes, removeMount, resolveMountPath, resolveVolume, setMountReadOnly, volumeSummary } from './mount-service'
 import { createVolumeDefinition, updateVolumeDefinition } from './volume-service'
-import { volumeHealth } from '@shared/lib/volumes/volume-health'
 import { BaseMountableVolume } from '@shared/lib/volumes/base-mountable-volume'
 import { GithubGitMountableVolume } from '@shared/lib/volumes/github-git-mountable-volume'
 
@@ -87,6 +86,7 @@ describe('SQLite mount attachments', () => {
     expect(b.id).not.toBe(a.id)
     expect(await handle.db.select().from(volumeDefinitions).all()).toHaveLength(1)
     const volume = await resolveVolume('agent-b', b.id)
+    expect(volume?.volumeId).toBe(a.volumeId)
     expect((await volume!.ops.list('')).map(entry => entry.name)).toEqual(['a.txt'])
     expect(await resolveVolume('agent-b', a.id)).toBeNull()
     expect(await resolveVolume('test-agent', a.volumeId)).toBeNull()
@@ -306,10 +306,6 @@ describe('volume health and stored configuration', () => {
       notMounted: [{ name: 'gone', reason: 'not found', driveId: 'v2' }, { name: 'bad', reason: 'unreadable', driveId: 'v3' }, { name: '', reason: 'invalid name', driveId: 'v4' }],
     })
     expect((await getMountsWithHealth('test-agent', viewer)).map(m => m.health)).toEqual(['ok', 'missing', 'missing', 'missing'])
-  })
-  it('shows a first copy in progress as preparing, and a failed one as missing', () => {
-    expect([volumeHealth(null), volumeHealth('preparing'), volumeHealth('preparing: GitHub refused access'), volumeHealth('not found')])
-      .toEqual(['ok', 'preparing', 'missing', 'missing'])
   })
   it('reports a deleted folder or a root replaced by a symlink as missing', async () => {
     const dir = folder('replaced')

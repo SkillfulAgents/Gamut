@@ -8,6 +8,7 @@ import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import type { VolumeAttention } from '@shared/lib/types/mount'
 import { BaseMountableVolume, type VolumeEntry, type VolumeFile } from './base-mountable-volume'
 import { githubBrowseSchema, githubEditsSchema, githubTreeEntrySchema, type GithubTreeEntry, type GithubVolumeConfig } from './github-schema'
+import { githubDriveToken } from './github-drive-token'
 import { githubBlob, githubBranches, githubCreateRepo, githubFolder, githubHead, githubRepo, githubRepos, githubTree, requireGithubAccount } from './github-client'
 import { volumeFolderBrowser, volumeFolderCreator } from './volume-folder-browser'
 import { volumeFolderNameSchema } from './volume-folders-schema'
@@ -72,6 +73,11 @@ export class GithubGitMountableVolume extends BaseMountableVolume<GithubVolumeCo
   override get sourceLabel(): string { return `GitHub git clone · ${this.config.owner}/${this.config.repo}@${this.config.branch}${this.config.path ? `/${this.config.path}` : ''}` }
 
   override get agentNote(): string { return GITHUB_GIT_NOTE }
+
+  override async gitRemote(): Promise<{ url: string; authorization: string }> {
+    const token = await githubDriveToken(this.config)
+    return { url: `https://github.com/${this.config.owner}/${this.config.repo}.git`, authorization: `Basic ${Buffer.from(`x-access-token:${token}`, 'utf8').toString('base64')}` }
+  }
 
   /** How many files the old copy's edits.json names as changes GitHub may lack, or null when it cannot be read. */
   private oldChanges(): number | null {

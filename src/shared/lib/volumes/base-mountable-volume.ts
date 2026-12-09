@@ -1,5 +1,6 @@
 import type { ByteRange, FileKind } from '@shared/lib/agent-actor/types'
 import type { VolumeAttention, VolumeCacheMode, VolumeType } from '@shared/lib/types/mount'
+import { VolumeError } from './volume-error'
 
 /** One entry of a volume, with what a WebDAV listing reports. `name` is '' for the volume root. */
 export interface VolumeEntry {
@@ -89,4 +90,9 @@ export abstract class BaseMountableVolume<C> {
   abstract delete(path: string): Promise<void>
   abstract mkdir(path: string): Promise<void>
   abstract move(from: string, to: string): Promise<void>
+
+  /** Where the container's git reaches the repository of a volume with `git`, and the header the host sends there. */
+  async gitRemote(): Promise<{ url: string; authorization: string }> {
+    throw new VolumeError('Not a git drive', 403)
+  }
 }
