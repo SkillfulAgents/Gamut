@@ -1516,5 +1516,23 @@ export const dashboardRequests = sqliteTable('dashboard_requests', {
   sessionIdx: uniqueIndex('dashboard_requests_session_idx').on(table.agentSlug, table.sessionId),
 }))
 
+/**
+ * How far each person has been shown a dashboard's finished work. A finished
+ * change is a notice: a person sees it once, on whichever device, and it is
+ * not drawn for them again. One row per person per dashboard: everything that
+ * finished at or before `seen_through` has been shown to them.
+ *
+ * `user_id` is plain text with no FK, as in `dashboard_requests`. Rows go with
+ * their dashboard and their agent.
+ */
+export const dashboardWorkSeen = sqliteTable('dashboard_work_seen', {
+  userId: text('user_id').notNull(),
+  agentSlug: text('agent_slug').notNull(),
+  dashboardSlug: text('dashboard_slug').notNull(),
+  seenThrough: integer('seen_through', { mode: 'timestamp_ms' }).notNull(),
+}, (table) => ({
+  pk: primaryKey({ columns: [table.agentSlug, table.dashboardSlug, table.userId] }),
+}))
+
 export type DashboardRequestRow = typeof dashboardRequests.$inferSelect
 export type NewDashboardRequestRow = typeof dashboardRequests.$inferInsert

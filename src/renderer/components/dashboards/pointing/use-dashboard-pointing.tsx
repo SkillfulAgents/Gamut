@@ -68,7 +68,7 @@ export function useDashboardPointing({
   const { isAuthMode } = useUser()
   const mayRequest = isAuthMode && !canInstruct
   const { data } = useDashboardRequests(agentSlug, dashboardSlug, active)
-  const { raise, decide, withdraw } = useDashboardRequestActions(agentSlug, dashboardSlug)
+  const { raise, decide, withdraw, markSeen } = useDashboardRequestActions(agentSlug, dashboardSlug)
   const [agentHidden, setAgentHidden] = useState(readAgentHidden)
   const [openId, setOpenId] = useState<string | null>(openRequestId ?? null)
   useEffect(() => { if (openRequestId) setOpenId(openRequestId) }, [openRequestId])
@@ -104,7 +104,8 @@ export function useDashboardPointing({
   const listed = useMemo(() => data?.requests ?? [], [data])
   // Finished work is shown to a person once and then leaves the dashboard; a
   // request opened on purpose (from its notification) stays while it is open.
-  const alreadySeen = useSeenDashboardWork(listed, active)
+  const reportSeen = markSeen.mutate
+  const alreadySeen = useSeenDashboardWork(listed, data?.seenThrough ?? 0, active && !!data, reportSeen)
   const requests = useMemo(() => listed.filter((request) => !alreadySeen(request) || request.id === openId), [listed, alreadySeen, openId])
   const changeSignal = data
     ? listed.reduce((latest, request) => (request.changed ? Math.max(latest, request.changed.at, request.closedAt ?? 0) : latest), 0)

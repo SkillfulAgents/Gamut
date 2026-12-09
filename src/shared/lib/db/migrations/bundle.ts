@@ -954,5 +954,13 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1796838982437,
     "hash": "b4e492019a35b8b55233994791f33d849d9478a8cb7e3e5f5ce89dd34d70ef80"
+  },
+  {
+    "sql": [
+      "CREATE TABLE `dashboard_work_seen` (\n\t`user_id` text NOT NULL,\n\t`agent_slug` text NOT NULL,\n\t`dashboard_slug` text NOT NULL,\n\t`seen_through` integer NOT NULL,\n\tPRIMARY KEY(`agent_slug`, `dashboard_slug`, `user_id`)\n);\n"
+    ],
+    "bps": true,
+    "folderMillis": 1796857423648,
+    "hash": "dd75702bb1e01013dcbbf8f7ec374fa90f7b4e199c56ce5fe4f581b55376f190"
   }
 ]

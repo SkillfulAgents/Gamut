@@ -159,7 +159,15 @@ export const dashboardRequestListSchema = z.object({
   requests: z.array(dashboardRequestViewSchema),
   /** The caller may approve and decline: the agent's Owner. */
   canDecide: z.boolean(),
+  /**
+   * Epoch milliseconds: finished work that ended at or before this has already
+   * been shown to the caller, on any device, and is not drawn for them again.
+   */
+  seenThrough: z.number().int().nonnegative(),
 })
+
+/** `POST …/requests/seen`: the caller has now been shown the finished work that ended at or before `through`. */
+export const markDashboardWorkSeenBodySchema = z.object({ through: z.number().int().nonnegative() })
 export type DashboardRequestList = z.infer<typeof dashboardRequestListSchema>
 
 /** The feed hint that tells open dashboards to read their requests again. */

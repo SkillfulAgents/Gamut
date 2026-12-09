@@ -70,7 +70,12 @@ export function useDashboardRequestActions(agentSlug: string, dashboardSlug: str
     mutationFn: (requestId: string) => send(`${url}/${encodeURIComponent(requestId)}/withdraw`, {}),
     onSettled,
   })
-  return { raise, decide, withdraw }
+  // The person's own bookkeeping: nothing anyone sees changes, so the list is not read again.
+  const markSeen = useMutation({
+    mutationFn: (through: number) => send(`${url}/seen`, { through }),
+    meta: { skipGlobalErrorToast: true },
+  })
+  return { raise, decide, withdraw, markSeen }
 }
 
 /**

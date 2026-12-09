@@ -112,11 +112,15 @@ request's row stays on its dashboard (409 for a mark elsewhere). The tool refuse
 
 Work in progress stays: a waiting request's pin, the agent at its element (the element is outlined
 while it works), and a mark made by a turn that is still running. Finished work is a notice: its
-outline and a done request's pin are shown for 10 seconds to a person who has the dashboard in
-front of them, fade, and are not shown to that person again (`use-seen-dashboard-work.ts`; kept
-per browser in `localStorage`, so another device shows it once more). A request opened from its
-notification stays while its card is open. A declined request stays for its requester and the
-Owner for the day the list keeps it. The server's list is unchanged: it still returns closed rows
+outline and a done request's pin are shown for 4 seconds on an open dashboard, fade, and are not
+shown to that person again, on any device. The time runs whether or not the tab is in front.
+
+How far a person has seen is kept per account in `dashboard_work_seen` (one row per person per
+dashboard: `seen_through`). The list carries it (`seenThrough`), the app hides finished rows at or
+before it, and after showing newer ones it reports them with `POST …/requests/seen`
+(`use-seen-dashboard-work.ts`). It only moves forward and never past the server's now. A request
+opened from its notification stays while its card is open. A declined request stays for its
+requester and the Owner for the day the list keeps it. The list itself still returns closed rows
 for 24 hours, so each person gets their one showing.
 
 When the agent marks a change, and when that work ends, an open dashboard reloads its frame so the

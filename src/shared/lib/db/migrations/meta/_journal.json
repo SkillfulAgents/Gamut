@@ -575,6 +575,13 @@
       "when": 1796838982437,
       "tag": "0081_dashboard_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "6",
+      "when": 1796857423648,
+      "tag": "0082_dashboard_work_seen",
+      "breakpoints": true
     }
   ]
 }

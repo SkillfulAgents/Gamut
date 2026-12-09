@@ -16,7 +16,7 @@ import type { z } from 'zod'
 import { db } from '@shared/lib/db'
 import { changesOf, insertWhere } from '@shared/lib/db/batch'
 import { inList } from '@shared/lib/db/bound-parameters'
-import { dashboardRequests, type DashboardRequestRow } from '@shared/lib/db/schema'
+import { dashboardRequests, dashboardWorkSeen, type DashboardRequestRow } from '@shared/lib/db/schema'
 import { captureException } from '@shared/lib/error-reporting'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { getUserSummaries } from '@shared/lib/services/user-profile-service'
@@ -341,7 +341,32 @@ export async function listDashboardRequests(ref: DashboardRef, viewer: { userId:
  */
 export async function deleteDashboardRequestsOfDashboard(ref: DashboardRef): Promise<void> {
   await db.delete(dashboardRequests).where(onDashboard(ref)).run()
+  await db.delete(dashboardWorkSeen).where(and(eq(dashboardWorkSeen.agentSlug, ref.agentSlug), eq(dashboardWorkSeen.dashboardSlug, ref.dashboardSlug))).run()
   publishDashboardRequestsChanged(ref)
+}
+
+function seenBy(ref: DashboardRef, userId: string): SQL {
+  return and(eq(dashboardWorkSeen.agentSlug, ref.agentSlug), eq(dashboardWorkSeen.dashboardSlug, ref.dashboardSlug), eq(dashboardWorkSeen.userId, userId))!
+}
+
+/** How far this person has been shown the dashboard's finished work (epoch ms); 0 when they have seen none. */
+export async function dashboardWorkSeenThrough(ref: DashboardRef, userId: string): Promise<number> {
+  const row = await db.select({ seenThrough: dashboardWorkSeen.seenThrough }).from(dashboardWorkSeen).where(seenBy(ref, userId)).get()
+  return row?.seenThrough.getTime() ?? 0
+}
+
+/**
+ * This person has been shown the finished work that ended at or before
+ * `through`. It only moves forward (two devices reporting at once keep the
+ * later), and never past now: a client cannot hide work that has not ended yet.
+ */
+export async function markDashboardWorkSeen(ref: DashboardRef, userId: string, through: number, now = Date.now()): Promise<void> {
+  const seenThrough = new Date(Math.min(through, now))
+  await db.insert(dashboardWorkSeen).values({ ...ref, userId, seenThrough }).onConflictDoUpdate({
+    target: [dashboardWorkSeen.agentSlug, dashboardWorkSeen.dashboardSlug, dashboardWorkSeen.userId],
+    set: { seenThrough },
+    setWhere: lt(dashboardWorkSeen.seenThrough, seenThrough),
+  }).run()
 }
 
 /** A deleted session takes its row with it: nothing could open the work it points at. */

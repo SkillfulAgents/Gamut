@@ -23,6 +23,7 @@ import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 import {
   DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON,
   decideDashboardRequestBodySchema,
+  markDashboardWorkSeenBodySchema,
   raiseDashboardRequestBodySchema,
   recordDashboardCommentBodySchema,
   type DashboardRequestList,
@@ -32,6 +33,8 @@ import {
   approveDashboardRequest,
   attachSessionToApprovedRequest,
   closeDashboardWork,
+  dashboardWorkSeenThrough,
+  markDashboardWorkSeen,
   declineDashboardRequest,
   getDashboardRequest,
   listDashboardRequests,
@@ -89,9 +92,11 @@ export function registerDashboardRequestRoutes(agents: Hono, { startSession }: D
       if (await returnStalledApprovalsToPending(ref)) publishDashboardRequestsChanged(ref)
 
       const canDecide = getAuthorizedAgentRole(c) === 'owner'
+      const userId = getCurrentUserId(c)
       const list: DashboardRequestList = {
-        requests: await listDashboardRequests(ref, { userId: getCurrentUserId(c), canDecide }),
+        requests: await listDashboardRequests(ref, { userId, canDecide }),
         canDecide,
+        seenThrough: await dashboardWorkSeenThrough(ref, userId),
       }
       return c.json(list)
     } catch (error) {
@@ -132,6 +137,22 @@ export function registerDashboardRequestRoutes(agents: Hono, { startSession }: D
       return c.json({ status: 'approved' }, 201)
     } catch (error) {
       reportDashboardRequestError(error, 'raise', ref)
+      return c.json({ error: 'Failed to save' }, 500)
+    }
+  })
+
+  // The caller has been shown this dashboard's finished work: it is theirs
+  // alone, so it tells nobody and changes nothing anyone else sees.
+  agents.post('/:id/dashboards/:dashboardSlug/requests/seen', AgentRead(), async (c) => {
+    const ref = dashboardRef(c)
+    if (!ref) return c.json({ error: 'Invalid dashboard' }, 400)
+    const body = markDashboardWorkSeenBodySchema.safeParse(await c.req.json().catch(() => null))
+    if (!body.success) return c.json({ error: 'Invalid request' }, 400)
+    try {
+      await markDashboardWorkSeen(ref, getCurrentUserId(c), body.data.through)
+      return c.body(null, 204)
+    } catch (error) {
+      reportDashboardRequestError(error, 'seen', ref)
       return c.json({ error: 'Failed to save' }, 500)
     }
   })

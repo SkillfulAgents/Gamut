@@ -422,6 +422,18 @@ describe('reading', () => {
     expect((await testDb.select().from(schema.dashboardRequests).all())[0]).toMatchObject({ id, status: 'withdrawn' })
   })
 
+  it('remembers per account how far a person has seen, and tells nobody', async () => {
+    expect(await (await call('GET', BASE, 'viewer')).json()).toMatchObject({ seenThrough: 0 })
+    const through = Date.now() - 1000
+    mocks.published.length = 0
+    expect((await call('POST', `${BASE}/seen`, 'viewer', { through })).status).toBe(204)
+    expect(await (await call('GET', BASE, 'viewer')).json()).toMatchObject({ seenThrough: through })
+    expect(await (await call('GET', BASE, 'viewer2')).json()).toMatchObject({ seenThrough: 0 })
+    expect(mocks.published).toEqual([])
+    expect((await call('POST', `${BASE}/seen`, 'viewer', { through: 'yesterday' })).status).toBe(400)
+    expect((await call('POST', `${BASE}/seen`, 'outsider', { through })).status).toBe(403)
+  })
+
   it('keeps a request whose notification failed, and reports the failure with the agent and dashboard and none of the request\'s words', async () => {
     mocks.failNotifying.on = true
     const res = await call('POST', BASE, 'viewer', { anchor: ANCHOR, body: SECRET_TEXT })

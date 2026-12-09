@@ -11,63 +11,69 @@ function row(overrides: Partial<DashboardRequestView>): DashboardRequestView {
   }
 }
 
-function setTabVisible(visible: boolean) {
-  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (visible ? 'visible' : 'hidden') })
-  act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-}
-
-beforeEach(() => {
-  vi.useFakeTimers()
-  window.localStorage.clear()
-  setTabVisible(true)
-})
+beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
 describe('useSeenDashboardWork', () => {
-  it('shows finished work once: for a while to the person looking, then never again in this browser', () => {
+  it('shows finished work for a few seconds, then hides it and tells the server how far this person has seen', () => {
     const done = row({})
-    const { result, unmount } = renderHook(() => useSeenDashboardWork([done], true))
+    const onSeen = vi.fn()
+    const { result } = renderHook(() => useSeenDashboardWork([done], 0, true, onSeen))
     expect(result.current(done)).toBe(false)
     act(() => { vi.advanceTimersByTime(DASHBOARD_FINISHED_WORK_SHOWN_MS - 1) })
     expect(result.current(done)).toBe(false)
+    expect(onSeen).not.toHaveBeenCalled()
     act(() => { vi.advanceTimersByTime(1) })
     expect(result.current(done)).toBe(true)
-    unmount()
-    // A later visit: it was shown, and is not shown again.
-    expect(renderHook(() => useSeenDashboardWork([done], true)).result.current(done)).toBe(true)
+    expect(onSeen).toHaveBeenCalledExactlyOnceWith(200)
+  })
+
+  it('does not show what the account has already seen, on this device or another', () => {
+    const done = row({})
+    const onSeen = vi.fn()
+    const { result } = renderHook(() => useSeenDashboardWork([done], 200, true, onSeen))
+    expect(result.current(done)).toBe(true)
+    act(() => { vi.advanceTimersByTime(DASHBOARD_FINISHED_WORK_SHOWN_MS * 2) })
+    expect(onSeen).not.toHaveBeenCalled()
   })
 
   it('never counts work that is waiting or still going', () => {
     const rows = [row({ id: 'p', kind: 'request', status: 'pending', changed: null, closedAt: null }), row({ id: 'w', status: 'approved', closedAt: null })]
-    const { result } = renderHook(() => useSeenDashboardWork(rows, true))
+    const onSeen = vi.fn()
+    const { result } = renderHook(() => useSeenDashboardWork(rows, 0, true, onSeen))
     act(() => { vi.advanceTimersByTime(DASHBOARD_FINISHED_WORK_SHOWN_MS * 3) })
     expect(rows.map(result.current)).toEqual([false, false])
+    expect(onSeen).not.toHaveBeenCalled()
   })
 
   it('shows the same row again when the agent marks another change on it', () => {
     const first = row({})
-    const { result, rerender } = renderHook(({ rows }) => useSeenDashboardWork(rows, true), { initialProps: { rows: [first] } })
+    const onSeen = vi.fn()
+    const { result, rerender } = renderHook(({ rows }) => useSeenDashboardWork(rows, 0, true, onSeen), { initialProps: { rows: [first] } })
     act(() => { vi.advanceTimersByTime(DASHBOARD_FINISHED_WORK_SHOWN_MS) })
     expect(result.current(first)).toBe(true)
     const again = row({ changed: { selector: '#chart', note: 'more', at: 300 }, closedAt: 400 })
     rerender({ rows: [again] })
     expect(result.current(again)).toBe(false)
+    act(() => { vi.advanceTimersByTime(DASHBOARD_FINISHED_WORK_SHOWN_MS) })
+    expect(onSeen).toHaveBeenLastCalledWith(400)
   })
 
-  it('does not run its time while the dashboard is not in front of the person', () => {
-    const done = row({})
-    const { result, rerender } = renderHook(({ watching }) => useSeenDashboardWork([done], watching), { initialProps: { watching: false } })
+  it('waits for the dashboard to be open, and gives work that ends meanwhile its full time', () => {
+    const first = row({})
+    const onSeen = vi.fn()
+    const { result, rerender } = renderHook(({ rows, open }) => useSeenDashboardWork(rows, 0, open, onSeen), { initialProps: { rows: [first], open: false } })
     act(() => { vi.advanceTimersByTime(DASHBOARD_FINISHED_WORK_SHOWN_MS * 2) })
-    expect(result.current(done)).toBe(false)
+    expect(result.current(first)).toBe(false)
 
-    rerender({ watching: true })
+    rerender({ rows: [first], open: true })
     act(() => { vi.advanceTimersByTime(DASHBOARD_FINISHED_WORK_SHOWN_MS / 2) })
-    // The tab goes to the background part way: the time starts over when it comes back.
-    setTabVisible(false)
-    act(() => { vi.advanceTimersByTime(DASHBOARD_FINISHED_WORK_SHOWN_MS) })
-    expect(result.current(done)).toBe(false)
-    setTabVisible(true)
-    act(() => { vi.advanceTimersByTime(DASHBOARD_FINISHED_WORK_SHOWN_MS) })
-    expect(result.current(done)).toBe(true)
+    const second = row({ id: 'r2', changed: { selector: '#b', note: 'n', at: 500 }, closedAt: 600 })
+    rerender({ rows: [first, second], open: true })
+    act(() => { vi.advanceTimersByTime(DASHBOARD_FINISHED_WORK_SHOWN_MS - 1) })
+    expect(result.current(second)).toBe(false)
+    act(() => { vi.advanceTimersByTime(1) })
+    expect([first, second].map(result.current)).toEqual([true, true])
+    expect(onSeen).toHaveBeenCalledExactlyOnceWith(600)
   })
 })

@@ -227,16 +227,35 @@
   box-shadow: 0 0 0 1px rgb(255 255 255 / 0.7), 0 0 0 2px rgb(var(--point-hud) / 0.45);
 }
 
-/* Finished work leaves: shown for a while to whoever has the dashboard open,
-   then gone (DASHBOARD_FINISHED_WORK_SHOWN_MS in use-seen-dashboard-work.ts
-   removes it; this only eases it out). Runs once. */
+/* Finished work leaves: shown for a few seconds on an open dashboard, then gone
+   (DASHBOARD_FINISHED_WORK_SHOWN_MS in use-seen-dashboard-work.ts removes it;
+   this eases it out over the last third). It holds, then lets go slowly at
+   first and settles, the way a highlight dims: the outline loosens a little as
+   it goes so it reads as leaving, not as being switched off. Runs once. */
 .dashboard-point-leaving {
-  animation: dashboard-point-leave 10s linear forwards;
+  animation: dashboard-point-leave 4s both;
 }
 
 @keyframes dashboard-point-leave {
-  0%, 80% { opacity: 1; }
-  100% { opacity: 0; }
+  0%, 62% {
+    opacity: 1;
+    /* `scale`, not `transform`: a pin is already placed with a transform. */
+    scale: 1;
+    filter: blur(0);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  100% {
+    opacity: 0;
+    scale: 1.012;
+    filter: blur(1.5px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @keyframes dashboard-point-leave {
+    0%, 62% { opacity: 1; }
+    100% { opacity: 0; }
+  }
 }
 
 /* An open card is read, not passed over: it sits above pins and outlines. */

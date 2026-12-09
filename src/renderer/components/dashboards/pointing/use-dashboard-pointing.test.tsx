@@ -22,6 +22,7 @@ vi.mock('./use-dashboard-requests', () => ({
     raise: { mutateAsync: mocks.raise },
     decide: { mutate: mocks.decide, isPending: false, error: null },
     withdraw: { mutate: mocks.withdraw, isPending: false, error: null },
+    markSeen: { mutate: vi.fn() },
   }),
 }))
 vi.mock('./dashboard-pointing-layer', () => ({ DashboardPointingLayer: () => null }))
@@ -37,7 +38,7 @@ function row(overrides: Partial<DashboardRequestView>): DashboardRequestView {
     declineReason: null, sessionId: null, changed: null, createdAt: 0, closedAt: null, ...overrides,
   }
 }
-const list = (requests: DashboardRequestView[]): DashboardRequestList => ({ requests, canDecide: false })
+const list = (requests: DashboardRequestView[]): DashboardRequestList => ({ requests, canDecide: false, seenThrough: 0 })
 
 const frameRef = { current: null }
 const agent = { slug: 'agent-a', name: 'Revenue Analyst', avatar: undefined }

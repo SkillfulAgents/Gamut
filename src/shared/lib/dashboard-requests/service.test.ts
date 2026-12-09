@@ -356,6 +356,30 @@ describe('deleting a dashboard', () => {
   })
 })
 
+describe('what a person has been shown', () => {
+  it('is kept per person and dashboard, only moves forward, and never passes now', async () => {
+    const { dashboardWorkSeenThrough, markDashboardWorkSeen } = await import('./service')
+    expect(await dashboardWorkSeenThrough(REF, 'nora')).toBe(0)
+    await markDashboardWorkSeen(REF, 'nora', T0 + 50, T0 + 100)
+    expect(await dashboardWorkSeenThrough(REF, 'nora')).toBe(T0 + 50)
+    // Another device reporting less does not take it back.
+    await markDashboardWorkSeen(REF, 'nora', T0 + 10, T0 + 100)
+    expect(await dashboardWorkSeenThrough(REF, 'nora')).toBe(T0 + 50)
+    // A client cannot mark seen what has not ended yet.
+    await markDashboardWorkSeen(REF, 'nora', T0 + 9_999_999, T0 + 100)
+    expect(await dashboardWorkSeenThrough(REF, 'nora')).toBe(T0 + 100)
+    expect(await dashboardWorkSeenThrough(REF, 'vic')).toBe(0)
+    expect(await dashboardWorkSeenThrough({ agentSlug: 'agent-a', dashboardSlug: 'other' }, 'nora')).toBe(0)
+  })
+
+  it('goes with its dashboard', async () => {
+    const { dashboardWorkSeenThrough, deleteDashboardRequestsOfDashboard, markDashboardWorkSeen } = await import('./service')
+    await markDashboardWorkSeen(REF, 'nora', T0, T0)
+    await deleteDashboardRequestsOfDashboard(REF)
+    expect(await dashboardWorkSeenThrough(REF, 'nora')).toBe(0)
+  })
+})
+
 describe('deleting a session', () => {
   it('removes its row, tells its dashboard, and leaves other sessions and agents alone', async () => {
     await recordDashboardComment({ ...REF, userId: 'maya', anchor: ANCHOR, sessionId: 'gone', now: T0 })
