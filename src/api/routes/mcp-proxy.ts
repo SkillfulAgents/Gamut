@@ -314,7 +314,7 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
     try {
       jsonRpc = JSON.parse(new TextDecoder().decode(bodyBuffer))
     } catch {
-      // Not JSON — keep the HTTP path
+      // Not JSON: refused below, unless the body is empty (DELETE).
     }
     if (Array.isArray(jsonRpc)) {
       return refuseRequest('batch_not_supported',
@@ -341,9 +341,10 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
           mcpMethodInfo = `tools/call: ${toolName}`
         }
       }
-    } else if (jsonRpc !== undefined) {
+    } else if (bodyBuffer.byteLength > 0) {
       return refuseRequest('invalid_message',
-        'The request body is not a JSON-RPC message, so it was not forwarded. Send one JSON-RPC message per request.')
+        'The request body is not a JSON-RPC message in standard UTF-8 JSON, so it was not forwarded. '
+        + 'Send one JSON-RPC message per request.')
     }
   }
 

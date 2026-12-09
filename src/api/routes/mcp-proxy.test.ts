@@ -1334,17 +1334,8 @@ describe('mcp-proxy route', () => {
       expect(entry.requestPath).toBe('tools/call')
     })
 
-    it('does not crash on non-JSON body', async () => {
+    it('refuses a non-JSON body', async () => {
       setupSuccessPath()
-
-      await makeRequest('/api/mcp-proxy/my-agent/mcp-1/upload', {
-        method: 'POST',
-        headers: {
-          Authorization: 'Bearer synth_valid',
-          'Content-Type': 'text/plain',
-        },
-        body: 'this is not json',
-      })
 
       const res = await makeRequest('/api/mcp-proxy/my-agent/mcp-1/upload', {
         method: 'POST',
@@ -1355,8 +1346,9 @@ describe('mcp-proxy route', () => {
         body: 'this is not json',
       })
 
-      // Should still succeed (the proxy request itself goes through)
-      expect(res.status).toBe(200)
+      expect(res.status).toBe(400)
+      expect(await res.json()).toMatchObject({ error: 'invalid_message' })
+      expect(mockFetch).not.toHaveBeenCalled()
     })
 
     it('does not crash on empty body', async () => {
@@ -1374,7 +1366,7 @@ describe('mcp-proxy route', () => {
       expect(res.status).toBe(200)
     })
 
-    it('does not crash on malformed JSON body', async () => {
+    it('refuses a malformed JSON body', async () => {
       setupSuccessPath()
 
       const res = await makeRequest('/api/mcp-proxy/my-agent/mcp-1/rpc', {
@@ -1386,7 +1378,9 @@ describe('mcp-proxy route', () => {
         body: '{"method": "incomplete...',
       })
 
-      expect(res.status).toBe(200)
+      expect(res.status).toBe(400)
+      expect(await res.json()).toMatchObject({ error: 'invalid_message' })
+      expect(mockFetch).not.toHaveBeenCalled()
     })
 
     it('uses HTTP path as mcpMethodInfo for GET requests (no body parsing)', async () => {
@@ -2324,6 +2318,8 @@ describe('mcp-proxy route', () => {
       it.each([
         ['compressed', { 'Content-Encoding': 'gzip' }, () => gzipSync(JSON.stringify(toolCall))],
         ['in another charset', { 'Content-Type': 'application/json; charset=utf-16le' }, () => Buffer.from(JSON.stringify(toolCall), 'utf16le')],
+        ['in another encoding without a charset', {}, () => Buffer.from(JSON.stringify(toolCall), 'utf16le')],
+        ['not standard JSON', {}, () => JSON.stringify(toolCall).replace('"arguments":{}', '"arguments":{"count":NaN}')],
         ['a JSON string', {}, () => JSON.stringify(JSON.stringify(toolCall))],
         ['null', {}, () => 'null'],
         ['a message whose method is not a string', {}, () => JSON.stringify({ ...toolCall, method: ['tools/call'] })],
@@ -2362,6 +2358,8 @@ describe('mcp-proxy route', () => {
         ['a client result', JSON.stringify(clientResponse), {}],
         ['a client error', JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'Method not found' } }), {}],
         ['a declared UTF-8 body', JSON.stringify(clientResponse), { 'Content-Type': 'application/json; charset="UTF-8"', 'Content-Encoding': 'identity' }],
+        // Re-serializing the parsed message would round this integer.
+        ['an integer above 2^53', '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"id":9007199254740993}}}', {}],
       ])('forwards %s unchanged', async (_label, body, headers) => {
         setupPolicy('allow')
         const res = await send('', body, headers as Record<string, string>)
