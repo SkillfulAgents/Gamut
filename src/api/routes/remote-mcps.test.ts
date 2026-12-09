@@ -610,7 +610,117 @@ describe('discoverTools (via POST /)', () => {
     const body = await res.json()
     expect(body.server.tools).toEqual([])
   })
+
+  it('lists tools in the 2026-07-28 form when the server rejects initialize but supports it', async () => {
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 1,
+      error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2026-07-28'] } },
+    }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2026-07-28'], capabilities: { tools: {} } },
+    }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 2, result: { tools: [{ name: 'search_products', description: 'Search products' }] },
+    }))
+    mockInsertValues.mockResolvedValue(undefined)
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([{ id: 'mcp-shop', name: 'Shop', url: 'https://mcp.example.com', toolsJson: '[]' }])
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Shop', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(201)
+    expect(mockFetch).toHaveBeenCalledTimes(3)
+    const [probeCall, toolsCall] = [mockFetch.mock.calls[1], mockFetch.mock.calls[2]]
+    expect(new Headers(probeCall[1].headers).get('Mcp-Method')).toBe('server/discover')
+    expect(new Headers(toolsCall[1].headers).get('Mcp-Method')).toBe('tools/list')
+    expect(new Headers(toolsCall[1].headers).get('MCP-Protocol-Version')).toBe('2026-07-28')
+    const toolsBody = JSON.parse(toolsCall[1].body)
+    expect(toolsBody.method).toBe('tools/list')
+    expect(toolsBody.params._meta['io.modelcontextprotocol/protocolVersion']).toBe('2026-07-28')
+    expect(JSON.parse(mockInsertValues.mock.calls[0][0].toolsJson)).toEqual([
+      { name: 'search_products', description: 'Search products' },
+    ])
+  })
+
+  it('returns 502 with the initialize error when the server rejects initialize and server/discover', async () => {
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 1, error: { code: -32022, message: 'Unsupported protocol version' },
+    }))
+    mockFetch.mockResolvedValueOnce(new Response('Bad Request', { status: 400 }))
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Broken MCP', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(502)
+    expect((await res.json()).error).toContain('Unsupported protocol version')
+    expect(mockInsertValues).not.toHaveBeenCalled()
+  })
+
+  it('returns 502 when tools/list answers with a JSON-RPC error', async () => {
+    mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 1, result: {} }))
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 200 }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 2, error: { code: -32020, message: 'missing required Mcp-Method header' },
+    }))
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Broken MCP', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(502)
+    expect((await res.json()).error).toContain('missing required Mcp-Method header')
+    expect(mockInsertValues).not.toHaveBeenCalled()
+  })
 })
+
+describe('POST /:id/test-connection', () => {
+  let app: ReturnType<typeof createApp>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    app = createApp()
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([{ id: 'mcp-1', url: 'https://mcp.example.com', accessToken: null }])
+    mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) })
+  })
+
+  it('fails when tools/list answers with a JSON-RPC error', async () => {
+    mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 1, result: {} }))
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 200 }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 2, error: { code: -32020, message: 'missing required Mcp-Method header' },
+    }))
+
+    const res = await app.request('http://localhost/api/remote-mcps/mcp-1/test-connection', { method: 'POST' })
+
+    expect(await res.json()).toMatchObject({ success: false, error: expect.stringContaining('Mcp-Method') })
+    expect(mockSet).toHaveBeenCalledWith(expect.objectContaining({ status: 'error' }))
+  })
+
+  it('marks the server auth_required on 401', async () => {
+    mockFetch.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+
+    const res = await app.request('http://localhost/api/remote-mcps/mcp-1/test-connection', { method: 'POST' })
+
+    expect(await res.json()).toMatchObject({ success: false, needsAuth: true })
+    expect(mockSet).toHaveBeenCalledWith(expect.objectContaining({ status: 'auth_required' }))
+  })
+})
+
+function rpcResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+}
 
 // ---------------------------------------------------------------------------
 // Token stripping from GET responses
