@@ -115,10 +115,14 @@ describe('skillset install', () => {
       // realpath and the handle's reads. The 82 handle.read are the same
       // bytes as before: a read stream over a path was counted once and not
       // delayed, a read stream over a handle is counted and delayed per read.
-      totalOps: instructionsFile === 'AGENTS.md' ? 297 : 306,
-      // Recorded 1240–1290 ms; ~2× that, as the home profiles are budgeted,
-      // so runner load cannot trip it while a serialised copy path still
-      // would. Most of the rise from 950 is those reads now being delayed.
+      // A file copied or written into the workspace is placed by where its
+      // directory really is: one more realpath for each.
+      totalOps: instructionsFile === 'AGENTS.md' ? 364 : 380,
+      // Recorded 0.9–1.0 s on the CI runner before a file written into the
+      // workspace paid that realpath, and about a quarter more with it on a
+      // local container; ~2× that, as the home profiles are budgeted, so
+      // runner load cannot trip it while a serialised copy path still would.
+      // Most of the rise from 950 is the reads above now being delayed.
       wallMs: 2500,
     })
   })

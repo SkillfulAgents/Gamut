@@ -7774,8 +7774,8 @@ agents.get('/:id/artifacts/:artifactSlug/screenshot.png', AgentRead(), async (c)
   }
 
   try {
-    // Read as named, the way the plain read did; a real-location check for
-    // dashboard files is part of the containment work tracked separately.
+    // Read as named: the actor's read checks where the path really leads,
+    // and a screenshot that leads out of the workspace reads as absent.
     const png = await getResolvedAgent(c).files.getDoc(screenshotPath)
     if (png === null) {
       return c.json({ error: 'No screenshot available' }, 404)

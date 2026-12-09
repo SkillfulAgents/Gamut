@@ -39,9 +39,9 @@ export function widgetSnapshotPngPath(
  * points at, under the caller's permission to read their own agent. This is
  * the check the widget reads always made, anchored on the workspace (which
  * the agent cannot swap from inside the container, so a swapped `artifacts`
- * is caught too), now asked of the actor. The dashboard listing and the
- * dashboard screenshot read as named, as they always did; extending the
- * check to them is part of the containment work tracked separately.
+ * is caught too), now asked of the actor. Every read of the actor makes the
+ * same check now, the dashboard listing and screenshot included; this one
+ * stays for the callers that need the real path itself.
  */
 export async function containedArtifactPath(agentSlug: string, workspacePath: string | null): Promise<string | null> {
   return containedPathIn((await agents.require(agentSlug)).files, workspacePath)

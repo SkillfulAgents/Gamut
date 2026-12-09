@@ -140,6 +140,27 @@ function answerStatForPaths(entries: Record<string, 'file' | 'directory'>) {
     return { isDirectory: () => kind === 'directory', isFile: () => kind === 'file', size: 0, mtimeMs: 0 }
   })
 }
+/**
+ * Folders under `prefix` do not exist until mkdir makes them: realpath, which
+ * a write asks where its folder really is, reports them missing before that
+ * and present after. The implementations survive vi.clearAllMocks, so a test
+ * that calls this resets both mocks when it finishes.
+ */
+function foldersAppearWhenMade(prefix: string) {
+  const made = new Set<string>()
+  mockFsRealpath.mockImplementation(async (value: unknown) => {
+    const p = String(value)
+    if (p.startsWith(prefix) && !made.has(p)) throw enoent()
+    return value
+  })
+  mockFsMkdir.mockImplementation(async (value: unknown) => {
+    for (let dir = String(value); dir.startsWith(prefix); dir = dir.slice(0, dir.lastIndexOf('/'))) made.add(dir)
+  })
+  onTestFinished(() => {
+    mockFsRealpath.mockReset()
+    mockFsMkdir.mockReset()
+  })
+}
 /** The bytes fs.readFile hands back for a JSON document. */
 const jsonDoc = (value: unknown) => Buffer.from(JSON.stringify(value))
 
@@ -4670,9 +4691,9 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
   })
 
   it('uploads file with relativePath preserving directory structure', async () => {
-    // The nested folders do not exist yet: the write's first attempt finds
-    // them missing, creates them, and writes again.
-    vi.mocked(writeFileAtomicStream).mockRejectedValueOnce(enoent())
+    // The nested folders do not exist yet: the write finds them missing and
+    // creates them before it writes.
+    foldersAppearWhenMade('/mock/workspace/uploads/')
     {
       const formData = new FormData()
       formData.append('file', new File(['hello'], 'test.txt', { type: 'text/plain' }))
@@ -4987,6 +5008,7 @@ describe('folder upload — POST /:id/upload-folder', () => {
       .mockResolvedValueOnce([dirent('README.md', 'file'), dirent('src', 'directory'), dirent('linked', 'symlink')])
       .mockResolvedValueOnce([dirent('index.ts', 'file')])
     mockFsCopyFile.mockResolvedValue(undefined)
+    foldersAppearWhenMade('/mock/workspace/uploads/')
 
     const res = await postJson(app, '/api/agents/test-agent/upload-folder', {
       sourcePath: '/Users/joe/Desktop/my-project',

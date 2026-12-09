@@ -16,9 +16,10 @@ import { defineHomeScenarios } from './home-scenarios'
 // critical path: the agent list, artifact lookups and per-request DB reads
 // overlap.
 defineHomeScenarios('big', {
-  // The actor's file operations cost exactly what the plain reads they
-  // replace cost: an existence probe is a stat where it used to be an access
-  // call, and nothing is added. The agent listing itself reads no workspace:
+  // The actor's file operations check where a path really leads before they
+  // answer: a stat or a listing is a realpath and the call itself, a
+  // document read is an open, a realpath of the open file and the read. That
+  // check is about half of these counts. The agent listing itself reads no workspace:
   // which agents exist and what they are called comes from the `agents`
   // table. The AGENTS.md read, the agents-directory listing and its
   // existence probe the listing used to pay are gone (3 ops here), and
@@ -26,10 +27,10 @@ defineHomeScenarios('big', {
   // directory (1 op). These counts were re-pinned when that landed; a
   // return to the old counts is a regression.
   // +1 readFile per agent on its actor's first use: a session-metadata.json still in the workspace is taken in.
-  agentsRestarted: { totalOps: 26, ops: { stat: 7, readdir: 2 }, wallMs: 170 },
-  agentsWarm: { totalOps: 22, ops: { stat: 7, readdir: 1 }, wallMs: 170 },
-  homeRestarted: { totalOps: 36, ops: { stat: 9, readdir: 2 }, wallMs: 300 },
-  homeWarm: { totalOps: 32, ops: { stat: 8, readdir: 1 }, wallMs: 280 },
-  sessionsPage: { totalOps: 2, ops: { stat: 1 }, wallMs: 100 },
+  agentsRestarted: { totalOps: 26, ops: { stat: 7, readdir: 2, realpath: 13, open: 4 }, wallMs: 170 },
+  agentsWarm: { totalOps: 22, ops: { stat: 7, readdir: 1, realpath: 11, open: 3 }, wallMs: 170 },
+  homeRestarted: { totalOps: 36, ops: { stat: 9, readdir: 2, realpath: 16, open: 6 }, wallMs: 300 },
+  homeWarm: { totalOps: 32, ops: { stat: 8, readdir: 1, realpath: 14, open: 5 }, wallMs: 280 },
+  sessionsPage: { totalOps: 2, ops: { stat: 1, realpath: 1, open: 0 }, wallMs: 100 },
   sessionsNotable: { totalOps: 0, ops: { stat: 0 }, wallMs: 40 },
 })

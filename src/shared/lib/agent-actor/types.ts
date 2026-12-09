@@ -1086,8 +1086,12 @@ export interface StoreConfigOps extends ConfigOps {
  * leave the workspace (`..`, an absolute path) throws `WorkspaceFileError`
  * and touches nothing. A link is followed only while it stays inside the
  * workspace. One that leads out is never read: absent to `list`, `stat` and
- * `getDoc`, `outside-workspace` to `read` and `readSized`. `resolve` tells a
- * caller where a path really leads. Symbolic links are never listed.
+ * `getDoc`, `outside-workspace` to `read` and `readSized`. A write, append,
+ * mkdir or delete below a directory that leads out is `outside-workspace`
+ * too; a link at the file's own name is replaced or removed, not written or
+ * deleted through. `confined` on a write or delete asks for stricter checks
+ * on top. `resolve` tells a caller where a path really leads. Symbolic links
+ * are never listed.
  */
 export interface FileOps {
   /** Immediate children of a directory (`''` is the root). Absent → `not-found`; a file → `not-a-directory`. */

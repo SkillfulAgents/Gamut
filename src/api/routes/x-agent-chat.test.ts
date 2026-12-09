@@ -130,10 +130,35 @@ vi.mock('@shared/lib/error-reporting', () => ({
 const mockExistsSync = vi.fn()
 const mockAppendFile = vi.fn()
 
+// The agent's file operations append to the file they opened. An open answers
+// with a handle whose appendFile is the tests' mock, named by the path opened,
+// and the name Linux gives an open file resolves to where that file is.
+const openedPaths = new Map<number, string>()
+let nextOpenedFd = 100
+const plainFile = { isFile: () => true, isDirectory: () => false, size: 0 }
+
 vi.mock('fs', () => ({
   existsSync: (...args: unknown[]) => mockExistsSync(...args),
+  constants: {},
   promises: {
     appendFile: (...args: unknown[]) => mockAppendFile(...args),
+    realpath: async (file: string) => {
+      const fd = /^\/proc\/self\/fd\/(\d+)$/.exec(file)?.[1]
+      return fd === undefined ? file : openedPaths.get(Number(fd)) ?? file
+    },
+    stat: async () => plainFile,
+    open: async (file: string) => {
+      const fd = nextOpenedFd++
+      openedPaths.set(fd, file)
+      return {
+        fd,
+        stat: async () => plainFile,
+        appendFile: (data: unknown) => mockAppendFile(file, data),
+        close: async () => {
+          openedPaths.delete(fd)
+        },
+      }
+    },
     mkdir: vi.fn(),
     // No session metadata yet: the delivery reads none.
     readFile: vi.fn(async () => {

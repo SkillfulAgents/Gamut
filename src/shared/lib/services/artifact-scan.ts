@@ -210,8 +210,8 @@ export async function scanArtifactsIn(
   files: ArtifactFiles,
   opts: { includeWidgets: boolean; agentSlug: string },
 ): Promise<ArtifactListing> {
-  // The directory as named, the way the plain listing read it; checking where
-  // it really leads is part of the containment work tracked separately.
+  // The directory as named: the listing checks where it really leads, and
+  // one that leads out of the workspace lists as absent.
   let entries: FileEntry[]
   try {
     entries = await files.list(ARTIFACTS_DIRNAME)

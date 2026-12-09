@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -503,6 +504,35 @@ describe('LocalFileOps — reads stay inside the workspace', () => {
     expect(await codeOf(files.getDoc('self'))).toBe('not-a-file')
   })
 
+  it('list tells a missing folder from a file where a folder of the path should be', async () => {
+    expect(await codeOf(files.list('never-made'))).toBe('not-found')
+    expect(await codeOf(files.list('real/x.txt'))).toBe('not-a-directory')
+    expect(await codeOf(files.list('real/x.txt/sub'))).toBe('not-a-directory')
+  })
+
+  // Linux places an opened file through /proc. Without it nothing can be
+  // placed, and a read that answered "missing" would make every workspace
+  // look empty with no sign of why.
+  it.runIf(process.platform === 'linux')('fails loudly, not as a missing file, when /proc cannot say where an opened file is', async () => {
+    const realpath = fs.promises.realpath
+    const stat = fs.promises.stat
+    const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    vi.spyOn(fs.promises, 'realpath').mockImplementation((async (...args: Parameters<typeof realpath>) => {
+      if (String(args[0]).startsWith('/proc/self/fd/')) throw enoent()
+      return realpath(...args)
+    }) as typeof realpath)
+
+    // /proc is there: the file was removed after it was opened, and reads as absent.
+    expect(await files.getDoc('real/x.txt')).toBeNull()
+
+    vi.spyOn(fs.promises, 'stat').mockImplementation((async (...args: Parameters<typeof stat>) => {
+      if (String(args[0]) === '/proc/self/fd') throw enoent()
+      return stat(...args)
+    }) as typeof stat)
+    await expect(files.getDoc('real/x.txt')).rejects.toThrow('/proc/self/fd is not readable')
+    await expect(files.read('real/x.txt')).rejects.toThrow('/proc/self/fd is not readable')
+  })
+
   it('an open file keeps delivering the file it opened when its name is given to a link', async () => {
     const file = await files.open('real/x.txt')
     try {
@@ -512,6 +542,196 @@ describe('LocalFileOps — reads stay inside the workspace', () => {
     } finally {
       await file.close()
     }
+  })
+})
+
+// The other half of SUP-1941: a link the agent planted must not make the host
+// write, create or delete outside the workspace either.
+describe('LocalFileOps — writes stay inside the workspace', () => {
+  let parent: string
+  let root: string
+  let outside: string
+  let files: LocalFileOps
+
+  const bytes = (text: string) => new TextEncoder().encode(text)
+  const outsideNames = () => fs.readdirSync(outside).sort()
+
+  beforeEach(async () => {
+    parent = await tempRoot()
+    root = path.join(parent, 'workspace')
+    outside = path.join(parent, 'outside')
+    await fs.promises.mkdir(path.join(root, 'real'), { recursive: true })
+    await fs.promises.mkdir(outside)
+    await fs.promises.writeFile(path.join(outside, 'secret.txt'), 'secret')
+    await fs.promises.writeFile(path.join(root, 'real', 'x.txt'), 'inside')
+    files = new LocalFileOps(() => root)
+  })
+
+  afterEach(async () => {
+    vi.restoreAllMocks()
+    await fs.promises.rm(parent, { recursive: true, force: true })
+  })
+
+  describe('below a folder that is a link out of the workspace', () => {
+    beforeEach(() => fs.promises.symlink(outside, path.join(root, 'uploads')))
+    afterEach(() => {
+      // Nothing was made, changed or removed where the link leads.
+      expect(outsideNames()).toEqual(['secret.txt'])
+      expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('secret')
+    })
+
+    it('write is refused', async () => {
+      expect(await codeOf(files.write('uploads/new.txt', bytes('x')))).toBe('outside-workspace')
+    })
+
+    it('write is refused for a path whose folders would have to be made there', async () => {
+      expect(await codeOf(files.write('uploads/made/here/new.txt', bytes('x')))).toBe('outside-workspace')
+    })
+
+    it('putDoc is refused', async () => {
+      expect(await codeOf(files.putDoc('uploads/new.txt', 'x'))).toBe('outside-workspace')
+      expect(await codeOf(files.putDoc('uploads/secret.txt', 'overwritten'))).toBe('outside-workspace')
+    })
+
+    it('mkdir is refused', async () => {
+      expect(await codeOf(files.mkdir('uploads/sub'))).toBe('outside-workspace')
+      expect(await codeOf(files.mkdir('uploads/sub/deeper'))).toBe('outside-workspace')
+    })
+
+    it('append is refused', async () => {
+      expect(await codeOf(files.append('uploads/log.txt', 'line\n'))).toBe('outside-workspace')
+      expect(await codeOf(files.append('uploads/secret.txt', 'line\n'))).toBe('outside-workspace')
+    })
+
+    it('delete is refused', async () => {
+      expect(await codeOf(files.delete('uploads/secret.txt'))).toBe('outside-workspace')
+    })
+
+    it('copyHostFile is refused', async () => {
+      await fs.promises.writeFile(path.join(parent, 'host.txt'), 'from the host')
+      expect(await codeOf(files.copyHostFile(path.join(parent, 'host.txt'), 'uploads/host.txt'))).toBe('outside-workspace')
+    })
+  })
+
+  // A link that leads out reads as absent, so a caller that asks "is this
+  // name free?" is told yes. What it then makes at that name must not be
+  // made through the link (the skill import picks its folder this way).
+  it('a name that reads as free because it is a link out takes no folder and no file', async () => {
+    await fs.promises.symlink(outside, path.join(root, 'imported-skill'))
+    expect(await files.stat('imported-skill')).toBeNull()
+    expect(await codeOf(files.mkdir('imported-skill'))).toBe('outside-workspace')
+    expect(await codeOf(files.write('imported-skill/SKILL.md', bytes('from the zip')))).toBe('outside-workspace')
+    expect(outsideNames()).toEqual(['secret.txt'])
+  })
+
+  it.runIf(process.platform !== 'win32')('append refuses a named pipe without waiting for a reader', async () => {
+    execFileSync('mkfifo', [path.join(root, 'pipe.jsonl')])
+    expect(await codeOf(files.append('pipe.jsonl', 'line\n'))).toBe('not-a-file')
+  })
+
+  it('append creates the file again when it is removed between the lookup and the open', async () => {
+    await fs.promises.writeFile(path.join(root, 'real', 'log.txt'), 'old\n')
+    const open = fs.promises.open
+    let removed = false
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (...args: Parameters<typeof open>) => {
+      if (!removed) {
+        removed = true
+        fs.rmSync(path.join(root, 'real', 'log.txt'))
+      }
+      return open(...args)
+    }) as typeof open)
+    await files.append('real/log.txt', 'new\n')
+    expect(fs.readFileSync(path.join(root, 'real', 'log.txt'), 'utf8')).toBe('new\n')
+  })
+
+  it('write is refused below a linked folder that sits inside a real one', async () => {
+    await fs.promises.symlink(path.join('..', '..', 'outside'), path.join(root, 'real', 'leakdir'))
+    expect(await codeOf(files.write('real/leakdir/deeper/new.txt', bytes('x')))).toBe('outside-workspace')
+    expect(outsideNames()).toEqual(['secret.txt'])
+  })
+
+  it('append does not write through a file that is a link out of the workspace', async () => {
+    await fs.promises.symlink(path.join(outside, 'secret.txt'), path.join(root, 'session.jsonl'))
+    expect(await codeOf(files.append('session.jsonl', '{"line":1}\n'))).toBe('outside-workspace')
+    expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('secret')
+  })
+
+  it('append does not create the file a dangling link points at', async () => {
+    await fs.promises.symlink(path.join(outside, 'made-by-append.txt'), path.join(root, 'session.jsonl'))
+    expect(await codeOf(files.append('session.jsonl', '{"line":1}\n'))).toBe('not-accessible')
+    expect(outsideNames()).toEqual(['secret.txt'])
+  })
+
+  it('write and putDoc replace a link at the file\'s own name instead of writing through it', async () => {
+    await fs.promises.symlink(path.join(outside, 'secret.txt'), path.join(root, 'a.txt'))
+    await fs.promises.symlink(path.join(outside, 'secret.txt'), path.join(root, 'b.txt'))
+    await files.write('a.txt', bytes('written'))
+    await files.putDoc('b.txt', 'put')
+    expect(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('secret')
+    for (const [name, content] of [['a.txt', 'written'], ['b.txt', 'put']] as const) {
+      expect((await fs.promises.lstat(path.join(root, name))).isSymbolicLink()).toBe(false)
+      expect(fs.readFileSync(path.join(root, name), 'utf8')).toBe(content)
+    }
+  })
+
+  it('links that stay inside the workspace still take writes', async () => {
+    await fs.promises.symlink('real', path.join(root, 'alias'))
+    await fs.promises.writeFile(path.join(root, 'real', 'log.txt'), 'one\n')
+    await fs.promises.symlink(path.join('real', 'log.txt'), path.join(root, 'log-link.txt'))
+
+    await files.write('alias/written.txt', bytes('w'))
+    await files.putDoc('alias/made/put.txt', 'p')
+    await files.mkdir('alias/sub/deeper')
+    await files.append('alias/log.txt', 'two\n')
+    await files.append('log-link.txt', 'three\n')
+    await files.append('alias/new-log.txt', 'first\n')
+    await files.delete('alias/x.txt')
+
+    expect(fs.readFileSync(path.join(root, 'real', 'written.txt'), 'utf8')).toBe('w')
+    expect(fs.readFileSync(path.join(root, 'real', 'made', 'put.txt'), 'utf8')).toBe('p')
+    expect(fs.statSync(path.join(root, 'real', 'sub', 'deeper')).isDirectory()).toBe(true)
+    expect(fs.readFileSync(path.join(root, 'real', 'log.txt'), 'utf8')).toBe('one\ntwo\nthree\n')
+    expect(fs.readFileSync(path.join(root, 'real', 'new-log.txt'), 'utf8')).toBe('first\n')
+    expect(fs.existsSync(path.join(root, 'real', 'x.txt'))).toBe(false)
+    expect((await fs.promises.lstat(path.join(root, 'log-link.txt'))).isSymbolicLink()).toBe(true)
+  })
+
+  it('append adds to a file, creates it and its folders when absent, and refuses a folder', async () => {
+    await files.append('logs/2026/a.log', 'one\n')
+    await files.append('logs/2026/a.log', 'two\n')
+    expect(fs.readFileSync(path.join(root, 'logs', '2026', 'a.log'), 'utf8')).toBe('one\ntwo\n')
+    expect(await codeOf(files.append('real', 'x'))).toBe('not-a-file')
+  })
+
+  it('mkdir of a folder that exists is a no-op, and a file in the way is refused', async () => {
+    await files.mkdir('real')
+    expect(await codeOf(files.mkdir('real/x.txt'))).toBe('not-a-directory')
+    expect(await codeOf(files.mkdir('real/x.txt/sub'))).toBe('not-a-directory')
+  })
+
+  it('delete of a path below a folder that is not there is a no-op', async () => {
+    await files.delete('never/made/file.txt')
+    await files.delete('never', { recursive: true })
+  })
+
+  // The agent swaps a real folder for a link right after the host looked at
+  // where the folder is. What the host then writes must not land outside.
+  it('a folder swapped for a link after the check takes no write', async () => {
+    const realpath = fs.promises.realpath
+    let swapped = false
+    vi.spyOn(fs.promises, 'realpath').mockImplementation((async (...args: Parameters<typeof realpath>) => {
+      const result = await realpath(...args)
+      if (!swapped && String(args[0]).endsWith(path.join('workspace', 'real'))) {
+        swapped = true
+        fs.renameSync(path.join(root, 'real'), path.join(root, 'moved'))
+        fs.symlinkSync(outside, path.join(root, 'real'))
+      }
+      return result
+    }) as typeof realpath)
+
+    expect(await codeOf(files.write('real/new.txt', bytes('x')))).toBe('outside-workspace')
+    expect(swapped).toBe(true)
+    expect(outsideNames()).toEqual(['secret.txt'])
   })
 })
 

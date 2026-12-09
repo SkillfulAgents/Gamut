@@ -14,8 +14,14 @@
  * is checked, because the agent runs while the host reads and can swap a file
  * for a link between a check of the path and a read of it.
  *
- * Cross-agent transfers opt into `confined` writes and deletes, which
- * validate canonical paths and opened file handles.
+ * Writes are held to the same rule. The folder a file is written, appended,
+ * made or deleted in is found by its real location and must be inside the
+ * workspace, and a file the host creates is checked again once it is open,
+ * for the same reason reads are. A link at a file's own name is replaced by
+ * a write and removed by a delete, never written or deleted through; an
+ * append goes through one only when it stays inside the workspace. `confined`
+ * asks for more on top: a destination whose folders are walked one by one,
+ * and a delete that refuses a link outright.
  *
  * Writes go through the same temp-file, fsync, rename core as every other
  * atomic write in the app: a crash never leaves a torn or empty file, a
@@ -220,6 +226,39 @@ class LocalOpenFile implements OpenFile {
   }
 }
 
+/** An append's open that failed: a named pipe with no reader (ENXIO) is not a file to append to. */
+function appendOpenError(error: unknown): never {
+  if (errnoCode(error) === 'ENXIO') throw new WorkspaceFileError('not-a-file')
+  throw error
+}
+
+/**
+ * Where an open file is, as Linux reports it. A file removed since it was
+ * opened has no location, which reads as absent. But when `/proc` itself
+ * cannot be read, nothing opened can be placed and every read would look
+ * like a missing file: that is said loudly instead, as an error no caller
+ * mistakes for absence.
+ */
+async function locationOfOpenFile(handle: fs.promises.FileHandle): Promise<string> {
+  try {
+    return await fs.promises.realpath(`/proc/self/fd/${handle.fd}`)
+  } catch (error) {
+    if (isAbsence(error) && (await procIsUnreadable())) {
+      throw new Error('Cannot check where an opened workspace file is: /proc/self/fd is not readable in this environment', { cause: error })
+    }
+    throw error
+  }
+}
+
+async function procIsUnreadable(): Promise<boolean> {
+  try {
+    await fs.promises.stat('/proc/self/fd')
+    return false
+  } catch (error) {
+    return isAbsence(error)
+  }
+}
+
 /**
  * How a file is opened to read: a link at the file's own name is refused, not
  * followed, and a named pipe the agent left at the path does not hang the
@@ -251,7 +290,7 @@ export interface LocalWriteOptions extends WriteOptions {
 
 export class LocalFileOps implements StoreFileOps {
   /** The root's real location, kept for every real-location check: the same string for the life of the workspace. */
-  private realRootCache: { root: string; real: string } | null = null
+  private realRootCache: { root: string; real: Promise<string | null> } | null = null
 
   constructor(private readonly rootDir: () => string) {}
 
@@ -262,13 +301,6 @@ export class LocalFileOps implements StoreFileOps {
     const abs = rel === '' ? root : path.resolve(root, ...rel.split('/'))
     if (!isPathWithinDir(root, abs)) throw new WorkspaceFileError('outside-workspace')
     return { rel, abs, root }
-  }
-
-  /** A path to write at: any workspace path but the root. */
-  private forWrite(workspacePath: string): { rel: string; abs: string } {
-    const { rel, abs } = this.absolute(workspacePath)
-    if (rel === '') throw new WorkspaceFileError('invalid-path', 'The workspace root is not a file')
-    return { rel, abs }
   }
 
   /** Canonical destination parents are checked before creating each child. */
@@ -290,7 +322,7 @@ export class LocalFileOps implements StoreFileOps {
   private async assertConfinedHandle(handle: fs.promises.FileHandle, location: string, root: string): Promise<void> {
     // Linux proves the opened inode's location. Other supported hosts additionally
     // compare the open inode with the canonical pathname before any bytes are read.
-    const opened = await fs.promises.realpath(process.platform === 'linux' ? `/proc/self/fd/${handle.fd}` : location)
+    const opened = process.platform === 'linux' ? await locationOfOpenFile(handle) : await fs.promises.realpath(location)
     if (!isPathWithinDir(root, opened) || opened === root) throw new WorkspaceFileError('outside-workspace')
     const stats = await handle.stat()
     if (!stats.isFile()) throw new WorkspaceFileError('not-a-file')
@@ -301,28 +333,78 @@ export class LocalFileOps implements StoreFileOps {
   }
 
   /**
-   * Run a write, creating the target's parent directories only when the
-   * write finds them missing: the common case, the parent in place, costs
-   * the write alone, as the plain writes did. The attempt must not have
-   * consumed its source when it fails to open the target, which the atomic
-   * writer and a rename guarantee.
+   * The root's real location, resolved once per root path; null while the
+   * root does not exist. The lookup in flight is what is kept, so reads that
+   * start together (a listing's, on an agent's first use) share one lookup.
+   * A root that is not there yet, or a lookup that failed, is not kept.
    */
-  private async writing<T>(abs: string, attempt: () => Promise<T>): Promise<T> {
-    try {
-      return await attempt()
-    } catch (error) {
-      if (errnoCode(error) !== 'ENOENT') throw error
-      await ensureDirectory(path.dirname(abs))
-      return attempt()
+  private realRoot(root: string, refresh = false): Promise<string | null> {
+    if (!refresh && this.realRootCache?.root === root) return this.realRootCache.real
+    const forget = () => {
+      if (this.realRootCache === entry) this.realRootCache = null
     }
+    const entry = {
+      root,
+      real: realpathOrNull(root).then(
+        (real) => {
+          if (real === null) forget()
+          return real
+        },
+        (error: unknown) => {
+          forget()
+          throw error
+        },
+      ),
+    }
+    this.realRootCache = entry
+    return entry.real
   }
 
-  /** The root's real location, resolved once per root path; null while the root does not exist. */
-  private async realRoot(root: string, refresh = false): Promise<string | null> {
-    if (!refresh && this.realRootCache?.root === root) return this.realRootCache.real
-    const real = await realpathOrNull(root)
-    this.realRootCache = real ? { root, real } : null
-    return real
+  /** The root's real location when `real` is inside it; `outside-workspace` when it is not. A miss re-resolves the root once, so a root replaced underneath the cache is not mistaken for an escape. */
+  private async rootContaining(root: string, real: string): Promise<string> {
+    const cached = await this.realRoot(root)
+    if (cached && isPathWithinDir(cached, real)) return cached
+    const fresh = await this.realRoot(root, true)
+    if (!fresh || !isPathWithinDir(fresh, real)) throw new WorkspaceFileError('outside-workspace')
+    return fresh
+  }
+
+  /**
+   * Where a directory to write in really is, made when it is absent: a write
+   * creates its parent directories only when it finds them missing, so the
+   * common case, the directory in place, costs one look at where it is.
+   * `outside-workspace` when it, or the nearest directory that exists above
+   * it, leads out of the workspace. The missing directories are made in one
+   * call, which would follow a link swapped in on the way, so where they
+   * ended up is checked after.
+   */
+  private async directoryInsideWorkspace(dirAbs: string, root: string): Promise<{ real: string; realRoot: string; made: boolean }> {
+    // The workspace directory is this app's own to make: it does not exist until the first write.
+    if (!(await this.realRoot(root))) await ensureDirectory(root)
+    const existing = await realpathOrNull(dirAbs)
+    if (existing) return { real: existing, realRoot: await this.rootContaining(root, existing), made: false }
+    const missing = [path.basename(dirAbs)]
+    let ancestor = path.dirname(dirAbs)
+    let realAncestor = await realpathOrNull(ancestor)
+    while (!realAncestor) {
+      if (ancestor === root || !isPathWithinDir(root, ancestor)) throw new WorkspaceFileError('not-found')
+      missing.unshift(path.basename(ancestor))
+      ancestor = path.dirname(ancestor)
+      realAncestor = await realpathOrNull(ancestor)
+    }
+    const realRoot = await this.rootContaining(root, realAncestor)
+    const wanted = path.join(realAncestor, ...missing)
+    await ensureDirectory(wanted)
+    if ((await realpathOrNull(wanted)) !== wanted) throw new WorkspaceFileError('outside-workspace')
+    return { real: wanted, realRoot, made: true }
+  }
+
+  /** Where a file is to be written: its directory's real location, made when absent, and the file's own name in it. */
+  private async destinationInsideWorkspace(workspacePath: string): Promise<{ rel: string; abs: string; root: string }> {
+    const { rel, abs, root } = this.absolute(workspacePath)
+    if (rel === '') throw new WorkspaceFileError('invalid-path', 'The workspace root is not a file')
+    const directory = await this.directoryInsideWorkspace(path.dirname(abs), root)
+    return { rel, abs: path.join(directory.real, path.basename(abs)), root: directory.realRoot }
   }
 
   async resolve(workspacePath: string): Promise<string | null> {
@@ -364,9 +446,13 @@ export class LocalFileOps implements StoreFileOps {
    * than once per file.
    */
   async copyHostFile(hostPath: string, workspacePath: string): Promise<void> {
-    const { rel, abs } = this.absolute(workspacePath)
+    const { rel, abs, root } = this.absolute(workspacePath)
     if (rel === '') throw new WorkspaceFileError('invalid-path', 'The workspace root is not a file')
-    await copyFileReplacing(hostPath, abs).catch(fromWriteError)
+    // The caller made the directory; the copy lands where that really is, and only inside the workspace.
+    const directory = await realpathOrNull(path.dirname(abs))
+    if (!directory) throw new WorkspaceFileError('not-found')
+    await this.rootContaining(root, directory)
+    await copyFileReplacing(hostPath, path.join(directory, path.basename(abs))).catch(fromWriteError)
   }
 
   /**
@@ -399,15 +485,6 @@ export class LocalFileOps implements StoreFileOps {
     }
   }
 
-  /** The root's real location when `real` is inside it; `outside-workspace` when it is not. A miss re-resolves the root once, so a root replaced underneath the cache is not mistaken for an escape. */
-  private async rootContaining(root: string, real: string): Promise<string> {
-    const cached = await this.realRoot(root)
-    if (cached && isPathWithinDir(cached, real)) return cached
-    const fresh = await this.realRoot(root, true)
-    if (!fresh || !isPathWithinDir(fresh, real)) throw new WorkspaceFileError('outside-workspace')
-    return fresh
-  }
-
   /**
    * Open a file for reading, proven to be inside the workspace. Every read of
    * file contents goes through here and reads from the handle it returns,
@@ -437,7 +514,7 @@ export class LocalFileOps implements StoreFileOps {
       return fromFsError(error)
     }
     try {
-      const opened = await fs.promises.realpath(`/proc/self/fd/${handle.fd}`)
+      const opened = await locationOfOpenFile(handle)
       const realRoot = await this.rootContaining(root, opened)
       // A link inside the workspace that leads back to its root: a directory, not a file.
       if (opened === realRoot) throw new WorkspaceFileError('not-a-file')
@@ -475,7 +552,11 @@ export class LocalFileOps implements StoreFileOps {
     const location = await this.realLocationOrAbsent(dir)
     // The root exists by definition; it is empty until the first write.
     if (!location && rel === '') return []
-    if (!location) throw new WorkspaceFileError('not-found')
+    if (!location) {
+      // Absent, or a file where a directory of the path should be: told apart only here, off the common path.
+      const reason = await fs.promises.realpath(this.absolute(dir).abs).then(() => undefined, errnoCode)
+      throw new WorkspaceFileError(reason === 'ENOTDIR' ? 'not-a-directory' : 'not-found')
+    }
     let dirents: fs.Dirent[]
     try {
       dirents = await fs.promises.readdir(location.real, { withFileTypes: true })
@@ -557,13 +638,8 @@ export class LocalFileOps implements StoreFileOps {
   }
 
   async putDoc(workspacePath: string, bytes: Uint8Array | string, options?: WriteOptions): Promise<void> {
-    if (options?.confined || options?.overwrite === false) {
-      await this.write(workspacePath, typeof bytes === 'string' ? Buffer.from(bytes) : bytes, { ...options, flush: true })
-      return
-    }
-    const { abs } = this.forWrite(workspacePath)
-    const data = typeof bytes === 'string' ? Buffer.from(bytes, 'utf-8') : asBuffer(bytes)
-    await this.writing(abs, () => writeFileAtomicStream(abs, [data], atomicWriteOptions(options))).catch(fromWriteError)
+    // A document is flushed to disk before the write returns.
+    await this.writeInside(workspacePath, typeof bytes === 'string' ? Buffer.from(bytes, 'utf-8') : bytes, { ...options, flush: true })
   }
 
   async write(
@@ -571,9 +647,22 @@ export class LocalFileOps implements StoreFileOps {
     body: ReadableStream<Uint8Array> | Uint8Array,
     options?: LocalWriteOptions,
   ): Promise<{ size: number }> {
-    let target: { rel: string; abs: string; root?: string }
+    const written = await this.writeInside(workspacePath, body, options)
+    const stat = await fs.promises.stat(written).catch(fromFsError)
+    return { size: stat.size }
+  }
+
+  /** The write itself, for `write` and `putDoc`: answers the host path the file was published at. */
+  private async writeInside(
+    workspacePath: string,
+    body: ReadableStream<Uint8Array> | Uint8Array,
+    options?: LocalWriteOptions,
+  ): Promise<string> {
+    let target: { rel: string; abs: string; root: string }
     try {
-      target = options?.confined ? await this.confinedDestination(workspacePath, options.existingParent, options.exactRoot) : this.forWrite(workspacePath)
+      target = options?.confined
+        ? await this.confinedDestination(workspacePath, options.existingParent, options.exactRoot)
+        : await this.destinationInsideWorkspace(workspacePath)
     } catch (error) {
       // The caller may already hold the source open; a refused destination
       // must not leave it dangling.
@@ -591,39 +680,44 @@ export class LocalFileOps implements StoreFileOps {
     source?.on('error', () => {})
     const chunks = source ?? [asBuffer(body as Uint8Array)]
     try {
-      const attempt = () => writeFileAtomicStream(target.abs, chunks, {
+      await writeFileAtomicStream(target.abs, chunks, {
         ...atomicWriteOptions(options),
         fsync: options?.flush === true,
         overwrite: options?.overwrite,
         lock: options?.lock,
         beforePublish: options?.beforePublish,
+        // The staged file is the first thing this write makes. It is checked
+        // where it was really made, which is what holds when the directory
+        // was swapped for a link after its location was looked up.
         validate: async (handle, temporaryPath) => {
-          if (target.root) {
-            await this.assertConfinedHandle(handle, temporaryPath, target.root)
-            const parent = path.dirname(target.abs)
-            if (await fs.promises.realpath(parent) !== parent) throw new WorkspaceFileError('outside-workspace')
-          }
+          await this.assertConfinedHandle(handle, temporaryPath, target.root)
+          const parent = path.dirname(target.abs)
+          if (await fs.promises.realpath(parent) !== parent) throw new WorkspaceFileError('outside-workspace')
         },
       })
-      if (options?.confined) await attempt()
-      else await this.writing(target.abs, attempt)
     } catch (error) {
       // A destination that could not be opened (or written) leaves the
       // source unread; end it, or the file behind it stays open.
       source?.destroy()
       fromWriteError(error)
     }
-    const stat = await fs.promises.stat(target.abs).catch(fromFsError)
-    return { size: stat.size }
+    return target.abs
   }
 
   async delete(workspacePath: string, options?: { recursive?: boolean; confined?: boolean }): Promise<void> {
     const { rel, abs, root } = this.absolute(workspacePath)
     if (rel === '') throw new WorkspaceFileError('invalid-path', 'The workspace root cannot be deleted')
+    // The entry is removed from the directory it is really in, which must be
+    // inside the workspace: a linked directory above it would otherwise have
+    // the host delete a file somewhere else.
+    const directory = await realpathOrNull(path.dirname(abs))
+    if (!directory) return
+    await this.rootContaining(root, directory)
+    const entry = path.join(directory, path.basename(abs))
     // lstat, not stat: a link is removed as a link, never followed.
     let stat: fs.Stats
     try {
-      stat = await fs.promises.lstat(abs)
+      stat = await fs.promises.lstat(entry)
     } catch (error) {
       if (isAbsence(error)) return
       return fromFsError(error)
@@ -631,11 +725,11 @@ export class LocalFileOps implements StoreFileOps {
     if (stat.isDirectory() && !options?.recursive) {
       throw new WorkspaceFileError('not-a-file', 'Path is a directory; delete it with recursive')
     }
-    let destination = abs
+    let destination = entry
     if (options?.confined) {
       if (stat.isSymbolicLink()) throw new WorkspaceFileError('outside-workspace')
       const canonicalRoot = await fs.promises.realpath(root).catch(fromFsError)
-      destination = await fs.promises.realpath(abs).catch(fromFsError)
+      destination = await fs.promises.realpath(entry).catch(fromFsError)
       if (!isPathWithinDir(canonicalRoot, destination) || destination === canonicalRoot) {
         throw new WorkspaceFileError('outside-workspace')
       }
@@ -648,13 +742,64 @@ export class LocalFileOps implements StoreFileOps {
   }
 
   async mkdir(workspacePath: string): Promise<void> {
-    const { abs } = this.absolute(workspacePath)
-    await ensureDirectory(abs)
+    const { abs, root } = this.absolute(workspacePath)
+    const directory = await this.directoryInsideWorkspace(abs, root)
+    if (directory.made) return
+    // Something was already there, and a directory was asked for.
+    const stat = await fs.promises.stat(directory.real).catch(fromFsError)
+    if (!stat.isDirectory()) throw new WorkspaceFileError('not-a-directory', 'A file is in the way')
+  }
+
+  /**
+   * Open a file to append to, proven to be inside the workspace. A file that
+   * exists is opened where it really is, so a link that stays inside the
+   * workspace is appended through and one that leaves it is refused. A file
+   * that does not exist is created in its directory's real location, and a
+   * link holding its name (one with nothing behind it) is refused, not
+   * created through: the file would be made wherever the link points.
+   */
+  private async openForAppend(abs: string, root: string): Promise<fs.promises.FileHandle> {
+    // O_NONBLOCK: a named pipe the agent left at the path must not hang the open.
+    const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
+    let location: string
+    let realRoot: string
+    let handle: fs.promises.FileHandle | undefined
+    const existing = await realpathOrNull(abs)
+    if (existing) {
+      realRoot = await this.rootContaining(root, existing)
+      location = existing
+      // Gone since the lookup (the agent rotated it): created below, as an append to an absent file is.
+      handle = await fs.promises.open(existing, flags).catch((error) => (errnoCode(error) === 'ENOENT' ? undefined : appendOpenError(error)))
+    }
+    if (!handle) {
+      const directory = await this.directoryInsideWorkspace(path.dirname(abs), root)
+      realRoot = directory.realRoot
+      location = path.join(directory.real, path.basename(abs))
+      handle = await fs.promises.open(location, flags | fs.constants.O_CREAT, 0o666).catch((error) => {
+        if (errnoCode(error) === 'ELOOP') throw new WorkspaceFileError('not-accessible', 'A link is in the way')
+        return appendOpenError(error)
+      })
+    }
+    try {
+      await this.assertConfinedHandle(handle, location!, realRoot!)
+      return handle
+    } catch (error) {
+      await handle.close().catch(() => {})
+      throw error
+    }
   }
 
   async append(workspacePath: string, bytes: Uint8Array | string): Promise<void> {
-    const { abs } = this.forWrite(workspacePath)
+    const { rel, abs, root } = this.absolute(workspacePath)
+    if (rel === '') throw new WorkspaceFileError('invalid-path', 'The workspace root is not a file')
     const data = typeof bytes === 'string' ? Buffer.from(bytes, 'utf-8') : asBuffer(bytes)
-    await appendSerialized(abs, () => this.writing(abs, () => fs.promises.appendFile(abs, data))).catch(fromWriteError)
+    await appendSerialized(abs, async () => {
+      const handle = await this.openForAppend(abs, root)
+      try {
+        await handle.appendFile(data)
+      } finally {
+        await handle.close()
+      }
+    }).catch(fromWriteError)
   }
 }

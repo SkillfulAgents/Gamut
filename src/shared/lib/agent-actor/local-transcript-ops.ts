@@ -26,14 +26,14 @@ const SUBAGENT_ID = /^[\w-]+$/
 const WORKFLOW_RUN_ID = /^wf_[\w-]+$/
 
 /**
- * The one transcript read that also checks its real location, as its route
- * always did: the transcripts directory sits inside the workspace the
+ * A transcript read that checks its real location before anything else, as
+ * its route always did: the transcripts directory sits inside the workspace the
  * container mounts, so the agent can plant links there. The store's
  * `resolve` anchors the check on the WORKSPACE, the mount point the
  * container cannot replace: a link swapped in for the transcripts directory
  * still resolves outside it. An escaped link reads as not found, so nothing
- * about the target is disclosed. Doing the same for every read here is
- * tracked separately.
+ * about the target is disclosed. The store's reads make the same check
+ * themselves; this one answers before a path is built from the result.
  */
 async function reallyInsideWorkspace(store: SessionStore, target: string): Promise<string> {
   try {
