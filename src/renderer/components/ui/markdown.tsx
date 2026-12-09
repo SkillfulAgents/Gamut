@@ -115,7 +115,8 @@ export function Markdown({ children, components, rehypePlugins, imageAliases, ag
     const given = components ? { ...DEFAULT_COMPONENTS, ...components } : DEFAULT_COMPONENTS
     const img: Components['img'] = ({ src, alt, node }) =>
       node?.properties.dataLayout === 'inline'
-        ? <img src={src} alt={alt} />
+        // Sized to the text it sits in, as an emoji is.
+        ? <img src={src} alt={alt} className="not-prose my-0 inline h-[1.2em] w-auto align-text-bottom" />
         : typeof src === 'string' && src
         ? <FramedImage src={src} alt={alt} filePath={agentFileLinks.get(src)} agentSlug={agentSlug} thumb={node?.properties.dataLayout === 'thumb'} />
         : <img alt={alt} />
