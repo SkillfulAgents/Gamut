@@ -848,14 +848,21 @@ export function useMessageListScroll<T extends { id: string }>(options: MessageL
       // inside another send's entry has no row under its own id.
       const row = contentBodyRef.current?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(visibleMessages[target.index].id)}"]`)
       if (!row) return settle('stopped')
-      releaseFollow()
+      glideRef.current?.cancel()
       const rowBox = row.getBoundingClientRect()
       const top = rowBox.top - el.getBoundingClientRect().top + el.scrollTop
       writeScrollTop(el, landingTop(top, rowBox.height, el.clientHeight - bottomInset))
+      // Landing leaves the live edge only when there is thread below the
+      // landing. A message on the last screen (or a thread that fits the view)
+      // lands at the edge: the reader has not gone anywhere, so following
+      // holds and no "Scroll to bottom" is offered with nothing to scroll to.
+      // The same distance re-engages following for a reader's own scroll.
+      if (distanceFromBottom(el) <= ATTACH_OFFSET_PX) engageFollow('instant')
+      else releaseFollow()
       rememberPosition()
       settle('landed')
     }
-  }, [target, isFetchingOlder, visibleMessages, windowSize, hasOlder, onTargetSettled, fetchOlder, capturePrepend, releaseFollow, writeScrollTop, bottomInset, rememberPosition])
+  }, [target, isFetchingOlder, visibleMessages, windowSize, hasOlder, onTargetSettled, fetchOlder, capturePrepend, releaseFollow, engageFollow, writeScrollTop, bottomInset, rememberPosition])
 
   useLayoutEffect(() => {
     loadAboveIfShortRef.current = loadAboveIfShort
