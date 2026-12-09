@@ -27,6 +27,8 @@ interface NewSessionComposerOptions {
   followDefaults?: boolean
   /** Offer Auto: the model is picked from the message as it is written, and once more for the text that is sent. */
   autoModel?: boolean
+  /** The agent may still change for the text as it is: Auto waits for it. A send does not. */
+  agentPending?: boolean
   /** Dispatch waits for each selected agent's preferences before locking its defaults. */
   waitForAgentDefaults?: boolean
   /** Surface-specific guards, such as runtime readiness. */
@@ -60,6 +62,7 @@ export function useNewSessionComposer({
   references,
   followDefaults,
   autoModel = false,
+  agentPending = false,
   waitForAgentDefaults = false,
   submitDisabled = false,
   computerUse,
@@ -145,6 +148,7 @@ export function useNewSessionComposer({
     attachments: [...composer.attachments, ...(references ?? [])].map(attachmentName).filter((name) => name !== computerUse?.screenshotName),
     // Text that may hold a password waits for the person to say what to do with it.
     enabled: !!options.auto?.selected && options.auto.ready && composer.potentialSecrets.length === 0,
+    hold: agentPending,
   })
   pickTier.current = async (text) => {
     // The person may have kept what looks like a secret in the text on screen. Newer words are checked afresh.

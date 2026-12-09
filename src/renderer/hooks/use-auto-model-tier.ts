@@ -24,6 +24,8 @@ interface UseAutoModelTierArgs {
   attachments: string[]
   /** Judge while typing: Auto is selected, and the text may be sent to the decision model. */
   enabled: boolean
+  /** The agent may still change for this text: wait for it, and then ask at once. */
+  hold?: boolean
 }
 
 interface AutoModelTierState {
@@ -66,27 +68,31 @@ const tierQuery = (agentSlug: string, input: SuggestModelTierInput | null) => ({
 })
 
 /** The tier of model the message being written needs, judged each time typing pauses. */
-export function useAutoModelTier({ agentSlug, message, attachments, enabled }: UseAutoModelTierArgs): AutoModelTierState {
+export function useAutoModelTier({ agentSlug, message, attachments, enabled, hold = false }: UseAutoModelTierArgs): AutoModelTierState {
   const queryClient = useQueryClient()
   const input = tierInput(message, attachments)
   const inputKey = JSON.stringify(input)
   const ready = enabled && !!agentSlug && (input.attachments.length > 0 || wordCount(input.message) >= DECIDE_MIN_WORDS)
 
+  // The text has to settle, not the agent: another agent is asked about the same text at once. The pause is
+  // counted from the last change to the text, because Auto is briefly off while a new agent's models load.
+  const typed = useRef({ key: '', at: 0 })
+  if (typed.current.key !== inputKey) typed.current = { key: inputKey, at: Date.now() }
   const [settled, setSettled] = useState<SuggestModelTierInput | null>(null)
   useEffect(() => {
     if (!ready) return
-    const timer = window.setTimeout(() => setSettled(input), DECIDE_DELAY_MS)
+    const timer = window.setTimeout(() => setSettled(input), Math.max(0, typed.current.at + DECIDE_DELAY_MS - Date.now()))
     return () => {
       window.clearTimeout(timer)
       setSettled(null)
     }
     // `input` is rebuilt every render; its key is the dependency.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, inputKey, agentSlug])
+  }, [ready, inputKey])
 
-  const asking = ready && settled !== null
+  const asking = ready && !hold && settled !== null
   const { data, isFetching, isFetched } = useQuery({
-    ...tierQuery(agentSlug, settled),
+    ...tierQuery(agentSlug, asking ? settled : null),
     enabled: asking,
   })
 
