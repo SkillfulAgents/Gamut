@@ -1,6 +1,7 @@
 import { test, expect, type BrowserContext, type Page } from '@playwright/test'
 import fs from 'fs'
 import path from 'path'
+import { DatabaseSync } from 'node:sqlite'
 import { AppPage } from '../../pages/app.page'
 
 /**
@@ -39,10 +40,23 @@ interface Person { id: string; name: string; context: BrowserContext }
 interface RequestRow { id: string; status: string; kind: string; sessionId: string | null }
 interface Notification { type: string; title: string; dashboardSlug: string | null; dashboardRequestId: string | null }
 
+const DATA_DIR = path.join(path.resolve(process.env.SUPERAGENT_DATA_DIR ?? '.e2e-data-auth'), 'collaboration')
+
+/** The agent container's own token, as the host stored it: the test sends the event the mark tool would. */
+function agentToken(agentSlug: string): string {
+  const database = new DatabaseSync(path.join(DATA_DIR, 'superagent.db'), { readOnly: true })
+  try {
+    const row = database.prepare('select token from proxy_tokens where agent_slug = ?').get(agentSlug) as { token: string } | undefined
+    if (!row) throw new Error(`no proxy token for ${agentSlug}`)
+    return row.token
+  } finally {
+    database.close()
+  }
+}
+
 /** A dashboard the mock container reports as running and serves as-is. The auth suite's server keeps its data under `collaboration/`. */
 function seedDashboard(agentSlug: string) {
-  const dataDir = path.join(path.resolve(process.env.SUPERAGENT_DATA_DIR ?? '.e2e-data-auth'), 'collaboration')
-  const dashboardDir = path.join(dataDir, 'agents', agentSlug, 'workspace', 'artifacts', 'revenue')
+  const dashboardDir = path.join(DATA_DIR, 'agents', agentSlug, 'workspace', 'artifacts', 'revenue')
   fs.mkdirSync(dashboardDir, { recursive: true })
   fs.writeFileSync(path.join(dashboardDir, 'package.json'), JSON.stringify({ name: 'Q3 Revenue', version: '1.0.0' }))
   fs.writeFileSync(path.join(dashboardDir, 'index.html'), DASHBOARD_HTML)
@@ -170,6 +184,45 @@ test('a Viewer requests a change on a dashboard, the Owner approves it there, an
     await expect(noraPage.getByTestId('dashboard-request-card')).toContainText(`approved by ${maya.name}`)
     await expect(mayaPin).toHaveAttribute('data-status', 'done', { timeout: 15_000 })
     await expect.poll(async () => (await requestNoticesFor(nora)).map((item) => item.title).sort())
+      // The mock agent marked nothing, so nothing says the request is done.
+      .toEqual([`${maya.name} approved your request`, expect.stringContaining('stopped working on your request')].sort())
+
+    // A mark is taken only from a session that is at work: not for one whose turn is over, nor for a made-up one.
+    const mark = (markedSessionId: string) => page.request.post(`/api/agent-bootstrap/${agent.slug}/events/dashboard-change-marked`, {
+      headers: { Authorization: `Bearer ${agentToken(agent.slug)}` },
+      data: { dashboardSlug: 'revenue', sessionId: markedSessionId, selector: '#emea', note: 'EMEA is now shown in euros too.' },
+    })
+    expect((await mark(sessionId)).status()).toBe(409)
+    expect((await mark('no-such-session')).status()).toBe(409)
+    expect((await requestsFor(maya, agent.slug)).map((row) => [row.kind, row.status])).toEqual([['request', 'done']])
+
+    // A User cannot pin a comment to the session the Owner started; their own, they can.
+    const pin = (person: Person, pinnedSessionId: string) => person.context.request.post(`${endpoint}/dashboards/revenue/requests`, {
+      data: { anchor: { selector: '#amer', fx: 0.5, fy: 0.5, route: '/', tag: 'div#amer.card', text: 'Americas $2.4M' }, sessionId: pinnedSessionId },
+    })
+    expect((await pin(sam, sessionId)).status()).toBe(404)
+    const samsSession = await sam.context.request.post(`${endpoint}/sessions`, { data: { message: 'Round the Americas figure' } })
+    expect(samsSession.status()).toBe(201)
+    const { id: samsSessionId } = await samsSession.json() as { id: string }
+    expect((await pin(sam, samsSessionId)).status()).toBe(201)
+    expect((await pin(maya, samsSessionId)).status()).toBe(404)
+
+    // A request whose work the agent marks: Nora is told it is finished.
+    const marked = await nora.context.request.post(`${endpoint}/dashboards/revenue/requests`, {
+      // The mock agent plans three tasks and holds the turn open.
+      data: { anchor: { selector: '#amer', fx: 0.5, fy: 0.5, route: '/', tag: 'div#amer.card', text: 'Americas $2.4M' }, body: 'plan the work to show the Americas in euros' },
+    })
+    expect(marked.status()).toBe(201)
+    const { id: markedId } = await marked.json() as { id: string }
+    const approved = await page.request.post(`${endpoint}/dashboards/revenue/requests/${markedId}/decision`, { data: { decision: 'approve' } })
+    expect(approved.ok()).toBeTruthy()
+    const { sessionId: workingSessionId } = await approved.json() as { sessionId: string }
+    await expect(noraPage.locator(`[data-request-id="${markedId}"]`)).toHaveAttribute('data-status', 'approved', { timeout: 15_000 })
+    expect((await mark(workingSessionId)).status()).toBe(204)
+    await expect(noraPage.getByTestId('dashboard-point-changed')).toBeVisible({ timeout: 15_000 })
+    expect((await page.request.post(`${endpoint}/sessions/${workingSessionId}/interrupt`)).ok()).toBeTruthy()
+    await expect(noraPage.locator(`[data-request-id="${markedId}"]`)).toHaveAttribute('data-status', 'done', { timeout: 15_000 })
+    await expect.poll(async () => (await requestNoticesFor(nora)).filter((item) => item.dashboardRequestId === markedId).map((item) => item.title).sort())
       .toEqual([`${maya.name} approved your request`, expect.stringContaining('finished your request')].sort())
 
     // A second request is declined: Nora and the Owner see it, another Viewer does not.
@@ -185,13 +238,26 @@ test('a Viewer requests a change on a dashboard, the Owner approves it there, an
     expect(declined.ok()).toBeTruthy()
 
     await expect(vicPage.locator(`[data-request-id="${secondId}"]`)).toHaveCount(0, { timeout: 15_000 })
-    expect((await requestsFor(vic, agent.slug)).map((row) => row.id)).toEqual([raised.id])
+    expect((await requestsFor(vic, agent.slug)).map((row) => row.id)).not.toContain(secondId)
     await expect(noraPage.locator(`[data-request-id="${secondId}"]`)).toHaveAttribute('data-status', 'declined', { timeout: 15_000 })
     await noraPage.locator(`[data-request-id="${secondId}"]`).click()
     await expect(noraPage.getByTestId('dashboard-request-card')).toContainText('APAC stays for the board')
     expect((await requestsFor(maya, agent.slug)).find((row) => row.id === secondId)?.status).toBe('declined')
     // No session was started for it.
-    expect(await (await page.request.get(`${endpoint}/sessions`)).json()).toHaveLength(1)
+    expect(await (await page.request.get(`${endpoint}/sessions`)).json()).toHaveLength(3)
+
+    // Vic asks, then loses his role before anyone decides: his request goes with him, on the Owner's open dashboard too.
+    const vics = await vic.context.request.post(`${endpoint}/dashboards/revenue/requests`, {
+      data: { anchor: { selector: '#apac', fx: 0.5, fy: 0.5, route: '/', tag: 'div#apac.card', text: 'APAC $0.9M' }, body: 'Add a total' },
+    })
+    expect(vics.status()).toBe(201)
+    const { id: vicsId } = await vics.json() as { id: string }
+    await expect(page.locator(`[data-request-id="${vicsId}"]`)).toHaveAttribute('data-status', 'pending', { timeout: 15_000 })
+    expect((await page.request.delete(`${endpoint}/access/${vic.id}`)).status()).toBe(204)
+    await expect(page.locator(`[data-request-id="${vicsId}"]`)).toHaveCount(0, { timeout: 15_000 })
+    expect((await requestsFor(maya, agent.slug)).map((row) => row.id)).not.toContain(vicsId)
+    expect((await page.request.post(`${endpoint}/dashboards/revenue/requests/${vicsId}/decision`, { data: { decision: 'approve' } })).status()).toBe(409)
+    expect(await (await page.request.get(`${endpoint}/sessions`)).json()).toHaveLength(3)
   } finally {
     for (const context of contexts) await context.close()
   }

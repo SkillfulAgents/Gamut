@@ -29,7 +29,9 @@ function nameOnOneLine(name: string): string {
  * image older than the tool is told nothing it cannot do.
  */
 export function markChangeInstruction(dashboardSlug: string, selector: string | undefined): string {
-  const which = selector
+  // A pin on the page's background is named "body" by the inspector, and the
+  // tool refuses the whole page: offering it would ask for a call that fails.
+  const which = selector && selector !== 'body'
     ? `the CSS selector of the element you changed (${code(selector)} if it is still that element)`
     : 'the CSS selector of the element you changed'
   return `- When the change is made and you have the ${MARK_DASHBOARD_CHANGE_TOOL} tool, call it with dashboard "${dashboardSlug}", ${which}, and one line saying what changed: it shows the people looking at the dashboard what you did`
