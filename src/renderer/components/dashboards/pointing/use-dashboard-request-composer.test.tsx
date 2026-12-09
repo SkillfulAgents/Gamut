@@ -55,6 +55,8 @@ describe('useDashboardRequestComposer', () => {
 
     inspect.mockResolvedValue(page(null))
     await act(() => result.current.setPin({ x: 1, y: 1 }))
+    // Said at the click, before anything is written.
+    expect(result.current.state).toMatchObject({ target: null, error: 'Nothing the dashboard can name is at that spot. Click the part you want changed.' })
     await act(() => result.current.send('change it'))
     expect(result.current.state).toMatchObject({ target: null, error: 'Nothing the dashboard can name is at that spot. Click the part you want changed.' })
 

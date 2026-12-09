@@ -406,7 +406,7 @@ describe('reading', () => {
     expect(mocks.notified).toMatchObject([{ requestId: id, title: 'Revenue Analyst finished your request', body: 'Open the dashboard to see what changed.' }])
   })
 
-  it('does not say finished when the turn failed, marked or not', async () => {
+  it('does not say finished when the turn failed, even with a change marked', async () => {
     const id = await raise()
     await call('POST', `${BASE}/${id}/decision`, 'owner', { decision: 'approve' })
     await markDashboardChange({ agentSlug: AGENT, dashboardSlug: 'revenue', sessionId: 'session-1', selector: '#chart', note: 'Split by region.' })

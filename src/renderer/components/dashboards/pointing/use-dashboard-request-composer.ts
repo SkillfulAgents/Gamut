@@ -35,6 +35,8 @@ interface DashboardRequestComposerOptions {
  * agent: it asks the page which element is under the pin, because a request is
  * kept at an element, and stores the person's words to wait for the Owner.
  */
+const NOTHING_NAMED_HERE = 'Nothing the dashboard can name is at that spot. Click the part you want changed.'
+
 export function useDashboardRequestComposer({ frameRef, raise, onRaised }: DashboardRequestComposerOptions) {
   const [state, setState] = useState<DashboardRequestComposerState>({ phase: 'closed' })
   const latest = useRef(state)
@@ -75,16 +77,18 @@ export function useDashboardRequestComposer({ frameRef, raise, onRaised }: Dashb
     const snapshot = await inspectDashboard(frame, point)
     if (mine !== run.current) return
     const anchor = anchorAt(snapshot, point)
-    setState((now) => (now.phase === 'open'
-      ? { ...now, target: anchor && snapshot?.element ? { anchor, rect: snapshot.element.rect } : null }
-      : now))
+    const target = anchor && snapshot?.element ? { anchor, rect: snapshot.element.rect } : null
+    // The page answered and nothing there can be named: said at the click, before
+    // the person writes a request for a spot that cannot take one. A page that
+    // did not answer says nothing yet; sending says it.
+    setState((now) => (now.phase === 'open' ? { ...now, target, error: snapshot && !target ? NOTHING_NAMED_HERE : null } : now))
   }, [frameRef])
 
   const send = useCallback(async (body: string) => {
     const current = latest.current
     if (current.phase !== 'open' || current.sending || current.closing) return
     if (!current.target) {
-      setState({ ...current, error: current.pin ? 'Nothing the dashboard can name is at that spot. Click the part you want changed.' : 'Click the part of the dashboard you want changed first.' })
+      setState({ ...current, error: current.pin ? NOTHING_NAMED_HERE : 'Click the part of the dashboard you want changed first.' })
       return
     }
     const mine = run.current

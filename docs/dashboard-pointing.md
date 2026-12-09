@@ -26,7 +26,8 @@ nobody draws on observes nothing.
 
 The overlay (`src/renderer/components/dashboards/pointing/`) is the app's own, laid over the
 frame with `pointer-events: none`; only its own buttons and cards take the pointer. An anchor
-that is scrolled out of view, on another route, or no longer found is not drawn.
+that is scrolled out of view, on another route, or no longer found is not drawn. The agent's
+mark is the exception: it is drawn wherever its selector resolves.
 
 A selector survives restyling and new data. It does not survive the markup being rebuilt: then
 the element is not found and nothing is drawn, though the row is still returned by the API.
@@ -70,7 +71,7 @@ ASCII; both reach the agent in backticks, labelled as data. Shape rules out pros
 joined by `_` or `-` inside a name. The agent is given no more of the element's text than the
 card shows (40 characters). The app checks an anchor with the same schema before anyone types,
 so an element it cannot name is refused at the click. The element's tag is free text from the
-page: it is stored for the card and never given to the agent.
+page: it is stored as a record and given to neither the agent nor a card.
 
 One person may have 10 requests waiting on an agent at a time
 (`DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON`); the next is refused with 429 until one is decided

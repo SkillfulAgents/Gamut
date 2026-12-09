@@ -77,7 +77,7 @@ export const dashboardRequestAnchorSchema = dashboardAnchorPointSchema.extend({
   selector: z.string().max(DASHBOARD_SELECTOR_MAX).regex(INSPECTOR_SELECTOR, 'must be a selector the dashboard wrote'),
   /** The dashboard's own route (`dashboardRoute`): an anchor is drawn only on the page it was made on. */
   route: z.string().max(DASHBOARD_ROUTE_MAX).regex(ROUTE, 'must be a path'),
-  /** `div#total.card.wide`. For the card only: it is free text from the page, so the agent is never given it. */
+  /** `div#total.card.wide`. Kept as a record of what was pointed at; free text from the page, so the agent is never given it and no card shows it. */
   tag: singleLine(300),
   /** The words the element was known by when it was pointed at: its own text, else its label, else the text around it. */
   text: singleLine(400),
