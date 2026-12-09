@@ -38,7 +38,7 @@ import { z } from 'zod'
 import { getAppPort } from '@shared/lib/proxy/host-url'
 import { getSettings } from '@shared/lib/config/settings'
 import type { AppSettings } from '@shared/lib/config/settings'
-import { DEFAULT_AGENT_CAPABILITIES } from '@shared/lib/config/capability-policy-schema'
+import { resolveAgentCapabilities } from '@shared/lib/config/capability-policy-schema'
 import { activeLlmProviderFrom } from '@shared/lib/llm-provider'
 import type { AgentIdentity } from '@shared/lib/llm-provider/base-llm-provider'
 import { activeWebProviderFrom } from '../web-provider'
@@ -1439,10 +1439,11 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       // service), so the container registers only tool sets with a working route behind them.
       const availableIntegrationFamilies = await listAvailableIntegrationFamilies()
       // Host-authoritative launch policies (allow/review/block for subagents and
-      // workflows), resolved from global settings here so every session-creation
-      // caller inherits them. Never taken from the request — a caller (or the
-      // agent itself) must not be able to loosen its own policy.
-      const capabilityPolicies = settings.agentCapabilities ?? DEFAULT_AGENT_CAPABILITIES
+      // workflows): the agent's overrides over the global policy, resolved here
+      // so every session-creation caller inherits them. Never taken from the
+      // request — a caller (or the agent itself) must not be able to loosen its
+      // own policy.
+      const capabilityPolicies = resolveAgentCapabilities(settings, this.config.agentId)
       // Same per-session resolution for the org-wide guidance in the prompt.
       const globalInstructions = settings.globalInstructions ?? ''
       const hostAuthHeaders = await this.getHostAuthHeaders()
@@ -1688,7 +1689,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     // From this message's settings, so a long-lived session tracks settings
     // changes; the container restarts its query only on a block-boundary flip.
     // A change to the global instructions re-queries so the prompt picks it up.
-    const capabilityPolicies = settings.agentCapabilities ?? DEFAULT_AGENT_CAPABILITIES
+    const capabilityPolicies = resolveAgentCapabilities(settings, this.config.agentId)
     const globalInstructions = settings.globalInstructions ?? ''
     const hostAuthHeaders = await this.getHostAuthHeaders().catch((error: unknown) => {
       throw new MessageNotAcceptedError('unavailable', error instanceof Error ? error.message : 'Host token unavailable', { cause: error })
