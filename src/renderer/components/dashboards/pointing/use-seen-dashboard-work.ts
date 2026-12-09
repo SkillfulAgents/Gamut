@@ -21,7 +21,9 @@ function finishedAt(request: Pick<DashboardRequestView, 'changed' | 'closedAt'>)
  * seen through `onSeen`.
  *
  * The time runs whether or not the tab is in front: someone who was elsewhere
- * when the work ended does not need the notice when they come back.
+ * when the work ended does not need the notice when they come back. It does
+ * not run while `open` is false, which is also how the caller holds work that
+ * is being read: the full time starts again when they let go.
  */
 export function useSeenDashboardWork(
   requests: readonly DashboardRequestView[],

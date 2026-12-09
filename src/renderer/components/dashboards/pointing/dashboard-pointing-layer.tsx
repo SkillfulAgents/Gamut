@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Check, ChevronDown, Clock, Loader2, MessageSquarePlus, Minus, X } from 'lucide-react'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
 import { deriveActivityStatus } from '@renderer/components/messages/activity-orb'
@@ -56,6 +56,13 @@ export interface DashboardPointingLayerProps {
   busy: boolean
   /** Why the last one failed, shown on the open card. */
   error: string | null
+  /**
+   * Finished work is being looked at (a card is open, or the pointer is on an
+   * outline): it stays, and its time to leave starts again when that ends.
+   */
+  holding?: boolean
+  /** The person started or stopped looking at one of the agent's outlines. */
+  onHold?: (held: boolean) => void
 }
 
 const anchorKey = (id: string) => `anchor:${id}`
@@ -155,18 +162,48 @@ function AgentAtWork({ agent, agentSlug, routeAgentSlug, sessionId, at, besidePi
 }
 
 /** The outline on what the agent says it changed, with its one line on a click. */
-function ChangedMark({ agent, routeAgentSlug, request, box }: {
+function ChangedMark({ agent, routeAgentSlug, request, box, holding, onHold }: {
   agent: Agent | undefined
   routeAgentSlug: string
   request: DashboardRequestView & { changed: NonNullable<DashboardRequestView['changed']> }
   box: DashboardLocated['rect']
+  holding: boolean
+  onHold: (id: string, held: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
-  const { changed } = request
+  const [pointed, setPointed] = useState(false)
+  const { changed, id } = request
+  const rootRef = useRef<HTMLSpanElement>(null)
+  // An open card holds the outline on the dashboard, so it must not stay open
+  // by accident: a click elsewhere, Escape, or a click into the dashboard
+  // itself (which the app sees only as its window losing focus) closes it.
+  useEffect(() => {
+    if (!open) return
+    const close = () => setOpen(false)
+    const onPointerDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Node) || !rootRef.current?.contains(event.target)) close()
+    }
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    window.addEventListener('blur', close)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('blur', close)
+    }
+  }, [open])
+  // Its card is open or the pointer is on its tag: the person is reading it.
+  const held = open || pointed
+  useEffect(() => {
+    onHold(id, held)
+    return () => onHold(id, false)
+  }, [id, held, onHold])
   return (
     <span
+      ref={rootRef}
       // Finished work is on its way out (use-seen-dashboard-work.ts); work still going stays.
-      className={cn('dashboard-point-changed', request.status === 'done' && 'dashboard-point-leaving')}
+      className={cn('dashboard-point-changed', request.status === 'done' && !holding && 'dashboard-point-leaving')}
       style={{ left: box.x - 8, top: box.y - 8, width: box.width + 16, height: box.height + 16 }}
       data-testid="dashboard-point-changed"
     >
@@ -175,6 +212,8 @@ function ChangedMark({ agent, routeAgentSlug, request, box }: {
           type="button"
           className="dashboard-point-changed-tag"
           onClick={() => setOpen(!open)}
+          onPointerEnter={() => setPointed(true)}
+          onPointerLeave={() => setPointed(false)}
           aria-expanded={open}
           data-testid="dashboard-point-changed-tag"
         >
@@ -350,9 +389,16 @@ function RequestCard({ request, agent, routeAgentSlug, canDecide, onDecide, onWi
 
 export function DashboardPointingLayer({
   frameRef, frameLoads, agentSlug, routeAgentSlug, agent, requests, canDecide, agentHidden,
-  openRequestId, onOpenRequest, onDecide, onWithdraw, busy, error,
+  openRequestId, onOpenRequest, onDecide, onWithdraw, busy, error, holding = false, onHold,
 }: DashboardPointingLayerProps) {
   const rootRef = useRef<HTMLDivElement>(null)
+  // Which outlines are being read. One report for all of them: any one holds the rest too.
+  const heldMarks = useRef(new Set<string>())
+  const holdMark = useCallback((id: string, held: boolean) => {
+    if (held) heldMarks.current.add(id)
+    else heldMarks.current.delete(id)
+    onHold?.(heldMarks.current.size > 0)
+  }, [onHold])
   const cardRef = useRef<HTMLDivElement>(null)
 
   const pins = requests.filter((request) => request.kind === 'request' && request.anchor)
@@ -397,7 +443,7 @@ export function DashboardPointingLayer({
       {marks.map((request) => {
         const located = boxes.get(markKey(request.id))
         if (!located || !request.changed) return null
-        return <ChangedMark key={request.id} agent={agent} routeAgentSlug={routeAgentSlug} request={{ ...request, changed: request.changed }} box={located.rect} />
+        return <ChangedMark key={request.id} agent={agent} routeAgentSlug={routeAgentSlug} request={{ ...request, changed: request.changed }} box={located.rect} holding={holding} onHold={holdMark} />
       })}
 
       {pins.map((request) => {
@@ -408,7 +454,7 @@ export function DashboardPointingLayer({
           <button
             key={request.id}
             type="button"
-            className={cn('dashboard-point-pin', isOpen && 'dashboard-point-pin-open', request.status === 'done' && !isOpen && 'dashboard-point-leaving')}
+            className={cn('dashboard-point-pin', isOpen && 'dashboard-point-pin-open', request.status === 'done' && !holding && 'dashboard-point-leaving')}
             style={{ left: at.x, top: at.y }}
             onClick={() => onOpenRequest(isOpen ? null : request.id)}
             aria-expanded={isOpen}

@@ -105,7 +105,11 @@ export function useDashboardPointing({
   // Finished work is shown to a person once and then leaves the dashboard; a
   // request opened on purpose (from its notification) stays while it is open.
   const reportSeen = markSeen.mutate
-  const alreadySeen = useSeenDashboardWork(listed, data?.seenThrough ?? 0, active && !!data, reportSeen)
+  // While the person reads finished work (an outline's card, or a done
+  // request's card), it stays: its few seconds start when they let go.
+  const [readingMark, setReadingMark] = useState(false)
+  const holding = readingMark || listed.some((request) => request.id === openId && request.status === 'done')
+  const alreadySeen = useSeenDashboardWork(listed, data?.seenThrough ?? 0, active && !!data && !holding, reportSeen)
   const requests = useMemo(() => listed.filter((request) => !alreadySeen(request) || request.id === openId), [listed, alreadySeen, openId])
   const changeSignal = data
     ? listed.reduce((latest, request) => (request.changed ? Math.max(latest, request.changed.at, request.closedAt ?? 0) : latest), 0)
@@ -131,6 +135,8 @@ export function useDashboardPointing({
           onWithdraw={withdrawRequest}
           busy={decide.isPending || withdraw.isPending}
           error={(decide.error ?? withdraw.error)?.message ?? null}
+          holding={holding}
+          onHold={setReadingMark}
         />
       )}
       {composerState.phase === 'open' && (

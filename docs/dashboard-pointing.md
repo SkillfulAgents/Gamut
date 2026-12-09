@@ -113,7 +113,9 @@ request's row stays on its dashboard (409 for a mark elsewhere). The tool refuse
 Work in progress stays: a waiting request's pin, the agent at its element (the element is outlined
 while it works), and a mark made by a turn that is still running. Finished work is a notice: its
 outline and a done request's pin are shown for 4 seconds on an open dashboard, fade, and are not
-shown to that person again, on any device. The time runs whether or not the tab is in front.
+shown to that person again, on any device. The time runs whether or not the tab is in front,
+but not while the person is reading it (a card open, or the pointer on an outline's tag): the 4
+seconds start again when they let go.
 
 How far a person has seen is kept per account in `dashboard_work_seen` (one row per person per
 dashboard: `seen_through`). The list carries it (`seenThrough`), the app hides finished rows at or

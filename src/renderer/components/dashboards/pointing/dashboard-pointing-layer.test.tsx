@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { screen } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps, ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -266,6 +266,44 @@ describe('a request\'s card', () => {
     expect(card.querySelector('a')).toHaveAttribute('href', '/agents/revenue-analyst/sessions/s1')
     // The turn is over: the agent is no longer at the element.
     expect(screen.queryByTestId('dashboard-point-agent')).toBeNull()
+  })
+
+  const finishedMark = () => request({ id: 'm1', kind: 'mark', status: 'done', anchor: null, requester: null, body: '', sessionId: 's9', changed: { selector: '#chart', note: 'Split by region.', at: Date.now() } })
+
+  it('says when the person starts and stops reading a finished change', () => {
+    locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    const onHold = vi.fn()
+    show([finishedMark()], { onHold })
+    expect(screen.getByTestId('dashboard-point-changed')).toHaveClass('dashboard-point-leaving')
+    fireEvent.click(screen.getByTestId('dashboard-point-changed-tag'))
+    expect(onHold).toHaveBeenLastCalledWith(true)
+    fireEvent.click(screen.getByTestId('dashboard-point-changed-tag'))
+    expect(onHold).toHaveBeenLastCalledWith(false)
+    fireEvent.pointerEnter(screen.getByTestId('dashboard-point-changed-tag'))
+    expect(onHold).toHaveBeenLastCalledWith(true)
+    fireEvent.pointerLeave(screen.getByTestId('dashboard-point-changed-tag'))
+    expect(onHold).toHaveBeenLastCalledWith(false)
+  })
+
+  it.each([
+    ['Escape', () => fireEvent.keyDown(document, { key: 'Escape' })],
+    ['a click elsewhere', () => fireEvent.pointerDown(document.body)],
+    ['a click into the dashboard, seen as the window losing focus', () => fireEvent.blur(window)],
+  ])('closes a change\'s card on %s, so it does not hold the outline by accident', (_name, leave) => {
+    locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    const onHold = vi.fn()
+    show([finishedMark()], { onHold })
+    fireEvent.click(screen.getByTestId('dashboard-point-changed-tag'))
+    expect(screen.getByTestId('dashboard-point-changed-card')).toBeInTheDocument()
+    leave()
+    expect(screen.queryByTestId('dashboard-point-changed-card')).toBeNull()
+    expect(onHold).toHaveBeenLastCalledWith(false)
+  })
+
+  it('does not ease out finished work that is being held', () => {
+    locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    show([finishedMark()], { holding: true })
+    expect(screen.getByTestId('dashboard-point-changed')).not.toHaveClass('dashboard-point-leaving')
   })
 
   it('does not call a request done when its work ended with nothing marked', () => {
