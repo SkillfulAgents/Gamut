@@ -2,9 +2,9 @@ import type { UserSettingsData } from '@shared/lib/services/user-settings-servic
 
 /**
  * Notification types that drive any unread dot or count in the UI.
- * Lifecycle events (`session_scheduled`, `session_chat_integration`,
- * `session_webhook`) live in the popover history but do not contribute
- * to badges — the user didn't take an action that requires their attention.
+ * Chat-integration events (`session_chat_integration`) live in the popover
+ * history but do not contribute to badges — the user didn't take an action
+ * that requires their attention.
  *
  * Lives in this renderer-safe leaf (not notification-service, which imports
  * the DB) so the renderer's optimistic unread-dot raise and the server's
@@ -37,10 +37,12 @@ export function isNotificationTypeEnabled(
       return notifications.sessionComplete !== false
     case 'session_waiting':
       return notifications.sessionWaiting !== false
-    case 'session_scheduled':
-      return notifications.sessionScheduled !== false
     case 'platform_notification':
       return notifications.platformNotification !== false
+    // Retired: automation runs notify no one. An older server can still send them.
+    case 'session_scheduled':
+    case 'session_webhook':
+      return false
     default:
       return true
   }

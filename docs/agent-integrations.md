@@ -77,8 +77,17 @@ in `user-message-kinds` matches on this field alone and renders the provider's
 `Message` from `setup-providers.tsx` (Slack message row, Telegram and iMessage bubbles,
 Linear ticket preview), or a generic card for any other provider, including one this
 version does not know. The card shows the platform, event, request and source link;
-the full agent input sits behind a collapsed toggle. Messages from before this
-metadata, and sends whose card was not stored, render as ordinary text.
+the full agent input sits behind a collapsed toggle. Incoming messages from before
+this metadata render as ordinary text.
+
+When `send_chat_message` records a receipt in the destination session, the
+receipt's host-generated UUID also keys a snapshot of the sending integration,
+agent and known destination in `message_author`. Email
+receipts include the subject and public envelope. The same provider preview renders
+the receipt on the agent's side with the label “Sent by agent” and the full sent
+text from the transcript. Internal delivery notes stay private. For older receipts,
+the messages API can recover the provider from the session's active or archived chat
+mapping. A receipt with no attributable provider uses the “Sent to chat” view.
 
 ## Runtime recovery and authorization loss
 

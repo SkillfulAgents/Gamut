@@ -199,7 +199,7 @@ describe('optimistic notification reads', () => {
     const counts: NotificationCounts = { count: 22, mentions: 0, types: typeCounts({
       session_complete: { total: 25, unread: 20 },
       session_waiting: { total: 2, unread: 2 },
-      session_scheduled: { total: 3, unread: 3 },
+      session_chat_integration: { total: 3, unread: 3 },
     }) }
     client.setQueryData(key, counts)
     const pending = deferred()
@@ -218,9 +218,9 @@ describe('optimistic notification reads', () => {
     const { client, invalidate } = seed()
     const key = ['notifications', 'unread-count']
     client.setQueryData(key, { count: 1, mentions: 0, types: typeCounts({
-      session_complete: { total: 1, unread: 1 }, session_scheduled: { total: 2, unread: 2 },
+      session_complete: { total: 1, unread: 1 }, session_chat_integration: { total: 2, unread: 2 },
     }) })
-    const updated = typeCounts({ session_complete: { total: 1, unread: 1 }, session_scheduled: { total: 2, unread: 1 } })
+    const updated = typeCounts({ session_complete: { total: 1, unread: 1 }, session_chat_integration: { total: 2, unread: 1 } })
     vi.mocked(apiFetch).mockResolvedValueOnce(response({ ...state('n1'), types: updated }))
     await readNotifications(client, { kind: 'notification', id: 'uncached-automation' })
     expect(client.getQueryData(key)).toEqual({ count: 1, mentions: 0, types: updated })

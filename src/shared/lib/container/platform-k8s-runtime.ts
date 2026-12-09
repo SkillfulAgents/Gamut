@@ -63,6 +63,7 @@ type KubeResource = {
 interface KubePodStatus {
   phase?: string
   containerStatuses?: Array<{ ready?: boolean }>
+  conditions?: Array<{ type?: string; status?: string; reason?: string; message?: string }>
 }
 
 interface KubeContainerResources {
@@ -574,10 +575,12 @@ async function computeOwnerReference(namespace: string): Promise<OwnerReference 
   }
 }
 
-async function waitForPodReady(namespace: string, podName: string, timeoutMs: number): Promise<void> {
+export async function waitForPodReady(namespace: string, podName: string, timeoutMs: number): Promise<void> {
   const startedAt = Date.now()
+  let lastStatus: KubePodStatus | undefined
   while (Date.now() - startedAt < timeoutMs) {
     const pod = await requestJson<{ status?: KubePodStatus }>('GET', `/api/v1/namespaces/${namespace}/pods/${podName}`, undefined, [200])
+    lastStatus = pod.status
     if (pod.status?.phase === 'Running' && pod.status.containerStatuses?.some((status) => status.ready === true)) {
       return
     }
@@ -585,6 +588,10 @@ async function waitForPodReady(namespace: string, podName: string, timeoutMs: nu
       throw new Error(`Platform k8s agent pod ${podName} exited before becoming ready`)
     }
     await new Promise((resolve) => setTimeout(resolve, 1_000))
+  }
+  const unscheduled = lastStatus?.conditions?.find((condition) => condition.type === 'PodScheduled' && condition.status === 'False')
+  if (unscheduled) {
+    throw new Error(`Platform k8s agent pod ${podName} could not be scheduled: ${unscheduled.message || unscheduled.reason || 'no node has room for it'}`)
   }
   throw new Error(`Timed out waiting for platform k8s agent pod ${podName} to become ready`)
 }

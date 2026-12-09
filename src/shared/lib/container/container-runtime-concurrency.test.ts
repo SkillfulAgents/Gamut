@@ -603,50 +603,6 @@ describe('ContainerRuntime — a status read during an in-flight start', () => {
 })
 
 // ============================================================================
-// restartContainer — stop then start interaction
-// ============================================================================
-
-describe('ContainerRuntime — restartContainer with concurrency', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    startResolvers = []
-    agents.drop('test-agent')
-    agents.runtime('test-agent').updateCachedStatus('running', 4001)
-    mockGetInfoFromRuntime.mockResolvedValue({ status: 'running', port: 4002 })
-    mockStop.mockResolvedValue({ forceStopUsed: false })
-    mockStart.mockResolvedValue(undefined)
-  })
-
-  it('restartContainer works cleanly (stop clears inflight, then fresh start)', async () => {
-    const client = await agents.runtime('test-agent').restartContainer()
-
-    expect(mockStop).toHaveBeenCalledTimes(1)
-    expect(mockStart).toHaveBeenCalledTimes(1)
-    expect(client).toBeDefined()
-  })
-
-  it('concurrent ensureRunning during restartContainer joins the restart start', async () => {
-    mockStart.mockImplementation(() => new Promise<void>((resolve) => {
-      startResolvers.push(resolve)
-    }))
-
-    // restartContainer: stop completes, then starts — but start hangs
-    const restartPromise = agents.runtime('test-agent').restartContainer()
-    await vi.waitFor(() => expect(mockStart).toHaveBeenCalledTimes(1))
-
-    // Concurrent ensureRunning while restart's start is in-flight
-    const p2 = agents.runtime('test-agent').ensureRunning()
-
-    // Both should resolve when start completes
-    startResolvers[0]()
-    const [client1, client2] = await Promise.all([restartPromise, p2])
-
-    expect(client1).toBe(client2)
-    expect(mockStart).toHaveBeenCalledTimes(1)
-  })
-})
-
-// ============================================================================
 // getInfoFromRuntime failure after successful start
 // ============================================================================
 

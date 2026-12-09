@@ -357,8 +357,8 @@ export function assignAgentToFolder(
   return next
 }
 
-/** A name that does not collide with an existing folder ("New Section 2", …). */
-export function uniqueFolderName(folders: AgentFolder[], base = DEFAULT_FOLDER_NAME): string {
+/** A name that does not collide with an existing one ("New Section 2", "Team Brain 2", …). */
+export function uniqueFolderName<T extends { name: string }>(folders: readonly T[], base = DEFAULT_FOLDER_NAME): string {
   const taken = new Set(folders.map((f) => f.name))
   if (!taken.has(base)) return base
   for (let n = 2; ; n++) {

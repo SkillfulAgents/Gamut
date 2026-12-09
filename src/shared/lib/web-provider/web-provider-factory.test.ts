@@ -62,7 +62,7 @@ describe('resolveEffectiveWebVendor', () => {
     setActive('parallel')
     expect(await resolveEffectiveWebVendor()).toBe('parallel')
     expect((await getActiveWebProvider())?.search).toBeTypeOf('function')
-    expect((await getActiveWebProvider())?.fetch).toBeUndefined()
+    expect((await getActiveWebProvider())?.fetch).toBeTypeOf('function')
   })
 
   it('honors a keyless You.com pin without changing the automatic incumbent', async () => {

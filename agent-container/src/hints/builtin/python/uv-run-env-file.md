@@ -6,6 +6,8 @@ triggers:
     tool: Bash
     input:
       command: uv run *
+    input_not:
+      command: '*--env-file*'
 repeat: turn
 ---
 Secrets are stored in `/workspace/.env`. Run Python scripts with `uv run --env-file .env ...` so they can read them from environment variables.

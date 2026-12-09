@@ -1,6 +1,7 @@
 import { globalModelPricingPatchSchema } from '../llm-provider/global-pricing-schema'
 import { extractCatalogPricing, patchGlobalModelPricing } from '../llm-provider/global-pricing'
 import { VOICE_PROVIDERS } from '../voice/provider-types'
+import { decisionSettingsSchema } from '../decision/types'
 import { COMPUTER_USE_INPUT_MODES } from '../computer-use/types'
 import { z } from 'zod'
 import type {
@@ -20,23 +21,33 @@ import {
   type ContainerRunner,
 } from '../container/types'
 import { assessVmMemory } from '../container/vm-memory'
+import {
+  isValidCpuLimit,
+  isValidImageReference,
+  isValidMemoryLimit,
+} from '../container/container-settings-validation'
 import { customEnvVarsSchema } from '../container/reserved-env-vars'
 import { modelCatalogSettingsSchema } from '../llm-provider/model-catalog-schema'
 import { LLM_PROVIDER_IDS, type LlmProviderId } from '../llm-provider/provider-types'
 import { WEB_PROVIDER_IDS } from '../web-provider/types'
+import { authNumberSettingsSchema } from './auth-number-settings'
 
 const notificationSettingsSchema = z.object({
   enabled: z.boolean(),
   sessionComplete: z.boolean(),
   sessionWaiting: z.boolean(),
-  sessionScheduled: z.boolean(),
   platformNotification: z.boolean().optional(),
   notifyWhenUnfocused: z.boolean().optional(),
 }).strict()
 
+// Both limits and the agent image are interpolated into container CLI commands
+// that run through a shell, so they are held to their grammar here (and again
+// when stored settings are read, for values saved before this check existed).
 const resourceLimitsPatchSchema = z.object({
-  cpu: z.number(),
-  memory: z.string(),
+  cpu: z.number().refine(isValidCpuLimit, { message: 'cpu must be a positive number' }),
+  memory: z.string().refine(isValidMemoryLimit, {
+    message: 'memory must be a size like "512m", "4g" or "4Gi"',
+  }),
 }).partial().strict()
 
 const runtimeSettingsPatchSchema = z
@@ -63,7 +74,9 @@ export const containerSettingsPatchSchema = z.object({
     (value) => (CONTAINER_RUNNER_IDS as readonly string[]).includes(value),
     { message: `containerRunner must be one of: ${CONTAINER_RUNNER_IDS.join(', ')}` },
   ),
-  agentImage: z.string(),
+  agentImage: z.string().refine(isValidImageReference, {
+    message: 'agentImage must be a container image reference like "registry.example.com/org/image:tag"',
+  }),
   resourceLimits: resourceLimitsPatchSchema,
   runtimeSettings: runtimeSettingsPatchSchema,
 }).partial().strict()
@@ -135,6 +148,10 @@ export const apiKeySettingsPatchSchema = z.object({
   exaApiKey: z.string(),
   ydcApiKey: z.string(),
   keenableApiKey: z.string(),
+  openaiDecisionApiKey: z.string(),
+  typesafeApiKey: z.string(),
+  cloudflareApiToken: z.string(),
+  cloudflareAccountId: z.string(),
 }).partial().strict()
 
 const modelSettingsPatchSchema = z.object({
@@ -187,14 +204,9 @@ const authSettingsPatchSchema = z.object({
   defaultUserRole: z.enum(['member', 'admin']),
   allowLocalAuth: z.boolean(),
   allowSocialAuth: z.boolean(),
-  passwordMinLength: z.number(),
   passwordMaxLength: z.number(),
   passwordRequireComplexity: z.boolean(),
-  sessionMaxLifetimeHrs: z.number(),
-  sessionIdleTimeoutMin: z.number(),
-  maxConcurrentSessions: z.number(),
-  accountLockoutThreshold: z.number(),
-  accountLockoutDurationMin: z.number(),
+  ...authNumberSettingsSchema.shape,
 }).partial().strict()
 
 const voiceSettingsPatchSchema = z.object({
@@ -202,6 +214,8 @@ const voiceSettingsPatchSchema = z.object({
   // An id from the provider's catalogue; the route checks it against the provider.
   ttsVoice: z.string().min(1),
 }).partial().strict()
+
+const decisionSettingsPatchSchema = decisionSettingsSchema.strict()
 
 const computerUseGrantSchema = z.object({
   level: z.enum(['list_apps_windows', 'use_application', 'use_any_application', 'use_host_shell']),
@@ -229,6 +243,7 @@ export const generalSettingsPatchSchema = z.object({
   customEnvVars: customEnvVarsSchema,
   auth: authSettingsPatchSchema,
   voice: voiceSettingsPatchSchema,
+  decision: decisionSettingsPatchSchema,
   computerUse: computerUseSettingsPatchSchema,
   shareAnalytics: z.boolean(),
   analyticsTargets: z.array(analyticsTargetSchema),
@@ -500,6 +515,7 @@ export const generalSettingsComponent = {
         patch.customEnvVars !== undefined ? patch.customEnvVars : before.customEnvVars,
       auth: patch.auth !== undefined ? { ...before.auth, ...patch.auth } : before.auth,
       voice: patch.voice !== undefined ? { ...before.voice, ...patch.voice } : before.voice,
+      decision: patch.decision !== undefined ? { ...before.decision, ...patch.decision } : before.decision,
       computerUse:
         patch.computerUse !== undefined
           ? { ...before.computerUse, ...patch.computerUse }
@@ -554,6 +570,7 @@ function pickGeneralPatch(patch: SettingsPatch): GeneralSettingsPatch {
     customEnvVars: patch.customEnvVars,
     auth: patch.auth,
     voice: patch.voice,
+    decision: patch.decision,
     computerUse: patch.computerUse,
     shareAnalytics: patch.shareAnalytics,
     analyticsTargets: patch.analyticsTargets,

@@ -51,6 +51,17 @@ describe('mcpSafeFetch', () => {
     expect(secondHeaders.get('authorization')).toBeNull()
   })
 
+  it('sends a Gamut User-Agent unless the caller sets one', async () => {
+    mockFetch.mockResolvedValue(new Response('ok', { status: 200 }))
+
+    await mcpSafeFetch('https://public.example/.well-known/oauth-protected-resource')
+    await mcpSafeFetch('https://public.example/mcp', { headers: { 'User-Agent': 'claude-cli/2.1' } })
+
+    const sent = mockFetch.mock.calls.map(([, init]) => new Headers((init as RequestInit).headers).get('user-agent'))
+    expect(sent[0]).toMatch(/^Gamut\//)
+    expect(sent[1]).toBe('claude-cli/2.1')
+  })
+
   it('returns the first response when followRedirects is false', async () => {
     mockFetch.mockResolvedValueOnce(
       new Response(null, {

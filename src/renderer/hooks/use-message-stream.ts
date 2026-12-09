@@ -2,6 +2,7 @@ import { publishSubagentSnapshot } from './use-session-subagents'
 import { receiveAgentInvocation } from './use-invocations'
 
 import { invalidatePendingUserRequests } from '@renderer/lib/pending-request-cache'
+import { invalidateSnapshot } from '@renderer/lib/query-snapshot'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useQueryClient, QueryClient } from '@tanstack/react-query'
 import { getApiBaseUrl } from '@renderer/lib/env'
@@ -16,6 +17,7 @@ import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { applySessionActivityStatus, invalidateAgentSessionLists } from '@renderer/lib/agent-cache'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
 import { integrationMessageDisplaySchema, type IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
+import type { PersonColor } from '@shared/lib/person-color'
 import {
   providerErrorPresentationSchema,
   type ProviderErrorPresentation,
@@ -50,7 +52,7 @@ export interface PeerUserMessage {
   uuid: string
   content: string
   /** Absent when an integration, not a person in the app, sent it. */
-  sender?: { id: string; name?: string; email?: string; image?: string | null }
+  sender?: { id: string; name?: string; email?: string; image?: string | null; avatarColor?: PersonColor }
   /** Card data for a message an integration delivered. */
   integration?: IntegrationMessageDisplay
   /** Sent while the agent was mid-turn — rendered as a queued ghost. */
@@ -80,7 +82,7 @@ interface StreamState {
   contextUsage: SessionUsage | null // Latest context window usage data
   activeSubagents: SubagentInfo[] // Currently running subagent(s) info
   completedSubagents: Set<string> | null // parentToolIds of completed subagents (for status logic)
-  typingUser: { id: string; name?: string; image?: string | null } | null // User currently typing (auth mode shared agents)
+  typingUser: { id: string; name?: string; image?: string | null; avatarColor?: PersonColor } | null // User currently typing (auth mode shared agents)
   peerUserMessages: PeerUserMessage[] // Messages from other users not yet seen in fetched messages
   apiRetry: ApiRetryInfo | null // Non-null while API is retrying a transient error
   backgroundTasks: BackgroundTaskRef[] // Every live background task the runtime lists: Bash commands, dynamic workflows, background subagents
@@ -538,6 +540,8 @@ function getOrCreateEventSource(
     reconciled = false
     if (!reconnecting) return
     reconnecting = false
+    // A fresh stream snapshot may replace missed events and omits the pending wake.
+    void invalidateSnapshot(queryClient, ['session', sessionId])
     reconcileConnection()
   }
 
@@ -1332,6 +1336,11 @@ function getOrCreateEventSource(
           queryClient.invalidateQueries({ queryKey: ['scheduled-tasks', taskAgentSlug] })
         }
       }
+      else if (data.type === 'session_updated') {
+        // A wake can be saved while the global notification stream is down.
+        // Refresh this chat's detail; the global stream handles the lists.
+        void invalidateSnapshot(queryClient, ['session', sessionId])
+      }
       else if (data.type === 'webhook_trigger_created' || data.type === 'webhook_trigger_updated' || data.type === 'webhook_trigger_cancelled') {
         const triggerAgentSlug = (data as { agentSlug?: string }).agentSlug
         if (triggerAgentSlug) {
@@ -1535,8 +1544,6 @@ function getOrCreateEventSource(
         }
       }
       // Note: os_notification events are handled by GlobalNotificationHandler, not here.
-      // So is session_updated: the server sends it to that stream too, and the
-      // handler there refreshes this session and its agent's lists.
 
       // Replay only the outcome and its text. Working indicators continue to
       // use the existing session_active/session_idle/background-task handlers.

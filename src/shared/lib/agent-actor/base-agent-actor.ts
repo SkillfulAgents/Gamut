@@ -321,16 +321,13 @@ function createContainerOps(slug: AgentSlug, runtime: () => ContainerRuntime): C
     stop: (...args) => runtime().stopContainer(...args),
     keepAlive: async () => runtime().keepAlive(),
     status: async () => runtime().getCachedInfo(),
-    invalidate: async (options) => {
+    invalidate: async () => {
       if (!runtime().holdsDrives()) return 'not-running'
       // A start in flight is not torn down: it comes up stale instead.
-      if (!options?.restart || runtime().isStarting()) {
-        runtime().markStale()
-        return 'marked-stale'
-      }
-      await runtime().restartContainer()
-      return 'restarted'
+      runtime().markStale()
+      return 'marked-stale'
     },
+    syncDrives: (change) => runtime().syncDrives(change),
     holdsDrives: async (options) => runtime().holdsDrives() || (!!options?.orStarting && runtime().isStarting()),
     noteDriveHealth: async (driveId, reason) => runtime().noteDriveHealth(driveId, reason),
     info: async () => (await client()).getInfo(),
@@ -525,13 +522,19 @@ function createMessageOps(
       readTranscriptView(sessionService.streamSessionMessagesWithCompact(store, sessionId), opts),
     findDeliveredFile: (sessionId, deliveryId) =>
       findDeliveredFile(sessionService.streamSessionMessagesWithCompact(store, sessionId), deliveryId),
-    page: (sessionId, opts) => sessionService.getSessionMessagesPage(store, sessionId, opts),
-    delta: (sessionId, opts) => sessionService.getSessionMessagesDelta(store, sessionId, opts),
+    page: async (sessionId, { subagent, ...opts }) =>
+      subagent
+        ? sessionService.getTranscriptMessagesPage(store, await transcripts.subagentTranscriptFile(store, sessionId, subagent), opts)
+        : sessionService.getSessionMessagesPage(store, sessionId, opts),
+    delta: async (sessionId, { subagent, ...opts }) =>
+      subagent
+        ? sessionService.getTranscriptMessagesDelta(store, await transcripts.subagentTranscriptFile(store, sessionId, subagent), opts)
+        : sessionService.getSessionMessagesDelta(store, sessionId, opts),
     findLastEntry: (sessionId, query, options) =>
       sessionService.findLastSessionEntry(store, sessionId, matchesTranscriptQuery(query), options),
     remove: (sessionId, messageUuid) => sessionService.removeMessage(store, sessionId, messageUuid),
     removeToolCall: (sessionId, toolCallId) => sessionService.removeToolCall(store, sessionId, toolCallId),
-    appendAssistant: (sessionId, text) => appendAssistantEntry(store, sessionId, text),
+    appendAssistant: (...args) => appendAssistantEntry(store, ...args),
     forkedUserUuids: (sessionId) => transcripts.forkedUserUuids(store, sessionId),
     rawLog: (sessionId) => transcripts.openRawLog(store, sessionId),
     media: (...args) => transcripts.openMedia(store, ...args),
@@ -612,10 +615,10 @@ function createReviewOps(state: AgentState): ReviewOps {
   return {
     get: async (id) => reviews.pending().find((review) => review.id === id) ?? null,
     submit: async (id, decision, detail) => reviews.submit(id, decision, detail),
-    allowForSession: (id) => reviews.allowForSession(id),
+    allowForSession: (id, decidedBy) => reviews.allowForSession(id, decidedBy),
     sessionAllows: (check) => reviews.sessionAllows(check),
-    resolveMatching: async (scope, decision) => reviews.resolveMatching(scope, decision),
-    resolveMatchingByLabel: async (label, decision) => reviews.resolveMatchingByLabel(label, decision),
+    resolveMatching: async (scope, decision, decidedBy) => reviews.resolveMatching(scope, decision, decidedBy),
+    resolveMatchingByLabel: async (label, decision, decidedBy) => reviews.resolveMatchingByLabel(label, decision, decidedBy),
     resolveMatchingXAgent: async (operation, decision) => reviews.resolveMatchingXAgent(operation, decision),
     request: (details, options) => reviews.request(details, options),
     requestXAgent: (request, options) => reviews.requestXAgent(request, options),

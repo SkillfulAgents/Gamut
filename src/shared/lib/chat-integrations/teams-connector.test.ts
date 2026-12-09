@@ -29,7 +29,7 @@ let database: TestDatabase
 vi.mock('../db', () => ({ get db() { return db } }))
 const microsoft = vi.hoisted(() => ({
   readSized: vi.fn(), containerFetch: vi.fn(), containerStatus: vi.fn(),
-  channels: vi.fn(), send: vi.fn(), thread: vi.fn(), edit: vi.fn(), remove: vi.fn(), react: vi.fn(), getDoc: vi.fn(), putDoc: vi.fn(),
+  channels: vi.fn(), send: vi.fn(), thread: vi.fn(), edit: vi.fn(), remove: vi.fn(), react: vi.fn(), putDoc: vi.fn(),
 }))
 vi.mock('./teams-api', async importOriginal => {
   const actual = await importOriginal<typeof import('./teams-api')>()
@@ -45,12 +45,13 @@ vi.mock('./teams-api', async importOriginal => {
 vi.mock('../agent-actor', async importOriginal => ({
   ...await importOriginal<typeof import('../agent-actor')>(),
   agents: { require: async () => ({
-    files: { getDoc: microsoft.getDoc, putDoc: microsoft.putDoc, readSized: microsoft.readSized },
+    files: { putDoc: microsoft.putDoc, readSized: microsoft.readSized },
     container: { fetch: microsoft.containerFetch, status: microsoft.containerStatus },
     sessions: { register: vi.fn(), updateMetadata: vi.fn() },
     messages: { deliver: vi.fn() },
   }) },
 }))
+const sized = (data: Uint8Array) => ({ size: data.length, stream: new Response(new Uint8Array(data)).body })
 const tenant = '90fa4b61-4cb4-4bd0-a85f-17301a0d36ab'
 const app = 'd7702938-cbc0-4813-b228-95cfc53fbe7f'
 const user = 'e849e257-589b-4397-9635-e4e66ae6ba3d'
@@ -245,7 +246,7 @@ describe('Teams visuals in agent replies', () => {
     await createAgentIntegrationSession({ integrationId: record.id, externalChatId: chatId, sessionId: crypto.randomUUID(),
       sessionReference: route.sessionReference, replacesOutboundSession: outbound!.id })
     const receipt = earlyReceipt ?? await accept()
-    microsoft.getDoc.mockResolvedValue(original)
+    microsoft.readSized.mockImplementation(async () => sized(original))
     const upload = vi.fn().mockResolvedValue(new Response(null, { status: 201 }))
     vi.stubGlobal('fetch', upload)
     await connector.handleProviderInput(receipt, { integration: record, externalId: chatId })
@@ -568,7 +569,7 @@ describe('Teams cards and files', () => {
       value: { action: 'accept', context: offer, uploadInfo: { uploadUrl: url, contentUrl: 'https://gamut.sharepoint.com/report.txt', uniqueId: 'item', fileType: 'txt' } } }
     const upload = vi.fn().mockResolvedValue(new Response(null, { status: 201 }))
     vi.stubGlobal('fetch', upload)
-    microsoft.getDoc.mockResolvedValue(bytes)
+    microsoft.readSized.mockImplementation(async () => sized(bytes))
     expect(await connector.acceptActivity(consent)).toEqual({ status: 200 })
     expect(upload).not.toHaveBeenCalled()
     const receipt = events.mock.calls.at(-1)![0]
@@ -592,7 +593,7 @@ describe('Teams cards and files', () => {
     expect(await connector.acceptActivity({ ...invoke, from: { ...activity.from, aadObjectId: colleague } })).toEqual({ status: 403 })
     expect(await connector.acceptActivity(invoke)).toEqual({ status: 200 })
     const receipt = events.mock.calls.at(-1)![0]
-    microsoft.getDoc.mockResolvedValue(bytes)
+    microsoft.readSized.mockImplementation(async () => sized(bytes))
     const upload = vi.fn().mockResolvedValue(new Response(null, { status: 201 }))
     vi.stubGlobal('fetch', upload)
     microsoft.edit.mockRejectedValueOnce(new TeamsRequestError(503))
@@ -601,7 +602,7 @@ describe('Teams cards and files', () => {
     connector = await open()
     await connector.handleProviderInput(receipt, { integration: record, externalId: chatId })
     expect(upload).toHaveBeenCalledTimes(1)
-    expect(microsoft.getDoc).toHaveBeenCalledTimes(1)
+    expect(microsoft.readSized).toHaveBeenCalledTimes(1)
     expect(microsoft.edit).toHaveBeenCalledTimes(2)
     expect(await savedCards()).toEqual({})
   })
@@ -633,7 +634,7 @@ describe('Teams cards and files', () => {
     const url = 'https://tenant.sharepoint.com/file'
     const consent = { action: 'accept', context: offer, uploadInfo: { uploadUrl: url, contentUrl: url, uniqueId: 'item', fileType: 'txt' } }
     expect(await connector.acceptActivity({ ...activity, type: 'invoke', name: 'fileConsent/invoke', value: consent })).toEqual({ status: 200 })
-    microsoft.getDoc.mockResolvedValue(Buffer.from('different'))
+    microsoft.readSized.mockImplementation(async () => sized(Buffer.from('different')))
     const upload = vi.fn()
     vi.stubGlobal('fetch', upload)
     const receipt = events.mock.calls.at(-1)![0]
@@ -660,7 +661,7 @@ describe('Teams cards and files', () => {
     const result = await connector.acceptActivity({ ...activity, type: 'invoke', name: 'fileConsent/invoke', replyToId: '2000', value: { action: 'decline', context: offer } })
     expect(result).toEqual({ status: 200 })
     await connector.handleProviderInput(events.mock.calls.at(-1)![0], { integration: record, externalId: chatId })
-    expect(microsoft.getDoc).not.toHaveBeenCalled()
+    expect(microsoft.readSized).not.toHaveBeenCalled()
     expect(await savedCards()).toEqual({})
   })
 })

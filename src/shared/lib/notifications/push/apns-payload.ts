@@ -1,4 +1,4 @@
-import type { NotificationEvent } from '../notification-event'
+import type { NotificationEvent, SessionSignal } from '../notification-event'
 import type { ApnsDeviceRow } from './apns-device-service'
 
 /**
@@ -73,11 +73,12 @@ export function buildApnsAlertPush(
 
 /**
  * Silent content-available push — widget/snapshot invalidation for every
- * registered device that is not the session's origin. No alert content and no
- * collapse id (background pushes don't stack in Notification Center).
+ * registered device that is not the session's origin, and the whole of a
+ * signal. No alert content and no collapse id (background pushes don't stack
+ * in Notification Center).
  */
 export function buildApnsBackgroundPush(
-  event: NotificationEvent,
+  event: Pick<SessionSignal, 'type' | 'sessionId' | 'agentSlug'>,
   device: ApnsDeviceRow,
   nowMs: number = Date.now()
 ): ApnsRelayPush {

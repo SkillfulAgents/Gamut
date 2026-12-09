@@ -1,12 +1,12 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Brain, Folder, Loader2, X } from 'lucide-react'
 import { useAgents } from '@renderer/hooks/use-agents'
 import { useSkillsets } from '@renderer/hooks/use-skillsets'
-import { usePreparedDriveHealth, type useTeamBrainSetup } from '@renderer/hooks/use-team-brain-setup'
+import { newGamutDriveSchema, usePreparedDriveHealth, type useTeamBrainSetup } from '@renderer/hooks/use-team-brain-setup'
 import { Button } from '@renderer/components/ui/button'
 import { volumeSetupRegistry } from '@renderer/components/volumes/volume-setup-registry'
 import { parseVolumeSource, type VolumeSetupDefinition } from '@renderer/components/volumes/volume-setup'
-import { VolumeEveryoneOnlyContext, VolumeSetupFooterContext, type VolumeSetupFooterProps } from '@renderer/components/volumes/volume-setup-layout'
+import { VolumeEveryoneOnlyContext, VolumeHostedSetupContext, VolumeSetupFooterContext, type VolumeSetupFooterProps } from '@renderer/components/volumes/volume-setup-layout'
 import { volumeDetailsSchema, type VolumeDetails } from '@renderer/components/volumes/volume-details-schema'
 import { DEFAULT_PUBLIC_SKILLSET } from '@shared/lib/skillset-provider/default-public-skillset'
 import { cn } from '@shared/lib/utils/cn'
@@ -16,8 +16,9 @@ import type { TeamBrainSourceId } from '@renderer/lib/team-brain/team-brain-sche
 import { TEAM_BRAIN_STEPS, type TeamBrainLocationId, type TeamBrainStep } from '@shared/lib/config/team-brain-schema'
 import { TeamBrainSourceIcon } from './team-brain-source-icon'
 import { LocationChoices, ScheduleChoices } from './team-brain-choices'
-import { teamBrainLocation } from './team-brain-locations'
+import { RECOMMENDED_LOCATION, teamBrainLocation } from './team-brain-locations'
 import { AgentAccessList, EveryAgentRow } from './team-brain-agent-access'
+import { TeamBrainDriveScreen } from './team-brain-drive-screen'
 
 /** The rail's names for each step. */
 const STEP_LABELS: Record<TeamBrainStep, string> = {
@@ -59,6 +60,11 @@ export function TeamBrainOnboarding({ open, setup }: { open: boolean; setup: Tea
   const steps = TEAM_BRAIN_STEPS
   const index = Math.max(steps.indexOf(tb.state.step), 0)
   const step = steps[index]
+  // Which way the last step change went, so the panel comes in from that side. None when the dialog opens.
+  const moved = useRef({ index, direction: null as 'forward' | 'back' | null })
+  if (!open) moved.current = { index, direction: null }
+  else if (moved.current.index !== index) moved.current = { index, direction: index > moved.current.index ? 'forward' : 'back' }
+  const direction = moved.current.direction
   const nav: StepNav = {
     back: index > 0 ? () => tb.goToStep(steps[index - 1]) : undefined,
     nextLabel: steps[index + 1] ? `Next: ${NEXT_LABELS[steps[index + 1]]}` : '',
@@ -82,22 +88,26 @@ export function TeamBrainOnboarding({ open, setup }: { open: boolean; setup: Tea
                 <span className="block">Team Brain</span>
               </DialogTitle>
             </div>
-            <ol className="space-y-0.5 px-5" aria-label="Set-up steps">
+            <ol className="relative isolate space-y-0.5 px-5" aria-label="Set-up steps">
               {steps.map((s, i) => (
                 <li
                   key={s}
                   aria-current={i === index ? 'step' : undefined}
-                  className={cn(
-                    'flex h-11 items-center gap-4 rounded-md px-3.5 text-[14px] text-white transition-colors',
-                    i === index && 'bg-brand',
-                  )}
+                  className="relative flex h-11 items-center gap-4 rounded-md px-3.5 text-[14px] text-white"
                 >
-                  <span className={cn('min-w-[26px] text-[19px]/none font-light tabular-nums', i !== index && 'text-white/40')}>
+                  <span className={cn('min-w-[26px] text-[19px]/none font-light tabular-nums transition-colors duration-300', i !== index && 'text-white/40')}>
                     {String(i + 1).padStart(2, '0')}
                   </span>
                   <span className="min-w-0 flex-1 truncate">{STEP_LABELS[s]}</span>
                 </li>
               ))}
+              {/* One highlight that slides to the current step, behind the rows. Rows are 44px tall, 2px apart. */}
+              <li
+                role="presentation"
+                aria-hidden="true"
+                className="absolute inset-x-5 top-0 -z-10 !mt-0 h-11 rounded-md bg-brand transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+                style={{ transform: `translateY(${index * 46}px)` }}
+              />
             </ol>
           </aside>
 
@@ -114,10 +124,12 @@ export function TeamBrainOnboarding({ open, setup }: { open: boolean; setup: Tea
             >
               <X className="size-4" aria-hidden="true" />
             </button>
-            {step === 'location' && <LocationStep setup={setup} nav={nav} />}
-            {step === 'agents' && <AgentsStep setup={setup} nav={nav} />}
-            {step === 'schedule' && <SyncStep setup={setup} nav={nav} />}
-            {step === 'intake' && <IntakeStep nav={nav} waiting={waiting} onStart={setup.startChat} />}
+            <div key={step} className={cn('flex min-h-0 flex-1 flex-col', direction && SLIDE_IN[direction])}>
+              {step === 'location' && <LocationStep setup={setup} nav={nav} />}
+              {step === 'agents' && <AgentsStep setup={setup} nav={nav} />}
+              {step === 'schedule' && <SyncStep setup={setup} nav={nav} />}
+              {step === 'intake' && <IntakeStep nav={nav} waiting={waiting} onStart={setup.startChat} />}
+            </div>
           </section>
         </DialogContent>
       </Dialog>
@@ -125,6 +137,13 @@ export function TeamBrainOnboarding({ open, setup }: { open: boolean; setup: Tea
     </>
   )
 }
+
+/** A held Enter repeats keydown, and a button clicks on each: one press moves one step. */
+const ignoreRepeat = (event: { key: string; repeat: boolean; preventDefault: () => void }) => { if (event.repeat && event.key === 'Enter') event.preventDefault() }
+
+/** Forward comes in from the right, where Next is; back from the left. Team Brain's easing (team-brain.css). */
+const SLIDE = 'animate-in fade-in duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] fill-mode-both motion-reduce:animate-none'
+const SLIDE_IN = { forward: `${SLIDE} slide-in-from-right-6`, back: `${SLIDE} slide-in-from-left-6` } as const
 
 // ── Pieces ───────────────────────────────────────────────────────────────────
 
@@ -155,6 +174,23 @@ function StepPanel({
   back?: () => void
   next?: { label: string; onClick: () => void; disabled?: boolean; testId?: string }
 }) {
+  const nextRef = useRef<HTMLButtonElement>(null)
+  const arrived = useRef(false)
+  const nextDisabled = next?.disabled
+  // Each step starts on Next, over the dialog's own pick (Close). Next that comes on later (a drive done copying)
+  // takes focus only if nothing else holds it, so someone who moved to a toggle or Close keeps it.
+  useEffect(() => {
+    const first = !arrived.current
+    const timer = setTimeout(() => {
+      // Set inside the timer: a cleanup before it runs (StrictMode, a quick change) runs the arrival again.
+      arrived.current = true
+      const active = document.activeElement
+      const nowhere = !active || active === document.body || active.getAttribute('role') === 'dialog'
+      if (!nextDisabled && (first || nowhere)) nextRef.current?.focus()
+    })
+    return () => clearTimeout(timer)
+  }, [nextDisabled])
+
   return (
     <>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pb-8 pt-11 sm:px-[52px]">
@@ -170,7 +206,7 @@ function StepPanel({
           </button>
         )}
         {next && (
-          <button type="button" className={PRIMARY} onClick={next.onClick} disabled={next.disabled} data-testid={next.testId ?? 'team-brain-next'}>
+          <button ref={nextRef} type="button" className={PRIMARY} onClick={next.onClick} onKeyDown={ignoreRepeat} disabled={next.disabled} data-testid={next.testId ?? 'team-brain-next'}>
             {next.label}
           </button>
         )}
@@ -179,6 +215,9 @@ function StepPanel({
   )
 }
 
+/** Team Brain's own Gamut drive screen, and its drive named by the host. */
+const HOSTED = { GamutDriveScreen: TeamBrainDriveScreen }
+
 // ── 01 Where it lives ────────────────────────────────────────────────────────
 
 /**
@@ -186,8 +225,12 @@ function StepPanel({
  * Team Brain there. Back on this step with the prepared home still chosen, Next goes straight on.
  */
 function LocationStep({ setup, nav }: { setup: TeamBrainSetupActions; nav: StepNav }) {
-  const [picked, setPicked] = useState<TeamBrainLocationId | null>(setup.setup?.location ?? null)
+  const [picked, setPicked] = useState<TeamBrainLocationId | null>(null)
+  // A saved home wins; otherwise the recommended one.
+  const chosen = picked ?? setup.setup?.location ?? RECOMMENDED_LOCATION
   const [drive, setDrive] = useState<{ definition: VolumeSetupDefinition; config: unknown } | null>(null)
+  // Back from a drive's set-up slides the homes in from the left.
+  const backFromDrive = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
   const { data: skillsets, isError: skillsetsUnread, refetch: rereadSkillsets } = useSkillsets()
@@ -220,12 +263,15 @@ function LocationStep({ setup, nav }: { setup: TeamBrainSetupActions; nav: StepN
   const save = async (config: unknown, values: VolumeDetails) => {
     if (!drive || isSaving) return
     setError(null)
-    const details = volumeDetailsSchema.safeParse(values)
+    // Team Brain names its drive, whatever a set-up filled in from the folder it picked: there is no Name field to fix.
+    const details = volumeDetailsSchema.safeParse({ ...values, name: 'Team Brain' })
     if (!details.success) { setError(details.error.issues[0].message); return }
     setIsSaving(true)
     try {
+      const asked = drive.definition.type === 'platform' ? newGamutDriveSchema.safeParse(config) : null
+      const source = asked?.success ? { type: 'platform' as const, ...asked.data } : parseVolumeSource(drive.definition, config)
       // False when the window now shows another admin's set-up instead.
-      if (!(await setup.prepare(parseVolumeSource(drive.definition, config), details.data))) return
+      if (!(await setup.prepare(source, details.data))) return
       setDrive(null)
       nav.next()
     } catch (err) {
@@ -239,21 +285,23 @@ function LocationStep({ setup, nav }: { setup: TeamBrainSetupActions; nav: StepN
       // The set-up's form fills the panel, so its buttons can sit in the ruled bar at the foot (`DriveSetupFooter`);
       // its header sits as far above the form as the other steps' subtitles sit above theirs, and goes without its
       // supporting line: the drive's name and title say enough here.
-      <div className="flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto px-6 pt-11 sm:px-[52px] [&>form]:flex [&>form]:flex-1 [&>form]:flex-col [&_[data-volume-setup-description]]:hidden" data-testid="team-brain-drive-setup">
+      <div key="drive" className={cn('flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto px-6 pt-11 sm:px-[52px] [&>form]:flex [&>form]:flex-1 [&>form]:flex-col [&_[data-volume-setup-description]]:hidden', SLIDE_IN.forward)} data-testid="team-brain-drive-setup">
         <VolumeSetupFooterContext.Provider value={DriveSetupFooter}>
           {/* Every member gets Team Brain, so every member must be able to read its drive. */}
           <VolumeEveryoneOnlyContext.Provider value>
+          <VolumeHostedSetupContext.Provider value={HOSTED}>
           <Setup
             initialConfig={drive.config}
             initialDetails={{ name: 'Team Brain', visibility: 'public' }}
             onSubmit={save}
-            onBack={() => { setDrive(null); setError(null) }}
+            onBack={() => { backFromDrive.current = true; setDrive(null); setError(null) }}
             onCancel={() => { setDrive(null); setError(null) }}
             isSaving={isSaving}
             error={error}
             clearError={() => setError(null)}
             attachToAgent
           />
+          </VolumeHostedSetupContext.Provider>
           </VolumeEveryoneOnlyContext.Provider>
         </VolumeSetupFooterContext.Provider>
       </div>
@@ -261,21 +309,22 @@ function LocationStep({ setup, nav }: { setup: TeamBrainSetupActions; nav: StepN
   }
 
   // Step 1 is done only while the set-up's agent holds its drive: one deleted since is set up again.
-  const ready = !!setup.prepared && picked === setup.prepared.location
+  const ready = !!setup.prepared && chosen === setup.prepared.location
   // A prepared drive already has its agent, so the skillset check is for a set-up still to install it.
   const unread = !ready && skillsetsUnread
   const missingPublic = !ready && !unread && !!skillsets && !skillsets.some((s) => s.id === DEFAULT_PUBLIC_SKILLSET.id)
   return (
+    <div key="choices" className={cn('flex min-h-0 flex-1 flex-col', backFromDrive.current && SLIDE_IN.back)}>
     <StepPanel
       title="Choose where Team Brain knowledge is stored"
       subtitle="Every agent you connect to Team Brain will read and add to the knowledge in this storage. It is possible to migrate later if needed."
       next={{
-        label: ready || !picked ? nav.nextLabel : `Next: Set up ${teamBrainLocation(picked).name}`,
-        disabled: !picked || (!ready && !skillsets) || unread || missingPublic,
-        onClick: () => { if (ready) nav.next(); else if (picked) void choose(picked) },
+        label: ready ? nav.nextLabel : `Next: Set up ${teamBrainLocation(chosen).name}`,
+        disabled: (!ready && !skillsets) || unread || missingPublic,
+        onClick: () => { if (ready) nav.next(); else void choose(chosen) },
       }}
     >
-      <LocationChoices value={picked} onChoose={(id) => { setPicked(id); setError(null) }} />
+      <LocationChoices value={chosen} stored={setup.setup?.location} onChoose={(id) => { setPicked(id); setError(null) }} />
       {unread && (
         <div className="mt-4"><p role="alert" className="text-[13px] text-destructive">Couldn’t read this workspace’s skillsets.</p><Button type="button" variant="ghost" size="sm" onClick={() => void rereadSkillsets()}>Try again</Button></div>
       )}
@@ -293,6 +342,7 @@ function LocationStep({ setup, nav }: { setup: TeamBrainSetupActions; nav: StepN
       )}
       {error && <p role="alert" className="mt-4 text-[13px] text-destructive">{error}</p>}
     </StepPanel>
+    </div>
   )
 }
 
@@ -312,12 +362,32 @@ function DriveSetupFooter({ onBack, isSaving, disabled, submitLabel }: VolumeSet
             Back
           </button>
         )}
-        <button type="submit" className={PRIMARY} disabled={disabled || isSaving} data-testid="team-brain-drive-submit">
-          {isSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-          {submitLabel}
+        {/* Not disabled while saving, so focus stays on it: the save itself ignores a second press. */}
+        <button type="submit" className={cn(PRIMARY, 'aria-disabled:pointer-events-none aria-disabled:opacity-50')} disabled={disabled} aria-disabled={isSaving}
+          onClick={event => { if (isSaving) event.preventDefault() }} onKeyDown={event => { if (event.key === 'Enter' && event.repeat) event.preventDefault() }}
+          data-testid="team-brain-drive-submit">
+          <FittedLabel label={submitLabel} busy={isSaving} />
         </button>
       </footer>
     </>
+  )
+}
+
+/**
+ * A button label, with its spinner while busy, whose box grows or shrinks to the new label instead of snapping, while the new label fades in. Its
+ * width follows the text, so it is measured and set, as a CSS width transition cannot follow content on its own.
+ */
+function FittedLabel({ label, busy }: { label: string; busy: boolean }) {
+  const textRef = useRef<HTMLSpanElement>(null)
+  const [width, setWidth] = useState<number>()
+  useLayoutEffect(() => { setWidth(textRef.current?.offsetWidth) }, [label, busy])
+  return (
+    <span className="inline-block overflow-hidden whitespace-nowrap transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none" style={{ width }}>
+      <span ref={textRef} key={label} className="inline-flex items-center gap-1 duration-200 animate-in fade-in motion-reduce:animate-none">
+        {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+        {label}
+      </span>
+    </span>
   )
 }
 

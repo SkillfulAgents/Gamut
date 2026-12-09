@@ -53,6 +53,7 @@ describe('WebTab', () => {
     render(<WebTab />)
     const card = screen.getByRole('radio', { name: /Parallel/i })
     expect(card).toBeChecked()
+    expect(screen.getByText(/searches and the URLs they read are sent to Parallel/)).toBeInTheDocument()
     expect(screen.queryByTestId('api-key-input')).not.toBeInTheDocument()
     await userEvent.click(card)
     expect(mutateMock).toHaveBeenCalledWith({ webProvider: 'parallel' })

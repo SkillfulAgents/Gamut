@@ -1,14 +1,12 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
-import { getActiveProvider, setOnExternalClose, type HostBrowserProvider } from '../../main/host-browser'
+import { getActiveProvider, type HostBrowserProvider } from '../../main/host-browser'
 import { getSettings } from '@shared/lib/config/settings'
-import { agents } from '@shared/lib/agent-actor'
-import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { IsAgent } from '../middleware/auth'
 import { captureException } from '@shared/lib/error-reporting'
-import { background } from '@shared/lib/background'
 import type { z } from 'zod'
 import { DownloadTooLargeError, DownloadsUnsupportedError, SessionNotOwnedError } from '../../main/host-browser/downloads'
+import type { HostBrowserSessionState } from '../../main/host-browser/types'
 import { hostBrowserRequestSchema, hostBrowserDownloadRequestSchema, hostBrowserDownloadsRequestSchema, browserLaunchErrorReportSchema } from './browser-schema'
 
 const browser = new Hono()
@@ -132,6 +130,18 @@ browser.post('/debug-info', IsAgent(), async (c) => {
   }
 })
 
+// POST /api/browser/host-browser-state - Whether the provider's session of the
+// agent's browser still runs: { state: 'running' | 'ended' | 'unknown' }. The
+// container asks when its connection to a cloud browser dropped, to tell a
+// session the provider ended (its timeout) from a dropped socket.
+browser.post('/host-browser-state', IsAgent(), async (c) => {
+  const resolved = await resolveTokenBoundAgentId(c)
+  if ('error' in resolved) return resolved.error
+  const provider = await getActiveProvider()
+  const state: HostBrowserSessionState = provider?.sessionState ? await provider.sessionState(resolved.agentId) : 'unknown'
+  return c.json({ state })
+})
+
 // The files the agent's cloud browser downloaded. A cloud browser saves a
 // download on the provider's machine, out of the container's sight; the
 // provider reads it from its API. The container names the provider's session
@@ -184,22 +194,5 @@ async function serveDownloads<S extends typeof hostBrowserDownloadsRequestSchema
     return c.json({ error: message }, 502)
   }
 }
-
-// When a host browser instance closes externally (e.g. user closed Chrome),
-// notify that agent's container so it can clean up its internal state, and
-// broadcast to frontend SSE clients so the preview disappears.
-setOnExternalClose((instanceId: string) => background(async () => {
-  console.log(`[Browser] Host browser for instance ${instanceId} closed externally`)
-
-  // Broadcast to all frontend SSE clients with the agentSlug so UI can scope it
-  globalFeed.publish({ type: 'browser_active', active: false, agentSlug: instanceId })
-
-  // Notify the affected container to clean up its internal browser state.
-  try {
-    await (await agents.require(instanceId)).container.fetch('/browser/notify-closed', { method: 'POST' })
-  } catch {
-    // Non-critical — frontend is already notified
-  }
-}, { name: 'browser-route.notify-external-close' }))
 
 export default browser

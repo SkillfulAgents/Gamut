@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { fireEvent, render } from '@testing-library/react'
 import { isPrivateHost } from '@shared/lib/utils/url-safety'
-import { SiteFavicon, vendorFaviconHref } from './site-favicon'
+import { SiteFavicon, siteIconCandidates, vendorFaviconHref } from './site-favicon'
 
 describe('vendorFaviconHref', () => {
   it('accepts the https icon the search vendor supplied', () => {
@@ -82,5 +82,51 @@ describe('SiteFavicon', () => {
     expect(container.querySelector('svg'), 'globe fallback after a load failure').not.toBeNull()
     rerender(<SiteFavicon src="https://b.com/i.png" />)
     expect(container.querySelector('img')?.getAttribute('src')).toBe('https://b.com/i.png')
+  })
+})
+
+describe('siteIconCandidates', () => {
+  it('puts the vendor icon first and the host /favicon.ico after it', () => {
+    expect(siteIconCandidates('https://www.reddit.com/r/x/comments/1', 'https://www.redditstatic.com/icon.png')).toEqual([
+      'https://www.redditstatic.com/icon.png',
+      'https://www.reddit.com/favicon.ico',
+    ])
+    expect(siteIconCandidates('https://blog.example.org/post')).toEqual(['https://blog.example.org/favicon.ico'])
+  })
+
+  it("asks an http page's host over https, and lists a duplicate once", () => {
+    expect(siteIconCandidates('http://old.example.com/a')).toEqual(['https://old.example.com/favicon.ico'])
+    expect(siteIconCandidates('https://x.example/a', 'https://x.example/favicon.ico')).toEqual(['https://x.example/favicon.ico'])
+  })
+
+  it('refuses private hosts, http icons and pages that are not web URLs', () => {
+    expect(siteIconCandidates('https://192.168.1.10/admin')).toEqual([])
+    expect(siteIconCandidates('https://localhost:3000/')).toEqual([])
+    expect(siteIconCandidates('https://ok.example/a', 'http://ok.example/icon.png')).toEqual(['https://ok.example/favicon.ico'])
+    expect(siteIconCandidates('ftp://files.example/x')).toEqual([])
+    expect(siteIconCandidates('not a url', 'https://icons.example/a.png')).toEqual(['https://icons.example/a.png'])
+    expect(siteIconCandidates(null)).toEqual([])
+  })
+})
+
+// The load record is the window's, so these use hosts no other test touches.
+describe('SiteFavicon with several candidates', () => {
+  it('falls through to the next candidate when one fails, then to the globe', () => {
+    const { container } = render(
+      <SiteFavicon src={['https://f1.example/declared.png', 'https://f1.example/favicon.ico']} />,
+    )
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('https://f1.example/declared.png')
+    fireEvent.error(container.querySelector('img')!)
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('https://f1.example/favicon.ico')
+    fireEvent.error(container.querySelector('img')!)
+    expect(container.querySelector('img')).toBeNull()
+    expect(container.querySelector('svg')).not.toBeNull()
+  })
+
+  it('skips a candidate another icon in this window already saw fail', () => {
+    const first = render(<SiteFavicon src="https://g1.example/favicon.ico" />)
+    fireEvent.error(first.container.querySelector('img')!)
+    const { container } = render(<SiteFavicon src={['https://g1.example/favicon.ico', 'https://g1.example/icon.png']} />)
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('https://g1.example/icon.png')
   })
 })

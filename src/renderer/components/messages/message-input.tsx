@@ -117,6 +117,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
     followDefaults: !sessionId,
     agentDefault: agentDefaultRuntimeOptions(agentPrefs),
     agentKey: agentSlug,
+    agentSlug,
     agentDefaultsReady: agentPrefsFetched,
     draftKey,
   })
@@ -127,22 +128,6 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
   useEffect(() => {
     if (sessionId) return registerSessionComposerFocus(sessionId, () => textareaRef.current?.focus())
   }, [sessionId])
-  const previousSessionId = useRef(sessionId)
-  useEffect(() => {
-    const adopted = previousSessionId.current === null && sessionId !== null
-    previousSessionId.current = sessionId
-    if (!adopted || isMobile || isViewOnly) return
-    // Disabling a contenteditable during creation drops browser focus. Restore
-    // it after navigation and editor updates, unless the person focused elsewhere.
-    const frame = requestAnimationFrame(() => {
-      const editor = textareaRef.current
-      if (!editor || editor.getAttribute('aria-disabled') === 'true') return
-      if (document.activeElement === document.body || editor.closest('form')?.contains(document.activeElement)) {
-        editor.focus({ preventScroll: true })
-      }
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [sessionId, isMobile, isViewOnly])
   const sendMessage = useSendMessage({ agentRuntimeErrorsShownInline: true })
   const uploadFile = useUploadFile()
   const uploadFolder = useUploadFolder()
@@ -398,6 +383,26 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
   }
 
   const isDisabled = isSending || composer.isUploading || isOffline || !isRuntimeReady
+  const isBusy = isSending || composer.isUploading
+  const wasBusy = useRef(isBusy)
+  useEffect(() => {
+    const settled = wasBusy.current && !isBusy
+    wasBusy.current = isBusy
+    // A touch screen would pop its keyboard back up.
+    const touch = window.matchMedia?.('(pointer: coarse)').matches
+    if (!settled || touch || isViewOnly) return
+    // Disabling a contenteditable while a send runs drops browser focus. Restore
+    // it after the send and editor updates, unless the person focused elsewhere.
+    const frame = requestAnimationFrame(() => {
+      const editor = textareaRef.current
+      if (!editor || editor.getAttribute('aria-disabled') === 'true') return
+      // Focus on the page itself means the send took it. Text selected outside the composer is the person's, so leave it.
+      const selection = window.getSelection()
+      const selectedElsewhere = !!selection && !selection.isCollapsed && !editor.contains(selection.anchorNode)
+      if (document.activeElement === document.body && !selectedElsewhere) editor.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [isBusy, isViewOnly])
 
   // Voice mode. A session opened from the home page's voice button arrives
   // with the request already made (and the entry notice already sent as its

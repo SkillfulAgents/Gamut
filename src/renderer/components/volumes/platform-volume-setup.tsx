@@ -1,18 +1,18 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { cn } from '@shared/lib/utils/cn'
 import { storedPlatformVolumeConfigSchema } from '@shared/lib/volumes/volume-config-schema'
 import { VolumeFolderPicker, type VolumeFolderSource } from './volume-folder-picker'
-import { VolumeDetailsFields, VolumeSetupFooter, VolumeSetupHeader } from './volume-setup-layout'
+import { VolumeDetailsFields, VolumeHostedSetupContext, VolumeSetupFooter, VolumeSetupHeader } from './volume-setup-layout'
 import type { VolumeSetupDefinition, VolumeSetupProps } from './volume-setup'
 
 // The app icon carries its own light square, like Notion's service icon, so it reads on every tile.
-function GamutLogo({ className }: { className?: string }) {
+export function GamutLogo({ className }: { className?: string }) {
   return <img src={`${import.meta.env.BASE_URL}icon-192.png`} alt="" aria-hidden="true" className={cn('object-contain', className)} />
 }
 
 /** The picker lists the org's drives at one level. A drive is chosen whole, so none is opened; a new one is made at that level. */
 type DriveCursor = { id: string; name: string } | null
-const gamutDrives: VolumeFolderSource<DriveCursor> = {
+export const gamutDrives: VolumeFolderSource<DriveCursor> = {
   type: 'platform', label: 'Gamut drive', noun: () => 'drive', fieldLabel: 'Drive',
   title: 'Choose a Gamut drive', description: 'Select a drive your org shares, or make a new one.',
   query: () => ({}),
@@ -23,7 +23,12 @@ const gamutDrives: VolumeFolderSource<DriveCursor> = {
   canCreate: cursor => cursor === null,
 }
 
-function PlatformVolumeSetup({ initialDetails, onSubmit, onBack, onCancel, isSaving, error, clearError, attachToAgent }: VolumeSetupProps) {
+function PlatformVolumeSetup(props: VolumeSetupProps) {
+  const hosted = useContext(VolumeHostedSetupContext)
+  return hosted ? <hosted.GamutDriveScreen {...props} /> : <PickerVolumeSetup {...props} />
+}
+
+function PickerVolumeSetup({ initialDetails, onSubmit, onBack, onCancel, isSaving, error, clearError, attachToAgent }: VolumeSetupProps) {
   const [drive, setDrive] = useState<DriveCursor>(null)
   const [details, setDetails] = useState(initialDetails)
 

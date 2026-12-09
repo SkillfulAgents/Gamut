@@ -1,12 +1,18 @@
 import { modelSelectionSchema } from '../llm-provider/connection-schema'
 import { parseStoredGlobalPricing, type GlobalModelPricing } from '../llm-provider/global-pricing-schema'
 import type { VoiceProvider } from '../voice/provider-types'
+import { decisionSettingsSchema, type DecisionSettings } from '../decision/types'
 import os from 'os'
 import { createHash } from 'crypto'
 import { isRunningInKubernetes } from '@shared/lib/container/runtime-env'
 import { getDefaultAgentImage, AGENT_IMAGE_REGISTRY } from './version'
 import { captureException } from '@shared/lib/error-reporting'
 import { persistedSettingsSchema } from './settings-schema'
+import {
+  isValidCpuLimit,
+  isValidImageReference,
+  isValidMemoryLimit,
+} from '@shared/lib/container/container-settings-validation'
 import {
   compareAndSetRecord,
   insertRecordIfAbsent,
@@ -86,6 +92,12 @@ export interface ApiKeySettings {
   exaApiKey?: string
   ydcApiKey?: string
   keenableApiKey?: string
+  /** For the decision model only; `openaiApiKey` is OpenAI voice's. */
+  openaiDecisionApiKey?: string
+  typesafeApiKey?: string
+  cloudflareApiToken?: string
+  /** Not a secret; Clef needs it with the token. */
+  cloudflareAccountId?: string
 }
 
 export type { VoiceProvider } from '../voice/provider-types'
@@ -100,7 +112,6 @@ export interface NotificationSettings {
   enabled: boolean
   sessionComplete: boolean
   sessionWaiting: boolean
-  sessionScheduled: boolean
   platformNotification?: boolean
   notifyWhenUnfocused?: boolean
 }
@@ -331,6 +342,7 @@ export interface AppSettings {
   skillsetCredentials?: Record<string, SkillsetCredential>
   auth?: AuthSettings
   voice?: VoiceSettings
+  decision?: DecisionSettings
   computerUse?: ComputerUseSettings
   shareAnalytics?: boolean
   analyticsTargets?: AnalyticsTarget[]
@@ -450,6 +462,11 @@ export interface GlobalSettingsResponse {
     exa: ApiKeyStatus
     youcom: ApiKeyStatus
     keenable: ApiKeyStatus
+    /** The decision model's OpenAI key; `openai` is OpenAI voice's. */
+    openaiDecision: ApiKeyStatus
+    typesafe: ApiKeyStatus
+    /** The token alone; `cloudflareAccountId` is the other half. */
+    cloudflare: ApiKeyStatus
   }
   composioUserId?: string
   /** Saved generic-provider endpoint. Not a secret — echoed so the Settings UI can display/edit it. */
@@ -458,6 +475,9 @@ export interface GlobalSettingsResponse {
   tabtenderUrl?: string
   accountProviderUserId?: string
   voice?: VoiceSettings
+  decision?: DecisionSettings
+  /** The Cloudflare account Clef runs on, saved or from `CLOUDFLARE_ACCOUNT_ID`. Not a secret — echoed so Settings can show it. */
+  cloudflareAccountId?: string
   models: ModelSettings
   agentLimits: AgentLimitsSettings
   customEnvVars: Record<string, string>
@@ -489,7 +509,11 @@ export type ModelPickerSettingsResponse = Pick<
   llmProviderStatus: LlmProviderInfo[]
   connections?: import('../llm-provider/connection-schema').ConnectionInfo[]
   defaultSelection?: import('../llm-provider/connection-schema').ModelSelection
+  /** The saved default is Auto; `defaultSelection` and `models.agentModel` name the model it falls back to, for clients that know only models. */
+  defaultSelectionAuto?: boolean
   legacyLlmProviderId?: string
+  /** Whether a decision model can answer. Without one, "Auto" is always its fallback model. */
+  decisionModelConfigured?: boolean
 }
 
 /**
@@ -525,7 +549,6 @@ const DEFAULT_SETTINGS: AppSettings = {
       enabled: true,
       sessionComplete: true,
       sessionWaiting: true,
-      sessionScheduled: true,
     },
   },
   models: {
@@ -583,28 +606,44 @@ function migrateLegacyDispatchShortcut(value: string): string {
  * check minimal.
  */
 function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
+  // The image and limits reach container CLI shell commands. Values saved
+  // before the settings API validated them fall back to the defaults.
+  let agentImage: string | undefined = loaded.container?.agentImage
+  if (agentImage !== undefined && !isValidImageReference(agentImage)) {
+    console.warn('Stored container.agentImage is not a valid image reference; using the default image')
+    agentImage = undefined
+  }
   // Migrate agent image tag: if the saved image uses the default GHCR registry
   // with a :main or :semver tag, update it to the current version's default.
   // This ensures upgrades automatically pull the matching agent container.
-  let agentImage = loaded.container?.agentImage
   if (agentImage && agentImage.startsWith(AGENT_IMAGE_REGISTRY + ':')) {
     const savedTag = agentImage.split(':').pop()
     if (savedTag === 'main' || /^\d+\.\d+\.\d+/.test(savedTag!)) {
       agentImage = getDefaultAgentImage()
     }
   }
+  const resourceLimits = {
+    ...DEFAULT_SETTINGS.container.resourceLimits,
+    ...loaded.container?.resourceLimits,
+  }
+  if (!isValidCpuLimit(resourceLimits.cpu)) {
+    console.warn('Stored container.resourceLimits.cpu is invalid; using the default')
+    resourceLimits.cpu = DEFAULT_SETTINGS.container.resourceLimits.cpu
+  }
+  if (!isValidMemoryLimit(resourceLimits.memory)) {
+    console.warn('Stored container.resourceLimits.memory is invalid; using the default')
+    resourceLimits.memory = DEFAULT_SETTINGS.container.resourceLimits.memory
+  }
   const modelCatalog = parseModelCatalogSettings(loaded.modelCatalog)
 
-  // Merge with defaults to ensure all fields exist
+  // Merge with defaults to ensure all fields exist. The checked/migrated image
+  // above always replaces the stored one.
   return {
     container: {
       ...DEFAULT_SETTINGS.container,
       ...loaded.container,
-      ...(agentImage && { agentImage }),
-      resourceLimits: {
-        ...DEFAULT_SETTINGS.container.resourceLimits,
-        ...loaded.container?.resourceLimits,
-      },
+      agentImage: agentImage || DEFAULT_SETTINGS.container.agentImage,
+      resourceLimits,
       // Ensure runtimeSettings exists (may be missing in old settings files)
       runtimeSettings: loaded.container?.runtimeSettings ?? {},
     },
@@ -670,6 +709,8 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
       ...loaded.auth,
     },
     voice: loaded.voice,
+    // An unknown provider (hand-edited file, a newer version's provider) reads as unset.
+    decision: decisionSettingsSchema.safeParse(loaded.decision).data,
     computerUse: loaded.computerUse,
     shareAnalytics: loaded.shareAnalytics ?? true,
     analyticsTargets: loaded.analyticsTargets,

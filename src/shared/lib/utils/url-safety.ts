@@ -154,6 +154,13 @@ export interface DiscoveryHostPolicy {
    * steer the request at the loopback interface.
    */
   allowLocalhost?: boolean
+  /**
+   * Skip the private/loopback/link-local checks entirely (the scheme check and
+   * the DNS pin still apply). Only for a target the machine's owner configured
+   * themselves on a single-user install — e.g. a gateway on their own LAN.
+   * Never set it for a remotely supplied URL on a multi-user deployment.
+   */
+  allowPrivateNetwork?: boolean
 }
 
 function localhostAllowed(hostname: string, policy?: DiscoveryHostPolicy): boolean {
@@ -197,9 +204,9 @@ export async function resolveMcpDiscoveryTarget(
   addresses: ResolvedAddress[]
 }> {
   const parsed = validateHttpUrl(url)
-  const localhostOk = localhostAllowed(parsed.hostname, policy)
+  const privateOk = policy?.allowPrivateNetwork === true || localhostAllowed(parsed.hostname, policy)
 
-  if (isPrivateHost(parsed.hostname) && !localhostOk) {
+  if (isPrivateHost(parsed.hostname) && !privateOk) {
     throw new Error(
       `URL must not point to a private or loopback address: ${parsed.hostname}`,
     )
@@ -211,7 +218,7 @@ export async function resolveMcpDiscoveryTarget(
   }
 
   for (const { address } of addresses) {
-    if (isPrivateHost(address) && !localhostOk) {
+    if (isPrivateHost(address) && !privateOk) {
       throw new Error(
         `URL must not point to a private or loopback address: ${parsed.hostname} (resolved ${address})`,
       )

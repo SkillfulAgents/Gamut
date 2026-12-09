@@ -1,11 +1,11 @@
 /**
- * Detecting that the browser went away without anyone telling us.
+ * Detecting, from the screencast, that the browser has no page left.
  *
- * The host notices Chrome *quitting* (the process dies) and posts
- * /browser/notify-closed. It cannot notice Chrome losing its last *window*:
- * on macOS the app stays alive with zero pages, so the process check keeps
- * passing while the screencast has nothing left to stream. Both cases surface
- * the same way here — the CDP target list has no page in it.
+ * The browser watch notices a browser *quitting*: its connection drops
+ * (browser-watch.ts, browser-loss-check.ts). It cannot notice Chrome losing
+ * its last *window*: on macOS the app stays alive with zero pages, so the
+ * connection stays up while the screencast has nothing left to stream. That
+ * case surfaces here: the CDP target list has no page in it.
  */
 
 /** How long to wait before taking a second look for a page target. */
@@ -69,8 +69,8 @@ export function listPageTargetsExcept<Target extends { id: string }>(
  *
  * The lenient target lookups above swallow every network failure into "no
  * targets", which reads exactly like a closed browser — but an unreachable
- * endpoint proves nothing. A dead Chrome process is the host watcher's case
- * (it posts /browser/notify-closed), and a transient container↔host outage
+ * endpoint proves nothing. A dead Chrome process is the browser watch's case
+ * (browser-loss-check.ts), and a transient container↔host outage
  * fails both lookups at once, 750ms being no de-correlation at all. Tearing
  * down on that would orphan a live browser we just lost the address of.
  * So the close verdict needs an answered request whose answer held no page;

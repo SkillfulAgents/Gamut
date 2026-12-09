@@ -29,6 +29,9 @@ import { getAgentRecord } from '../services/agent-service'
 import { buildAgentContactCard, resolveAgentWebUrl } from './contact-card'
 import { displaySlug } from '../utils/file-storage'
 import { sanitizeUploadFilename } from '../utils/path-safety'
+import { tryParseUrl, type DiscoveryHostPolicy } from '../utils/url-safety'
+import { mcpSafeFetch } from '../mcp/mcp-safe-fetch'
+import { isAuthMode } from '../auth/mode'
 
 import WebSocket from 'ws'
 import { Marked, type Token, type Tokens } from 'marked'
@@ -75,7 +78,7 @@ const MAX_HANDLED_EVENTS = 1000
 // ── Reaction tag parsing ────────────────────────────────────────────────
 
 const REACTION_TAG_RE = /\[\[reaction:([^\]\s]+)\]\]/g
-const EMOJI_START_RE = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3)/u
+const EMOJI_START_RE = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|[0-9#*]\u{FE0F}?\u{20E3})/u
 const GRAPHEMES = new Intl.Segmenter()
 
 /** Whether a reaction tag holds exactly one emoji, which goes out as a custom tapback. */
@@ -337,6 +340,25 @@ export class IMessageConnector extends ChatAgentIntegration {
     private integration?: Pick<AgentIntegrationRecord, 'id' | 'agentSlug' | 'createdByUserId'>,
   ) {
     super()
+  }
+
+  /**
+   * Media parts carry the URL Linq gave the gateway, which passes it through
+   * unchanged (today `https://cdn.linqapp.com/...`), so it is usually not on the
+   * gateway's origin. Every download goes through mcpSafeFetch: the socket is
+   * pinned to the vetted address and every redirect hop is checked again.
+   * Private, loopback and link-local addresses are refused, except on the
+   * desktop app or a single-user server for a URL on the configured gateway
+   * itself, which the owner may run on their own machine or LAN.
+   */
+  protected fetchAttachment(url: string): Promise<Response> {
+    const target = tryParseUrl(url)
+    if (!target || (target.protocol !== 'https:' && target.protocol !== 'http:')) {
+      return Promise.reject(new Error('iMessage attachment URL is not an http(s) URL'))
+    }
+    const onGateway = target.origin === tryParseUrl(this.config.gatewayUrl)?.origin
+    const policy: DiscoveryHostPolicy = !isAuthMode() && onGateway ? { allowPrivateNetwork: true } : { allowLocalhost: false }
+    return mcpSafeFetch(target.href, undefined, policy)
   }
 
   // ── Lifecycle ───────────────────────────────────────────────────────

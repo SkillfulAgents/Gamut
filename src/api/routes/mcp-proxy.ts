@@ -149,6 +149,7 @@ async function logMcpAuditEntry(entry: {
   matchedTool?: string
   ruleVersionId?: string
   ruleOutcomes?: string
+  decidedByUserId?: string
 }): Promise<void> {
   try {
     await db.insert(mcpAuditLog).values({
@@ -161,6 +162,7 @@ async function logMcpAuditEntry(entry: {
       matchedTool: entry.matchedTool ?? null,
       ruleVersionId: entry.ruleVersionId ?? null,
       ruleOutcomes: entry.ruleOutcomes ?? null,
+      decidedByUserId: entry.decidedByUserId ?? null,
       createdAt: new Date(),
     })
   } catch (error) {
@@ -417,15 +419,17 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
       denied: { status: 403, policyDecision: 'denied_by_user', body: { error: 'denied_by_user', message: withUserReason('Request denied by user.', access.denyReason), rules: access.rules ?? [] } },
       review_timeout: { status: 408, policyDecision: 'review_timeout', body: { error: 'review_timeout', message: 'Request required user approval but timed out.', rules: access.rules ?? [] } },
       rules_unavailable: { status: 503, policyDecision: 'rules_unavailable', body: { error: 'rules_unavailable', message: 'Proxy rules could not be checked. Try again shortly.' } },
+      missing: { status: 404, policyDecision: undefined, errorMessage: 'MCP server not found or not assigned to agent', body: { error: 'MCP server not found or not assigned to this agent' } },
     } as const
     const failure = failures[access.reason]
     await logMcpAuditEntry({ agentSlug, remoteMcpId: mcp.descriptor.id, remoteMcpName: mcp.descriptor.name,
       method, requestPath: mcpMethodInfo, policyDecision: failure.policyDecision, matchedTool: toolName ?? undefined,
-      ruleVersionId: access.ruleVersionId, ruleOutcomes: access.ruleOutcomes })
+      errorMessage: 'errorMessage' in failure ? failure.errorMessage : undefined,
+      ruleVersionId: access.ruleVersionId, ruleOutcomes: access.ruleOutcomes, decidedByUserId: access.decidedByUserId })
     return c.json(failure.body, failure.status)
   }
   const resolvedPolicyDecision = access.policyDecision
-  const ruleAudit = { ruleVersionId: access.ruleVersionId, ruleOutcomes: access.ruleOutcomes }
+  const ruleAudit = { ruleVersionId: access.ruleVersionId, ruleOutcomes: access.ruleOutcomes, decidedByUserId: access.decidedByUserId }
 
   // Re-authentication cannot make a policy-blocked tool call permissible.
   // Wait only after policy enforcement so blocked calls remain immediate 403s

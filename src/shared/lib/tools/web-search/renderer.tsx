@@ -3,7 +3,8 @@ import { useMemo } from 'react'
 import { Globe, Search } from 'lucide-react'
 import { Markdown } from '@renderer/components/ui/markdown'
 import { safeHref } from '@renderer/lib/markdown-url-transform'
-import { SiteFavicon, useVendorFavicon } from '@renderer/components/ui/site-favicon'
+import { SiteFavicon, siteIconCandidates, useSiteIcon } from '@renderer/components/ui/site-favicon'
+import { useLoadedIcons } from '@renderer/lib/icon-loads'
 import { TileStack } from '@renderer/components/ui/tile-stack'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { webSearchDef } from './definition'
@@ -19,14 +20,14 @@ function snippetOf(source: { title: string; snippet?: string }): string {
 }
 
 /**
- * What goes inside one collapsed-strip tile: the vetted favicon, or a globe for a source
- * with no showable icon. The tile chrome comes from TileStack; the globe's gray is fixed
- * because the tile stays light in both themes. The hostname rides a Radix tooltip, not a
- * native `title` - this window doesn't reliably surface native tooltips. The trigger span
- * fills the tile so the hover target is the whole 18px tile, not just the smaller icon.
+ * What goes inside one collapsed-strip tile: the source's icon once it has loaded, or a globe
+ * while it is still loading or when it has none. The tile chrome comes from TileStack; the
+ * globe's gray is fixed because the tile stays light in both themes. The hostname rides a Radix
+ * tooltip, not a native `title` - this window doesn't reliably surface native tooltips. The
+ * trigger span fills the tile so the hover target is the whole 18px tile, not just the smaller icon.
  */
-function SourceTileIcon({ src, host }: { src?: string; host: string | null }) {
-  const { href, onError } = useVendorFavicon(src)
+function SourceTileIcon({ loaded, host }: { loaded: string | null; host: string | null }) {
+  const { href, onError } = useSiteIcon(loaded ?? undefined)
   const icon = href ? (
     <img src={href} alt="" className="h-3 w-3 object-contain" onError={onError} />
   ) : (
@@ -57,13 +58,27 @@ function SourceLink({ title, url }: { title: string; url: string }) {
   )
 }
 
+/**
+ * Where each source falls in the strip: icons that loaded, then ones still loading, then ones
+ * with none, keeping the vendor's order within each group. The strip shows only the first few,
+ * so a source with an icon is not hidden behind a globe. While icons load the strip reorders.
+ */
+function iconRank(icon: string | null | undefined): number {
+  return icon ? 0 : icon === undefined ? 1 : 2
+}
+
 function CollapsedContent({ result, isError }: CollapsedContentProps) {
   const sources = useMemo(
     () => (result && !isError ? parseSearchResult(result).sources : []),
     [result, isError],
   )
+  const candidates = useMemo(() => sources.map((s) => siteIconCandidates(s.url, s.favicon)), [sources])
+  const icons = useLoadedIcons(candidates)
   if (sources.length === 0) return null
-  const shown = sources.slice(0, MAX_COLLAPSED_ICONS)
+  const shown = sources
+    .map((source, i) => ({ source, i, icon: icons[i] }))
+    .sort((a, b) => iconRank(a.icon) - iconRank(b.icon) || a.i - b.i)
+    .slice(0, MAX_COLLAPSED_ICONS)
   return (
     <TooltipProvider delayDuration={300}>
       <TileStack
@@ -71,8 +86,8 @@ function CollapsedContent({ result, isError }: CollapsedContentProps) {
         className="shrink-0"
         overflowLabel={sources.length > shown.length ? `+${sources.length - shown.length}` : undefined}
       >
-        {shown.map((s, i) => (
-          <SourceTileIcon key={`${i}-${s.url}`} src={s.favicon} host={hostnameOf(s.url)} />
+        {shown.map(({ source, i, icon }) => (
+          <SourceTileIcon key={`${i}-${source.url}`} loaded={icon ?? null} host={hostnameOf(source.url)} />
         ))}
       </TileStack>
     </TooltipProvider>
@@ -85,7 +100,10 @@ function ExpandedView({ input, result, isError }: ToolRendererProps) {
   // re-derives them: `snippet` here is the display paragraph, not the parser's raw page text.
   const { sources, leftover } = useMemo(() => {
     const parsed = parseSearchResult(result ?? '')
-    return { ...parsed, sources: parsed.sources.map((s) => ({ ...s, snippet: snippetOf(s) })) }
+    return {
+      ...parsed,
+      sources: parsed.sources.map((s) => ({ ...s, snippet: snippetOf(s), icons: siteIconCandidates(s.url, s.favicon) })),
+    }
   }, [result])
 
   if (isError || !result) {
@@ -115,7 +133,7 @@ function ExpandedView({ input, result, isError }: ToolRendererProps) {
           <ul className="space-y-2">
             {sources.map((s, i) => (
               <li key={`${i}-${s.url}`} className="flex gap-2 text-xs">
-                <SiteFavicon src={s.favicon} className="h-4 w-4 mt-0.5" />
+                <SiteFavicon src={s.icons} className="h-4 w-4 mt-0.5" />
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-baseline gap-x-1.5">
                     <SourceLink title={s.title} url={s.url} />

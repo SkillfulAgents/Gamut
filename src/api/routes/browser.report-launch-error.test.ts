@@ -24,7 +24,6 @@ vi.mock('@shared/lib/error-reporting', () => ({
 
 vi.mock('../../main/host-browser', () => ({
   getActiveProvider: () => null,
-  setOnExternalClose: vi.fn(),
 }))
 
 vi.mock('@shared/lib/config/settings', () => ({

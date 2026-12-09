@@ -34,6 +34,12 @@ export interface CommonMcpServer {
   authType: 'none' | 'oauth' | 'bearer'
   category: string
   setup?: McpSetupGuide
+  /**
+   * On desktop, offer the http loopback redirect before the custom app scheme.
+   * For a server that registers the app scheme but refuses it on its sign-in
+   * page, where the redirect probe cannot see the refusal.
+   */
+  loopbackRedirectFirst?: boolean
 }
 
 export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
@@ -1581,6 +1587,8 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     url: 'https://agent.robinhood.com/mcp/trading',
     authType: 'oauth',
     category: 'Payments & Finance',
+    // Its sign-in page answers 200 and only then reports "Mismatching Redirect URI".
+    loopbackRedirectFirst: true,
   },
   {
     slug: 'polar',
@@ -1600,6 +1608,19 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     setup: {
       steps: [
         'Sign in with a Carta account that can access the data you need. For Investors data, ask your Carta administrator to confirm that firm data sharing is enabled. See [Carta MCP setup](https://docs.carta.com/api-platform/guides/guides/claude-mcp-setup/).',
+      ],
+    },
+  },
+  {
+    slug: 'taxdome',
+    displayName: 'TaxDome',
+    description: 'Accounting practice management — clients, jobs, tasks, invoices, documents',
+    url: 'https://app.taxdome.com/mcp',
+    authType: 'oauth',
+    category: 'Payments & Finance',
+    setup: {
+      steps: [
+        'TaxDome MCP is part of the AI add-on. A firm owner or admin must turn on MCP and select the team members who can use it under Settings > API & MCP. See [TaxDome API and MCP](https://help.taxdome.com/article/taxdome-api-mcp-explained).',
       ],
     },
   },
@@ -2450,6 +2471,20 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
 
 export function getCommonMcpServer(slug: string): CommonMcpServer | undefined {
   return COMMON_MCP_SERVERS.find((s) => s.slug === slug)
+}
+
+/**
+ * Redirect candidates in the order to offer them to the server at `mcpUrl`:
+ * http(s) ones first for a catalog server marked `loopbackRedirectFirst`,
+ * unchanged otherwise.
+ */
+export function orderRedirectCandidates(mcpUrl: string, candidates: string[]): string[] {
+  const normalize = (url: string) => url.trim().replace(/\/+$/, '').toLowerCase()
+  const target = normalize(mcpUrl)
+  const server = COMMON_MCP_SERVERS.find((s) => normalize(s.url) === target)
+  if (!server?.loopbackRedirectFirst) return candidates
+  const isHttp = (candidate: string) => /^https?:/i.test(candidate)
+  return [...candidates.filter(isHttp), ...candidates.filter((candidate) => !isHttp(candidate))]
 }
 
 export function getAllCommonMcpServers(): CommonMcpServer[] {

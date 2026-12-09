@@ -46,7 +46,7 @@ export const integrationSetupProviders: readonly IntegrationSetupProvider[] = [
     <SlackDeliveryCard integration={props.integration} />
     <SlackAppAppearanceCard integration={props.integration} />
   </>), Setup: SlackSetup, ConnectionSettings: SlackConnectionSettings },
-  { slug: 'teams', label: 'Microsoft Teams', description: 'Talk to this agent in personal chats, group chats, and team channels.',
+  { slug: 'teams', label: 'Microsoft Teams', description: 'Talk to this agent in Microsoft Teams.',
     Setup: TeamsSetup, Settings: ChatIntegrationSettingsCard, ConnectionSettings: TeamsConnectionSettings, Message: TeamsIntegrationMessage },
   chatProvider('imessage', 'iMessage', IMessageIntegrationMessage, props => <>
     <ChatIntegrationSettingsCard {...props} />

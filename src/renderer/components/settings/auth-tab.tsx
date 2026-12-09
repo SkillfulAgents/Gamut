@@ -12,6 +12,7 @@ import {
 import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { Plus, X, Globe } from 'lucide-react'
 import type { AuthSettings } from '@shared/lib/config/settings'
+import { authNumberSettingsSchema, type AuthNumberSetting } from '@shared/lib/config/auth-number-settings'
 import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
 const NUMBER_FIELD = 'h-8 w-24 text-xs'
@@ -34,6 +35,21 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
 
   const updateAuth = (partial: Partial<AuthSettings>) => {
     updateSettings.mutate({ auth: partial })
+  }
+
+  const numberInputProps = (key: AuthNumberSetting) => {
+    const field = authNumberSettingsSchema.shape[key]
+    return {
+      min: field.minValue ?? undefined,
+      max: Number.isFinite(field.maxValue) ? field.maxValue! : undefined,
+      onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+        const value = parseInt(e.target.value, 10)
+        if (!field.safeParse(value).success) return
+        const patch: Partial<AuthSettings> = {}
+        patch[key] = value
+        updateAuth(patch)
+      },
+    }
   }
 
   const origins = auth.trustedOrigins ?? []
@@ -238,15 +254,8 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
                   <Input
                     id="password-min-length"
                     type="number"
-                    min={8}
-                    max={128}
+                    {...numberInputProps('passwordMinLength')}
                     value={auth.passwordMinLength ?? 12}
-                    onChange={(e) => {
-                      const val = parseInt(e.target.value, 10)
-                      if (!isNaN(val) && val >= 8 && val <= 128) {
-                        updateAuth({ passwordMinLength: val })
-                      }
-                    }}
                     className={NUMBER_FIELD}
                     disabled={isLoading || localAuthOff}
                     data-testid="auth-password-min-length"
@@ -280,12 +289,8 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
               <Input
                 id="session-idle-timeout"
                 type="number"
-                min={5}
+                {...numberInputProps('sessionIdleTimeoutMin')}
                 value={auth.sessionIdleTimeoutMin ?? 60}
-                onChange={(e) => {
-                  const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val) && val >= 5) updateAuth({ sessionIdleTimeoutMin: val })
-                }}
                 className={NUMBER_FIELD}
                 disabled={isLoading}
                 data-testid="auth-session-idle-timeout"
@@ -299,12 +304,8 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
               <Input
                 id="session-max-lifetime"
                 type="number"
-                min={1}
+                {...numberInputProps('sessionMaxLifetimeHrs')}
                 value={auth.sessionMaxLifetimeHrs ?? 24}
-                onChange={(e) => {
-                  const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val) && val >= 1) updateAuth({ sessionMaxLifetimeHrs: val })
-                }}
                 className={NUMBER_FIELD}
                 disabled={isLoading}
                 data-testid="auth-session-max-lifetime"
@@ -318,12 +319,8 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
               <Input
                 id="max-sessions"
                 type="number"
-                min={1}
+                {...numberInputProps('maxConcurrentSessions')}
                 value={auth.maxConcurrentSessions ?? 5}
-                onChange={(e) => {
-                  const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val) && val >= 1) updateAuth({ maxConcurrentSessions: val })
-                }}
                 className={NUMBER_FIELD}
                 disabled={isLoading}
                 data-testid="auth-max-sessions"
@@ -337,12 +334,8 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
               <Input
                 id="lockout-threshold"
                 type="number"
-                min={1}
+                {...numberInputProps('accountLockoutThreshold')}
                 value={auth.accountLockoutThreshold ?? 10}
-                onChange={(e) => {
-                  const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val) && val >= 1) updateAuth({ accountLockoutThreshold: val })
-                }}
                 className={NUMBER_FIELD}
                 disabled={isLoading}
                 data-testid="auth-lockout-threshold"
@@ -357,12 +350,8 @@ export function AuthTab({ hideLocalAuthSections = false }: AuthTabProps) {
               <Input
                 id="lockout-duration"
                 type="number"
-                min={0}
+                {...numberInputProps('accountLockoutDurationMin')}
                 value={auth.accountLockoutDurationMin ?? 30}
-                onChange={(e) => {
-                  const val = parseInt(e.target.value, 10)
-                  if (!isNaN(val) && val >= 0) updateAuth({ accountLockoutDurationMin: val })
-                }}
                 className={NUMBER_FIELD}
                 disabled={isLoading}
                 data-testid="auth-lockout-duration"

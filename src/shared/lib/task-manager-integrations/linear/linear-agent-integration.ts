@@ -1,4 +1,5 @@
 import { TaskManagerAgentIntegration } from '../task-manager-agent-integration'
+import { IntegrationNeedsAttentionError } from '../../agent-integrations/agent-integration'
 import type { AgentIntegrationRecord, IntegrationAccessCheck, IntegrationSessionContext } from '../../agent-integrations/types'
 import { getLinearConfig, linearConfigOf, updateLinearConfig } from './store'
 import { LinearAccessError, LinearClient } from './client'
@@ -69,7 +70,7 @@ export class LinearAgentIntegration extends TaskManagerAgentIntegration {
   async connect(): Promise<void> {
     const generation = ++this.generation
     const config = await getLinearConfig(this.installation.id)
-    if (config.authorizationPending || config.authorizationError || !config.tokens || !config.identity) throw new Error('Finish authorizing the Linear app')
+    if (config.authorizationPending || config.authorizationError || !config.tokens || !config.identity) throw new IntegrationNeedsAttentionError('Finish authorizing the Linear app')
     // Webhooks when the host offers its relay and they're usable; the live
     // socket otherwise (no relay right now, webhooks never set up, or the
     // saved secret rejected). Decided once per connection. The signing
@@ -78,7 +79,7 @@ export class LinearAgentIntegration extends TaskManagerAgentIntegration {
     const relay = this.host.relay && config.relay && config.webhookSecretStatus !== 'rejected'
       ? { host: this.host.relay, binding: config.relay, secret: config.webhookSecret } : undefined
     const identity = await new LinearClient(this.installation.id).identity()
-    if (identity.appUserId !== config.identity.appUserId || identity.workspaceId !== config.identity.workspaceId) throw new Error('Linear app identity changed. Reconnect the integration.')
+    if (identity.appUserId !== config.identity.appUserId || identity.workspaceId !== config.identity.workspaceId) throw new IntegrationNeedsAttentionError('Linear app identity changed. Reconnect the integration.')
     if (generation !== this.generation) return
     this.participation = new LinearParticipation(identity, config.participation)
     this.connected = true

@@ -232,6 +232,14 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
       'Deepgram', 'OpenAI', 'API keys',
     ],
   },
+  {
+    id: 'decision', label: 'Decision Model', icon: 'scale', group: 'Agent Capabilities',
+    shownTo: admins,
+    keywords: [
+      'Decisions', 'Yes or no questions', 'Probabilities', 'OpenAI', 'TypeSafe', 'Jev',
+      'Cloudflare', 'Clef', 'API keys',
+    ],
+  },
 
   // Agent Infrastructure: the plumbing agents run on, mostly set once.
   {

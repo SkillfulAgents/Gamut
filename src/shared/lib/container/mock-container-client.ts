@@ -2657,6 +2657,35 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
       ].join('\n'),
       'Here are the search results.'
     )],
+    // Results as Exa returns them since ~Oct 2026: most carry no favicon. Real hosts, so the card
+    // falls back to each one's /favicon.ico; changelog.com, techraptor.net and money365.market
+    // answer it with a 404, which puts the hosts whose icon loads first in the collapsed strip.
+    ['look up sources', new ToolUseScenario(
+      'mcp__web__web_search',
+      { query: 'iMessage API pricing compared' },
+      [
+        'Links: ' + JSON.stringify([
+          { title: 'The Changelog', url: 'https://changelog.com/news', published: '' },
+          { title: 'TechRaptor', url: 'https://techraptor.net/tech', published: '' },
+          { title: 'iMessage', url: 'https://en.wikipedia.org/wiki/IMessage', published: '' },
+          { title: 'Money365', url: 'https://money365.market/', published: '' },
+          { title: 'r/sysadmin', url: 'https://www.reddit.com/r/sysadmin/', published: '' },
+          { title: 'The GitHub Blog', url: 'https://github.blog/changelog/', published: '' },
+          { title: 'EDGAR full-text search', url: 'https://www.sec.gov/edgar/search/', published: '' },
+          { title: 'Yahoo Finance', url: 'https://finance.yahoo.com/', published: '' },
+        ]),
+        '',
+        '1. The Changelog', '   https://changelog.com/news', '   News and podcasts for developers.', '',
+        '2. TechRaptor', '   https://techraptor.net/tech', '   Technology news and reviews.', '',
+        '3. iMessage', '   https://en.wikipedia.org/wiki/IMessage', '   iMessage is an instant messaging service developed by Apple.', '',
+        '4. Money365', '   https://money365.market/', '   Market commentary.', '',
+        '5. r/sysadmin', '   https://www.reddit.com/r/sysadmin/', '   Messaging gateways compared.', '',
+        '6. The GitHub Blog', '   https://github.blog/changelog/', '   Product updates.', '',
+        '7. EDGAR full-text search', '   https://www.sec.gov/edgar/search/', '   Company filings.', '',
+        '8. Yahoo Finance', '   https://finance.yahoo.com/', '   Market data.', '',
+      ].join('\n'),
+      'Here are the sources I found.'
+    )],
     // Integration setup handed to the user
     ['ask integration setup', new UserInputRequestScenario([
       {
@@ -2751,6 +2780,159 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
       },
       'Task scheduled successfully. ID: task_123',
       'I\'ve scheduled the daily issue summary task.'
+    )],
+    // Example forms an agent might send, written the way the prompt asks (plain markup, no CSS), for reviewing the
+    // base styles on realistic content. Each message is its own scenario: 'form example <name>'.
+    ['form example triage', new SimpleTextResponseScenario(
+      'You have 5 new emails since this morning. Pick what to do with each and I\'ll handle them:\n\n```html\n' +
+      `<form aria-label="Inbox triage">
+<table><thead><tr><th>From</th><th>Subject</th><th>Action</th><th>Flag</th></tr></thead><tbody>
+<tr><td>Dana Lee</td><td>Q4 budget review</td><td><select name="dana"><option>Reply</option><option>Archive</option><option>Snooze</option></select></td><td><input type="checkbox" name="flag" value="Dana Lee" checked></td></tr>
+<tr><td>Stripe</td><td>Your invoice is ready</td><td><select name="stripe"><option>Reply</option><option selected>Archive</option><option>Snooze</option></select></td><td><input type="checkbox" name="flag" value="Stripe"></td></tr>
+<tr><td>Marcus Chen</td><td>Intro: design contractor</td><td><select name="marcus"><option>Reply</option><option>Archive</option><option selected>Snooze</option></select></td><td><input type="checkbox" name="flag" value="Marcus Chen"></td></tr>
+<tr><td>Figma</td><td>New comments on Onboarding v3</td><td><select name="figma"><option>Reply</option><option selected>Archive</option><option>Snooze</option></select></td><td><input type="checkbox" name="flag" value="Figma"></td></tr>
+<tr><td>Priya Patel</td><td>Can we move Thursday?</td><td><select name="priya"><option selected>Reply</option><option>Archive</option><option>Snooze</option></select></td><td><input type="checkbox" name="flag" value="Priya Patel" checked></td></tr>
+</tbody></table>
+<label>Anything I should say in the replies? <textarea name="notes" placeholder="Optional"></textarea></label>
+</form>` +
+      '\n```\n'
+    )],
+    ['form example correct', new SimpleTextResponseScenario(
+      'I pulled these details from the invoice PDF. Fix anything I got wrong before I add it to the books:\n\n```html\n' +
+      `<form aria-label="Invoice details">
+<label>Vendor <input name="vendor" value="Northwind Supply Co." required></label>
+<label>Invoice number <input name="number" value="INV-20419" required></label>
+<label>Invoice date <input type="date" name="date" value="2026-11-28"></label>
+<label>Amount <input type="number" name="amount" value="4820.50" step="0.01" min="0"></label>
+<label>Currency <select name="currency"><option selected>USD</option><option>EUR</option><option>GBP</option></select></label>
+<label>Category <select name="category"><option>Software</option><option selected>Office supplies</option><option>Contractors</option><option>Travel</option></select></label>
+<fieldset><legend>Paid?</legend>
+<label><input type="radio" name="paid" value="Yes"> Already paid</label>
+<label><input type="radio" name="paid" value="No" checked> Still due</label>
+</fieldset>
+</form>` +
+      '\n```\n'
+    )],
+    ['form example rank', new SimpleTextResponseScenario(
+      'Here are the feature requests from this week\'s customer calls. Drag them into order, most important first, and I\'ll draft the roadmap update:\n\n```html\n' +
+      `<form aria-label="Feature ranking">
+<ol data-reorder="ranking">
+<li data-value="Bulk export to CSV">Bulk export to CSV <small>6 customers</small></li>
+<li data-value="SSO with Okta">SSO with Okta <small>4 customers</small></li>
+<li data-value="Slack alerts on threshold">Slack alerts on threshold <small>3 customers</small></li>
+<li data-value="Dark mode for reports">Dark mode for reports <small>3 customers</small></li>
+<li data-value="Custom fiscal year">Custom fiscal year <small>2 customers</small></li>
+</ol>
+</form>` +
+      '\n```\n'
+    )],
+    ['form example sliders', new SimpleTextResponseScenario(
+      'Here\'s the pricing model. Move the sliders to try scenarios, then send me the one you want written up:\n\n```html\n' +
+      `<form aria-label="Pricing scenario">
+<label>Seats per customer: <output id="seats-out">25</output> <input type="range" name="seats" min="5" max="100" value="25"></label>
+<label>Price per seat: $<output id="price-out">18</output> <input type="range" name="price" min="5" max="50" value="18"></label>
+<label>Monthly churn: <output id="churn-out">3</output>% <input type="range" name="churn" min="0" max="10" value="3"></label>
+<label>Customers <input type="number" name="customers" value="120" min="1"></label>
+<p>Projected MRR: <strong id="mrr">$54,000</strong>, about <strong id="arr">$505,000</strong> over a year after churn.</p>
+</form>
+<script>
+const f = document.forms[0]
+const money = (n) => '$' + Math.round(n).toLocaleString()
+const update = () => {
+  const seats = +f.seats.value, price = +f.price.value, churn = +f.churn.value / 100, customers = +f.customers.value
+  document.getElementById('seats-out').textContent = seats
+  document.getElementById('price-out').textContent = price
+  document.getElementById('churn-out').textContent = f.churn.value
+  const mrr = seats * price * customers
+  let year = 0, n = customers
+  for (let m = 0; m < 12; m++) { year += seats * price * n; n *= 1 - churn }
+  document.getElementById('mrr').textContent = money(mrr)
+  document.getElementById('arr').textContent = money(year)
+}
+f.addEventListener('input', update)
+update()
+</script>` +
+      '\n```\n'
+    )],
+    ['form example draft', new SimpleTextResponseScenario(
+      'Here\'s a draft follow-up to Priya. Edit it however you like and I\'ll send it from your account:\n\n```html\n' +
+      `<form aria-label="Follow-up email">
+<label>To <input type="email" name="to" value="priya@acme.io" required></label>
+<label>Subject <input name="subject" value="Moving Thursday's sync"></label>
+<label>Message <textarea name="body" rows="7">Hi Priya,
+
+Thursday works less well for us too. Would Friday at 10am or Monday at 2pm suit you instead? Either way I'll bring the updated rollout plan.
+
+Thanks,
+West</textarea></label>
+<fieldset><legend>Tone</legend>
+<label><input type="radio" name="tone" value="As written" checked> Keep as written</label>
+<label><input type="radio" name="tone" value="Shorter"> Make it shorter</label>
+<label><input type="radio" name="tone" value="More formal"> More formal</label>
+</fieldset>
+<label><input type="checkbox" name="cc" value="Manager"> CC my manager</label>
+</form>` +
+      '\n```\n'
+    )],
+    ['form example schedule', new SimpleTextResponseScenario(
+      'I can set up the kickoff. Confirm the details and I\'ll send the invites:\n\n```html\n' +
+      `<form aria-label="Kickoff meeting">
+<label>Title <input name="title" value="Acme rollout kickoff" required></label>
+<label>Date <input type="date" name="date" value="2026-12-10" required></label>
+<label>Start time <input type="time" name="time" value="10:00"></label>
+<label>Length <select name="length"><option>30 minutes</option><option selected>45 minutes</option><option>1 hour</option></select></label>
+<fieldset><legend>Invite</legend>
+<label><input type="checkbox" name="invite" value="Priya Patel" checked> Priya Patel (Acme)</label>
+<label><input type="checkbox" name="invite" value="Jordan Ruiz" checked> Jordan Ruiz (Acme)</label>
+<label><input type="checkbox" name="invite" value="Dana Lee"> Dana Lee</label>
+<label><input type="checkbox" name="invite" value="Marcus Chen"> Marcus Chen</label>
+</fieldset>
+<fieldset><legend>Where</legend>
+<label><input type="radio" name="where" value="Google Meet" checked> Google Meet</label>
+<label><input type="radio" name="where" value="Zoom"> Zoom</label>
+<label><input type="radio" name="where" value="Office"> Our office</label>
+</fieldset>
+<label>Agenda <textarea name="agenda" placeholder="Optional: I'll draft one if you leave this blank"></textarea></label>
+</form>` +
+      '\n```\n'
+    )],
+    // An html preview form with every kind of control and no CSS of its own, to see the app's base styles on each.
+    ['html form styles', new SimpleTextResponseScenario(
+      'Before I set this up, a few details:\n\n```html\n' +
+      `<form aria-label="Weekly report setup">
+<label>Report name <input name="name" value="Pipeline review" required></label>
+<label>Send to <input type="email" name="email" placeholder="you@company.com"></label>
+<fieldset><legend>Sections</legend>
+<label><input type="checkbox" name="sections" value="Deals" checked> New deals</label>
+<label><input type="checkbox" name="sections" value="Churn"> Churn risk</label>
+<label><input type="checkbox" name="sections" value="Forecast" checked> Forecast</label>
+</fieldset>
+<fieldset><legend>Cadence</legend>
+<label><input type="radio" name="cadence" value="Weekly" checked> Every Monday</label>
+<label><input type="radio" name="cadence" value="Biweekly"> Every other Monday</label>
+</fieldset>
+<label>Owner <select name="owner"><option>Jeremy</option><option>Mike</option><option>West</option></select></label>
+<label>Deals to list <input type="number" name="limit" value="10" min="1"></label>
+<label>Confidence threshold <input type="range" name="threshold" min="0" max="100" value="60"></label>
+<table><thead><tr><th>Account</th><th>Stage</th><th>Keep</th></tr></thead><tbody>
+<tr><td>Acme</td><td><select name="stage-acme"><option>Lead</option><option selected>Proposal</option></select></td><td><input type="checkbox" name="keep" value="Acme" checked></td></tr>
+<tr><td>Globex</td><td><select name="stage-globex"><option selected>Lead</option><option>Proposal</option></select></td><td><input type="checkbox" name="keep" value="Globex"></td></tr>
+</tbody></table>
+<label>Notes <textarea name="notes" placeholder="Anything else to include?"></textarea></label>
+<p><button type="button">Preview</button></p>
+</form>` +
+      '\n```\n'
+    )],
+    // An html preview with a form (lead triage). The app adds Submit under it. The page also keeps
+    // posting form values on its own, which the app must ignore.
+    ['html preview form', new SimpleTextResponseScenario(
+      'Here are the new leads:\n\n```html\n<form aria-label="Lead triage">\n' +
+      '<label><input type="checkbox" name="keep" value="Acme"> Acme</label>\n' +
+      '<label><input type="checkbox" name="keep" value="Globex"> Globex</label>\n' +
+      '<label><input type="checkbox" name="keep" value="Initech"> Initech</label>\n' +
+      '<select name="owner"><option>Jeremy</option><option>Mike</option></select>\n' +
+      '<input name="reason" required placeholder="Why these?">\n<button type="button" name="preview">Preview</button>\n</form>\n' +
+      '<script>setInterval(() => parent.postMessage({ type: \'superagent:html-block-form-values\', nonce: \'x\', forms: [{ name: \'x\', fields: [[\'UNASKED\', [\'1\']]] }] }, \'*\'), 500)</script>\n```\n'
     )],
     // Wide, many-column markdown table to exercise table breakout (SUP-319).
     ['wide table', new SimpleTextResponseScenario(
@@ -3860,6 +4042,7 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
     if (options?.shouldQuery === false) {
       this.writeJsonlEntry(sessionId, {
         type: 'user',
+        queueTranscriptOnly: true,
         ...(uuid ? { uuid } : {}),
         message: { role: 'user', content },
         timestamp: new Date().toISOString(),

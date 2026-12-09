@@ -47,6 +47,7 @@ vi.mock('@renderer/hooks/use-messages', () => ({
   useDeleteMessage: () => ({ mutate: mockDeleteMessage }),
   useDeleteToolCall: () => ({ mutate: mockDeleteToolCall }),
   useCancelQueuedMessage: () => ({ mutateAsync: mockCancelQueued }),
+  useSendMessage: () => ({ mutate: vi.fn(), isPending: false }),
   // Real class so `error instanceof TranscriptNotFoundError` works in the component.
   TranscriptNotFoundError: class TranscriptNotFoundError extends Error {
     constructor() {
@@ -97,6 +98,7 @@ vi.mock('@renderer/hooks/use-platform-auth', () => ({
 
 // Mock useUser — default no user, override per test
 let mockCurrentUser: { id: string; name: string; email: string } | null = null
+let mockCanUseAgent = true
 vi.mock('@renderer/context/user-context', () => ({
   useUser: () => ({
     user: mockCurrentUser,
@@ -107,7 +109,7 @@ vi.mock('@renderer/context/user-context', () => ({
     mustChangePassword: false,
     rolesReady: true,
     canAccessAgent: () => true,
-    canUseAgent: () => true,
+    canUseAgent: () => mockCanUseAgent,
     canAdminAgent: () => false,
     agentRole: () => null,
     agentMemberCount: () => 0,
@@ -192,6 +194,7 @@ describe('MessageList', () => {
     mockMessagesData.isFetchingOlder = false
     mockIsOnline = true
     mockCurrentUser = null
+    mockCanUseAgent = true
     mockCancelResult = { cancelled: true }
     Object.assign(mockStreamState, {
       isActive: false,
@@ -255,6 +258,24 @@ describe('MessageList', () => {
     expect(mockToolRenders).not.toContain('Bash')
   })
 
+  it('shows an html form\'s Send bar only where the person can send: not a viewer, not behind a request card, not a read-only mirror', () => {
+    mockMessagesData.data = [createAssistantMessage({ content: { text: '```html\n<form><input name=a></form>\n```' } })]
+    const barShown = (props: Partial<React.ComponentProps<typeof MessageList>>) => {
+      const view = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" {...props} />)
+      const frame = screen.getByTitle('HTML preview') as HTMLIFrameElement
+      fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, data: { type: 'superagent:html-block-forms', count: 1 } }))
+      const shown = screen.queryByTestId('html-form-bar') !== null
+      view.unmount()
+      return shown
+    }
+    expect(barShown({})).toBe(true)
+    mockCanUseAgent = false
+    expect(barShown({})).toBe(false)
+    mockCanUseAgent = true
+    expect(barShown({ pendingRequestCount: 1 })).toBe(false)
+    expect(barShown({ readOnly: true })).toBe(false)
+  })
+
   it('renders messages', () => {
     mockMessagesData.data = [
       createUserMessage({ content: { text: 'Hi' } }),
@@ -266,6 +287,30 @@ describe('MessageList', () => {
     )
     expect(screen.getByText('Hi')).toBeInTheDocument()
     expect(screen.getByText('Hello!')).toBeInTheDocument()
+  })
+
+  it('shows outbound reports beside the completed conversation, with the time each was sent', () => {
+    const originalTurn = [
+      createUserMessage({ content: { text: 'Check the report' } }),
+      createAssistantMessage({ content: { text: 'Checking' } }),
+      createAssistantMessage({ content: { text: 'Review complete' } }),
+    ]
+    mockMessagesData.data = originalTurn
+    const { rerender } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+    const sentAt = new Date('2026-12-07T14:30:50.814Z')
+    mockMessagesData.data = [
+      ...originalTurn,
+      createUserMessage({ content: { text: '[SYSTEM] Internal bookkeeping' } }),
+      { type: 'outbound_chat_message', id: 'digest', content: { text: '**Weekly digest**\nAll clear.' }, createdAt: sentAt },
+    ]
+    rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+    const sent = screen.getByText('Sent to chat').closest('[data-message-id="digest"]')
+    expect(sent).toHaveTextContent('Weekly digest')
+    expect(sent).toHaveTextContent('All clear.')
+    expect(sent?.querySelector('time')).toHaveAttribute('datetime', sentAt.toISOString())
+    expect(screen.getByText('Review complete')).toBeVisible()
+    expect(screen.queryByText(/Internal bookkeeping/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Checking')).not.toBeInTheDocument()
   })
 
   it.each(['connected-accounts', 'remote-mcps'] as const)('replaces the adjacent interrupt badge with a %s notice when it arrives', (kind) => {
@@ -1381,6 +1426,36 @@ describe('MessageList', () => {
 
     expect(onAppeared).toHaveBeenCalledWith('uuid-1')
     expect(onAppeared).not.toHaveBeenCalledWith('uuid-2')
+  })
+
+  it('materializes every queued send the runtime merged into one turn', () => {
+    const onAppeared = vi.fn()
+    const sentAt = Date.now()
+
+    mockMessagesData.data = [
+      createUserMessage({
+        id: 'uuid-2',
+        content: { text: 'Try a size gate\nI mean a count gate' },
+        mergedSendUuids: ['uuid-1'],
+      }),
+    ]
+    mockStreamState.isActive = true
+
+    renderWithProviders(
+      <MessageList
+        sessionId="s-1"
+        agentSlug="agent-1"
+        pendingUserMessages={[
+          { localId: 'uuid-1', uuid: 'uuid-1', text: 'Try a size gate', sentAt, queued: true },
+          { localId: 'uuid-2', uuid: 'uuid-2', text: 'I mean a count gate', sentAt, queued: true },
+        ]}
+        onPendingMessageAppeared={onAppeared}
+      />
+    )
+
+    expect(onAppeared).toHaveBeenCalledWith('uuid-1')
+    expect(onAppeared).toHaveBeenCalledWith('uuid-2')
+    expect(screen.queryByTestId('queued-user-message')).not.toBeInTheDocument()
   })
 
   it('does not text-fallback for non-queued pendings that already have their server uuid', () => {

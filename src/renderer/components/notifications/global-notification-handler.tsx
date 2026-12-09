@@ -1,4 +1,5 @@
 import { invalidatePendingUserRequests } from '@renderer/lib/pending-request-cache'
+import { invalidateSnapshot } from '@renderer/lib/query-snapshot'
 import { readPlatformNotifications } from '@renderer/lib/platform-notification-read-cache'
 import { notificationChangeSchema } from '@shared/lib/notifications/notification-change-schema'
 import { readNotifications, noteNotificationChange, invalidateNotificationCaches, notificationClientId } from '@renderer/lib/notification-read-cache'
@@ -380,16 +381,7 @@ export function GlobalNotificationHandler() {
               confirmations.invalidate(['sessions', notifAgentSlug])
             }
 
-            // Automation-triggered sessions: refresh the trigger/task session lists
-            // and the trigger/task detail so the UI updates in real time.
             const notifType = data.notificationType as string | undefined
-            if (notifType === 'session_webhook' && data.triggerId) {
-              queryClient.invalidateQueries({ queryKey: ['webhook-trigger-sessions', data.triggerId] })
-              queryClient.invalidateQueries({ queryKey: ['webhook-trigger', data.triggerId] })
-            } else if (notifType === 'session_scheduled' && data.taskId) {
-              queryClient.invalidateQueries({ queryKey: ['scheduled-task-sessions', data.taskId] })
-              queryClient.invalidateQueries({ queryKey: ['scheduled-task', data.taskId] })
-            }
             if (notifType && (USER_ACTIONABLE_NOTIFICATION_TYPES as readonly string[]).includes(notifType)) {
               // Completion enrichment may finish after the lifecycle refetch.
               confirmAgentSummaries(notifAgentSlug)
@@ -717,10 +709,27 @@ export function GlobalNotificationHandler() {
             break
           }
 
+          // An automation ran (a task, a wake, a webhook): only a view of it
+          // and its runs reads again. Runs can come often; nothing else moved.
+          case 'scheduled_task_ran': {
+            if (typeof data.taskId === 'string') {
+              queryClient.invalidateQueries({ queryKey: ['scheduled-task', data.taskId] })
+              queryClient.invalidateQueries({ queryKey: ['scheduled-task-sessions', data.taskId] })
+            }
+            break
+          }
+
+          case 'webhook_trigger_fired': {
+            if (typeof data.triggerId === 'string') {
+              queryClient.invalidateQueries({ queryKey: ['webhook-trigger', data.triggerId] })
+              queryClient.invalidateQueries({ queryKey: ['webhook-trigger-sessions', data.triggerId] })
+            }
+            break
+          }
+
           case 'session_updated': {
-            // Session-level state changed outside a session stream (e.g. a
-            // pending wake was created/cancelled/fired) — refresh session
-            // lists so sidebar badges and the resume banner stay current.
+            // A pending wake can be created, cancelled or fired while viewing
+            // another session. Update the sidebar and any cached session detail.
             const agentSlug = data.agentSlug as string | undefined
             const sessionId = data.sessionId as string | undefined
             if (agentSlug) {
@@ -729,7 +738,7 @@ export function GlobalNotificationHandler() {
               queryClient.invalidateQueries({ queryKey: ['sessions'] })
             }
             if (sessionId) {
-              queryClient.invalidateQueries({ queryKey: ['session', sessionId] })
+              void invalidateSnapshot(queryClient, ['session', sessionId])
             }
             // Todo cards show a pending wake as waiting.
             confirmations.invalidate(TODOS_QUERY_KEY)

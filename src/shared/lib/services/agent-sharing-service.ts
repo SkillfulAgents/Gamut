@@ -38,12 +38,15 @@ export async function listAgentShares(targets: string[], viewerId: string | null
       if (!target || target === slug) continue
       const direct = byTarget.get(target) ?? []
       const ownerRoles = owners.map(([id]) => roles.get(target)?.get(id) ?? null)
-      const canMessage = viewerId === null || ownerRoles.some(role => hasMinRole(role, 'user'))
-      if (viewerId !== null && !ownerRoles.some(role => hasMinRole(role, 'viewer'))) continue
+      const ownersUse = viewerId === null || ownerRoles.some(role => hasMinRole(role, 'user'))
+      const ownersView = viewerId === null || ownerRoles.some(role => hasMinRole(role, 'viewer'))
       const effective = (operation: 'invoke' | 'read') =>
         direct.find(row => row.operation === operation) ?? defaults.find(row => row.operation === operation)
-      const invoke = canMessage ? effective('invoke') : undefined
-      const read = effective('read')
+      // Messages allowed on this target need no role of the caller's owners
+      // here (agentInvokeDecision); messages allowed for all agents, and any
+      // reading, still do.
+      const invoke = direct.find(row => row.operation === 'invoke') ?? (ownersUse ? effective('invoke') : undefined)
+      const read = ownersView ? effective('read') : undefined
       const canInvoke = invoke?.decision === 'allow'
       const canRead = read?.decision === 'allow'
       if (!canInvoke && !canRead) continue
@@ -51,7 +54,7 @@ export async function listAgentShares(targets: string[], viewerId: string | null
       if (!isDirect && !includeGlobal) continue
       const roster = rosters[target] ??= { direct: [], global: [] }
       roster[isDirect ? 'direct' : 'global'].push({
-        slug, name, avatar, canMessage, role: canInvoke ? 'user' : 'viewer', readDecision: read?.decision ?? 'review',
+        slug, name, avatar, role: canInvoke ? 'user' : 'viewer', readDecision: ownersView ? read?.decision ?? 'review' : 'block',
       })
     }
   }

@@ -32,6 +32,7 @@ import {
   resetPlatformK8sRuntimeStateForTests,
   requestJsonOnce,
   toKubernetesMemoryQuantity,
+  waitForPodReady,
   withRetry,
   KubeApiError,
   type KubeConfig,
@@ -427,6 +428,43 @@ describe('PlatformK8sRuntimeClient operability', () => {
     const client = new PlatformK8sRuntimeClient({ agentId: 'agent-a', envVars: {} })
 
     await expect(client.start()).resolves.toEqual({ status: 'running', port: 3000 })
+  })
+
+  it('names the scheduler reason when the agent pod is never scheduled', async () => {
+    installHttpsMock(() => ({
+      statusCode: 200,
+      body: JSON.stringify({
+        status: {
+          phase: 'Pending',
+          conditions: [{
+            type: 'PodScheduled',
+            status: 'False',
+            reason: 'Unschedulable',
+            message: '0/2 nodes are available: 2 Insufficient cpu.',
+          }],
+        },
+      }),
+    }))
+
+    await expect(waitForPodReady('org-abc123', 'agent-a', 1_500)).rejects.toThrow(
+      'Platform k8s agent pod agent-a could not be scheduled: 0/2 nodes are available: 2 Insufficient cpu.',
+    )
+  })
+
+  it('keeps the plain timeout when the pod was scheduled but never became ready', async () => {
+    installHttpsMock(() => ({
+      statusCode: 200,
+      body: JSON.stringify({
+        status: {
+          phase: 'Pending',
+          conditions: [{ type: 'PodScheduled', status: 'True' }],
+        },
+      }),
+    }))
+
+    await expect(waitForPodReady('org-abc123', 'agent-a', 1_500)).rejects.toThrow(
+      'Timed out waiting for platform k8s agent pod agent-a to become ready',
+    )
   })
 
   it('fetches pod logs via the Kubernetes log API', async () => {

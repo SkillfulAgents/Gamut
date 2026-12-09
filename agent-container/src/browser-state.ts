@@ -75,8 +75,10 @@ export function setBrowserState(state: BrowserState): void {
   if (!state.active) sessions.clear();
 }
 
+/** No browser, and no check of one under way: the state a container starts with. */
 export function resetBrowserState(): void {
   setBrowserState({ ...initialState });
+  lossCheck = null;
 }
 
 /**
@@ -144,4 +146,23 @@ export function renameBrowserSession(oldId: string, newId: string): boolean {
   session.sessionId = newId;
   sessions.set(newId, session);
   return true;
+}
+
+// ── A browser that goes away by itself ─────────────────────────────────────
+// browser-watch.ts sees its connection go; server.ts checks whether the
+// browser went with it, and closes it if so.
+
+let lossCheck: Promise<void> | null = null;
+
+/** A check under way of whether the browser went away (its watch's connection dropped). */
+export function browserLossCheck(): Promise<void> | null {
+  return lossCheck;
+}
+
+export function setBrowserLossCheck(check: Promise<void>): void {
+  lossCheck = check;
+  const settled = () => {
+    if (lossCheck === check) lossCheck = null;
+  };
+  check.then(settled, settled);
 }

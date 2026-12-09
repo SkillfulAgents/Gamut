@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { PersonColor } from '@shared/lib/person-color'
 
 /** Identifies a person picked from a connected directory when sharing an agent or a drive. */
 export const directoryRefSchema = z.object({ directoryId: z.string().min(1).max(200), remoteId: z.string().min(1).max(200) })
@@ -10,6 +11,7 @@ export interface AccountInviteCandidate {
   name: string
   email: string
   image: string | null
+  avatarColor: PersonColor
   /** Shown dimmed, with a "Not on Gamut" badge. */
   notOnGamut: boolean
 }

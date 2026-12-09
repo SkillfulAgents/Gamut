@@ -64,7 +64,7 @@ vi.mock('@shared/lib/services/session-service', () => ({
 
 vi.mock('@shared/lib/notifications/notification-manager', () => ({
   notificationManager: {
-    triggerScheduledSessionStarted: vi.fn(() => Promise.resolve()),
+    signalAutomationRun: vi.fn(),
     triggerSessionComplete: vi.fn(() => Promise.resolve()),
     triggerSessionWaitingInput: vi.fn(() => Promise.resolve()),
   },

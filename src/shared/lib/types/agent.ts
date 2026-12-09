@@ -192,7 +192,8 @@ export interface JsonlMessageEntry {
   sessionId: string
   timestamp: string
   message: {
-    role: string
+    /** Absent on assistant entries the host appends directly. */
+    role?: string
     content: string | ContentBlock[]
     model?: string
   llmProviderId?: string | null
@@ -237,11 +238,16 @@ export interface JsonlMessageEntry {
   // Compact summary fields (present on user messages that contain a compaction summary)
   isCompactSummary?: boolean
   isVisibleInTranscriptOnly?: boolean
+  /** SDK receipt of a shouldQuery:false append. The agent did not take a turn. */
+  queueTranscriptOnly?: boolean
   // SDK message origin metadata (available since claude-agent-sdk 0.3.144)
   origin?: { kind: string; [key: string]: unknown }
   // Set on synthetic user entries derived from queued_command attachments
   // (messages delivered mid-turn) — see normalizeQueuedCommandEntry.
   isQueuedCommand?: boolean
+  // Set by the CLI when it delivers several queued sends as one user turn:
+  // `uuid` is one send's id, this lists the others.
+  mergedSendUuids?: string[]
   forkedFrom?: JsonlForkStamp
 }
 

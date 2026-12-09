@@ -14,7 +14,8 @@ it('migrates ownership without widening access, including existing global and ex
   expect(index).toBeGreaterThan(0)
   handle = await createTestDatabase({ migrations: migrationBundle.slice(0, index) })
   const db = handle.db
-  await db.insert(user).values({ id: 'alice', name: 'Alice', email: 'alice@example.org' }).run()
+  // Raw SQL: the table is as it was at this migration, without the columns the schema has since gained.
+  await db.run(sql`INSERT INTO user (id, name, email) VALUES ('alice', 'Alice', 'alice@example.org')`)
   await db.insert(agents).values({ slug: 'agent', name: 'Agent', createdAt: new Date() }).run()
   await db.run(sql`insert into volume_definitions (id, user_id, name, type, config, global_access, created_at, updated_at)
     values ('private', 'alice', 'My drive', 'future', '{}', null, 1, 2), ('public', null, 'Shared', 'future', '{}', 'read', 3, 4)`)

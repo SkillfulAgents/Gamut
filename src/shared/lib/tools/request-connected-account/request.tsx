@@ -479,6 +479,7 @@ export function ConnectedAccountRequestItem({
                 }}
                 reconnect={account.status !== 'active'
                   ? {
+                      toolkit: account.toolkitSlug,
                       start: () => {
                         attemptRef.current++
                         void oauthReconnect(account.id, account.toolkitSlug)
@@ -504,6 +505,7 @@ export function ConnectedAccountRequestItem({
             {/* An unlisted provider cannot be started from Gamut; the agent named it anyway. */}
             {!provider?.unlisted && (
               <LoginButton
+                toolkit={toolkit}
                 onClick={handleConnectNew}
                 icon={<Plus />}
                 label="Connect"
@@ -525,6 +527,7 @@ export function ConnectedAccountRequestItem({
       {accounts.length > 0 && !provider?.unlisted && (
         <div className="mt-1 ml-2">
           <LoginButton
+            toolkit={toolkit}
             onClick={handleConnectNew}
             icon={<Plus />}
             label="Add New Account"
@@ -643,6 +646,7 @@ export function ConnectedAccountRequestItem({
             <ConnectionSuccessHeader
               toolkit={toolkit}
               displayName={provider?.displayName || toolkit}
+              account={accounts.find((a) => a.id === policyEditorAccountId)}
             />
           ) : undefined}
         />

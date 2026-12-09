@@ -42,6 +42,7 @@ import { CHAT_DIRECTORY_CAPABILITIES, SLACK_AGENT_INSTRUCTIONS } from './definit
 import { describeUnsupportedRequest, isUnsupportedInChat, splitChatMessage } from './utils'
 import { withSessionUrl, type AppLinkContext } from '@shared/lib/agent-integrations/app-link'
 import { isSlackBlocksRejection, isSlackFileNotReady, isUnrecoverableSlackError } from './slack-error'
+import { IntegrationNeedsAttentionError } from '../agent-integrations/agent-integration'
 import { MAX_TRACKED_SLACK_THREADS, type SlackThreadStateStore } from './slack-thread-state'
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
@@ -402,7 +403,7 @@ export function toolGroupBlocks(cards: ToolCard[]): SlackTypes.TaskCardBlock[] {
  */
 export function toolGroupText(cards: ToolCard[]): string {
   const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  return cards.map(card => `${escape(card.title)} (${TOOL_OUTCOME_WORD[card.status]})`).join('\n')
+  return splitChatMessage(cards.map(card => `${escape(card.title)} (${TOOL_OUTCOME_WORD[card.status]})`).join('\n'), MAX_MESSAGE_LENGTH)[0]
 }
 
 /** Map counterpart of {@link touchAndCapSet}: (re)inserts `key` as MRU and evicts the oldest beyond `max`. */
@@ -547,8 +548,8 @@ function relayOnlyReceiver(): Receiver {
 // ── Connector ───────────────────────────────────────────────────────────
 
 /** Standard markdown as a block, with mrkdwn text for notifications: Slack's own text for a markdown message drops its tables. */
-function markdownMessage(md: string): { blocks: SlackTypes.MarkdownBlock[]; text: string } {
-  return { blocks: [{ type: 'markdown', text: md }], text: splitChatMessage(markdownToSlackMrkdwn(md), MARKDOWN_TEXT_LENGTH)[0] }
+function markdownMessage(md: string, textLength = MARKDOWN_TEXT_LENGTH): { blocks: SlackTypes.MarkdownBlock[]; text: string } {
+  return { blocks: [{ type: 'markdown', text: md }], text: splitChatMessage(markdownToSlackMrkdwn(md), textLength)[0] }
 }
 
 function inThread<T extends object>(args: T, threadTs: string | undefined, alsoSendToChannel: boolean) {
@@ -866,7 +867,7 @@ export class SlackConnector extends ChatAgentIntegration {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      throw new Error(`Slack bot token invalid: ${msg}`)
+      throw isUnrecoverableSlackError(err) ? new IntegrationNeedsAttentionError(`Slack bot token invalid: ${msg}`) : new Error(`Slack bot token invalid: ${msg}`)
     }
 
     // Deferred above, so it has to happen explicitly — and before start(),
@@ -919,7 +920,10 @@ export class SlackConnector extends ChatAgentIntegration {
         socketOpen = true
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        if (!this.relayAttachment) throw new Error(`Slack Socket Mode failed to start (check app-level token and connections:write scope): ${msg}`)
+        if (!this.relayAttachment) {
+          const message = `Slack Socket Mode failed to start (check app-level token and connections:write scope): ${msg}`
+          throw isUnrecoverableSlackError(err) ? new IntegrationNeedsAttentionError(message) : new Error(message)
+        }
         // Until a post to the webhook verifies, the app may still be on Socket
         // Mode: keep trying it, while the webhook stays attached for that post.
         console.warn(`[SlackConnector] Socket Mode failed to start; retrying while waiting for Slack’s first post to the webhook: ${msg}`)
@@ -951,7 +955,7 @@ export class SlackConnector extends ChatAgentIntegration {
    * Restart the Socket Mode client with exponential backoff after an
    * unexpected disconnect. Transient failures re-schedule; unrecoverable auth
    * failures (dead workspace / revoked tokens) stop the loop and surface via
-   * onError so the manager can badge the integration and eventually auto-pause.
+   * onError so the manager can badge the integration; its next rebuild pauses it.
    */
   private scheduleReconnect(): void {
     if (this.disconnecting || this.reconnectTimer || !this.socketMode) return
@@ -1150,26 +1154,23 @@ export class SlackConnector extends ChatAgentIntegration {
   }
 
   async finalizeStreamingMessage(chatId: string, messageId: string, finalText: string): Promise<void> {
-    if (!this.app) return
+    if (!this.app) throw new Error('Slack app not connected')
 
     const { channel } = this.resolveChannel(chatId)
     const md = fitSlackTables(finalText || '(empty response)')
-
+    const [first, ...rest] = splitChatMessage(md, MARKDOWN_TEXT_LENGTH)
+    const converted = () => splitChatMessage(markdownToSlackMrkdwn(md), MAX_MESSAGE_LENGTH)
     try {
-      const [first, ...rest] = splitChatMessage(md, MARKDOWN_TEXT_LENGTH)
-      const converted = () => splitChatMessage(markdownToSlackMrkdwn(md), MAX_MESSAGE_LENGTH)
       await this.updateText(channel, messageId, first, () => converted()[0])
-      if (this.convertedMessages.delete(messageId)) {
-        await this.postConverted(chatId, converted().slice(1))
-      } else {
-        for (const chunk of rest) await this.postText(chatId, chunk)
-      }
     } catch (err: unknown) {
+      // Slack returns this when the draft already shows the text.
       const errMsg = err instanceof Error ? err.message : String(err)
-      if (!errMsg.includes('no_change')) {
-        console.error('[SlackConnector] Failed to finalize message:', err)
-        captureException(err, { tags: { component: 'chat-integration', operation: 'finalize-message' }, extra: { provider: 'slack', chatId, messageId } })
-      }
+      if (!errMsg.includes('no_change')) throw err
+    }
+    if (this.convertedMessages.delete(messageId)) {
+      await this.postConverted(chatId, converted().slice(1))
+    } else {
+      for (const chunk of rest) await this.postText(chatId, chunk)
     }
 
     this.posted(chatId)
@@ -1220,7 +1221,8 @@ export class SlackConnector extends ChatAgentIntegration {
     if (!this.app) throw new Error('Slack app not connected')
     if (!this.convertedMessages.has(ts)) {
       try {
-        await this.app.client.chat.update({ channel, ts, ...markdownMessage(md) })
+        // chat.update refuses text over 4,000 characters, counting each emoji as its :shortcode: (✅ is 18), though a post takes 12,000.
+        await this.app.client.chat.update({ channel, ts, ...markdownMessage(md, MAX_MESSAGE_LENGTH) })
         return
       } catch (err: unknown) {
         if (!isSlackBlocksRejection(err)) throw err

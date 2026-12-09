@@ -15,7 +15,7 @@ import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avat
 import type { ChipContext, ChipPickerHandle, ChipPickerProps } from './composer-chips'
 
 export type MentionCandidate =
-  | { kind: 'user'; id: string; name: string; email: string; image: string | null; hasAccess: boolean; notOnGamut?: boolean }
+  | { kind: 'user'; id: string; name: string; email: string; image: string | null; avatarColor?: string | null; hasAccess: boolean; notOnGamut?: boolean }
   /** Someone in a team directory with no account: picking them makes an invited one. */
   | { kind: 'directory'; directoryRef: { directoryId: string; remoteId: string }; name: string; email: string; image: string | null }
   | { kind: 'agent'; slug: string; displaySlug: string; name: string; avatar?: AgentAvatarData | null }
@@ -65,7 +65,7 @@ function useMentionCandidates({ agentSlug = '', members, agents }: ChipContext, 
       if (person.id === user?.id) continue
       const email = person.email ?? ''
       const score = rank(lowerQuery, person.name, email)
-      if (score !== null) ranked.push({ candidate: { kind: 'user', id: person.id, name: person.name, email, image: person.image ?? null, hasAccess: person.hasAccess, notOnGamut: person.notOnGamut }, rank: score })
+      if (score !== null) ranked.push({ candidate: { kind: 'user', id: person.id, name: person.name, email, image: person.image ?? null, avatarColor: person.avatarColor, hasAccess: person.hasAccess, notOnGamut: person.notOnGamut }, rank: score })
     }
     for (const person of outsiders ?? []) {
       if (person.kind !== 'directory') continue
@@ -199,7 +199,7 @@ export const MentionMenu = forwardRef<ChipPickerHandle, ChipPickerProps>(functio
                 : (
                   // Someone not on Gamut yet is drawn at half strength.
                   <span className={cn(notOnGamut(candidate) && 'opacity-50')}>
-                    <UserAvatar user={{ ...candidate, id: candidateKey(candidate) }} size={20} />
+                    <UserAvatar user={candidate.kind === 'user' ? candidate : { ...candidate, id: candidateKey(candidate) }} size={20} />
                   </span>
                 )}
               <span className={cn('min-w-0 flex-1 truncate', notOnGamut(candidate) && 'opacity-50')}>{candidate.name}</span>

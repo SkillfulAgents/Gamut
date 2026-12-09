@@ -16,8 +16,8 @@ The first health check, list or read starts copying the selected folder in the b
 Until staging finishes, the drive reports `preparing` through the existing mount-status path.
 Initial staging writes directly into `copy/`.
 A staging failure reports its reason and removes the partial copy.
-A container start waits up to 20 seconds for a drive still making its first copy, so a restart right after adding the drive mounts it.
-A drive that misses the start that way marks the agent stale once its copy lands, so the app asks for a restart.
+A container start, and a drive sync on a running agent, wait up to 20 seconds for a drive still making its first copy.
+A drive that misses that wait is mounted once its copy lands, with no restart.
 Attachments share one copy at `getDataDir()/volumes/<volume id>/copy/`.
 Validated `sync.json` records the base commit and each path's blob SHA and mode.
 The app writes that state atomically.

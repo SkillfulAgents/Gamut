@@ -547,6 +547,27 @@
       "when": 1795633500529,
       "tag": "0077_chat_provider_data",
       "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "6",
+      "when": 1796236426869,
+      "tag": "0078_audit_log_decided_by",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "6",
+      "when": 1796692725558,
+      "tag": "0079_smooth_orphan",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "6",
+      "when": 1796771357607,
+      "tag": "0080_fresh_roland_deschain",
+      "breakpoints": true
     }
   ]
 }

@@ -91,7 +91,7 @@ describe('buildApnsAlertPush', () => {
 describe('buildApnsBackgroundPush', () => {
   it('builds a silent push: no alert, no collapse id, minimal data', () => {
     const push = buildApnsBackgroundPush(
-      makeEvent({ type: 'session_scheduled' }),
+      { type: 'session_scheduled', sessionId: 'sess-1', agentSlug: 'agent-x' },
       makeDevice(),
       NOW_MS
     )
@@ -114,7 +114,7 @@ describe('buildApnsBackgroundPush', () => {
 
   it('uses the default TTL for types without a specific one', () => {
     const push = buildApnsBackgroundPush(
-      makeEvent({ type: 'session_webhook' }),
+      { type: 'session_webhook', sessionId: 'sess-1', agentSlug: 'agent-x' },
       makeDevice(),
       NOW_MS
     )

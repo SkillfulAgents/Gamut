@@ -1,7 +1,7 @@
 import { GooglePasskeyRecovery } from './google-passkey-recovery'
 import { HostBrowserProvider } from './host-browser-provider'
 import { closeLiveSession, defineLiveSessions, openLiveSession, type LiveSessions, type RecordedSessionState, type ReleaseOutcome } from './live-session'
-import type { BrowserConnectionInfo, CloudBrowserProviderId } from './types'
+import type { BrowserConnectionInfo, CloudBrowserProviderId, HostBrowserSessionState } from './types'
 
 /** How the container reaches a session. `watchable`: an endpoint that takes more than one connection, so passkey recovery can watch it too. */
 export interface CloudConnection {
@@ -145,6 +145,28 @@ export abstract class CloudBrowserProvider extends HostBrowserProvider {
     } catch (error) {
       console.error(`[${this.name}] Could not read the recorded session of ${instanceId}:`, error)
       return this.held.has(instanceId)
+    }
+  }
+
+  /**
+   * Whether the instance's browser still runs, as the provider says of the
+   * recorded session (it times sessions out). With no record, a provider that
+   * can look up the agent's live session is asked (`findUnrecorded`); one that
+   * cannot, cannot tell. A record left naming no session was stopped.
+   */
+  override async sessionState(instanceId: string): Promise<HostBrowserSessionState> {
+    try {
+      const account = await this.account()
+      if (!account) return 'unknown'
+      const recorded = await this.liveSessions.read(instanceId)
+      if (recorded && !recorded.sessionId) return 'ended'
+      const sessionId = recorded?.sessionId ?? (account.findUnrecorded ? await account.findUnrecorded(instanceId) : undefined)
+      if (sessionId === undefined) return 'unknown'
+      if (sessionId === null) return 'ended'
+      return (await account.connect(sessionId, instanceId)).state
+    } catch (error) {
+      console.error(`[${this.name}] Could not read the session state of ${instanceId}:`, error)
+      return 'unknown'
     }
   }
 

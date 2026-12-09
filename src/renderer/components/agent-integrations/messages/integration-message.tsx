@@ -1,16 +1,20 @@
-import type { UserMessageRenderProps } from '@renderer/components/messages/user-message-kinds/types'
 import { integrationSetupProviders } from '../setup-providers'
 import { GenericIntegrationMessage } from './generic-message'
+import type { IntegrationMessageProps } from './types'
 
 /**
- * The transcript's card for a message an integration delivered. The provider
- * registered for the stored provider key draws it; an unknown, removed or
- * preview-less provider gets the generic card. Never parses the message text.
+ * The same provider draws both sides of a conversation. Incoming cards use
+ * the provider's preview; sent cards show the full text from the receipt.
  */
-export function IntegrationMessage({ message, renderMarkdown }: UserMessageRenderProps) {
-  const display = message.integration
-  if (!display) return null
+export function IntegrationMessage({ message, renderMarkdown }: Pick<IntegrationMessageProps, 'message' | 'renderMarkdown'>) {
+  const stored = message.integration
+  if (!stored) return null
+  const sent = message.type === 'outbound_chat_message'
+  const display = sent ? {
+    ...stored,
+    request: { ...stored.request, author: stored.request?.author ?? { name: 'Agent' }, text: message.content.text },
+  } : stored
   const provider = integrationSetupProviders.find((entry) => entry.slug === display.integration.provider)
   const Preview = provider?.Message ?? GenericIntegrationMessage
-  return <Preview display={display} message={message} renderMarkdown={renderMarkdown} iconClassName={provider?.iconClassName} />
+  return <Preview mode={sent ? 'sent' : 'received'} display={display} message={message} renderMarkdown={renderMarkdown} iconClassName={provider?.iconClassName} />
 }

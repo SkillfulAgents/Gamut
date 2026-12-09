@@ -13,6 +13,8 @@ import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import * as path from 'path'
 import * as schema from '@shared/lib/db/schema'
+import { eq } from 'drizzle-orm'
+import { integrationMessageDisplaySchema } from '@shared/lib/agent-integrations/message-display-schema'
 
 let testDb: ReturnType<typeof drizzle>
 let testSqlite: InstanceType<typeof Database>
@@ -559,10 +561,18 @@ describe('x-agent chat route', () => {
     expect(mockEnsureRunning).toHaveBeenCalledWith('agent-one')
     expect(containerSendMessage).toHaveBeenCalledWith(
       'session-1',
-      '[SYSTEM] A message was sent to the user on your behalf via chat integration:\n[Internal context: Asked from a scheduled task]\n\nShip the update',
-      undefined,
+      '[SYSTEM] A message was sent to the user on your behalf via chat integration.\nInternal context: "Asked from a scheduled task"\n\nShip the update',
+      expect.any(String),
       { shouldQuery: false, preserveRuntime: true },
     )
+    const uuid = containerSendMessage.mock.calls[0][2]
+    const row = await testDb.select().from(schema.messageAuthor).where(eq(schema.messageAuthor.id, uuid)).get()
+    expect(row).toMatchObject({ sessionId: 'session-1', agentSlug: 'agent-one', integrationId: 'integration-1' })
+    expect(integrationMessageDisplaySchema.parse(JSON.parse(row!.display!))).toMatchObject({
+      integration: { name: 'Team Slack', provider: 'slack' }, event: { type: 'sent' },
+      request: { text: '', author: { name: 'agent-one' } }, source: { title: 'General' },
+    })
+    expect(row!.display).not.toContain('scheduled task')
   })
 
   it('reports why a send failed without the message, and tells the agent why and what was not sent', async () => {
@@ -578,6 +588,7 @@ describe('x-agent chat route', () => {
     expect(res.status).toBe(500)
     expect(await res.json()).toEqual({ error: 'Not sent (An API error occurred: not_in_channel): Ship the update' })
     expect(mockCaptureException).toHaveBeenCalledWith(notInChannel, expect.anything())
+    expect(await testDb.select().from(schema.messageAuthor).all()).toHaveLength(0)
   })
 
   it('answers the agent when the send runs out of time while a post is still in flight', async () => {
@@ -618,9 +629,11 @@ describe('x-agent chat route', () => {
     expect(entry.type).toBe('assistant')
     expect(entry.sessionId).toBe('session-1')
     expect(entry.parentUuid).toBeNull()
+    expect(await testDb.select().from(schema.messageAuthor).where(eq(schema.messageAuthor.id, entry.uuid)).get())
+      .toMatchObject({ sessionId: 'session-1', integrationId: 'integration-1' })
     expect(entry.message.content).toEqual([{
       type: 'text',
-      text: '[SYSTEM] A message was sent to the user on your behalf via chat integration:\nDaily summary is ready',
+      text: '[SYSTEM] A message was sent to the user on your behalf via chat integration.\n\nDaily summary is ready',
     }])
   })
 

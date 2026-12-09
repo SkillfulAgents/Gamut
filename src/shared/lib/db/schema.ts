@@ -2,6 +2,7 @@ import { relations, sql } from 'drizzle-orm'
 import { sqliteTable, text, integer, real, uniqueIndex, index, check, primaryKey, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
 import { AGENT_INTEGRATION_PROVIDERS } from '@shared/lib/agent-integrations/provider-types'
 import { NOTIFICATION_TYPES } from '@shared/lib/notifications/notification-filters'
+import { DEFAULT_PERSON_COLOR, PERSON_COLORS } from '@shared/lib/person-color'
 
 // =============================================================================
 // Better Auth tables (user, session, account, verification)
@@ -16,6 +17,10 @@ export const user = sqliteTable('user', {
   emailVerified: integer('email_verified', { mode: 'boolean' }).default(false).notNull(),
   image: text('image'),
   avatarOverride: text('avatar_override'),
+  // The person's color, the same on every screen (shared/lib/person-color.ts).
+  // Given when the row is made (auth/person-color-assignment.ts); the default
+  // is what a row gets if that is ever skipped.
+  avatarColor: text('avatar_color', { enum: PERSON_COLORS }).notNull().default(DEFAULT_PERSON_COLOR),
   createdAt: integer('created_at', { mode: 'timestamp_ms' })
     .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
     .notNull(),
@@ -54,6 +59,8 @@ export const llmConnections = sqliteTable('llm_connections', {
   modelOverrides: text('model_overrides').notNull().default('[]'),
   browserModel: text('browser_model'),
   dashboardModel: text('dashboard_model'),
+  // JSON (storedAutoModelsSchema): the models "Auto" picks from, where they differ from the provider's defaults.
+  autoModels: text('auto_models'),
   generation: integer('generation').notNull().default(0),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
@@ -574,16 +581,17 @@ export const notifications = sqliteTable('notifications', {
   title: text('title').notNull(),
   body: text('body').notNull(),
   isRead: integer('is_read', { mode: 'boolean' }).notNull().default(false),
-  // NOTE: most notifications are agent/session-scoped, NOT per-user. Read state
-  // is shared across everyone with access to the agent (a teammate
-  // acknowledging a "session waiting"/"session complete" item clears it for the
-  // team), and those rows leave `recipient_user_id` null. Cross-agent isolation
-  // is enforced by getAccessibleAgentSlugs() in the service layer and by
-  // HasNotificationAccess on the by-id routes.
+  // A shared row is for everyone with access to the agent: its read state is
+  // shared (a teammate acknowledging it clears it for the team) and it leaves
+  // `recipient_user_id` null. Chat-integration events, and a session's
+  // completion or wait when no member has written in the session, are shared.
+  // Cross-agent isolation is enforced by getAccessibleAgentSlugs() in the
+  // service layer and by HasNotificationAccess on the by-id routes.
   //
-  // A targeted row (`session_mention`: one per person tagged in a message) names
-  // its recipient, so its read state is that person's alone and nobody else
-  // sees it. Every read applies `recipient_user_id IS NULL OR = me`. Plain text
+  // A targeted row names its recipient, so its read state is that person's
+  // alone and nobody else sees it: `session_mention` (one per person tagged in
+  // a message), and a session's completion or wait (one per member who wrote in
+  // it). Every read applies `recipient_user_id IS NULL OR = me`. Plain text
   // with no FK, like `session_unread_marks.user_id`.
   recipientUserId: text('recipient_user_id'),
   /** The transcript message a targeted row points at (the mention). */
@@ -736,6 +744,9 @@ export const proxyAuditLog = sqliteTable('proxy_audit_log', {
   matchedScopes: text('matched_scopes'), // JSON array string of matched scope names
   ruleVersionId: text('rule_version_id'), // proxy rule version that allowed the request
   ruleOutcomes: text('rule_outcomes'), // JSON RuleEvaluation[] for every rule that ran
+  // The user who approved or denied it on its review card (auth mode only).
+  // No foreign key: the row outlives the user.
+  decidedByUserId: text('decided_by_user_id'),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
   agentSlugCreatedAtIdx: index('proxy_audit_log_agent_slug_created_at_idx').on(table.agentSlug, table.createdAt),
@@ -801,6 +812,7 @@ export const mcpAuditLog = sqliteTable('mcp_audit_log', {
   matchedTool: text('matched_tool'), // tool name for tools/call requests
   ruleVersionId: text('rule_version_id'), // proxy rule version that allowed the request
   ruleOutcomes: text('rule_outcomes'), // JSON RuleEvaluation[] for every rule that ran
+  decidedByUserId: text('decided_by_user_id'), // as on proxy_audit_log
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
   agentSlugCreatedAtIdx: index('mcp_audit_log_agent_slug_created_at_idx').on(table.agentSlug, table.createdAt),

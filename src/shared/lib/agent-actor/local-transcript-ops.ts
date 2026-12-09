@@ -14,10 +14,12 @@ import { openMediaBlob, type MediaRef } from '@shared/lib/services/session-media
 import { buildWorkflowTree } from '@shared/lib/workflows/workflow-tree'
 import type { WorkflowTree } from '@shared/lib/workflows/workflow-schemas'
 import { isQueuedUserPrompt, type JsonlEntry } from '@shared/lib/types/agent'
+import { outboundChatBody } from '@shared/lib/utils/outbound-chat-message'
 import { captureException } from '@shared/lib/error-reporting'
 import { chunksOf, isAbsentFile, readJsonl, streamJsonl, streamLines } from './jsonl-files'
 import { sessionDirPath, sessionFilePath, transcriptPath, type SessionStore } from './session-store'
-import type { FileEntry, MediaBlob, SubagentRef } from './types'
+import type { TranscriptFile } from '@shared/lib/services/session-service'
+import type { FileEntry, MediaBlob, SubagentRef, SubagentTranscriptRef } from './types'
 import { WorkspaceFileError, joinWorkspacePath } from './workspace-path'
 
 const SUBAGENT_ID = /^[\w-]+$/
@@ -83,13 +85,31 @@ export async function listSubagents(
   )
 }
 
-export async function readSubagentTranscript(store: SessionStore, sessionId: string, subagentId: string): Promise<JsonlEntry[]> {
-  if (!SUBAGENT_ID.test(subagentId)) throw new WorkspaceFileError('invalid-path')
-  const jsonlPath = await reallyInsideWorkspace(
+/** The transcript of a subagent, or of one agent of a workflow run, after its id and real-location checks. */
+export async function subagentTranscriptFile(
+  store: SessionStore,
+  sessionId: string,
+  { subagentId, workflowRunId }: SubagentTranscriptRef,
+): Promise<TranscriptFile> {
+  if (!SUBAGENT_ID.test(subagentId) || (workflowRunId !== undefined && !WORKFLOW_RUN_ID.test(workflowRunId))) {
+    throw new WorkspaceFileError('invalid-path')
+  }
+  const name = `agent-${subagentId}.jsonl`
+  const path = await reallyInsideWorkspace(
     store,
-    sessionFilePath(store, sessionId, 'subagents', `agent-${subagentId}.jsonl`),
+    workflowRunId === undefined
+      ? sessionFilePath(store, sessionId, 'subagents', name)
+      : sessionFilePath(store, sessionId, 'subagents', 'workflows', workflowRunId, name),
   )
-  return readJsonl<JsonlEntry>(store.files, jsonlPath)
+  const label = workflowRunId === undefined
+    ? `subagent ${subagentId} of session ${sessionId}`
+    : `workflow agent ${subagentId} of run ${workflowRunId} in session ${sessionId}`
+  return { path, label, subagent: true }
+}
+
+export async function readSubagentTranscript(store: SessionStore, sessionId: string, subagentId: string): Promise<JsonlEntry[]> {
+  const { path } = await subagentTranscriptFile(store, sessionId, { subagentId })
+  return readJsonl<JsonlEntry>(store.files, path)
 }
 
 export async function readWorkflowTree(store: SessionStore, sessionId: string, runId: string): Promise<WorkflowTree | null> {
@@ -246,11 +266,12 @@ async function copiedEntryUuids(store: SessionStore, sourceSessionId: string, ta
   return uuids
 }
 
-/** Each user message of a forked transcript: its uuid in the fork and the one it had in the source. */
+/** The source and fork uuids of entries that can have an author row, including outbound receipts. */
 export async function forkedUserUuids(store: SessionStore, sessionId: string): Promise<Array<{ newUuid: string; oldUuid: string }>> {
   const pairs: Array<{ newUuid: string; oldUuid: string }> = []
   for await (const raw of streamJsonl<JsonlEntry>(store.files, transcriptPath(store, sessionId))) {
-    if (!raw || (raw.type !== 'user' && !isQueuedUserPrompt(raw))) continue
+    if (!raw) continue
+    if (raw.type !== 'user' && !isQueuedUserPrompt(raw) && !(raw.type === 'assistant' && outboundChatBody(raw) !== null)) continue
     const parsed = forkedEntrySchema.safeParse(raw)
     if (!parsed.success) continue
     // The SDK re-keys the attachment line, but preserves its queue ID on every fork.
@@ -301,8 +322,15 @@ export async function openRawLog(store: SessionStore, sessionId: string): Promis
   return { size, stream: Readable.toWeb(source) as ReadableStream<Uint8Array> }
 }
 
-export async function openMedia(store: SessionStore, sessionId: string, ref: MediaRef, signal?: AbortSignal): Promise<MediaBlob | undefined> {
-  const blob = await openMediaBlob(store.files, transcriptPath(store, sessionId), ref, signal)
+export async function openMedia(
+  store: SessionStore,
+  sessionId: string,
+  ref: MediaRef,
+  signal?: AbortSignal,
+  subagent?: SubagentTranscriptRef,
+): Promise<MediaBlob | undefined> {
+  const jsonlPath = subagent ? (await subagentTranscriptFile(store, sessionId, subagent)).path : transcriptPath(store, sessionId)
+  const blob = await openMediaBlob(store.files, jsonlPath, ref, signal)
   if (!blob) return undefined
   return { stream: Readable.toWeb(blob.stream) as ReadableStream<Uint8Array>, mimeType: blob.mimeType, bytes: blob.bytes }
 }

@@ -190,9 +190,10 @@ export function useCommentBox(
       e.preventDefault()
     }
     // The chip closes on any outside press, as a selection does. An open box never does.
+    // A press on a link drags the link, unless the viewer made it undraggable so its text can be selected.
     const onMouseDown = (e: MouseEvent) => {
       generation++
-      pressedInFile.current = e.button === 0 && inFile(e.target) && !e.target.closest(`button, a, ${OWN_UI}`)
+      pressedInFile.current = e.button === 0 && inFile(e.target) && !e.target.closest(`button, a:not([draggable="false"]), ${OWN_UI}`)
         && getComputedStyle(e.target).userSelect !== 'none'
       if (latest.current.pending?.chip && !(e.target instanceof Element && e.target.closest('[data-comment-overlay]'))) setPending(null)
     }

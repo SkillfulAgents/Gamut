@@ -1,5 +1,6 @@
-import { Suspense, type RefObject } from 'react'
-import { Loader2 } from 'lucide-react'
+import { Suspense, useEffect, type ReactNode, type RefObject } from 'react'
+import { AlertCircle, Loader2 } from 'lucide-react'
+import { useFilePreview } from '@renderer/context/file-preview-context'
 import { MarkdownRenderer } from './markdown-renderer'
 import { TextRenderer } from './text-renderer'
 import { CsvRenderer } from './csv-renderer'
@@ -8,6 +9,7 @@ import { VideoRenderer } from './video-renderer'
 import { AudioRenderer } from './audio-renderer'
 import { HtmlRenderer } from './html-renderer'
 import { UnsupportedRenderer } from './unsupported-renderer'
+import { fileLoadErrorText, fileLoadErrorTone, useFileContent, type FileContent } from './use-file-content'
 import { previewKind } from '@renderer/lib/file-types'
 import { lazyWithReload } from '@renderer/lib/lazy-with-reload'
 
@@ -22,6 +24,34 @@ export const LAZY_FALLBACK = (
     <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
   </div>
 )
+
+export function FileLoadError({ error, fallback }: { error: unknown, fallback?: string }) {
+  return (
+    <div className={`flex items-center gap-2 p-4 text-sm ${fileLoadErrorTone(error)}`}>
+      <AlertCircle className="h-4 w-4 shrink-0" />
+      <span>{fileLoadErrorText(error, fallback)}</span>
+    </div>
+  )
+}
+
+/** Text previews share one load: the spinner and the load error show here, and a renderer draws the loaded text. */
+function LoadedText({ url, filePath, agentSlug, children }: {
+  url: string
+  filePath: string
+  agentSlug: string
+  children: (data: FileContent, isPlaceholderData: boolean) => ReactNode
+}) {
+  const { data, isPlaceholderData, error } = useFileContent(url)
+  const { editsFor, recordShownText } = useFilePreview()
+  // A file that fails to load after showing text (deleted, say) reads as emptied, which hides its highlight.
+  const emptied = error !== null && editsFor(filePath, agentSlug) !== undefined
+  useEffect(() => {
+    if (emptied) recordShownText(filePath, agentSlug, '')
+  }, [emptied, filePath, agentSlug, recordShownText])
+  if (error) return <FileLoadError error={error} />
+  if (!data) return LAZY_FALLBACK
+  return children(data, isPlaceholderData)
+}
 
 interface FileRendererProps {
   filePath: string
@@ -44,13 +74,21 @@ export function FileRenderer({
 }: FileRendererProps) {
   switch (previewKind(filePath)) {
     case 'markdown':
-      return <MarkdownRenderer key={filePath} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
+      return (
+        <LoadedText key={filePath} url={fileUrl} filePath={filePath} agentSlug={agentSlug}>
+          {(data, isPlaceholderData) => <MarkdownRenderer data={data} isPlaceholderData={isPlaceholderData} filePath={filePath} agentSlug={agentSlug} />}
+        </LoadedText>
+      )
 
     case 'html':
       return <HtmlRenderer url={fileUrl} />
 
     case 'csv':
-      return <CsvRenderer key={filePath} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
+      return (
+        <LoadedText key={filePath} url={fileUrl} filePath={filePath} agentSlug={agentSlug}>
+          {data => <CsvRenderer data={data} filePath={filePath} agentSlug={agentSlug} />}
+        </LoadedText>
+      )
 
     case 'xlsx':
       return (
@@ -60,7 +98,11 @@ export function FileRenderer({
       )
 
     case 'text':
-      return <TextRenderer key={filePath} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />
+      return (
+        <LoadedText key={filePath} url={fileUrl} filePath={filePath} agentSlug={agentSlug}>
+          {data => <TextRenderer data={data} filePath={filePath} agentSlug={agentSlug} />}
+        </LoadedText>
+      )
 
     case 'image':
       return <ImageRenderer key={filePath} url={fileUrl} filePath={filePath} agentSlug={agentSlug} />

@@ -70,3 +70,10 @@ describe.each([toPublicChatIntegration, toPublicAgentIntegration])('%s', (serial
     expect(result.settings).toEqual({})
   })
 })
+
+it('asks for a reconnect only when the manager paused a row with a reason', () => {
+  const stopped = toPublicAgentIntegration({ ...integration('telegram', { botToken: 'revoked' }), status: 'paused', errorMessage: 'Telegram rejected the bot token: Unauthorized' })
+  const byHand = toPublicAgentIntegration({ ...integration('telegram', { botToken: 'ok' }), status: 'paused', errorMessage: null })
+  expect(stopped.reconnectRequired).toBe(true)
+  expect(byHand.reconnectRequired).toBeFalsy()
+})

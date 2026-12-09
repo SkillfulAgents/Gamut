@@ -23,6 +23,7 @@ import { CompactBoundaryItem } from './compact-boundary-item'
 import { MemoryRecallItem } from './memory-recall-item'
 import { MonitorEventItem } from './monitor-event-item'
 import { InformationalItem } from './informational-item'
+import { OutboundChatMessage } from './outbound-chat-message'
 import { ForkBoundaryItem, forkBoundaryIndex } from './fork-boundary'
 import { MessageErrorBoundary } from './message-error-boundary'
 import { ArrowDown, ChevronRight, FileX2, Loader2, WifiOff } from 'lucide-react'
@@ -53,6 +54,7 @@ import type { ApiMessage, ApiCompactBoundary, ApiMemoryRecall, ApiInformational,
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { parseSenderPrefix } from '@shared/lib/utils/sender-prefix'
 import { useMessageListScroll } from './use-message-list-scroll'
+import { HtmlFormTargetProvider } from './html-block'
 import {
   collectEmbeddedImageAliases,
   reuseEqualEmbeddedImageAliases,
@@ -156,6 +158,11 @@ function foldsIntoWork(item: { type: string }): boolean {
   return item.type === 'user' && !!classifyUserMessage(item as ApiMessage).foldsIntoWork
 }
 
+/** The transcript entry is this send, or a turn the runtime merged it into. */
+function carriesSend(item: { id: string; mergedSendUuids?: string[] }, uuid: string): boolean {
+  return item.id === uuid || !!item.mergedSendUuids?.includes(uuid)
+}
+
 /** A transcript entry carries `sent` (trimmed) as typed, or behind the sender prefix a shared agent receives. */
 function isSentText(transcriptText: string | undefined, sent: string): boolean {
   const text = transcriptText?.trim() ?? ''
@@ -192,7 +199,10 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // the message up, so cancelling is no longer possible; the ghost will
   // materialize on the next refetch.
   const [pickedUpIds, setPickedUpIds] = useState<Set<string>>(new Set())
-  const { user } = useUser()
+  const { user, canUseAgent } = useUser()
+  // A preview's form sends as the person: not from a viewer's chat, a read-only mirror, or while a request card waits.
+  const canSend = !readOnly && canUseAgent(agentSlug) && pendingRequestCount === 0
+  const formTarget = useMemo(() => (canSend ? { sessionId, agentSlug } : null), [canSend, sessionId, agentSlug])
   // Imperative draft access for returning a never-ran message's text to the
   // composer (must not re-render this list on every composer keystroke).
   const draftsStore = useDraftsStore()
@@ -315,7 +325,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       )
     }
     for (const pending of pendingUserMessages ?? []) {
-      let match = pending.uuid ? messages.find((m) => m.id === pending.uuid) : undefined
+      let match = pending.uuid ? messages.find((m) => carriesSend(m, pending.uuid!)) : undefined
       // Text fallback only where the uuid can't work: queued messages (CLI
       // re-ids them) and sends still awaiting their POST response.
       if (!match && (pending.queued || !pending.uuid)) {
@@ -343,7 +353,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
         removePeerUserMessage(sessionId, peer.uuid)
         continue
       }
-      let match = messages.find((m) => m.id === peer.uuid)
+      let match = messages.find((m) => carriesSend(m, peer.uuid))
       if (!match && peer.queued) {
         match = findTextMatch(peer.content, peer.receivedAt - 5000)
         if (match) claimed.add(match.id)
@@ -868,7 +878,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
           !messages?.some(
             (m) =>
               m.type === 'user' &&
-              (m.id === p.uuid ||
+              (carriesSend(m, p.uuid) ||
                 (p.queued &&
                   isSentText((m.content as { text?: string }).text, p.content.trim()) &&
                   new Date(m.createdAt).getTime() >= p.receivedAt - 5000))
@@ -883,7 +893,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // Text-fallback matches stay with the effect, which claims each persisted copy once.
   const visiblePendingMessages = useMemo(() => {
     if (!pendingUserMessages?.some((p) => p.uuid)) return pendingUserMessages
-    const ids = new Set(messages?.map((m) => m.id))
+    const ids = new Set(messages?.flatMap((m) => ('mergedSendUuids' in m && m.mergedSendUuids ? [m.id, ...m.mergedSendUuids] : [m.id])))
     return pendingUserMessages.filter((p) => !p.uuid || !ids.has(p.uuid))
   }, [pendingUserMessages, messages])
 
@@ -924,7 +934,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     text: string
     sentAt: number
     queued?: boolean
-    sender?: { id: string; name: string; email: string; image?: string | null }
+    sender?: { id: string; name: string; email: string; image?: string | null; avatarColor?: string | null }
     integration?: ApiMessage['integration']
     testId?: string
     /** Set for own queued ghosts once the server uuid is known — enables Cancel. */
@@ -1032,7 +1042,8 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   }
 
   return (
-    // Under a floating header the transcript reaches up behind it (--header-overlap, globals.css).
+    <HtmlFormTargetProvider value={formTarget}>
+    {/* Under a floating header the transcript reaches up behind it (--header-overlap, globals.css). */}
     <div className="relative flex-1 min-h-0 overflow-hidden mt-[calc(-1*var(--header-overlap,0px))]">
       {/* A labelled, focusable scroll region is intentional: keyboard users
           need to be able to drive the transcript with its scroll keys. */}
@@ -1116,6 +1127,12 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
               renderedItem = <InformationalItem item={item as ApiInformational} agentSlug={agentSlug} />
             } else if (item.type === 'monitor_event') {
               renderedItem = <MonitorEventItem item={item as ApiMonitorEvent} />
+            } else if (item.type === 'outbound_chat_message') {
+              renderedItem = (
+                <MessageErrorBoundary kind="message" raw={item} itemId={item.id}>
+                  <OutboundChatMessage item={item} agentSlug={agentSlug} />
+                </MessageErrorBoundary>
+              )
             } else {
               const message = item as ApiMessage
               // Collapsed answer shapes are memoized with the turn grouping so
@@ -1389,6 +1406,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       )}
 
     </div>
+    </HtmlFormTargetProvider>
   )
 }
 

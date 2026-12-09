@@ -36,6 +36,9 @@ export interface BrowserDebugInfo {
   pages: Array<{ id: string; url: string; wsUrl: string }>
 }
 
+/** Whether a provider's session of an agent's browser still runs; `unknown` when the provider could not tell. */
+export type HostBrowserSessionState = 'running' | 'ended' | 'unknown'
+
 export interface HostBrowserProviderStatus {
   id: HostBrowserProviderId
   name: string

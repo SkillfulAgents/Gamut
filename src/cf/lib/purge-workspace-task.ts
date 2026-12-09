@@ -1,5 +1,5 @@
 /**
- * Removes a deleted agent's saved workspace (its file list and its files in R2), as a task: the
+ * Removes a deleted agent's saved workspace (its files in R2), as a task: the
  * agent's row is gone by then, so a purge that fails is tried again here, or nothing would.
  */
 import { z } from 'zod'

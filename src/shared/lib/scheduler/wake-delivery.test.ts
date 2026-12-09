@@ -62,7 +62,7 @@ const mockTriggerScheduledSessionResumed = vi.fn()
 
 vi.mock('@shared/lib/notifications/notification-manager', () => ({
   notificationManager: {
-    triggerScheduledSessionResumed: (...args: unknown[]) =>
+    signalAutomationRun: (...args: unknown[]) =>
       mockTriggerScheduledSessionResumed(...args),
   },
 }))
@@ -150,7 +150,8 @@ describe('deliverSessionWake', () => {
       { lastWake: { taskId: 'wake-task-1', executionAt: wakeExecutionAt.toISOString() } }
     )
     expect(mockMarkTaskExecuted).toHaveBeenCalledWith('wake-task-1', 'sleeping-session-1')
-    expect(mockTriggerScheduledSessionResumed).toHaveBeenCalled()
+    expect(mockTriggerScheduledSessionResumed).toHaveBeenCalledWith('session_scheduled', 'sleeping-session-1', 'agent-one')
+    expect(mockPublishGlobal).toHaveBeenCalledWith({ type: 'scheduled_task_ran', taskId: 'wake-task-1', agentSlug: 'agent-one' })
     expect(mockPublishGlobal).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'session_updated', sessionId: 'sleeping-session-1' })
     )

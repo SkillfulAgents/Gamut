@@ -2,7 +2,7 @@ import { defineToolRenderer } from '../renderer-types'
 import { useMemo } from 'react'
 import { Globe } from 'lucide-react'
 import { Markdown } from '@renderer/components/ui/markdown'
-import { SiteFavicon } from '@renderer/components/ui/site-favicon'
+import { SiteFavicon, siteIconCandidates } from '@renderer/components/ui/site-favicon'
 import { webFetchDef } from './definition'
 import { hostnameOf, parseFetchResult, stripLeadingTitle } from '../ui/web-result-parse'
 import { FieldLabel, HostTooltip, NO_MARKDOWN_IMAGES, SourceMeta } from '../ui/shared'
@@ -10,17 +10,21 @@ import type { CollapsedContentProps, ToolRendererProps } from '../renderer-types
 
 const BOX = 'bg-background rounded-item p-2 text-xs overflow-x-auto max-h-40 overflow-y-auto card-scrollbar'
 
-/** Site icon for the fetched page, mirroring the source strip on search rows. */
-function CollapsedContent({ result, isError }: CollapsedContentProps) {
-  const { favicon, host } = useMemo(() => {
-    if (!result || isError) return { favicon: undefined, host: null }
+/**
+ * Site icon for the fetched page, mirroring the source strip on search rows: the vendor's icon,
+ * else the host's /favicon.ico. The guess uses the url the agent requested, as the header does.
+ */
+function CollapsedContent({ input, result, isError }: CollapsedContentProps) {
+  const { icons, host } = useMemo(() => {
+    if (!result || isError) return { icons: [], host: null }
     const parsed = parseFetchResult(result)
-    return { favicon: parsed.favicon, host: parsed.url ? hostnameOf(parsed.url) : null }
-  }, [result, isError])
-  if (!favicon) return null
+    const url = webFetchDef.parseInput(input).url ?? parsed.url
+    return { icons: siteIconCandidates(url, parsed.favicon), host: url ? hostnameOf(url) : null }
+  }, [input, result, isError])
+  if (icons.length === 0) return null
   return (
     <HostTooltip host={host}>
-      <SiteFavicon src={favicon} className="h-3.5 w-3.5" fallback="none" />
+      <SiteFavicon src={icons} className="h-3.5 w-3.5" fallback="none" />
     </HostTooltip>
   )
 }
@@ -77,7 +81,7 @@ function ExpandedView({ input, result, isError }: ToolRendererProps) {
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
-        <SiteFavicon src={parsed.favicon} className="h-4 w-4 self-center" />
+        <SiteFavicon src={siteIconCandidates(headerUrl, parsed.favicon)} className="h-4 w-4 self-center" />
         <span className="font-medium">{parsed.title ?? headerUrl}</span>
         <SourceMeta host={hostnameOf(headerUrl)} publishedDate={parsed.publishedDate} />
       </div>

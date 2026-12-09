@@ -98,6 +98,14 @@ export abstract class AgentIntegration {
   }
 }
 
+/** A connect failure only a person can fix (revoked token, finished setup undone); every other failure is retried. */
+export class IntegrationNeedsAttentionError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'IntegrationNeedsAttentionError'
+  }
+}
+
 type EmitResult<E extends IntegrationEvent> = E extends IntegrationInputEvent ? IntegrationInputResult : void
 
 /** Returns what it did with an input; nothing for other events. */
