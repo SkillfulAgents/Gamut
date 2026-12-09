@@ -1,0 +1,87 @@
+# Pointing on a dashboard
+
+What the app draws at the elements of a dashboard: the agent where it is working, its outline on
+what it changed, and the pins of change requests. Shared cursors are the next step and use the
+same foundation (anchors).
+
+## Anchors
+
+The app cannot read a dashboard's page: in the desktop app the frame is another origin. Everything
+drawn at an element goes through the script the API injects into every dashboard document
+(`src/api/dashboard-inspector.ts`; protocol in `src/shared/lib/dashboard-inspect-schema.ts`).
+
+An **anchor** is an element plus a point inside its box, as two fractions: `{ selector, fx, fy }`,
+kept with the dashboard's own `route`. A point of the screen would not do: two windows differ in
+size and the page reflows.
+
+| Message | Direction | For |
+|---|---|---|
+| `selector` on a described element | page → app | A name that finds the element again: from the nearest ancestor with a plain, unique `id` or `data-testid` (or `body`), down `:nth-child` steps |
+| `locate` request / result | app → page → app | Where a list of anchors are now: a box and `inView` per anchor found, and the page's URL |
+| `layout-changed` | page → app | Scroll, resize or DOM change, at most ten a second, and only after the app's host-features message says `anchors: true` |
+
+Every message is a Zod schema and is validated on receipt. The page answers only its trusted
+parent, as before. The app says `anchors: true` only while it has something to draw, so a page
+nobody draws on observes nothing.
+
+The overlay (`src/renderer/components/dashboards/pointing/`) is the app's own, laid over the
+frame with `pointer-events: none`; only its own buttons and cards take the pointer. An anchor
+that is scrolled out of view, on another route, or no longer found is not drawn.
+
+A selector survives restyling and new data. It does not survive the markup being rebuilt: then
+the element is not found and nothing is drawn, though the row is still returned by the API.
+
+## One table
+
+`dashboard_requests` holds every piece of work pinned to a dashboard element. The service is
+`src/shared/lib/dashboard-requests/service.ts`; the routes are `src/api/routes/dashboard-requests.ts`.
+
+| `kind` | Made by | Starts as | Holds |
+|---|---|---|---|
+| `request` | A Viewer (cannot instruct the agent) | `pending` | Their words and the anchor. Nothing reaches the agent until the Owner approves |
+| `comment` | A User or Owner, after comment mode sent their comment as it always has | `approved` | Only the anchor and the session: the words are the session's first message |
+| `mark` | The agent, in a session with no row (work started from chat) | `approved` | Only the agent's mark |
+
+`approved` means the agent is at work in `session_id`. A row becomes `done` when that session is
+no longer active: the host closes it when the turn ends (`session_idle` / `session_error`, in
+`host/local-host-port.ts`), and a dashboard's read closes any the host missed (a restart, or a
+turn that ended before the row was written). A closed row leaves the dashboard 24 hours after
+`closed_at`. Rows go with their session and their agent.
+
+## Who may do what
+
+| | Viewer | User | Owner, instance admin |
+|---|---|---|---|
+| See pins, the agent and its marks | Yes | Yes | Yes |
+| `POST …/requests` | Raises a request that waits | Records where their comment points | Same as User |
+| Decide a request | No | No | Yes (`AgentAdmin()`) |
+| Withdraw | Their own, while it waits | | |
+| See a declined request | Only their own | No | Yes |
+
+The decision is one conditional update (`status = 'pending'` in the `WHERE`); its change count
+picks the winner, and only the winner starts the session, through the same function as
+`POST /:id/sessions`, in the approver's name. The Viewer's words arrive as a quotation
+(`request-message.ts`). If the session cannot be started the request goes back to `pending`.
+
+Requests need sign-in and a Viewer, so they exist only in multi-user installs. The agent at its
+work and its marks also show for the desktop app's one person.
+
+## The agent's mark
+
+Nothing maps a file edit to a place on the page, so the agent says what it changed:
+`mark_dashboard_change(dashboard, selector, note)` in the agent container
+(`agent-container/src/tools/mark-dashboard-change.ts`) posts the container's
+`dashboard-change-marked` event (`routes/agent-bootstrap.ts`), and the host stores the mark on
+the calling session's row. The comment and request messages give the agent the element's
+selector and ask it to call the tool. Whether agents do so reliably has not been measured.
+
+## Telling people
+
+- Open dashboards refetch on `dashboard_requests_changed`, a hint on the agent's channel of the
+  global feed.
+- The notification type `dashboard_request` (raised → the Owners who have joined; approved,
+  declined, done → the requester) is a targeted row that opens the dashboard at the request
+  (`?request=<id>`). Its `session_id` is the working session, or empty when there is none.
+  It is not pushed to phones and does not count toward the unread badge.
+- These requests are not in the pending-requests store: that one models the agent blocked on a
+  person, and lives with a running session.

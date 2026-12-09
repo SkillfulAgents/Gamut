@@ -14,6 +14,13 @@ import { z } from 'zod'
  * comments, a right-click outside a text field (with no text selected, and
  * without Shift) is posted to the host, which shows its own menu there.
  *
+ * It also finds elements again. Every description of an element carries a
+ * `selector`; an **anchor** is that selector plus a point inside the element's
+ * box, as two fractions. The host asks the frame where a list of anchors are
+ * now (`locate`), and, once it says it draws at anchors, the frame says when
+ * its layout moved so the host can ask again. This is how the app draws over
+ * a dashboard it cannot read: in the desktop app the frame is another origin.
+ *
  * Every message crosses frames, so both sides check the sender's window and
  * the host validates each reply here. A frame that never answers (a dashboard
  * served before the inspector existed) is waited on for a moment, then the
@@ -24,6 +31,16 @@ export const DASHBOARD_INSPECT_REQUEST_TYPE = 'gamut:dashboard-inspect-request'
 export const DASHBOARD_INSPECT_RESULT_TYPE = 'gamut:dashboard-inspect-result'
 export const DASHBOARD_HOST_FEATURES_TYPE = 'gamut:dashboard-host-features'
 export const DASHBOARD_CONTEXT_MENU_TYPE = 'gamut:dashboard-context-menu'
+export const DASHBOARD_LOCATE_REQUEST_TYPE = 'gamut:dashboard-locate-request'
+export const DASHBOARD_LOCATE_RESULT_TYPE = 'gamut:dashboard-locate-result'
+export const DASHBOARD_LAYOUT_CHANGED_TYPE = 'gamut:dashboard-layout-changed'
+
+/** Characters of a selector. A deeper element gets none, and so no anchor. */
+export const DASHBOARD_SELECTOR_MAX = 600
+/** Anchors one locate request may name. */
+export const DASHBOARD_LOCATE_MAX = 100
+/** The frame says "layout changed" at most this often, in milliseconds. */
+export const DASHBOARD_LAYOUT_CHANGED_INTERVAL_MS = 100
 
 /** Entries the frame keeps; older ones fall off. */
 export const DASHBOARD_LOG_CAPACITY = 200
@@ -50,6 +67,13 @@ export const dashboardElementSchema = z.object({
   context: z.string().max(600).optional(),
   role: z.string().max(100).optional(),
   label: z.string().max(300).optional(),
+  /**
+   * A CSS selector that finds this element again: from the nearest ancestor
+   * with a usable id or `data-testid` (or `body`), down `:nth-child` steps.
+   * Absent from a page served before selectors existed, and for an element too
+   * deep to name within {@link DASHBOARD_SELECTOR_MAX}.
+   */
+  selector: z.string().min(1).max(DASHBOARD_SELECTOR_MAX).optional(),
   /** In the frame's CSS pixels. */
   rect: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }),
 })
@@ -85,3 +109,57 @@ export const dashboardContextMenuSchema = z.object({
   x: z.number(),
   y: z.number(),
 })
+
+const fraction = z.number().min(0).max(1)
+
+/**
+ * A position on a dashboard page that survives a different window size: an
+ * element and a point inside its box, as fractions of the box's width and
+ * height. A point of the screen would not do: two windows differ in size and
+ * the page reflows.
+ */
+export const dashboardAnchorPointSchema = z.object({
+  selector: z.string().min(1).max(DASHBOARD_SELECTOR_MAX),
+  fx: fraction,
+  fy: fraction,
+})
+export type DashboardAnchorPoint = z.infer<typeof dashboardAnchorPointSchema>
+
+/** One anchor of a locate request; `key` is the asker's own name for it. */
+export const dashboardLocateItemSchema = dashboardAnchorPointSchema.extend({ key: z.string().min(1).max(128) })
+export type DashboardLocateItem = z.infer<typeof dashboardLocateItemSchema>
+
+export const dashboardLocatedSchema = z.object({
+  key: z.string().min(1).max(128),
+  /** The element's box, in the frame's CSS pixels. */
+  rect: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }),
+  /** The anchor's point is inside the frame's viewport. False: scrolled out of view. */
+  inView: z.boolean(),
+})
+export type DashboardLocated = z.infer<typeof dashboardLocatedSchema>
+
+/** The frame's answer: one entry per anchor it found. An anchor it did not find has none. */
+export const dashboardLocateResultSchema = z.object({
+  type: z.literal(DASHBOARD_LOCATE_RESULT_TYPE),
+  id: z.string().min(1).max(128),
+  /** The page the boxes are on, so an anchor of another page is not drawn on this one. */
+  url: z.string().max(4000),
+  basePath: z.string().max(1000).optional(),
+  located: z.array(dashboardLocatedSchema).max(DASHBOARD_LOCATE_MAX),
+})
+export type DashboardLocateResult = z.infer<typeof dashboardLocateResultSchema>
+
+export const dashboardLayoutChangedSchema = z.object({ type: z.literal(DASHBOARD_LAYOUT_CHANGED_TYPE) })
+
+/** The dashboard's own route: the URL past its mount. Two windows on the same route show the same page. */
+export function dashboardRoute(url: string, basePath?: string): string {
+  try {
+    const parsed = new URL(url)
+    let path = parsed.pathname
+    if (basePath && path.startsWith(basePath)) path = `/${path.slice(basePath.length)}`
+    else if (basePath && `${path}/` === basePath) path = '/'
+    return `${path}${parsed.search}${parsed.hash}`
+  } catch {
+    return url
+  }
+}

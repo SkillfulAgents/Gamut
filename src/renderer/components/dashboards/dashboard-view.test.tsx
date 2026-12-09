@@ -40,6 +40,10 @@ const mocks = vi.hoisted(() => ({
   track: vi.fn(),
   // A new track function, as when analytics finishes loading after the view opened.
   trackIdentity: 0,
+  pointing: { drawsAtAnchors: false } as Record<string, unknown>,
+  pointingOptions: null as Record<string, unknown> | null,
+  closeRequest: vi.fn(),
+  recordAnchor: vi.fn(),
 }))
 
 vi.mock('@renderer/hooks/use-sessions', () => ({
@@ -71,6 +75,18 @@ vi.mock('@renderer/components/ui/voice-input-button', () => ({
 
 vi.mock('sonner', () => ({
   toast: { success: (...args: unknown[]) => mocks.toastSuccess(...args) },
+}))
+
+// What is drawn at the dashboard's elements has its own tests (./pointing); here it is off,
+// except for what this view hands it and takes from it.
+vi.mock('./pointing/use-dashboard-pointing', () => ({
+  useDashboardPointing: (options: Record<string, unknown>) => {
+    mocks.pointingOptions = options
+    return { ...mocks.pointing, closeRequest: mocks.closeRequest, overlays: null }
+  },
+}))
+vi.mock('./pointing/use-dashboard-requests', () => ({
+  recordDashboardCommentAnchor: (...args: unknown[]) => mocks.recordAnchor(...args),
 }))
 
 vi.mock('./comments/dashboard-frame', async (importOriginal) => ({
@@ -671,6 +687,7 @@ describe('DashboardView comments', () => {
     mocks.apiFetch.mockResolvedValue({ status: 200 })
     mocks.inspect.mockResolvedValue(null)
     mocks.createSession.mutateAsync.mockResolvedValue({ id: 'session-1' })
+    mocks.pointing = { drawsAtAnchors: false }
   })
 
   afterEach(() => {
@@ -716,6 +733,61 @@ describe('DashboardView comments', () => {
     action.onClick()
     expect(mocks.navigate).toHaveBeenCalledWith({ to: '/agents/$slug/sessions/$sessionId', params: { slug: 'agent', sessionId: 'session-1' } })
     await waitFor(() => expect(screen.queryByTestId('dashboard-comment-overlay')).toBeNull())
+    // The page named no element, so there is no place to show the agent at.
+    expect(mocks.recordAnchor).not.toHaveBeenCalled()
+  })
+
+  it('records where a pinned comment points, for the session it started, and tells the agent how to mark its change', async () => {
+    const user = userEvent.setup()
+    mocks.inspect.mockResolvedValue({
+      url: 'http://localhost/api/agents/agent/artifacts/dashboard/q3', basePath: '/api/agents/agent/artifacts/dashboard/', title: 'Q3',
+      viewport: { width: 800, height: 600 }, scroll: { x: 0, y: 0, width: 800, height: 600 }, devicePixelRatio: 1, selection: '',
+      element: { tag: 'div#chart', path: 'main > div#chart', text: 'Weekly bookings', rect: { x: 0, y: 0, width: 0, height: 0 }, selector: '#chart' },
+      logs: [], droppedLogs: 0,
+    })
+    renderDashboard()
+
+    await user.click(screen.getByRole('button', { name: 'Add comment' }))
+    const overlay = await screen.findByTestId('dashboard-comment-overlay')
+    fireEvent.click(overlay, { clientX: 10, clientY: 10 })
+    await user.type(within(overlay).getByPlaceholderText('What should change?'), 'Split by region{Enter}')
+
+    await waitFor(() => expect(mocks.recordAnchor).toHaveBeenCalledOnce())
+    expect(mocks.recordAnchor).toHaveBeenCalledWith('agent', 'dashboard', {
+      sessionId: 'session-1',
+      anchor: { selector: '#chart', fx: 0.5, fy: 0.5, route: '/q3', tag: 'div#chart', text: 'Weekly bookings' },
+    })
+    const { message } = mocks.createSession.mutateAsync.mock.calls[0][0] as { message: string }
+    expect(message).toContain('CSS selector `#chart`')
+    expect(message).toContain('mark_dashboard_change tool, call it with dashboard "dashboard"')
+  })
+
+  it('offers someone who cannot instruct the agent a request instead of a comment', async () => {
+    const user = userEvent.setup()
+    const onToggle = vi.fn()
+    mocks.canUse = false
+    mocks.pointing = { drawsAtAnchors: false, request: { onToggle, state: 'idle', disabled: false } }
+    renderDashboard()
+
+    expect(screen.queryByRole('button', { name: 'Add comment' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Request a change' }))
+    expect(onToggle).toHaveBeenCalledOnce()
+    expect(mocks.pointingOptions).toMatchObject({ agentSlug: 'agent', dashboardSlug: 'dashboard', canInstruct: false, active: true })
+  })
+
+  it('offers the switch that hides the agent only once the agent is on the dashboard', async () => {
+    const user = userEvent.setup()
+    const onToggle = vi.fn()
+    const { unmount } = renderDashboard()
+    expect(screen.queryByRole('button', { name: 'What to show on this dashboard' })).toBeNull()
+    unmount()
+
+    mocks.pointing = { drawsAtAnchors: true, agentOnDashboard: { hidden: false, onToggle } }
+    renderDashboard()
+    await user.click(screen.getByRole('button', { name: 'What to show on this dashboard' }))
+    await user.click(await screen.findByRole('switch', { name: 'Show the agent on the dashboard' }))
+    expect(onToggle).toHaveBeenCalledOnce()
+    expect(mocks.pointingOptions).toMatchObject({ canInstruct: true })
   })
 
   it('keeps the comment and says why when the session does not start', async () => {

@@ -46,6 +46,7 @@ import { createBrowserTools } from './tools/browser'
 import { COMPUTER_USE_SERVER, computerUseTools } from './tools/computer-use'
 import { createDashboardTool } from './tools/create-dashboard'
 import { startDashboardTool } from './tools/start-dashboard'
+import { makeMarkDashboardChangeTool } from './tools/mark-dashboard-change'
 import { listDashboardsTool } from './tools/list-dashboards'
 import { getDashboardLogsTool } from './tools/get-dashboard-logs'
 import { createWidgetTool } from './tools/create-widget'
@@ -145,11 +146,16 @@ export function createComputerUseMcpServer(options: { alwaysLoad?: boolean } = {
   })
 }
 
-export function createDashboardsMcpServer() {
+/**
+ * @param getCallerSessionId - the session's current id at tool-invocation time
+ *   (same pattern as createAgentsMcpServer): the host keeps the agent's mark on
+ *   what it changed with the session that made it.
+ */
+export function createDashboardsMcpServer(getCallerSessionId: () => string) {
   return createSdkMcpServer({
     name: 'dashboards',
     version: '1.0.0',
-    tools: [createDashboardTool, startDashboardTool, listDashboardsTool, getDashboardLogsTool],
+    tools: [createDashboardTool, startDashboardTool, listDashboardsTool, getDashboardLogsTool, makeMarkDashboardChangeTool(getCallerSessionId)],
   })
 }
 

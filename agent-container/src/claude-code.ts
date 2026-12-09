@@ -1116,7 +1116,7 @@ export class ClaudeCodeProcess extends EventEmitter {
     const servers: Record<string, McpServerConfig> = {
       'user-input': createUserInputMcpServer(() => this, () => this.sessionId),
       'browser': createBrowserMcpServer(browserMcpTools),
-      'dashboards': createDashboardsMcpServer(),
+      'dashboards': createDashboardsMcpServer(() => this.sessionId),
       'widgets': createWidgetsMcpServer(),
       'agents': createAgentsMcpServer(() => this.sessionId),
       'chat': createChatMcpServer(() => this.sessionId),
@@ -1442,6 +1442,8 @@ export class ClaudeCodeProcess extends EventEmitter {
             'mcp__dashboards__start_dashboard',
             'mcp__dashboards__list_dashboards',
             'mcp__dashboards__get_dashboard_logs',
+            // The builder is usually the one that makes the change, so it is the one that can say where.
+            'mcp__dashboards__mark_dashboard_change',
             // Intentional product tradeoff: interactive dashboard validation
             // needs the full browser surface. This also permits configured-host
             // browsing; location="container" is prompt-guided, not capability-

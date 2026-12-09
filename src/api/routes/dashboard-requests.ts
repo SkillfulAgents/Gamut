@@ -1,0 +1,193 @@
+/**
+ * Work pinned to an element of a dashboard: the requests a Viewer raises, the
+ * Owner's decision, and where a comment pointed. Mounted on the agents router
+ * (under its `Authenticated()` and `ResolveAgent()`), which hands in the one
+ * way a session is started so an approval starts its session through the same
+ * code as `POST /:id/sessions`.
+ *
+ * Who may do what:
+ * - read, raise, withdraw: anyone with a role on the agent (`AgentRead`). A
+ *   non-member gets 403 from the guard.
+ * - what `POST …/requests` means is the caller's role: a Viewer raises a
+ *   request that waits; anyone who can instruct the agent records where the
+ *   comment they just sent points. A Viewer's words never reach the agent here.
+ * - decide: the agent's Owner (`AgentAdmin`; an instance admin counts as one).
+ */
+import type { Context, Hono } from 'hono'
+import { z } from 'zod'
+import { AgentAdmin, AgentRead, getAgentId, getAuthorizedAgentRole, getResolvedAgent } from '../middleware/auth'
+import { getCurrentUserId } from '@shared/lib/auth/config'
+import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
+import {
+  decideDashboardRequestBodySchema,
+  raiseDashboardRequestBodySchema,
+  recordDashboardCommentBodySchema,
+  type DashboardRequestList,
+} from '@shared/lib/dashboard-requests/schema'
+import {
+  anchorOfDashboardRequest,
+  approveDashboardRequest,
+  attachSessionToApprovedRequest,
+  closeDashboardWork,
+  declineDashboardRequest,
+  getDashboardRequest,
+  listDashboardRequests,
+  publishDashboardRequestsChanged,
+  raiseDashboardRequest,
+  recordDashboardComment,
+  returnApprovedRequestToPending,
+  withdrawDashboardRequest,
+  type DashboardRef,
+} from '@shared/lib/dashboard-requests/service'
+import {
+  announceClosedDashboardWork,
+  notifyRequestDecided,
+  notifyRequestRaised,
+  reportDashboardRequestError,
+} from '@shared/lib/dashboard-requests/lifecycle'
+import { buildApprovedRequestMessage } from '@shared/lib/dashboard-requests/request-message'
+import { getUserSummaries } from '@shared/lib/services/user-profile-service'
+
+const dashboardSlugSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/).max(200)
+const startedSessionSchema = z.object({ id: z.string().min(1) })
+
+export interface DashboardRequestRouteDeps {
+  /**
+   * Start a session on the route's agent for the caller, with `message` as its
+   * first message: the body of `POST /:id/sessions`, so limits, attribution,
+   * naming and failure handling are that route's. 201 with the session on success.
+   */
+  startSession: (c: Context, message: string) => Promise<Response>
+}
+
+/** The route's dashboard, or null when the slug is not one. */
+function dashboardRef(c: Context): DashboardRef | null {
+  const dashboardSlug = dashboardSlugSchema.safeParse(c.req.param('dashboardSlug'))
+  return dashboardSlug.success ? { agentSlug: getAgentId(c), dashboardSlug: dashboardSlug.data } : null
+}
+
+async function nameOf(userId: string): Promise<string> {
+  return (await getUserSummaries([userId])).get(userId)?.name || 'A teammate'
+}
+
+export function registerDashboardRequestRoutes(agents: Hono, { startSession }: DashboardRequestRouteDeps): void {
+  agents.get('/:id/dashboards/:dashboardSlug/requests', AgentRead(), async (c) => {
+    const ref = dashboardRef(c)
+    if (!ref) return c.json({ error: 'Invalid dashboard' }, 400)
+    try {
+      // Work whose session is no longer running is over, whether or not the
+      // host saw its turn end (see the service's header).
+      const live = await getResolvedAgent(c).live()
+      await announceClosedDashboardWork(ref.agentSlug, await closeDashboardWork(ref.agentSlug, { stillActive: live.activeSessionIds, dashboardSlug: ref.dashboardSlug }))
+
+      const canDecide = getAuthorizedAgentRole(c) === 'owner'
+      const list: DashboardRequestList = {
+        requests: await listDashboardRequests(ref, { userId: getCurrentUserId(c), canDecide }),
+        canDecide,
+      }
+      return c.json(list)
+    } catch (error) {
+      reportDashboardRequestError(error, 'list', ref)
+      return c.json({ error: 'Failed to load the dashboard\'s requests' }, 500)
+    }
+  })
+
+  agents.post('/:id/dashboards/:dashboardSlug/requests', AgentRead(), async (c) => {
+    const ref = dashboardRef(c)
+    if (!ref) return c.json({ error: 'Invalid dashboard' }, 400)
+    const json: unknown = await c.req.json().catch(() => null)
+    const userId = getCurrentUserId(c)
+    try {
+      if (getAuthorizedAgentRole(c) === 'viewer') {
+        const body = raiseDashboardRequestBodySchema.safeParse(json)
+        if (!body.success) return c.json({ error: 'Invalid request' }, 400)
+        const id = await raiseDashboardRequest({ ...ref, requesterUserId: userId, anchor: body.data.anchor, body: body.data.body })
+        publishDashboardRequestsChanged(ref)
+        trackServerEvent('dashboard_request_raised', {})
+        await notifyRequestRaised(ref, { id, requesterName: await nameOf(userId), body: body.data.body })
+        return c.json({ id, status: 'pending' }, 201)
+      }
+
+      const body = recordDashboardCommentBodySchema.safeParse(json)
+      if (!body.success) return c.json({ error: 'Invalid comment' }, 400)
+      // The session is the comment's own: one the caller could not have started is not theirs to pin.
+      if (!(await getResolvedAgent(c).sessions.get(body.data.sessionId))) return c.json({ error: 'Session not found' }, 404)
+      await recordDashboardComment({ ...ref, userId, anchor: body.data.anchor, sessionId: body.data.sessionId })
+      publishDashboardRequestsChanged(ref)
+      return c.json({ status: 'approved' }, 201)
+    } catch (error) {
+      reportDashboardRequestError(error, 'raise', ref)
+      return c.json({ error: 'Failed to save' }, 500)
+    }
+  })
+
+  agents.post('/:id/dashboards/:dashboardSlug/requests/:requestId/decision', AgentAdmin(), async (c) => {
+    const ref = dashboardRef(c)
+    if (!ref) return c.json({ error: 'Invalid dashboard' }, 400)
+    const body = decideDashboardRequestBodySchema.safeParse(await c.req.json().catch(() => null))
+    if (!body.success) return c.json({ error: 'Invalid decision' }, 400)
+    const requestId = c.req.param('requestId')
+    const userId = getCurrentUserId(c)
+    try {
+      const request = await getDashboardRequest(ref, requestId)
+      const anchor = request && anchorOfDashboardRequest(request)
+      if (!request || request.kind !== 'request' || !request.requesterUserId || !anchor) return c.json({ error: 'Request not found' }, 404)
+      const requester = { id: request.id, requesterUserId: request.requesterUserId, deciderName: await nameOf(userId) }
+
+      if (body.data.decision === 'decline') {
+        if (!(await declineDashboardRequest(ref, requestId, userId, body.data.reason))) return c.json({ error: 'This request was already decided' }, 409)
+        publishDashboardRequestsChanged(ref)
+        trackServerEvent('dashboard_request_declined', { withReason: !!body.data.reason })
+        await notifyRequestDecided(ref, requester, { approved: false, reason: body.data.reason })
+        return c.json({ status: 'declined' })
+      }
+
+      // The change count of this one update is the decision: of any number of
+      // approvals (and declines, and a withdrawal) at once, one wins, and only
+      // the winner goes on to start a session.
+      if (!(await approveDashboardRequest(ref, requestId, userId))) return c.json({ error: 'This request was already decided' }, 409)
+      let started: Response
+      try {
+        started = await startSession(c, buildApprovedRequestMessage({
+          requesterName: await nameOf(request.requesterUserId),
+          dashboardSlug: ref.dashboardSlug,
+          anchor,
+          body: request.body,
+        }))
+      } catch (error) {
+        await returnApprovedRequestToPending(ref, requestId)
+        throw error
+      }
+      const session = started.status === 201 ? startedSessionSchema.safeParse(await started.clone().json().catch(() => null)) : null
+      if (!session?.success) {
+        // No session, so nothing was asked of the agent: the request waits
+        // again and the approver sees why (the session route's own answer).
+        await returnApprovedRequestToPending(ref, requestId)
+        publishDashboardRequestsChanged(ref)
+        return started
+      }
+      await attachSessionToApprovedRequest(ref, requestId, session.data.id)
+      publishDashboardRequestsChanged(ref)
+      trackServerEvent('dashboard_request_approved', {})
+      await notifyRequestDecided(ref, requester, { approved: true, sessionId: session.data.id })
+      return c.json({ status: 'approved', sessionId: session.data.id })
+    } catch (error) {
+      reportDashboardRequestError(error, 'decide', ref)
+      return c.json({ error: 'Failed to decide the request' }, 500)
+    }
+  })
+
+  agents.post('/:id/dashboards/:dashboardSlug/requests/:requestId/withdraw', AgentRead(), async (c) => {
+    const ref = dashboardRef(c)
+    if (!ref) return c.json({ error: 'Invalid dashboard' }, 400)
+    try {
+      // Someone else's request and one already decided answer alike: there is nothing of the caller's to withdraw.
+      if (!(await withdrawDashboardRequest(ref, c.req.param('requestId'), getCurrentUserId(c)))) return c.json({ error: 'This request can no longer be withdrawn' }, 409)
+      publishDashboardRequestsChanged(ref)
+      return c.json({ status: 'withdrawn' })
+    } catch (error) {
+      reportDashboardRequestError(error, 'withdraw', ref)
+      return c.json({ error: 'Failed to withdraw the request' }, 500)
+    }
+  })
+}

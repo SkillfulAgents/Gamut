@@ -1,8 +1,8 @@
 import { defineToolRenderer } from '../renderer-types'
-import { SquareMousePointer, SquareGanttChart, Code } from 'lucide-react'
+import { SquareMousePointer, SquareGanttChart, Code, Highlighter } from 'lucide-react'
 import type { ToolRendererProps } from '../renderer-types'
 import {
-  createDashboardDef, startDashboardDef, listDashboardsDef, getDashboardLogsDef,
+  createDashboardDef, startDashboardDef, listDashboardsDef, getDashboardLogsDef, markDashboardChangeDef,
   type CreateDashboardInput, type DashboardSlugInput,
 } from './definition'
 
@@ -101,4 +101,10 @@ function DashboardLogsExpandedView({ input, result, isError }: ToolRendererProps
 export const getDashboardLogsRenderer = defineToolRenderer(getDashboardLogsDef, {
   icon: Code,
   ExpandedView: DashboardLogsExpandedView,
+})
+
+// ── mark_dashboard_change ─────────────────────────────────────
+
+export const markDashboardChangeRenderer = defineToolRenderer(markDashboardChangeDef, {
+  icon: Highlighter,
 })

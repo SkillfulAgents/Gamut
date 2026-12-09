@@ -594,6 +594,12 @@ export const notifications = sqliteTable('notifications', {
   recipientUserId: text('recipient_user_id'),
   /** The transcript message a targeted row points at (the mention). */
   messageUuid: text('message_uuid'),
+  // A `dashboard_request` row points at a request on a dashboard, not at a
+  // session: opening it lands on the request's pin. Its `session_id` is the
+  // session doing the work once the request is approved, and empty before
+  // that and for a decline, which never has one.
+  dashboardSlug: text('dashboard_slug'),
+  dashboardRequestId: text('dashboard_request_id'),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   readAt: integer('read_at', { mode: 'timestamp_ms' }),
 }, (table) => ({
@@ -1455,3 +1461,58 @@ export type NewChatIntegrationAccess = typeof chatIntegrationAccess.$inferInsert
 export type AuditLogEntry = typeof auditLog.$inferSelect
 export type NewAuditLogEntry = typeof auditLog.$inferInsert
 export type TodoRow = typeof todos.$inferSelect
+
+/**
+ * Work pinned to an element of a dashboard. One row is one of:
+ *
+ * - `request`: a Viewer (someone who cannot instruct the agent) asked for a
+ *   change. It waits as `pending` until the agent's Owner approves or declines
+ *   it; approval starts a session, recorded in `session_id`.
+ * - `comment`: someone who can instruct the agent left a comment, which went
+ *   straight to the agent as it always has. The row keeps only where it
+ *   pointed, so the dashboard can show the agent at that element.
+ * - `mark`: the agent marked an element it changed in a session that was not
+ *   started from the dashboard, so there was no row to put the mark on.
+ *
+ * `approved` means the agent is at work in `session_id`; the row becomes
+ * `done` when that session's turn ends. `closed_at` is set when a row reaches
+ * `done`, `declined` or `withdrawn`, and the dashboard stops showing it 24
+ * hours later.
+ *
+ * `anchor` and `changed` are JSON, validated by `dashboard-requests/schema.ts`
+ * on the way in and out. User ids are plain text with no FK: local mode has no
+ * user rows (the `'local'` sentinel), as in `session_unread_marks`. Rows go
+ * with their session (`session-deletion.ts`) and their agent
+ * (`agent-cleanup-service.ts`).
+ */
+export const dashboardRequests = sqliteTable('dashboard_requests', {
+  id: text('id').primaryKey(),
+  agentSlug: text('agent_slug').notNull(),
+  dashboardSlug: text('dashboard_slug').notNull(),
+  kind: text('kind', { enum: ['request', 'comment', 'mark'] }).notNull(),
+  /** Who asked. Null for a `mark`: nobody did. */
+  requesterUserId: text('requester_user_id'),
+  /** A request's words. Empty for a comment (its words are in its session) and a mark. */
+  body: text('body').notNull().default(''),
+  /** Where it points: `{ selector, fx, fy, route, tag, text }`. Null for a `mark`. */
+  anchor: text('anchor'),
+  status: text('status', { enum: ['pending', 'approved', 'declined', 'withdrawn', 'done'] }).notNull(),
+  decidedByUserId: text('decided_by_user_id'),
+  decidedAt: integer('decided_at', { mode: 'timestamp_ms' }),
+  declineReason: text('decline_reason'),
+  sessionId: text('session_id'),
+  /** What the agent says it changed: `{ selector, note, at }`. */
+  changed: text('changed'),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+  closedAt: integer('closed_at', { mode: 'timestamp_ms' }),
+}, (table) => ({
+  // The dashboard's read: this dashboard's rows that are open or closed lately.
+  dashboardIdx: index('dashboard_requests_dashboard_idx').on(table.agentSlug, table.dashboardSlug, table.closedAt),
+  // One row per session, so a mark and a turn's end find it without a scan and
+  // two writers cannot give a session two rows. A session id is unique only
+  // within its agent. Rows with no session yet are not constrained (NULLs are distinct).
+  sessionIdx: uniqueIndex('dashboard_requests_session_idx').on(table.agentSlug, table.sessionId),
+}))
+
+export type DashboardRequestRow = typeof dashboardRequests.$inferSelect
+export type NewDashboardRequestRow = typeof dashboardRequests.$inferInsert

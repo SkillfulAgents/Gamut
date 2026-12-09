@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import fs from 'fs'
 import path from 'path'
+import { DatabaseSync } from 'node:sqlite'
 
 const DASHBOARD_HTML = `<!doctype html>
 <html>
@@ -47,6 +48,21 @@ async function openDashboard(page: Page, agentSlug: string) {
   // The inspector is injected ahead of the page's own scripts.
   await expect.poll(async () => page.frames().some((f) => f.url().includes('/artifacts/revenue'))).toBe(true)
   return frame
+}
+
+/**
+ * The agent's own token for the host, as its container holds it: the mock
+ * container runs no tools, so the test sends the event the mark tool would.
+ */
+function agentToken(agentSlug: string): string {
+  const database = new DatabaseSync(path.join(process.env.SUPERAGENT_DATA_DIR!, 'superagent.db'), { readOnly: true })
+  try {
+    const row = database.prepare('select token from proxy_tokens where agent_slug = ?').get(agentSlug) as { token: string } | undefined
+    if (!row) throw new Error(`no proxy token for ${agentSlug}`)
+    return row.token
+  } finally {
+    database.close()
+  }
 }
 
 /** The message the new session was created with. */
@@ -126,5 +142,83 @@ test.describe('dashboard comments', () => {
     await expect(overlay).toBeHidden()
     await expect(page.getByRole('button', { name: 'Add comment' })).toHaveAttribute('aria-pressed', 'false')
     expect(created).toBe(false)
+  })
+
+  test('a pinned comment shows the agent at that element while it works, then its outline on what it changed', async ({ page }) => {
+    const frame = await openDashboard(page, agentSlug)
+    // Nothing to show yet: no agent on the dashboard, and no switch for it.
+    await expect(page.getByTestId('dashboard-show-menu')).toHaveCount(0)
+
+    await frame.getByTestId('emea-value').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Comment here…' }).click()
+    const overlay = page.getByTestId('dashboard-comment-overlay')
+    const message = nextSessionMessage(page, agentSlug)
+    const created = page.waitForResponse((response) =>
+      response.request().method() === 'POST' && response.url().endsWith(`/api/agents/${agentSlug}/sessions`))
+    // The mock agent plans three tasks and holds the turn open.
+    await overlay.getByPlaceholder('What should change?').fill('plan the work to show this in euros')
+    await page.keyboard.press('Enter')
+
+    // The agent is told how to find the element again, and how to say what it changed there.
+    const sent = await message
+    expect(sent).toContain('CSS selector `[data-testid="emea-value"]`')
+    expect(sent).toContain('mark_dashboard_change')
+    const { id: sessionId } = await (await created).json() as { id: string }
+
+    // Its avatar sits at the element, marked as an agent, saying what the session says it is doing.
+    const agentAtWork = page.getByTestId('dashboard-point-agent')
+    await expect(agentAtWork).toBeVisible({ timeout: 15_000 })
+    await expect(agentAtWork).toHaveAttribute('data-session-id', sessionId)
+    const status = page.getByTestId('dashboard-point-agent-status')
+    await expect(status).toContainText('Agent')
+    await expect(status).toContainText('Collecting last quarter\'s numbers', { timeout: 15_000 })
+    const value = await frame.getByTestId('emea-value').boundingBox()
+    const avatar = await agentAtWork.boundingBox()
+    if (!value || !avatar) throw new Error('the value or the agent has no box')
+    // On the element, not somewhere near the top of the frame.
+    expect(avatar.x).toBeGreaterThan(value.x - 20)
+    expect(avatar.x).toBeLessThan(value.x + value.width)
+    expect(avatar.y).toBeGreaterThan(value.y - 20)
+    expect(avatar.y).toBeLessThan(value.y + value.height)
+
+    // The overlay takes no click from the dashboard: the element under the status still gets right-clicks elsewhere on it.
+    await expect(page.getByTestId('dashboard-pointing-layer')).toHaveCSS('pointer-events', 'none')
+
+    // The status opens the session's own steps, with a link to the session.
+    await status.click()
+    const steps = page.getByTestId('dashboard-point-agent-steps')
+    await expect(steps).toContainText('Collect last quarter\'s numbers')
+    await expect(steps).toContainText('Send it for review')
+    await expect(steps.getByTestId('dashboard-point-session-link')).toHaveAttribute('href', new RegExp(`/agents/${agentSlug}/sessions/${sessionId}$`))
+
+    // The agent marks what it changed: the element is outlined, with its one line on a click.
+    const marked = await page.request.post(`/api/agent-bootstrap/${agentSlug}/events/dashboard-change-marked`, {
+      headers: { Authorization: `Bearer ${agentToken(agentSlug)}` },
+      data: { dashboardSlug: 'revenue', sessionId, selector: '#emea', note: 'EMEA is now shown in euros too.' },
+    })
+    expect(marked.status()).toBe(204)
+    const outline = page.getByTestId('dashboard-point-changed')
+    await expect(outline).toBeVisible({ timeout: 15_000 })
+    const card = await frame.locator('#emea').boundingBox()
+    const outlined = await outline.boundingBox()
+    if (!card || !outlined) throw new Error('the card or its outline has no box')
+    expect(Math.abs(outlined.x - (card.x - 8))).toBeLessThan(2)
+    expect(Math.abs(outlined.width - (card.width + 16))).toBeLessThan(2)
+    await page.getByTestId('dashboard-point-changed-tag').click()
+    await expect(page.getByTestId('dashboard-point-changed-card')).toContainText('EMEA is now shown in euros too.')
+
+    // The local switch hides the agent, and only for this browser.
+    await page.getByTestId('dashboard-show-menu').click()
+    await page.getByTestId('dashboard-show-agent-switch').click()
+    await expect(agentAtWork).toHaveCount(0)
+    await expect(outline).toHaveCount(0)
+    await page.getByTestId('dashboard-show-agent-switch').click()
+    await expect(agentAtWork).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    // The turn ends: the agent leaves the element, and its mark stays.
+    expect((await page.request.post(`/api/agents/${agentSlug}/sessions/${sessionId}/interrupt`)).ok()).toBeTruthy()
+    await expect(agentAtWork).toHaveCount(0, { timeout: 15_000 })
+    await expect(outline).toBeVisible()
   })
 })

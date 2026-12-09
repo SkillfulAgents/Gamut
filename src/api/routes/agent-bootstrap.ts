@@ -12,6 +12,8 @@ import { captureException } from '@shared/lib/error-reporting'
 import { getSettings } from '@shared/lib/config/settings'
 import { syncAgentIdentityFromWorkspace } from '@shared/lib/services/agent-service'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
+import { dashboardChangeMarkedEventSchema } from '@shared/lib/dashboard-requests/schema'
+import { markDashboardChange, publishDashboardRequestsChanged } from '@shared/lib/dashboard-requests/service'
 
 const agentBootstrap = new Hono()
 const DASHBOARD_SLUG_REGEX = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
@@ -122,6 +124,34 @@ agentBootstrap.post('/:agentSlug/events/widget-snapshot-ready', async (c) => {
     agentSlug,
     ...parsed.data,
   })
+  return c.body(null, 204)
+})
+
+// The agent marked the element of a dashboard it changed (mark_dashboard_change).
+// The mark goes on the calling session's work; open dashboards read again and
+// outline the element. 409 tells the tool the mark was not taken.
+agentBootstrap.post('/:agentSlug/events/dashboard-change-marked', async (c) => {
+  const agentSlug = c.req.param('agentSlug')
+  const token = c.req.header('Authorization')?.replace('Bearer ', '')
+  if (!token) return c.json({ error: 'Unauthorized' }, 401)
+  const callerSlug = await validateProxyToken(token)
+  if (!callerSlug) return c.json({ error: 'Unauthorized' }, 401)
+  if (callerSlug !== agentSlug) return c.json({ error: 'Token does not match agent' }, 403)
+
+  const parsed = dashboardChangeMarkedEventSchema.safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success) return c.json({ error: 'Invalid dashboard change mark' }, 400)
+
+  const { dashboardSlug, sessionId, selector, note } = parsed.data
+  try {
+    if (!(await markDashboardChange({ agentSlug, dashboardSlug, sessionId, selector, note }))) {
+      return c.json({ error: 'This session\'s work is on another dashboard' }, 409)
+    }
+  } catch (error) {
+    // The note is the agent's words about a customer's dashboard: ids only.
+    captureException(error, { tags: { service: 'dashboard-requests', operation: 'mark' }, extra: { agentId: agentSlug, dashboardSlug } })
+    return c.json({ error: 'Failed to record the mark' }, 500)
+  }
+  publishDashboardRequestsChanged({ agentSlug, dashboardSlug })
   return c.body(null, 204)
 })
 

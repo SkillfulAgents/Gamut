@@ -38,6 +38,9 @@ export interface CreateNotificationParams {
   recipientUserId?: string
   /** The transcript message a targeted row points at. */
   messageUuid?: string
+  /** A `dashboard_request` row: the dashboard and the request it opens. */
+  dashboardSlug?: string
+  dashboardRequestId?: string
 }
 
 // ============================================================================
@@ -131,6 +134,8 @@ export async function createNotification(
     isRead: false,
     recipientUserId: params.recipientUserId ?? null,
     messageUuid: params.messageUuid ?? null,
+    dashboardSlug: params.dashboardSlug ?? null,
+    dashboardRequestId: params.dashboardRequestId ?? null,
     createdAt: new Date(),
   }
 

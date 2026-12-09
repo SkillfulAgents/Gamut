@@ -531,6 +531,9 @@ export interface ApiNotification {
   recipientUserId?: string | null
   /** The message a mention points at. */
   messageUuid?: string | null
+  /** Set on a `dashboard_request`: it opens this dashboard at this request, not a session. */
+  dashboardSlug?: string | null
+  dashboardRequestId?: string | null
   createdAt: Date
   readAt: Date | null
 }

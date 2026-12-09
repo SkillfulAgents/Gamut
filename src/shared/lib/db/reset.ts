@@ -10,6 +10,7 @@ import {
   scheduledTasks,
   notifications,
   sessionUnreadMarks,
+  dashboardRequests,
   agentSessions,
   todos,
   connectedAccounts,
@@ -84,6 +85,8 @@ function factoryResetTables(): SQLiteTable[] { return [
   sessionUnreadMarks,
   // the local agents' session indexes
   agentSessions,
+  // requests, comments' places and the agent's marks on dashboards (they point at agents and sessions)
+  dashboardRequests,
   // personal Todo board items (they point at agents and sessions)
   todos,
   scheduledTasks,

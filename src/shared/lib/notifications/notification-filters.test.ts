@@ -22,6 +22,8 @@ describe('notification counts on the wire', () => {
       session_waiting: zero,
       session_chat_integration: zero,
       session_mention: zero,
+      // Left out by a server older than the type: zero, as the next test says.
+      dashboard_request: zero,
     })
   })
 

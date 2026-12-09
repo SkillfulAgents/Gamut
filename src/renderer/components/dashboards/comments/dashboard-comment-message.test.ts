@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { DashboardSnapshot } from '@shared/lib/dashboard-inspect-schema'
 import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
-import { buildDashboardCommentMessage, dashboardRoute, type DashboardCommentInput } from './dashboard-comment-message'
+import { dashboardRoute } from '@shared/lib/dashboard-inspect-schema'
+import { buildDashboardCommentMessage, type DashboardCommentInput } from './dashboard-comment-message'
 
 const NOW = 1_800_000_000_000
 

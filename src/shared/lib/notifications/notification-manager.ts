@@ -212,8 +212,10 @@ class NotificationManager {
     actionContext?: Record<string, unknown>
     recipientUserId?: string
     messageUuid?: string
+    /** A request on a dashboard: the row and the click open the dashboard at it, not the session. */
+    dashboardRequest?: { dashboardSlug: string; requestId: string }
   }): Promise<void> {
-    const { type, sessionId, agentSlug, title, body, actions, actionContext, recipientUserId, messageUuid } = params
+    const { type, sessionId, agentSlug, title, body, actions, actionContext, recipientUserId, messageUuid, dashboardRequest } = params
     const notificationId = await createNotification({
       type,
       sessionId,
@@ -222,6 +224,7 @@ class NotificationManager {
       body,
       ...(recipientUserId ? { recipientUserId } : {}),
       ...(messageUuid ? { messageUuid } : {}),
+      ...(dashboardRequest ? { dashboardSlug: dashboardRequest.dashboardSlug, dashboardRequestId: dashboardRequest.requestId } : {}),
     })
 
     // Stamp the actionContext with notificationId so the renderer dispatcher
@@ -239,11 +242,14 @@ class NotificationManager {
       agentSlug,
       title,
       body,
-      navigatePath: `/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}`,
+      navigatePath: dashboardRequest
+        ? `/agents/${encodeURIComponent(agentSlug)}/dashboards/${encodeURIComponent(dashboardRequest.dashboardSlug)}?request=${encodeURIComponent(dashboardRequest.requestId)}`
+        : `/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}`,
       ...(actions ? { actions } : {}),
       ...(stampedActionContext ? { actionContext: stampedActionContext } : {}),
       ...(recipientUserId ? { recipientUserId } : {}),
       ...(messageUuid ? { messageUuid } : {}),
+      ...(dashboardRequest ? { dashboardSlug: dashboardRequest.dashboardSlug, dashboardRequestId: dashboardRequest.requestId } : {}),
     }
 
     // Fire-and-forget per channel: delivery to one backend (a slow push POST,
@@ -562,6 +568,43 @@ class NotificationManager {
       byName: params.senderName,
       text: params.text,
     })
+  }
+
+  /**
+   * Something happened to a Viewer's request on a dashboard: each recipient
+   * gets their own row, which opens the dashboard at the request. `sessionId`
+   * is the session doing the work when there is one; a request that still
+   * waits, and a declined one, have none (the row's `session_id` is empty).
+   * One person's failed write costs only their own row.
+   */
+  async triggerDashboardRequest(params: {
+    agentSlug: string
+    dashboardSlug: string
+    requestId: string
+    sessionId?: string
+    recipientUserIds: readonly string[]
+    title: string
+    body: string
+  }): Promise<void> {
+    for (const recipientUserId of await this.membersAmong(params.agentSlug, params.recipientUserIds)) {
+      try {
+        await this.notifyOne({
+          type: 'dashboard_request',
+          sessionId: params.sessionId ?? '',
+          agentSlug: params.agentSlug,
+          title: params.title,
+          body: params.body,
+          recipientUserId,
+          dashboardRequest: { dashboardSlug: params.dashboardSlug, requestId: params.requestId },
+        })
+      } catch (error) {
+        captureException(error, {
+          level: 'warning',
+          tags: { service: 'dashboard-requests', component: 'notifications', operation: 'dashboard-request' },
+          extra: { agentId: params.agentSlug, dashboardSlug: params.dashboardSlug },
+        })
+      }
+    }
   }
 
   /**

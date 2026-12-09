@@ -1,11 +1,20 @@
-import { useEffect, useRef, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import {
   DASHBOARD_HOST_FEATURES_TYPE,
   DASHBOARD_INSPECT_REQUEST_TYPE,
   DASHBOARD_INSPECT_RESULT_TYPE,
   DASHBOARD_CONTEXT_MENU_TYPE,
+  DASHBOARD_LAYOUT_CHANGED_TYPE,
+  DASHBOARD_LOCATE_MAX,
+  DASHBOARD_LOCATE_REQUEST_TYPE,
+  DASHBOARD_LOCATE_RESULT_TYPE,
   dashboardContextMenuSchema,
   dashboardInspectResultSchema,
+  dashboardLayoutChangedSchema,
+  dashboardLocateResultSchema,
+  dashboardRoute,
+  type DashboardLocateItem,
+  type DashboardLocated,
   type DashboardSnapshot,
 } from '@shared/lib/dashboard-inspect-schema'
 import { postToDashboardFrame } from '../post-to-dashboard-frame'
@@ -13,8 +22,17 @@ import { postToDashboardFrame } from '../post-to-dashboard-frame'
 /**
  * The app's half of the dashboard inspection protocol
  * (`@shared/lib/dashboard-inspect-schema`): ask the frame for a snapshot, tell
- * it the app takes comments, and hear its right-clicks.
+ * it what the app does (takes comments, draws at anchors), hear its
+ * right-clicks, and ask where anchors are now.
  */
+
+/** What the app tells a dashboard page it does with it. */
+export interface DashboardHostFeatures {
+  /** It takes comments: the page offers its right-click. */
+  comments: boolean
+  /** It draws at anchors: the page says when its layout moved. */
+  anchors: boolean
+}
 
 /** A dashboard that answers at all answers at once; one that doesn't never will. */
 const INSPECT_TIMEOUT_MS = 1_000
@@ -57,30 +75,31 @@ export function inspectDashboard(
 }
 
 /**
- * Tells the frame, on each load, whether the app takes comments, and hands
- * each right-click it posts back to `onContextMenu` in frame CSS pixels.
+ * Tells the frame, on each load, what the app does with it, and hands each
+ * right-click it posts back to `onContextMenu` in frame CSS pixels.
  */
 export function useDashboardFrameComments(
   frameRef: RefObject<HTMLIFrameElement | null>,
-  enabled: boolean,
+  features: DashboardHostFeatures,
   onContextMenu: (x: number, y: number) => void,
 ): { announce: () => void } {
-  const latest = useRef({ enabled, onContextMenu })
-  useEffect(() => { latest.current = { enabled, onContextMenu } })
+  const { comments, anchors } = features
+  const latest = useRef({ comments, anchors, onContextMenu })
+  useEffect(() => { latest.current = { comments, anchors, onContextMenu } })
 
   const announce = () => {
-    postToDashboardFrame(frameRef.current, { type: DASHBOARD_HOST_FEATURES_TYPE, comments: latest.current.enabled })
+    postToDashboardFrame(frameRef.current, { type: DASHBOARD_HOST_FEATURES_TYPE, comments: latest.current.comments, anchors: latest.current.anchors })
   }
 
-  // A change after load (permissions arriving) reaches the frame too.
+  // A change after load (permissions arriving, the first thing to draw) reaches the frame too.
   useEffect(() => {
-    postToDashboardFrame(frameRef.current, { type: DASHBOARD_HOST_FEATURES_TYPE, comments: enabled })
-  }, [enabled, frameRef])
+    postToDashboardFrame(frameRef.current, { type: DASHBOARD_HOST_FEATURES_TYPE, comments, anchors })
+  }, [comments, anchors, frameRef])
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current
-      if (!frame?.contentWindow || event.source !== frame.contentWindow || !latest.current.enabled) return
+      if (!frame?.contentWindow || event.source !== frame.contentWindow || !latest.current.comments) return
       const data: unknown = event.data
       if (typeof data !== 'object' || data === null || (data as { type?: unknown }).type !== DASHBOARD_CONTEXT_MENU_TYPE) return
       const parsed = dashboardContextMenuSchema.safeParse(data)
@@ -91,4 +110,74 @@ export function useDashboardFrameComments(
   }, [frameRef])
 
   return { announce }
+}
+
+/** Where the frame says the app's anchors are now, and which of the dashboard's pages it is showing. */
+export interface DashboardAnchorBoxes {
+  /** The dashboard's own route (`dashboardRoute`). Null until the frame has answered. */
+  route: string | null
+  /** By the asker's key. An anchor the page does not have is absent. */
+  boxes: ReadonlyMap<string, DashboardLocated>
+}
+
+const NO_BOXES: DashboardAnchorBoxes = { route: null, boxes: new Map() }
+
+/**
+ * Where a list of anchors is in the frame, kept current: asked on mount, when
+ * the list changes, when the frame loads a document (`frameLoads` changes) and
+ * each time the page says its layout moved. The app cannot look itself: in the
+ * desktop app the frame is another origin. A page that never answers (served
+ * before the inspector could locate) leaves the map empty, and nothing is drawn.
+ */
+export function useDashboardAnchorBoxes(
+  frameRef: RefObject<HTMLIFrameElement | null>,
+  anchors: readonly DashboardLocateItem[],
+  frameLoads: number,
+): DashboardAnchorBoxes {
+  const [state, setState] = useState<DashboardAnchorBoxes>(NO_BOXES)
+  // The caller builds a new array on every render: the effect follows the
+  // list's value (the key) and reads the list itself from here.
+  const listed = anchors.slice(0, DASHBOARD_LOCATE_MAX)
+  const anchorsKey = JSON.stringify(listed)
+  const latest = useRef(listed)
+  latest.current = listed
+
+  useEffect(() => {
+    const items = latest.current
+    if (items.length === 0) {
+      setState(NO_BOXES)
+      return
+    }
+    // Only the newest question's answer is drawn: an older one describes a layout that has moved since.
+    let asked = ''
+    let count = 0
+    const ask = () => {
+      asked = `locate-${Date.now()}-${++count}`
+      postToDashboardFrame(frameRef.current, { type: DASHBOARD_LOCATE_REQUEST_TYPE, id: asked, anchors: items })
+    }
+    const onMessage = (event: MessageEvent) => {
+      const frame = frameRef.current
+      // The window, not the origin: every dashboard shares the API's.
+      if (!frame?.contentWindow || event.source !== frame.contentWindow) return
+      const data: unknown = event.data
+      if (typeof data !== 'object' || data === null) return
+      const type = (data as { type?: unknown }).type
+      if (type === DASHBOARD_LAYOUT_CHANGED_TYPE) {
+        if (dashboardLayoutChangedSchema.safeParse(data).success) ask()
+        return
+      }
+      if (type !== DASHBOARD_LOCATE_RESULT_TYPE) return
+      const parsed = dashboardLocateResultSchema.safeParse(data)
+      if (!parsed.success || parsed.data.id !== asked) return
+      setState({
+        route: dashboardRoute(parsed.data.url, parsed.data.basePath),
+        boxes: new Map(parsed.data.located.map((located) => [located.key, located])),
+      })
+    }
+    window.addEventListener('message', onMessage)
+    ask()
+    return () => window.removeEventListener('message', onMessage)
+  }, [frameRef, anchorsKey, frameLoads])
+
+  return state
 }

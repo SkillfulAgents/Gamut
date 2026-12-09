@@ -18,6 +18,7 @@ import { DashboardCommentOverlay } from './comments/dashboard-comment-overlay'
 import { DashboardFrameMenu } from './comments/dashboard-frame-menu'
 import { useDashboardFrameComments } from './comments/dashboard-frame'
 import { useDashboardComment } from './comments/use-dashboard-comment'
+import { useDashboardPointing } from './pointing/use-dashboard-pointing'
 import { useRenderTracker } from '@renderer/lib/perf'
 import { useRegisterDashboardHeader } from '@renderer/context/dashboard-header-context'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
@@ -41,9 +42,11 @@ const OPEN_FAILURES: Partial<Record<DashboardViewState['kind'], OpenOutcome>> = 
 interface DashboardViewProps {
   agentSlug: string
   dashboardSlug: string
+  /** A change request to open on arrival: where a notification's "Open" lands. */
+  openRequestId?: string
 }
 
-export function DashboardView({ agentSlug, dashboardSlug }: DashboardViewProps) {
+export function DashboardView({ agentSlug, dashboardSlug, openRequestId }: DashboardViewProps) {
   useRenderTracker('DashboardView')
   const [dockDialogOpen, setDockDialogOpen] = useState(false)
   const [pollFast, setPollFast] = useState(false)
@@ -55,6 +58,9 @@ export function DashboardView({ agentSlug, dashboardSlug }: DashboardViewProps) 
   // Bumped to remount the iframe (a fresh document fetch); onError retries and
   // the loaded-too-early reload below both go through it.
   const [frameAttempt, setFrameAttempt] = useState(0)
+  // Counts the documents the frame has loaded: what the app draws at the
+  // page's elements is located again in each new one.
+  const [frameLoads, setFrameLoads] = useState(0)
   // The frame finished loading while the dashboard was still 'starting' — the
   // document may be a held request that timed out into an error body, so it
   // must be refetched once the dashboard actually reports running.
@@ -197,7 +203,18 @@ export function DashboardView({ agentSlug, dashboardSlug }: DashboardViewProps) 
     dashboard: commentTarget,
   })
   const [frameMenuAt, setFrameMenuAt] = useState<{ x: number; y: number } | null>(null)
-  const frameComments = useDashboardFrameComments(iframeRef, canStart, (x, y) => setFrameMenuAt({ x, y }))
+  const pointing = useDashboardPointing({
+    frameRef: iframeRef,
+    frameLoads,
+    agentSlug: dashboardAgentSlug,
+    routeAgentSlug: agentSlug,
+    agent,
+    dashboardSlug,
+    canInstruct: canStart,
+    active: isAgentRunning && dashboard?.status === 'running',
+    openRequestId,
+  })
+  const frameComments = useDashboardFrameComments(iframeRef, { comments: canStart, anchors: pointing.drawsAtAnchors }, (x, y) => setFrameMenuAt({ x, y }))
   const commentState = comment.state
   const { open: openComment, close: closeComment } = comment
   const handleToggleComment = useCallback(() => {
@@ -349,9 +366,12 @@ export function DashboardView({ agentSlug, dashboardSlug }: DashboardViewProps) 
           onRefresh: handleRefreshClick,
           ...(addsToDock() ? { onAddToDock: handleAddToDock } : {}),
           refreshState: refreshing ? 'refreshing' as const : frameLoading ? 'loading' as const : 'idle' as const,
+          ...(pointing.agentOnDashboard ? { agentOnDashboard: pointing.agentOnDashboard } : {}),
+          ...(pointing.request ? { comment: { kind: 'request' as const, ...pointing.request } } : {}),
           ...(canStart
             ? {
                 comment: {
+                  kind: 'comment' as const,
                   onToggle: handleToggleComment,
                   state: commentState.phase === 'open'
                     ? (commentState.sending ? 'sending' as const : 'open' as const)
@@ -377,14 +397,18 @@ export function DashboardView({ agentSlug, dashboardSlug }: DashboardViewProps) 
     handleToggleComment,
     commentState,
     dashboardRunning,
+    pointing.agentOnDashboard,
+    pointing.request,
   ])
 
   // A different dashboard is not the one the comment is on. A reload of this one
   // (a resolved review, a retry) keeps the comment and its typed text; only an
   // open right-click menu, placed on the old document, goes.
+  const { closeRequest } = pointing
   useEffect(() => {
     closeComment()
-  }, [iframeSrc, closeComment])
+    closeRequest()
+  }, [iframeSrc, closeComment, closeRequest])
   useEffect(() => {
     setFrameMenuAt(null)
   }, [iframeSrc, frameAttempt])
@@ -512,6 +536,7 @@ export function DashboardView({ agentSlug, dashboardSlug }: DashboardViewProps) 
           allow="microphone; camera"
           onLoad={() => {
             setRefreshing(false)
+            setFrameLoads((loads) => loads + 1)
             frameComments.announce()
             if (!dashboardRunning) {
               setFrameLoading(false)
@@ -529,6 +554,7 @@ export function DashboardView({ agentSlug, dashboardSlug }: DashboardViewProps) 
             onClose={() => setFrameMenuAt(null)}
           />
         )}
+        {pointing.overlays}
         {commentState.phase === 'open' && (
           <DashboardCommentOverlay
             pin={commentState.pin}
