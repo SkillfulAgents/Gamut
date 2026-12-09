@@ -846,6 +846,10 @@ The following remote MCP servers are assigned to this agent. Their tools are
 available through the listed names. Do not report an assigned server as missing
 or request that it be added again.
 
+Scripts, dashboards and widgets can call these tools too, over plain HTTP. Do
+that when a task takes many calls or will be repeated; read
+`/opt/gamut/docs/mcp-from-code.md` first.
+
 <%#remoteMcps%>
 ### <%nameJson%>
 <%#agentOwned%>

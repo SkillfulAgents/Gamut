@@ -811,6 +811,9 @@ export const mcpAuditLog = sqliteTable('mcp_audit_log', {
   ruleVersionId: text('rule_version_id'), // proxy rule version that allowed the request
   ruleOutcomes: text('rule_outcomes'), // JSON RuleEvaluation[] for every rule that ran
   decidedByUserId: text('decided_by_user_id'), // as on proxy_audit_log
+  // What made the call: the agent's own tool call, a script it ran, or a
+  // dashboard or widget. Null when the request did not say, and on older rows.
+  calledFrom: text('called_from', { enum: ['tool', 'script', 'artifact'] }),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
   agentSlugCreatedAtIdx: index('mcp_audit_log_agent_slug_created_at_idx').on(table.agentSlug, table.createdAt),
