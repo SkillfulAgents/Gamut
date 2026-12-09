@@ -1,6 +1,8 @@
 import { Hono } from 'hono'
+import { routePath } from 'hono/route'
 import crypto from 'crypto'
 import { validateProxyToken } from '@shared/lib/proxy/token-store'
+import { canonicalizeTargetPath, rawRouteTail } from '@shared/lib/proxy/target-path'
 import { withUserReason } from '@shared/lib/proxy/user-reason'
 import { db } from '@shared/lib/db'
 import { mcpAuditLog } from '@shared/lib/db/schema'
@@ -179,6 +181,28 @@ function shouldRewriteNonSseGet(method: string, response: Response): boolean {
   return method === 'GET' && response.status === 200 && !isSseContentType(response.headers.get('content-type'))
 }
 
+/** Whether the headers describe the body the way the proxy reads it: uncompressed UTF-8. */
+function isPlainUtf8Body(headers: Headers): boolean {
+  const codings = (headers.get('content-encoding') ?? '').split(',').map((coding) => coding.trim().toLowerCase())
+  const charsets = (headers.get('content-type') ?? '').matchAll(/charset\s*=\s*"?([^\s;",]*)/gi)
+  return codings.every((coding) => coding === '' || coding === 'identity')
+    && [...charsets].every(([, charset]) => /^utf-?8$/i.test(charset))
+}
+
+interface JsonRpcMessage {
+  id?: unknown
+  method?: string
+  params?: { name?: string; protocolVersion?: unknown; arguments?: unknown } | null
+}
+
+/** One JSON-RPC message whose method, and tool for a tools/call, can be read. */
+function isJsonRpcMessage(value: unknown): value is JsonRpcMessage {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const { method, params } = value as { method?: unknown; params?: { name?: unknown } | null }
+  if (method !== undefined && typeof method !== 'string') return false
+  return method !== 'tools/call' || params?.name === undefined || typeof params.name === 'string'
+}
+
 const mcpProxy = new Hono()
 
 // Catch-all route: /api/mcp-proxy/:agentSlug/:mcpId and optional trailing path
@@ -250,22 +274,54 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
   // The proxy's own sessions with this MCP are the agent's.
   const actor = await agents.require(agentSlug)
 
-  // 2.5 Parse JSON-RPC body early for policy enforcement and audit logging
+  const refuseRequest = async (error: string, message: string) => {
+    await logMcpAuditEntry({
+      agentSlug, remoteMcpId: mcp.descriptor.id, remoteMcpName: mcp.descriptor.name,
+      method, requestPath: rest || '/', statusCode: 400, errorMessage: message,
+      durationMs: Date.now() - startTime,
+    })
+    return c.json({ error, message }, 400)
+  }
+
+  // 2.4 The forwarded URL stays under the MCP's own: the path is checked and
+  // forwarded in the API proxy's canonical form, which has no dot segments.
+  const target = canonicalizeTargetPath(rawRouteTail(c.req.url, routePath(c), 'mcpId'), mcpId)
+  if (!target.ok) {
+    return refuseRequest('invalid_target_path',
+      `Invalid target path: ${target.error}. Send requests to the MCP server's proxy URL as it was given.`)
+  }
+
+  // 2.5 Parse JSON-RPC body early for policy enforcement and audit logging.
+  // Policy is decided on the one message read here, so a body that holds
+  // several, or that the upstream server would decode differently, is refused.
   let bodyBuffer: ArrayBuffer | undefined
+  // What the audit log and review card show: the HTTP path until the body names a method.
   let mcpMethodInfo = rest || '/'
+  // The body's JSON-RPC method: the only thing that makes a POST a protocol request.
+  let rpcMethod = ''
   let toolName: string | null = null
   let toolArgs: unknown
   let jsonRpcId: string | number | null = null
   let requestedProtocolVersion = '2025-03-26'
   if (method !== 'GET' && method !== 'HEAD') {
     bodyBuffer = await c.req.arrayBuffer()
+    if (bodyBuffer.byteLength > 0 && !isPlainUtf8Body(c.req.raw.headers)) {
+      return refuseRequest('invalid_message',
+        'The MCP proxy reads request bodies as uncompressed UTF-8 JSON, so this request was not forwarded. '
+        + 'Send one JSON-RPC message per request, without a Content-Encoding and in UTF-8.')
+    }
+    let jsonRpc: unknown
     try {
-      const text = new TextDecoder().decode(bodyBuffer)
-      const jsonRpc = JSON.parse(text) as {
-        id?: string | number | null
-        method?: string
-        params?: { name?: string; protocolVersion?: string; arguments?: unknown }
-      }
+      jsonRpc = JSON.parse(new TextDecoder().decode(bodyBuffer))
+    } catch {
+      // Not JSON — keep the HTTP path
+    }
+    if (Array.isArray(jsonRpc)) {
+      return refuseRequest('batch_not_supported',
+        'The MCP proxy accepts one JSON-RPC message per request, so this batch was not forwarded. '
+        + 'Send the calls one at a time, each in its own request.')
+    }
+    if (isJsonRpcMessage(jsonRpc)) {
       if (
         typeof jsonRpc.id === 'string' ||
         typeof jsonRpc.id === 'number' ||
@@ -277,15 +333,17 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
         requestedProtocolVersion = jsonRpc.params.protocolVersion
       }
       if (jsonRpc.method) {
-        mcpMethodInfo = jsonRpc.method
-        if (jsonRpc.method === 'tools/call' && jsonRpc.params?.name) {
+        rpcMethod = jsonRpc.method
+        mcpMethodInfo = rpcMethod
+        if (rpcMethod === 'tools/call' && jsonRpc.params?.name) {
           toolName = jsonRpc.params.name
           toolArgs = jsonRpc.params.arguments
           mcpMethodInfo = `tools/call: ${toolName}`
         }
       }
-    } catch {
-      // Not JSON or not JSON-RPC — keep the HTTP path
+    } else if (jsonRpc !== undefined) {
+      return refuseRequest('invalid_message',
+        'The request body is not a JSON-RPC message, so it was not forwarded. Send one JSON-RPC message per request.')
     }
   }
 
@@ -335,10 +393,10 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
     if ((method === 'GET' || method === 'HEAD') && !rest) {
       return new Response(null, { status: 405, headers: { Allow: 'POST' } })
     }
-    if (mcpMethodInfo.startsWith('notifications/')) {
+    if (rpcMethod.startsWith('notifications/')) {
       return new Response(null, { status: 202 })
     }
-    if (mcpMethodInfo === 'initialize') {
+    if (rpcMethod === 'initialize') {
       const syntheticSessionId = await actor.mcpSessions.open(mcpId, requestedProtocolVersion)
       const response = c.json({
         jsonrpc: '2.0',
@@ -352,17 +410,17 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
       response.headers.set('Mcp-Session-Id', syntheticSessionId)
       return response
     }
-    if (mcpMethodInfo === 'tools/list') {
+    if (rpcMethod === 'tools/list') {
       return c.json({
         jsonrpc: '2.0',
         id: jsonRpcId,
         result: { tools: mcp.descriptor.tools },
       })
     }
-    if (mcpMethodInfo === 'ping') {
+    if (rpcMethod === 'ping') {
       return c.json({ jsonrpc: '2.0', id: jsonRpcId, result: {} })
     }
-    if (mcpMethodInfo === MCP_ERA_PROBE_METHOD) {
+    if (rpcMethod === MCP_ERA_PROBE_METHOD) {
       // A pre-2026-07-28 server answers the era probe with "method not
       // found"; the client then negotiates through `initialize` as before.
       return c.json({
@@ -404,8 +462,8 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
   const isProtocolMethod =
     method === 'GET' ||
     method === 'HEAD' ||
-    MCP_PROTOCOL_METHODS.has(mcpMethodInfo) ||
-    mcpMethodInfo.startsWith('notifications/')
+    MCP_PROTOCOL_METHODS.has(rpcMethod) ||
+    rpcMethod.startsWith('notifications/')
 
   const access = await mcp.authorizeInvocation({
     method, requestPath: mcpMethodInfo, toolName, args: toolArgs, isProtocolMethod, signal: c.req.raw.signal, callerSessionId,
@@ -452,7 +510,7 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
     return refreshed.ok ? refreshed : reauthFailureResponse({ ok: false, reason: 'inactive' })
   }
 
-  const targetPath = rest ? `/${rest}` : ''
+  const targetPath = target.encodedPath ? `/${target.encodedPath}` : ''
   // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- c.req.url is always a valid URL
   const queryString = new URL(c.req.url).search
 
