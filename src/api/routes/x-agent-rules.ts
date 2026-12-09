@@ -72,6 +72,7 @@ const createSchema = targetSchema.extend({
   description: z.string().min(1).max(2000),
   patterns: z.array(z.string()).min(1).max(50),
   code: z.string().min(1).max(20_000),
+  question: z.string().trim().min(1).max(2_000).optional(),
   tests: z.array(testCaseSchema).min(1).max(100),
   appliesTo: z.enum(['agent', 'all_agents']).default('agent'),
   replacesRuleId: z.string().optional(),
@@ -164,6 +165,7 @@ xAgentRules.post('/delete', zValidator('json', z.object({ ruleId: z.string().min
       restatement: rule.restatement,
       patterns: rule.patterns,
       code: rule.code,
+      ...(rule.question ? { question: rule.question } : {}),
       tests: [],
       coverage: [],
       warnings: [consequence],
@@ -240,6 +242,7 @@ async function proposeRule({ callerSlug, body, target, context, replaces, signal
     description: body.description,
     patterns: body.patterns,
     code: body.code,
+    question: body.question,
     tests: body.tests,
   })
   if (!prepared.report.ok) {
@@ -268,6 +271,7 @@ async function proposeRule({ callerSlug, body, target, context, replaces, signal
     restatement: prepared.restatement,
     patterns: body.patterns,
     code: body.code,
+    ...(body.question ? { question: body.question } : {}),
     tests: prepared.report.testResults.map((r) => ({
       name: r.name,
       expect: r.expect,
@@ -311,6 +315,7 @@ async function proposeRule({ callerSlug, body, target, context, replaces, signal
     restatement: prepared.restatement,
     patterns: body.patterns,
     code: body.code,
+    question: body.question ?? null,
     tests: body.tests,
     warnings: prepared.report.warnings,
     toolSchemaHash: prepared.report.toolSchemaHash,

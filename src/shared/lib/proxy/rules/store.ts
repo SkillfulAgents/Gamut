@@ -23,6 +23,7 @@ export interface SavedRuleVersionInput {
   restatement: string
   patterns: string[]
   code: string
+  question?: string | null
   tests: RuleTestCase[]
   warnings: string[]
   toolSchemaHash: string | null
@@ -50,6 +51,7 @@ export interface RuleView {
   restatement: string
   patterns: string[]
   code: string
+  question: string | null
   tests: RuleTestCase[]
   warnings: string[]
 }
@@ -118,6 +120,7 @@ export function toRuleView({ rule, version }: RuleWithVersion): RuleView {
     restatement: version.restatement,
     patterns: parseJson<string[]>(version.patterns, []),
     code: version.code,
+    question: version.question,
     tests: parseJson<RuleTestCase[]>(version.tests, []),
     warnings: parseJson<string[]>(version.warnings, []),
   }
@@ -161,6 +164,7 @@ export function toActiveRule({ rule, version }: RuleWithVersion): ActiveRule {
     restatement: version.restatement,
     patterns: parseJson<string[]>(version.patterns, []),
     code: version.code,
+    question: version.question,
     toolSchemaHash: version.toolSchemaHash,
   }
 }
@@ -191,6 +195,7 @@ function versionValues(ruleId: string, version: number, input: SavedRuleVersionI
     restatement: input.restatement,
     patterns: JSON.stringify(input.patterns),
     code: input.code,
+    question: input.question ?? null,
     tests: JSON.stringify(input.tests),
     warnings: JSON.stringify(input.warnings),
     toolSchemaHash: input.toolSchemaHash,

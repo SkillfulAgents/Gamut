@@ -24,6 +24,7 @@ function outcomeText(outcome: ReviewRuleOutcomeView): string {
     case 'schema_changed': return require
       ? 'holds it: the tool changed since the rule was approved'
       : 'skipped: the tool changed since the rule was approved'
+    case 'no_decision': return 'skipped: the decision model gave no answer'
     case 'true': return require ? 'passed' : 'allowed it'
     default: return outcome.result
   }
@@ -155,6 +156,14 @@ export function RuleProposalRequestItem({
             {proposal.restatement || 'No independent description could be generated — read the code below before approving.'}
           </p>
         </div>
+
+        {proposal.question && (
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Question for the decision model</p>
+            <p className="mt-1 text-xs text-muted-foreground">Asked when the code passes. The request skips review only on a yes.</p>
+            <p className="mt-1 leading-6 text-foreground" data-testid="rule-proposal-question">{proposal.question}</p>
+          </div>
+        )}
 
         {!deleting && (
           <div>

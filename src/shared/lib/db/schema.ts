@@ -1069,6 +1069,7 @@ export const proxyRuleVersions = sqliteTable('proxy_rule_versions', {
   restatement: text('restatement').notNull(), // what the code does, written from the code alone
   patterns: text('patterns').notNull(), // JSON string[]: 'METHOD /path' (api) or tool-name globs (mcp)
   code: text('code').notNull(),
+  question: text('question'), // allow rules: a yes/no question the decision model must also answer yes
   tests: text('tests').notNull(), // JSON RuleTestCase[]
   warnings: text('warnings').notNull(), // JSON string[]
   toolSchemaHash: text('tool_schema_hash'), // mcp: hash of matched tools' input schemas at authoring time

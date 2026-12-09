@@ -942,5 +942,13 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1796771357607,
     "hash": "f90ec325e6da1c7a4bbbf6f9e3585fff6abf7f8e911853de217200dc912cd442"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `proxy_rule_versions` ADD `question` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1796855019059,
+    "hash": "dcb95d77f6ab07b8dddca159a3ac395fccf3087cec569bc591400ad8c5c78094"
   }
 ]

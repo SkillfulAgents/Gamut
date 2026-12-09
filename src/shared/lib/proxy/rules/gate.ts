@@ -20,6 +20,7 @@ import {
   type RulesResult,
 } from './engine'
 import { listActiveRules, type RuleTarget } from './store'
+import { decide } from '@shared/lib/decision/decide'
 import type { RuleInput } from './input'
 
 export interface GateResult extends RulesResult {
@@ -63,6 +64,17 @@ async function loadRules(target: RuleTarget, agentSlug: string): Promise<ActiveR
     console.warn('[proxy-rules] Loading rules failed, retrying once:', error)
     await new Promise((resolve) => setTimeout(resolve, LOAD_RETRY_DELAY_MS))
     return listActiveRules(target, agentSlug)
+  }
+}
+
+/** The engine's `AskQuestion`: one yes/no decision call about the request. */
+async function askDecisionModel(question: string, inputJson: string): Promise<number | null> {
+  try {
+    const { answers } = await decide({ state: inputJson, questions: { allow: { type: 'yesno', instructions: question } } })
+    return answers.allow?.type === 'yesno' ? answers.allow.probability : null
+  } catch (error) {
+    console.warn('[proxy-rules] The decision model gave no answer:', error)
+    return null
   }
 }
 
@@ -112,7 +124,7 @@ export async function evaluateRulesForRequest(
     const currentToolSchemaHash = target.kind === 'mcp' && rules.some((r) => r.toolSchemaHash)
       ? await schemaHasher(target.targetId)
       : undefined
-    return { rules, ...await evaluateRules(rules, input, policy, { currentToolSchemaHash }) }
+    return { rules, ...await evaluateRules(rules, input, policy, { currentToolSchemaHash, askQuestion: askDecisionModel }) }
   } catch (error) {
     console.error('[proxy-rules] Rule evaluation failed, sending request to review:', error)
     return { rules: [], decision: 'review', allowedBy: null, heldBy: null, evaluations: [], unavailable: true }
@@ -137,6 +149,7 @@ export function auditRuleOutcomes(evaluations: RuleEvaluation[]): string | undef
     effect: e.effect,
     result: e.outcome.result,
     ...('detail' in e.outcome && e.outcome.detail ? { detail: e.outcome.detail.slice(0, 200) } : {}),
+    ...(e.probability !== undefined ? { probability: e.probability } : {}),
     durationMs: e.durationMs,
   })))
 }

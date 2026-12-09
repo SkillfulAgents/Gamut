@@ -28,6 +28,8 @@ export const ruleProposalSchema = z.object({
   restatement: z.string(),
   patterns: z.array(z.string()),
   code: z.string(),
+  /** A yes/no question the decision model must also answer yes. */
+  question: z.string().optional(),
   tests: z.array(z.object({
     name: z.string(),
     expect: z.boolean(),

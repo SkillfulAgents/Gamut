@@ -11,6 +11,11 @@
  *   - `allow` rules run only on requests the policy sends to review, and only
  *     when no require rule held the request. They are OR'd: the first that
  *     returns true allows it.
+ *   - An allow rule may also carry a `question` for the decision model. Such
+ *     a rule allows the request only when its code returns true and the
+ *     model answers yes. Question rules are asked last, after every code-only
+ *     allow rule, so a decision call happens only when the request would
+ *     otherwise wait for a person.
  *   - Nothing changes a policy `block`.
  */
 import { createHash } from 'node:crypto'
@@ -37,12 +42,27 @@ export function isRuleEffect(value: unknown): value is RuleEffect {
   return value === 'allow' || value === 'require'
 }
 
-export type RuleEvaluationOutcome = RuleOutcome | { result: 'schema_changed' } | { result: 'budget_exceeded' }
+export type RuleEvaluationOutcome =
+  | RuleOutcome
+  | { result: 'schema_changed' }
+  | { result: 'budget_exceeded' }
+  /** The rule's question got no answer from the decision model. */
+  | { result: 'no_decision' }
 
 /** Most live rules one connection can have. */
 export const MAX_RULES_PER_TARGET = 20
 /** Time one request may spend on rules; rules not reached in time answer "review". */
 export const REQUEST_RULE_BUDGET_MS = 250
+/**
+ * A question rule allows a request only when the decision model's probability
+ * of yes is above this. A default, not a calibrated value: it is the same for
+ * every decision model.
+ */
+export const QUESTION_ALLOW_ABOVE = 0.5
+/** Most decision calls one request may make; question rules past this answer "review". */
+export const MAX_QUESTIONS_PER_REQUEST = 3
+/** Longest request (as the rule input's JSON) a question is asked about; the model must see all of it. */
+export const MAX_QUESTION_INPUT_CHARS = 20_000
 /** Time one draft's tests and probes may take before validation stops. */
 const VALIDATION_BUDGET_MS = 2_000
 
@@ -56,8 +76,17 @@ export interface ActiveRule {
   restatement: string
   patterns: string[]
   code: string
+  /** Allow rules only: a yes/no question the decision model must also answer yes. */
+  question: string | null
   toolSchemaHash: string | null
 }
+
+/**
+ * Asks the decision model a rule's question about a request (the rule input
+ * as JSON). Resolves to the probability of yes, or null when the model gave
+ * no answer. Never rejects.
+ */
+export type AskQuestion = (question: string, inputJson: string) => Promise<number | null>
 
 export interface RuleEvaluation {
   ruleId: string
@@ -67,6 +96,8 @@ export interface RuleEvaluation {
   name: string
   restatement: string
   outcome: RuleEvaluationOutcome
+  /** The decision model's probability of yes, when the rule's question was answered. */
+  probability?: number
   durationMs: number
 }
 
@@ -108,7 +139,7 @@ export async function evaluateRules(
   rules: ActiveRule[],
   input: RuleInput,
   policy: PolicyOutcome,
-  options: { currentToolSchemaHash?: (patterns: string[]) => string | null; budgetMs?: number } = {},
+  options: { currentToolSchemaHash?: (patterns: string[]) => string | null; budgetMs?: number; askQuestion?: AskQuestion } = {},
 ): Promise<RulesResult> {
   const evaluations: RuleEvaluation[] = []
   const applicable = relevantRules(rules, input, policy)
@@ -122,12 +153,41 @@ export async function evaluateRules(
     if (evaluation.outcome.result !== 'true') return { decision: 'review', allowedBy: null, heldBy: evaluation, evaluations }
   }
   if (policy === 'allow') return { decision: 'allow', allowedBy: null, heldBy: null, evaluations }
+  const questions: Array<{ question: string; evaluation: RuleEvaluation }> = []
   for (const rule of applicable.filter((r) => r.effect === 'allow')) {
     const evaluation = await evaluate(rule)
+    if (evaluation.outcome.result === 'true' && rule.question) {
+      questions.push({ question: rule.question, evaluation })
+      continue
+    }
     evaluations.push(evaluation)
     if (evaluation.outcome.result === 'true') return { decision: 'allow', allowedBy: evaluation, heldBy: null, evaluations }
   }
+  // No code-only rule allowed the request, so it is about to wait for a
+  // person: a decision call's seconds are not charged to the rule budget.
+  for (const [index, { question, evaluation }] of questions.entries()) {
+    const ask = index < MAX_QUESTIONS_PER_REQUEST ? options.askQuestion : undefined
+    const answered = await answerQuestion(evaluation, question, inputJson, ask)
+    evaluations.push(answered)
+    if (answered.outcome.result === 'true') return { decision: 'allow', allowedBy: answered, heldBy: null, evaluations }
+  }
   return { decision: 'review', allowedBy: null, heldBy: null, evaluations }
+}
+
+/** A rule whose code passed, decided by the decision model's answer to its question. */
+async function answerQuestion(
+  evaluation: RuleEvaluation,
+  question: string,
+  inputJson: string | RuleOutcome,
+  ask: AskQuestion | undefined,
+): Promise<RuleEvaluation> {
+  const started = performance.now()
+  const probability = ask && typeof inputJson === 'string' && inputJson.length <= MAX_QUESTION_INPUT_CHARS
+    ? await ask(question, inputJson)
+    : null
+  const durationMs = Math.round((evaluation.durationMs + performance.now() - started) * 100) / 100
+  if (probability === null) return { ...evaluation, outcome: { result: 'no_decision' }, durationMs }
+  return { ...evaluation, outcome: { result: probability > QUESTION_ALLOW_ABOVE ? 'true' : 'false' }, probability, durationMs }
 }
 
 async function evaluateRule(
@@ -195,6 +255,8 @@ export interface RuleDraft {
   description: string
   patterns: string[]
   code: string
+  /** A yes/no question the decision model must also answer yes (allow rules only). */
+  question?: string
   tests: RuleTestCase[]
 }
 
@@ -314,6 +376,8 @@ export async function validateRuleDraft(
   if (draft.patterns.length === 0) errors.push('At least one pattern is required.')
   if (draft.patterns.length > 50) errors.push('At most 50 patterns are allowed.')
   if (draft.code.length > 20_000) errors.push('Rule code must be under 20,000 characters.')
+  // A require rule runs on requests nobody waits on; a decision call there would add seconds to each one.
+  if (draft.question !== undefined && draft.effect !== 'allow') errors.push('Only an allow rule can have a question.')
   if (draft.tests.length === 0) errors.push('At least one test case is required.')
   if (draft.tests.length > 100) errors.push('At most 100 test cases are allowed.')
   if (!draft.tests.some((t) => t.expect === true)) errors.push('Include at least one test that is fine without review (expect: true).')

@@ -1,7 +1,7 @@
 /**
  * Proxy rules end to end through the real API proxy and agent rule routes,
  * on a migrated in-memory database. Only the upstream call, the LLM
- * restatement and the session plumbing are stubbed.
+ * restatement, the decision model and the session plumbing are stubbed.
  */
 import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -39,6 +39,14 @@ vi.mock('@shared/lib/account-providers', () => ({
       return new Response(JSON.stringify({ ok: true }), { status: 200 })
     },
   }),
+}))
+let yesProbability = 0
+const decisionCalls: Array<{ state: unknown; questions: unknown }> = []
+vi.mock('@shared/lib/decision/decide', () => ({
+  decide: async (request: { state: unknown; questions: unknown }) => {
+    decisionCalls.push(request)
+    return { source: 'decision-model', answers: { allow: { type: 'yesno', probability: yesProbability } } }
+  },
 }))
 const restated = {
   name: 'Sends to @acme.com only',
@@ -128,6 +136,7 @@ beforeEach(async () => {
   invalidateRuleCache()
   vi.mocked(logAuditEvent).mockClear()
   upstreamCalls.length = 0
+  decisionCalls.length = 0
   userInputRequestManager.reset()
   const now = new Date()
   testDb.insert(schema.connectedAccounts).values({
@@ -371,6 +380,39 @@ describe('agent rule tools', () => {
 
     // The new rule now lets the agent's internal sends through.
     expect((await proxySend('agent-a', 'To: a@acme.com\r\n\r\n')).status).toBe(200)
+  })
+
+  it('asks the decision model about a rule with a question, and allows only on a yes', async () => {
+    const question = 'Is this email a reply to a customer support request?'
+    const pending = propose('agent-a', 'create', { ...draft, question })
+    const review = await waitForReview('agent-a')
+    expect((review.payload as { ruleProposal: { question?: string } }).ruleProposal.question).toBe(question)
+    await agentRegistry.get('agent-a').inputs.reviews.submit(review.id, 'allow')
+    expect((await pending).status).toBe(200)
+    const [saved] = await listRules({ kind: 'api', targetId: 'acct-gmail' })
+    expect(saved.version.question).toBe(question)
+
+    yesProbability = 0.9
+    expect((await proxySend('agent-a', 'To: a@acme.com\r\n\r\nhi')).status).toBe(200)
+    expect(decisionCalls).toHaveLength(1)
+    expect(decisionCalls[0].questions).toEqual({ allow: { type: 'yesno', instructions: question } })
+    const allowed = auditRows().at(-1)
+    expect(allowed?.policyDecision).toBe('allowed_by_rule')
+    expect(JSON.parse(allowed?.ruleOutcomes ?? '[]')).toMatchObject([{ result: 'true', probability: 0.9 }])
+
+    // The code fails for an external send, so the model is not asked.
+    yesProbability = 0.2
+    const external = proxySend('agent-a', 'To: a@evil.com\r\n\r\nhi')
+    await agentRegistry.get('agent-a').inputs.reviews.submit((await waitForReview('agent-a')).id, 'deny')
+    expect((await external).status).toBe(403)
+    expect(decisionCalls).toHaveLength(1)
+
+    const held = proxySend('agent-a', 'To: a@acme.com\r\n\r\nhi')
+    const card = await waitForReview('agent-a')
+    expect((card.payload as { ruleOutcomes?: Array<{ result: string }> }).ruleOutcomes?.[0]).toMatchObject({ result: 'false' })
+    await agentRegistry.get('agent-a').inputs.reviews.submit(card.id, 'deny')
+    expect((await held).status).toBe(403)
+    expect(JSON.parse(auditRows().at(-1)?.ruleOutcomes ?? '[]')).toMatchObject([{ result: 'false', probability: 0.2 }])
   })
 
   it('raises the card in the calling session, so a chat on it gets the card', async () => {

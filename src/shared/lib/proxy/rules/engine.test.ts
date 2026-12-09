@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { globMatches, hasDotSegment, matchesAnyApiPattern, matchesToolPattern, parseApiPattern } from './patterns'
-import { evaluateRules, toolSchemaHash, validateRuleDraft, type ActiveRule, type RuleDraft } from './engine'
+import {
+  evaluateRules,
+  MAX_QUESTION_INPUT_CHARS,
+  MAX_QUESTIONS_PER_REQUEST,
+  toolSchemaHash,
+  validateRuleDraft,
+  type ActiveRule,
+  type RuleDraft,
+} from './engine'
 import { buildApiRuleInput, buildMcpRuleInput } from './input'
 
 describe('API patterns', () => {
@@ -175,7 +183,7 @@ describe('validateRuleDraft', () => {
 describe('evaluateRules', () => {
   const rule = (overrides: Partial<ActiveRule>): ActiveRule => ({
     ruleId: 'r1', versionId: 'v1', version: 1, kind: 'api', effect: 'allow', name: 'Internal-only sends', restatement: 'internal only',
-    patterns: gmailDraft.patterns, code: INTERNAL_ONLY, toolSchemaHash: null, ...overrides,
+    patterns: gmailDraft.patterns, code: INTERNAL_ONLY, question: null, toolSchemaHash: null, ...overrides,
   })
 
   function sendInput(message: string) {
@@ -244,6 +252,85 @@ describe('evaluateRules', () => {
     const requireRule = { ...mcpRule, effect: 'require' as const }
     expect((await evaluateRules([requireRule], input, 'allow', { currentToolSchemaHash: () => 'new' })).heldBy?.outcome)
       .toEqual({ result: 'schema_changed' })
+  })
+
+  describe('question rules', () => {
+    const QUESTION = 'Is this email a reply to a customer support request?'
+    const internal = () => sendInput('To: a@acme.com\r\n\r\n')
+
+    function asker(probability: number | null) {
+      const calls: Array<{ question: string; inputJson: string }> = []
+      const askQuestion = async (question: string, inputJson: string) => {
+        calls.push({ question, inputJson })
+        return probability
+      }
+      return { calls, askQuestion }
+    }
+
+    it('allows when the code passes and the model answers yes above 0.5', async () => {
+      const yes = asker(0.51)
+      const allowed = await evaluateRules([rule({ question: QUESTION })], internal(), 'review', yes)
+      expect(allowed.decision).toBe('allow')
+      expect(allowed.allowedBy).toMatchObject({ ruleId: 'r1', outcome: { result: 'true' }, probability: 0.51 })
+      expect(yes.calls).toHaveLength(1)
+      expect(yes.calls[0].question).toBe(QUESTION)
+      expect(JSON.parse(yes.calls[0].inputJson)).toMatchObject({ method: 'POST', path: '/gmail/v1/users/me/messages/send' })
+
+      const undecided = await evaluateRules([rule({ question: QUESTION })], internal(), 'review', asker(0.5))
+      expect(undecided.decision).toBe('review')
+      expect(undecided.evaluations).toMatchObject([{ ruleId: 'r1', outcome: { result: 'false' }, probability: 0.5 }])
+    })
+
+    it('does not ask when the code fails', async () => {
+      const yes = asker(0.99)
+      const result = await evaluateRules([rule({ question: QUESTION })], sendInput('To: a@evil.com\r\n\r\n'), 'review', yes)
+      expect(result.decision).toBe('review')
+      expect(result.evaluations.map((e) => e.outcome.result)).toEqual(['false'])
+      expect(yes.calls).toEqual([])
+    })
+
+    it('sends the request to review when the model gives no answer or nothing can ask it', async () => {
+      const refused = await evaluateRules([rule({ question: QUESTION })], internal(), 'review', asker(null))
+      expect(refused.decision).toBe('review')
+      expect(refused.evaluations.map((e) => e.outcome)).toEqual([{ result: 'no_decision' }])
+      expect(refused.evaluations[0].probability).toBeUndefined()
+
+      const noAsker = await evaluateRules([rule({ question: QUESTION })], internal(), 'review')
+      expect(noAsker.decision).toBe('review')
+      expect(noAsker.evaluations.map((e) => e.outcome)).toEqual([{ result: 'no_decision' }])
+    })
+
+    it('asks only after every code-only allow rule, so a rule that allows needs no decision call', async () => {
+      const yes = asker(0.99)
+      const rules = [rule({ question: QUESTION }), rule({ ruleId: 'plain', versionId: 'vp', code: '() => true' })]
+      const result = await evaluateRules(rules, internal(), 'review', yes)
+      expect(result.allowedBy?.ruleId).toBe('plain')
+      expect(yes.calls).toEqual([])
+    })
+
+    it('makes a bounded number of decision calls per request', async () => {
+      const no = asker(0.1)
+      const rules = Array.from({ length: MAX_QUESTIONS_PER_REQUEST + 1 }, (_, i) => rule({ ruleId: `q${i}`, versionId: `v${i}`, question: QUESTION }))
+      const result = await evaluateRules(rules, internal(), 'review', no)
+      expect(result.decision).toBe('review')
+      expect(no.calls).toHaveLength(MAX_QUESTIONS_PER_REQUEST)
+      expect(result.evaluations.at(-1)).toMatchObject({ ruleId: `q${MAX_QUESTIONS_PER_REQUEST}`, outcome: { result: 'no_decision' } })
+    })
+
+    it('does not ask about a request too long for the model to see whole', async () => {
+      const yes = asker(0.99)
+      const long = sendInput(`To: a@acme.com\r\n\r\n${'x'.repeat(MAX_QUESTION_INPUT_CHARS)}`)
+      const result = await evaluateRules([rule({ question: QUESTION })], long, 'review', yes)
+      expect(result.decision).toBe('review')
+      expect(result.evaluations.map((e) => e.outcome)).toEqual([{ result: 'no_decision' }])
+      expect(yes.calls).toEqual([])
+    })
+
+    it('rejects a question on a require rule', async () => {
+      const report = await validateRuleDraft({ ...gmailDraft, effect: 'require', question: QUESTION }, { toolkit: 'gmail' })
+      expect(report.errors).toContain('Only an allow rule can have a question.')
+      expect((await validateRuleDraft({ ...gmailDraft, question: QUESTION }, { toolkit: 'gmail' })).ok).toBe(true)
+    })
   })
 
   it('runs allow rules only when the policy reviews, and require rules either way', async () => {
