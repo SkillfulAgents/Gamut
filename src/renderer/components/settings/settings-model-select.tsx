@@ -21,7 +21,7 @@ import type { ModelDefinition } from '@shared/lib/llm-provider'
 
 interface SettingsModelSelectProps extends Omit<ModelPickerPopoverProps, 'catalog' | 'onPick' | 'webProvider' | 'header' | 'connection' | 'emptyLabel' | 'modelLock' | 'auto' | 'autoTierModels'> {
   agentSlug?: string
-  /** Offer Auto: for the defaults Agent Home starts from, with the experiment on. Otherwise a saved Auto shows as the model it runs on. */
+  /** Offer Auto: for the defaults new chats start from, with the experiment on. Otherwise a saved Auto shows as the model it runs on. */
   offerAuto?: boolean
   llmProviderId?: string | null
   globalOnly?: boolean

@@ -91,12 +91,14 @@ export function useAutoModelTier({ agentSlug, message, attachments, enabled }: U
   })
 
   // The last answer stays while newer text is judged, so the picker does not flicker between pauses.
-  const [tier, setTier] = useState<AutoModelTier | null>(null)
+  // Not across agents: the same words can be one agent's routine and another's new ground.
+  const [last, setLast] = useState<{ agentSlug: string; tier: AutoModelTier | null } | null>(null)
   const answered = asking && isFetched && !isFetching
   useEffect(() => {
-    if (!ready) setTier(null)
-    else if (answered) setTier(data ?? null)
-  }, [ready, answered, data])
+    if (!ready) setLast(null)
+    else if (answered) setLast({ agentSlug, tier: data ?? null })
+  }, [ready, answered, data, agentSlug])
+  const tier = ready && last?.agentSlug === agentSlug ? last.tier : null
 
   const [sending, setSending] = useState(false)
   const latest = useRef({ agentSlug, attachments })
@@ -119,5 +121,5 @@ export function useAutoModelTier({ agentSlug, message, attachments, enabled }: U
     }
   }, [queryClient])
 
-  return { tier: ready ? tier : null, deciding: sending || (asking && isFetching), decide }
+  return { tier, deciding: sending || (asking && isFetching), decide }
 }

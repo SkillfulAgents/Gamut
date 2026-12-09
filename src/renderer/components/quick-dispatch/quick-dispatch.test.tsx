@@ -14,6 +14,12 @@ const state = vi.hoisted(() => ({
   speed: 'normal',
   glass: false,
   computerUse: true,
+  experimentOn: false,
+  refreshUserSettings: vi.fn(),
+  auto: undefined as Record<string, unknown> | undefined,
+  judge: { tier: null as string | null, deciding: false, decide: async () => null },
+  judged: null as { agentSlug: string; attachments: string[] } | null,
+  modelOptions: null as Record<string, unknown> | null,
 }))
 
 const composerMock = vi.hoisted(() => ({
@@ -43,6 +49,7 @@ const composerMock = vi.hoisted(() => ({
   },
   mountDialog: { open: false, onChoice: vi.fn(), folderName: undefined },
   dragHandlers: { onDrop: vi.fn() },
+  potentialSecrets: [],
 }))
 
 const createSessionMock = vi.hoisted(() => ({
@@ -53,7 +60,14 @@ const createSessionMock = vi.hoisted(() => ({
 // Captures the options QuickDispatch passes to useMessageComposer.
 const composerOptionsSpy = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
 
-vi.mock('@renderer/hooks/use-auto-model-tier', () => ({ useAutoModelTier: () => ({ tier: null, deciding: false, decide: async () => null }) }))
+vi.mock('@renderer/hooks/use-auto-model-tier', () => ({
+  useAutoModelTier: (args: { agentSlug: string; attachments: string[] }) => {
+    state.judged = args
+    return state.judge
+  },
+}))
+vi.mock('@renderer/hooks/use-experiment', () => ({ useExperiment: (id: string) => id === 'auto-model' && state.experimentOn }))
+vi.mock('@renderer/hooks/use-user-settings', () => ({ useRefreshUserSettings: () => state.refreshUserSettings }))
 vi.mock('@renderer/hooks/use-agents', () => ({ useAgents: () => ({ data: state.agents }) }))
 vi.mock('./launcher-glass', () => ({ launcherHasGlass: () => state.glass }))
 vi.mock('@renderer/lib/capabilities', () => ({ offersLauncherComputerUse: () => state.computerUse }))
@@ -72,8 +86,9 @@ vi.mock('@renderer/hooks/use-voice-input', () => ({
   useVoiceInput: () => ({}),
 }))
 vi.mock('@renderer/components/messages/composer-options', () => ({
-  useComposerOptions: () => ({
+  useComposerOptions: (options: Record<string, unknown>) => (state.modelOptions = options) && ({
     model: 'sonnet',
+    auto: state.auto,
     effort: 'high',
     speed: state.speed,
     catalog: [{ family: 'sonnet', isLatest: true, label: 'Sonnet', icon: 'sonnet', supportedEfforts: ['low', 'high'] }],
@@ -156,6 +171,9 @@ beforeEach(() => {
   state.agents = [{ slug: 'a1', name: 'Agent One', lastActivityAt: '2024-01-01T00:00:00Z' }]
   state.speed = 'normal'
   state.computerUse = true
+  state.experimentOn = false
+  state.auto = undefined
+  state.judge = { tier: null, deciding: false, decide: async () => null }
   composerMock.message = ''
   composerMock.attachments = []
   // Attaching shows the chip on the next render, as the real composer does.
@@ -396,6 +414,17 @@ describe('computer-use toggle', () => {
     expect(args.message).toContain(`"${SCREENSHOT}" is their screen`)
   })
 
+  it('leaves its own screenshot out of what Auto judges, and keeps the files the person attached', async () => {
+    installElectronAPI()
+    composerMock.attachments = [{ type: 'file', id: 'mine', file: new File(['x'], 'contract.pdf') }]
+    const view = render(<QuickDispatch />)
+    fireEvent.click(screen.getByTestId('quick-dispatch-computer-use'))
+    await waitFor(() => expect(composerMock.addFiles).toHaveBeenCalled())
+    view.rerender(<QuickDispatch />)
+    await waitFor(() => expect(screen.getAllByTestId('attachment-preview')).toHaveLength(2))
+    expect(state.judged?.attachments).toEqual(['contract.pdf'])
+  })
+
   it('turned off again, removes its screenshot and starts an ordinary session', async () => {
     await renderAndTurnOn()
 
@@ -497,5 +526,52 @@ describe('cloud workspace marking', () => {
     } finally {
       state.glass = false
     }
+  })
+})
+
+describe('Auto model', () => {
+  const auto = { offered: true, ready: true, fallback: 'balanced', selected: true, tier: null as string | null, setTier: vi.fn() }
+  const trigger = () => screen.getByTestId('composer-options-trigger')
+
+  it('is offered with the experiment on', () => {
+    installElectronAPI()
+    const { unmount } = render(<QuickDispatch />)
+    expect(state.modelOptions).toMatchObject({ allowAuto: false })
+    unmount()
+    state.experimentOn = true
+    render(<QuickDispatch />)
+    expect(state.modelOptions).toMatchObject({ allowAuto: true })
+  })
+
+  it('reads Auto under the running outline, then the model under the tag', () => {
+    installElectronAPI()
+    state.auto = auto
+    state.judge = { ...state.judge, deciding: true }
+    const view = render(<QuickDispatch />)
+    expect(trigger()).toHaveTextContent('Auto · High')
+    expect(screen.getByTestId('deciding-outline')).toHaveAttribute('data-active', 'true')
+    expect(screen.queryByTestId('composer-model-auto-selected')).not.toBeInTheDocument()
+
+    state.auto = { ...auto, tier: 'balanced' }
+    state.judge = { ...state.judge, deciding: false }
+    view.rerender(<QuickDispatch />)
+    expect(trigger()).toHaveTextContent('Sonnet · High')
+    expect(screen.getByTestId('composer-model-auto-selected')).toHaveTextContent('Auto selected')
+  })
+
+  it('shows neither over a model picked by hand', () => {
+    installElectronAPI()
+    state.auto = { ...auto, selected: false, tier: 'balanced' }
+    render(<QuickDispatch />)
+    expect(trigger()).toHaveTextContent('Sonnet · High')
+    expect(screen.queryByTestId('composer-model-auto-selected')).not.toBeInTheDocument()
+  })
+
+  it('learns of an experiment switched in the main window when it is shown again', () => {
+    const listeners = installElectronAPI()
+    render(<QuickDispatch />)
+    expect(state.refreshUserSettings).not.toHaveBeenCalled()
+    act(() => listeners.shown())
+    expect(state.refreshUserSettings).toHaveBeenCalledOnce()
   })
 })

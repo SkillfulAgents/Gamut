@@ -609,7 +609,7 @@ async function runnableDefaultForConnection(row: ConnectionRow, purpose: 'agent'
 
 // A run needs a model, and a session keeps the one it started on: what saved
 // "Auto" becomes the model it stands for here, its connection's fallback tier.
-// Agent Home picks by the message before it sends, so it never gets this far.
+// A composer that offers Auto picks by the message before it sends, so it never gets this far.
 function runnableSelection(resolved: ResolvedConnection): RunSelection {
   return resolved.model === AUTO_MODEL ? { ...resolved, model: resolved.wireModel, viaAuto: true } : resolved
 }

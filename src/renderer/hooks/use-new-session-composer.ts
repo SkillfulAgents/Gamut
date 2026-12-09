@@ -141,7 +141,8 @@ export function useNewSessionComposer({
   const autoTier = useAutoModelTier({
     agentSlug,
     message: composer.message,
-    attachments: [...composer.attachments, ...(references ?? [])].map(attachmentName),
+    // Not the launcher's own screenshot: it comes with every computer-use task and says nothing about this one.
+    attachments: [...composer.attachments, ...(references ?? [])].map(attachmentName).filter((name) => name !== computerUse?.screenshotName),
     // Text that may hold a password waits for the person to say what to do with it.
     enabled: !!options.auto?.selected && options.auto.ready && composer.potentialSecrets.length === 0,
   })

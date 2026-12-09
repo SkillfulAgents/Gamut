@@ -25,6 +25,6 @@ export const EXPERIMENTS = [
   {
     id: 'auto-model',
     name: 'Auto model',
-    description: 'Adds Auto to the model picker: on an agent\'s home page, the model for a new chat is picked from what you type. Set the models it picks from in Settings → Model Providers. What you type is sent to your decision model before you send it.',
+    description: 'Adds Auto to the model picker: on an agent\'s home page and in quick dispatch, the model for a new chat is picked from what you type. Set the models it picks from in Settings → Model Providers. What you type is sent to your decision model before you send it.',
   },
 ] as const satisfies readonly ExperimentDefinition[]

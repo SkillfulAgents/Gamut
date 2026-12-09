@@ -21,6 +21,7 @@ export const MODEL_CATALOG_STALE_TIME = 5 * 60 * 1000
 /** The settings the models response is built from. */
 const MODEL_CATALOG_SETTINGS = [
   'apiKeys',
+  'decision',
   'enableToolSearch',
   'llmProvider',
   'modelCatalog',

@@ -335,6 +335,7 @@ describe('useModelSettings', () => {
       { llmProvider: 'openrouter' as const },
       { apiKeys: { anthropicApiKey: 'key' } },
       { modelPricing: {} },
+      { decision: { provider: 'openai' as const } },
       { enableToolSearch: false },
       { webProvider: 'exa' as const },
     ])('reads the catalog again after a settings save that changes it: %j', async (patch) => {

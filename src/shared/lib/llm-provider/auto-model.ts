@@ -6,9 +6,10 @@ import type { LlmProviderId } from './provider-types'
  * "Auto": a connection's model is picked from what the first message asks for.
  *
  * A saved selection (an agent's default, the app default, an unsent pick) can
- * name this in place of a model. It never runs: Agent Home turns it into one of
- * the connection's three models before it sends, and everything else that
- * starts a session (a schedule, a chat, another agent) gets the fallback one.
+ * name this in place of a model. It never runs: Agent Home and quick dispatch
+ * turn it into one of the connection's three models before they send, and
+ * everything else that starts a session (a schedule, a chat, another agent)
+ * gets the fallback one.
  * The prefix keeps it apart from a custom model called "auto".
  */
 export const AUTO_MODEL = 'gamut:auto'

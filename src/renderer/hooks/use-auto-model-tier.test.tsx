@@ -63,6 +63,18 @@ describe('judging a message as it is written', () => {
     expect(result.current.tier).toBeNull()
   })
 
+  it('judges the text again for another agent, without showing the last one’s answer', async () => {
+    const { result, type } = mount({ message: 'run the weekly report' })
+    await wait(600)
+    expect(result.current.tier).toBe('strongest')
+    api.fetch.mockResolvedValue(answer('fast'))
+    type('run the weekly report', { agentSlug: 'finance' })
+    expect(result.current.tier).toBeNull()
+    await wait(600)
+    expect(api.fetch.mock.calls.map(([url]) => url)).toEqual(['/api/agents/sales/suggest-model-tier', '/api/agents/finance/suggest-model-tier'])
+    expect(result.current.tier).toBe('fast')
+  })
+
   it('says nothing about a word or two, and nothing at all while it is off', async () => {
     const { result, type } = mount({ message: 'hello there' })
     await wait(1000)

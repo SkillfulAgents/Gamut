@@ -11,6 +11,7 @@ import { EFFORT_LABELS, EffortSection, useEffortClamp } from './effort-slider'
 import { SPEED_LABELS, SpeedSection, availableSpeeds, useSpeedClamp } from './speed-section'
 import { ModelTooltip } from './model-tooltip'
 import { AUTO_MODEL } from '@shared/lib/llm-provider/auto-model'
+import { autoModelLabel } from './auto-model-label'
 import { AutoSelected } from '@renderer/components/ui/auto-selected'
 import { cn } from '@shared/lib/utils/cn'
 
@@ -56,9 +57,7 @@ function ComposerOptionsPopoverImpl({ state, disabled, includeEffort = true, foo
   // than "· undefined".
   const speedLabel: string | undefined = SPEED_LABELS[speed]
   const speedSuffix = speed !== 'normal' && speedLabel ? ` · ${speedLabel}` : ''
-  // Auto names the model once it has picked one; the tag says who picked it.
-  const autoPicked = !!auto?.selected && auto.tier !== null
-  const selectedModelLabel = auto?.selected && !autoPicked ? 'Auto' : selectedModel?.label
+  const { label: selectedModelLabel, picked: autoPicked } = autoModelLabel(auto, selectedModel?.label)
   const triggerAriaLabel = includeEffort
     ? (selectedModelLabel ? `${selectedModelLabel} · ${effortLabel}${speedSuffix}` : `${effortLabel}${speedSuffix}`)
     : (selectedModelLabel ?? 'Model')
@@ -151,7 +150,7 @@ function ComposerOptionsPopoverImpl({ state, disabled, includeEffort = true, foo
     <AutoSelected
       deciding={auto.selected && !!auto.deciding}
       selected={autoPicked}
-      className="min-w-0"
+      className={cn('min-w-0', size === 'sm' && '[--deciding-outline-radius:5.1px]')}
       // Higher on the short trigger, clear of its label. Nothing to sit on once the trigger is down to its icon.
       tagClassName={cn('[@container(max-width:160px)]:hidden', size === 'sm' && '-top-[11px]')}
       tagTestId="composer-model-auto-selected"
