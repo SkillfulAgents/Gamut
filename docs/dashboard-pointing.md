@@ -19,6 +19,7 @@ size and the page reflows.
 | `selector` on a described element | page → app | A name that finds the element again: from the nearest ancestor with a plain, unique `id` or `data-testid` (or `body`), down `:nth-child` steps |
 | `locate` request / result | app → page → app | Where a list of anchors are now: a box and `inView` per anchor found, and the page's URL |
 | `layout-changed` | page → app | Scroll, resize or DOM change, at most ten a second, and only after the app's host-features message says `anchors: true` |
+| `pointer-down` | page → app | Someone pressed inside the page; says nothing about where. Same condition. A card the app has open over the dashboard closes on it |
 
 Every message is a Zod schema and is validated on receipt. The page answers only its trusted
 parent, as before. The app says `anchors: true` only while it has something to draw, so a page
@@ -121,7 +122,9 @@ nothing finished is on screen (its element is on another page of the dashboard, 
 not found), or while the person reads it: a change's card open, the pointer on a finished
 outline's tag, or a done request's card on screen. Each time they start, what is easing out is
 drawn anew, so the fade and the removal start together. They run whether or not the tab is in
-front. A change's card closes on Escape, a click elsewhere, or a click into the dashboard.
+front. A card over the dashboard (a change's, a request's) closes on Escape or a press anywhere
+outside it, in the app or inside the dashboard, which the page reports (`pointer-down`). Leaving the
+window does not close it.
 
 How far a person has seen is kept per account in `dashboard_work_seen` (one row per person per
 dashboard: `seen_through`). The list carries it (`seenThrough`), the app hides finished rows at or

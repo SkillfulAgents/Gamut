@@ -34,6 +34,7 @@ export const DASHBOARD_CONTEXT_MENU_TYPE = 'gamut:dashboard-context-menu'
 export const DASHBOARD_LOCATE_REQUEST_TYPE = 'gamut:dashboard-locate-request'
 export const DASHBOARD_LOCATE_RESULT_TYPE = 'gamut:dashboard-locate-result'
 export const DASHBOARD_LAYOUT_CHANGED_TYPE = 'gamut:dashboard-layout-changed'
+export const DASHBOARD_POINTER_DOWN_TYPE = 'gamut:dashboard-pointer-down'
 
 /** Characters of a selector. A deeper element gets none, and so no anchor. */
 export const DASHBOARD_SELECTOR_MAX = 600
@@ -150,6 +151,14 @@ export const dashboardLocateResultSchema = z.object({
 export type DashboardLocateResult = z.infer<typeof dashboardLocateResultSchema>
 
 export const dashboardLayoutChangedSchema = z.object({ type: z.literal(DASHBOARD_LAYOUT_CHANGED_TYPE) })
+
+/**
+ * Someone pressed inside the dashboard. The app cannot see that itself (the
+ * frame is another document, and in the desktop app another origin), and a
+ * card it has open over the dashboard closes on a press anywhere else. It says
+ * only that it happened: where, and on what, stays the page's business.
+ */
+export const dashboardPointerDownSchema = z.object({ type: z.literal(DASHBOARD_POINTER_DOWN_TYPE) })
 
 /** The dashboard's own route: the URL past its mount. Two windows on the same route show the same page. */
 export function dashboardRoute(url: string, basePath?: string): string {

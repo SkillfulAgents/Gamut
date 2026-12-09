@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps, ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +10,7 @@ import type { DashboardRequestView } from '@shared/lib/dashboard-requests/schema
 const mocks = vi.hoisted(() => ({
   frame: { route: '/' as string | null, boxes: new Map<string, unknown>() },
   asked: [] as unknown[],
+  pressInDashboard: [] as Array<() => void>,
   stream: { isCompacting: false, apiRetry: null as null | { attempt: number }, isThinking: false },
   messages: undefined as unknown,
 }))
@@ -18,6 +19,10 @@ vi.mock('../comments/dashboard-frame', () => ({
   useDashboardAnchorBoxes: (_frame: unknown, anchors: unknown[]) => {
     mocks.asked = anchors
     return mocks.frame
+  },
+  // Someone pressing inside the dashboard: the test calls what the open cards are listening with.
+  useDashboardFramePointerDown: (_frame: unknown, watching: boolean, onPointerDown: () => void) => {
+    if (watching) mocks.pressInDashboard.push(onPointerDown)
   },
 }))
 vi.mock('@renderer/hooks/use-message-stream', () => ({ useMessageStream: () => mocks.stream }))
@@ -75,6 +80,7 @@ function show(requests: DashboardRequestView[], props: Partial<Props> = {}) {
 }
 
 beforeEach(() => {
+  mocks.pressInDashboard = []
   mocks.stream = { isCompacting: false, apiRetry: null, isThinking: false }
   mocks.messages = undefined
   locate({ 'anchor:r1': box({ x: 100, y: 200, width: 400, height: 100 }) })
@@ -288,7 +294,7 @@ describe('a request\'s card', () => {
   it.each([
     ['Escape', () => fireEvent.keyDown(document, { key: 'Escape' })],
     ['a click elsewhere', () => fireEvent.pointerDown(document.body)],
-    ['a click into the dashboard, seen as the window losing focus', () => fireEvent.blur(window)],
+    ['a press inside the dashboard, which the page reports', () => act(() => mocks.pressInDashboard.at(-1)?.())],
   ])('closes a change\'s card on %s, so it does not hold the outline by accident', (_name, leave) => {
     locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) })
     const onHold = vi.fn()
@@ -336,6 +342,33 @@ describe('a request\'s card', () => {
     locate({ 'anchor:r1': box({ x: 100, y: 200, width: 400, height: 100 }) })
     show([request({ status: 'approved', sessionId: 's1' })])
     expect(screen.getByTestId('dashboard-point-working')).toBeInTheDocument()
+  })
+
+  it('keeps a change\'s card open when the window loses focus: looking at another app is not letting go of it', () => {
+    locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    show([finishedMark()])
+    fireEvent.click(screen.getByTestId('dashboard-point-changed-tag'))
+    fireEvent.blur(window)
+    expect(screen.getByTestId('dashboard-point-changed-card')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['Escape', () => fireEvent.keyDown(document, { key: 'Escape' })],
+    ['a press elsewhere in the app', () => fireEvent.pointerDown(document.body)],
+    ['a press inside the dashboard', () => act(() => mocks.pressInDashboard.at(-1)?.())],
+  ])('closes a request\'s card on %s', (_name, leave) => {
+    locate({ 'anchor:r1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    const { onOpenRequest } = show([request()], { openRequestId: 'r1' })
+    leave()
+    expect(onOpenRequest).toHaveBeenCalledExactlyOnceWith(null)
+  })
+
+  it('does not close a request\'s card on a press in the card or on a pin, whose own click decides', () => {
+    locate({ 'anchor:r1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    const { onOpenRequest } = show([request()], { openRequestId: 'r1' })
+    fireEvent.pointerDown(screen.getByTestId('dashboard-request-card'))
+    fireEvent.pointerDown(screen.getByTestId('dashboard-request-pin'))
+    expect(onOpenRequest).not.toHaveBeenCalled()
   })
 
   it('does not ease out finished work that is being held', () => {

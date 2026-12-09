@@ -206,6 +206,9 @@ test.describe('dashboard comments', () => {
     expect(Math.abs(outlined.width - (card.width + 16))).toBeLessThan(2)
     await page.getByTestId('dashboard-point-changed-tag').click()
     await expect(page.getByTestId('dashboard-point-changed-card')).toContainText('EMEA is now shown in euros too.')
+    // A press inside the dashboard is a press elsewhere: the page tells the app, and the card closes.
+    await frame.locator('h1').click()
+    await expect(page.getByTestId('dashboard-point-changed-card')).toHaveCount(0)
 
     // The local switch hides the agent, and only for this browser.
     await page.getByTestId('dashboard-show-menu').click()

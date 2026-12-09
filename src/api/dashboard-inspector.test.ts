@@ -6,6 +6,7 @@ import {
   DASHBOARD_INSPECT_REQUEST_TYPE,
   DASHBOARD_INSPECT_RESULT_TYPE,
   DASHBOARD_LAYOUT_CHANGED_TYPE,
+  DASHBOARD_POINTER_DOWN_TYPE,
   DASHBOARD_LOCATE_REQUEST_TYPE,
   DASHBOARD_LOCATE_RESULT_TYPE,
   DASHBOARD_LOG_CAPACITY,
@@ -362,6 +363,23 @@ describe('dashboard inspector', () => {
       expect(web.posted).toHaveLength(0)
       locate(web, anchors, 'http://localhost:47891')
       expect(web.posted.at(-1)?.target).toBe('http://localhost:47891')
+    })
+
+    it('says that someone pressed in the page, and nothing about where, only to an app that draws at anchors', () => {
+      const h = harness({ userAgent: CHROME_UA })
+      h.fire('pointerdown', { clientX: 40, clientY: 50 })
+      expect(h.posted).toHaveLength(0)
+      h.fire('message', { source: h.parent, origin: 'https://evil.example', data: { type: DASHBOARD_HOST_FEATURES_TYPE, comments: false, anchors: true } })
+      h.fire('pointerdown', { clientX: 40, clientY: 50 })
+      expect(h.posted).toHaveLength(0)
+
+      h.fire('message', { source: h.parent, origin: 'http://localhost:47891', data: { type: DASHBOARD_HOST_FEATURES_TYPE, comments: false, anchors: true } })
+      h.fire('pointerdown', { clientX: 40, clientY: 50 })
+      expect(h.posted).toEqual([{ message: { type: DASHBOARD_POINTER_DOWN_TYPE }, target: 'http://localhost:47891' }])
+
+      h.fire('message', { source: h.parent, origin: 'http://localhost:47891', data: { type: DASHBOARD_HOST_FEATURES_TYPE, comments: false, anchors: false } })
+      h.fire('pointerdown', { clientX: 40, clientY: 50 })
+      expect(h.posted).toHaveLength(1)
     })
 
     it('says the layout changed only to an app that draws at anchors, and not more often than the interval', () => {

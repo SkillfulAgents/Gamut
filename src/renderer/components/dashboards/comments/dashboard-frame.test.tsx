@@ -6,9 +6,10 @@ import {
   DASHBOARD_LAYOUT_CHANGED_TYPE,
   DASHBOARD_LOCATE_REQUEST_TYPE,
   DASHBOARD_LOCATE_RESULT_TYPE,
+  DASHBOARD_POINTER_DOWN_TYPE,
   type DashboardLocateItem,
 } from '@shared/lib/dashboard-inspect-schema'
-import { useDashboardAnchorBoxes, useDashboardFrameComments } from './dashboard-frame'
+import { useDashboardAnchorBoxes, useDashboardFrameComments, useDashboardFramePointerDown } from './dashboard-frame'
 
 const ANCHORS: DashboardLocateItem[] = [{ key: 'a', selector: '#chart', fx: 0.5, fy: 0.5 }]
 const BASE = '/api/agents/a/artifacts/revenue/'
@@ -110,5 +111,22 @@ describe('useDashboardFrameComments', () => {
     posted.length = 0
     act(() => result.current.announce())
     expect(posted).toEqual([{ origin: 'http://localhost:3000', message: { type: DASHBOARD_HOST_FEATURES_TYPE, comments: true, anchors: true } }])
+  })
+})
+
+describe('useDashboardFramePointerDown', () => {
+  it('hears a press inside the frame only while watching, and only from the frame\'s own window', () => {
+    const onPointerDown = vi.fn()
+    const { rerender } = renderHook(({ watching }: { watching: boolean }) => useDashboardFramePointerDown(frameRef, watching, onPointerDown), { initialProps: { watching: false } })
+    fromFrame({ type: DASHBOARD_POINTER_DOWN_TYPE })
+    expect(onPointerDown).not.toHaveBeenCalled()
+
+    rerender({ watching: true })
+    fromFrame({ type: DASHBOARD_POINTER_DOWN_TYPE }, window)
+    fromFrame({ type: DASHBOARD_LAYOUT_CHANGED_TYPE })
+    fromFrame('gamut:dashboard-pointer-down')
+    expect(onPointerDown).not.toHaveBeenCalled()
+    fromFrame({ type: DASHBOARD_POINTER_DOWN_TYPE })
+    expect(onPointerDown).toHaveBeenCalledOnce()
   })
 })

@@ -11,6 +11,7 @@ import {
   dashboardContextMenuSchema,
   dashboardInspectResultSchema,
   dashboardLayoutChangedSchema,
+  dashboardPointerDownSchema,
   dashboardLocateResultSchema,
   dashboardRoute,
   type DashboardLocateItem,
@@ -180,4 +181,29 @@ export function useDashboardAnchorBoxes(
   }, [frameRef, anchorsKey, frameLoads])
 
   return state
+}
+
+/**
+ * Calls `onPointerDown` when someone presses inside the frame, while `watching`.
+ * The page says so (`gamut:dashboard-pointer-down`) to an app that draws at
+ * anchors; a page with no inspector never does, and then nothing is heard.
+ */
+export function useDashboardFramePointerDown(
+  frameRef: RefObject<HTMLIFrameElement | null>,
+  watching: boolean,
+  onPointerDown: () => void,
+): void {
+  const latest = useRef(onPointerDown)
+  latest.current = onPointerDown
+  useEffect(() => {
+    if (!watching) return
+    const onMessage = (event: MessageEvent) => {
+      const frame = frameRef.current
+      // The window, not the origin: every dashboard shares the API's.
+      if (!frame?.contentWindow || event.source !== frame.contentWindow) return
+      if (dashboardPointerDownSchema.safeParse(event.data).success) latest.current()
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [frameRef, watching])
 }

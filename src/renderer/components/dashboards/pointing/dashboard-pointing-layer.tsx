@@ -16,7 +16,7 @@ import { RequestItemShell } from '@shared/lib/tools/requests/request-item-shell'
 import type { ApiAgent } from '@shared/lib/types/api'
 import { cn } from '@shared/lib/utils/cn'
 import { deriveTaskList } from '@shared/lib/utils/derive-task-list'
-import { useDashboardAnchorBoxes } from '../comments/dashboard-frame'
+import { useDashboardAnchorBoxes, useDashboardFramePointerDown } from '../comments/dashboard-frame'
 import { anchorLabel } from './anchor'
 import { dashboardWorkFinishedAt } from './use-seen-dashboard-work'
 import './dashboard-pointing.css'
@@ -166,6 +166,42 @@ function AgentAtWork({ agent, agentSlug, routeAgentSlug, sessionId, at, besidePi
   )
 }
 
+/**
+ * A card over the dashboard closes as a popover does: on Escape, and on a
+ * press anywhere that is not `inside` it, in the app or in the dashboard
+ * itself (which the page reports; the app cannot see into the frame). Leaving
+ * the window does not close it.
+ */
+function useCloseOnPressElsewhere(
+  open: boolean,
+  frameRef: RefObject<HTMLIFrameElement | null>,
+  inside: (target: Node) => boolean,
+  close: () => void,
+): void {
+  const latest = useRef({ inside, close })
+  latest.current = { inside, close }
+  useDashboardFramePointerDown(frameRef, open, () => latest.current.close())
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Node) || !latest.current.inside(event.target)) latest.current.close()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      // A menu or popover opened from the card takes its own Escape first.
+      if (event.key === 'Escape' && !document.querySelector(FLOATING_OVER_CARD)) latest.current.close()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+}
+
+/** What a card's own controls open outside it (the decline reason's popover): part of the card for this purpose. */
+const FLOATING_OVER_CARD = '[data-radix-popper-content-wrapper]'
+
 /** The holder that is not an outline: a done request's open card. */
 const OPEN_CARD = 'open-card'
 
@@ -178,7 +214,8 @@ function leavingKey(request: DashboardRequestView, showing: number): string {
 }
 
 /** The outline on what the agent says it changed, with its one line on a click. */
-function ChangedMark({ agent, routeAgentSlug, request, box, holding, onHold }: {
+function ChangedMark({ frameRef, agent, routeAgentSlug, request, box, holding, onHold }: {
+  frameRef: RefObject<HTMLIFrameElement | null>
   agent: Agent | undefined
   routeAgentSlug: string
   request: DashboardRequestView & { changed: NonNullable<DashboardRequestView['changed']> }
@@ -190,25 +227,8 @@ function ChangedMark({ agent, routeAgentSlug, request, box, holding, onHold }: {
   const [pointed, setPointed] = useState(false)
   const { changed, id } = request
   const rootRef = useRef<HTMLSpanElement>(null)
-  // An open card holds the outline on the dashboard, so it must not stay open
-  // by accident: a click elsewhere, Escape, or a click into the dashboard
-  // itself (which the app sees only as its window losing focus) closes it.
-  useEffect(() => {
-    if (!open) return
-    const close = () => setOpen(false)
-    const onPointerDown = (event: PointerEvent) => {
-      if (!(event.target instanceof Node) || !rootRef.current?.contains(event.target)) close()
-    }
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }
-    document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    window.addEventListener('blur', close)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('blur', close)
-    }
-  }, [open])
+  // An open card holds the outline on the dashboard, so it must not stay open by accident.
+  useCloseOnPressElsewhere(open, frameRef, (target) => !!rootRef.current?.contains(target), () => setOpen(false))
   // Finished, and its card is open or the pointer is on its tag: the person is reading it.
   const held = request.status === 'done' && (open || pointed)
   useEffect(() => {
@@ -440,6 +460,17 @@ export function DashboardPointingLayer({
   const open = pins.find((request) => request.id === openRequestId) ?? null
   const openAt = open ? placeOf(open) : null
 
+  // The request's card closes on a press elsewhere. Its own pin is not
+  // elsewhere: the pin's click closes it, and a press that closed it first
+  // would have that click open it again.
+  useCloseOnPressElsewhere(
+    !!open && !!openAt,
+    frameRef,
+    (target) => !!cardRef.current?.contains(target)
+      || (target instanceof Element && (!!target.closest('.dashboard-point-pin') || !!target.closest(FLOATING_OVER_CARD))),
+    () => onOpenRequest(null),
+  )
+
   // A done request's card holds only while it is really on screen: an open id
   // whose pin cannot be placed shows no card, and must not keep everything else.
   const readingDoneCard = !!open && !!openAt && open.status === 'done'
@@ -477,7 +508,7 @@ export function DashboardPointingLayer({
       {marks.map((request) => {
         const located = boxes.get(markKey(request.id))
         if (!located || !request.changed) return null
-        return <ChangedMark key={leavingKey(request, showing)} agent={agent} routeAgentSlug={routeAgentSlug} request={{ ...request, changed: request.changed }} box={located.rect} holding={holding} onHold={holdMark} />
+        return <ChangedMark key={leavingKey(request, showing)} frameRef={frameRef} agent={agent} routeAgentSlug={routeAgentSlug} request={{ ...request, changed: request.changed }} box={located.rect} holding={holding} onHold={holdMark} />
       })}
 
       {pins.map((request) => {

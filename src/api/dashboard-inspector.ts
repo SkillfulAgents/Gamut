@@ -5,6 +5,7 @@ import {
   DASHBOARD_INSPECT_RESULT_TYPE,
   DASHBOARD_LAYOUT_CHANGED_INTERVAL_MS,
   DASHBOARD_LAYOUT_CHANGED_TYPE,
+  DASHBOARD_POINTER_DOWN_TYPE,
   DASHBOARD_LOCATE_MAX,
   DASHBOARD_LOCATE_REQUEST_TYPE,
   DASHBOARD_LOCATE_RESULT_TYPE,
@@ -200,14 +201,23 @@ export function getDashboardInspectorJs(): string {
       if (layoutPending) { layoutPending = false; onLayoutChange(); }
     }, ${DASHBOARD_LAYOUT_CHANGED_INTERVAL_MS});
   }
+  // "Someone pressed in here": a card the app has open over the page closes, as it
+  // would on a press anywhere else. Nothing about where or on what.
+  function sayPointerDown() {
+    if (anchorOrigin === null || window.parent === window) return;
+    window.parent.postMessage({ type: ${JSON.stringify(DASHBOARD_POINTER_DOWN_TYPE)} }, target(anchorOrigin));
+  }
   function watchLayout(on) {
     window.removeEventListener("scroll", onLayoutChange, true);
     window.removeEventListener("resize", onLayoutChange);
+    window.removeEventListener("pointerdown", sayPointerDown, true);
     if (layoutObserver) { layoutObserver.disconnect(); layoutObserver = null; }
     if (!on) return;
     // Capturing: a scroll inside any scrolling element of the page moves anchors too.
     window.addEventListener("scroll", onLayoutChange, true);
     window.addEventListener("resize", onLayoutChange);
+    // Capturing: the page may stop the event before it would reach the window.
+    window.addEventListener("pointerdown", sayPointerDown, true);
     if (typeof MutationObserver === "function" && document.documentElement) {
       layoutObserver = new MutationObserver(onLayoutChange);
       layoutObserver.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
