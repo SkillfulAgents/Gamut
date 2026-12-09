@@ -31,6 +31,8 @@ import { useUser } from '@renderer/context/user-context'
 import { useModelSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { useLlmConnections, useConnectionMutation } from '@renderer/hooks/use-llm-connections'
 import { ProviderModelPickerPopover, SettingsModelSelect } from './settings-model-select'
+import { useExperiment } from '@renderer/hooks/use-experiment'
+import { AUTO_MODEL_TIERS, effectiveAutoModels, offersAutoModel, type AutoModelTier, type StoredAutoModels } from '@shared/lib/llm-provider/auto-model'
 import { ReconnectRequiredIcon } from './provider-select'
 import { CatalogEditor } from './model-catalog/catalog-editor'
 import { mergeCatalog } from '@shared/lib/llm-provider/catalog-merge'
@@ -100,6 +102,7 @@ export function LlmConnectionsTab() {
   const updateSettings = useUpdateSettings()
   const { user, isAdmin, isAuthMode } = useUser()
   const mutation = useConnectionMutation()
+  const autoModelEnabled = useExperiment('auto-model')
   // 'pick' shows the provider cards; picking one opens the editor for a new connection with that provider.
   const [editing, setEditing] = useState<ConnectionInfo | 'pick' | { provider: LlmProviderId } | null>(null)
   const [reconnecting, setReconnecting] = useState<ConnectionInfo | null>(null)
@@ -207,6 +210,7 @@ export function LlmConnectionsTab() {
                       model={data.defaultSelection?.model}
                       llmProviderId={data.defaultSelection?.llmProviderId}
                       globalOnly
+                      offerAuto={autoModelEnabled}
                       disabled={mutation.isPending}
                       includeEffort
                       effort={settings?.models?.agentEffort}
@@ -266,6 +270,13 @@ export function LlmConnectionsTab() {
     </div>
   )
 }
+/** The models Auto picks from, as the editor names them. */
+const AUTO_TIER_ROWS: { tier: AutoModelTier; label: string; help: string }[] = [
+  { tier: 'fast', label: 'Fast', help: 'Quick questions and tiny actions' },
+  { tier: 'balanced', label: 'Balanced', help: 'Everyday tasks and running skills' },
+  { tier: 'strongest', label: 'Strongest', help: 'Building, research and strategy' },
+]
+
 // Signs in again on the same connection, so defaults and agents that reference it keep working.
 function ReconnectConnection({ connection, onClose }: { connection: ConnectionInfo; onClose: () => void }) {
   const { mutate, isPending } = useConnectionMutation()
@@ -542,6 +553,16 @@ export function ConnectionEditor({
   const catalog = withGlobalModelPricing(mergeCatalog(catalogFor(provider), overrides), modelPricing)
   const [browserModel, setBrowserModel] = useState(existing?.browserModel ?? '')
   const [dashboardModel, setDashboardModel] = useState(existing?.dashboardModel ?? '')
+  // Only what the person changes here is saved over the provider's defaults.
+  const autoModelEnabled = useExperiment('auto-model')
+  const [autoEdits, setAutoEdits] = useState<StoredAutoModels>({})
+  const savedAuto = existing?.autoModels
+  const autoModels = effectiveAutoModels(provider, {
+    fast: autoEdits.fast ?? savedAuto?.fast ?? undefined,
+    balanced: autoEdits.balanced ?? savedAuto?.balanced ?? undefined,
+    strongest: autoEdits.strongest ?? savedAuto?.strongest ?? undefined,
+    fallback: autoEdits.fallback ?? savedAuto?.fallback,
+  }, catalog)
   const save = async (validate = false) => {
     if (!validate) {
       saveAttempt.current += 1
@@ -574,6 +595,9 @@ export function ConnectionEditor({
         modelOverrides: overrides,
         browserModel: browserModel || null,
         dashboardModel: dashboardModel || null,
+        ...(Object.keys(autoEdits).length > 0
+          ? { autoModels: { ...Object.fromEntries(AUTO_MODEL_TIERS.flatMap(tier => autoModels[tier] ? [[tier, autoModels[tier]]] : [])), fallback: autoModels.fallback } }
+          : {}),
       }
       if (validate) {
         const result = await mutation.mutateAsync({
@@ -767,6 +791,46 @@ export function ConnectionEditor({
           ))}
         </div>
       </div>
+      {autoModelEnabled && (
+        <div className="grid gap-2 text-sm">
+          Auto Model
+          <div className="overflow-hidden rounded-card border divide-y divide-border/50" data-testid="connection-auto-models">
+            {AUTO_TIER_ROWS.map(({ tier, label, help }) => (
+              <div key={tier} className="flex items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0 text-xs font-normal">
+                  {label}
+                  <div className="text-[11px] text-muted-foreground">{help}</div>
+                </div>
+                <ProviderModelPickerPopover
+                  connection={existing}
+                  catalog={catalog}
+                  model={autoModels[tier] ?? undefined}
+                  onPick={model => setAutoEdits(edits => ({ ...edits, [tier]: model }))}
+                />
+              </div>
+            ))}
+            <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <label htmlFor={`${formId}-autoFallback`} className="min-w-0 text-xs font-normal">
+                Fallback
+                <div className="text-[11px] text-muted-foreground">When Auto can&apos;t tell, and for schedules and other automations</div>
+              </label>
+              <Select value={autoModels.fallback} onValueChange={value => setAutoEdits(edits => ({ ...edits, fallback: value as AutoModelTier }))}>
+                <SelectTrigger id={`${formId}-autoFallback`} className="h-8 w-auto gap-1.5 text-xs" data-testid="connection-auto-fallback">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {AUTO_TIER_ROWS.map(({ tier, label }) => (
+                    <SelectItem key={tier} value={tier} disabled={!autoModels[tier]}>{label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          {!offersAutoModel({ autoModels, catalog }) && (
+            <span className="text-xs text-muted-foreground" data-testid="connection-auto-unavailable">Choose at least two different models to use Auto with this provider.</span>
+          )}
+        </div>
+      )}
       <Collapsible className="grid gap-2 text-sm" data-testid="connection-advanced">
         <CollapsibleTrigger
           data-testid="connection-advanced-trigger"

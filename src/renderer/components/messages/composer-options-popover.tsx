@@ -10,6 +10,8 @@ import { ModelFamilyList, findCatalogModel } from './model-family-list'
 import { EFFORT_LABELS, EffortSection, useEffortClamp } from './effort-slider'
 import { SPEED_LABELS, SpeedSection, availableSpeeds, useSpeedClamp } from './speed-section'
 import { ModelTooltip } from './model-tooltip'
+import { AUTO_MODEL } from '@shared/lib/llm-provider/auto-model'
+import { AutoSelected } from '@renderer/components/ui/auto-selected'
 import { cn } from '@shared/lib/utils/cn'
 
 interface ComposerOptionsPopoverProps {
@@ -26,7 +28,7 @@ interface ComposerOptionsPopoverProps {
 }
 
 function ComposerOptionsPopoverImpl({ state, disabled, includeEffort = true, footer, size = 'default', onUserChange }: ComposerOptionsPopoverProps) {
-  const { effort, setEffort, speed, setSpeed, model, setModel, catalog, defaultModel, webProvider } = state
+  const { effort, setEffort, speed, setSpeed, model, setModel, auto, catalog, defaultModel, webProvider } = state
 
   // Trigger display fallback for the brief window before useComposerOptions
   // seeds `model`. Order: resolve the selection against the catalog (exact id
@@ -54,12 +56,14 @@ function ComposerOptionsPopoverImpl({ state, disabled, includeEffort = true, foo
   // than "· undefined".
   const speedLabel: string | undefined = SPEED_LABELS[speed]
   const speedSuffix = speed !== 'normal' && speedLabel ? ` · ${speedLabel}` : ''
-  const selectedModelLabel = selectedModel?.label
+  // Auto names the model once it has picked one; the tag says who picked it.
+  const autoPicked = !!auto?.selected && auto.tier !== null
+  const selectedModelLabel = auto?.selected && !autoPicked ? 'Auto' : selectedModel?.label
   const triggerAriaLabel = includeEffort
     ? (selectedModelLabel ? `${selectedModelLabel} · ${effortLabel}${speedSuffix}` : `${effortLabel}${speedSuffix}`)
     : (selectedModelLabel ?? 'Model')
 
-  return (
+  const popover = (
     // Uncontrolled: nothing closes the popover programmatically anymore (picks
     // never dismiss), so Radix owns the open state.
     <Popover>
@@ -81,7 +85,7 @@ function ComposerOptionsPopoverImpl({ state, disabled, includeEffort = true, foo
               'min-w-0 gap-1.5 text-xs font-medium aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-background aria-disabled:hover:text-foreground [@container(max-width:160px)]:shrink-0 [@container(max-width:160px)]:px-0',
               size === 'sm' ? 'h-7 px-1.5 [@container(max-width:160px)]:w-7' : 'h-[34px] px-2 [@container(max-width:160px)]:w-[34px]',
             )}
-            aria-label={`${includeEffort ? 'Model and effort' : 'Model'}: ${triggerAriaLabel}. Click to change.`}
+            aria-label={`${includeEffort ? 'Model and effort' : 'Model'}: ${triggerAriaLabel}${autoPicked ? ', auto selected' : ''}. Click to change.`}
             data-testid="composer-options-trigger"
           >
             <Settings2 className="hidden h-3.5 w-3.5 [@container(max-width:160px)]:block" aria-hidden="true" />
@@ -119,6 +123,7 @@ function ComposerOptionsPopoverImpl({ state, disabled, includeEffort = true, foo
               onPick={(picked) => { onUserChange?.(); setModel(picked) }}
               webProvider={webProvider}
               modelLock={state.modelLock}
+              auto={auto?.offered ? { selected: auto.selected, ready: auto.ready, onPick: () => { onUserChange?.(); setModel(AUTO_MODEL) } } : undefined}
             />
             {includeEffort && <Separator className="my-2 bg-border/50" />}
           </>
@@ -139,6 +144,20 @@ function ComposerOptionsPopoverImpl({ state, disabled, includeEffort = true, foo
         {footer}
       </PopoverContent>
     </Popover>
+  )
+  // By the composer, not by the selected connection: a wrapper that came and went would close the open popover.
+  if (!auto) return popover
+  return (
+    <AutoSelected
+      deciding={auto.selected && !!auto.deciding}
+      selected={autoPicked}
+      className="min-w-0"
+      // Higher on the short trigger, clear of its label. Nothing to sit on once the trigger is down to its icon.
+      tagClassName={cn('[@container(max-width:160px)]:hidden', size === 'sm' && '-top-[11px]')}
+      tagTestId="composer-model-auto-selected"
+    >
+      {popover}
+    </AutoSelected>
   )
 }
 

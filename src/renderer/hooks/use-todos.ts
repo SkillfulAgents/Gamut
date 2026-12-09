@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
+import { wordCount } from '@renderer/lib/word-count'
 import { readHttpError } from '@renderer/lib/http-error'
 import { handleMutationError } from '@renderer/lib/query-client'
 import type {
@@ -80,9 +81,6 @@ export function useTodos() {
 const SUGGEST_DELAY_MS = 500
 /** About a full sentence: fewer words say too little to pick an agent. */
 const SUGGEST_MIN_WORDS = 4
-const WORDS = new Intl.Segmenter(undefined, { granularity: 'word' })
-
-const wordCount = (text: string) => [...WORDS.segment(text)].filter((segment) => segment.isWordLike).length
 
 /**
  * The agent the decision model clearly prefers for a todo being written, or

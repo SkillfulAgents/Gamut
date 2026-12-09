@@ -6,6 +6,7 @@ import { HomeExtras } from './home-extras'
 import { HomeCardLookContext } from './home-collapsible'
 
 // No provider locks a model here (model locks have their own tests).
+vi.mock('@renderer/hooks/use-experiment', () => ({ useExperiment: () => false }))
 vi.mock('@renderer/hooks/use-model-lock', () => ({ useModelLock: () => undefined }))
 
 const mocks = vi.hoisted(() => ({

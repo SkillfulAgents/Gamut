@@ -35,7 +35,7 @@ import {
 import { MOD, ShortcutTooltip } from './todo-shortcuts'
 import { AgentDropdown } from '@renderer/components/agents/agent-dropdown'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
-import { DecidingOutline } from './deciding-outline'
+import { AutoSelected } from '@renderer/components/ui/auto-selected'
 import { useTodoAgents } from './todo-shared'
 
 /** Which draft the dialog shows: a new one (not saved until there is something in it) or a saved one. */
@@ -810,23 +810,14 @@ function DraftForm({ initial, expanded, onToggleExpand, onClose, flushCloseRef }
               <span data-testid="todo-attach-needs-agent">{attachPicker}</span>
             </ShortcutTooltip>
           )}
-          <div className="relative inline-flex" aria-busy={suggestion.deciding}>
+          <AutoSelected deciding={suggestion.deciding} selected={autoSelected && !!agent} tagTestId="todo-agent-auto-selected">
             {agentLocked && !alreadyStarting ? (
               <ShortcutTooltip label={REMOVE_FILES_TO_CHANGE_AGENT}>
                 {/* A span keeps the tooltip working while the picker is disabled. */}
                 <span data-testid="todo-agent-locked">{agentPicker}</span>
               </ShortcutTooltip>
             ) : agentPicker}
-            <DecidingOutline active={suggestion.deciding} />
-            {autoSelected && agent && (
-              <span
-                className="pointer-events-none absolute -top-2 left-2 whitespace-nowrap rounded-full border bg-background px-1.5 text-[10px] leading-[14px] text-muted-foreground duration-200 animate-in fade-in motion-reduce:animate-none"
-                data-testid="todo-agent-auto-selected"
-              >
-                Auto selected
-              </span>
-            )}
-          </div>
+          </AutoSelected>
           {hasAgent && (
             <ComposerOptions
               state={composerOptions}

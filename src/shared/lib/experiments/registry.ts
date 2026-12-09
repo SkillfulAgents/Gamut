@@ -22,4 +22,9 @@ export const EXPERIMENTS = [
     name: 'Team Brain',
     description: 'Adds Team Brain to the sidebar: a shared wiki an agent builds from your Slack, Notion, Drive and more, mounted as a drive on the agents you choose. Set-up creates the Team Brain agent and its drive, then opens its first chat.',
   },
+  {
+    id: 'auto-model',
+    name: 'Auto model',
+    description: 'Adds Auto to the model picker: on an agent\'s home page, the model for a new chat is picked from what you type. Set the models it picks from in Settings → Model Providers. What you type is sent to your decision model before you send it.',
+  },
 ] as const satisfies readonly ExperimentDefinition[]

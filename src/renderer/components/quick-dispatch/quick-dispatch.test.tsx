@@ -53,6 +53,7 @@ const createSessionMock = vi.hoisted(() => ({
 // Captures the options QuickDispatch passes to useMessageComposer.
 const composerOptionsSpy = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }))
 
+vi.mock('@renderer/hooks/use-auto-model-tier', () => ({ useAutoModelTier: () => ({ tier: null, deciding: false, decide: async () => null }) }))
 vi.mock('@renderer/hooks/use-agents', () => ({ useAgents: () => ({ data: state.agents }) }))
 vi.mock('./launcher-glass', () => ({ launcherHasGlass: () => state.glass }))
 vi.mock('@renderer/lib/capabilities', () => ({ offersLauncherComputerUse: () => state.computerUse }))

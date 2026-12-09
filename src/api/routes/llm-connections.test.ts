@@ -60,6 +60,7 @@ import routes from './llm-connections'
 import llmRoutes from './llm'
 import { getConnection, saveConnection, resolveConnectionSelection } from '@shared/lib/llm-provider/connections'
 import { connectionRuntime } from '@shared/lib/llm-provider/connection-runtime'
+import { AUTO_MODEL } from '@shared/lib/llm-provider/auto-model'
 
 let database: TestDatabase
 const app = new Hono().route('/connections', routes).route('/llm', llmRoutes).route('/runtime-status', runtimeStatusRoutes)
@@ -648,5 +649,44 @@ describe('model server routes', () => {
     const refused = await request('/model-downloads', 'POST', { ...ollama(null), model: 'glm-5.3:cloud' })
     expect(refused.status).toBe(400)
     expect((await refused.json() as { error: string }).error).toContain('Cloud models')
+  })
+})
+
+describe('an Auto default, for clients that know only models (iOS, an older desktop)', () => {
+  const model = (id: string) => ({ id, label: id, supportedEfforts: ['low'] })
+  const list = async () => (await request('')).json()
+  async function addTiers() {
+    const { id } = await (await request('', 'POST', {
+      ...draft(), modelOverrides: [model('small'), model('large')], autoModels: { fast: 'small', strongest: 'large', fallback: 'fast' },
+    })).json()
+    await request('/defaults/default', 'PUT', { llmProviderId: id, model: 'large' })
+    return id as string
+  }
+
+  it('reads as the model it falls back to, with a flag beside it', async () => {
+    const id = await addTiers()
+    expect(await list()).not.toHaveProperty('defaultSelectionAuto')
+    expect((await request('/defaults/default', 'PUT', { llmProviderId: id, model: AUTO_MODEL })).status).toBe(200)
+    const listed = await list()
+    expect(listed).toMatchObject({ defaultSelection: { llmProviderId: id, model: 'small' }, defaultSelectionAuto: true })
+    expect(listed.connections[0].catalog.map((m: { id: string }) => m.id)).toContain(listed.defaultSelection.model)
+    expect(JSON.stringify(listed)).not.toContain(AUTO_MODEL)
+  })
+
+  it('comes back when such a client undoes a change with the state it was given', async () => {
+    const id = await addTiers()
+    await request('/defaults/default', 'PUT', { llmProviderId: id, model: AUTO_MODEL })
+    const change = await (await request('/defaults/default', 'PUT', { llmProviderId: id, model: 'large' })).json()
+    expect(await list()).toMatchObject({ defaultSelection: { model: 'large' } })
+    const restored = await request('/defaults/default/compare-and-set', 'PUT', { expected: change.after, restore: change.before })
+    expect(await restored.json()).toEqual({ updated: true })
+    expect(state.settings.llmDefault).toEqual({ llmProviderId: id, model: AUTO_MODEL })
+  })
+
+  it('keeps its models when such a client saves the connection, knowing nothing of them', async () => {
+    const id = await addTiers()
+    await request('/defaults/default', 'PUT', { llmProviderId: id, model: AUTO_MODEL })
+    expect((await request(`/${id}`, 'PUT', { name: 'Renamed', provider: 'generic', userId: null, config: { apiKeys: {} } })).status).toBe(200)
+    expect(await list()).toMatchObject({ defaultSelection: { model: 'small' }, defaultSelectionAuto: true, connections: [{ name: 'Renamed' }] })
   })
 })
