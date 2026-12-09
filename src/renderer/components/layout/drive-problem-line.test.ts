@@ -11,7 +11,6 @@ describe('driveProblemLine', () => {
     ['pick the folder again', "Choose Notes's folder again.", false],
     ['invalid name', 'Rename Notes to mount it.', false],
     ['not supported here', "Drives can't mount in this runtime.", false],
-    ['preparing', "Notes is still copying. It mounts once it's ready.", false],
   ])('%s', (reason, text, restart) => {
     expect(driveProblemLine({ name: 'Notes', reason })).toEqual({ text, restart })
   })

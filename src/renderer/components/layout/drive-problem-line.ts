@@ -20,9 +20,5 @@ export function driveProblemLine({ name, reason }: NotMountedVolume): { text: st
       return { text: `Rename ${name} to mount it.`, restart: false }
     case 'not supported here':
       return { text: "Drives can't mount in this runtime.", restart: false }
-    default:
-      // A first copy still running or failed. A reason added later fails to compile here until it has a line.
-      reason satisfies 'preparing' | `preparing: ${string}`
-      return { text: `${name} is still copying. It mounts once it's ready.`, restart: false }
   }
 }

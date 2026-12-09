@@ -19,7 +19,7 @@ const { app, openExternalUrl, screenSize } = vi.hoisted(() => ({
     ],
     deleteAgent: vi.fn(),
     /** Team Brain's drive: still making its first copy, or not read yet; and whether the drive list's last poll failed. */
-    mount: 'ready' as 'ready' | 'copying' | 'loading',
+    mount: 'ready' as 'ready' | 'loading',
     pollFailed: false,
     /** The drive the page last handed the tree and the syncs to read. */
     read: { drive: undefined as string | undefined, syncs: undefined as string | undefined },
@@ -35,7 +35,7 @@ vi.mock('@renderer/hooks/use-agent-members', () => ({ useAgentMembers: () => ({ 
 // The Team Brain agent's own drive, in Dropbox.
 vi.mock('@renderer/hooks/use-mounts', () => ({
   useAgentMounts: () => ({
-    data: app.mount === 'loading' ? undefined : [{ id: 'm1', volumeId: 'vol1', name: 'Team Brain', volumeName: 'Team Brain', type: 'dropbox', hostPath: null, sourceLabel: 'Dropbox › Team Brain', health: app.mount === 'copying' ? 'preparing' : 'ok' }],
+    data: app.mount === 'loading' ? undefined : [{ id: 'm1', volumeId: 'vol1', name: 'Team Brain', volumeName: 'Team Brain', type: 'dropbox', hostPath: null, sourceLabel: 'Dropbox › Team Brain', health: 'ok' }],
     isError: app.pollFailed,
   }),
 }))
@@ -750,22 +750,15 @@ describe('TeamBrainOverview', () => {
     expect(screen.queryByTestId('team-brain-see-all-sessions')).toBeNull()
   })
 
-  it('reads nothing from a drive still making its first copy, and reads it once the copy is in', () => {
-    // Before the drive list says whether it is copying, nothing is read either.
+  it('reads nothing until the drive list has the drive, and reads it once it does', () => {
     app.mount = 'loading'
     const page = render(<TeamBrainOverview agent={BRAIN} />)
     expect(app.read).toEqual({ drive: undefined, syncs: undefined })
-    app.mount = 'copying'
-    driveRead.error = 'preparing'
-    page.rerender(<TeamBrainOverview agent={BRAIN} />)
-    expect(app.read).toEqual({ drive: undefined, syncs: undefined })
-    expect(screen.queryByTestId('team-brain-drive-error')).toBeNull()
-    // A drive list that fails after saying copying may be out of date: the drive answers for itself.
+    // A drive list that fails may be out of date: the drive answers for itself.
     app.pollFailed = true
     page.rerender(<TeamBrainOverview agent={BRAIN} />)
     expect(app.read.drive).toBe('vol1')
     app.pollFailed = false
-    driveRead.error = null
     app.mount = 'ready'
     page.rerender(<TeamBrainOverview agent={BRAIN} />)
     expect(app.read).toEqual({ drive: 'vol1', syncs: 'vol1' })

@@ -26,7 +26,7 @@ export interface VolumeSummary extends Omit<StoredVolume, 'config'> {
 }
 
 export interface VolumeSummaryWithHealth extends VolumeSummary {
-  health: 'ok' | 'preparing' | 'missing'
+  health: 'ok' | 'missing'
 }
 
 export type GlobalAccess = 'read' | 'write'
@@ -110,8 +110,6 @@ export interface ContainerVolume {
 
 /** Why a volume is not in the container. */
 export type NotMountedReason =
-  | 'preparing'
-  | `preparing: ${string}`
   | 'not found'
   | 'not accessible'
   /** A local drive whose folder the App Sandbox can no longer open. */

@@ -139,7 +139,7 @@ const driveSchema = z.object({
   name: z.string(),
   type: z.enum(VOLUME_TYPES),
   team_brain: z.boolean(),
-  health: z.enum(['ok', 'preparing', 'missing']),
+  health: z.enum(['ok', 'missing']),
   index_md: z.string().nullable().describe('The drive\'s root INDEX.md, when it has one.'),
   index_md_truncated: z.boolean(),
 })

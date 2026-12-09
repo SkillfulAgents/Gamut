@@ -185,11 +185,9 @@ function OverviewBody({
   // The Team Brain agent's drive, read as far as the tree shows and further as folders open.
   const volumeId = agent.teamBrain?.volumeId
   const { data: mounts, isError: mountsUnreadable } = useAgentMounts(agentSlug)
-  // A drive still making its first copy has nothing to list yet: it is read once the copy is in, and the tree waits.
-  // Until the drive list says which, nothing is read; a list that can't be read now leaves the drive to answer for itself.
+  // Until the drive list has it, nothing is read; a list that can't be read now leaves the drive to answer for itself.
   const mount = mounts?.find((each): each is MountSummaryWithHealth => !each.restricted && each.volumeId === volumeId)
-  const copying = mount?.health === 'preparing'
-  const readable = mountsUnreadable || (mount && !copying) ? volumeId : undefined
+  const readable = mountsUnreadable || mount ? volumeId : undefined
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
   const { drive, ready, error, recordGroups } = useTeamBrainDrive(agentSlug, readable, expanded, record, recordLeaving)
   // Opened on the loading middle: the tree then grows from it rather than popping its middle in again.

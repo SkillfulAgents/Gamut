@@ -434,7 +434,7 @@ export function useTeamBrainSetup() {
 }
 
 /**
- * The set-up drive's health: 'preparing' while its first copy runs, undefined until known. A drive list that can't be
+ * The set-up drive's health, undefined until known. A drive list that can't be
  * read gives 'unread': what it said before may be out of date. `recheck` reads it again.
  */
 export function usePreparedDriveHealth(setup: Pick<TeamBrainSetup, 'agentSlug' | 'volumeId'> | null): { health: MountSummaryWithHealth['health'] | 'unread' | undefined; recheck: () => void } {

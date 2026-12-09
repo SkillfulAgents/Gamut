@@ -37,7 +37,7 @@ const { app, user } = vi.hoisted(() => ({
     finishedElsewhere: false,
     readyFails: false,
     instructions: '',
-    health: 'ok' as 'ok' | 'preparing' | 'missing' | 'loading',
+    health: 'ok' as 'ok' | 'missing' | 'loading',
     pollFailed: false,
     recheck: vi.fn(async () => {}),
     startAgent: vi.fn(() => { app.calls.push('warm-start') }),
@@ -410,8 +410,8 @@ describe('TeamBrainPage', () => {
     await waitFor(() => expect(screen.getByTestId('team-brain-next')).toHaveFocus())
   })
 
-  it('moves to Start chat once the drive has copied, unless focus was moved meanwhile', async () => {
-    app.health = 'preparing'
+  it('moves to Start chat once the drive is ready, unless focus was moved meanwhile', async () => {
+    app.health = 'loading'
     leftAt({ ...SAVED, step: 'schedule' })
     const page = render(<TeamBrainPage />)
     await userEvent.click(await screen.findByTestId('team-brain-resume'))
@@ -422,8 +422,8 @@ describe('TeamBrainPage', () => {
     page.rerender(<TeamBrainPage />)
     await waitFor(() => expect(screen.getByTestId('team-brain-start-chat')).toHaveFocus())
 
-    // Someone who went to Close while it copied keeps Close.
-    app.health = 'preparing'
+    // Someone who went to Close while it waited keeps Close.
+    app.health = 'loading'
     page.rerender(<TeamBrainPage />)
     screen.getByTestId('team-brain-cancel').focus()
     app.health = 'ok'
@@ -623,18 +623,17 @@ describe('TeamBrainPage', () => {
     expect(vi.mocked(toast.info)).toHaveBeenCalledWith('Team Brain was set up from another window.')
   })
 
-  it('starts the agent once its drive has copied, and offers Start chat only then', async () => {
+  it('starts the agent once its drive is ready, and offers Start chat only then', async () => {
     const clicker = userEvent.setup()
-    app.health = 'preparing'
+    app.health = 'loading'
     leftAt({ ...SAVED, step: 'intake' })
     const page = render(<TeamBrainPage />)
     await clicker.click(await screen.findByTestId('team-brain-resume'))
     // Started now, the agent would run without the drive it is about to build.
     expect(app.calls).not.toContain('warm-start')
     expect(screen.getByTestId('team-brain-start-chat')).toBeDisabled()
-    expect(screen.getByTestId('team-brain-start-chat')).toHaveTextContent('Copying the drive…')
 
-    // A poll that fails after one that said copying may be out of date: still not ready.
+    // A poll that fails may be out of date: still not ready.
     app.pollFailed = true
     page.rerender(<TeamBrainPage />)
     expect(screen.getByTestId('team-brain-start-chat')).toBeDisabled()

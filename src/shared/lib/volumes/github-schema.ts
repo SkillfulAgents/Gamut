@@ -34,7 +34,6 @@ export const githubTreeSchema = z.object({
   tree: z.array(githubTreeEntrySchema.extend({ path: z.string() }))
     .transform(entries => entries.filter(entry => !/[\\\0]/.test(entry.path)))
     .pipe(z.array(githubTreeEntrySchema)),
-  sha: githubOidSchema.optional(),
   truncated: z.boolean(),
 })
 

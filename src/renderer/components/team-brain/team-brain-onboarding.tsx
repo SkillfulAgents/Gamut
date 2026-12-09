@@ -397,12 +397,11 @@ function FittedLabel({ label, busy }: { label: string; busy: boolean }) {
 function driveWait({ health, recheck }: ReturnType<typeof usePreparedDriveHealth>): DriveWait {
   return {
     ready: health === 'ok',
-    label: health === 'preparing' ? 'Copying the drive…' : null,
     problem: health === 'missing' ? 'Couldn’t read the drive.' : health === 'unread' ? 'Couldn’t check the drive.' : null,
     recheck,
   }
 }
-type DriveWait = { ready: boolean; label: string | null; problem: string | null; recheck: () => void }
+type DriveWait = { ready: boolean; problem: string | null; recheck: () => void }
 
 /** A drive that can't be read or checked says so, with Try again, as the drive's own set-up steps do. */
 function DriveProblem({ waiting }: { waiting: DriveWait }) {
@@ -519,7 +518,7 @@ function IntakeStep({ nav, waiting, onStart }: { nav: StepNav; waiting: DriveWai
       title="Chat with Team Brain to share your team’s context"
       subtitle="It all happens in one conversation, and you can ask it anything along the way."
       back={nav.back}
-      next={{ label: waiting.label ?? 'Start chat', onClick: () => void start(), disabled: starting || !waiting.ready, testId: 'team-brain-start-chat' }}
+      next={{ label: 'Start chat', onClick: () => void start(), disabled: starting || !waiting.ready, testId: 'team-brain-start-chat' }}
     >
       <ol className="space-y-3" aria-label="What happens next">
         {INTAKE_STAGES.map(({ title, detail, Preview }, i) => (

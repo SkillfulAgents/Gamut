@@ -177,7 +177,7 @@ export function VolumeDetailPage({ volume, onBack, backLabel = 'Drives', onDelet
         <VolumeAgentsList volume={volume} />
         {volume.canManage && <VolumeSettings volume={volume} onDelete={onDelete} />}
       </div>
-      <VolumeFileBrowser key={volume.health} volumeId={volume.id} copying={volume.health === 'preparing'} />
+      <VolumeFileBrowser key={volume.health} volumeId={volume.id} />
     </div>
   </div>
 }

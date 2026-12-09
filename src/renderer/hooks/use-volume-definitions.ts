@@ -32,7 +32,6 @@ export function useVolumeDefinitions() {
         supportsOwnerSharing: false,
       })
     },
-    refetchInterval: query => query.state.status !== 'error' && query.state.data?.some(volume => volume.health === 'preparing') ? 2000 : false,
   })
 }
 
