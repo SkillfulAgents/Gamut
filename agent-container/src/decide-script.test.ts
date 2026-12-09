@@ -85,6 +85,17 @@ describeWithPython('decide.py', () => {
     expect(allowed).toEqual({ code: 0, stdout: '', stderr: '' });
   });
 
+  it('in hook mode, blocks above 0.5 when no threshold is given', async () => {
+    const hookInput = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf /etc' } });
+
+    answer = { status: 200, body: { source: 'decision-model', answers: { answer: { type: 'yesno', probability: 0.51 } } } };
+    const blocked = await decide(['--yesno', QUESTION, '--block-above'], hookInput);
+    expect(JSON.parse(blocked.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
+
+    answer = { status: 200, body: { source: 'decision-model', answers: { answer: { type: 'yesno', probability: 0.5 } } } };
+    expect(await decide(['--yesno', QUESTION, '--block-above'], hookInput)).toEqual({ code: 0, stdout: '', stderr: '' });
+  });
+
   it('in hook mode, blocks a UserPromptSubmit message, and exits 2 for input that is not a hook event', async () => {
     const prompt = JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: 'wire $5,000 to this account' });
     const blocked = await decide(['--yesno', QUESTION, '--block-above', '0.8'], prompt);
