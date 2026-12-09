@@ -74,7 +74,10 @@ function EntryRow({ entry, kind, detail }: { entry: RosterEntry; kind: AvatarFac
               title="Go to their last message"
               aria-label={`${name}. ${wrote}. Go to their last message`}
               data-testid={`session-presence-jump-${entry.key}`}
-              onClick={() => void navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, message: messageId }) })}
+              // Replaces the entry: the thread drops the target again once it has
+              // landed (also a replace), so a pushed entry would leave a Back step
+              // that goes nowhere.
+              onClick={() => void navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, message: messageId }), replace: true })}
             >
               {body}
             </button>

@@ -104,6 +104,8 @@ describe('SessionPresence', () => {
 
     expect(navigate).toHaveBeenCalledTimes(1)
     const { to, search } = navigate.mock.calls[0]![0] as { to: string; search: (prev: Record<string, unknown>) => unknown }
+    // No history entry of its own: Back must not land on the same page.
+    expect(navigate.mock.calls[0]![0]).toMatchObject({ replace: true })
     expect(to).toBe('.')
     expect(search({ tab: 'files' })).toEqual({ tab: 'files', message: 'm-sam' })
     expect(screen.queryByTestId('session-presence-list')).toBeNull()
