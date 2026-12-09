@@ -164,7 +164,11 @@ describe('integrationCreated', () => {
     const body = JSON.parse(request.body)
     expect(body).not.toHaveProperty('chatId')
     expect(body.parts).toContainEqual({ type: 'media', attachmentId: 'card' })
-    await expect(defaultDestination(new IMessageConnector(gatewayConfig))).resolves.toBe('setup-chat')
+    const reconnected = new IMessageConnector(gatewayConfig)
+    await expect(defaultDestination(reconnected)).resolves.toBe('setup-chat')
+    const prompt = reconnected.outboundSessionPrompt({ integration: await storedIntegration(), externalId: 'setup-chat' })
+    expect(prompt).toContain('a live iMessage direct message conversation')
+    expect(prompt).not.toContain('NO_REPLY')
   })
 
   it('does not keep a setup send confirmed for credentials replaced in flight', async () => {

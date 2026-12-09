@@ -61,6 +61,8 @@ export interface OutgoingMessage {
   replyToExternalId?: string
   /** A thread reply that also shows in the channel ("Also send to channel"). */
   alsoSendToChannel?: boolean
+  /** A standalone send whose first post anchors the receipt. */
+  proactive?: boolean
 }
 
 /** Context available at chat-session creation, passed to generateSystemPrompt. */

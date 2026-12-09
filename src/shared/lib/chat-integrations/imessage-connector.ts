@@ -13,7 +13,7 @@
  * imessage-webhooks.ts and imessage-gateway-client.ts.
  */
 
-import type { AgentIntegrationRecord, IntegrationInputEvent, IntegrationInputResult, IntegrationSessionContext, IntegrationTool } from '../agent-integrations/types'
+import type { AgentIntegrationRecord, IntegrationInputContext, IntegrationInputEvent, IntegrationInputResult, IntegrationSessionContext, IntegrationTool, PreparedIntegrationInput } from '../agent-integrations/types'
 import type { IntegrationRelayAttachment, IntegrationRelayHost } from '../agent-integrations/transport'
 import { relayAcceptResult } from '../agent-integrations/relay-transport'
 import { IntegrationSetupError } from '../agent-integrations/setup-types'
@@ -30,6 +30,7 @@ import { getAgentRecord } from '../services/agent-service'
 import { buildAgentContactCard, resolveAgentWebUrl } from './contact-card'
 import { displaySlug } from '../utils/file-storage'
 import { sanitizeUploadFilename } from '../utils/path-safety'
+import { formatSenderPrefix, parseSenderPrefix } from '../utils/sender-prefix'
 import { tryParseUrl, type DiscoveryHostPolicy } from '../utils/url-safety'
 import { mcpSafeFetch } from '../mcp/mcp-safe-fetch'
 import { isAuthMode } from '../auth/mode'
@@ -250,13 +251,17 @@ const IMESSAGE_PROVIDER_RULES = `- Prefer asking questions directly in natural l
 - Each https link in your reply arrives as its own message after your text, where iMessage shows it as a preview card. Give a link a label, like [the menu](https://example.com), so your sentence keeps its words. A bare address is taken out of the sentence.`
 
 export function buildIMessageSystemPrompt(message: SystemPromptContext): string {
-  const kind = classifyIMessageChat(message)
+  return iMessageSessionPrompt(classifyIMessageChat(message))
+}
+
+function iMessageSessionPrompt(kind: ChatConversationType | 'unconfirmed' | undefined): string {
   const shared = buildSessionContextPrompt({
     surface: 'chat',
     where: kind === 'group'
       ? 'a live iMessage group conversation'
+      : kind === 'dm' ? 'a live iMessage direct message conversation'
       : 'a live iMessage conversation',
-    multiParty: isMultiPartyChatType(kind),
+    multiParty: kind === 'unconfirmed' ? kind : isMultiPartyChatType(kind),
   })
   return `${shared}\n${IMESSAGE_PROVIDER_RULES}`
 }
@@ -300,6 +305,26 @@ export class IMessageConnector extends ChatAgentIntegration {
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       execute: async () => getIMessageSetupDestination(context.integration, this.config),
     }]
+  }
+
+  override outboundSessionPrompt(context: IntegrationSessionContext): string {
+    const direct = getIMessageSetupDestination(context.integration, this.config) === context.externalId
+    return iMessageSessionPrompt(direct ? 'dm' : 'unconfirmed')
+  }
+
+  override async prepareInput(event: IntegrationInputEvent, context: IntegrationInputContext): Promise<PreparedIntegrationInput> {
+    const input = await super.prepareInput(event, context)
+    if (input.skip) return input
+    const message = incomingMessageSchema.parse(event.payload)
+    if (classifyIMessageChat(message) === 'group') {
+      if (!formatSenderPrefix(message.userName || message.userId)) {
+        return { ...input, text: formatSenderPrefix('Unknown sender') + input.text }
+      }
+    } else if (parseSenderPrefix(input.text).sender !== null) {
+      // Keep a user-typed lookalike from occupying the host's attribution position.
+      return { ...input, text: `iMessage text:\n${input.text}` }
+    }
+    return input
   }
 
   readonly provider = 'imessage' as const
@@ -850,7 +875,7 @@ export class IMessageConnector extends ChatAgentIntegration {
     const messageId = data.messageId as string
     const chatId = data.chatId as string || this.config.phoneNumber
     const chatName = data.chatName as string | undefined
-    const from = data.from as string
+    const from = typeof data.from === 'string' ? data.from : ''
     const parts = data.parts as Array<{ type: string; value?: string; url?: string; mimeType?: string; filename?: string; sizeBytes?: number }> || []
     const sentAt = data.sentAt ? new Date(data.sentAt) : new Date()
 
@@ -897,7 +922,7 @@ export class IMessageConnector extends ChatAgentIntegration {
       chatId,
       chatName,
       userId: from,
-      userName: from,
+      userName: from || undefined,
       files: files.length > 0 ? files : undefined,
       timestamp: sentAt,
     })

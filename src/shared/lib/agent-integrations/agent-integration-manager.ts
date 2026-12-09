@@ -84,6 +84,14 @@ export function integrationRetryDelayMs(failures: number): number {
 
 // ── Types ───────────────────────────────────────────────────────────────
 
+interface OutboundReceipt {
+  message: string
+  context?: string
+  title?: string | null
+  presentation?: IntegrationMessagePresentation
+  replyTarget?: IntegrationSessionContext['replyTarget']
+}
+
 /** Integration-level connection: one connector per integration. */
 interface IntegrationConnection {
   connector: AgentIntegration
@@ -253,6 +261,8 @@ export class AgentIntegrationManager implements Service {
   // Per-(integration,chat) serialized tail promise. Entries self-evict once their
   // chain settles (see scheduleQueueEviction), so the map stays bounded.
   private messageQueues: Map<string, Promise<void>> = new Map()
+  // A provider-accepted receipt still owns its destination across reconnects.
+  private pendingReceipts = new Map<string, Promise<void>>()
   private lastSessionTouch: Map<string, number> = new Map()
   // Per chat: the runtime session the next new one continues from. Rotation
   // archives the old row first, so this outlives a failed attempt for its
@@ -399,6 +409,7 @@ export class AgentIntegrationManager implements Service {
     this.sessionStarts = 0
     this.clearedSessionRows.clear()
     this.messageQueues.clear()
+    this.pendingReceipts.clear()
     this.isRunning = false
   }
 
@@ -564,20 +575,10 @@ export class AgentIntegrationManager implements Service {
     this.disconnectedSince.delete(id)
     this.consecutiveFailures.delete(id)
     this.cancelRetry(id)
-    // Drop any per-chat message/SSE queues for this integration. Keys are
-    // `${id}:${chatId}` and `sse:${id}:${chatId}`, so the old bare delete(id)
-    // never matched — iterate by prefix. The `:` delimiter plus UUID integration
-    // ids (which contain no `:` and are never the literal "sse") guarantee this
-    // can't false-match a sibling integration's keys.
-    //
-    // Settled chains already self-evict, so this only force-drops STILL-IN-FLIGHT
-    // chains. On a true teardown that is exactly what we want. On the reconnect
-    // path (runHealthChecks → removeIntegration → connectIntegration) it means a
-    // handler still running against the now-dead connection no longer serializes
-    // ahead of the first post-reconnect message — an accepted trade-off, since the
-    // stale connection is going away and new work should not block on it.
-    for (const key of [...this.messageQueues.keys()]) {
-      if (key.startsWith(`${id}:`) || key.startsWith(`sse:${id}:`)) {
+    // Drop work tied to the old connection. Keep a destination's queue while
+    // a receipt is pending so a reply on the new connection waits for its mapping.
+    for (const key of this.messageQueues.keys()) {
+      if ((key.startsWith(`${id}:`) || key.startsWith(`sse:${id}:`)) && !this.pendingReceipts.has(key)) {
         this.messageQueues.delete(key)
       }
     }
@@ -589,13 +590,11 @@ export class AgentIntegrationManager implements Service {
    * Otherwise creates a lightweight session (no container, no agent response) and
    * returns the new sessionId.
    *
-   * Used by outbound sends so they can log messages into the session JSONL.
+   * Used by provider actions that need a session before an inbound message, such as Teams file consent.
    */
   async ensureSession(integrationId: string, chatId: string): Promise<string> {
     const integration = await getIntegration(integrationId)
     if (!integration) throw new Error(`Chat integration ${integrationId} not found`)
-    // An outbound send may finish while its connection is being rebuilt. Access
-    // and session policy still come from the current persisted installation.
     if (!(await this.registry.isAllowed({ integration, externalId: chatId }))) throw new Error(`Chat ${chatId} is not allowed for integration ${integrationId}`)
 
     const displayName = await getLastDisplayName(integrationId, chatId)
@@ -633,100 +632,134 @@ export class AgentIntegrationManager implements Service {
   }
 
   /** Record a provider-accepted message without starting an assistant turn. */
-  async recordOutboundMessage(
-    integrationId: string,
-    externalId: string,
-    receipt: { message: string; context?: string; title?: string | null; presentation?: IntegrationMessagePresentation; replyTarget?: IntegrationSessionContext['replyTarget'] },
-  ): Promise<void> {
-    // Inbound dispatch and concurrent sends agree on one destination mapping.
-    await this.enqueueChatWork(integrationId, externalId, async () => {
-      const generation = this.generationOf(integrationId)
-      const integration = await getIntegration(integrationId)
-      if (!integration || integration.status === 'paused' || integration.status === 'disconnected') return
-      const context = { integration, externalId, replyTarget: receipt.replyTarget }
-      if (!(await this.registry.isAllowed(context))) return
-
-      const displayName = receipt.title ?? await getLastDisplayName(integrationId, externalId)
-      const route = { externalId, displayName, replyTarget: receipt.replyTarget }
-      const policy = this.registry.sessionPolicy(integration, route)
-      const existing = await resolveActiveSession(integrationId, externalId, policy.timeoutHours, (archivedId) => {
-        background(this.teardownManagedSession(integrationId, externalId), { name: 'integration-manager.teardown-session' })
-        this.lastSessionTouch.delete(archivedId)
-      })
-      const actor = await agents.require(integration.agentSlug)
-      const uuid = crypto.randomUUID()
-      const content = buildOutboundChatNotice(receipt.message, receipt.context)
-      const recordCard = async (sessionId: string) => {
-        try {
-          const display = await sentMessageDisplay(integration, {
-            externalId, senderName: actor.name, title: displayName, presentation: receipt.presentation,
-          })
-          await recordIntegrationMessage({ id: uuid, agentSlug: integration.agentSlug, sessionId, display })
-        } catch (error) {
-          reportError(error, 'outbound-display', { integrationId, externalId }, 'warning')
-        }
-      }
-
-      if (existing) {
-        if (this.generationOf(integrationId) !== generation || this.clearedSessionRows.has(existing.id)) return
-        await recordCard(existing.sessionId)
-        try {
-          await actor.messages.deliver({ sessionId: existing.sessionId, uuid, content, options: { shouldQuery: false } })
-        } catch (error) {
-          if (deliveryFailure(error)?.accepted !== false) throw error
-          await actor.messages.appendAssistant(existing.sessionId, content, uuid)
-          await actor.sessions.recordActivity(existing.sessionId)
-        }
-        await touchIntegrationSession(existing.id)
-        await actor.messages.broadcastEvent(existing.sessionId, { type: 'messages_updated' })
-        return
-      }
-
-      const connector = this.connections.get(integrationId)?.connector
-      const started = connector && await actor.container.start().then(() => true, (error: unknown) => {
-        reportError(error, 'outbound-start', { integrationId, externalId }, 'warning')
-        return false
-      })
-      if (this.generationOf(integrationId) !== generation) return
-      const created = started && connector
-        ? await actor.sessions.create({
-          ...await integrationSessionOptions(integration, connector.outboundSessionPrompt(context)),
-          initialMessage: content,
-          initialMessageUuid: uuid,
-          initialShouldQuery: false,
-        }).catch((error: unknown) => {
-          // Older containers refuse the silent endpoint. An uncertain receipt
-          // stays with the SDK so we never record it twice.
-          if (deliveryFailure(error)?.accepted !== false) throw error
-          return undefined
-        })
-        : undefined
-
-      const current = await getIntegration(integrationId)
-      if (this.generationOf(integrationId) !== generation || !current || current.config !== integration.config
-        || current.status === 'paused' || current.status === 'disconnected'
-        || !(await this.registry.isAllowed({ ...context, integration: current }))) {
-        if (created) {
-          const { deleteSessionAndRecords } = await import('@shared/lib/services/session-deletion')
-          await deleteSessionAndRecords(integration.agentSlug, created.id)
-        }
-        return
-      }
-
-      const sessionId = created?.id ?? crypto.randomUUID()
-      await actor.sessions.register(sessionId, policy.name)
-      await actor.sessions.updateMetadata(sessionId, {
-        ...policy.metadata,
-        isAgentIntegrationSession: true,
-        agentIntegrationId: integration.id,
-        ...(integration.createdByUserId ? { createdByUserId: integration.createdByUserId } : {}),
-      })
-      await recordCard(sessionId)
-      if (!created) await actor.messages.appendAssistant(sessionId, content, uuid)
-      await actor.sessions.recordActivity(sessionId)
-      await createIntegrationSession({ integrationId, externalId, sessionId, displayName })
-      await actor.messages.broadcastEvent(sessionId, { type: 'messages_updated' })
+  async recordOutboundMessage(sentBy: AgentIntegrationRecord, externalId: string, receipt: OutboundReceipt): Promise<void> {
+    const key = this.getChatSessionKey(sentBy.id, externalId)
+    const work = this.enqueueChatWork(sentBy.id, externalId, async () => {
+      await runWithOptionalUser(sentBy.createdByUserId, () => this.recordOutboundReceipt(sentBy, externalId, receipt))
     })
+    this.pendingReceipts.set(key, work)
+    try {
+      await work
+    } finally {
+      if (this.pendingReceipts.get(key) === work) this.pendingReceipts.delete(key)
+    }
+  }
+
+  /** Recheck access to the installation that actually sent the provider message. */
+  private async receiptInstallation(sentBy: AgentIntegrationRecord, externalId: string, replyTarget: OutboundReceipt['replyTarget']): Promise<AgentIntegrationRecord | null> {
+    const current = await getIntegration(sentBy.id)
+    if (!current || current.status === 'paused' || current.status === 'disconnected') return null
+    if (current.provider !== sentBy.provider || current.agentSlug !== sentBy.agentSlug || current.createdByUserId !== sentBy.createdByUserId) return null
+    if (current.config !== sentBy.config) {
+      const configuration = this.registry.getProvider(sentBy.provider).configuration
+      if (!configuration) return null
+      try {
+        const identity = configuration.uniqueKey(JSON.parse(sentBy.config))
+        if (!identity || identity !== configuration.uniqueKey(JSON.parse(current.config))) return null
+      } catch (error) {
+        reportError(error, 'outbound-config-identity', { integrationId: sentBy.id }, 'warning')
+        return null
+      }
+    }
+    const allowed = await this.registry.isAllowed({ integration: current, externalId, replyTarget })
+    return allowed && this.isRunning && !this.pausedIds.has(sentBy.id) ? current : null
+  }
+
+  private async recordOutboundReceipt(sentBy: AgentIntegrationRecord, externalId: string, receipt: OutboundReceipt): Promise<void> {
+    const integration = await this.receiptInstallation(sentBy, externalId, receipt.replyTarget)
+    if (!integration) return
+    const integrationId = integration.id
+    const context = { integration, externalId, replyTarget: receipt.replyTarget }
+    const displayName = receipt.title ?? await getLastDisplayName(integrationId, externalId)
+    const route = { externalId, displayName, replyTarget: receipt.replyTarget }
+    const policy = this.registry.sessionPolicy(integration, route)
+    const existing = await resolveActiveSession(integrationId, externalId, policy.timeoutHours, (archivedId) => {
+      background(this.teardownManagedSession(integrationId, externalId), { name: 'integration-manager.teardown-session' })
+      this.lastSessionTouch.delete(archivedId)
+    })
+    const actor = await agents.require(integration.agentSlug)
+    const uuid = crypto.randomUUID()
+    const content = buildOutboundChatNotice(receipt.message, receipt.context)
+    const recordCard = async (sessionId: string) => {
+      try {
+        const display = await sentMessageDisplay(integration, {
+          externalId, senderName: actor.name, title: displayName, presentation: receipt.presentation,
+        })
+        await recordIntegrationMessage({ id: uuid, agentSlug: integration.agentSlug, sessionId, display })
+      } catch (error) {
+        reportError(error, 'outbound-display', { integrationId, externalId }, 'warning')
+      }
+    }
+
+    if (existing) {
+      if (!await this.receiptInstallation(sentBy, externalId, receipt.replyTarget) || this.clearedSessionRows.has(existing.id)) return
+      await recordCard(existing.sessionId)
+      try {
+        await actor.messages.deliver({ sessionId: existing.sessionId, uuid, content, options: { shouldQuery: false } })
+      } catch (error) {
+        if (deliveryFailure(error)?.accepted !== false) throw error
+        await actor.messages.appendAssistant(existing.sessionId, content, uuid)
+        await actor.sessions.recordActivity(existing.sessionId)
+      }
+      await touchIntegrationSession(existing.id)
+      await actor.messages.broadcastEvent(existing.sessionId, { type: 'messages_updated' })
+      return
+    }
+
+    const connector = this.connections.get(integrationId)?.connector
+    const started = connector && await actor.container.start().then(() => true, (error: unknown) => {
+      reportError(error, 'outbound-start', { integrationId, externalId }, 'warning')
+      return false
+    })
+    const created = started && connector
+      ? await actor.sessions.create({
+        ...await integrationSessionOptions(integration, connector.outboundSessionPrompt(context)),
+        initialMessage: content,
+        initialMessageUuid: uuid,
+        initialShouldQuery: false,
+      }).catch((error: unknown) => {
+        // Older containers can refuse creation, and newer ones can confirm
+        // they discarded an incomplete transcript. An uncertain receipt
+        // stays with the SDK so we never record it twice.
+        if (deliveryFailure(error)?.accepted !== false) throw error
+        return undefined
+      })
+      : undefined
+
+    const sessionId = created?.id ?? crypto.randomUUID()
+    let discardUnmappedSession = !!created
+    try {
+      if (!await this.receiptInstallation(sentBy, externalId, receipt.replyTarget)) return
+      if (!created) {
+        discardUnmappedSession = true
+        await actor.messages.appendAssistant(sessionId, content, uuid)
+      }
+      // A remote DB can commit the insert and lose the acknowledgement. Once
+      // publication starts, only discard if we can confirm the row is absent.
+      discardUnmappedSession = false
+      try {
+        await createIntegrationSession({ integrationId, externalId, sessionId, displayName })
+      } catch (error) {
+        discardUnmappedSession = !await getIntegrationSessionBySessionId(integration.agentSlug, sessionId)
+        if (discardUnmappedSession) throw error
+      }
+    } finally {
+      if (discardUnmappedSession) {
+        const { deleteSessionAndRecords } = await import('@shared/lib/services/session-deletion')
+        await deleteSessionAndRecords(integration.agentSlug, sessionId)
+      }
+    }
+
+    // Replies can now reach this transcript even if indexing or notification fails.
+    await recordCard(sessionId)
+    await actor.sessions.register(sessionId, policy.name, {
+      ...policy.metadata,
+      isAgentIntegrationSession: true,
+      agentIntegrationId: integration.id,
+      ...(integration.createdByUserId ? { createdByUserId: integration.createdByUserId } : {}),
+    })
+    await actor.sessions.recordActivity(sessionId)
+    await actor.messages.broadcastEvent(sessionId, { type: 'messages_updated' })
   }
 
   async pauseIntegration(id: string): Promise<void> {

@@ -3,6 +3,7 @@ import { sqliteTable, text, integer, real, uniqueIndex, index, check, primaryKey
 import { AGENT_INTEGRATION_PROVIDERS } from '@shared/lib/agent-integrations/provider-types'
 import { NOTIFICATION_TYPES } from '@shared/lib/notifications/notification-filters'
 import { DEFAULT_PERSON_COLOR, PERSON_COLORS } from '@shared/lib/person-color'
+import type { SlackThreadEntry } from '@shared/lib/chat-integrations/slack-thread-state-schema'
 
 // =============================================================================
 // Better Auth tables (user, session, account, verification)
@@ -1257,7 +1258,7 @@ export const slackThreadState = sqliteTable('slack_thread_state', {
   integrationId: text('integration_id').primaryKey()
     .references(() => chatIntegrations.id, { onDelete: 'cascade' }),
   botUserId: text('bot_user_id').notNull(),
-  activeThreads: text('active_threads', { mode: 'json' }).$type<string[]>().notNull(),
+  activeThreads: text('active_threads', { mode: 'json' }).$type<SlackThreadEntry[]>().notNull(),
 })
 
 export const chatIntegrationAccess = sqliteTable('chat_integration_access', {

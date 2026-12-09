@@ -481,10 +481,11 @@ describe('x-agent chat route', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(connector.sendMessage).toHaveBeenCalledWith('C0DEALS', { text: 'Weekly digest' })
-    // The channel has no session of its own, so none is opened just to hold the note.
+    expect(connector.sendMessage).toHaveBeenCalledWith('C0DEALS', { text: 'Weekly digest', proactive: true })
+    // The provider resolved the channel itself even though the inventory only listed its threads.
     await backgroundSettled()
-    expect(mockRecordOutboundMessage).not.toHaveBeenCalled()
+    expect(mockRecordOutboundMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'integration-1' }), 'C0DEALS',
+      expect.objectContaining({ message: 'Weekly digest' }))
   })
 
   it('sends to the provider setup destination before there are any active chats', async () => {
@@ -503,7 +504,7 @@ describe('x-agent chat route', () => {
     expect(await res.json()).toEqual({ chatId: 'setup-chat', provider: 'imessage' })
     expect(send).toHaveBeenCalledWith({ text: 'Hello', alsoSendToChannel: false })
     await backgroundSettled()
-    expect(mockRecordOutboundMessage).toHaveBeenCalledWith('integration-1', 'setup-chat', expect.objectContaining({ message: 'Hello' }))
+    expect(mockRecordOutboundMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'integration-1' }), 'setup-chat', expect.objectContaining({ message: 'Hello' }))
   })
 
   it('does not send through integrations owned by another agent', async () => {
@@ -544,9 +545,9 @@ describe('x-agent chat route', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('getConnector returned undefined'))
     expect(mockAddIntegration).toHaveBeenCalledWith('integration-1')
     expect(connector.startWorking).toHaveBeenCalledWith('chat-1', 'working')
-    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Ship the update' })
+    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Ship the update', proactive: true })
     await backgroundSettled()
-    expect(mockRecordOutboundMessage).toHaveBeenCalledWith('integration-1', 'chat-1', {
+    expect(mockRecordOutboundMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'integration-1' }), 'chat-1', {
       message: 'Ship the update', context: 'Asked from a scheduled task', title: 'General',
     })
   })
@@ -578,7 +579,7 @@ describe('x-agent chat route', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Ship the update' })
+    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Ship the update', proactive: true })
   })
 
   it('returns success when provider delivery succeeds but recording the receipt fails', async () => {
@@ -685,9 +686,9 @@ describe('x-agent chat route', () => {
     }
 
     expect(connector.sendMessage.mock.calls).toEqual([
-      ['C1|100.1', { text: 'Decision: we pass on Acme.', alsoSendToChannel: true }],
-      ['C1|100.1', { text: 'Decision: we pass on Acme.', alsoSendToChannel: true }],
-      ['C1|200.2', { text: 'Decision: we pass on Acme.', alsoSendToChannel: true }],
+      ['C1|100.1', { text: 'Decision: we pass on Acme.', alsoSendToChannel: true, proactive: true }],
+      ['C1|100.1', { text: 'Decision: we pass on Acme.', alsoSendToChannel: true, proactive: true }],
+      ['C1|200.2', { text: 'Decision: we pass on Acme.', alsoSendToChannel: true, proactive: true }],
     ])
     timeout.mockRestore()
     await vi.waitFor(() => expect(mockRecordOutboundMessage.mock.calls.map(([, chatId]) => chatId)).toEqual(['C1|200.2']))
@@ -736,7 +737,7 @@ describe('x-agent chat route', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(connector.sendMessage).toHaveBeenCalledWith('dm-other-user', { text: 'Heads up — your order arrived.' })
+    expect(connector.sendMessage).toHaveBeenCalledWith('dm-other-user', { text: 'Heads up — your order arrived.', proactive: true })
   })
 
   it('does not guard sends from an archived chat session (streaming is torn down)', async () => {
@@ -757,7 +758,7 @@ describe('x-agent chat route', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Follow-up after rotation' })
+    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Follow-up after rotation', proactive: true })
   })
 
   it('does not guard sends whose calling session serves a different integration', async () => {
@@ -778,7 +779,7 @@ describe('x-agent chat route', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Cross-integration notify' })
+    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Cross-integration notify', proactive: true })
   })
 
   it('sends message when the integration has no access restriction (real DB allows it)', async () => {
@@ -797,7 +798,7 @@ describe('x-agent chat route', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Hello' })
+    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Hello', proactive: true })
   })
 
   // ── Discovery: send by user_id ─────────────────────────────────────
@@ -821,7 +822,7 @@ describe('x-agent chat route', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ chatId: 'D0NEWCHAT', provider: 'slack' })
     expect(resolveDirectChat).toHaveBeenCalledWith('U0MIKE')
-    expect(connector.sendMessage).toHaveBeenCalledWith('D0NEWCHAT', { text: 'DM for Mike' })
+    expect(connector.sendMessage).toHaveBeenCalledWith('D0NEWCHAT', { text: 'DM for Mike', proactive: true })
   })
 
   it('rejects passing both chat_id and user_id', async () => {

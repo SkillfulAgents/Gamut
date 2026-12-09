@@ -261,7 +261,7 @@ xAgentChat.post('/send', async (c) => {
       const sent = await sendToolEmail(integration, email, message, tool)
       background((async () => {
         const externalId = await emailThreadRoute(integration, sent)
-        await agentIntegrationManager.recordOutboundMessage(integration.id, externalId, {
+        await agentIntegrationManager.recordOutboundMessage(integration, externalId, {
           message, context, title: sent.subject, presentation: describeEmailMessage(sent, ''), replyTarget: { messageId: sent.id },
         })
       })().catch(error => reportOutboundReceiptFailure(error, integration.id, sent.threadId)), { name: 'x-agent-chat.email-receipt' })
@@ -309,8 +309,7 @@ xAgentChat.post('/send', async (c) => {
         const msg = err instanceof Error ? err.message : String(err)
         return c.json({ error: `Could not open a direct chat with user ${user_id}: ${msg}` }, 400)
       }
-      // Audit trail for proactive first contact: the send itself is also logged
-      // into the chat's session transcript via notifySessionOfOutboundMessage.
+      // Log how the provider resolved the recipient for this first contact.
       console.log(`[x-agent-chat] Resolved user ${user_id} to direct chat ${resolvedChatId} on integration ${integration_id}`)
     }
 
@@ -386,15 +385,9 @@ xAgentChat.post('/send', async (c) => {
         const externalId = await connector.outboundSessionDestination(
           { integration, externalId: chatId }, typeof messageId === 'string' ? messageId : undefined,
         )
-        // A channel exposed through its threads has no channel-level session.
-        const onlyThroughThreads = externalId === chatId
-          && !active.some((s) => s.externalChatId === chatId)
-          && activeChats.some((c) => c.externalId === chatId)
-        if (!onlyThroughThreads) {
-          const title = active.find(s => s.externalChatId === externalId)?.displayName
-            ?? activeChats.find(chat => chat.externalId === chatId)?.displayName
-          await agentIntegrationManager.recordOutboundMessage(integration_id, externalId, { message, context, title })
-        }
+        const title = active.find(s => s.externalChatId === externalId)?.displayName
+          ?? activeChats.find(chat => chat.externalId === chatId)?.displayName
+        await agentIntegrationManager.recordOutboundMessage(integration, externalId, { message, context, title })
       })().catch(error => reportOutboundReceiptFailure(error, integration_id, chatId)), { name: 'x-agent-chat.receipt' })
     }
 

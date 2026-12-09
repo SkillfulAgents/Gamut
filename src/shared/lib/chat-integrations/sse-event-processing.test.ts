@@ -1549,6 +1549,14 @@ describe('workspace images in a reply', () => {
     expect(mock.sentMessages.map((m) => m.message.alsoSendToChannel)).toEqual([true, true])
   })
 
+  it.each([false, true])('returns the first part only for a proactive send (%s)', async proactive => {
+    await writeImage()
+    const mock = getMock(managed)
+    vi.spyOn(mock, 'sendMessage').mockResolvedValueOnce('first').mockResolvedValueOnce('last')
+    const { messageId } = await deliverMarkdown(mock, managed.integration.agentSlug, managed.chatId, `Before.\n\n${IMAGE}\n\nAfter.`, { proactive })
+    expect(messageId).toBe(proactive ? 'first' : 'last')
+  })
+
   it('quotes the first text after an image, and the text an image falls back to', async () => {
     await writeImage()
     const mock = getMock(managed)

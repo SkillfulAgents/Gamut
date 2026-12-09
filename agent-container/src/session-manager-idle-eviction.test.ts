@@ -4,10 +4,14 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 
-const mockGetSessionMessages = vi.hoisted(() => vi.fn())
+const { mockGetSessionMessages, mockDeleteSession } = vi.hoisted(() => ({
+  mockGetSessionMessages: vi.fn(),
+  mockDeleteSession: vi.fn(),
+}))
 vi.mock('@anthropic-ai/claude-agent-sdk', async (importOriginal) => ({
   ...await importOriginal<typeof import('@anthropic-ai/claude-agent-sdk')>(),
   getSessionMessages: mockGetSessionMessages,
+  deleteSession: mockDeleteSession,
 }))
 
 const mockReleaseBrowserSession = vi.fn(() => false)
@@ -16,12 +20,14 @@ vi.mock('./browser-state', () => ({
 }))
 
 const persistedSessions = new Map<string, Record<string, unknown>>()
+const mockSaveSessionChecked = vi.fn()
 vi.mock('./session-persistence', () => ({
   SessionPersistence: class {
     saveSession(meta: { sessionId: string } & Record<string, unknown>) {
       persistedSessions.set(meta.sessionId, meta)
     }
     saveSessionChecked(meta: { sessionId: string } & Record<string, unknown>) {
+      mockSaveSessionChecked()
       this.saveSession(meta)
     }
     getSession(id: string) { return persistedSessions.get(id) ?? null }
@@ -118,6 +124,7 @@ vi.mock('./claude-code', () => ({
 }))
 
 import { SessionManager } from './session-manager'
+import { sessionCreationFailure } from './session-creation-error'
 
 const IDLE_MS = 10
 
@@ -144,6 +151,8 @@ describe('SessionManager idle eviction', () => {
     spawnedProcesses.length = 0
     persistedSessions.clear()
     mockGetSessionMessages.mockReset()
+    mockDeleteSession.mockReset().mockResolvedValue(undefined)
+    mockSaveSessionChecked.mockReset()
     mockReleaseBrowserSession.mockClear()
     nextInitFailure = null
     nextStartFailure = null
@@ -457,6 +466,108 @@ describe('SessionManager idle eviction', () => {
     await pastThreshold()
     await manager.evictIdleSessions()
     expect(proc.stopCalls).toBe(1)
+  })
+
+  it.each([
+    { name: 'removes the incomplete transcript', cleanupError: undefined, rejected: true },
+    {
+      name: 'reports its ambiguous missing-session error',
+      cleanupError: (id: string, dir: string) => new Error(`Session ${id} not found in project directory for ${dir}`),
+      rejected: false,
+    },
+    { name: 'cannot remove the incomplete transcript', cleanupError: new Error('Permission denied'), rejected: false },
+    { name: 'reports an unrelated not-found error', cleanupError: new Error('Module not found'), rejected: false },
+    {
+      name: 'reports an unrelated missing file',
+      cleanupError: Object.assign(new Error('Cannot find cleanup log'), { code: 'ENOENT' }),
+      rejected: false,
+    },
+  ])('classifies a missing receipt when the runtime $name', async ({ cleanupError, rejected }) => {
+    mockGetSessionMessages.mockResolvedValue([])
+    if (cleanupError) {
+      mockDeleteSession.mockImplementation(async (id: string, { dir }: { dir: string }) => {
+        throw typeof cleanupError === 'function' ? cleanupError(id, dir) : cleanupError
+      })
+    }
+    const failure = manager.createSession({ initialMessage: 'outbound receipt', initialShouldQuery: false }).catch(sessionCreationFailure)
+    await vi.waitFor(() => expect(spawnedProcesses[0]?.lastSendOptions).toEqual({ shouldQuery: false }))
+    const [proc] = spawnedProcesses
+    emitSettled(proc)
+
+    expect(await failure).toEqual({
+      error: 'The transcript is missing the initial message',
+      ...(rejected && { inputAccepted: false }),
+    })
+    expect(mockDeleteSession).toHaveBeenCalledWith(proc.sessionId, { dir: workDir })
+    expect(proc.disposeCalls).toBe(1)
+    expect(manager.hasSession(proc.sessionId)).toBe(false)
+  })
+
+  it.each(['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PROJECT_DIR_NAME', 'HOME', 'USERPROFILE'])(
+    'keeps a missing receipt ambiguous when %s can relocate the CLI transcript', async (variable) => {
+      mockGetSessionMessages.mockResolvedValue([])
+      const failure = manager.createSession({
+        initialMessage: 'outbound receipt',
+        initialShouldQuery: false,
+        customEnvVars: { [variable]: 'custom' },
+      }).catch(sessionCreationFailure)
+      await vi.waitFor(() => expect(spawnedProcesses[0]?.lastSendOptions).toEqual({ shouldQuery: false }))
+      const [proc] = spawnedProcesses
+      emitSettled(proc)
+
+      expect(await failure).toEqual({ error: 'The transcript is missing the initial message' })
+      expect(mockDeleteSession).not.toHaveBeenCalled()
+      expect(proc.disposeCalls).toBe(1)
+    },
+  )
+
+  it('keeps the receipt ambiguous when the process cannot be stopped before deletion', async () => {
+    mockGetSessionMessages.mockResolvedValue([])
+    const failure = manager.createSession({ initialMessage: 'outbound receipt', initialShouldQuery: false }).catch(sessionCreationFailure)
+    await vi.waitFor(() => expect(spawnedProcesses[0]?.lastSendOptions).toEqual({ shouldQuery: false }))
+    const [proc] = spawnedProcesses
+    vi.spyOn(proc, 'dispose').mockRejectedValueOnce(new Error('Could not stop process'))
+    emitSettled(proc)
+
+    expect(await failure).toEqual({ error: 'The transcript is missing the initial message' })
+    expect(mockDeleteSession).not.toHaveBeenCalled()
+  })
+
+  it('allows fallback after persistence fails and the silent session is discarded', async () => {
+    const uuid = '8bd39c29-45b0-45be-a6e4-2b32f789fce5'
+    mockGetSessionMessages.mockResolvedValue([{ uuid }])
+    mockSaveSessionChecked.mockImplementationOnce(() => { throw new Error('Could not save session') })
+    const failure = manager.createSession({ initialMessage: 'outbound receipt', initialMessageUuid: uuid, initialShouldQuery: false }).catch(sessionCreationFailure)
+    await vi.waitFor(() => expect(spawnedProcesses[0]?.lastSendOptions).toEqual({ shouldQuery: false }))
+    const [proc] = spawnedProcesses
+    emitSettled(proc)
+
+    expect(await failure).toEqual({ error: 'Could not save session', inputAccepted: false })
+    expect(mockDeleteSession).toHaveBeenCalledWith(proc.sessionId, { dir: workDir })
+    expect(proc.disposeCalls).toBe(1)
+    expect(manager.hasSession(proc.sessionId)).toBe(false)
+  })
+
+  it('allows fallback after a silent create times out with a known SDK identity and confirmed discard', async () => {
+    vi.useFakeTimers()
+    try {
+      const failure = manager.createSession({ initialMessage: 'outbound receipt', initialShouldQuery: false }).catch(sessionCreationFailure)
+      await vi.advanceTimersByTimeAsync(30_000)
+
+      expect(await failure).toEqual({ error: 'Timeout waiting for Claude session transcript', inputAccepted: false })
+      expect(mockDeleteSession).toHaveBeenCalledWith(spawnedProcesses[0].sessionId, { dir: workDir })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a silent create ambiguous when the SDK never reported its identity', async () => {
+    nextInitFailure = new Error('CLI crashed during boot')
+
+    expect(await manager.createSession({ initialMessage: 'outbound receipt', initialShouldQuery: false }).catch(sessionCreationFailure))
+      .toEqual({ error: 'CLI crashed during boot' })
+    expect(mockDeleteSession).not.toHaveBeenCalled()
+    expect(spawnedProcesses[0].disposeCalls).toBe(1)
   })
 
   it("task_notification 'stopped' (TaskStop) clears the background hold", async () => {

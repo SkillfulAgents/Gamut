@@ -383,12 +383,30 @@ export class SessionManager extends EventEmitter {
       };
     });
 
-    const discardUnregisteredSession = async () => {
-      await process.dispose().catch(() => undefined);
-      if (transcriptOnly && capturedSessionId) {
-        await sdkDeleteSession(capturedSessionId, { dir: workingDirectory }).catch((error) =>
-          console.error(`Could not remove an incomplete transcript-only session ${capturedSessionId}:`, error),
-        );
+    const discardUnregisteredSession = async (): Promise<boolean> => {
+      try {
+        await process.dispose();
+      } catch (error) {
+        console.error('Could not stop a failed session creation:', error);
+        return false;
+      }
+      if (!transcriptOnly || !capturedSessionId) return false;
+
+      // The SDK file helpers use this process's environment, which may point
+      // somewhere other than the CLI's when the session overrides a path.
+      const overridesTranscriptLocation = [request.customEnvVars, request.llmRuntime?.env].some((env) =>
+        env && ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PROJECT_DIR_NAME', 'HOME', 'USERPROFILE'].some((key) => key in env),
+      );
+      if (overridesTranscriptLocation) return false;
+
+      try {
+        await sdkDeleteSession(capturedSessionId, { dir: workingDirectory });
+        return true;
+      } catch (error) {
+        // The SDK can report a missing session when its projects directory
+        // is unreadable, so even its exact not-found error is inconclusive.
+        console.error(`Could not remove an incomplete transcript-only session ${capturedSessionId}:`, error);
+        return false;
       }
     };
 
@@ -416,10 +434,10 @@ export class SessionManager extends EventEmitter {
         }
       }
     } catch (error) {
-      await discardUnregisteredSession();
+      const discarded = await discardUnregisteredSession();
       // The SDK can queue stdin before discovering that the executable could
       // not launch. Its explicit launch error still proves no agent ran.
-      if (error && typeof error === 'object' && 'errorClass' in error && error.errorClass === 'executable_launch_failed') {
+      if (discarded || (error && typeof error === 'object' && 'errorClass' in error && error.errorClass === 'executable_launch_failed')) {
         throw new SessionInputNotAcceptedError(error);
       }
       throw error;
@@ -528,7 +546,7 @@ export class SessionManager extends EventEmitter {
       try {
         this.persistence.saveSessionChecked(persisted);
       } catch (error) {
-        await discardUnregisteredSession();
+        if (await discardUnregisteredSession()) throw new SessionInputNotAcceptedError(error);
         throw error;
       }
     } else {
