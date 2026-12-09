@@ -225,7 +225,12 @@ export abstract class ChatAgentIntegration extends AgentIntegration {
    */
   abstract sendStreamingUpdate(chatId: string, text: string, existingMessageId?: string, replyToExternalId?: string): Promise<string>
 
-  /** Finalize a streaming message (last edit with final text). */
+  /**
+   * Finalize a streaming message (last edit with final text). Every edit fits the platform's
+   * edit limit, which can be below its post limit. Throws when the final text did not land,
+   * not connected included, so the caller posts it anew; an unchanged edit is success.
+   * Telegram still swallows a refused edit: its busy refusals must not be re-sent.
+   */
   abstract finalizeStreamingMessage(chatId: string, messageId: string, finalText: string, replyToExternalId?: string): Promise<void>
 
   /**

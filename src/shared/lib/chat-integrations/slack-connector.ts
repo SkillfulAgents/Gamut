@@ -403,7 +403,7 @@ export function toolGroupBlocks(cards: ToolCard[]): SlackTypes.TaskCardBlock[] {
  */
 export function toolGroupText(cards: ToolCard[]): string {
   const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  return cards.map(card => `${escape(card.title)} (${TOOL_OUTCOME_WORD[card.status]})`).join('\n')
+  return splitChatMessage(cards.map(card => `${escape(card.title)} (${TOOL_OUTCOME_WORD[card.status]})`).join('\n'), MAX_MESSAGE_LENGTH)[0]
 }
 
 /** Map counterpart of {@link touchAndCapSet}: (re)inserts `key` as MRU and evicts the oldest beyond `max`. */
@@ -548,8 +548,8 @@ function relayOnlyReceiver(): Receiver {
 // ── Connector ───────────────────────────────────────────────────────────
 
 /** Standard markdown as a block, with mrkdwn text for notifications: Slack's own text for a markdown message drops its tables. */
-function markdownMessage(md: string): { blocks: SlackTypes.MarkdownBlock[]; text: string } {
-  return { blocks: [{ type: 'markdown', text: md }], text: splitChatMessage(markdownToSlackMrkdwn(md), MARKDOWN_TEXT_LENGTH)[0] }
+function markdownMessage(md: string, textLength = MARKDOWN_TEXT_LENGTH): { blocks: SlackTypes.MarkdownBlock[]; text: string } {
+  return { blocks: [{ type: 'markdown', text: md }], text: splitChatMessage(markdownToSlackMrkdwn(md), textLength)[0] }
 }
 
 function inThread<T extends object>(args: T, threadTs: string | undefined, alsoSendToChannel: boolean) {
@@ -1154,26 +1154,23 @@ export class SlackConnector extends ChatAgentIntegration {
   }
 
   async finalizeStreamingMessage(chatId: string, messageId: string, finalText: string): Promise<void> {
-    if (!this.app) return
+    if (!this.app) throw new Error('Slack app not connected')
 
     const { channel } = this.resolveChannel(chatId)
     const md = fitSlackTables(finalText || '(empty response)')
-
+    const [first, ...rest] = splitChatMessage(md, MARKDOWN_TEXT_LENGTH)
+    const converted = () => splitChatMessage(markdownToSlackMrkdwn(md), MAX_MESSAGE_LENGTH)
     try {
-      const [first, ...rest] = splitChatMessage(md, MARKDOWN_TEXT_LENGTH)
-      const converted = () => splitChatMessage(markdownToSlackMrkdwn(md), MAX_MESSAGE_LENGTH)
       await this.updateText(channel, messageId, first, () => converted()[0])
-      if (this.convertedMessages.delete(messageId)) {
-        await this.postConverted(chatId, converted().slice(1))
-      } else {
-        for (const chunk of rest) await this.postText(chatId, chunk)
-      }
     } catch (err: unknown) {
+      // Slack returns this when the draft already shows the text.
       const errMsg = err instanceof Error ? err.message : String(err)
-      if (!errMsg.includes('no_change')) {
-        console.error('[SlackConnector] Failed to finalize message:', err)
-        captureException(err, { tags: { component: 'chat-integration', operation: 'finalize-message' }, extra: { provider: 'slack', chatId, messageId } })
-      }
+      if (!errMsg.includes('no_change')) throw err
+    }
+    if (this.convertedMessages.delete(messageId)) {
+      await this.postConverted(chatId, converted().slice(1))
+    } else {
+      for (const chunk of rest) await this.postText(chatId, chunk)
     }
 
     this.posted(chatId)
@@ -1224,7 +1221,8 @@ export class SlackConnector extends ChatAgentIntegration {
     if (!this.app) throw new Error('Slack app not connected')
     if (!this.convertedMessages.has(ts)) {
       try {
-        await this.app.client.chat.update({ channel, ts, ...markdownMessage(md) })
+        // chat.update refuses text over 4,000 characters, counting each emoji as its :shortcode: (✅ is 18), though a post takes 12,000.
+        await this.app.client.chat.update({ channel, ts, ...markdownMessage(md, MAX_MESSAGE_LENGTH) })
         return
       } catch (err: unknown) {
         if (!isSlackBlocksRejection(err)) throw err

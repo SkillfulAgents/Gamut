@@ -608,9 +608,11 @@ describe('finalizeStreaming', () => {
     managed.streamingState.accumulatedText = 'Final text'
     managed.streamingState.currentMessageId = 'msg-42'
 
+    const retire = vi.spyOn(getMock(managed), 'retireStreamingMessage')
     await finalizeStreaming(managed)
 
     const mock = getMock(managed)
+    expect(retire).not.toHaveBeenCalled()
     expect(mock.finalizedMessages.length).toBe(1)
     expect(mock.finalizedMessages[0].messageId).toBe('msg-42')
     expect(mock.finalizedMessages[0].finalText).toBe('Final text')
@@ -659,6 +661,7 @@ describe('finalizeStreaming', () => {
 
     const mock = getMock(managed)
     mock.finalizeStreamingMessage = vi.fn().mockRejectedValue(new Error('Edit failed'))
+    const retire = vi.spyOn(mock, 'retireStreamingMessage')
 
     await finalizeStreaming(managed)
 
@@ -666,9 +669,42 @@ describe('finalizeStreaming', () => {
     expect(mock.finalizeStreamingMessage).toHaveBeenCalledOnce()
     expect(mock.sentMessages.length).toBe(1)
     expect(mock.sentMessages[0].message.text).toBe('Final text')
+    expect(retire).toHaveBeenCalledWith(expect.any(String), 'msg-1')
     // State should still be reset
     expect(managed.streamingState.accumulatedText).toBe('')
     expect(managed.streamingState.currentMessageId).toBeNull()
+  })
+
+  it('finishes the turn when the stub cannot be deleted', async () => {
+    const managed = createManagedConnector()
+    managed.streamingState.accumulatedText = 'Final text'
+    managed.streamingState.currentMessageId = 'msg-1'
+
+    const mock = getMock(managed)
+    mock.finalizeStreamingMessage = vi.fn().mockRejectedValue(new Error('Edit failed'))
+    vi.spyOn(mock, 'retireStreamingMessage').mockRejectedValue(new Error('Delete failed'))
+
+    await finalizeStreaming(managed)
+
+    expect(mock.sentMessages.map((m) => m.message.text)).toEqual(['Final text'])
+    expect(managed.streamingState.accumulatedText).toBe('')
+  })
+
+  it('keeps the stub and the text when the re-send fails too', async () => {
+    const managed = createManagedConnector()
+    managed.streamingState.accumulatedText = 'Final text'
+    managed.streamingState.currentMessageId = 'msg-1'
+
+    const mock = getMock(managed)
+    mock.finalizeStreamingMessage = vi.fn().mockRejectedValue(new Error('Edit failed'))
+    mock.sendMessage = vi.fn().mockRejectedValue(new Error('Send failed'))
+    const retire = vi.spyOn(mock, 'retireStreamingMessage')
+
+    await expect(finalizeStreaming(managed)).rejects.toThrow()
+
+    expect(retire).not.toHaveBeenCalled()
+    expect(managed.streamingState.accumulatedText).toBe('Final text')
+    expect(managed.streamingState.currentMessageId).toBe('msg-1')
   })
 })
 
