@@ -626,13 +626,18 @@ async function sendText(connector: ChatAgentIntegration, chatId: string, text: s
   const replyToExternalId = claimed ? connector.quotedMessage(chatId) : undefined
   try {
     let sentId = draftId
+    let refusal: unknown
     if (draftId) {
       try {
         await connector.finalizeStreamingMessage(chatId, draftId, text, replyToExternalId)
-      } catch { sentId = null /* sent as a new message below */ }
+      } catch (error) { sentId = null; refusal = error /* sent as a new message below */ }
     }
     sentId ||= await connector.sendMessage(chatId, { text, ...(alsoSendToChannel && { alsoSendToChannel }), ...(replyToExternalId && { replyToExternalId }) })
     if (shows) connector.messagePosted(chatId)
+    if (draftId && sentId !== draftId) {
+      reportError(refusal, 'finalize-message', { provider: connector.provider, chatId, messageId: draftId })
+      await connector.retireStreamingMessage(chatId, draftId).catch((err) => console.error('[ChatAgentIntegration] Failed to retire draft:', err))
+    }
     return sentId
   } catch (error) {
     if (claimed && turn) turn.quoteSent = false
