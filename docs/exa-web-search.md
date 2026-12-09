@@ -1,7 +1,7 @@
 # Exa web search and page reading
 
-Choose **Settings → Web → Exa** and start a new agent session. Exa serves both web
-tools, search and page reading, and works with every model. An API key is optional.
+Choose **Settings → Web Search → Exa** and start a new agent session. Exa serves both
+web tools, search and page reading, and works with every model. An API key is optional.
 
 The agent's search queries, and the full URL of every page it reads with the web
 fetch tool, are sent to Exa, with or without a key. Exa loads pages from its own
