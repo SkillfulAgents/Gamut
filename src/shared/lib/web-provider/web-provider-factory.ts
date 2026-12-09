@@ -29,7 +29,8 @@ export function findWebProvider(id: string): BaseWebProvider | null {
 }
 
 /**
- * Sticky like LLM/STT: a stored pin is a contract (broken credential fails loud).
+ * Sticky like LLM/STT: a stored pin is a contract (broken credential fails loud). A vendor that also
+ * works without a key (Exa, You.com) does so when none is configured, never when one is refused.
  * Unset → Platform if Gamut login, else native. Exa is never auto-selected.
  */
 export async function resolveEffectiveWebVendor(): Promise<WebProviderId> {

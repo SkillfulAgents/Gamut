@@ -21,8 +21,15 @@ vi.mock('@renderer/hooks/use-platform-auth', () => ({
 }))
 
 vi.mock('./provider-api-key-input', () => ({
-  ProviderApiKeyInput: ({ layout }: { layout?: 'stacked' | 'rows' }) => (
-    <div data-testid="api-key-input" data-layout={layout ?? 'stacked'} />
+  ProviderApiKeyInput: ({ layout, label, showNotConfiguredAlert = true }: {
+    layout?: 'stacked' | 'rows'
+    label: string
+    showNotConfiguredAlert?: boolean
+  }) => (
+    <div data-testid="api-key-input" data-layout={layout ?? 'stacked'}>
+      {label}
+      {showNotConfiguredAlert && ' (not configured alert)'}
+    </div>
   ),
 }))
 
@@ -67,6 +74,13 @@ describe('WebTab', () => {
     expect(screen.getByTestId('api-key-input')).toBeInTheDocument()
     await userEvent.click(card)
     expect(mutateMock).toHaveBeenCalledWith({ webProvider: 'youcom' })
+  })
+
+  it('offers Exa without a key, and does not warn that none is configured', () => {
+    setup({ webProvider: 'exa', webProviderIsDefault: false, connected: false })
+    render(<WebTab />)
+    expect(screen.getByText(/No key needed up to Exa’s free limit/)).toBeInTheDocument()
+    expect(screen.getByTestId('api-key-input')).toHaveTextContent(/^Exa API Key \(optional\)$/)
   })
 
   it('marks "(default)" on the selected card only when isDefault', () => {
