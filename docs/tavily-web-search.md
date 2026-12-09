@@ -30,6 +30,9 @@ Requested domains, excluded domains and publication dates are sent to Tavily and
 enforced again on the returned links, along with the operator's site policy. A
 requested domain includes its subdomains. An exclusion such as `*.example.com`
 is applied only by the host, because Tavily would also drop `example.com`.
+Tavily also takes a domain with a scheme or a path, such as
+`github.com/anthropics`. The host checks only the host name of one, and leaves
+an exclusion with a path to Tavily, because it covers less than the whole site.
 Tavily returns at most 20 results.
 
 The publication date is Tavily's estimate of when a page was published or last

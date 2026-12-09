@@ -35,6 +35,33 @@ function withSubdomains(domains: string[] | undefined): string[] | undefined {
   return domains?.flatMap((domain) => (domain.startsWith('*.') ? [domain] : [domain, `*.${domain}`]))
 }
 
+/**
+ * The host an agent-requested domain names, and whether it also names a path. Tavily takes a domain
+ * with a scheme or a path (`https://docs.python.org`, `github.com/anthropics`) and honours both.
+ */
+function siteOf(domain: string): { host: string; hasPath: boolean } {
+  const rest = domain.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+  const cut = rest.search(/[/?#]/)
+  return {
+    host: (cut === -1 ? rest : rest.slice(0, cut)).replace(/:\d+$/, ''),
+    hasPath: cut !== -1 && !/^\/*$/.test(rest.slice(cut)),
+  }
+}
+
+/**
+ * The agent's domain filters as host patterns, to check the returned links against. Only the host of
+ * a domain can be checked here, and an exclusion with a path covers less than its host, so that one is
+ * left to Tavily.
+ */
+function requestedSites(opts: WebSearchOptions): { allowedSites?: string[]; blockedSites?: string[] } {
+  const hosts = (domains: string[] | undefined, keep: (site: { hasPath: boolean }) => boolean) =>
+    withSubdomains(domains?.map(siteOf).filter((site) => site.host && keep(site)).map((site) => site.host))
+  return {
+    allowedSites: hosts(opts.includeDomains, () => true),
+    blockedSites: hosts(opts.excludeDomains, (site) => !site.hasPath),
+  }
+}
+
 function utcDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10)
 }
@@ -136,10 +163,7 @@ export class TavilyWebProvider extends BaseWebProvider {
     }, TavilySearchResponseSchema, settings)
 
     const hits = results.map(searchHit)
-    const sitePolicy = {
-      allowedSites: withSubdomains(opts.includeDomains),
-      blockedSites: withSubdomains(opts.excludeDomains),
-    }
+    const sitePolicy = requestedSites(opts)
     const filtered = hits.filter((hit) => {
       if (!isUrlAllowed(hit.url, sitePolicy)) return false
       // Undated results are kept: only a known date outside the range removes a hit.

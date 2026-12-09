@@ -99,6 +99,33 @@ describe('search', () => {
     expect(result.hits.map((hit) => hit.url)).toEqual(['https://docs.python.org/'])
   })
 
+  // Tavily answers `github.com/anthropics` with pages under that path, and `https://docs.python.org` with
+  // that host's pages: the host check must not drop them for not equalling the whole string.
+  it('passes a domain with a path or a scheme on as written and checks only its host locally', async () => {
+    const fetchMock = mockFetch({ body: { results: [
+      { url: 'https://github.com/anthropics/claude-agent-sdk-python', title: 'Repo' },
+      { url: 'https://docs.python.org/3/library/logging.html', title: 'Docs' },
+      { url: 'https://gitlab.com/anthropics/x', title: 'Elsewhere' },
+    ] } })
+    const result = await provider.search('q', {
+      includeDomains: ['github.com/anthropics', 'https://docs.python.org/'],
+    }, keyless)
+    expect(sent(fetchMock).body.include_domains).toEqual(['github.com/anthropics', 'https://docs.python.org/'])
+    expect(result.hits.map((hit) => hit.title)).toEqual(['Repo', 'Docs'])
+  })
+
+  it('leaves an exclusion with a path to Tavily rather than dropping its whole host', async () => {
+    const fetchMock = mockFetch({ body: { results: [
+      { url: 'https://github.com/python/cpython', title: 'Kept' },
+      { url: 'https://www.reddit.com/r/python', title: 'Excluded host' },
+    ] } })
+    const result = await provider.search('q', {
+      excludeDomains: ['github.com/anthropics', 'HTTPS://Reddit.com'],
+    }, keyless)
+    expect(sent(fetchMock).body.exclude_domains).toEqual(['github.com/anthropics', 'HTTPS://Reddit.com'])
+    expect(result.hits.map((hit) => hit.title)).toEqual(['Kept'])
+  })
+
   it('covers the whole end day upstream, applies exact bounds locally and keeps undated results', async () => {
     const fetchMock = mockFetch({ body: { results: [
       { url: 'https://a.test/', title: 'before', published_date: 'Mon, 31 Aug 2026 23:59:59 GMT' },
@@ -213,6 +240,14 @@ describe('errors, for search and fetch alike', () => {
     mockFetch({ body })
     await expect(run.search(keyless)).rejects.toThrow('Tavily sent a reply in an unexpected format')
     await expect(run.fetch(keyless)).rejects.toThrow('Tavily sent a reply in an unexpected format')
+  })
+
+  it.each(['search', 'fetch'] as const)('%s does not retry, or bill twice, after running out of time', async (op) => {
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => AbortSignal.abort(new DOMException('timed out', 'TimeoutError')))
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => { throw init?.signal?.reason })
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(run[op](keyless)).rejects.toThrow('Tavily did not answer in time')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
   it.each(['search', 'fetch'] as const)('%s retries a server error once, within one 25s budget', async (op) => {
