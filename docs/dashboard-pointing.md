@@ -83,6 +83,10 @@ A request is from someone on the agent. When a member is removed or leaves, what
 waiting is withdrawn (`memberLeftAgent`), and deciding a request whose requester has no role
 closes it with 409 instead. Work already approved goes on.
 
+Rows go with what they hang on: deleting a session, a dashboard (`DELETE /:id/artifacts/:slug`)
+or the agent deletes its rows. A dashboard the agent removes by deleting its files keeps its
+rows until they age out of the list.
+
 Requests need sign-in and a Viewer, so they exist only in multi-user installs. The agent at its
 work and its marks also show for the desktop app's one person.
 
@@ -93,7 +97,8 @@ Nothing maps a file edit to a place on the page, so the agent says what it chang
 (`agent-container/src/tools/mark-dashboard-change.ts`) posts the container's
 `dashboard-change-marked` event (`routes/agent-bootstrap.ts`), and the host stores the mark on
 the calling session's row. The comment and request messages give the agent the element's
-selector and ask it to call the tool.
+selector and ask it to call the tool. The system prompt's dashboards section asks for the mark
+after any change to an existing dashboard, so work asked for in plain chat is marked too.
 
 The session id in the event is the container's word, so the host takes a mark only for a session
 that is at work now (409 otherwise): a made-up id adds no row, and a closed row of another

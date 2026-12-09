@@ -9,7 +9,7 @@ import { agentAcl, user } from '@shared/lib/db/schema'
 import { captureException } from '@shared/lib/error-reporting'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { getAgentRecord } from '@shared/lib/services/agent-service'
-import { closeDashboardWork, publishDashboardRequestsChanged, withdrawRequestsOfFormerMember, type ClosedDashboardWork, type DashboardRef } from './service'
+import { closeDashboardWork, deleteDashboardRequestsOfDashboard, publishDashboardRequestsChanged, withdrawRequestsOfFormerMember, type ClosedDashboardWork, type DashboardRef } from './service'
 
 /** Never request text: a tag or a log line is read by people the request was not for. */
 export function reportDashboardRequestError(error: unknown, operation: string, ref: { agentSlug: string; dashboardSlug?: string }): void {
@@ -129,5 +129,17 @@ export async function memberLeftAgent(agentSlug: string, userId: string): Promis
     await withdrawRequestsOfFormerMember(agentSlug, userId)
   } catch (error) {
     reportDashboardRequestError(error, 'member-left', { agentSlug })
+  }
+}
+
+/**
+ * A dashboard was deleted: what was pinned to it goes too. Never throws: the
+ * dashboard is already gone, and its deletion must not fail on this.
+ */
+export async function dashboardDeleted(ref: DashboardRef): Promise<void> {
+  try {
+    await deleteDashboardRequestsOfDashboard(ref)
+  } catch (error) {
+    reportDashboardRequestError(error, 'dashboard-deleted', ref)
   }
 }

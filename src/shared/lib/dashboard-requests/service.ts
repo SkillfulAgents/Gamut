@@ -334,6 +334,16 @@ export async function listDashboardRequests(ref: DashboardRef, viewer: { userId:
   }))
 }
 
+/**
+ * A deleted dashboard takes its rows with it: nobody could decide or withdraw
+ * a request on it, it would still count toward its requester's limit, and a
+ * new dashboard with the same slug would start with the old one's pins.
+ */
+export async function deleteDashboardRequestsOfDashboard(ref: DashboardRef): Promise<void> {
+  await db.delete(dashboardRequests).where(onDashboard(ref)).run()
+  publishDashboardRequestsChanged(ref)
+}
+
 /** A deleted session takes its row with it: nothing could open the work it points at. */
 export async function deleteDashboardRequestsBySessionIds(agentSlug: string, sessionIds: readonly string[]): Promise<void> {
   if (sessionIds.length === 0) return

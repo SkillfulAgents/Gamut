@@ -341,6 +341,21 @@ describe('the agent\'s mark', () => {
   })
 })
 
+describe('deleting a dashboard', () => {
+  it('removes everything pinned to it, frees its requesters\' limit, and leaves other dashboards alone', async () => {
+    await raise()
+    await markDashboardChange({ ...REF, sessionId: 'chat', selector: '#a', note: 'n', now: T0 })
+    const other = { agentSlug: 'agent-a', dashboardSlug: 'other' }
+    await markDashboardChange({ ...other, sessionId: 'chat-2', selector: '#a', note: 'n', now: T0 })
+    published.length = 0
+    const { deleteDashboardRequestsOfDashboard } = await import('./service')
+    await deleteDashboardRequestsOfDashboard(REF)
+    expect(await listDashboardRequests(REF, OWNER, T0)).toEqual([])
+    expect(await listDashboardRequests(other, OWNER, T0)).toHaveLength(1)
+    expect(published).toEqual([{ type: 'dashboard_requests_changed', agentSlug: 'agent-a', dashboardSlug: 'revenue' }])
+  })
+})
+
 describe('deleting a session', () => {
   it('removes its row, tells its dashboard, and leaves other sessions and agents alone', async () => {
     await recordDashboardComment({ ...REF, userId: 'maya', anchor: ANCHOR, sessionId: 'gone', now: T0 })

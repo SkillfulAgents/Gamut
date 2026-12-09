@@ -283,6 +283,11 @@ test('a Viewer requests a change on a dashboard, the Owner approves it there, an
     expect((await requestsFor(maya, agent.slug)).map((row) => row.id)).not.toContain(vicsId)
     expect((await page.request.post(`${endpoint}/dashboards/revenue/requests/${vicsId}/decision`, { data: { decision: 'approve' } })).status()).toBe(409)
     expect(await (await page.request.get(`${endpoint}/sessions`)).json()).toHaveLength(sessionsBefore)
+
+    // Deleting the dashboard takes what was pinned to it: a new one with the same name starts clean.
+    expect((await requestsFor(maya, agent.slug)).length).toBeGreaterThan(0)
+    expect((await page.request.delete(`${endpoint}/artifacts/revenue`)).status()).toBe(204)
+    expect(await requestsFor(maya, agent.slug)).toEqual([])
   } finally {
     for (const context of contexts) await context.close()
   }

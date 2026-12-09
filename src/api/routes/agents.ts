@@ -31,7 +31,7 @@ import { zValidator } from '@hono/zod-validator'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
 import { startWithCreationSetup } from '@shared/lib/services/session-creation-setup'
 import { registerDashboardRequestRoutes } from './dashboard-requests'
-import { memberLeftAgent } from '@shared/lib/dashboard-requests/lifecycle'
+import { dashboardDeleted, memberLeftAgent } from '@shared/lib/dashboard-requests/lifecycle'
 import { completeAgentCreation, reserveAgentCreation } from './agent-creation-request'
 import { getPolyfillJs } from '../speech-recognition-polyfill'
 import accountReauth from './account-reauth'
@@ -7626,6 +7626,7 @@ agents.delete('/:id/artifacts/:artifactSlug', AgentAdmin(), async (c) => {
     }
 
     await deleteArtifactFromFilesystem(agentSlug, artifactSlug)
+    await dashboardDeleted({ agentSlug, dashboardSlug: artifactSlug })
     return c.body(null, 204)
   } catch (error) {
     console.error('Failed to delete artifact:', error)
