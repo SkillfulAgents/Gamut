@@ -87,6 +87,7 @@ import {
   type SessionDashboardDispatch,
 } from '@shared/lib/dashboard-dispatch-schema'
 import { getDashboardViewDispatchHostJs } from '../dashboard-view-dispatch-host'
+import { DASHBOARD_KEEP_ALIVE_INTERVAL_MS } from '@shared/lib/dashboard-keep-alive'
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { listWebhookTriggers, listActiveWebhookTriggers, listCancelledWebhookTriggers } from '@shared/lib/services/webhook-trigger-service'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
@@ -7974,6 +7975,19 @@ agents.get('/:id/artifacts/:artifactSlug/view', AgentRead(), async (c) => {
        script with a first-match regex, and parse order doesn't matter — the
        host is only referenced from showDashboard(), long after both parse. -->
   <script>${getDashboardViewDispatchHostJs()}</script>
+  <script>
+    // Keep the agent awake while this page is visible, as the in-app dashboard page does.
+    (function () {
+      const keepAliveUrl = ${JSON.stringify(basePath + '/keep-alive')};
+      function ping() {
+        if (document.visibilityState === 'hidden') return;
+        fetch(keepAliveUrl, { method: 'POST' }).catch(() => {});
+      }
+      ping();
+      setInterval(ping, ${DASHBOARD_KEEP_ALIVE_INTERVAL_MS});
+      document.addEventListener('visibilitychange', ping);
+    })();
+  </script>
 </body>
 </html>`
 
