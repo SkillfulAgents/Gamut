@@ -27,7 +27,7 @@ const WEB_PROVIDERS: {
   {
     value: 'parallel',
     label: 'Parallel',
-    note: 'Free web search without an API key. Works with every model. Page reading uses the model’s built-in tools when available.',
+    note: 'Free web search and full page reading without an API key. Works with every model. Your agents’ searches and the URLs they read are sent to Parallel.',
     docsUrl: 'https://docs.parallel.ai/integrations/mcp/search-mcp',
   },
   {
