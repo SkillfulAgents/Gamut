@@ -368,7 +368,15 @@ function AppDefaultFooter({ isOverride, onUseAppDefault, label = 'Reset to Globa
 export const SettingsModelSelect = memo(SettingsModelSelectImpl)
 
 /** {@link ModelPickerPopover} over one connection's catalog and availability. */
-export function ProviderModelPickerPopover({ connection, ...props }: Omit<ModelPickerPopoverProps, 'modelLock'> & { connection?: ConnectionInfo }) {
+export function ProviderModelPickerPopover({ connection, ...props }: Omit<ModelPickerPopoverProps, 'modelLock' | 'webProvider' | 'webFetchMode'>) {
+  const { data: settings } = useModelSettings()
   const modelLock = useModelLock(connection)
-  return <ModelPickerPopover {...props} modelLock={modelLock} />
+  return (
+    <ModelPickerPopover
+      {...props}
+      modelLock={modelLock}
+      webProvider={settings?.webProvider}
+      webFetchMode={settings?.webFetchMode}
+    />
+  )
 }

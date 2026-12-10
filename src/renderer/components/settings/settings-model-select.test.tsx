@@ -16,7 +16,7 @@ vi.mock('@renderer/context/user-context', () => ({
   useUser: () => useUserMock(),
 }))
 
-import { ModelPickerPopover, SettingsModelSelect } from './settings-model-select'
+import { ModelPickerPopover, ProviderModelPickerPopover, SettingsModelSelect } from './settings-model-select'
 import { DialogContext, type DialogContextType } from '@renderer/context/dialog-context'
 import type { EffortLevel } from '@shared/lib/container/types'
 import type { ModelDefinition } from '@shared/lib/llm-provider'
@@ -355,6 +355,21 @@ describe('SettingsModelSelect (flat picker)', () => {
     expect(screen.getByRole('combobox')).toHaveTextContent('API 0')
     await userEvent.click(screen.getByRole('combobox'))
     expect(screen.getByRole('option', { name: 'Subscription' })).toHaveAttribute('aria-disabled', 'true')
+  })
+})
+
+describe('ProviderModelPickerPopover', () => {
+  it('uses the configured page reader when showing web warnings in the connection editor', async () => {
+    const props = { catalog: CATALOG, model: 'glm-4-6', onPick: vi.fn() }
+    useSettingsMock.mockReturnValue(settingsWith({ webProvider: 'exa', webFetchMode: 'native' }))
+    const { rerender } = render(<ProviderModelPickerPopover {...props} />)
+
+    await userEvent.click(screen.getByTestId('settings-model-trigger'))
+    expect(screen.getByTestId('model-no-websearch-warning')).toHaveTextContent(/Native web fetch.*search still works/)
+
+    useSettingsMock.mockReturnValue(settingsWith({ webProvider: 'exa', webFetchMode: 'provider' }))
+    rerender(<ProviderModelPickerPopover {...props} />)
+    expect(screen.queryByTestId('model-no-websearch-warning')).not.toBeInTheDocument()
   })
 })
 
