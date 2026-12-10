@@ -4,10 +4,12 @@
  * A position is a hint with a short life: the latest one wins, a lost one is
  * replaced by the next, and nothing is retried or shown to the person.
  */
-import { useEffect, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, type RefObject } from 'react'
 import { apiFetch } from '@renderer/lib/api'
 import {
+  DASHBOARD_POINTER_ALONE_INTERVAL_MS,
   DASHBOARD_POINTER_BACKOFF_MS,
+  DASHBOARD_POINTER_EXPIRY_MS,
   DASHBOARD_POINTER_KEEPALIVE_MS,
   DASHBOARD_POINTER_LOOK_INTERVAL_MS,
   DASHBOARD_POINTER_SEND_INTERVAL_MS,
@@ -42,6 +44,17 @@ export interface DashboardPointerSender {
   position: (anchor: DashboardPointerAnchor | null) => void
   /** A deliberate "look here": sent at once. False when it was not sent: one came just before it, or the server asked for quiet. */
   look: (anchor: DashboardPointerAnchor) => boolean
+  /**
+   * Another tab was heard on this dashboard (`key`: its cursor's key). While
+   * none has been heard lately this tab is alone and sends slowly; one heard
+   * for the first time is answered, so it learns at once that it is not alone.
+   */
+  heardTeammate: (key: string) => void
+  /**
+   * Says this tab is here, with or without a pointer on the dashboard, so the others stop sending slowly.
+   * Called once this tab's own stream is open: the others answer, and the answer has to be heard.
+   */
+  hello: () => void
   /** The cursor ends now, without waiting its turn: the tab is hidden, the view or the page is going away. */
   leave: (pageIsGoing?: boolean) => void
   dispose: () => void
@@ -62,7 +75,12 @@ function sameAnchor(a: DashboardPointerAnchor | null, b: DashboardPointerAnchor 
  * - a "look" at most every `DASHBOARD_POINTER_LOOK_INTERVAL_MS`: the page says
  *   when one happened, and a page is not trusted to say it rarely;
  * - after a report the server refused, nothing but "left" is sent for a while,
- *   so a limit, a lost role or an outage is not met with ten requests a second.
+ *   so a limit, a lost role or an outage is not met with ten requests a second;
+ * - while no other tab has been heard for `DASHBOARD_POINTER_EXPIRY_MS` this
+ *   tab is alone, and a moving pointer is reported only every
+ *   `DASHBOARD_POINTER_ALONE_INTERVAL_MS`. So that tabs can hear each other,
+ *   one with no pointer on the dashboard repeats "no cursor" at the keepalive's
+ *   pace, and a tab heard for the first time is answered at once.
  */
 export function createDashboardPointerSender(post: PostPointerReport, tabId: string = POINTER_TAB_ID): DashboardPointerSender {
   /** What the others last heard: null is "no cursor". */
@@ -75,18 +93,37 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
   let quietUntil = -Infinity
   /** The others may not have what `said` says: the report of it was refused. */
   let unheard = false
+  /** When each other tab was last heard. Bounded by what the stream delivers: the server caps a person's reports. */
+  const teammates = new Map<string, number>()
   let sendTimer: ReturnType<typeof setTimeout> | null = null
   let keepaliveTimer: ReturnType<typeof setTimeout> | null = null
   let disposed = false
 
+  const alone = () => {
+    const now = Date.now()
+    for (const [key, heardAt] of teammates) {
+      if (now - heardAt < DASHBOARD_POINTER_EXPIRY_MS) return false
+      teammates.delete(key)
+    }
+    return true
+  }
+
+  /** Says again what the others last heard, "no cursor" included, unless something newer is already on its way. */
+  const sayAgain = () => {
+    if (disposed || pending !== null) return
+    pending = { anchor: said }
+    flush(true)
+  }
+
   const armKeepalive = () => {
     if (keepaliveTimer !== null) clearTimeout(keepaliveTimer)
     keepaliveTimer = null
-    if (said === null || disposed) return
+    if (disposed) return
     keepaliveTimer = setTimeout(() => {
       keepaliveTimer = null
-      // Unless something newer is already on its way.
-      if (said !== null && pending === null) { pending = { anchor: said }; flush(true) }
+      sayAgain()
+      // A repeat that had nothing to send (one was already waiting) still leaves the next one due.
+      if (keepaliveTimer === null) armKeepalive()
     }, DASHBOARD_POINTER_KEEPALIVE_MS)
   }
 
@@ -95,7 +132,9 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
     const { anchor } = pending
     // "Left" does not wait for the interval or for a quiet the server asked for: it is one request, and without
     // it the others keep an arrow nobody is behind.
-    const wait = anchor === null ? 0 : Math.max(lastSentAt + DASHBOARD_POINTER_SEND_INTERVAL_MS, quietUntil) - Date.now()
+    // A repeat is one request whoever is there; a move is paced by whether anyone is there to see it.
+    const interval = repeat || !alone() ? DASHBOARD_POINTER_SEND_INTERVAL_MS : DASHBOARD_POINTER_ALONE_INTERVAL_MS
+    const wait = anchor === null ? 0 : Math.max(lastSentAt + interval, quietUntil) - Date.now()
     if (wait > 0) {
       sendTimer = setTimeout(() => { sendTimer = null; flush(repeat) }, wait)
       return
@@ -104,7 +143,7 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
     // The pointer came back to where the others already have it: nothing to say.
     if (!repeat && !unheard && sameAnchor(anchor, said)) return
     // "Left" for a position the others never got is nothing to say either.
-    if (anchor === null && said === null) { unheard = false; return }
+    if (!repeat && anchor === null && said === null) { unheard = false; return }
     said = anchor
     unheard = false
     inFlight = true
@@ -123,6 +162,23 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
   }
 
   return {
+    heardTeammate(key) {
+      if (disposed) return
+      const now = Date.now()
+      const wasAlone = alone()
+      const known = now - (teammates.get(key) ?? -Infinity) < DASHBOARD_POINTER_EXPIRY_MS
+      teammates.set(key, now)
+      // No longer alone: a move waiting out the slow interval goes at the usual pace.
+      if (wasAlone && sendTimer !== null) {
+        clearTimeout(sendTimer)
+        sendTimer = null
+        flush()
+      }
+      if (!known) sayAgain()
+    },
+    hello() {
+      sayAgain()
+    },
     position(anchor) {
       if (disposed) return
       pending = { anchor }
@@ -166,6 +222,7 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
     dispose() {
       disposed = true
       pending = null
+      teammates.clear()
       if (sendTimer !== null) clearTimeout(sendTimer)
       if (keepaliveTimer !== null) clearTimeout(keepaliveTimer)
       sendTimer = keepaliveTimer = null
@@ -214,8 +271,10 @@ export function useDashboardPointerSender({ agentSlug, dashboardSlug, frameRef, 
   enabled: boolean
   /** A "look here" was sent. */
   onLook?: () => void
-}): void {
+}): Pick<DashboardPointerSender, 'heardTeammate' | 'hello'> {
   const sender = useRef<DashboardPointerSender | null>(null)
+  const heardTeammate = useCallback((key: string) => sender.current?.heardTeammate(key), [])
+  const hello = useCallback(() => sender.current?.hello(), [])
 
   useEffect(() => {
     if (!enabled) return
@@ -248,4 +307,5 @@ export function useDashboardPointerSender({ agentSlug, dashboardSlug, frameRef, 
       if (anchor && sender.current?.look(anchor)) onLook?.()
     },
   })
+  return { heardTeammate, hello }
 }

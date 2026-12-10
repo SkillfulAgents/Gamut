@@ -23,7 +23,9 @@ export const DASHBOARD_POINTER_SEND_INTERVAL_MS = DASHBOARD_POINTER_INTERVAL_MS
  * A pointer that rests on the dashboard repeats its last position this often.
  * The server keeps nothing, so this is how someone who opens the dashboard
  * later learns of a cursor that is not moving, and how a receiver tells a
- * resting cursor from one whose tab went away without saying so.
+ * resting cursor from one whose tab went away without saying so. A tab with
+ * no pointer on the dashboard says so ("no cursor") as often: that is how the
+ * others know someone is there to see theirs.
  */
 export const DASHBOARD_POINTER_KEEPALIVE_MS = 20_000
 /** A receiver forgets a cursor it has heard nothing of for this long: two keepalives and a margin. */
@@ -34,6 +36,12 @@ export const DASHBOARD_POINTER_IDLE_MS = 10_000
 export const DASHBOARD_POINTER_RATE_LIMIT = 150
 export const DASHBOARD_POINTER_RATE_WINDOW_MS = 10_000
 /** A report is a selector and a few numbers; anything larger is not one. */
+/**
+ * While a tab has heard no teammate on the dashboard, its moving pointer is
+ * reported only this often: nobody is there to see it glide. Hearing anyone
+ * brings it back to `DASHBOARD_POINTER_SEND_INTERVAL_MS` at once.
+ */
+export const DASHBOARD_POINTER_ALONE_INTERVAL_MS = 5_000
 /** A person's "look here" presses are sent at most this often: one is a call for attention, a stream of them is noise. */
 export const DASHBOARD_POINTER_LOOK_INTERVAL_MS = 1_000
 /** After a report the server refused or could not take, nothing is sent for this long (or for as long as it asks). */

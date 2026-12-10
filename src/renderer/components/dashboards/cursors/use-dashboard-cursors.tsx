@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import { useUser } from '@renderer/context/user-context'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
-import type { DashboardPointerEvent } from '@shared/lib/dashboard-pointer/pointer-schema'
+import { dashboardPointerKey, type DashboardPointerEvent } from '@shared/lib/dashboard-pointer/pointer-schema'
 import { applyPointerEvent, EMPTY_CURSOR_ROSTER, nextRosterChangeAt, pruneCursorRoster, type CursorRoster } from './cursor-roster'
 import { DashboardCursorOverlay } from './dashboard-cursor-overlay'
 import { POINTER_TAB_ID, useDashboardPointerSender } from './use-dashboard-pointer-sender'
@@ -10,8 +10,9 @@ import { useHideTeammateCursors } from './use-hide-teammate-cursors'
 
 /**
  * The one gate on cursors: while it is false nothing is sent, no stream is
- * open and the page is not asked for the pointer, so a dashboard someone looks
- * at alone costs nothing.
+ * open and the page is not asked for the pointer, so a dashboard of an agent
+ * nobody else is on costs nothing. While it is true and nobody else has the
+ * dashboard open, the sender finds that out by hearing no one and sends slowly.
  *
  * Today "someone else could be here" is the nearest answer there is: accounts
  * are on, and the agent has a second member. Once presence is merged (#2459,
@@ -59,6 +60,10 @@ interface TeammateCursorsProps {
   shown: boolean
   /** There is (or no longer is) a cursor drawn at an anchor. */
   onDrawing: (drawing: boolean) => void
+  /** Another tab said something, a cursor or "no cursor": someone is there (the key is its cursor's). */
+  onHeard: (key: string) => void
+  /** The stream is open (again): what others say from now on is heard. */
+  onListening: () => void
   onFollowed: () => void
 }
 
@@ -67,14 +72,18 @@ interface TeammateCursorsProps {
  * lives here, not in the dashboard view: it changes with every pointer event
  * of every teammate, and only this layer has to render for one.
  */
-function TeammateCursors({ frameRef, frameLoads, agentSlug, dashboardSlug, shown, onDrawing, onFollowed }: TeammateCursorsProps) {
+function TeammateCursors({ frameRef, frameLoads, agentSlug, dashboardSlug, shown, onDrawing, onHeard, onListening, onFollowed }: TeammateCursorsProps) {
   const [roster, setRoster] = useState<CursorRoster>(EMPTY_CURSOR_ROSTER)
   const onEvent = useCallback((event: DashboardPointerEvent) => {
     const now = Date.now()
+    if (event.tabId !== POINTER_TAB_ID) onHeard(dashboardPointerKey(event))
     setRoster(previous => pruneCursorRoster(applyPointerEvent(previous, event, now, POINTER_TAB_ID), now))
-  }, [])
+  }, [onHeard])
   // Nothing is replayed after a gap: a cursor that left during it would stay until it ran out.
-  const onOpen = useCallback(() => setRoster(EMPTY_CURSOR_ROSTER), [])
+  const onOpen = useCallback(() => {
+    setRoster(EMPTY_CURSOR_ROSTER)
+    onListening()
+  }, [onListening])
   // Followed while hidden too, so the cursors are there the moment they are shown again.
   useDashboardPointerStream({ agentSlug, dashboardSlug, enabled: true, onEvent, onOpen })
 
@@ -130,7 +139,7 @@ export function useDashboardCursors({ frameRef, frameLoads, frameReady, agentSlu
   const [drawing, setDrawing] = useState(false)
 
   const onLook = useCallback(() => track('dashboard_look_here_sent', { agent_key: agentSlug }), [track, agentSlug])
-  useDashboardPointerSender({ agentSlug, dashboardSlug, frameRef, frameLoads, frameReady, enabled: sharing, onLook })
+  const { heardTeammate, hello } = useDashboardPointerSender({ agentSlug, dashboardSlug, frameRef, frameLoads, frameReady, enabled: sharing, onLook })
 
   const onFollowed = useCallback(() => track('dashboard_teammate_cursor_followed', { agent_key: agentSlug }), [track, agentSlug])
   const onToggle = useCallback(() => {
@@ -154,6 +163,8 @@ export function useDashboardCursors({ frameRef, frameLoads, frameReady, agentSlu
         dashboardSlug={dashboardSlug}
         shown={!hidden && frameReady}
         onDrawing={setDrawing}
+        onHeard={heardTeammate}
+        onListening={hello}
         onFollowed={onFollowed}
       />
     ) : null,

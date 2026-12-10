@@ -181,6 +181,10 @@ Rules that are easy to break:
   second and a "look here" at most once a second, whatever the page says, and after a refused
   report sends nothing for 5 s (or the `Retry-After`). A receiver keeps at most 3 cursors per
   person (tabs), and starts from nothing each time its stream opens.
+- **Alone, a tab sends slowly.** Until a tab has heard another tab on the dashboard (within 50 s),
+  its moving pointer is posted every 5 s, not ten times a second. So that tabs can hear each
+  other, one with no pointer on the dashboard repeats "no cursor" every 20 s, each says where it
+  is when its stream opens, and a tab heard for the first time is answered at once.
 - **The gate is one function**, `shouldShareCursors`: sign-in is on, the agent has a second
   member, the tab is visible (and the dashboard is up). While it is false nothing is sent, no
   stream is open and the page is not asked for the pointer. It is looser than it should be: it
