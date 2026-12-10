@@ -101,6 +101,16 @@ describe('generateSystemPrompt rendering', () => {
     expect(out.includes('independent MCP reauthorization is unavailable')).toBe(status === 'auth_required')
   })
 
+  it('points at the MCP-from-code guide only when a remote MCP is assigned', () => {
+    delete process.env.REMOTE_MCPS
+    expect(generateSystemPrompt()).not.toContain('mcp-from-code.md')
+    process.env.REMOTE_MCPS = JSON.stringify([{ id: 'mcp-1', name: 'Tracker', status: 'active',
+      proxyUrl: 'http://host/api/mcp-proxy/agent/mcp-1', tools: [{ name: 'list_issues' }] }])
+    const [body, tail] = generateSystemPrompt().split('## Other Guidelines')
+    expect(tail).toContain('/opt/gamut/docs/mcp-from-code.md')
+    expect(body).not.toContain('mcp-from-code.md')
+  })
+
   it('renders the drives block only when drives are present', () => {
     expect(generateSystemPrompt()).not.toContain('## Mounted Drives')
     vi.mocked(mountedDrives).mockReturnValueOnce([{ name: 'Team Notes', path: '/mounts/team-notes', readOnly: false }])
@@ -367,6 +377,7 @@ describe('generateSystemPrompt rendering', () => {
   // shipped set must match exactly in both directions.
   it('never names a guide path the image does not ship, in any gate combination', () => {
     const referenced = new Set<string>()
+    process.env.REMOTE_MCPS = JSON.stringify([{ id: 'mcp-1', name: 'Tracker', proxyUrl: 'http://host/api/mcp-proxy/agent/mcp-1', tools: [] }])
     for (const composio of [false, true]) {
       for (const webhook of [false, true]) {
         for (const host of ['linux', 'darwin']) {

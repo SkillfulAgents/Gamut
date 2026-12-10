@@ -137,6 +137,12 @@ function ruleOutcomeLogText(outcome: RuleOutcomeLogEntry): string {
   return (outcome.result === 'true' ? 'allowed' : outcome.result) + detail
 }
 
+const CALLED_FROM_LABELS: Record<NonNullable<RequestLogEntry['calledFrom']>, string> = {
+  tool: 'Agent',
+  script: 'Script run by the agent',
+  artifact: 'Dashboard or widget',
+}
+
 function DetailRow({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex gap-2">
@@ -170,6 +176,7 @@ function EntryDetails({
       {columns.agent && <DetailRow label="Agent" value={agentLabel?.(entry.agentSlug) ?? entry.agentSlug} />}
       {columns.source && <DetailRow label="Source" value={entry.source === 'mcp' ? 'MCP Proxy' : 'API Proxy'} />}
       {columns.toolkit && <DetailRow label="Toolkit / MCP" value={entry.label} />}
+      {entry.calledFrom && <DetailRow label="Called from" value={CALLED_FROM_LABELS[entry.calledFrom]} />}
       <DetailRow label="Method" value={entry.method} />
       <DetailRow label="Status" value={entry.statusCode ?? '—'} />
       {entry.policyDecision && <DetailRow label="Policy" value={<PolicyBadge decision={entry.policyDecision} />} />}

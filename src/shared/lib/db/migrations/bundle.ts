@@ -950,5 +950,13 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1796907003137,
     "hash": "740fa5c5dc870f41ada2d1573bcc973b50e2e2cba226a48fab726772a097af76"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `mcp_audit_log` ADD `called_from` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1796931450686,
+    "hash": "4e80ec344e9dd0a0d1b0a111b3a53982a200b5f4e86df179ae175a4e3b6d21b8"
   }
 ]
