@@ -37,6 +37,17 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
 
+describe('what is restated', () => {
+  it('describes a prompt as a prompt, and gives the model nothing but the rule', async () => {
+    llm.create.mockResolvedValue({ content: [{ type: 'text', text: answer }] })
+    await restateRule({ kind: 'api', effect: 'require', patterns: ['POST /x'], prompt: 'Emails with figures' }, '- POST /y: also sends')
+    const [{ system, messages }] = llm.create.mock.calls[0]
+    expect(system).toContain('a model reads each matching request')
+    expect(system).not.toContain('JavaScript')
+    expect(messages[0].content).toBe('{"kind":"api","effect":"require","patterns":["POST /x"],"prompt":"Emails with figures"}\n\nCatalog:\n- POST /y: also sends')
+  })
+})
+
 describe('restatement model', () => {
   it('uses the default model when the provider can be called directly', async () => {
     llm.create.mockResolvedValue({ content: [{ type: 'text', text: answer }] })

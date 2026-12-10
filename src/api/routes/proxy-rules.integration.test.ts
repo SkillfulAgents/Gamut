@@ -49,6 +49,10 @@ vi.mock('@shared/lib/proxy/rules/author', () => ({
   restateRule: vi.fn(async () => restated),
 }))
 
+// The decision model: says yes to a question about financial figures when the request has any.
+const decide = vi.hoisted(() => vi.fn())
+vi.mock('@shared/lib/decision/decide', () => ({ decide }))
+
 import proxy from './proxy'
 import mcpProxy from './mcp-proxy'
 import xAgentRules, { _setProposalTimingForTest } from './x-agent-rules'
@@ -129,6 +133,10 @@ beforeEach(async () => {
   vi.mocked(logAuditEvent).mockClear()
   upstreamCalls.length = 0
   userInputRequestManager.reset()
+  decide.mockReset().mockImplementation(async ({ state, questions }: { state: string; questions: Record<string, unknown> }) => ({
+    source: 'decision-model',
+    answers: Object.fromEntries(Object.keys(questions).map((name) => [name, { type: 'yesno', probability: state.includes('$') ? 0.99 : 0.01 }])),
+  }))
   const now = new Date()
   testDb.insert(schema.connectedAccounts).values({
     id: 'acct-gmail', providerConnectionId: 'ca_1', toolkitSlug: 'gmail', displayName: 'me@acme.com',
@@ -340,6 +348,60 @@ describe('agent rule tools', () => {
     const body = await res.json() as { failedTests: Array<{ name: string }> }
     expect(body.failedTests.map((t) => t.name)).toEqual(['external'])
     expect(pendingReviews('agent-a')).toHaveLength(0)
+  })
+
+  it('saves an approved prompt, then holds what the model says it covers', async () => {
+    defaultPolicy = 'allow'
+    const prompt = 'Emails with financial figures'
+    const promptDraft = {
+      kind: 'api', targetId: 'acct-gmail', effect: 'require', description: 'No financials in email', patterns: draft.patterns, prompt,
+      tests: [
+        { name: 'figure', input: send('To: a@acme.com\r\n\r\nRevenue was $4.2M'), expect: false },
+        { name: 'lunch', input: send('To: a@acme.com\r\n\r\nLunch?'), expect: true },
+      ],
+    }
+    const pending = propose('agent-a', 'create', promptDraft)
+    const card = await waitForReview('agent-a')
+    expect((card.payload as { ruleProposal?: unknown }).ruleProposal).toMatchObject({
+      prompt, judgedBy: 'summarizer model', effect: 'require', tests: [{ name: 'figure', passed: true }, { name: 'lunch', passed: true }],
+    })
+    expect((card.payload as { ruleProposal?: object }).ruleProposal).not.toHaveProperty('code')
+    await agentRegistry.get('agent-a').inputs.reviews.submit(card.id, 'allow')
+    expect((await (await pending).json() as { rule: object }).rule).toMatchObject({ prompt, version: 1 })
+    expect(vi.mocked(restateRule).mock.lastCall?.[0]).toMatchObject({ prompt })
+
+    // The email is base64 in the request; the model is shown its text.
+    expect((await proxySend('agent-a', 'To: a@acme.com\r\n\r\nLunch?')).status).toBe(200)
+    expect(decide.mock.lastCall?.[0].state).toContain('Lunch?')
+    const held = proxySend('agent-a', 'To: a@acme.com\r\n\r\nRevenue was $4.2M')
+    const review = await waitForReview('agent-a')
+    expect((review.payload as { ruleOutcomes?: unknown[] }).ruleOutcomes).toEqual([expect.objectContaining({ effect: 'require', result: 'false' })])
+    await agentRegistry.get('agent-a').inputs.reviews.submit(review.id, 'deny')
+    const denied = await held
+    expect(denied.status).toBe(403)
+    // The agent learns which rule held it, not its prompt or how sure the model was.
+    expect((await denied.json() as { rules: unknown[] }).rules).toEqual([{ id: expect.any(String), version: 1, effect: 'require', name: restated.name, result: 'false' }])
+    const row = auditRows().find((r) => r.policyDecision === 'denied_by_user')
+    expect(JSON.parse(row?.ruleOutcomes ?? '[]')).toEqual([expect.objectContaining({ result: 'false', detail: '1% sure it is fine (decision model)' })])
+
+    // Its author can read the prompt back.
+    expect((await (await call('agent-a', 'list', { kind: 'api', targetId: 'acct-gmail' })).json() as { rules: unknown[] }).rules).toEqual([expect.objectContaining({ prompt })])
+
+    // With no model to ask, the request waits for a person.
+    decide.mockRejectedValue(new Error('down'))
+    const unjudged = proxySend('agent-a', 'To: a@acme.com\r\n\r\nLunch?')
+    const unjudgedReview = await waitForReview('agent-a')
+    expect((unjudgedReview.payload as { ruleOutcomes?: unknown[] }).ruleOutcomes).toEqual([expect.objectContaining({ result: 'no_answer' })])
+    await agentRegistry.get('agent-a').inputs.reviews.submit(unjudgedReview.id, 'allow')
+    expect((await unjudged).status).toBe(200)
+  })
+
+  it('takes either code or a prompt, not both and not neither', async () => {
+    for (const logic of [{ code: '() => true', prompt: 'x' }, { code: undefined }]) {
+      const res = await call('agent-a', 'create', { ...draft, ...logic })
+      expect(res.status).toBe(400)
+      expect(JSON.stringify(await res.json())).toContain('Give the rule either code or a prompt, not both.')
+    }
   })
 
   it('saves an approved rule scoped to the proposing agent, with the host restatement', async () => {

@@ -32,7 +32,9 @@ interface RuleView {
   description: string
   restatement: string
   patterns: string[]
-  code: string
+  /** The rule has either code or a prompt. */
+  code?: string
+  prompt?: string
   tests: RuleTestCase[]
   warnings: string[]
 }
@@ -204,7 +206,7 @@ function RuleRow({ rule, agentName, onDelete, deleting }: {
           <div className="px-3 pb-3 pl-8">
             {rule.restatement && <p className="text-xs leading-5 text-foreground/85">{rule.restatement}</p>}
             <p className="mt-1 text-xs text-muted-foreground">{origin} · v{rule.version}</p>
-            <RuleDetails description={rule.description} patterns={rule.patterns} code={rule.code} warnings={rule.warnings} />
+            <RuleDetails rule={rule} />
           </div>
         </CollapsibleContent>
       </Collapsible>
@@ -212,7 +214,7 @@ function RuleRow({ rule, agentName, onDelete, deleting }: {
   )
 }
 
-function RuleDetails({ description, patterns, code, warnings }: { description: string; patterns: string[]; code: string; warnings: string[] }) {
+function RuleDetails({ rule: { description, patterns, effect, code, prompt, warnings } }: { rule: RuleView }) {
   return (
     <div className="mt-2 space-y-2 text-xs">
       <p className="text-muted-foreground">Requested as: <span className="text-foreground/85">{description}</span></p>
@@ -220,7 +222,14 @@ function RuleDetails({ description, patterns, code, warnings }: { description: s
         {patterns.map((p) => <span key={p} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">{p}</span>)}
       </div>
       {warnings.length > 0 && <Warnings warnings={warnings} />}
-      <pre className="max-h-64 overflow-auto rounded-item border bg-muted/50 p-2 font-mono text-[11px] leading-5">{code}</pre>
+      {prompt === undefined ? (
+        <pre className="max-h-64 overflow-auto rounded-item border bg-muted/50 p-2 font-mono text-[11px] leading-5">{code}</pre>
+      ) : (
+        <div data-testid="proxy-rule-prompt">
+          <p className="text-muted-foreground">{effect === 'require' ? 'A model holds requests covered by:' : 'A model lets through requests covered by:'}</p>
+          <p className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-item border bg-muted/50 p-2 leading-5">{prompt}</p>
+        </div>
+      )}
     </div>
   )
 }
@@ -280,8 +289,8 @@ function RuleRequestForm({ kind, targetId, targetName, contextAgentSlug, onCance
         value={description}
         onChange={(e) => setDescription(e.target.value)}
         placeholder={kind === 'api'
-          ? 'e.g. Let it send email when every recipient is at our company domain'
-          : 'e.g. Let it request payments up to $5,000'}
+          ? 'e.g. Let it send email when every recipient is at our company domain, or ask me before it emails financial information'
+          : 'e.g. Let it request payments up to $5,000, or ask me before it posts anything that names a person'}
         rows={2}
         disabled={createSession.isPending}
         data-testid="proxy-rule-description"

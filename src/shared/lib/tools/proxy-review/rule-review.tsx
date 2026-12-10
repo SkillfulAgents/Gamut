@@ -21,6 +21,8 @@ function outcomeText(outcome: ReviewRuleOutcomeView): string {
     case 'timeout': return 'timed out'
     case 'non_boolean': return `returned a ${outcome.detail ?? 'non-boolean'} value`
     case 'invalid_code': return `could not run: ${outcome.detail ?? 'invalid code'}`
+    case 'unsure': return require ? "holds it: the model wasn't sure it's fine" : "didn't allow it: the model wasn't sure it's fine"
+    case 'no_answer': return require ? 'holds it: no model could judge it' : "didn't allow it: no model could judge it"
     case 'schema_changed': return require
       ? 'holds it: the tool changed since the rule was approved'
       : 'skipped: the tool changed since the rule was approved'
@@ -64,9 +66,9 @@ interface RuleProposalRequestItemProps {
 type Status = 'pending' | 'submitting' | 'allowed' | 'denied'
 
 /**
- * Confirmation card for a proxy rule an agent proposed. Leads with the
- * description the host generated from the code alone; the agent's own words
- * are shown second and labelled as such.
+ * Confirmation card for a proxy rule an agent proposed. Leads with what
+ * decides: the description the host generated from the code alone, or the
+ * prompt itself. The agent's own words come after and are labelled as such.
  */
 export function RuleProposalRequestItem({
   reviewId,
@@ -104,9 +106,10 @@ export function RuleProposalRequestItem({
     }
   }
 
+  const hasPrompt = proposal.prompt !== undefined
   const effectText = proposal.effect === 'require'
-    ? 'Holds matching requests for review, even ones your policy allows, unless the code returns true.'
-    : 'Lets matching requests your policy would review through when the code returns true.'
+    ? `Holds matching requests for review, even ones your policy allows, unless ${hasPrompt ? "a model finds that this doesn't cover them" : 'the code returns true'}.`
+    : `Lets matching requests your policy would review through when ${hasPrompt ? 'a model finds that this covers them' : 'the code returns true'}.`
   const deleting = !!proposal.deletesRuleId
   const title = displayText || (deleting
     ? `Delete rule “${proposal.name ?? 'Untitled'}” on ${proposal.targetName}?`
@@ -148,12 +151,24 @@ export function RuleProposalRequestItem({
 
         <div>
           <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            {deleting ? 'What the rule does today' : 'What the code does'}
+            {deleting ? 'What the rule does today' : hasPrompt ? proposal.effect === 'require' ? 'Asks you about' : 'Lets through' : 'What the code does'}
           </p>
           <p className="mt-1 text-xs text-muted-foreground">{effectText}</p>
-          <p className="mt-1 leading-6 text-foreground" data-testid="rule-proposal-restatement">
-            {proposal.restatement || 'No independent description could be generated — read the code below before approving.'}
-          </p>
+          {hasPrompt && (
+            <p className="mt-1 whitespace-pre-wrap break-words rounded-item border border-border bg-muted/50 px-3 py-2 leading-6 text-foreground" data-testid="rule-proposal-prompt">
+              {proposal.prompt}
+            </p>
+          )}
+          {(proposal.restatement || !hasPrompt) && (
+            <p className={cn('leading-6 text-foreground', hasPrompt ? 'mt-2' : 'mt-1')} data-testid="rule-proposal-restatement">
+              {proposal.restatement || 'No independent description could be generated — read the code below before approving.'}
+            </p>
+          )}
+          {hasPrompt && !deleting && (
+            <p className="mt-1 text-xs leading-5 text-muted-foreground" data-testid="rule-proposal-judge">
+              Matching requests are sent to your {proposal.judgedBy ?? 'decision model'}, which can make mistakes.
+            </p>
+          )}
         </div>
 
         {!deleting && (
@@ -200,7 +215,7 @@ export function RuleProposalRequestItem({
           </ul>
         </div>}
 
-        <Collapsible open={codeOpen} onOpenChange={setCodeOpen}>
+        {proposal.code !== undefined && <Collapsible open={codeOpen} onOpenChange={setCodeOpen}>
           <CollapsibleTrigger className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
             <ChevronRight className={cn('h-3.5 w-3.5 transition-transform', codeOpen && 'rotate-90')} />
             Show code
@@ -208,7 +223,7 @@ export function RuleProposalRequestItem({
           <CollapsibleContent>
             <pre className="mt-2 max-h-72 overflow-auto rounded-item border border-border bg-muted/50 p-3 font-mono text-[11px] leading-5">{proposal.code}</pre>
           </CollapsibleContent>
-        </Collapsible>
+        </Collapsible>}
       </div>
 
       <RequestItemActions>
