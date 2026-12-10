@@ -193,15 +193,10 @@ vi.mock('@shared/lib/services/timezone-resolver', () => ({
 }))
 
 const mockListVolumes = vi.fn()
-const mockFirstCopies = vi.fn()
-const mockRemounted = vi.fn()
 const mockGetMounts = vi.fn(async (..._args: unknown[]): Promise<{ id: string }[]> => [])
 vi.mock('@shared/lib/services/mount-service', () => ({
   getMounts: (...args: unknown[]) => mockGetMounts(...args),
   listVolumes: (...args: unknown[]) => mockListVolumes(...args),
-  firstCopies: (...args: unknown[]) => mockFirstCopies(...args),
-  remounted: async (...args: unknown[]) => { mockRemounted(...args); return [] },
-  remountedRows: (...args: unknown[]) => mockRemounted(...args),
 }))
 
 import { ContainerHost, containerHost } from './container-host'
@@ -575,19 +570,6 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     expect(mockHealth).toHaveBeenCalledWith(8080)
     expect(mountWarnings()).toEqual([{ name: 'gone', reason: 'not found' }, { name: 'stuck', reason: 'failed in the agent' }])
     expect(mockCaptureMessage).toHaveBeenCalledWith('Agent container could not mount folders', expect.objectContaining({ extra: { agentId: 'test-agent', count: 1 } }))
-    // Its drives start with empty caches, so they forget what earlier mounts held.
-    expect(mockRemounted).toHaveBeenCalledExactlyOnceWith('test-agent')
-  })
-
-  it.each(['preparing', 'preparing: GitHub is busy'])('reads the drives again once a drive that missed its start (%s) has its first copy', async (reason) => {
-    let copied!: () => void
-    mockFirstCopies.mockReturnValueOnce(new Promise<void>((resolve) => { copied = resolve }))
-    mockListVolumes.mockResolvedValueOnce({ volumes: [], notMounted: [{ name: 'repo', reason }] })
-    await agents.runtime('test-agent').ensureRunning()
-    expect(mockListVolumes).toHaveBeenCalledTimes(1)
-
-    copied()
-    await vi.waitFor(() => expect(mockListVolumes).toHaveBeenCalledTimes(2))
   })
 
   it('drops the drives a start went without when that start fails', async () => {
@@ -666,50 +648,6 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     await runtime.syncDrives()
     expect(syncBodies()).toHaveLength(6)
     expect(runtime.isStale()).toBe(true)
-    expect(mockFirstCopies).not.toHaveBeenCalled()
-  })
-
-  it('reads the drives again once a drive a live sync found still copying has its first copy', async () => {
-    const runtime = agents.runtime('test-agent')
-    await runtime.ensureRunning()
-    let copied!: () => void
-    mockFirstCopies.mockReturnValueOnce(new Promise<void>((resolve) => { copied = resolve }))
-    mockGetMounts.mockResolvedValue([{ id: 'm1' }])
-    mockListVolumes.mockResolvedValue({ volumes: [], notMounted: [{ name: 'repo', reason: 'preparing', driveId: 'd1' }] })
-    syncAnswers([])
-    await runtime.syncDrives()
-    expect(mockListVolumes).toHaveBeenCalledTimes(2)
-
-    copied()
-    await vi.waitFor(() => expect(mockListVolumes).toHaveBeenCalledTimes(3))
-  })
-
-  it('resets a drive\'s per-mount state once the container has let it go, never while it is mounted', async () => {
-    mockListVolumes.mockResolvedValueOnce({ volumes: [{ volumeId: 'm1', name: 'a' }, { volumeId: 'm2', name: 'b' }], notMounted: [] })
-    mockHealth.mockResolvedValueOnce({ status: 'ok', volumes: ['m1', 'm2'] })
-    const runtime = agents.runtime('test-agent')
-    await runtime.ensureRunning()
-
-    mockGetMounts.mockResolvedValue([{ id: 'm1' }, { id: 'm2' }])
-    mockListVolumes.mockResolvedValue({ volumes: [{ volumeId: 'm1', name: 'a' }], notMounted: [] })
-    syncAnswers(['m1'])
-    await runtime.syncDrives({ release: ['m2'] })
-    expect(mockRemounted).toHaveBeenLastCalledWith('test-agent', [{ id: 'm2' }])
-
-    // A drive the reply lists is mounted: its record is never reset.
-    mockRemounted.mockClear()
-    mockListVolumes.mockResolvedValue({ volumes: [{ volumeId: 'm1', name: 'a' }, { volumeId: 'm3', name: 'c' }], notMounted: [] })
-    syncAnswers(['m1', 'm3'])
-    await runtime.syncDrives({ restore: ['m2'] })
-    expect(mockRemounted.mock.calls.flatMap(([, rows]) => rows as { id: string }[]).some((row) => ['m1', 'm3'].includes(row.id))).toBe(false)
-
-    // An attachment gone since the last sync (a global drive an own attachment replaced) is still reset.
-    mockRemounted.mockClear()
-    mockGetMounts.mockResolvedValue([{ id: 'm1' }])
-    mockListVolumes.mockResolvedValue({ volumes: [{ volumeId: 'm1', name: 'a' }], notMounted: [] })
-    syncAnswers(['m1'])
-    await runtime.syncDrives()
-    expect(mockRemounted.mock.calls.flatMap(([, rows]) => rows as { id: string }[])).toContainEqual({ id: 'm2' })
   })
 
   it('takes a drive out in a post that mounts nothing, then sends the full list', async () => {
@@ -720,7 +658,6 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
 
     mockGetMounts.mockResolvedValue([{ id: 'm1' }, { id: 'm3' }])
     mockListVolumes.mockResolvedValue({ volumes: [{ volumeId: 'm1', name: 'a' }, { volumeId: 'm3', name: 'c' }], notMounted: [] })
-    mockRemounted.mockClear()
     const answers = [['m1'], ['m1', 'm3']]
     mockVolumeStop.mockImplementation(async (path: string) =>
       path === '/volumes/sync' ? Response.json({ volumes: answers.shift(), recovered: 0, recoveryErrors: 0 }) : Response.json({ drained: true, recovered: 0, recoveryErrors: 0 }))
@@ -729,7 +666,6 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
       { volumes: [], leave: ['m1', 'm3'] },
       { volumes: [{ volumeId: 'm1', name: 'a' }, { volumeId: 'm3', name: 'c' }], leave: [] },
     ])
-    expect(mockRemounted.mock.calls.flatMap(([, rows]) => rows as { id: string }[]).some((row) => row.id === 'm1')).toBe(false)
 
     // Adding alone is one post.
     mockVolumeStop.mockClear()
@@ -768,7 +704,7 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     }
   })
 
-  it('takes a renamed drive out before its per-mount state resets, and mounts it again after', async () => {
+  it('takes a renamed drive out, and mounts it again after', async () => {
     mockListVolumes.mockResolvedValueOnce({ volumes: [{ volumeId: 'm1', name: 'a' }], notMounted: [] })
     mockHealth.mockResolvedValueOnce({ status: 'ok', volumes: ['m1'] })
     const runtime = agents.runtime('test-agent')
@@ -780,15 +716,9 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
     const answers = [[], ['m1']]
     mockVolumeStop.mockImplementation(async (path: string) =>
       path === '/volumes/sync' ? Response.json({ volumes: answers.shift(), recovered: 0, recoveryErrors: 0 }) : Response.json({ drained: true, recovered: 0, recoveryErrors: 0 }))
-    mockRemounted.mockClear()
     await runtime.syncDrives()
 
     expect(syncBodies()).toEqual([{ volumes: [], leave: [], quiet: true }, { volumes: [{ volumeId: 'm1', name: 'a2' }], leave: [] }])
-    const posts = mockVolumeStop.mock.invocationCallOrder
-    const resetAt = mockRemounted.mock.calls.findIndex(([, rows]) => (rows as { id: string }[]).some((row) => row.id === 'm1'))
-    const reset = mockRemounted.mock.invocationCallOrder[resetAt]
-    expect(posts[0]).toBeLessThan(reset)
-    expect(reset).toBeLessThan(posts[1])
   })
 
   it.each([
@@ -963,7 +893,6 @@ describe('ContainerRuntime.ensureRunning — mount volumes', () => {
 
     expect(mockHealth).not.toHaveBeenCalled()
     expect(mountWarnings()).toEqual([])
-    expect(mockRemounted).not.toHaveBeenCalled()
   })
 
   it('leaves every volume out when the runtime refused the flags', async () => {

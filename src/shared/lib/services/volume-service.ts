@@ -144,7 +144,6 @@ export async function listVolumeDefinitions(viewer: VolumeViewer): Promise<Volum
   const summaries = await Promise.all([...volumes.values()].map(async ({ volume, attachmentCount, owners }) => {
     const stored = storedDefinition(volume)
     if (!stored) return null
-    // The health check loads the drive's state first, so the summary's attention line reads it.
     const problem = await volumeProblem(stored)
     return {
       health: volumeHealth(problem),
