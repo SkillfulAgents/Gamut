@@ -193,22 +193,26 @@ function useCloseOnPressElsewhere(
       if (!(event.target instanceof Node) || !latest.current.inside(event.target)) latest.current.close()
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      // A popover or menu that is open takes its own Escape first. A tooltip does not count, nor
-      // does one that has closed and is still in the document while it eases out.
-      if (event.key === 'Escape' && !document.querySelector(OPEN_FLOATING)) latest.current.close()
+      // A popover, menu or dialog that is open takes its own Escape, and the card stays. Heard
+      // while the key is on its way down (capture), because that is the only moment the document
+      // still shows what is open: once anything has handled the key, the popover that took it has
+      // closed. `defaultPrevented` cannot be used instead: one that closed earlier and is still
+      // in the document goes on preventing it.
+      if (event.key === 'Escape' && !document.querySelector(OPEN_OVER_CARD)) latest.current.close()
     }
     document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('keydown', onKeyDown, true)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('keydown', onKeyDown, true)
     }
   }, [open])
 }
 
 /** What a card's own controls open outside it (the decline reason's popover): part of the card for this purpose. */
 const FLOATING_OVER_CARD = '[data-radix-popper-content-wrapper]'
-const OPEN_FLOATING = `${FLOATING_OVER_CARD} :is([role="dialog"], [role="menu"])[data-state="open"]`
+/** Something open that takes Escape for itself. */
+const OPEN_OVER_CARD = ':is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"])[data-state="open"]'
 
 /** The holder that is not an outline: a done request's open card. */
 const OPEN_CARD = 'open-card'
@@ -453,6 +457,12 @@ export function DashboardPointingLayer({
     (target) => target instanceof Element && target.closest('[data-mark-id]')?.getAttribute('data-mark-id') === openMarkId,
     () => setOpenMarkId(null),
   )
+  // The open change is no longer one to draw (seen, gone, or the agent hidden): its card is not
+  // waiting to reopen if the agent marks that row again.
+  const openMarkListed = openMarkId === null || marks.some((request) => request.id === openMarkId)
+  useEffect(() => {
+    if (!openMarkListed) setOpenMarkId(null)
+  }, [openMarkListed])
 
   const anchors: DashboardLocateItem[] = [
     ...requests.flatMap((request) => (request.anchor && (pins.includes(request) || work.includes(request))

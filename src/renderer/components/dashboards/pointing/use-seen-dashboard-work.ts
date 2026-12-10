@@ -29,7 +29,9 @@ interface SeenDashboardWorkOptions {
    * as when it ended (0 when none is), and which pieces (`key`, one value per
    * set). Work that is not drawn (the frame is loading, its element is on
    * another page or out of view) is not being shown, so its time does not
-   * run; when the set changes, what is in it gets its full time together.
+   * run; when a piece joins the set, what is in it gets its full time
+   * together. A piece leaving does not start the time over: a page that keeps
+   * moving something in and out of view must not keep the rest forever.
    */
   drawn: DashboardWorkDrawn
   /** False while the person is reading it, or the frame is not showing a loaded page. */
@@ -58,18 +60,30 @@ export function useSeenDashboardWork({ seenThrough, drawn, running, onSeen }: Se
   const report = useRef(onSeen)
   report.current = onSeen
 
-  const drawnThrough = drawn.through
-  const drawnKey = drawn.key
+  // How many times a piece has come onto the screen: the time starts over for each.
+  const [joins, setJoins] = useState(0)
+  const drawnIds = useRef(new Set<string>())
   useEffect(() => {
-    if (!running || drawnThrough <= through) return
+    const now = new Set(drawn.key ? drawn.key.split(' ') : [])
+    const joined = [...now].some((id) => !drawnIds.current.has(id))
+    drawnIds.current = now
+    if (joined) setJoins((count) => count + 1)
+  }, [drawn.key])
+
+  // Read when the time is up, so a piece that left meanwhile is not counted and does not restart it.
+  const latestThrough = useRef(drawn.through)
+  latestThrough.current = drawn.through
+  const unseenDrawn = drawn.through > through
+  useEffect(() => {
+    if (!running || !unseenDrawn) return
     setShowing((count) => count + 1)
     const timer = setTimeout(() => {
-      setShownThrough(drawnThrough)
-      report.current(drawnThrough)
+      const shown = latestThrough.current
+      setShownThrough((current) => Math.max(current, shown))
+      report.current(shown)
     }, DASHBOARD_FINISHED_WORK_SHOWN_MS)
     return () => clearTimeout(timer)
-    // The key: a piece that comes onto the screen part way gets the full time, with the rest.
-  }, [running, drawnThrough, drawnKey, through])
+  }, [running, unseenDrawn, joins])
 
   return { seen: (request) => request.status === 'done' && dashboardWorkFinishedAt(request) <= through, showing }
 }

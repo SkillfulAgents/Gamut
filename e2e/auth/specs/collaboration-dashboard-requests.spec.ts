@@ -160,6 +160,13 @@ test('a Viewer requests a change on a dashboard, the Owner approves it there, an
     const ownerCard = page.getByTestId('dashboard-request-card')
     await expect(ownerCard).toContainText(`${nora.name} requests a change`)
     await expect(ownerCard).toContainText('Show EMEA in euros as well')
+    // Escape in the decline reason's popover closes the popover, not the card under it.
+    await page.getByTestId('dashboard-request-deny-btn-chevron').click()
+    const reason = page.getByTestId('dashboard-request-deny-btn-reason-input')
+    await expect(reason).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(reason).toHaveCount(0)
+    await expect(ownerCard).toBeVisible()
     const decided = page.waitForResponse((response) => response.url().endsWith(`/requests/${raised.id}/decision`) && response.request().method() === 'POST')
     await page.getByTestId('dashboard-request-allow-once-btn').click()
     const { sessionId } = await (await decided).json() as { sessionId: string }
