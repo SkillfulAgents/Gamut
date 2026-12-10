@@ -61,57 +61,93 @@ describe('WebTab', () => {
     useUpdateSettingsMock.mockReturnValue({ mutate: mutateMock })
   })
 
-  it('shows saved rules and saves edits and removals together', async () => {
+  it('shows saved tags, adds sites by button or Enter, and saves removals', async () => {
     setup({ webAllowedSites: ['example.com', '*.example.com'], webBlockedSites: ['ads.example.com'] })
     const user = userEvent.setup()
     render(<WebTab />)
 
     const allowed = screen.getByRole('textbox', { name: 'Allowed sites' })
-    const blocked = screen.getByRole('textbox', { name: 'Blocked sites' })
-    expect(allowed).toHaveValue('example.com\n*.example.com')
-    expect(blocked).toHaveValue('ads.example.com')
-    await user.clear(allowed)
-    await user.type(allowed, 'docs.example.org{Enter}*.docs.example.org')
-    await user.clear(blocked)
+    expect(screen.getByRole('button', { name: 'Remove *.example.com from allowed sites' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Remove example.com from allowed sites' }))
+    await user.click(screen.getByRole('button', { name: 'Remove ads.example.com from blocked sites' }))
+    await user.type(allowed, 'docs.example.org')
+    await user.click(screen.getByRole('button', { name: 'Add allowed site' }))
+    expect(allowed).toHaveValue('')
+    await user.type(allowed, '*.docs.example.org{Enter}')
+    expect(screen.getByRole('button', { name: 'Remove *.docs.example.org from allowed sites' })).toBeInTheDocument()
+    expect(mutateMock).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Save site rules' }))
 
     expect(mutateMock).toHaveBeenCalledWith({
-      webAllowedSites: ['docs.example.org', '*.docs.example.org'],
+      webAllowedSites: ['*.example.com', 'docs.example.org', '*.docs.example.org'],
       webBlockedSites: [],
     })
+  })
+
+  it('prevents duplicate tags when hostnames differ only in case', async () => {
+    setup()
+    const user = userEvent.setup()
+    render(<WebTab />)
+    const blocked = screen.getByRole('textbox', { name: 'Blocked sites' })
+    await user.type(blocked, 'ads.example.org{Enter}')
+    await user.type(blocked, 'ADS.Example.org')
+    await user.click(screen.getByRole('button', { name: 'Add blocked site' }))
+
+    expect(screen.getAllByRole('button', { name: /^Remove ads\.example\.org from blocked sites$/i })).toHaveLength(1)
+    await user.clear(blocked)
+    await user.click(screen.getByRole('button', { name: 'Save site rules' }))
+    expect(mutateMock).toHaveBeenCalledWith({ webBlockedSites: ['ads.example.org'] })
+  })
+
+  it('adds a separate tag for each hostname pasted on its own line', async () => {
+    setup()
+    const user = userEvent.setup()
+    render(<WebTab />)
+
+    await user.click(screen.getByRole('textbox', { name: 'Allowed sites' }))
+    await user.paste('docs.example.org\n*.docs.example.org')
+    await user.click(screen.getByRole('button', { name: 'Add allowed site' }))
+    expect(screen.getByRole('button', { name: 'Remove docs.example.org from allowed sites' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove *.docs.example.org from allowed sites' })).toBeInTheDocument()
   })
 
   it('keeps an unsaved edit across a settings refresh and only patches the edited list', async () => {
     setup()
     const user = userEvent.setup()
     const { rerender } = render(<WebTab />)
-    const allowed = screen.getByRole('textbox', { name: 'Allowed sites' })
     const blocked = screen.getByRole('textbox', { name: 'Blocked sites' })
-    expect(blocked).toHaveValue('')
-    await user.type(allowed, '{Enter}')
-    await user.type(blocked, 'ads.example.org')
+    await user.type(blocked, 'ads.example.org{Enter}')
+    await user.type(blocked, 'tracking.example.org')
 
     setup({ webAllowedSites: ['example.org'] })
     rerender(<WebTab />)
-    expect(allowed).toHaveValue('example.org')
-    expect(blocked).toHaveValue('ads.example.org')
+    expect(screen.getByRole('button', { name: 'Remove example.org from allowed sites' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove ads.example.org from blocked sites' })).toBeInTheDocument()
+    expect(blocked).toHaveValue('tracking.example.org')
     await user.click(screen.getByRole('button', { name: 'Save site rules' }))
 
-    expect(mutateMock).toHaveBeenCalledWith({ webBlockedSites: ['ads.example.org'] })
+    expect(mutateMock).toHaveBeenCalledWith({ webBlockedSites: ['ads.example.org', 'tracking.example.org'] })
   })
 
-  it.each(['https://example.org/path', '127.1'])('rejects a rule that cannot match a result hostname: %s', async (rule) => {
+  it.each([
+    ['https://example.org/path', 'Add'],
+    ['127.1', 'Enter'],
+  ])('rejects %s when adding it using %s', async (rule, action) => {
     setup()
     const user = userEvent.setup()
     render(<WebTab />)
 
     const blocked = screen.getByRole('textbox', { name: 'Blocked sites' })
     await user.type(blocked, rule)
-    await user.click(screen.getByRole('button', { name: 'Save site rules' }))
+    if (action === 'Enter') await user.keyboard('{Enter}')
+    else await user.click(screen.getByRole('button', { name: 'Add blocked site' }))
 
     expect(mutateMock).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert')).toHaveTextContent(rule)
+    expect(screen.getByRole('alert')).not.toBeEmptyDOMElement()
     expect(blocked).toHaveValue(rule)
+    expect(screen.queryByRole('button', { name: `Remove ${rule} from blocked sites` })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save site rules' }))
+    expect(mutateMock).not.toHaveBeenCalled()
   })
 
   it('preserves a failed edit for retry and picks up later changes after a successful save', async () => {
@@ -122,11 +158,12 @@ describe('WebTab', () => {
     const save = screen.getByRole('button', { name: 'Save site rules' })
     await user.type(blocked, 'ads.example.org')
     await user.click(save)
+    expect(mutateMock).toHaveBeenCalledWith({ webBlockedSites: ['ads.example.org'] })
 
     useUpdateSettingsMock.mockReturnValue({ mutate: mutateMock, isError: true, error: { error: 'Connection lost' } })
     rerender(<WebTab />)
     expect(screen.getByRole('alert')).toHaveTextContent('Connection lost')
-    expect(blocked).toHaveValue('ads.example.org')
+    expect(screen.getByRole('button', { name: 'Remove ads.example.org from blocked sites' })).toBeInTheDocument()
     await user.click(save)
     expect(mutateMock).toHaveBeenCalledTimes(2)
     expect(mutateMock).toHaveBeenLastCalledWith({ webBlockedSites: ['ads.example.org'] })
@@ -139,7 +176,8 @@ describe('WebTab', () => {
 
     setup({ webBlockedSites: ['new.example.org'] })
     rerender(<WebTab />)
-    expect(blocked).toHaveValue('new.example.org')
+    expect(screen.getByRole('button', { name: 'Remove new.example.org from blocked sites' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove ads.example.org from blocked sites' })).not.toBeInTheDocument()
   })
 
   it('selects Parallel without asking for a key or a Gamut account', async () => {
