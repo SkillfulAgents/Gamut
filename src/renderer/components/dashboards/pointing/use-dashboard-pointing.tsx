@@ -7,7 +7,7 @@ import { DashboardCommentOverlay } from '../comments/dashboard-comment-overlay'
 import { DashboardPointingLayer } from './dashboard-pointing-layer'
 import { useDashboardRequestActions, useDashboardRequests } from './use-dashboard-requests'
 import { useDashboardRequestComposer } from './use-dashboard-request-composer'
-import { useSeenDashboardWork } from './use-seen-dashboard-work'
+import { NO_DASHBOARD_WORK_DRAWN, useSeenDashboardWork, type DashboardWorkDrawn } from './use-seen-dashboard-work'
 
 /** Per browser, for every dashboard: it changes only what this person sees. */
 const AGENT_HIDDEN_KEY = 'gamut:dashboard-agent-hidden'
@@ -111,11 +111,13 @@ export function useDashboardPointing({
   // (an outline's card, or a done request's card): finished work stays while
   // it is read, and its few seconds run only while it is on a loaded page.
   const [holding, setHolding] = useState(false)
-  const [drawnThrough, setDrawnThrough] = useState(0)
+  const [drawn, setDrawn] = useState<DashboardWorkDrawn>(NO_DASHBOARD_WORK_DRAWN)
+  // One value for the timer and for the fade: they stop and start together.
+  const leaving = active && frameReady && !holding
   const { seen: alreadySeen, showing } = useSeenDashboardWork({
     seenThrough: data?.seenThrough ?? 0,
-    drawnThrough,
-    running: active && frameReady && !holding,
+    drawn,
+    running: leaving,
     onSeen: reportSeen,
   })
   const requests = useMemo(() => listed.filter((request) => !alreadySeen(request) || request.id === openId), [listed, alreadySeen, openId])
@@ -145,10 +147,11 @@ export function useDashboardPointing({
           onWithdraw={withdrawRequest}
           busy={decide.isPending || withdraw.isPending}
           error={(decide.error ?? withdraw.error)?.message ?? null}
-          holding={holding}
+          leaving={leaving}
           onHold={setHolding}
           showing={showing}
-          onFinishedDrawn={setDrawnThrough}
+          alreadySeen={alreadySeen}
+          onFinishedDrawn={setDrawn}
         />
       )}
       {composerState.phase === 'open' && (

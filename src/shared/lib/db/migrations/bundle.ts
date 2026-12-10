@@ -948,19 +948,12 @@ export const migrationBundle: readonly MigrationMeta[] = [
       "CREATE TABLE `dashboard_requests` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`agent_slug` text NOT NULL,\n\t`dashboard_slug` text NOT NULL,\n\t`kind` text NOT NULL,\n\t`requester_user_id` text,\n\t`body` text DEFAULT '' NOT NULL,\n\t`anchor` text,\n\t`status` text NOT NULL,\n\t`decided_by_user_id` text,\n\t`decided_at` integer,\n\t`decline_reason` text,\n\t`session_id` text,\n\t`changed` text,\n\t`created_at` integer NOT NULL,\n\t`closed_at` integer\n);\n",
       "\nCREATE INDEX `dashboard_requests_dashboard_idx` ON `dashboard_requests` (`agent_slug`,`dashboard_slug`,`closed_at`);",
       "\nCREATE UNIQUE INDEX `dashboard_requests_session_idx` ON `dashboard_requests` (`agent_slug`,`session_id`);",
+      "\nCREATE TABLE `dashboard_work_seen` (\n\t`user_id` text NOT NULL,\n\t`agent_slug` text NOT NULL,\n\t`dashboard_slug` text NOT NULL,\n\t`seen_through` integer NOT NULL,\n\tPRIMARY KEY(`agent_slug`, `dashboard_slug`, `user_id`)\n);\n",
       "\nALTER TABLE `notifications` ADD `dashboard_slug` text;",
       "\nALTER TABLE `notifications` ADD `dashboard_request_id` text;"
     ],
     "bps": true,
-    "folderMillis": 1796838982437,
-    "hash": "b4e492019a35b8b55233994791f33d849d9478a8cb7e3e5f5ce89dd34d70ef80"
-  },
-  {
-    "sql": [
-      "CREATE TABLE `dashboard_work_seen` (\n\t`user_id` text NOT NULL,\n\t`agent_slug` text NOT NULL,\n\t`dashboard_slug` text NOT NULL,\n\t`seen_through` integer NOT NULL,\n\tPRIMARY KEY(`agent_slug`, `dashboard_slug`, `user_id`)\n);\n"
-    ],
-    "bps": true,
     "folderMillis": 1796857423648,
-    "hash": "dd75702bb1e01013dcbbf8f7ec374fa90f7b4e199c56ce5fe4f581b55376f190"
+    "hash": "c51066966c80fc80b28658261a67ec6ad3ee1c75904886c9e365718ee4813bb1"
   }
 ]

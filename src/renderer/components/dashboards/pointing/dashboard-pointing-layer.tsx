@@ -18,7 +18,7 @@ import { cn } from '@shared/lib/utils/cn'
 import { deriveTaskList } from '@shared/lib/utils/derive-task-list'
 import { useDashboardAnchorBoxes, useDashboardFramePointerDown } from '../comments/dashboard-frame'
 import { anchorLabel } from './anchor'
-import { dashboardWorkFinishedAt } from './use-seen-dashboard-work'
+import { dashboardWorkFinishedAt, type DashboardWorkDrawn } from './use-seen-dashboard-work'
 import './dashboard-pointing.css'
 
 /**
@@ -58,16 +58,22 @@ export interface DashboardPointingLayerProps {
   /** Why the last one failed, shown on the open card. */
   error: string | null
   /**
-   * Finished work is being read (a card of it is open, or the pointer is on
-   * its outline's tag): it stays, and its time to leave starts again when that ends.
+   * Finished work is on its way out: it is drawn on a loaded page and nobody
+   * is reading it. False holds it at full strength (a card of it is open, the
+   * pointer is on its outline's tag, or the frame is loading).
    */
-  holding?: boolean
+  leaving?: boolean
   /** The person started or stopped reading finished work that is on screen. */
   onHold?: (held: boolean) => void
   /** Changes each time finished work's few seconds start: what is easing out starts its fade again with them. */
   showing?: number
-  /** The latest finished work drawn right now, as when it ended (`dashboardWorkFinishedAt`); 0 when none is drawn. */
-  onFinishedDrawn?: (through: number) => void
+  /**
+   * Finished work this person was already shown. A done request kept in the
+   * list because its card is open is one: its outline is not drawn again.
+   */
+  alreadySeen?: (request: DashboardRequestView) => boolean
+  /** What finished work is drawn right now. The same object while nothing about it changed. */
+  onFinishedDrawn?: (drawn: DashboardWorkDrawn) => void
 }
 
 const anchorKey = (id: string) => `anchor:${id}`
@@ -187,8 +193,9 @@ function useCloseOnPressElsewhere(
       if (!(event.target instanceof Node) || !latest.current.inside(event.target)) latest.current.close()
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      // A menu or popover opened from the card takes its own Escape first.
-      if (event.key === 'Escape' && !document.querySelector(FLOATING_OVER_CARD)) latest.current.close()
+      // A popover or menu that is open takes its own Escape first. A tooltip does not count, nor
+      // does one that has closed and is still in the document while it eases out.
+      if (event.key === 'Escape' && !document.querySelector(OPEN_FLOATING)) latest.current.close()
     }
     document.addEventListener('pointerdown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
@@ -201,36 +208,26 @@ function useCloseOnPressElsewhere(
 
 /** What a card's own controls open outside it (the decline reason's popover): part of the card for this purpose. */
 const FLOATING_OVER_CARD = '[data-radix-popper-content-wrapper]'
+const OPEN_FLOATING = `${FLOATING_OVER_CARD} :is([role="dialog"], [role="menu"])[data-state="open"]`
 
 /** The holder that is not an outline: a done request's open card. */
 const OPEN_CARD = 'open-card'
 
-/**
- * Which of two identical fades finished work uses. It alternates each time
- * its few seconds start, which starts the fade again with them without
- * drawing the element anew: a card open on it stays open.
- */
-function leavingTurn(showing: number): '0' | '1' {
-  return showing % 2 === 0 ? '0' : '1'
-}
-
 /** The outline on what the agent says it changed, with its one line on a click. */
-function ChangedMark({ frameRef, agent, routeAgentSlug, request, box, holding, showing, onHold }: {
-  frameRef: RefObject<HTMLIFrameElement | null>
+function ChangedMark({ agent, routeAgentSlug, request, box, leaving, open, onOpen, onHold }: {
   agent: Agent | undefined
   routeAgentSlug: string
   request: DashboardRequestView & { changed: NonNullable<DashboardRequestView['changed']> }
   box: DashboardLocated['rect']
-  holding: boolean
-  showing: number
+  leaving: boolean
+  /** Its card is open. Kept by the layer: this outline is not drawn while the page cannot place it, and the card must come back with it. */
+  open: boolean
+  onOpen: (open: boolean) => void
   onHold: (id: string, held: boolean) => void
 }) {
-  const [open, setOpen] = useState(false)
+  const setOpen = onOpen
   const [pointed, setPointed] = useState(false)
   const { changed, id } = request
-  const rootRef = useRef<HTMLSpanElement>(null)
-  // An open card holds the outline on the dashboard, so it must not stay open by accident.
-  useCloseOnPressElsewhere(open, frameRef, (target) => !!rootRef.current?.contains(target), () => setOpen(false))
   // Finished, and its card is open or the pointer is on its tag: the person is reading it.
   const held = request.status === 'done' && (open || pointed)
   useEffect(() => {
@@ -239,10 +236,9 @@ function ChangedMark({ frameRef, agent, routeAgentSlug, request, box, holding, s
   }, [id, held, onHold])
   return (
     <span
-      ref={rootRef}
+      data-mark-id={id}
       // Finished work is on its way out (use-seen-dashboard-work.ts); work still going stays.
-      className={cn('dashboard-point-changed', request.status === 'done' && !holding && 'dashboard-point-leaving')}
-      data-leaving-turn={leavingTurn(showing)}
+      className={cn('dashboard-point-changed', request.status === 'done' && leaving && 'dashboard-point-leaving')}
       style={{ left: box.x - 8, top: box.y - 8, width: box.width + 16, height: box.height + 16 }}
       data-testid="dashboard-point-changed"
     >
@@ -428,7 +424,7 @@ function RequestCard({ request, agent, routeAgentSlug, canDecide, onDecide, onWi
 
 export function DashboardPointingLayer({
   frameRef, frameLoads, agentSlug, routeAgentSlug, agent, requests, canDecide, agentHidden,
-  openRequestId, onOpenRequest, onDecide, onWithdraw, busy, error, holding = false, onHold, showing = 0, onFinishedDrawn,
+  openRequestId, onOpenRequest, onDecide, onWithdraw, busy, error, leaving = true, onHold, showing = 0, alreadySeen, onFinishedDrawn,
 }: DashboardPointingLayerProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   // Which outlines are being read. One report for all of them: any one holds the rest too.
@@ -442,7 +438,21 @@ export function DashboardPointingLayer({
 
   const pins = requests.filter((request) => request.kind === 'request' && request.anchor)
   const work = agentHidden ? [] : requests.filter((request) => request.status === 'approved' && request.sessionId && request.anchor)
-  const marks = agentHidden ? [] : requests.filter((request) => request.changed)
+  // A change's outline is a notice: one this person was already shown is not drawn again,
+  // even while its request stays listed for an open card.
+  const marks = agentHidden ? [] : requests.filter((request) => request.changed && !alreadySeen?.(request))
+  // Which change's card is open. Here, not in the outline: a refresh of the frame takes the
+  // outline away until the new page can place it, and the card comes back with it.
+  const [openMarkId, setOpenMarkId] = useState<string | null>(null)
+  // An open card holds the outline on the dashboard, so it must not stay open by accident. Heard
+  // here for the same reason the id is kept here: Escape still closes it in the moment a
+  // refreshing frame has the outline off the screen.
+  useCloseOnPressElsewhere(
+    openMarkId !== null,
+    frameRef,
+    (target) => target instanceof Element && target.closest('[data-mark-id]')?.getAttribute('data-mark-id') === openMarkId,
+    () => setOpenMarkId(null),
+  )
 
   const anchors: DashboardLocateItem[] = [
     ...requests.flatMap((request) => (request.anchor && (pins.includes(request) || work.includes(request))
@@ -482,15 +492,32 @@ export function DashboardPointingLayer({
     return () => holdMark(OPEN_CARD, false)
   }, [readingDoneCard, holdMark])
 
-  // What finished work is drawn now: only that is being shown to the person.
-  const finishedDrawn = Math.max(
-    0,
-    ...marks.flatMap((request) => (request.status === 'done' && boxes.has(markKey(request.id)) ? [dashboardWorkFinishedAt(request)] : [])),
-    ...pins.flatMap((request) => (request.status === 'done' && placeOf(request) ? [dashboardWorkFinishedAt(request)] : [])),
-  )
+  // What finished work is drawn now: only that is being shown to the person. An outline counts
+  // when some of it is inside the frame, not merely when the page can find its element.
+  const frameSize = { width: frameRef.current?.clientWidth ?? 0, height: frameRef.current?.clientHeight ?? 0 }
+  const onScreen = (rect: DashboardLocated['rect']) => frameSize.width === 0 || frameSize.height === 0
+    || (rect.x < frameSize.width && rect.x + rect.width > 0 && rect.y < frameSize.height && rect.y + rect.height > 0)
+  const finishedOnScreen = [
+    ...marks.filter((request) => {
+      const located = boxes.get(markKey(request.id))
+      return request.status === 'done' && !!located && onScreen(located.rect)
+    }),
+    ...pins.filter((request) => request.status === 'done' && !!placeOf(request)),
+  ]
+  const drawnThrough = Math.max(0, ...finishedOnScreen.map(dashboardWorkFinishedAt))
+  const drawnKey = [...new Set(finishedOnScreen.map((request) => request.id))].sort().join(' ')
   useEffect(() => {
-    onFinishedDrawn?.(finishedDrawn)
-  }, [finishedDrawn, onFinishedDrawn])
+    onFinishedDrawn?.({ through: drawnThrough, key: drawnKey })
+  }, [drawnThrough, drawnKey, onFinishedDrawn])
+
+  // The few seconds started (again): every fade in progress starts over with them, on the
+  // elements as they are, so nothing is redrawn and an open card stays open.
+  useLayoutEffect(() => {
+    for (const element of rootRef.current?.querySelectorAll('.dashboard-point-leaving') ?? []) {
+      // Not in every environment that renders this (a test's DOM has no animations).
+      for (const animation of element.getAnimations?.() ?? []) animation.currentTime = 0
+    }
+  }, [showing])
 
   // The open card sits beside its pin, on the side with room, and always inside the frame.
   useLayoutEffect(() => {
@@ -511,7 +538,19 @@ export function DashboardPointingLayer({
       {marks.map((request) => {
         const located = boxes.get(markKey(request.id))
         if (!located || !request.changed) return null
-        return <ChangedMark key={request.id} frameRef={frameRef} agent={agent} routeAgentSlug={routeAgentSlug} request={{ ...request, changed: request.changed }} box={located.rect} holding={holding} showing={showing} onHold={holdMark} />
+        return (
+          <ChangedMark
+            key={request.id}
+            agent={agent}
+            routeAgentSlug={routeAgentSlug}
+            request={{ ...request, changed: request.changed }}
+            box={located.rect}
+            leaving={leaving}
+            open={openMarkId === request.id}
+            onOpen={(open) => setOpenMarkId(open ? request.id : null)}
+            onHold={holdMark}
+          />
+        )
       })}
 
       {pins.map((request) => {
@@ -522,8 +561,7 @@ export function DashboardPointingLayer({
           <button
             key={request.id}
             type="button"
-            data-leaving-turn={leavingTurn(showing)}
-            className={cn('dashboard-point-pin', isOpen && 'dashboard-point-pin-open', request.status === 'done' && !holding && 'dashboard-point-leaving')}
+            className={cn('dashboard-point-pin', isOpen && 'dashboard-point-pin-open', request.status === 'done' && leaving && 'dashboard-point-leaving')}
             style={{ left: at.x, top: at.y }}
             onClick={() => onOpenRequest(isOpen ? null : request.id)}
             aria-expanded={isOpen}

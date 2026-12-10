@@ -11,11 +11,13 @@ function row(overrides: Partial<DashboardRequestView>): DashboardRequestView {
   }
 }
 
-interface Props { seenThrough?: number; drawnThrough?: number; running?: boolean }
+interface Props { seenThrough?: number; drawnThrough?: number; drawnKey?: string; running?: boolean }
 function setup(initial: Props = {}) {
   const onSeen = vi.fn()
   const view = renderHook(
-    ({ seenThrough = 0, drawnThrough = 0, running = true }: Props) => useSeenDashboardWork({ seenThrough, drawnThrough, running, onSeen }),
+    ({ seenThrough = 0, drawnThrough = 0, drawnKey, running = true }: Props) => useSeenDashboardWork({
+      seenThrough, drawn: { through: drawnThrough, key: drawnKey ?? (drawnThrough ? 'r1' : '') }, running, onSeen,
+    }),
     { initialProps: initial },
   )
   return { ...view, onSeen }
@@ -103,6 +105,19 @@ describe('useSeenDashboardWork', () => {
     expect(result.current.seen(row({ id: 'r2', changed: { selector: '#b', note: 'n', at: 500 }, closedAt: 600 }))).toBe(true)
     // Nothing left to show: it does not start again.
     expect(result.current.showing).toBe(second)
+  })
+
+  it('starts over when another piece comes onto the screen, though nothing newer ended: it gets the full time too', () => {
+    const { result, rerender, onSeen } = setup({ drawnThrough: 600, drawnKey: 'b' })
+    const first = result.current.showing
+    wait(DASHBOARD_FINISHED_WORK_SHOWN_MS - 1000)
+    // An older pin scrolls into view with a second to go.
+    rerender({ drawnThrough: 600, drawnKey: 'a b' })
+    expect(result.current.showing).not.toBe(first)
+    wait(1000)
+    expect(onSeen).not.toHaveBeenCalled()
+    wait(DASHBOARD_FINISHED_WORK_SHOWN_MS - 1000)
+    expect(onSeen).toHaveBeenCalledExactlyOnceWith(600)
   })
 
   it('shows the same row again when the agent marks another change on it', () => {

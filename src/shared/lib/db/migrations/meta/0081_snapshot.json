@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "e0e193ae-1425-4c5a-9a9b-48b2a15c6478",
+  "id": "448a4519-b599-42c1-98b8-40a2168bc3ca",
   "prevId": "a0218eee-2150-4db1-9c70-37bee86deea3",
   "tables": {
     "agent_acl": {
@@ -2257,6 +2257,53 @@
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "dashboard_work_seen": {
+      "name": "dashboard_work_seen",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "agent_slug": {
+          "name": "agent_slug",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "dashboard_slug": {
+          "name": "dashboard_slug",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "seen_through": {
+          "name": "seen_through",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "dashboard_work_seen_agent_slug_dashboard_slug_user_id_pk": {
+          "columns": [
+            "agent_slug",
+            "dashboard_slug",
+            "user_id"
+          ],
+          "name": "dashboard_work_seen_agent_slug_dashboard_slug_user_id_pk"
+        }
+      },
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
