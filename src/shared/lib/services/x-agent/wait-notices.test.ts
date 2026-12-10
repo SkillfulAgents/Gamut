@@ -90,6 +90,12 @@ async function openWait(): Promise<void> {
 
 const sent = (call = 0) => deliver.mock.calls[call][0]
 
+/** A wait a host process before this one opened: this one does not follow its callee yet. */
+async function waitFromBeforeRestart(): Promise<void> {
+  stored.set('b/s9', { lastActivityAt: Date.now() - 2 * LOST_AFTER_MS })
+  await sessionWaits.open({ waiter: waiter(A), on: on(B), since: Date.now() - 3 * LOST_AFTER_MS, cardsBefore: [], noted: [] })
+}
+
 beforeEach(async () => {
   handle = await createTestDatabase()
   testDb = handle.db
@@ -488,6 +494,8 @@ describe('a session waiting on the session it invoked', () => {
     calleeRunning = false
     streamAttached = false
     await settled(B, 'completed')
+    await afterCalleeEvent({ type: 'session_idle', ...B })
+    await sweepWaits()
     expect(fakeAgents.b.sessions.attach).not.toHaveBeenCalled()
     expect(sent().content).toMatch(/finished: completed\./)
   })
@@ -504,22 +512,55 @@ describe('a session waiting on the session it invoked', () => {
     expect(sent(1).content).toMatch(/finished: completed\./)
   })
 
-  it('forgets an outcome saved while a new turn\'s start was being looked at', async () => {
-    await openWait()
+  it('orders a settle and a turn start by when the host heard them, not by which look saves first', async () => {
     const wake = { id: 'w1', createdAt: new Date(), nextExecutionAt: new Date('2026-12-07T18:40:00Z') }
+    const cancelWake = () => {
+      calleeRunning = false
+      mockPendingWake.mockResolvedValue(null)
+      stored.set('b/s9', { lastActivityAt: Date.now() - 2 * LOST_AFTER_MS })
+    }
+    let release!: () => void
+    const held = () => new Promise<typeof wake>((resolve) => { release = () => resolve(wake) })
+
+    // The earlier turn's settle is heard first, but saves after the next turn's start: it is not that turn's answer.
+    await openWait()
     mockPendingWake.mockResolvedValue(wake)
-    // The new turn's look reads the row, then the earlier turn's settle is saved before it claims.
-    mockPendingWake.mockImplementationOnce(async () => {
-      await settled(B, 'completed')
-      return wake
-    })
+    mockPendingWake.mockImplementationOnce(held)
+    const early = settled(B, 'completed')
+    await new Promise((resolve) => setTimeout(resolve, 5))
     await afterCalleeEvent({ type: 'session_active', ...B })
-    await backgroundSettled()
+    release()
+    await early
+    cancelWake()
+    await sweepWaits()
+    expect(sent().content).toMatch(/went idle without a result the app heard/)
+
+    // The turn start is heard first, but saves after that turn's own settle: the settle stays its answer.
+    await openWait()
+    mockPendingWake.mockResolvedValue(wake)
+    mockPendingWake.mockImplementationOnce(held)
+    const start = afterCalleeEvent({ type: 'session_active', ...B })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await settled(B, 'completed')
+    release()
+    await start
+    cancelWake()
+    await sweepWaits()
+    expect(sent(deliver.mock.calls.length - 1).content).toMatch(/finished: completed\./)
+  })
+
+  it('keeps the settle of a turn that started and settled within one millisecond', async () => {
+    await openWait()
+    mockPendingWake.mockResolvedValue({ id: 'w1', createdAt: new Date(), nextExecutionAt: new Date('2026-12-07T18:40:00Z') })
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+    await afterCalleeEvent({ type: 'session_active', ...B })
     calleeRunning = false
+    await settled(B, 'completed')
+    now.mockRestore()
     mockPendingWake.mockResolvedValue(null)
     stored.set('b/s9', { lastActivityAt: Date.now() - 2 * LOST_AFTER_MS })
     await sweepWaits()
-    expect(sent().content).toMatch(/went idle without a result the app heard/)
+    expect(sent(deliver.mock.calls.length - 1).content).toMatch(/finished: completed\./)
   })
 
   it('stores no outcome its look inferred: a pause that ends with no turn heard is lost', async () => {
@@ -566,10 +607,9 @@ describe('a session waiting on the session it invoked', () => {
   })
 
   it('attaches a callee the host no longer follows before judging it, so a turn still running after a restart is not taken for lost', async () => {
-    await openWait()
+    await waitFromBeforeRestart()
     streamAttached = false
     calleeRunning = false
-    stored.set('b/s9', { lastActivityAt: Date.now() - 2 * LOST_AFTER_MS })
     await sweepWaits()
     expect(fakeAgents.b.sessions.attach).toHaveBeenCalledWith('s9', { replayTerminal: true })
     expect(deliver).not.toHaveBeenCalled()
@@ -585,22 +625,79 @@ describe('a session waiting on the session it invoked', () => {
 
     // A container that is not running has no turn to follow: the idle callee is judged as it reads.
     await closeWaitsOf('a', 's1')
-    await openWait()
+    await waitFromBeforeRestart()
     fakeAgents.b.sessions.attach.mockClear()
     streamAttached = false
     containerStatus = 'stopped'
     calleeRunning = false
-    stored.set('b/s9', { lastActivityAt: Date.now() - 2 * LOST_AFTER_MS })
     await sweepWaits()
     expect(fakeAgents.b.sessions.attach).not.toHaveBeenCalled()
     expect(sent().content).toMatch(/went idle without a result the app heard/)
   })
 
-  it('judges a callee whose attach failed on the next look, not the failed one', async () => {
-    await openWait()
+  it('attaches on a read of the waiter\'s session before the first sweep, never on a look with a settle in hand', async () => {
+    await waitFromBeforeRestart()
     streamAttached = false
     calleeRunning = false
-    stored.set('b/s9', { lastActivityAt: Date.now() - 2 * LOST_AFTER_MS })
+    await recheckWaiter(await sessionWaits.heldBy(waiter(A)))
+    expect(fakeAgents.b.sessions.attach).toHaveBeenCalledOnce()
+    expect(deliver).not.toHaveBeenCalled()
+
+    await closeWaitsOf('a', 's1')
+    await waitFromBeforeRestart()
+    fakeAgents.b.sessions.attach.mockClear()
+    streamAttached = false
+    await settled(B, 'completed')
+    expect(fakeAgents.b.sessions.attach).not.toHaveBeenCalled()
+    expect(sent().content).toMatch(/finished: completed\./)
+  })
+
+  it('holds a second look while the first attaches the callee, so neither reads it as idle', async () => {
+    await waitFromBeforeRestart()
+    streamAttached = false
+    calleeRunning = false
+    let release!: () => void
+    fakeAgents.b.sessions.attach.mockImplementationOnce(() => new Promise<void>((resolve) => { release = () => { streamAttached = true; resolve() } }))
+    const first = recheckWaiter(await sessionWaits.heldBy(waiter(A)))
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await recheckWaiter(await sessionWaits.heldBy(waiter(A)))
+    release()
+    await first
+    expect(fakeAgents.b.sessions.attach).toHaveBeenCalledOnce()
+    expect(deliver).not.toHaveBeenCalled()
+  })
+
+  it('records a turn start heard while another look attaches the callee', async () => {
+    await waitFromBeforeRestart()
+    const [row] = await sessionWaits.heldBy(waiter(A))
+    await sessionWaits.update(row.id, { ...row, settled: { outcome: 'completed', at: 1 } })
+    streamAttached = false
+    calleeRunning = false
+    let release!: () => void
+    fakeAgents.b.sessions.attach.mockImplementationOnce(() => new Promise<void>((resolve) => { release = () => { streamAttached = true; resolve() } }))
+    const first = recheckWaiter(await sessionWaits.heldBy(waiter(A)))
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await afterCalleeEvent({ type: 'session_active', ...B })
+    release()
+    await first
+    const [after] = await sessionWaits.heldBy(waiter(A))
+    expect(after.settled).toBeUndefined()
+    expect(after.turnAt).toBeGreaterThan(1)
+  })
+
+  it('ignores the provisional idle that ends an attach: it is no turn ending', async () => {
+    await waitFromBeforeRestart()
+    streamAttached = false
+    calleeRunning = false
+    await afterCalleeEvent({ type: 'session_idle', provisional: true, ...B })
+    expect(fakeAgents.b.sessions.attach).not.toHaveBeenCalled()
+    expect(deliver).not.toHaveBeenCalled()
+  })
+
+  it('judges a callee whose attach failed on the next look, not the failed one', async () => {
+    await waitFromBeforeRestart()
+    streamAttached = false
+    calleeRunning = false
     fakeAgents.b.sessions.attach.mockRejectedValueOnce(new Error('handshake timed out'))
     await sweepWaits()
     expect(deliver).not.toHaveBeenCalled()

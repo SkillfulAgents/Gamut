@@ -1,6 +1,6 @@
 import { CalledAgentAvatar, type CalledSessionState } from '@renderer/components/agents/called-agent-avatar'
 import { cn } from '@shared/lib/utils'
-import { ChevronDown, ChevronRight, Circle, CircleCheckBig, Loader2, Monitor, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, Circle, CircleCheckBig, Loader2, Monitor, Pause, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 
 import { useElapsedTimer } from '@renderer/hooks/use-elapsed-timer'
@@ -370,7 +370,8 @@ function AgentCallActivityRow({ call, tracerRow, onOpen, onStopTask }: {
       data-tracer-live={running ? 'true' : undefined}
     >
       <div className={cn('flex items-center gap-1.5', !running && 'text-muted-foreground')}>
-        <RowMark>{running ? null : <span>✓</span>}</RowMark>
+        {/* Idle with its wait still open is paused: a finish closes the wait and drops the row. */}
+        <RowMark>{running ? null : call.wait ? <Pause aria-label="Paused" className="h-2.5 w-2.5" /> : <span>✓</span>}</RowMark>
         {onOpen ? (
           <button
             type="button"
@@ -390,7 +391,7 @@ function AgentCallActivityRow({ call, tracerRow, onOpen, onStopTask }: {
           <span className="shrink-0 text-muted-foreground tabular-nums">{elapsed}</span>
         )}
         {onStopTask && call.wait && (
-          <StopTaskButton taskId={call.wait.id} label={`Stop ${call.name}`} onStop={onStopTask} />
+          <StopTaskButton taskId={call.wait.id} label={`Stop waiting for ${call.name}`} onStop={onStopTask} />
         )}
       </div>
     </li>

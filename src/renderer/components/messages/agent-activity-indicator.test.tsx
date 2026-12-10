@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render as renderView, screen, act } from '@testing-library/react'
+import { render as renderView, screen, act, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { AgentActivityIndicator } from './agent-activity-indicator'
 import type { BackgroundTaskRef } from '@renderer/lib/background-task-label'
@@ -16,11 +16,12 @@ const render = (ui: ReactElement) => renderView(ui, {
 })
 
 let mockTurnCalls: ActivityAgentCall[] = []
+let mockWaitStates: Record<string, ActivityAgentCall['state']> = {}
 const AGENT_NAMES: Record<string, string> = { 'helper-b': 'Helper B', 'helper-c': 'Helper C' }
 vi.mock('@renderer/hooks/use-turn-agent-calls', () => ({
   useTurnAgentCalls: () => mockTurnCalls,
   useWaitedOnAgentCalls: (_messages: unknown, _slug: string, waitingOn: ApiWaitedOnSession[] = []) => waitingOn.map(wait => ({
-    key: wait.sessionId, name: AGENT_NAMES[wait.agentSlug], agent: { slug: wait.agentSlug }, prompt: 'Summarize', state: 'working', sessionId: wait.sessionId,
+    key: wait.sessionId, name: AGENT_NAMES[wait.agentSlug], agent: { slug: wait.agentSlug }, prompt: 'Summarize', state: mockWaitStates[wait.sessionId] ?? 'working', sessionId: wait.sessionId,
     wait: { id: wait.waitId, openedAt: wait.openedAt },
   })),
 }))
@@ -139,6 +140,7 @@ describe('AgentActivityIndicator', () => {
     mockAgent = undefined
     mockWaitingOn = undefined
     mockTurnCalls = []
+    mockWaitStates = {}
   })
 
   it('returns null when not active and no error', () => {
@@ -170,6 +172,17 @@ describe('AgentActivityIndicator', () => {
     expect(screen.queryByTestId('activity-indicator-header')).not.toBeInTheDocument()
   })
 
+  it('marks a waited-on agent gone idle as paused, not done', () => {
+    // Its wait is still open, so it has not finished: a finish closes the wait and drops the row.
+    mockWaitingOn = [{ agentSlug: 'helper-b', sessionId: 's9', waitId: 'w1', openedAt: '2026-01-01T00:00:00Z' }]
+    mockWaitStates = { s9: 'idle' }
+    render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
+
+    const row = screen.getByTestId('agent-call-activity-row')
+    expect(within(row).getByLabelText('Paused')).toBeInTheDocument()
+    expect(row).not.toHaveTextContent('✓')
+  })
+
   it('between turns lists only the open waits, not the last turn\'s finished calls', () => {
     // The last turn invoked Helper B twice. One session was stopped from its row: only the other wait is open.
     mockTurnCalls = [
@@ -180,14 +193,14 @@ describe('AgentActivityIndicator', () => {
     render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
 
     expect(screen.getAllByTestId('agent-call-activity-row')).toHaveLength(1)
-    expect(screen.getByRole('button', { name: 'Stop Helper B' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop waiting for Helper B' })).toBeInTheDocument()
   })
 
   it('stops a waited-on agent from its row as a background task; an agent row with no wait gets no stop', async () => {
     mockWaitingOn = [{ agentSlug: 'helper-b', sessionId: 's9', waitId: 'w1', openedAt: '2026-01-01T00:00:00Z' }]
     const { rerender } = render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
 
-    await userEvent.click(screen.getByRole('button', { name: 'Stop Helper B' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Stop waiting for Helper B' }))
     expect(mockStopBackgroundTask.mutateAsync).toHaveBeenCalledWith({ sessionId: 's-1', agentSlug: 'agent-1', taskId: 'w1' })
 
     mockWaitingOn = []

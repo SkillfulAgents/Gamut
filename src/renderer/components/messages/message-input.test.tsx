@@ -1135,7 +1135,11 @@ describe('MessageInput', () => {
       await user.click(screen.getByTestId('stop-button'))
       expect(await screen.findByTestId('stop-session-dialog')).toHaveTextContent('Stop the background task?')
       expect(screen.getByTestId('stop-session-dialog-tasks')).toHaveTextContent('Helper B')
+      // Stop closes the wait; the agent it called works on.
+      expect(screen.getByTestId('stop-session-dialog')).toHaveTextContent('An agent it called keeps working, and stopping only stops waiting for it.')
+      expect(screen.getByTestId('stop-session-dialog')).not.toHaveTextContent('Stopping ends')
       expect(screen.queryByTestId('stop-session-keep-tasks')).not.toBeInTheDocument()
+      expect(screen.getByTestId('stop-session-everything')).toHaveTextContent('Stop waiting')
       await user.click(screen.getByTestId('stop-session-everything'))
       expect(mockInterruptSession.mutateAsync).toHaveBeenCalledWith({ sessionId: 's-1', agentSlug: 'agent-1', scope: 'all' })
     })

@@ -24,14 +24,14 @@ describe('what a waiter hears about its callee', () => {
   it('a pause while the callee\'s turn waits on a person, or for a call held on a card since the row opened, but not on a request it had open before the row', () => {
     expect(judgeCallee(wait({ cardsBefore: ['old'] }), idle({ running: true, asks: ['old', 'new'] }), undefined, NOW)).toEqual({ kind: 'paused', causes: ['person'] })
     expect(judgeCallee(wait({ cardsBefore: ['old'] }), idle({ running: true, asks: ['old'] }), undefined, NOW)).toEqual({ kind: 'running' })
-    expect(judgeCallee(wait({ cardsBefore: ['old'] }), idle({ cards: ['old', 'new'] }), { outcome: 'completed' }, NOW)).toEqual({ kind: 'paused', causes: ['person'] })
-    expect(judgeCallee(wait({ cardsBefore: ['old'] }), idle({ cards: ['old'] }), { outcome: 'completed' }, NOW)).toEqual({ kind: 'finished', outcome: 'completed' })
+    expect(judgeCallee(wait({ cardsBefore: ['old'] }), idle({ cards: ['old', 'new'] }), { outcome: 'completed', at: NOW }, NOW)).toEqual({ kind: 'paused', causes: ['person'] })
+    expect(judgeCallee(wait({ cardsBefore: ['old'] }), idle({ cards: ['old'] }), { outcome: 'completed', at: NOW }, NOW)).toEqual({ kind: 'finished', outcome: 'completed' })
   })
 
   it('a pause for a wake the callee set since the prompt, but not for one it held before, nor while it runs', () => {
-    expect(judgeCallee(wait(), idle({ waits: [{ cause: 'wake', openedAt: SINCE + 1 }] }), { outcome: 'completed' }, NOW)).toEqual({ kind: 'paused', causes: ['wake'] })
-    expect(judgeCallee(wait(), idle({ waits: [{ cause: 'wake', openedAt: SINCE - 1 }] }), { outcome: 'completed' }, NOW)).toEqual({ kind: 'finished', outcome: 'completed' })
-    expect(judgeCallee(wait(), idle({ running: true, waits: [{ cause: 'wake', openedAt: SINCE + 1 }] }), { outcome: 'completed' }, NOW)).toEqual({ kind: 'running' })
+    expect(judgeCallee(wait(), idle({ waits: [{ cause: 'wake', openedAt: SINCE + 1 }] }), { outcome: 'completed', at: NOW }, NOW)).toEqual({ kind: 'paused', causes: ['wake'] })
+    expect(judgeCallee(wait(), idle({ waits: [{ cause: 'wake', openedAt: SINCE - 1 }] }), { outcome: 'completed', at: NOW }, NOW)).toEqual({ kind: 'finished', outcome: 'completed' })
+    expect(judgeCallee(wait(), idle({ running: true, waits: [{ cause: 'wake', openedAt: SINCE + 1 }] }), { outcome: 'completed', at: NOW }, NOW)).toEqual({ kind: 'running' })
   })
 
   it('lost: idle with no settle heard, only once a minute has passed', () => {
@@ -42,9 +42,9 @@ describe('what a waiter hears about its callee', () => {
 
 describe('a settle heard before the pause ended', () => {
   it('answers once nothing holds the callee, the settle just heard first', () => {
-    const before = wait({ settled: { outcome: 'failed', error: 'boom' } })
+    const before = wait({ settled: { outcome: 'failed', error: 'boom', at: NOW } })
     expect(judgeCallee(before, idle({ lastActivityAt: NOW - LOST_AFTER_MS - 1_000 }), undefined, NOW)).toEqual({ kind: 'finished', outcome: 'failed', error: 'boom' })
-    expect(judgeCallee(before, idle(), { outcome: 'completed' }, NOW)).toEqual({ kind: 'finished', outcome: 'completed' })
+    expect(judgeCallee(before, idle(), { outcome: 'completed', at: NOW }, NOW)).toEqual({ kind: 'finished', outcome: 'completed' })
     expect(judgeCallee(before, idle({ waits: [{ cause: 'wake', openedAt: SINCE + 1 }] }), undefined, NOW)).toEqual({ kind: 'paused', causes: ['wake'] })
   })
 })

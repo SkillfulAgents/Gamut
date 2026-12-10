@@ -146,7 +146,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
   const stopDialogTasks = useMemo(
     () => (stopDialogOpen ? [
       ...labelBackgroundTasks(backgroundTasks, messages),
-      ...waits.map((call) => ({ taskId: call.wait.id, startedAt: Date.parse(call.wait.openedAt), title: call.name, detail: call.prompt || null })),
+      ...waits.map((call) => ({ taskId: call.wait.id, startedAt: Date.parse(call.wait.openedAt), title: call.name, detail: call.prompt || null, isWait: true })),
     ] : []),
     [stopDialogOpen, backgroundTasks, messages, waits]
   )

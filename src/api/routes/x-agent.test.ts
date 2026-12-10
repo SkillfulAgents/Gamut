@@ -292,6 +292,7 @@ vi.mock('@shared/lib/error-reporting', () => ({
 import xAgentRoute from './x-agent'
 import { resolveSyncWaitTimeoutMs } from '@shared/lib/services/x-agent/sync-wait'
 import { INVOKE_WAIT_NOTE } from '@shared/lib/services/x-agent/wait-notices'
+import { backgroundSettled } from '@shared/lib/background'
 
 // ----------------------------------------------------------------------------
 // Test app + helpers
@@ -451,6 +452,8 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  // An invoke's first look at the callee runs in the background and reads the database.
+  await backgroundSettled()
   testSqlite?.close()
   await fs.promises.rm(testDir, { recursive: true, force: true })
   if (prevDataDir === undefined) delete process.env.SUPERAGENT_DATA_DIR

@@ -85,7 +85,7 @@ export async function calleeBaseline(callee: AgentReference, sessionId: string):
 export async function openCalleeWait(wait: Omit<SessionWaitData, 'noted'>): Promise<boolean> {
   const callee = await agents.require(wait.on.agentSlug)
   try {
-    await sessionWaits.open({ ...wait, noted: [] })
+    followed.add((await sessionWaits.open({ ...wait, noted: [] })).id)
   } catch (error) {
     captureException(error, { tags: { area: 'x-agent', op: 'open-wait' } })
     return false
@@ -99,14 +99,21 @@ export async function openCalleeWait(wait: Omit<SessionWaitData, 'noted'>): Prom
     // Running, a reply is not a finish: its own settle is still to come.
     const idle = !(await callee.sessions.live(wait.on.sessionId)).isActive
     const replied = idle && await readLastAssistantReply(callee, wait.on.sessionId, { boundaryUuid: wait.replyBoundary, attempts: 1 })
-    await lookAtCallee(wait.on, replied ? { outcome: 'completed' } : undefined, { inferred: true })
+    await lookAtCallee(wait.on, replied ? { outcome: 'completed', at: heardAt() } : undefined, { inferred: true })
   }, { name: 'session-waits.open-look' })
   return true
 }
 
+let lastHeardAt = 0
+/** When the host heard a callee's settle or turn start: strictly increasing, so two heard in one millisecond still order. */
+function heardAt(): number {
+  lastHeardAt = Math.max(Date.now(), lastHeardAt + 1)
+  return lastHeardAt
+}
+
 /** The callee's actor reported how a turn ended. */
 export async function afterCalleeSettled({ agentSlug, sessionId, outcome }: { agentSlug: string; sessionId: string; outcome: SessionTurnOutcome }): Promise<void> {
-  await lookAtCallee({ agentSlug, sessionId }, { outcome: outcome.status, ...(outcome.error ? { error: outcome.error } : {}) })
+  await lookAtCallee({ agentSlug, sessionId }, { outcome: outcome.status, ...(outcome.error ? { error: outcome.error } : {}), at: heardAt() })
 }
 
 /**
@@ -115,9 +122,9 @@ export async function afterCalleeSettled({ agentSlug, sessionId, outcome }: { ag
  * turn, after which an outcome heard before is no longer its last.
  */
 export async function afterCalleeEvent(event: { type: string; agentSlug: string; sessionId: string; provisional?: unknown }): Promise<void> {
-  if (!['session_idle', 'session_awaiting_input', 'session_input_provided', 'session_active'].includes(event.type)) return
-  // A provisional mark is an attach replaying the last turn's end, not a turn starting.
-  await lookAtCallee({ agentSlug: event.agentSlug, sessionId: event.sessionId }, undefined, { newTurn: event.type === 'session_active' && event.provisional !== true })
+  // A provisional mark and its undo are an attach replaying the last turn's end: no turn starts or ends.
+  if (event.provisional === true || !['session_idle', 'session_awaiting_input', 'session_input_provided', 'session_active'].includes(event.type)) return
+  await lookAtCallee({ agentSlug: event.agentSlug, sessionId: event.sessionId }, undefined, event.type === 'session_active' ? { turnAt: heardAt() } : {})
 }
 
 /** The waiter's session was read: a callee lost meanwhile answers now. */
@@ -127,8 +134,11 @@ export async function recheckWaiter(held: SessionWait[]): Promise<void> {
 
 /** Every open wait's callee: once after start, and when a notice asked to be tried again. */
 export async function sweepWaits(): Promise<void> {
-  const callees = new Map((await sessionWaits.all()).map((wait) => [`${wait.on.agentSlug}/${wait.on.sessionId}`, wait.on]))
-  for (const on of callees.values()) await lookAtCallee(on, undefined, { attach: true })
+  const waits = await sessionWaits.all()
+  const open = new Set(waits.map((wait) => wait.id))
+  for (const id of followed) if (!open.has(id)) followed.delete(id)
+  const callees = new Map(waits.map((wait) => [`${wait.on.agentSlug}/${wait.on.sessionId}`, wait.on]))
+  for (const on of callees.values()) await lookAtCallee(on)
 }
 
 /**
@@ -163,33 +173,55 @@ export async function stopWaitsOf(waiter: SessionRef, waitId?: string): Promise<
   return closed
 }
 
-/** The waits whose callee a sweep attached in this process: each callee is attached once, then judged as it reads. */
-const attachedFor = new Set<string>()
+/**
+ * The waits whose callee this process follows: it opened them, or attached
+ * their callee once. A wait from before a restart is not here until a look
+ * attaches its callee.
+ */
+const followed = new Set<string>()
+/** The callees a look is attaching now: another look waits for it rather than read them as idle. */
+const attaching = new Set<string>()
 
 /**
  * Looks at the callee for the sessions waiting on it: after a settle
  * (`settled`, or `inferred` from its reply, which judges but is never
- * stored), when its activity changed, or when a wait it held ended. A finish
- * notice already composed is sent as it is, without looking again. Only a
- * sweep may `attach` the callee.
+ * stored), when it started a turn (`turnAt`, when the host heard it), when its
+ * activity changed, or when a wait it held ended. A finish notice already
+ * composed is sent as it is, without looking again. A look with no settle in
+ * hand first attaches the callee of a wait this process does not follow.
  */
-export async function lookAtCallee(on: SessionRef, settled?: Settle, { newTurn = false, attach = false, inferred = false }: { newTurn?: boolean; attach?: boolean; inferred?: boolean } = {}): Promise<void> {
+export async function lookAtCallee(on: SessionRef, settled?: Settle, { turnAt, inferred = false }: { turnAt?: number; inferred?: boolean } = {}): Promise<void> {
   const waits = await waitingOnSession(on)
   if (waits.length === 0) return
-  const attachNow = attach && waits.some((wait) => !attachedFor.has(wait.id))
-  if (attachNow) for (const wait of waits) attachedFor.add(wait.id)
-  const look = waits.every((wait) => wait.notice) ? undefined : await calleeLook(on, attachNow)
+  const key = `${on.agentSlug}/${on.sessionId}`
+  if (!settled && attaching.has(key)) {
+    // The attaching look judges the callee; a turn start heard meanwhile is still recorded.
+    if (turnAt) for (const wait of waits) await deliverWait(wait.id, undefined, { turnAt })
+    await lookAgainSoon()
+    return
+  }
+  const attachNow = !settled && waits.some((wait) => !followed.has(wait.id))
+  if (attachNow) {
+    attaching.add(key)
+    for (const wait of waits) followed.add(wait.id)
+  }
+  let look: Awaited<ReturnType<typeof calleeLook>> | undefined
+  try {
+    look = waits.every((wait) => wait.notice) ? undefined : await calleeLook(on, attachNow)
+  } finally {
+    if (attachNow) attaching.delete(key)
+  }
   for (const wait of waits) {
     if (wait.notice || !look) {
       await deliverWait(wait.id, undefined)
       continue
     }
-    // Just attached: its replayed settle, or the next sweep, judges it.
+    // Just attached: its replayed settle, or the next look, judges it.
     if (look === 'attached') continue
     const verdict: CalleeVerdict = look === 'deleted' ? { kind: 'finished', outcome: 'deleted' } : judgeCallee(wait, look, settled, Date.now())
     // Idle inside the lost rule's minute: no event will come, so the sweep looks again and the rule fires.
     if (verdict.kind === 'running' && look !== 'deleted' && !look.running) await lookAgainSoon()
-    await deliverWait(wait.id, verdict, { ...(settled && !inferred ? { settled } : {}), forget: newTurn })
+    await deliverWait(wait.id, verdict, { ...(settled && !inferred ? { settled } : {}), ...(turnAt ? { turnAt } : {}) })
   }
   if (look === 'attached') await lookAgainSoon()
 }
@@ -225,10 +257,10 @@ async function calleeLook(on: SessionRef, attach: boolean): Promise<CalleeLook |
   }
 }
 
-/** What a look changes on the row besides its notices: the settle it heard, or that the callee started a new turn. */
+/** What a look changes on the row besides its notices: the settle it heard, or when the callee started a new turn. */
 interface HeardChange {
   settled?: Settle
-  forget?: boolean
+  turnAt?: number
   /** A look that failed before the claim tries again once with what it heard. */
   retried?: boolean
 }
@@ -236,8 +268,8 @@ interface HeardChange {
 /**
  * The one deliverer of a wait's notices, every row write under the wait's
  * claim, as `deliverSessionWake` delivers a wake. It re-reads the row and
- * records a settle heard before the callee finished (forgotten once it starts
- * a new turn); a pause sends one note per new cause, then records it; a
+ * records the latest settle heard after the latest turn start, by when the
+ * host heard each; a pause sends one note per new cause, then records it; a
  * finish composes its notice once, saying so if the reply cannot be read, and
  * stores it, and every try sends that stored notice. A row Stop deleted or a
  * re-invoke replaced meanwhile sends nothing. Delivered: a receipt, with its
@@ -250,7 +282,7 @@ interface HeardChange {
  * before reaching it, once.
  */
 async function deliverWait(id: string, verdict: CalleeVerdict | undefined, heard: HeardChange = {}): Promise<void> {
-  if (verdict?.kind === 'running' && !heard.settled && !heard.forget) return
+  if (verdict?.kind === 'running' && !heard.settled && !heard.turnAt) return
   const tryAgainShortly = (next: HeardChange) => background(async () => {
     await new Promise((resolve) => setTimeout(resolve, CONTENDED_RETRY_MS))
     await deliverWait(id, verdict, next)
@@ -263,7 +295,7 @@ async function deliverWait(id: string, verdict: CalleeVerdict | undefined, heard
       await closeWait(row)
       return
     }
-    // Read outside the claim: the claim holds only the check and the send.
+    // A pause note's reply is read outside the claim.
     const pauseReply = verdict?.kind === 'paused' && !row.notice && verdict.causes.some((cause) => !row.noted.includes(cause)) ? await calleeReply(row, { attempts: 1 }) : undefined
     const result = await withClaim(row.waiter.agentSlug, `wait:${id}`, async (actor) => {
       let wait = await sessionWaits.get(id)
@@ -278,8 +310,9 @@ async function deliverWait(id: string, verdict: CalleeVerdict | undefined, heard
         wait = { ...wait!, ...changes }
         return sessionWaits.update(id, wait)
       }
-      if (!wait.notice && heard.settled && verdict?.kind !== 'finished') await save({ settled: heard.settled })
-      else if (!wait.notice && heard.forget && wait.settled) await save({ settled: undefined })
+      // Ordered by when the host heard each, not by which look saves first: a settle heard before the latest turn start is an earlier turn's.
+      if (!wait.notice && heard.turnAt && heard.turnAt > (wait.turnAt ?? 0)) await save({ turnAt: heard.turnAt, settled: wait.settled && wait.settled.at > heard.turnAt ? wait.settled : undefined })
+      if (!wait.notice && heard.settled && heard.settled.at > (wait.turnAt ?? 0)) await save({ settled: heard.settled })
       if ((!verdict || verdict.kind === 'running') && !wait.notice) return
       // A host notice joins the waiter's turn without settling the asks it has open. Stop deletes
       // the row outside this claim: a wait it closed while the notice was composed sends nothing.
@@ -324,9 +357,9 @@ async function deliverWait(id: string, verdict: CalleeVerdict | undefined, heard
     // The claim is a try-lock: this look runs again once the holder is likely done.
     if (result && 'outcome' in result) tryAgainShortly(heard)
   } catch (error) {
-    // The row or the waiter could not be read: the sweep looks again, and a settle heard is not dropped meanwhile.
+    // The row or the waiter could not be read: the sweep looks again, and a settle or turn start heard is not dropped meanwhile.
     captureException(error, { tags: { area: 'x-agent', op: 'wait-notice' }, extra: { waitId: id } })
-    if (heard.settled && !heard.retried) tryAgainShortly({ ...heard, retried: true })
+    if ((heard.settled || heard.turnAt) && !heard.retried) tryAgainShortly({ ...heard, retried: true })
     await lookAgainSoon()
   }
 }
@@ -388,6 +421,7 @@ async function announceWaits(waiter: SessionRef): Promise<void> {
 /** Deletes the row and tells the waiter's session: true for the one call that deleted it. */
 async function closeWait(wait: Pick<SessionWait, 'id' | 'waiter'>): Promise<boolean> {
   const closed = await sessionWaits.close(wait.id)
+  followed.delete(wait.id)
   if (closed) await announceWaits(wait.waiter)
   return closed
 }

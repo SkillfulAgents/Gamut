@@ -16,8 +16,8 @@ export const waitOnSchema = z.discriminatedUnion('kind', [
 ])
 export type WaitOn = z.infer<typeof waitOnSchema>
 
-/** How a turn of the waited-on session ended, as its actor reported it. */
-export const settleSchema = z.object({ outcome: sessionTurnOutcomeSchema.shape.status, error: z.string().optional() })
+/** How a turn of the waited-on session ended, as its actor reported it, and when the host heard it (epoch ms). */
+export const settleSchema = z.object({ outcome: sessionTurnOutcomeSchema.shape.status, error: z.string().optional(), at: z.number() })
 export type Settle = z.infer<typeof settleSchema>
 
 /** Why a callee that settled has not finished: each gets the waiter one note. */
@@ -38,8 +38,10 @@ export const sessionWaitDataSchema = z.object({
   cardsBefore: z.array(z.string()),
   /** The pause causes the waiter has had its note for. */
   noted: z.array(pauseCauseSchema),
-  /** The settle heard while the callee had not finished: it answers once the pause ends without a new turn. */
+  /** The latest settle heard after the latest turn start: it answers once the callee has no pause left. */
   settled: settleSchema.optional(),
+  /** Epoch ms the host heard the callee's latest turn start: a settle heard before it is an earlier turn's. */
+  turnAt: z.number().optional(),
   /** The finish notice, composed once under the wait's claim: a retry sends it as it was, whatever the callee did since. */
   notice: z.object({ text: z.string(), outcome: z.enum(WAIT_OUTCOMES) }).optional(),
   /** Epoch ms a notice that certainly did not go first failed: retries stop a wake's retry window later. */
