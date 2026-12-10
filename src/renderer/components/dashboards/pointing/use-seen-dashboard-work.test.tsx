@@ -95,7 +95,7 @@ describe('useSeenDashboardWork', () => {
     expect(first).not.toBe(idle)
     // Newer work is drawn part way through: both get the full time, together.
     wait(DASHBOARD_FINISHED_WORK_SHOWN_MS / 2)
-    rerender({ drawnThrough: 600 })
+    rerender({ drawnThrough: 600, drawnKey: 'r1 r2' })
     const second = result.current.showing
     expect(second).not.toBe(first)
     wait(DASHBOARD_FINISHED_WORK_SHOWN_MS - 1)
@@ -118,6 +118,26 @@ describe('useSeenDashboardWork', () => {
     expect(onSeen).not.toHaveBeenCalled()
     wait(DASHBOARD_FINISHED_WORK_SHOWN_MS - 1000)
     expect(onSeen).toHaveBeenCalledExactlyOnceWith(600)
+  })
+
+  it('does not start over when a piece leaves the screen: something moving in and out cannot keep the rest forever', () => {
+    const { result, rerender, onSeen } = setup({ drawnThrough: 600, drawnKey: 'a b' })
+    const first = result.current.showing
+    wait(DASHBOARD_FINISHED_WORK_SHOWN_MS - 1000)
+    // The older piece scrolls away with a second to go.
+    rerender({ drawnThrough: 600, drawnKey: 'b' })
+    expect(result.current.showing).toBe(first)
+    wait(1000)
+    expect(onSeen).toHaveBeenCalledExactlyOnceWith(600)
+  })
+
+  it('reports only what is still on screen when the time is up', () => {
+    const { rerender, onSeen } = setup({ drawnThrough: 600, drawnKey: 'a b' })
+    wait(DASHBOARD_FINISHED_WORK_SHOWN_MS / 2)
+    // The newest piece leaves: it was not shown for its full time, so it is not counted.
+    rerender({ drawnThrough: 200, drawnKey: 'a' })
+    wait(DASHBOARD_FINISHED_WORK_SHOWN_MS / 2)
+    expect(onSeen).toHaveBeenCalledExactlyOnceWith(200)
   })
 
   it('shows the same row again when the agent marks another change on it', () => {

@@ -440,19 +440,39 @@ describe('a request\'s card', () => {
     locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) })
     show([finishedMark()])
     fireEvent.click(screen.getByTestId('dashboard-point-changed-tag'))
-    const wrapper = document.createElement('div')
-    wrapper.setAttribute('data-radix-popper-content-wrapper', '')
-    wrapper.innerHTML = '<div role="dialog" data-state="open"></div>'
-    document.body.appendChild(wrapper)
+    const popover = document.createElement('div')
+    popover.setAttribute('role', 'dialog')
+    popover.setAttribute('data-state', 'open')
+    document.body.appendChild(popover)
+    // As a popover does: it handles the key itself, closes at once, and goes on preventing the default.
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      popover.setAttribute('data-state', 'closed')
+    }
+    document.addEventListener('keydown', dismiss, true)
     try {
       fireEvent.keyDown(document, { key: 'Escape' })
+      // The popover took it: closed, with the card still open under it.
+      expect(popover).toHaveAttribute('data-state', 'closed')
       expect(screen.getByTestId('dashboard-point-changed-card')).toBeInTheDocument()
-      wrapper.firstElementChild?.setAttribute('data-state', 'closed')
       fireEvent.keyDown(document, { key: 'Escape' })
       expect(screen.queryByTestId('dashboard-point-changed-card')).toBeNull()
     } finally {
-      wrapper.remove()
+      document.removeEventListener('keydown', dismiss, true)
+      popover.remove()
     }
+  })
+
+  it('forgets which change\'s card was open once that change is no longer drawn, so a later mark on the row does not open by itself', () => {
+    locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    const { again } = show([finishedMark()])
+    fireEvent.click(screen.getByTestId('dashboard-point-changed-tag'))
+    again([finishedMark()], { alreadySeen: () => true })
+    expect(screen.queryByTestId('dashboard-point-changed')).toBeNull()
+    again([finishedMark()], {})
+    expect(screen.getByTestId('dashboard-point-changed')).toBeInTheDocument()
+    expect(screen.queryByTestId('dashboard-point-changed-card')).toBeNull()
   })
 
   it('does not ease out finished work that is being held', () => {
