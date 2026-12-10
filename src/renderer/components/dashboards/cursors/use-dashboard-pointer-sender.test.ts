@@ -111,6 +111,32 @@ describe('dashboard pointer sender', () => {
     expect(positions()).toEqual([0.1, null])
   })
 
+  it('holds a position behind a "left" still in flight, so the pointer coming straight back is not undone by it', async () => {
+    const { post, sent, answer, positions } = recordingPost()
+    const sender = createDashboardPointerSender(post, TAB)
+    sender.position(at(0.1))
+    await answer()
+    // The frame reloads ("left"), and the new page says where the pointer is before that has answered.
+    sender.leave()
+    sender.position(at(0.2))
+    expect(positions()).toEqual([0.1, null])
+    await answer()
+    await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS)
+    expect(positions()).toEqual([0.1, null, 0.2])
+    expect(sent.every(entry => !entry.pageIsGoing)).toBe(true)
+  })
+
+  it('says the spot of a refused look again after the quiet: the others got neither the ring nor the spot', async () => {
+    const { post, sent, answer, positions } = recordingPost()
+    const sender = createDashboardPointerSender(post, TAB)
+    expect(sender.look(at(0.7))).toBe(true)
+    await answer(3_000)
+    await vi.advanceTimersByTimeAsync(2_999)
+    expect(sent).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(positions()).toEqual([0.7])
+  })
+
   it('says "left" at once, to outlive the page, when the page is going', () => {
     const { post, sent } = recordingPost()
     const sender = createDashboardPointerSender(post, TAB)

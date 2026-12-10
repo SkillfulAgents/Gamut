@@ -92,23 +92,27 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
 
   const flush = (repeat = false) => {
     if (disposed || pending === null || inFlight || sendTimer !== null) return
-    const wait = Math.max(lastSentAt + DASHBOARD_POINTER_SEND_INTERVAL_MS, quietUntil) - Date.now()
+    const { anchor } = pending
+    // "Left" does not wait for the interval or for a quiet the server asked for: it is one request, and without
+    // it the others keep an arrow nobody is behind.
+    const wait = anchor === null ? 0 : Math.max(lastSentAt + DASHBOARD_POINTER_SEND_INTERVAL_MS, quietUntil) - Date.now()
     if (wait > 0) {
       sendTimer = setTimeout(() => { sendTimer = null; flush(repeat) }, wait)
       return
     }
-    const { anchor } = pending
     pending = null
     // The pointer came back to where the others already have it: nothing to say.
     if (!repeat && !unheard && sameAnchor(anchor, said)) return
+    // "Left" for a position the others never got is nothing to say either.
+    if (anchor === null && said === null) { unheard = false; return }
     said = anchor
     unheard = false
     inFlight = true
-    lastSentAt = Date.now()
+    if (anchor !== null) lastSentAt = Date.now()
     armKeepalive()
     void post({ kind: 'position', tabId, anchor }, false).then((quietMs) => {
       inFlight = false
-      if (typeof quietMs === 'number' && quietMs > 0) {
+      if (anchor !== null && typeof quietMs === 'number' && quietMs > 0) {
         quietUntil = Date.now() + quietMs
         unheard = true
         // Said again once the quiet is over, unless something newer is waiting by then.
@@ -133,26 +137,31 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
       lastSentAt = lastLookAt = now
       armKeepalive()
       void post({ kind: 'look', tabId, anchor }, false).then((quietMs) => {
-        if (typeof quietMs === 'number' && quietMs > 0) quietUntil = Date.now() + quietMs
+        if (typeof quietMs !== 'number' || quietMs <= 0) return
+        quietUntil = Date.now() + quietMs
+        // The others have neither the ring nor the spot: the spot is said again after the quiet.
+        unheard = true
+        if (pending === null && said !== null) { pending = { anchor: said }; flush() }
       })
       return true
     },
     leave(pageIsGoing = false) {
       if (disposed) return
-      // Behind a position still on its way, "left" waits its turn: sent beside
-      // it, it could land first and the position would bring the cursor back.
-      // A page that is going cannot wait.
-      if (inFlight && !pageIsGoing) {
-        pending = { anchor: null }
-        return
-      }
-      pending = null
       if (sendTimer !== null) clearTimeout(sendTimer)
       sendTimer = null
+      // One request at a time, "left" included: sent beside a position still on its way, or with the next
+      // position right behind it, the two could land in the other order and leave the wrong one standing.
+      if (!pageIsGoing) {
+        pending = { anchor: null }
+        flush()
+        return
+      }
+      // A page that is going cannot wait its turn.
+      pending = null
       if (said === null) return
       said = null
       armKeepalive()
-      void post({ kind: 'position', tabId, anchor: null }, pageIsGoing)
+      void post({ kind: 'position', tabId, anchor: null }, true)
     },
     dispose() {
       disposed = true
