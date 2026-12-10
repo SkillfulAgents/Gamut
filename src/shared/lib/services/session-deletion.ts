@@ -7,7 +7,7 @@ import { dropSessionGrants } from '@shared/lib/proxy/session-grants'
 import { deleteNotificationsBySessionIds } from './notification-service'
 import { cancelPendingWakeForSession } from './scheduled-task-service'
 import { deleteSessionUnreadMarks } from './session-unread-service'
-import { sessionWaits } from './session-waits'
+import { sessionWaits } from '@shared/lib/session-waits'
 import { unlinkTodosFromSessions } from './todo-service'
 import { closeWaitsOf } from './x-agent/wait-notices'
 

@@ -113,7 +113,7 @@ class TaskScheduler implements Service {
     this.isRunning = true
     console.log('[TaskScheduler] Starting scheduler...')
     await this.rebuildWakeups()
-    // A minute after the sessions still running re-attached, so none of them reads as idle.
+    // Once after start: a callee the host no longer follows is attached on its first look, and judged on the next.
     await lookAgainSoon()
     console.log('[TaskScheduler] Scheduler started')
   }

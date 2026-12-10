@@ -162,6 +162,7 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
     apiRetry,
     isThinking,
     activeForm: activeItem?.activeForm ?? null,
+    waitingFor: isActive ? undefined : waitedOnCalls.map((call) => call.name),
   })
 
   return (

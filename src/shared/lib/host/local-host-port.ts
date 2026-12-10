@@ -91,8 +91,8 @@ async function hostWorkFor(event: GlobalFeedEvent): Promise<void> {
     const { widgetRefreshService } = await import('@shared/lib/services/widget-refresh-service')
     widgetRefreshService.afterSessionSettled(event.agentSlug)
   }
-  // A session settled, failed, started or stopped waiting on a person: a session waiting on it may hear now.
-  if ((event.type === 'session_idle' || event.type === 'session_error' || event.type === 'session_awaiting_input' || event.type === 'session_input_provided') && typeof event.agentSlug === 'string' && typeof event.sessionId === 'string') {
+  // A session went idle, started a turn, or started or stopped waiting on a person: a session waiting on it may hear now.
+  if ((event.type === 'session_idle' || event.type === 'session_active' || event.type === 'session_awaiting_input' || event.type === 'session_input_provided') && typeof event.agentSlug === 'string' && typeof event.sessionId === 'string') {
     const { afterCalleeEvent } = await import('@shared/lib/services/x-agent/wait-notices')
     await afterCalleeEvent({ ...event, agentSlug: event.agentSlug, sessionId: event.sessionId })
   }
@@ -135,6 +135,7 @@ export const localHostEvents: HostEventHandlers = {
   computerUseTurnEnded: async ({ sessionId }) => {
     if (!isE2EMock()) (await computerUse()).endComputerUseTurn(sessionId)
   },
+  sessionSettled: async (settle) => (await import('@shared/lib/services/x-agent/wait-notices')).afterCalleeSettled(settle),
 }
 
 export const localHostPort = createLocalHostPort({ calls: localHostCalls, events: localHostEvents })

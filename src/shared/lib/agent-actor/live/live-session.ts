@@ -89,6 +89,8 @@ export interface LiveSessionContext {
   readonly capture: SubagentCapture | null
   /** To the session's own stream. */
   emit(event: SessionEvent): void
+  /** Its events are tagged `provisional` now (see `LiveSessions.attachReplaying`). */
+  provisional(): boolean
   /** Still the live state for its session (not replaced by a reattach, not torn down). */
   isCurrent(): boolean
   /** A stop of the session is on its way to the container (see `LiveSessions.stopping`). */
@@ -622,7 +624,7 @@ export class LiveSession {
       return
     }
 
-    // A stop with nothing running settles nothing: its idle names no outcome to the host.
+    // A stop with nothing running settles nothing: the host is not told of an outcome.
     const ran = this.isActive
     // The flag first: frames already in the pipe are the stopped turn's.
     this.isInterrupted = true
@@ -655,7 +657,7 @@ export class LiveSession {
       // Only the turn ended. The renderer resets its streaming state off this
       // frame as it does off session_idle, but keeps the task list.
       this.waitingBackground = true
-      const turnOutcome = this.response.recordOutcome('cancelled')
+      const turnOutcome = this.settle('cancelled')
       this.ctx.emit({
         type: 'session_waiting_background',
         interrupted: true,
@@ -665,10 +667,17 @@ export class LiveSession {
       })
       return
     }
-    const turnOutcome = this.response.recordOutcome('cancelled')
+    const turnOutcome = ran ? this.settle('cancelled') : this.response.recordOutcome('cancelled')
     this.settleTurnBoundaryRequests('ended')
     this.ctx.emit({ type: 'session_idle', isActive: false, outcome: 'cancelled', turnOutcome })
-    this.publish({ type: 'session_idle', isActive: false, ...(ran && { outcome: 'cancelled' }) })
+    this.publish({ type: 'session_idle', isActive: false })
+  }
+
+  /** Records how the turn ended and reports it to the host. */
+  private settle(status: SessionTurnOutcome['status'], error?: string): SessionTurnOutcome {
+    const outcome = this.response.recordOutcome(status, error)
+    this.ctx.host.send('sessionSettled', { agentSlug: this.ctx.agentSlug, sessionId: this.ctx.sessionId, outcome })
+    return outcome
   }
 
   /** Its container is being stopped on purpose: the turn ends as stopped, but an automation's run did not finish. */
@@ -707,7 +716,7 @@ export class LiveSession {
     this.isActive = false
     console.error(`[LiveSession] Session ${this.ctx.sessionId} died mid-turn (connection lost)`)
     this.persistAutomationStatus('failed')
-    const turnOutcome = this.response.recordOutcome('failed', CONNECTION_LOST_ERROR)
+    const turnOutcome = this.settle('failed', CONNECTION_LOST_ERROR)
     const error = { error: CONNECTION_LOST_ERROR, apiErrorCode: null, terminalReason: 'connection_lost', isActive: false }
     this.ctx.emit({ type: 'session_error', ...error, turnOutcome })
     this.publish({ type: 'session_error', ...error })
@@ -797,10 +806,10 @@ export class LiveSession {
     // An inactive session is never waiting on the user; left set, the raw
     // bit would strand "needs input" on an idle session.
     this.isAwaitingInput = false
-    const turnOutcome = outcome ? this.response.recordOutcome(outcome) : undefined
+    const turnOutcome = outcome ? this.settle(outcome) : undefined
     this.settleTurnBoundaryRequests('ended')
     this.ctx.emit({ type: 'session_idle', isActive: false, outcome, ...(turnOutcome && { turnOutcome }) })
-    this.publish({ type: 'session_idle', isActive: false, ...(outcome && { outcome }) })
+    this.publish({ type: 'session_idle', isActive: false })
     // A call parked on this session's own card outlives the turn: keep the
     // session awaiting, which also keeps an automation's stream from being
     // released (and the card dropped) under it.
@@ -1580,7 +1589,7 @@ export class LiveSession {
     // Recorded with the frame, before anything is awaited: what the session's
     // next frames decide (its settling, its notification) reads the outcome.
     this.trackResponse('agent_response_failed', { terminal_reason: terminalReason, api_error_status: apiErrorStatus })
-    const turnOutcome = this.response.recordOutcome('failed', errorMessage)
+    const turnOutcome = this.settle('failed', errorMessage)
     const activityAtError = this.activityGeneration
     // The provider owns the copy for its own upstream errors (severity, icon,
     // message, link), so the UI never re-derives provider-specific copy. The
@@ -1753,7 +1762,7 @@ export class LiveSession {
   /** An event about this session for the global feed. A hidden session's tells clients that no session list holds it. */
   private publish({ type, ...fields }: { type: string; [key: string]: unknown }): void {
     this.ctx.host.send('global', {
-      type, sessionId: this.ctx.sessionId, agentSlug: this.ctx.agentSlug, ...(this.hiddenFromLists ? { hidden: true } : {}), ...fields,
+      type, sessionId: this.ctx.sessionId, agentSlug: this.ctx.agentSlug, ...(this.hiddenFromLists ? { hidden: true } : {}), ...(this.ctx.provisional() ? { provisional: true } : {}), ...fields,
     })
   }
 

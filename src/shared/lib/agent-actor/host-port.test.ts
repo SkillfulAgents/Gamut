@@ -18,6 +18,7 @@ function handlers(events: Partial<HostEventHandlers> = {}, calls: Partial<HostCa
       notification: vi.fn(),
       analytics: vi.fn(),
       computerUseTurnEnded: vi.fn(),
+      sessionSettled: vi.fn(),
       ...events,
     },
   }

@@ -1035,6 +1035,7 @@ export class LiveSessions {
       runtime,
       capture: capture ?? null,
       emit: (event) => this.emit(sessionId, event),
+      provisional: () => this.provisionalSessions.has(sessionId),
       isCurrent: () => this.states.get(sessionId) === state,
       stopInFlight: () => this.stopsInFlight.has(sessionId),
       modelRuntime: () => this.runtimes.get(sessionId),

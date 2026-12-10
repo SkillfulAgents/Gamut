@@ -436,8 +436,8 @@ vi.mock('@shared/lib/services/x-agent/wait-notices', async (importOriginal) => (
   closeWaitsOf: vi.fn(async () => {}),
   stopWaitsOf: vi.fn(async () => {}),
 }))
-vi.mock('@shared/lib/services/session-waits', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@shared/lib/services/session-waits')>(),
+vi.mock('@shared/lib/session-waits', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@shared/lib/session-waits')>(),
   sessionWaits: { heldBy: vi.fn(async () => []), touching: vi.fn(async () => []), all: vi.fn(async () => []), deleteHeldBy: vi.fn(async () => {}) },
 }))
 
@@ -971,7 +971,7 @@ import { notificationManager } from '@shared/lib/notifications/notification-mana
 import { appendMentions } from '@shared/lib/utils/mentions'
 import { appendComputerUseNote } from '@shared/lib/utils/computer-use-note'
 import { listSessions, listSessionsByIds, getSessionMessagesWithCompact, getSessionMessagesPage, getSessionMessagesDelta, getSessionSummary, sessionExists, sessionIsKnown, isSessionRegistered, deleteSession, getSession, getSessionWithMetadata, getSessionMetadata, updateSessionName, registerSession, readSessionMetadata, updateSessionMetadata } from '@shared/lib/services/session-service'
-import { sessionWaits } from '@shared/lib/services/session-waits'
+import { sessionWaits } from '@shared/lib/session-waits'
 import { stopWaitsOf } from '@shared/lib/services/x-agent/wait-notices'
 import { createScheduledTask, getPendingWakeForSession, listCompletedOneTimeTasks, listPendingScheduledTasks, listPendingWakesByAgent, updateScheduleExpression } from '@shared/lib/services/scheduled-task-service'
 import { listArtifactsFromFilesystem } from '@shared/lib/services/artifact-service'
@@ -11963,7 +11963,7 @@ describe('session existence guards read metadata, not the transcript', () => {
 
     const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
 
-    expect(sessionWaits.heldBy).toHaveBeenCalledWith({ agentSlug: 'test-agent', sessionId: 'sess-1' })
+    expect(sessionWaits.heldBy).toHaveBeenCalledWith({ type: 'session', agentSlug: 'test-agent', sessionId: 'sess-1' })
     expect((await res.json()).waitingOn).toEqual([{ agentSlug: 'helper-b', sessionId: 's9', waitId: 'w1', openedAt: '2026-03-01T09:00:00.000Z' }])
   })
 
@@ -12479,25 +12479,15 @@ describe('cross-agent session scoping', () => {
       await expect(res.json()).resolves.toMatchObject({ success: true, processKept: true })
     })
 
-    it('passes a full stop through as scope all, ending the waits and the callees they created', async () => {
+    it('passes a full stop through as scope all, ending the waits', async () => {
       mockInterruptSession.mockResolvedValue({ interrupted: true, processKept: false })
 
       const res = await postJson(app, url(OWN_SESSION, '/interrupt'), { scope: 'all' })
 
       expect(res.status).toBe(200)
-      expect(stopWaitsOf).toHaveBeenCalledWith({ agentSlug: ATTACKER, sessionId: OWN_SESSION }, expect.any(Function))
+      expect(stopWaitsOf).toHaveBeenCalledWith({ agentSlug: ATTACKER, sessionId: OWN_SESSION })
       expect(mockInterruptSession).toHaveBeenCalledWith(OWN_SESSION, { scope: 'all' })
       expect(mockLiveSessions.markInterrupted).toHaveBeenCalledWith(ATTACKER, OWN_SESSION, { processKept: false, turnGenerationBefore: 0 })
-    })
-
-    it('stops a callee on a full stop only if the user may use its agent', async () => {
-      await postJson(app, url(OWN_SESSION, '/interrupt'), { scope: 'all' })
-      const mayStopCallee = vi.mocked(stopWaitsOf).mock.lastCall?.[1]
-      if (typeof mayStopCallee !== 'function') throw new Error('the full stop passed no callee check')
-
-      mockCanUseAgent.mockResolvedValueOnce(false)
-      expect(await mayStopCallee('helper-b')).toBe(false)
-      expect(mockCanUseAgent).toHaveBeenLastCalledWith(expect.anything(), 'helper-b')
     })
 
     it('still stops the session when ending its waits fails', async () => {
@@ -12642,7 +12632,7 @@ describe('cross-agent session scoping', () => {
       expect(res.status).toBe(500)
     })
 
-    it('stops a wait the session holds by its id, with its callee under the full-stop rule, though the agent is asleep', async () => {
+    it('stops a wait the session holds by its id, though the agent is asleep', async () => {
       const waitId = '0b9f4c1e-2a7d-4e58-9c3b-6f1d2e8a7b40'
       vi.mocked(stopWaitsOf).mockResolvedValueOnce(true)
       mockGetCachedInfo.mockReturnValue({ status: 'stopped', port: 0 })
@@ -12651,12 +12641,7 @@ describe('cross-agent session scoping', () => {
 
       expect(res.status).toBe(200)
       expect(mockStopTask).not.toHaveBeenCalled()
-      expect(stopWaitsOf).toHaveBeenCalledWith({ agentSlug: ATTACKER, sessionId: OWN_SESSION }, expect.any(Function), waitId)
-      const mayStopCallee = vi.mocked(stopWaitsOf).mock.lastCall?.[1]
-      if (typeof mayStopCallee !== 'function') throw new Error('the stop passed no callee check')
-      mockCanUseAgent.mockResolvedValueOnce(false)
-      expect(await mayStopCallee('helper-b')).toBe(false)
-      expect(mockCanUseAgent).toHaveBeenLastCalledWith(expect.anything(), 'helper-b')
+      expect(stopWaitsOf).toHaveBeenCalledWith({ agentSlug: ATTACKER, sessionId: OWN_SESSION }, waitId)
     })
   })
 

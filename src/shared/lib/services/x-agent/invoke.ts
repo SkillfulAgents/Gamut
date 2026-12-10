@@ -343,9 +343,14 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
   }
   // An agent's session waits on the session it handed the prompt to, and hears when it finishes.
   // The note says which: it rides in `error`, which the container prints as `note:`.
-  const openWait = async (sessionId: string, since: number, createdCallee: boolean, baseline: Awaited<ReturnType<typeof calleeBaseline>>): Promise<string | undefined> => {
+  const openWait = async (sessionId: string, since: number, baseline: Awaited<ReturnType<typeof calleeBaseline>>): Promise<string | undefined> => {
     if (!callerSlug || !callerSessionId) return undefined
-    const opened = await openCalleeWait({ waiter: { agentSlug: callerSlug, sessionId: callerSessionId }, on: { agentSlug: targetSlug, sessionId }, since, createdCallee, ...baseline })
+    const opened = await openCalleeWait({
+      waiter: { type: 'session', agentSlug: callerSlug, sessionId: callerSessionId },
+      on: { kind: 'agent-session', agentSlug: targetSlug, sessionId, ...(input.callerToolUseId ? { toolUseId: input.callerToolUseId } : {}) },
+      since,
+      ...baseline,
+    })
     return opened ? INVOKE_WAIT_NOTE : INVOKE_NO_WAIT_NOTE
   }
   const running = (sessionId: string, note: string | undefined): XAgentResult<InvokeOutcome> =>
@@ -446,7 +451,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
           throw sendError
         }
 
-        const note = await openWait(existingSessionId, deliveryStartedAt, false, baseline)
+        const note = await openWait(existingSessionId, deliveryStartedAt, baseline)
         await recordInvocation(existingSessionId)
         return running(existingSessionId, note)
       }
@@ -560,7 +565,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
         )
       }
       const newSessionId = containerSession.id
-      const note = await openWait(newSessionId, deliveryStartedAt, true, { cardsBefore: [] })
+      const note = await openWait(newSessionId, deliveryStartedAt, { cardsBefore: [] })
       await recordInvocation(newSessionId)
       if (initialMessageUuid && createdByUserId) {
         await insertMessageAuthorBestEffort({

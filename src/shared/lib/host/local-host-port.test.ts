@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   sessionStarted: vi.fn(),
   openWidgetRepairSession: vi.fn(async () => ({ started: true, sessionId: 'repair-1' })),
   afterCalleeEvent: vi.fn(async () => {}),
+  afterCalleeSettled: vi.fn(async () => {}),
 }))
 
 // The feed only hints to clients; here it reaches no one, so whatever the
@@ -20,7 +21,7 @@ vi.mock('@shared/lib/services/widget-repair-service', () => ({
 vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({
   agentIntegrationManager: { sessionStarted: mocks.sessionStarted },
 }))
-vi.mock('@shared/lib/services/x-agent/wait-notices', () => ({ afterCalleeEvent: mocks.afterCalleeEvent }))
+vi.mock('@shared/lib/services/x-agent/wait-notices', () => ({ afterCalleeEvent: mocks.afterCalleeEvent, afterCalleeSettled: mocks.afterCalleeSettled }))
 vi.mock('@shared/lib/notifications/notification-manager', () => ({ notificationManager: {} }))
 vi.mock('@shared/lib/analytics/server-analytics', () => ({ trackServerEvent: vi.fn() }))
 
@@ -47,8 +48,15 @@ describe('the local host port: an actor\'s feed events', () => {
     await vi.waitFor(() => expect(mocks.afterSessionSettled).toHaveBeenCalledWith('a'))
   })
 
-  it('has the sessions waiting on a session look at it when it settles, fails, waits on a person, or has a held call decided', async () => {
-    for (const [index, type] of ['session_idle', 'session_error', 'session_awaiting_input', 'session_input_provided'].entries()) {
+  it('hands a session\'s settle, with its turn outcome, to the sessions waiting on it', async () => {
+    const settle = { agentSlug: 'b', sessionId: 's9', outcome: { id: 't', status: 'failed' as const, responseText: '', error: 'boom' } }
+    localHostPort.send('sessionSettled', settle)
+
+    await vi.waitFor(() => expect(mocks.afterCalleeSettled).toHaveBeenCalledWith(settle))
+  })
+
+  it('has the sessions waiting on a session look at it when it goes idle, starts a turn, waits on a person, or has a held call decided', async () => {
+    for (const [index, type] of ['session_idle', 'session_active', 'session_awaiting_input', 'session_input_provided'].entries()) {
       localHostPort.send('global', { type, agentSlug: 'b', sessionId: 's9' })
       await vi.waitFor(() => expect(mocks.afterCalleeEvent).toHaveBeenCalledTimes(index + 1))
       expect(mocks.afterCalleeEvent).toHaveBeenLastCalledWith({ type, agentSlug: 'b', sessionId: 's9' })

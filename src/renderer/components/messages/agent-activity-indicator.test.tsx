@@ -161,7 +161,7 @@ describe('AgentActivityIndicator', () => {
     ]
     const { rerender } = render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
 
-    expect(screen.getByTestId('activity-indicator-header')).toHaveTextContent('Working...')
+    expect(screen.getByTestId('activity-indicator-header')).toHaveTextContent('Waiting for Helper B, Helper C')
     expect(screen.getAllByTestId('agent-call-activity-row').map(row => row.textContent)).toEqual(['Helper B Summarize10s', 'Helper C Summarize10s'])
 
     // The last wait closed: the card goes.

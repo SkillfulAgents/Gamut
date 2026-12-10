@@ -581,7 +581,7 @@ export const sessionWaits = sqliteTable('session_waits', {
   kind: text('kind', { enum: ['agent-session'] }).notNull(),
   waiterKey: text('waiter_key').notNull(),
   onKey: text('on_key').notNull(),
-  // Validated on read (session-waits.ts).
+  // Validated on read (session-waits/session-wait-schema.ts).
   data: text('data', { mode: 'json' }).$type<unknown>().notNull(),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({

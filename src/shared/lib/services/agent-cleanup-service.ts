@@ -22,7 +22,7 @@ import { invalidateRuleCache } from '@shared/lib/proxy/rules/store'
 import { auditRuleChange, rulesAboutToBeRemoved } from '@shared/lib/proxy/rules/audit-events'
 import { agents } from '@shared/lib/agent-actor'
 import { closeWaitsOf } from '@shared/lib/services/x-agent/wait-notices'
-import { deleteAgentWaitsStatement } from '@shared/lib/services/session-waits'
+import { deleteAgentWaitsStatement } from '@shared/lib/session-waits'
 
 export async function cleanupAgentData(agentSlug: string): Promise<void> {
   await cleanupWebhookTriggers(agentSlug)

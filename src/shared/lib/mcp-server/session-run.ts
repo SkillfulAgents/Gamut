@@ -24,7 +24,7 @@ import { callerHasRoleOnTarget, userXAgentCaller } from '@shared/lib/services/x-
 import { invokeAgent } from '@shared/lib/services/x-agent/invoke'
 import type { XAgentFailure } from '@shared/lib/services/x-agent/operations'
 import { readLastAssistantReply } from '@shared/lib/services/x-agent/sync-wait'
-import { sessionWaits } from '@shared/lib/services/session-waits'
+import { sessionWaits } from '@shared/lib/session-waits'
 import { resolveSignedUpload, takeSignedUpload } from '@shared/lib/signed-file-urls/signed-file-urls'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
 import { isRecoveredRequest, isSinglePlainQuestion, requestQuestions, requestText } from '@shared/lib/tools/requests/request-text'
@@ -236,7 +236,7 @@ async function waitForSettle(
           started = !!last && last.uuid !== afterDelivery?.boundaryUuid
         }
         // Idle while waiting on a session it invoked is still at work: it resumes when that one finishes.
-        if (started && (await sessionWaits.heldBy({ agentSlug: target.slug, sessionId })).length === 0) return 'settled'
+        if (started && (await sessionWaits.heldBy({ type: 'session', agentSlug: target.slug, sessionId })).length === 0) return 'settled'
       }
       const remaining = deadline - Date.now()
       if (call.signal.aborted || remaining <= 0) return 'running'

@@ -16,6 +16,7 @@
  * handles. The port can then be a function call (an actor in this process) or
  * a network hop (an actor in a Durable Object) without either side changing.
  */
+import type { SessionTurnOutcome } from '@shared/lib/container/session-turn-outcome-schema'
 import type { GlobalFeedEvent } from '@shared/lib/notifications/global-feed'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
 
@@ -94,6 +95,8 @@ export interface HostEvents {
    * stops keeping the agent's cursor on screen.
    */
   computerUseTurnEnded: { sessionId: string }
+  /** A session's turn ended, with how: the sessions waiting on it may hear. */
+  sessionSettled: { agentSlug: string; sessionId: string; outcome: SessionTurnOutcome }
 }
 
 /** A session-scoped host tool the agent called, with its raw streamed input. */

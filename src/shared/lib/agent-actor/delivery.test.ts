@@ -647,8 +647,8 @@ describe('stop', () => {
   it('names a settle to the host only for a stop that ended something', async () => {
     await delivery().stop(SESSION, { scope: 'turn' })
     sessions().markInterrupted(SESSION)
-    const idles = live.host.sends.filter(([name, event]) => name === 'global' && (event as { type: string }).type === 'session_idle')
-    expect(idles.map(([, event]) => (event as { outcome?: string }).outcome)).toEqual(['cancelled', undefined])
+    const settles = live.host.sends.filter(([name]) => name === 'sessionSettled')
+    expect(settles.map(([, settle]) => (settle as { outcome: { status: string } }).outcome.status)).toEqual(['cancelled'])
   })
 
   it('marks the session stopped locally when the container is not running', async () => {
