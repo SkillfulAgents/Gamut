@@ -6,10 +6,13 @@ import {
   DASHBOARD_LAYOUT_CHANGED_TYPE,
   DASHBOARD_LOCATE_REQUEST_TYPE,
   DASHBOARD_LOCATE_RESULT_TYPE,
+  DASHBOARD_LOOK_TYPE,
   DASHBOARD_POINTER_DOWN_TYPE,
+  DASHBOARD_POINTER_TYPE,
+  DASHBOARD_SCROLL_TO_TYPE,
   type DashboardLocateItem,
 } from '@shared/lib/dashboard-inspect-schema'
-import { useDashboardAnchorBoxes, useDashboardFrameComments, useDashboardFramePointerDown } from './dashboard-frame'
+import { scrollDashboardTo, useDashboardAnchorBoxes, useDashboardFrameComments, useDashboardFramePointer, useDashboardFramePointerDown } from './dashboard-frame'
 
 const ANCHORS: DashboardLocateItem[] = [{ key: 'a', selector: '#chart', fx: 0.5, fy: 0.5 }]
 const BASE = '/api/agents/a/artifacts/revenue/'
@@ -49,7 +52,7 @@ const BOX = { key: 'a', rect: { x: 10, y: 20, width: 100, height: 50 }, inView: 
 describe('useDashboardAnchorBoxes', () => {
   it('asks the frame, at the origin its src names, where the anchors are, and draws from its answer', () => {
     const { result } = renderHook(() => useDashboardAnchorBoxes(frameRef, ANCHORS, 0))
-    expect(result.current).toEqual({ route: null, boxes: new Map() })
+    expect(result.current).toEqual({ route: null, boxes: new Map(), anchors: [] })
     expect(lastAsked()).toMatchObject({ origin: 'http://localhost:3000', message: { type: DASHBOARD_LOCATE_REQUEST_TYPE, anchors: ANCHORS } })
 
     answer(lastAsked().message.id, [BOX])
@@ -95,22 +98,69 @@ describe('useDashboardAnchorBoxes', () => {
     answer(lastAsked().message.id, [BOX])
     expect(result.current.boxes.size).toBe(1)
     rerender({ anchors: [], loads: 1 })
-    expect(result.current).toEqual({ route: null, boxes: new Map() })
+    expect(result.current).toEqual({ route: null, boxes: new Map(), anchors: [] })
+  })
+
+  it('keeps two askers on one frame apart: each hears the other\'s answers, and takes only its own', () => {
+    // The pointing layer and the cursor layer ask the same frame, and both hear every message from it.
+    const pins = renderHook(() => useDashboardAnchorBoxes(frameRef, ANCHORS, 0))
+    const cursors = renderHook(() => useDashboardAnchorBoxes(frameRef, [{ key: 'b', selector: '#total', fx: 0.1, fy: 0.9 }], 0))
+    posted = []
+    // One word from the page makes both ask at once.
+    fromFrame({ type: DASHBOARD_LAYOUT_CHANGED_TYPE })
+    const asked = posted.filter((p) => p.message.type === DASHBOARD_LOCATE_REQUEST_TYPE).map((p) => p.message)
+    expect(asked.map((message) => (message.anchors as DashboardLocateItem[])[0].key)).toEqual(['a', 'b'])
+    expect(asked[0].id).not.toBe(asked[1].id)
+
+    const OTHER = { key: 'b', rect: { x: 300, y: 40, width: 80, height: 30 }, inView: true }
+    answer(asked[0].id, [BOX])
+    answer(asked[1].id, [OTHER])
+    expect([...pins.result.current.boxes.keys()]).toEqual(['a'])
+    expect([...cursors.result.current.boxes.keys()]).toEqual(['b'])
+    expect(cursors.result.current.boxes.get('b')).toEqual(OTHER)
+  })
+
+  it('says which anchors an answer is for, so a list that changed since waits for its own', () => {
+    const { rerender, result } = renderHook(
+      ({ anchors }: { anchors: DashboardLocateItem[] }) => useDashboardAnchorBoxes(frameRef, anchors, 0),
+      { initialProps: { anchors: ANCHORS } },
+    )
+    answer(lastAsked().message.id, [BOX])
+    expect(result.current.anchors).toEqual(ANCHORS)
+
+    const moved = [{ ...ANCHORS[0], fx: 0.9 }]
+    rerender({ anchors: moved })
+    // Asked, not yet answered: the boxes on hand still belong to the older anchors.
+    expect(lastAsked().message.anchors).toEqual(moved)
+    expect(result.current.anchors).toEqual(ANCHORS)
+    answer(lastAsked().message.id, [BOX])
+    expect(result.current.anchors).toEqual(moved)
+  })
+
+  it('asks the page only about the protocol\'s own fields, and hands the asker back its items whole', () => {
+    const kept = [{ ...ANCHORS[0], route: '/q3', note: 'the asker\'s own' }]
+    const { result } = renderHook(() => useDashboardAnchorBoxes(frameRef, kept, 0))
+    expect(lastAsked().message.anchors).toEqual(ANCHORS)
+    answer(lastAsked().message.id, [BOX])
+    expect(result.current.anchors).toEqual(kept)
   })
 })
 
 describe('useDashboardFrameComments', () => {
   it('tells the frame what the app does with it, on load and when that changes', () => {
     const { result, rerender } = renderHook(
-      ({ comments, anchors }: { comments: boolean; anchors: boolean }) => useDashboardFrameComments(frameRef, { comments, anchors }, onContextMenu),
-      { initialProps: { comments: true, anchors: false } },
+      ({ comments, anchors, pointer }: { comments: boolean; anchors: boolean; pointer: boolean }) => useDashboardFrameComments(frameRef, { comments, anchors, pointer }, onContextMenu),
+      { initialProps: { comments: true, anchors: false, pointer: false } },
     )
-    expect(posted.at(-1)?.message).toEqual({ type: DASHBOARD_HOST_FEATURES_TYPE, comments: true, anchors: false })
-    rerender({ comments: true, anchors: true })
-    expect(posted.at(-1)?.message).toEqual({ type: DASHBOARD_HOST_FEATURES_TYPE, comments: true, anchors: true })
+    expect(posted.at(-1)?.message).toEqual({ type: DASHBOARD_HOST_FEATURES_TYPE, comments: true, anchors: false, pointer: false })
+    rerender({ comments: true, anchors: true, pointer: false })
+    expect(posted.at(-1)?.message).toEqual({ type: DASHBOARD_HOST_FEATURES_TYPE, comments: true, anchors: true, pointer: false })
+    // Cursors start being shared after the page loaded: the page is told then.
+    rerender({ comments: true, anchors: true, pointer: true })
+    expect(posted.at(-1)?.message).toEqual({ type: DASHBOARD_HOST_FEATURES_TYPE, comments: true, anchors: true, pointer: true })
     posted.length = 0
     act(() => result.current.announce())
-    expect(posted).toEqual([{ origin: 'http://localhost:3000', message: { type: DASHBOARD_HOST_FEATURES_TYPE, comments: true, anchors: true } }])
+    expect(posted).toEqual([{ origin: 'http://localhost:3000', message: { type: DASHBOARD_HOST_FEATURES_TYPE, comments: true, anchors: true, pointer: true } }])
   })
 })
 
@@ -128,5 +178,64 @@ describe('useDashboardFramePointerDown', () => {
     expect(onPointerDown).not.toHaveBeenCalled()
     fromFrame({ type: DASHBOARD_POINTER_DOWN_TYPE })
     expect(onPointerDown).toHaveBeenCalledOnce()
+  })
+})
+
+describe('useDashboardFramePointer', () => {
+  const AT = { anchor: { selector: '#chart', fx: 0.25, fy: 0.5 }, url: `http://localhost:3000${BASE}q3`, basePath: BASE }
+  const POINTER = { type: DASHBOARD_POINTER_TYPE, at: { ...AT, x: 120, y: 80 } }
+  const LOOK = { type: DASHBOARD_LOOK_TYPE, ...AT }
+
+  it('hears where the pointer is, that it left, and a held press', () => {
+    const onPointer = vi.fn()
+    const onLook = vi.fn()
+    renderHook(() => useDashboardFramePointer(frameRef, true, { onPointer, onLook }))
+    fromFrame(POINTER)
+    fromFrame({ type: DASHBOARD_POINTER_TYPE, at: null })
+    fromFrame(LOOK)
+    expect(onPointer.mock.calls).toEqual([[POINTER], [{ type: DASHBOARD_POINTER_TYPE, at: null }]])
+    expect(onLook.mock.calls).toEqual([[LOOK]])
+  })
+
+  it('believes only the frame\'s own window and a well-formed message', () => {
+    const onPointer = vi.fn()
+    const onLook = vi.fn()
+    renderHook(() => useDashboardFramePointer(frameRef, true, { onPointer, onLook }))
+    fromFrame(POINTER, window)
+    fromFrame(LOOK, window)
+    // No coordinates, a fraction outside the box, a selector past its length, a look with no anchor.
+    fromFrame({ type: DASHBOARD_POINTER_TYPE, at: AT })
+    fromFrame({ type: DASHBOARD_POINTER_TYPE, at: { ...AT, x: 1, y: 1, anchor: { ...AT.anchor, fx: 2 } } })
+    fromFrame({ type: DASHBOARD_POINTER_TYPE, at: { ...AT, x: 1, y: 1, anchor: { ...AT.anchor, selector: 'x'.repeat(601) } } })
+    fromFrame({ type: DASHBOARD_POINTER_TYPE })
+    fromFrame({ type: DASHBOARD_LOOK_TYPE, url: AT.url })
+    fromFrame('gamut:dashboard-pointer')
+    fromFrame(null)
+    expect(onPointer).not.toHaveBeenCalled()
+    expect(onLook).not.toHaveBeenCalled()
+  })
+
+  it('listens only while watching', () => {
+    const onPointer = vi.fn()
+    const { rerender } = renderHook(({ watching }: { watching: boolean }) => useDashboardFramePointer(frameRef, watching, { onPointer }), { initialProps: { watching: false } })
+    fromFrame(POINTER)
+    expect(onPointer).not.toHaveBeenCalled()
+    rerender({ watching: true })
+    fromFrame(POINTER)
+    // A look with nobody to hear it is not an error.
+    fromFrame(LOOK)
+    expect(onPointer).toHaveBeenCalledOnce()
+    rerender({ watching: false })
+    fromFrame(POINTER)
+    expect(onPointer).toHaveBeenCalledOnce()
+  })
+})
+
+describe('scrollDashboardTo', () => {
+  it('asks the frame, at the origin its src names, to bring an element into view', () => {
+    scrollDashboardTo(frame, '#chart')
+    expect(posted).toEqual([{ origin: 'http://localhost:3000', message: { type: DASHBOARD_SCROLL_TO_TYPE, selector: '#chart' } }])
+    // No frame: nothing to ask.
+    expect(() => scrollDashboardTo(null, '#chart')).not.toThrow()
   })
 })

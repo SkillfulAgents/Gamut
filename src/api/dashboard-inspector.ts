@@ -6,6 +6,12 @@ import {
   DASHBOARD_LAYOUT_CHANGED_INTERVAL_MS,
   DASHBOARD_LAYOUT_CHANGED_TYPE,
   DASHBOARD_POINTER_DOWN_TYPE,
+  DASHBOARD_POINTER_INTERVAL_MS,
+  DASHBOARD_POINTER_TYPE,
+  DASHBOARD_LOOK_HOLD_MS,
+  DASHBOARD_LOOK_HOLD_SLOP_PX,
+  DASHBOARD_LOOK_TYPE,
+  DASHBOARD_SCROLL_TO_TYPE,
   DASHBOARD_LOCATE_MAX,
   DASHBOARD_LOCATE_REQUEST_TYPE,
   DASHBOARD_LOCATE_RESULT_TYPE,
@@ -25,7 +31,9 @@ let cached: string | null = null
  * failed assets, and answers the app's snapshot request when the person leaves
  * a comment. It also names each element it describes with a selector, says
  * where a list of such selectors are now, and, once the app says it draws at
- * them, says when the layout moved. It answers only its own parent, and only when the parent is the
+ * them, says when the layout moved. Once the app says it shares cursors, it says
+ * what the person's pointer is over and when a press is held still, and scrolls
+ * to an element the app names. It answers only its own parent, and only when the parent is the
  * app: the same origin (web), or, inside the desktop app only, its `file://`
  * page or a localhost dev server. Anyone can frame a dashboard URL, and the
  * snapshot carries page text.
@@ -41,7 +49,7 @@ export function getDashboardInspectorJs(): string {
   if (window.__GAMUT_INSPECTOR__) return;
   window.__GAMUT_INSPECTOR__ = true;
   var CAP = ${DASHBOARD_LOG_CAPACITY}, MAX = ${DASHBOARD_LOG_ENTRY_MAX};
-  var logs = [], dropped = 0, counts = {}, hostOrigin = null, anchorOrigin = null;
+  var logs = [], dropped = 0, counts = {}, hostOrigin = null, anchorOrigin = null, pointerOrigin = null;
   var TOO_BIG = {};
 
   function cap(s, n) { s = String(s); return s.length > n ? s.slice(0, n) + "\\u2026" : s; }
@@ -224,6 +232,124 @@ export function getDashboardInspectorJs(): string {
     }
   }
 
+  // Where the person's own pointer is, for an app that shares cursors: the element under
+  // it and a point inside that element's box, so the place means the same in a window of
+  // another size. One it cannot name (too deep) is stood for by the nearest ancestor it can.
+  function pointed(target, x, y) {
+    var el = target && target.nodeType === 1 ? target : null;
+    if (!el) { try { el = document.elementFromPoint(x, y); } catch (_e) {} }
+    while (el && el.nodeType === 1 && el !== document.documentElement) {
+      var r = el.getBoundingClientRect();
+      var selector = r.width > 0 && r.height > 0 ? selectorOf(el) : undefined;
+      if (selector) {
+        var runtime = window.__GAMUT_DASHBOARD__;
+        return {
+          anchor: { selector: selector, fx: fraction((x - r.left) / r.width), fy: fraction((y - r.top) / r.height) },
+          url: cap(location.href, 3900),
+          basePath: runtime && typeof runtime.basePath === "string" ? runtime.basePath : undefined
+        };
+      }
+      el = el.parentElement;
+    }
+    return null;
+  }
+  function fraction(v) { return v > 0 ? (v < 1 ? Math.round(v * 10000) / 10000 : 1) : 0; }
+  function sayToPointerHost(message) {
+    if (pointerOrigin === null || window.parent === window) return;
+    window.parent.postMessage(message, target(pointerOrigin));
+  }
+
+  // The latest position wins: at most one message per interval, and the last move is
+  // always said. "inside" is what the app last heard, so "left" is said once.
+  var lastPointerAt = 0, pointerTimer = null, latestMove = null, lastPoint = null, inside = false;
+  function reportMove() {
+    pointerTimer = null;
+    if (!latestMove) return;
+    var move = latestMove;
+    latestMove = null;
+    lastPointerAt = Date.now();
+    var at = pointed(move.target, move.x, move.y);
+    if (!at && !inside) return;
+    inside = !!at;
+    if (at) { at.x = move.x; at.y = move.y; }
+    sayToPointerHost({ type: ${JSON.stringify(DASHBOARD_POINTER_TYPE)}, at: at });
+  }
+  function scheduleMove(move) {
+    latestMove = move;
+    if (pointerTimer !== null) return;
+    var wait = lastPointerAt + ${DASHBOARD_POINTER_INTERVAL_MS} - Date.now();
+    if (wait <= 0) reportMove();
+    else pointerTimer = setTimeout(reportMove, wait);
+  }
+  function onPointerMove(e) {
+    if (hold && Math.abs(e.clientX - hold.x) + Math.abs(e.clientY - hold.y) > ${DASHBOARD_LOOK_HOLD_SLOP_PX}) endHold();
+    lastPoint = { x: e.clientX, y: e.clientY };
+    scheduleMove({ target: e.target, x: e.clientX, y: e.clientY });
+  }
+  // The page scrolled under a pointer that did not move: it is over something else now.
+  function onPointerScroll() {
+    endHold();
+    if (lastPoint) scheduleMove({ target: null, x: lastPoint.x, y: lastPoint.y });
+  }
+  function onPointerGone() {
+    endHold();
+    if (pointerTimer !== null) { clearTimeout(pointerTimer); pointerTimer = null; }
+    latestMove = null;
+    lastPoint = null;
+    if (!inside) return;
+    inside = false;
+    sayToPointerHost({ type: ${JSON.stringify(DASHBOARD_POINTER_TYPE)}, at: null });
+  }
+
+  // "Look here": a primary press held still. Not in a text field, where a held press
+  // starts a selection. The page is left exactly as it was: the click that ends the
+  // press is still the page's, so a slow click does what a click does.
+  var hold = null;
+  function endHold() {
+    if (!hold) return;
+    clearTimeout(hold.timer);
+    hold = null;
+  }
+  function onLookDown(e) {
+    endHold();
+    if (e.isPrimary === false || e.button !== 0) return;
+    var t = e.target;
+    if (t && t.closest && t.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])")) return;
+    var x = e.clientX, y = e.clientY;
+    hold = { x: x, y: y, timer: setTimeout(function () {
+      hold = null;
+      var at = pointed(t, x, y);
+      if (!at) return;
+      at.type = ${JSON.stringify(DASHBOARD_LOOK_TYPE)};
+      sayToPointerHost(at);
+    }, ${DASHBOARD_LOOK_HOLD_MS}) };
+  }
+  // A finger that lifts is no longer pointing; a mouse that releases still is.
+  function onPointerUp(e) {
+    endHold();
+    if (e.pointerType === "touch") onPointerGone();
+  }
+  function watchPointer(on) {
+    window.removeEventListener("pointermove", onPointerMove, true);
+    window.removeEventListener("scroll", onPointerScroll, true);
+    window.removeEventListener("pointerdown", onLookDown, true);
+    window.removeEventListener("pointerup", onPointerUp, true);
+    window.removeEventListener("pointercancel", onPointerUp, true);
+    document.removeEventListener("mouseleave", onPointerGone);
+    endHold();
+    if (pointerTimer !== null) { clearTimeout(pointerTimer); pointerTimer = null; }
+    latestMove = null; lastPoint = null; inside = false;
+    if (!on) return;
+    // Capturing, as for the layout: the page may stop an event before it reaches the window.
+    window.addEventListener("pointermove", onPointerMove, true);
+    window.addEventListener("scroll", onPointerScroll, true);
+    window.addEventListener("pointerdown", onLookDown, true);
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerUp, true);
+    // The pointer left the frame for the app around it.
+    document.addEventListener("mouseleave", onPointerGone);
+  }
+
   function describe(el) {
     if (!el || el.nodeType !== 1) return null;
     var path = [], at = el;
@@ -313,6 +439,18 @@ export function getDashboardInspectorJs(): string {
       // Layout is watched only for an app that draws at anchors: a page nobody draws on pays nothing.
       anchorOrigin = data.anchors === true ? event.origin : null;
       watchLayout(anchorOrigin !== null);
+      // The pointer is watched only for an app that shares cursors, and said only to it.
+      var sharesPointer = data.pointer === true ? event.origin : null;
+      if (sharesPointer !== pointerOrigin) { pointerOrigin = sharesPointer; watchPointer(pointerOrigin !== null); }
+      return;
+    }
+    if (data.type === ${JSON.stringify(DASHBOARD_SCROLL_TO_TYPE)}) {
+      // A teammate's anchor, from their browser by way of the app: found or not, nothing is answered.
+      if (typeof data.selector !== "string" || data.selector.length > ${DASHBOARD_SELECTOR_MAX}) return;
+      try {
+        var wanted = document.querySelector(data.selector);
+        if (wanted) wanted.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
+      } catch (_e) {}
       return;
     }
     if (data.type === ${JSON.stringify(DASHBOARD_LOCATE_REQUEST_TYPE)} && typeof data.id === "string") {

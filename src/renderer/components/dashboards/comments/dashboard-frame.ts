@@ -8,14 +8,21 @@ import {
   DASHBOARD_LOCATE_MAX,
   DASHBOARD_LOCATE_REQUEST_TYPE,
   DASHBOARD_LOCATE_RESULT_TYPE,
+  DASHBOARD_LOOK_TYPE,
+  DASHBOARD_POINTER_TYPE,
+  DASHBOARD_SCROLL_TO_TYPE,
   dashboardContextMenuSchema,
   dashboardInspectResultSchema,
   dashboardLayoutChangedSchema,
   dashboardPointerDownSchema,
   dashboardLocateResultSchema,
+  dashboardLookSchema,
+  dashboardPointerSchema,
   dashboardRoute,
   type DashboardLocateItem,
   type DashboardLocated,
+  type DashboardLookMessage,
+  type DashboardPointerMessage,
   type DashboardSnapshot,
 } from '@shared/lib/dashboard-inspect-schema'
 import { postToDashboardFrame } from '../post-to-dashboard-frame'
@@ -23,8 +30,8 @@ import { postToDashboardFrame } from '../post-to-dashboard-frame'
 /**
  * The app's half of the dashboard inspection protocol
  * (`@shared/lib/dashboard-inspect-schema`): ask the frame for a snapshot, tell
- * it what the app does (takes comments, draws at anchors), hear its
- * right-clicks, and ask where anchors are now.
+ * it what the app does (takes comments, draws at anchors, shares cursors),
+ * hear its right-clicks and the person's pointer, and ask where anchors are now.
  */
 
 /** What the app tells a dashboard page it does with it. */
@@ -33,6 +40,8 @@ export interface DashboardHostFeatures {
   comments: boolean
   /** It draws at anchors: the page says when its layout moved. */
   anchors: boolean
+  /** It shares cursors: the page says where the person's pointer is, and when a press is held still. */
+  pointer: boolean
 }
 
 /** A dashboard that answers at all answers at once; one that doesn't never will. */
@@ -84,18 +93,19 @@ export function useDashboardFrameComments(
   features: DashboardHostFeatures,
   onContextMenu: (x: number, y: number) => void,
 ): { announce: () => void } {
-  const { comments, anchors } = features
-  const latest = useRef({ comments, anchors, onContextMenu })
-  useEffect(() => { latest.current = { comments, anchors, onContextMenu } })
+  const { comments, anchors, pointer } = features
+  const latest = useRef({ comments, anchors, pointer, onContextMenu })
+  useEffect(() => { latest.current = { comments, anchors, pointer, onContextMenu } })
 
   const announce = () => {
-    postToDashboardFrame(frameRef.current, { type: DASHBOARD_HOST_FEATURES_TYPE, comments: latest.current.comments, anchors: latest.current.anchors })
+    const { comments, anchors, pointer } = latest.current
+    postToDashboardFrame(frameRef.current, { type: DASHBOARD_HOST_FEATURES_TYPE, comments, anchors, pointer })
   }
 
   // A change after load (permissions arriving, the first thing to draw) reaches the frame too.
   useEffect(() => {
-    postToDashboardFrame(frameRef.current, { type: DASHBOARD_HOST_FEATURES_TYPE, comments, anchors })
-  }, [comments, anchors, frameRef])
+    postToDashboardFrame(frameRef.current, { type: DASHBOARD_HOST_FEATURES_TYPE, comments, anchors, pointer })
+  }, [comments, anchors, pointer, frameRef])
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -114,14 +124,23 @@ export function useDashboardFrameComments(
 }
 
 /** Where the frame says the app's anchors are now, and which of the dashboard's pages it is showing. */
-export interface DashboardAnchorBoxes {
+export interface DashboardAnchorBoxes<Item extends DashboardLocateItem = DashboardLocateItem> {
   /** The dashboard's own route (`dashboardRoute`). Null until the frame has answered. */
   route: string | null
   /** By the asker's key. An anchor the page does not have is absent. */
   boxes: ReadonlyMap<string, DashboardLocated>
+  /**
+   * The anchors `boxes` answers, as the asker gave them. A list that has
+   * changed since is still waiting for its own answer, so a point inside a box
+   * is worked out from these and not from the newer list.
+   */
+  anchors: readonly Item[]
 }
 
-const NO_BOXES: DashboardAnchorBoxes = { route: null, boxes: new Map() }
+/** Locate requests this window has made, for their ids. */
+let locateRequests = 0
+
+const NO_BOXES: DashboardAnchorBoxes<never> = { route: null, boxes: new Map(), anchors: [] }
 
 /**
  * Where a list of anchors is in the frame, kept current: asked on mount, when
@@ -130,12 +149,12 @@ const NO_BOXES: DashboardAnchorBoxes = { route: null, boxes: new Map() }
  * desktop app the frame is another origin. A page that never answers (served
  * before the inspector could locate) leaves the map empty, and nothing is drawn.
  */
-export function useDashboardAnchorBoxes(
+export function useDashboardAnchorBoxes<Item extends DashboardLocateItem>(
   frameRef: RefObject<HTMLIFrameElement | null>,
-  anchors: readonly DashboardLocateItem[],
+  anchors: readonly Item[],
   frameLoads: number,
-): DashboardAnchorBoxes {
-  const [state, setState] = useState<DashboardAnchorBoxes>(NO_BOXES)
+): DashboardAnchorBoxes<Item> {
+  const [state, setState] = useState<DashboardAnchorBoxes<Item>>(NO_BOXES)
   // The caller builds a new array on every render: the effect follows the
   // list's value (the key) and reads the list itself from here.
   const listed = anchors.slice(0, DASHBOARD_LOCATE_MAX)
@@ -151,10 +170,12 @@ export function useDashboardAnchorBoxes(
     }
     // Only the newest question's answer is drawn: an older one describes a layout that has moved since.
     let asked = ''
-    let count = 0
     const ask = () => {
-      asked = `locate-${Date.now()}-${++count}`
-      postToDashboardFrame(frameRef.current, { type: DASHBOARD_LOCATE_REQUEST_TYPE, id: asked, anchors: items })
+      // Unique in this window, not only in this hook: two layers ask the same frame, and each hears the other's answers.
+      asked = `locate-${++locateRequests}`
+      // Only the protocol's own fields: an asker may keep more on an item than the page is asked about.
+      const anchors = items.map(({ key, selector, fx, fy }) => ({ key, selector, fx, fy }))
+      postToDashboardFrame(frameRef.current, { type: DASHBOARD_LOCATE_REQUEST_TYPE, id: asked, anchors })
     }
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current
@@ -173,6 +194,7 @@ export function useDashboardAnchorBoxes(
       setState({
         route: dashboardRoute(parsed.data.url, parsed.data.basePath),
         boxes: new Map(parsed.data.located.map((located) => [located.key, located])),
+        anchors: items,
       })
     }
     window.addEventListener('message', onMessage)
@@ -206,4 +228,53 @@ export function useDashboardFramePointerDown(
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
   }, [frameRef, watching])
+}
+
+/** What the page says of the person's own pointer, to an app that shares cursors. */
+export interface DashboardFramePointerListeners {
+  /** Where it is now (at most ten a second), or `at: null`: it left the page. */
+  onPointer?: (pointer: DashboardPointerMessage) => void
+  /** A press held still: a deliberate "look here". */
+  onLook?: (look: DashboardLookMessage) => void
+}
+
+/**
+ * Hears the person's own pointer on the dashboard page, while `watching`. The
+ * page says it (`gamut:dashboard-pointer`, `gamut:dashboard-look`) only after
+ * the host-features message said `pointer: true`; a page with no inspector
+ * never does. What arrives is the page's word: it is validated here, and its
+ * anchor again before it is sent to anyone.
+ */
+export function useDashboardFramePointer(
+  frameRef: RefObject<HTMLIFrameElement | null>,
+  watching: boolean,
+  listeners: DashboardFramePointerListeners,
+): void {
+  const latest = useRef(listeners)
+  latest.current = listeners
+  useEffect(() => {
+    if (!watching) return
+    const onMessage = (event: MessageEvent) => {
+      const frame = frameRef.current
+      // The window, not the origin: every dashboard shares the API's.
+      if (!frame?.contentWindow || event.source !== frame.contentWindow) return
+      const data: unknown = event.data
+      if (typeof data !== 'object' || data === null) return
+      const type = (data as { type?: unknown }).type
+      if (type === DASHBOARD_POINTER_TYPE) {
+        const parsed = dashboardPointerSchema.safeParse(data)
+        if (parsed.success) latest.current.onPointer?.(parsed.data)
+      } else if (type === DASHBOARD_LOOK_TYPE) {
+        const parsed = dashboardLookSchema.safeParse(data)
+        if (parsed.success) latest.current.onLook?.(parsed.data)
+      }
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [frameRef, watching])
+}
+
+/** Asks the page to bring an element into view. Nothing is answered: one it does not have stays where it is. */
+export function scrollDashboardTo(frame: HTMLIFrameElement | null, selector: string): void {
+  postToDashboardFrame(frame, { type: DASHBOARD_SCROLL_TO_TYPE, selector })
 }
