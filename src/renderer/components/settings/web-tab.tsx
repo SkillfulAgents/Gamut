@@ -37,6 +37,12 @@ const WEB_PROVIDERS: {
     docsUrl: 'https://you.com/docs/agents/mcp-server',
   },
   {
+    value: 'tavily',
+    label: 'Tavily',
+    note: 'Web search and full page reading. Works with every model. Free for light use; add an API key to use your Tavily account. Your agents’ searches and the URLs they read are sent to Tavily.',
+    docsUrl: 'https://docs.tavily.com',
+  },
+  {
     value: 'native',
     label: 'Native',
     note: "Uses the model's built-in web tools. Nothing to set up, but not all models have them.",
@@ -121,6 +127,18 @@ export function WebTab() {
                     envVarName="YDC_API_KEY"
                     helpText="Saving a key runs one search to verify access."
                     placeholder="Enter your You.com API key"
+                    showNotConfiguredAlert={false}
+                  />
+                ) : provider.value === 'tavily' ? (
+                  <ProviderApiKeyInput
+                    providerId="tavily"
+                    label="Tavily API Key (optional)"
+                    apiKeySettingsField="tavilyApiKey"
+                    apiKeyStatusKey="tavily"
+                    validationEndpoint="/api/settings/validate-web-key"
+                    validationBody={(apiKey) => ({ provider: 'tavily', apiKey })}
+                    envVarName="TAVILY_API_KEY"
+                    placeholder="Enter your Tavily API key"
                     showNotConfiguredAlert={false}
                   />
                 ) : null}
