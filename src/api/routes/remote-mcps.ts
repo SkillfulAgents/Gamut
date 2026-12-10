@@ -20,9 +20,8 @@ import { getViewerUserId } from '@shared/lib/auth/ownership'
 import { Authenticated, UsersMcpServer, IsAdmin, Or } from '../middleware/auth'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
-import { mcpSafeFetch } from '@shared/lib/mcp/mcp-safe-fetch'
 import { validateMcpDiscoveryUrl } from '@shared/lib/utils/url-safety'
-import { discoverTools } from '@shared/lib/mcp/discover-tools'
+import { discoverTools, McpDiscoveryError } from '@shared/lib/mcp/discover-tools'
 import {
   findAgentsAssignedRemoteMcp,
   resumeMcpReauthWaits,
@@ -705,30 +704,10 @@ remoteMcps.post('/:id/test-connection', Or(UsersMcpServer(), IsAdmin()), async (
   try {
     await validateMcpServerUrl(server.url)
 
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json, text/event-stream',
-    }
-    if (server.accessToken) {
-      headers['Authorization'] = `Bearer ${server.accessToken}`
-    }
-
-    const res = await mcpSafeFetch(server.url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        method: 'initialize',
-        params: {
-          protocolVersion: '2025-03-26',
-          capabilities: {},
-          clientInfo: { name: 'Gamut', version: '1.0.0' },
-        },
-        id: 1,
-      }),
-    })
-
-    if (res.status === 401) {
+    try {
+      await discoverTools(server.url, server.accessToken)
+    } catch (error) {
+      if (!(error instanceof McpDiscoveryError) || error.status !== 401) throw error
       await db
         .update(remoteMcpServers)
         .set({ status: 'auth_required', errorMessage: 'Authentication required', updatedAt: new Date() })
@@ -740,10 +719,6 @@ remoteMcps.post('/:id/test-connection', Or(UsersMcpServer(), IsAdmin()), async (
         needsAuth: true,
         liveRefresh,
       })
-    }
-
-    if (!res.ok) {
-      throw new Error(`Server returned ${res.status}`)
     }
 
     await db

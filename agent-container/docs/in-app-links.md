@@ -41,7 +41,7 @@ browser host).
 | `voice` | Voice | Everyone | "Voice Provider", "API Key", "Default Voice", "Speed", "Hold sound in voice mode" |
 | `usage` | Usage | Everyone | "Usage period", spend and token charts, "Breakdown" |
 | `skillsets` | Skillsets | Admins | Add, refresh, or remove skillset repositories; "Repository token (optional)" |
-| `web` | Web Search | Admins | "Web provider" (Gamut / Native / Exa / Parallel), "Exa API Key" |
+| `web` | Web Search | Admins | "Web provider" (Gamut / Native / Exa / Parallel), "Exa API Key (optional)" |
 | `browser` | Browser Use | Admins | "Browser Agent Model", "Max Browser Tabs", Password Managers, "Browser host" (Container (built-in) / Google Chrome / Browserbase / Platform); under Google Chrome: "Headless Mode"; under Browserbase or Platform: "Advanced Stealth Mode", "Enable Proxies", "Operating System" |
 | `computer-use` | Computer Use | Admins, local app only | "Persistent Permissions" |
 | `capabilities` | Subagents | Admins | "Launch policies" for Task-tool subagents and Workflow multi-agent runs |

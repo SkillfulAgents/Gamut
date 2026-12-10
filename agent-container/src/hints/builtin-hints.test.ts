@@ -13,6 +13,7 @@ const wrote = (file_path: string): HintEventInput => ({ event: 'PostToolUse', to
 const edited = (file_path: string): HintEventInput => ({ event: 'PostToolUse', toolName: 'Edit', toolInput: { file_path } })
 const before = (toolName: string, toolInput: Record<string, unknown> = {}): HintEventInput => ({ event: 'PreToolUse', toolName, toolInput })
 const after = (toolName: string, toolInput: Record<string, unknown> = {}): HintEventInput => ({ event: 'PostToolUse', toolName, toolInput })
+const afterConnected = (toolName: string): HintEventInput => ({ event: 'PostToolUse', toolName, toolInput: {}, connectedMcp: true })
 const submitted = (prompt: string): HintEventInput => ({ event: 'UserPromptSubmit', prompt })
 
 // Every row lists the exact hints an event triggers. A new hint that also fires on another hint's example
@@ -55,6 +56,8 @@ const CASES: Array<[string, HintEventInput, string[]]> = [
   ['mailbox connection search', after('mcp__user-input__search_connection_options', { search: 'email' }), ['mailbox-provider-mx']],
   ['email marketing connection search', after('mcp__user-input__search_connection_options', { search: 'email marketing' }), []],
   ['supabase SQL', before('mcp__supabase__execute_sql', { project_id: 'abc', query: 'select id from public.orders limit 5' }), ['supabase-check-columns']],
+  ['a connected MCP tool (from the fifth on)', afterConnected('mcp__linear__list_issues'), ['mcp-from-code']],
+  ['a built-in MCP tool', after('mcp__browser__browser_click'), []],
   ['supabase list tables', before('mcp__supabase__list_tables', { project_id: 'abc' }), []],
   ['after a sign-in step', after('mcp__user-input__request_login', { message: 'Sign in to MockMail.', fields: [] }), ['sign-in-verify-way']],
   ['before a sign-in step', before('mcp__user-input__request_login', { message: 'Sign in to MockMail.' }), []],
