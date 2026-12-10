@@ -68,6 +68,15 @@ describe('suggestAgent', () => {
     })
   })
 
+  it('tells the model what each agent is connected to', async () => {
+    decision.answer = choice({ 'finance-bot': 0.9, 'email-triage': 0.1 })
+    await suggestAgent(todo, [{ ...agents[1], connections: ['Gmail', 'Xero'] }, agents[2]])
+    expect((decision.requests[0].questions.agent as { options: Record<string, string> }).options).toEqual({
+      'finance-bot': 'Finance Bot: Handles invoices and payments. (connected to Gmail, Xero)',
+      'web-researcher': 'Web Researcher',
+    })
+  })
+
   it('judges the lead by ratio, so a provider that scales every probability down still suggests', async () => {
     decision.answer = choice({ 'finance-bot': 0.07, 'email-triage': 0.025, 'web-researcher': 0.005 })
     expect(await suggestAgent(todo, agents)).toBe('finance-bot')

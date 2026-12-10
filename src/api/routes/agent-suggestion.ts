@@ -1,7 +1,8 @@
 import { Hono, type Context } from 'hono'
 import { agents } from '@shared/lib/agent-actor'
 import { getCurrentUserId } from '@shared/lib/auth/config'
-import { suggestAgent, suggestMessageAgentSchema, type AgentCandidate, type AgentTask } from '@shared/lib/auto-agent/suggest-agent'
+import { shortlistAgents, suggestAgent, suggestMessageAgentSchema, type AgentCandidate, type AgentTask } from '@shared/lib/auto-agent/suggest-agent'
+import { listConnectionNamesByAgents } from '@shared/lib/services/agent-connection-names'
 import { isExperimentEnabled } from '@shared/lib/services/user-settings-service'
 import { Authenticated, canUseAgent } from '../middleware/auth'
 
@@ -19,7 +20,9 @@ export async function agentSuggestion(c: Context, task: AgentTask): Promise<{ ag
     description: agent.description,
     lastActivityAt: (await agent.sessions.summary()).lastActivityAt,
   })))
-  const agentSlug = await suggestAgent(task, candidates)
+  const shortlist = shortlistAgents(candidates)
+  const connections = await listConnectionNamesByAgents(shortlist.map((agent) => agent.slug))
+  const agentSlug = await suggestAgent(task, shortlist.map((agent) => ({ ...agent, connections: connections.get(agent.slug) })))
   return agentSlug ? { agentSlug } : null
 }
 

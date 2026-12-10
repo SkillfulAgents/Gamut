@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   usable: new Set<string>(),
   requests: [] as { state: unknown; questions: { agent: { options: Record<string, string> } } }[],
   probabilities: {} as Record<string, number>,
+  connectionLookups: [] as string[][],
 }))
 
 vi.mock('@shared/lib/auth/config', () => ({ getCurrentUserId: () => 'alice' }))
@@ -26,6 +27,12 @@ vi.mock('@shared/lib/decision', () => ({
     },
   }),
 }))
+vi.mock('@shared/lib/services/agent-connection-names', () => ({
+  listConnectionNamesByAgents: async (slugs: string[]) => {
+    state.connectionLookups.push(slugs)
+    return new Map(slugs.filter((slug) => slug === 'finance').map((slug) => [slug, ['Xero']]))
+  },
+}))
 vi.mock('@shared/lib/agent-actor', () => ({
   agents: {
     list: async () => ['finance', 'sales', 'private'].map((slug) => ({
@@ -45,6 +52,7 @@ beforeEach(() => {
   state.usable = new Set(['finance', 'sales'])
   state.requests = []
   state.probabilities = { finance: 0.9, sales: 0.1 }
+  state.connectionLookups = []
 })
 
 describe('POST /api/agent-suggestion', () => {
@@ -53,7 +61,8 @@ describe('POST /api/agent-suggestion', () => {
     expect(await res.json()).toEqual({ suggestion: { agentSlug: 'finance' } })
     expect(state.requests).toHaveLength(1)
     expect(state.requests[0].state).toEqual({ message: 'Reconcile the March invoices' })
-    expect(Object.keys(state.requests[0].questions.agent.options)).toEqual(['finance', 'sales'])
+    expect(state.requests[0].questions.agent.options).toEqual({ finance: 'finance: Does finance (connected to Xero)', sales: 'sales: Does sales' })
+    expect(state.connectionLookups).toEqual([['finance', 'sales']])
   })
 
   it('suggests nothing when no agent clearly leads', async () => {

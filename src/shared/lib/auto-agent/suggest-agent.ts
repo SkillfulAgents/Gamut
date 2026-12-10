@@ -22,7 +22,16 @@ export interface AgentCandidate {
   slug: string
   name: string
   description?: string
+  /** What the agent is connected to (services, MCP servers, chats), by name. */
+  connections?: string[]
   lastActivityAt: Date | null
+}
+
+/** The agents offered to the decision model: the most recently used ones. */
+export function shortlistAgents(agents: AgentCandidate[]): AgentCandidate[] {
+  return [...agents]
+    .sort((a, b) => (b.lastActivityAt?.getTime() ?? 0) - (a.lastActivityAt?.getTime() ?? 0))
+    .slice(0, SUGGEST_AGENT_MAX_OPTIONS)
 }
 
 /**
@@ -32,9 +41,7 @@ export interface AgentCandidate {
  * would cost far more per call.
  */
 export async function suggestAgent(task: AgentTask, agents: AgentCandidate[]): Promise<string | null> {
-  const shortlist = [...agents]
-    .sort((a, b) => (b.lastActivityAt?.getTime() ?? 0) - (a.lastActivityAt?.getTime() ?? 0))
-    .slice(0, SUGGEST_AGENT_MAX_OPTIONS)
+  const shortlist = shortlistAgents(agents)
   if (shortlist.length === 0) return null
   const settings = await getSettings()
   const provider = configuredDecisionProviderFrom(settings)
@@ -57,5 +64,6 @@ export async function suggestAgent(task: AgentTask, agents: AgentCandidate[]): P
 
 function describe(agent: AgentCandidate): string {
   const description = agent.description?.trim().slice(0, DESCRIPTION_MAX_CHARS)
-  return description ? `${agent.name}: ${description}` : agent.name
+  const text = description ? `${agent.name}: ${description}` : agent.name
+  return agent.connections?.length ? `${text} (connected to ${agent.connections.join(', ')})` : text
 }
