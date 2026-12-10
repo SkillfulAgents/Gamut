@@ -233,10 +233,15 @@
    first and settles, the way a highlight dims: the outline loosens a little as
    it goes so it reads as leaving, not as being switched off. Runs once. */
 .dashboard-point-leaving {
-  animation: dashboard-point-leave 4s both;
+  animation: dashboard-point-leave-a 4s both;
+}
+/* The same fade under a second name: changing the name is what starts an
+   animation again on an element that stays (leavingTurn in the layer). */
+.dashboard-point-leaving[data-leaving-turn="1"] {
+  animation-name: dashboard-point-leave-b;
 }
 
-@keyframes dashboard-point-leave {
+@keyframes dashboard-point-leave-a {
   0%, 62% {
     opacity: 1;
     /* `scale`, not `transform`: a pin is already placed with a transform. */
@@ -250,9 +255,26 @@
     filter: blur(1.5px);
   }
 }
+@keyframes dashboard-point-leave-b {
+  0%, 62% {
+    opacity: 1;
+    scale: 1;
+    filter: blur(0);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  100% {
+    opacity: 0;
+    scale: 1.012;
+    filter: blur(1.5px);
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
-  @keyframes dashboard-point-leave {
+  @keyframes dashboard-point-leave-a {
+    0%, 62% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+  @keyframes dashboard-point-leave-b {
     0%, 62% { opacity: 1; }
     100% { opacity: 0; }
   }

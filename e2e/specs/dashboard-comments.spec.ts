@@ -225,6 +225,8 @@ test.describe('dashboard comments', () => {
     expect((await page.request.post(`/api/agents/${agentSlug}/sessions/${sessionId}/interrupt`)).ok()).toBeTruthy()
     await expect(agentAtWork).toHaveCount(0, { timeout: 15_000 })
     await expect(outline).toBeVisible()
+    // Still open: the turn ending does not take the card away from someone reading it.
+    await expect(page.getByTestId('dashboard-point-changed-card')).toBeVisible()
     // Let go of it: it is a notice, not a part of the dashboard. A few seconds, then gone.
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('dashboard-point-changed-card')).toHaveCount(0)
