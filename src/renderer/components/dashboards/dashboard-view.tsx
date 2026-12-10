@@ -19,6 +19,7 @@ import { DashboardFrameMenu } from './comments/dashboard-frame-menu'
 import { useDashboardFrameComments } from './comments/dashboard-frame'
 import { useDashboardComment } from './comments/use-dashboard-comment'
 import { useDashboardPointing } from './pointing/use-dashboard-pointing'
+import { useDashboardCursors } from './cursors/use-dashboard-cursors'
 import { useRenderTracker } from '@renderer/lib/perf'
 import { useRegisterDashboardHeader } from '@renderer/context/dashboard-header-context'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
@@ -216,7 +217,19 @@ export function DashboardView({ agentSlug, dashboardSlug, openRequestId }: Dashb
     active: isAgentRunning && dashboard?.status === 'running',
     openRequestId,
   })
-  const frameComments = useDashboardFrameComments(iframeRef, { comments: canStart, anchors: pointing.drawsAtAnchors }, (x, y) => setFrameMenuAt({ x, y }))
+  const cursors = useDashboardCursors({
+    frameRef: iframeRef,
+    frameLoads,
+    frameReady: !frameLoading && !refreshing,
+    agentSlug: dashboardAgentSlug,
+    dashboardSlug,
+    active: isAgentRunning && dashboard?.status === 'running',
+  })
+  const frameComments = useDashboardFrameComments(
+    iframeRef,
+    { comments: canStart, anchors: pointing.drawsAtAnchors || cursors.drawsAtAnchors, pointer: cursors.sharesPointer },
+    (x, y) => setFrameMenuAt({ x, y }),
+  )
   const commentState = comment.state
   const { open: openComment, close: closeComment } = comment
   const handleToggleComment = useCallback(() => {
@@ -380,6 +393,7 @@ export function DashboardView({ agentSlug, dashboardSlug, openRequestId }: Dashb
           ...(addsToDock() ? { onAddToDock: handleAddToDock } : {}),
           refreshState: refreshing ? 'refreshing' as const : frameLoading ? 'loading' as const : 'idle' as const,
           ...(pointing.agentOnDashboard ? { agentOnDashboard: pointing.agentOnDashboard } : {}),
+          ...(cursors.teammateCursors ? { teammateCursors: cursors.teammateCursors } : {}),
           ...(pointing.request ? { comment: { kind: 'request' as const, ...pointing.request } } : {}),
           ...(canStart
             ? {
@@ -411,6 +425,7 @@ export function DashboardView({ agentSlug, dashboardSlug, openRequestId }: Dashb
     commentState,
     dashboardRunning,
     pointing.agentOnDashboard,
+    cursors.teammateCursors,
     pointing.request,
   ])
 
@@ -559,6 +574,7 @@ export function DashboardView({ agentSlug, dashboardSlug, openRequestId }: Dashb
             void verifyFrameDocument()
           }}
         />
+        {cursors.overlay}
         {canStart && dashboardRunning && (
           <DashboardFrameMenu
             at={frameMenuAt}

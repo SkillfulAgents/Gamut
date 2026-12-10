@@ -39,6 +39,14 @@ export interface DashboardHeaderRegistration {
       hidden: boolean
       onToggle: () => void
     }
+    /**
+     * Teammates' cursors are shared on this dashboard: a switch that hides
+     * theirs for this person, in this browser. Their own is still shown to others.
+     */
+    teammateCursors?: {
+      hidden: boolean
+      onToggle: () => void
+    }
   } | null
 }
 

@@ -1560,12 +1560,14 @@ html[data-keyboard-open] [data-composer-footer] {
 /* While a dashboard is captured for a comment, the app's layers that can sit
    over it hide, so the capture is the dashboard alone: tooltips, menus and
    toasts, and what the app draws at the dashboard's elements (pins, the agent,
-   its marks, an open request card). The capture goes to the agent, and a
-   Viewer's request must not reach it before the Owner approves.
+   its marks, an open request card, teammates' cursors). The capture goes to
+   the agent, and a Viewer's request must not reach it before the Owner
+   approves; where a teammate happened to point is not part of the dashboard.
    See captureDashboardFrame. */
 [data-capturing-dashboard] [data-radix-popper-content-wrapper],
 [data-capturing-dashboard] [data-sonner-toaster],
-[data-capturing-dashboard] .dashboard-point-layer {
+[data-capturing-dashboard] .dashboard-point-layer,
+[data-capturing-dashboard] .dashboard-cursor-layer {
   visibility: hidden !important;
 }
 

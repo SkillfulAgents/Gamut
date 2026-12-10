@@ -1,8 +1,8 @@
 # Pointing on a dashboard
 
 What the app draws at the elements of a dashboard: the agent where it is working, its outline on
-what it changed, and the pins of change requests. Shared cursors are the next step and use the
-same foundation (anchors).
+what it changed, the pins of change requests, and teammates' cursors. All of it is placed by
+anchors.
 
 ## Anchors
 
@@ -20,10 +20,14 @@ size and the page reflows.
 | `locate` request / result | app → page → app | Where a list of anchors are now: a box and `inView` per anchor found, and the page's URL |
 | `layout-changed` | page → app | Scroll, resize or DOM change, at most ten a second, and only after the app's host-features message says `anchors: true` |
 | `pointer-down` | page → app | Someone pressed inside the page; says nothing about where. Same condition. A card the app has open over the dashboard closes on it |
+| `pointer` | page → app | The anchor under the person's own pointer and the page's URL, at most ten a second, or `at: null` when it left. Only after the host-features message says `pointer: true` |
+| `look` | page → app | A primary press held still for 400 ms (not in a text field): a "look here". The click that ends the press is still the page's. Same condition |
+| `scroll-to` | app → page | Bring the element a selector names into view. Nothing is answered |
 
 Every message is a Zod schema and is validated on receipt. The page answers only its trusted
-parent, as before. The app says `anchors: true` only while it has something to draw, so a page
-nobody draws on observes nothing.
+parent, as before. The app says `anchors: true` only while it has something to draw, and
+`pointer: true` only while cursors are shared, so a page nobody draws on observes nothing and a
+page of an agent nobody else is on is never asked where the pointer is.
 
 The overlay (`src/renderer/components/dashboards/pointing/`) is the app's own, laid over the
 frame with `pointer-events: none`; only its own buttons and cards take the pointer. An anchor
@@ -142,6 +146,72 @@ When the agent marks a change, and when that work ends, an open dashboard refres
 the header's Refresh button does, so the page shows the change (`changeSignal`, counted from this
 view's own first read of the list). A reload loses what the person had done inside the page
 (scroll position, a filter).
+
+## Teammates' cursors
+
+Everyone with a role on the agent, Viewers included, sees where the others point on a dashboard
+they have open: an arrow in each person's color, and a ring for a "look here". A cursor is live
+data: nothing is stored, nothing is replayed.
+
+| Step | Where |
+|---|---|
+| The page says what is under the pointer (`pointer`, `look`) | `src/api/dashboard-inspector.ts` |
+| The app checks the anchor and posts it, at most ten a second, the latest winning | `cursors/use-dashboard-pointer-sender.ts` → `POST /api/agents/:id/dashboards/:slug/pointer` |
+| The server adds who it is from (the session, never the body) and publishes it | `routes/dashboard-pointer.ts`, an AppState topic per agent and dashboard (`dashboard-pointer/pointer-feed.ts`) |
+| Every open dashboard follows the topic | `GET …/dashboards/:slug/live` (SSE) → `cursors/use-dashboard-pointer-stream.ts` |
+| The roster of cursors, folded from the events | `cursors/cursor-roster.ts` (pure) |
+| The arrows, drawn where the page says each anchor is now | `cursors/dashboard-cursor-overlay.tsx` |
+
+Rules that are easy to break:
+
+- **A report is an anchor in a change request's shapes** (`dashboardPointerAnchorSchema`): a
+  selector only as the inspector writes one, a route only as a path. Every member's browser posts
+  them and every other member's browser hands the selector to its dashboard page. The app checks
+  the page's word with the same schema before it posts.
+- **The innermost element.** A position is anchored to the innermost element under the pointer
+  that can be named, so it stays on the same content where the page is laid out differently.
+- **The page is left as it was.** Watching the pointer changes nothing the page does: a held
+  press still ends in its click.
+- **A keepalive, not presence, ends a cursor.** A resting pointer repeats its position every 20 s;
+  a receiver forgets a cursor after 50 s of silence. The topic retains nothing, so this is also
+  how someone who opens the dashboard later learns of a resting cursor. "Left" is said when the
+  pointer leaves the page, the tab is hidden, the frame loads another document or the view goes;
+  the page cannot say it for a document that is gone, so the app does.
+- **Limits.** 150 reports per person per agent per 10 s (an AppState fixed window; 429 past it;
+  per agent because a slug is the caller's word), a 4 KB body, and a slow stream client is sent
+  the newest position per cursor, never a backlog. The app sends a position at most ten times a
+  second and a "look here" at most once a second, whatever the page says, and after a refused
+  report sends nothing but "left" for 5 s (or the `Retry-After`, up to a minute). A receiver keeps at most 3 cursors per
+  person (tabs), and starts from nothing each time its stream opens.
+- **Alone, a tab sends slowly.** Until a tab has heard another tab on the dashboard (within 50 s),
+  its moving pointer is posted every 5 s, not ten times a second. So that tabs can hear each
+  other, one with no pointer on the dashboard repeats "no cursor" every 20 s, and each time a
+  tab's stream opens it says where it is with `hello: true`, which every other tab answers with
+  what it last said (at most once a second: a teammate's browser decides how often it says hello).
+- **The gate is one function**, `shouldShareCursors`: sign-in is on, the agent has a second
+  member, the tab is visible (and the dashboard is up). While it is false nothing is sent, no
+  stream is open and the page is not asked for the pointer. It is looser than it should be: it
+  becomes "presence shows someone else on this dashboard" when presence has merged.
+- **Outside sign-in** there is nobody to show a cursor to: a report is accepted and dropped, and
+  the stream answers 204. The desktop app has accounts only on a cloud workspace; two people's
+  cursors there are checked by `e2e/live/cloud-electron/` (C7 to C9).
+
+What is drawn, and for how long: the arrow glides to each new position (120 ms); the person's
+first name is up for 3 seconds from when the arrow is drawn for an arrival (a first position, a
+move after being idle, a "look here", or coming into view), and while your pointer rests on the
+arrow; an arrow that has not moved for 10 s is faded; one pointing outside your view is a chip at
+the top or bottom edge that scrolls there; at most 8 arrows, the most recently moved. The name's
+seconds are a CSS animation on the label, so they start when it is drawn and cannot run out on a
+page still loading. Nothing is drawn while the frame loads, and the layer is new for each
+document.
+
+The layer (`.dashboard-cursor-layer`) sits one step under the pointing layer, so an arrow passes
+behind a card or the agent, and takes no pointer events but for its edge chips. It is hidden
+during a comment's screenshot, as the pointing layer is. The header's eye menu has a switch that
+hides teammates' cursors for this person in this browser; theirs is still sent.
+
+Analytics: `dashboard_look_here_sent`, `dashboard_teammate_cursor_followed` (an edge chip),
+`dashboard_teammate_cursors_toggled`. No event per movement.
 
 ## Telling people
 

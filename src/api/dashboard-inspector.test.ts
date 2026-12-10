@@ -7,12 +7,19 @@ import {
   DASHBOARD_INSPECT_RESULT_TYPE,
   DASHBOARD_LAYOUT_CHANGED_TYPE,
   DASHBOARD_POINTER_DOWN_TYPE,
+  DASHBOARD_POINTER_INTERVAL_MS,
+  DASHBOARD_POINTER_TYPE,
+  DASHBOARD_LOOK_HOLD_MS,
+  DASHBOARD_LOOK_TYPE,
+  DASHBOARD_SCROLL_TO_TYPE,
   DASHBOARD_LOCATE_REQUEST_TYPE,
   DASHBOARD_LOCATE_RESULT_TYPE,
   DASHBOARD_LOG_CAPACITY,
   DASHBOARD_SELECTOR_MAX,
   dashboardInspectResultSchema,
   dashboardLocateResultSchema,
+  dashboardLookSchema,
+  dashboardPointerSchema,
 } from '@shared/lib/dashboard-inspect-schema'
 import { getDashboardInspectorJs } from './dashboard-inspector'
 
@@ -411,6 +418,233 @@ describe('dashboard inspector', () => {
       } finally {
         vi.useRealTimers()
       }
+    })
+  })
+
+  describe('the pointer', () => {
+    const APP = 'http://localhost:47891'
+    function boxed<T extends Element>(el: T, box: { left: number; top: number; width: number; height: number }): T {
+      el.getBoundingClientRect = () => ({ ...box, x: box.left, y: box.top, right: box.left + box.width, bottom: box.top + box.height, toJSON: () => box }) as DOMRect
+      return el
+    }
+    /** A page with one card, and an app that has (or has not) said it shares cursors. */
+    function page(options: { pointer?: boolean; origin?: string; userAgent?: string } = {}) {
+      document.body.innerHTML = '<div id="card"><button id="go">Go</button><input id="field"></div>'
+      const card = boxed(document.getElementById('card')!, { left: 100, top: 200, width: 200, height: 100 })
+      const button = boxed(document.getElementById('go')!, { left: 120, top: 220, width: 40, height: 20 })
+      const h = harness({ userAgent: options.userAgent ?? CHROME_UA })
+      const share = (pointer: boolean, origin = options.origin ?? APP, source: unknown = h.parent) =>
+        h.fire('message', { source, origin, data: { type: DASHBOARD_HOST_FEATURES_TYPE, comments: false, anchors: false, pointer } })
+      if (options.pointer !== false) share(true)
+      const move = (target: Element | null, x: number, y: number) => h.fire('pointermove', { target, clientX: x, clientY: y })
+      const press = (target: Element, x: number, y: number, more: Record<string, unknown> = {}) =>
+        h.fire('pointerdown', { target, clientX: x, clientY: y, button: 0, isPrimary: true, ...more })
+      const pointers = () => h.posted.filter((entry) => entry.message.type === DASHBOARD_POINTER_TYPE).map((entry) => dashboardPointerSchema.parse(entry.message).at)
+      const looks = () => h.posted.filter((entry) => entry.message.type === DASHBOARD_LOOK_TYPE).map((entry) => dashboardLookSchema.parse(entry.message))
+      return { h, card, button, share, move, press, pointers, looks }
+    }
+
+    it('says nothing of the pointer until the app says it shares cursors, and nothing to anyone else', () => {
+      const p = page({ pointer: false })
+      p.move(p.card, 150, 250)
+      p.press(p.card, 150, 250)
+      expect(p.h.posted).toHaveLength(0)
+
+      // Neither an untrusted origin nor a window that is not the parent can turn it on.
+      p.share(true, 'https://evil.example')
+      p.share(true, APP, { postMessage: vi.fn() })
+      p.move(p.card, 150, 250)
+      expect(p.h.posted).toHaveLength(0)
+
+      p.share(true)
+      p.move(p.card, 150, 250)
+      expect(p.h.posted).toEqual([{
+        message: {
+          type: DASHBOARD_POINTER_TYPE,
+          at: { anchor: { selector: '#card', fx: 0.25, fy: 0.5 }, url: 'http://localhost:47891/api/agents/a/artifacts/d/#/q3', basePath: '/api/agents/a/artifacts/d/', x: 150, y: 250 },
+        },
+        target: APP,
+      }])
+
+      p.share(false)
+      p.move(p.card, 160, 250)
+      expect(p.h.posted).toHaveLength(1)
+    })
+
+    it('a browser is not the desktop app: an opaque or localhost origin shares nothing there', () => {
+      const p = page({ pointer: false })
+      p.share(true, 'null')
+      p.share(true, 'http://localhost:5173')
+      p.move(p.card, 150, 250)
+      expect(p.h.posted).toHaveLength(0)
+
+      const desktop = page({ pointer: false, userAgent: ELECTRON_UA })
+      desktop.share(true, 'null')
+      desktop.move(desktop.card, 150, 250)
+      expect(desktop.h.posted.map((entry) => entry.target)).toEqual(['*'])
+    })
+
+    it('says where the pointer is at most once an interval, and always the last move', () => {
+      vi.useFakeTimers({ now: 1_000_000 })
+      try {
+        const p = page()
+        p.move(p.card, 100, 200)
+        p.move(p.card, 150, 250)
+        p.move(p.card, 300, 300)
+        expect(p.pointers()).toHaveLength(1)
+        vi.advanceTimersByTime(DASHBOARD_POINTER_INTERVAL_MS)
+        expect(p.pointers().map((at) => at?.anchor)).toEqual([{ selector: '#card', fx: 0, fy: 0 }, { selector: '#card', fx: 1, fy: 1 }])
+        vi.advanceTimersByTime(1000)
+        expect(p.pointers()).toHaveLength(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('stands an element it cannot name for by the nearest ancestor it can', () => {
+      const p = page()
+      // Too deep to name within the selector limit, inside the card.
+      let deep: Element = p.card
+      for (let i = 0; i < 80; i++) deep = deep.appendChild(boxed(document.createElement('div'), { left: 100, top: 200, width: 200, height: 100 }))
+      p.move(deep, 200, 250)
+      const [at] = p.pointers()
+      expect(at?.anchor.selector.length).toBeLessThanOrEqual(DASHBOARD_SELECTOR_MAX)
+      expect(document.querySelector(at!.anchor.selector)!.contains(deep)).toBe(true)
+    })
+
+    it('says once that the pointer left, and only if it said the pointer was here', () => {
+      vi.useFakeTimers({ now: 1_000_000 })
+      try {
+        const p = page()
+        /** A move the interval lets through at once. */
+        const moveNow = () => { vi.advanceTimersByTime(DASHBOARD_POINTER_INTERVAL_MS); p.move(p.card, 150, 250) }
+        document.dispatchEvent(new Event('mouseleave'))
+        expect(p.pointers()).toEqual([])
+        moveNow()
+        document.dispatchEvent(new Event('mouseleave'))
+        document.dispatchEvent(new Event('mouseleave'))
+        expect(p.pointers().map((at) => at === null)).toEqual([false, true])
+        // A finger that lifts is no longer pointing; a mouse that releases still is.
+        moveNow()
+        p.h.fire('pointerup', { pointerType: 'mouse' })
+        expect(p.pointers()).toHaveLength(3)
+        p.h.fire('pointerup', { pointerType: 'touch' })
+        expect(p.pointers().at(-1)).toBeNull()
+        // A move still waiting its turn is not said after the pointer has left.
+        moveNow()
+        p.move(p.card, 160, 250)
+        document.dispatchEvent(new Event('mouseleave'))
+        vi.advanceTimersByTime(DASHBOARD_POINTER_INTERVAL_MS * 2)
+        expect(p.pointers().at(-1)).toBeNull()
+        expect(p.pointers()).toHaveLength(6)
+        // Turned off, it stops listening for the pointer leaving too.
+        moveNow()
+        p.share(false)
+        document.dispatchEvent(new Event('mouseleave'))
+        expect(p.pointers()).toHaveLength(7)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('says what is under a pointer that did not move when the page scrolls under it', () => {
+      vi.useFakeTimers({ now: 1_000_000 })
+      try {
+        const p = page()
+        p.move(p.card, 150, 250)
+        document.elementFromPoint = vi.fn(() => p.button)
+        vi.advanceTimersByTime(DASHBOARD_POINTER_INTERVAL_MS)
+        p.h.fire('scroll', {})
+        expect(p.pointers().at(-1)).toMatchObject({ anchor: { selector: '#go' }, x: 150, y: 250 })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('calls a press held still a "look here", and leaves the click that ends it to the page', () => {
+      vi.useFakeTimers({ now: 1_000_000 })
+      try {
+        const p = page()
+        p.press(p.button, 130, 225)
+        vi.advanceTimersByTime(DASHBOARD_LOOK_HOLD_MS - 1)
+        expect(p.looks()).toEqual([])
+        vi.advanceTimersByTime(1)
+        expect(p.looks()).toEqual([{
+          type: DASHBOARD_LOOK_TYPE,
+          anchor: { selector: '#go', fx: 0.25, fy: 0.25 },
+          url: 'http://localhost:47891/api/agents/a/artifacts/d/#/q3',
+          basePath: '/api/agents/a/artifacts/d/',
+        }])
+        // Once per press, however long it is held.
+        vi.advanceTimersByTime(DASHBOARD_LOOK_HOLD_MS * 3)
+        expect(p.looks()).toHaveLength(1)
+        // The page behaves as it would with no cursors: a slow click is still a click.
+        const click = { preventDefault: vi.fn(), stopPropagation: vi.fn(), stopImmediatePropagation: vi.fn() }
+        p.h.fire('click', click)
+        expect(click.preventDefault).not.toHaveBeenCalled()
+        expect(click.stopPropagation).not.toHaveBeenCalled()
+        expect(click.stopImmediatePropagation).not.toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('says the pointer left after a look made with no move before it, as a finger does', () => {
+      vi.useFakeTimers({ now: 1_000_000 })
+      try {
+        const p = page()
+        // A finger pressed and held: no pointermove came first, so the look is the first the app hears of a pointer.
+        p.press(p.button, 130, 225, { pointerType: 'touch' })
+        vi.advanceTimersByTime(DASHBOARD_LOOK_HOLD_MS)
+        expect(p.looks()).toHaveLength(1)
+        expect(p.pointers()).toEqual([])
+        p.h.fire('pointerup', { pointerType: 'touch' })
+        expect(p.pointers()).toEqual([null])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('does not call a quick click, a drag, a secondary press or a press in a text field a "look here"', () => {
+      vi.useFakeTimers({ now: 1_000_000 })
+      try {
+        const p = page()
+        // Released before the hold.
+        p.press(p.button, 130, 225)
+        vi.advanceTimersByTime(DASHBOARD_LOOK_HOLD_MS - 50)
+        p.h.fire('pointerup', { pointerType: 'mouse' })
+        // Moved away while held, and a press the system took over.
+        p.press(p.button, 130, 225)
+        p.move(p.button, 140, 225)
+        p.press(p.button, 130, 225)
+        p.h.fire('pointercancel', { pointerType: 'mouse' })
+        // The right button, and a press in a field (which starts a selection).
+        p.press(p.button, 130, 225, { button: 2 })
+        p.press(document.getElementById('field')!, 130, 225)
+        vi.advanceTimersByTime(DASHBOARD_LOOK_HOLD_MS * 3)
+        expect(p.looks()).toEqual([])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('scrolls to an element the app names, and only for the app', () => {
+      const p = page({ pointer: false })
+      const scrollIntoView = vi.fn()
+      p.card.scrollIntoView = scrollIntoView
+      const ask = (selector: unknown, origin = APP, source: unknown = p.h.parent) =>
+        p.h.fire('message', { source, origin, data: { type: DASHBOARD_SCROLL_TO_TYPE, selector } })
+      ask('#card', 'https://evil.example')
+      ask('#card', APP, { postMessage: vi.fn() })
+      ask('#gone')
+      ask('not a [selector')
+      ask({ selector: '#card' })
+      ask(`#card${', #card'.repeat(200)}`)
+      expect(scrollIntoView).not.toHaveBeenCalled()
+      ask('#card')
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center', inline: 'nearest', behavior: 'smooth' })
+      // Nothing is answered either way.
+      expect(p.h.posted).toHaveLength(0)
     })
   })
 })

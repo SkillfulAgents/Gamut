@@ -716,7 +716,7 @@ in-process; no app, no windows.
 
 **The app** — [`e2e/live/cloud-electron/`](../e2e/live/cloud-electron/README.md)
 launches the real desktop app with a remote debugging port and drives it over
-CDP against the same stack: 28 checks across target resolution, onboarding on
+CDP against the same stack: 30 checks across target resolution, onboarding on
 the remote workspace, whether cloud mode reaches a *different machine's* data,
 capability gating, restart persistence, and the way back to local. Run it before
 merging anything that touches the proxy, the target, auth mode or the gating

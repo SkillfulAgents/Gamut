@@ -38,6 +38,7 @@ import accountReauth from './account-reauth'
 import mcpReauth from './mcp-reauth'
 import { agentMemoryRoutes } from './agent-memories'
 import { agentAutoModelRoutes } from './agent-auto-model'
+import { registerDashboardPointerRoutes } from './dashboard-pointer'
 import { agentBrowserAccountRoutes, sharedAgentRefusal } from './browser-accounts'
 import { getLlmPolyfillJs } from '../llm-polyfill'
 import { getDashboardInspectorJs } from '../dashboard-inspector'
@@ -2994,6 +2995,8 @@ agents.delete('/:id/sessions/:sessionId/queued-messages/:uuid', AgentUser(), asy
     return c.json({ error: 'Failed to cancel queued message' }, 500)
   }
 })
+
+registerDashboardPointerRoutes(agents)
 
 // POST /api/agents/:id/sessions/:sessionId/typing - Broadcast typing indicator (auth mode only)
 agents.post('/:id/sessions/:sessionId/typing', AgentUser(), async (c) => {

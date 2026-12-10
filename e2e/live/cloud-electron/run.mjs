@@ -17,7 +17,7 @@
  */
 
 import { join } from 'node:path'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import {
   launchApp,
   seedDataDir,
@@ -422,6 +422,136 @@ try {
       `${escaped.length} request(s) bypassed the proxy:\n  ${escaped.slice(0, 5).join('\n  ')}`,
     )
   })
+
+  // ── C, continued ──────────────────────────────────────────────────────────
+  // Shared cursors are the one feature that needs all of this at once: accounts
+  // (so only cloud mode has them on the desktop), a dashboard frame on another
+  // origin than the app window, a POST and an SSE stream through the proxy, and
+  // the injected inspector answering a `file://` parent. After C6 on purpose: a
+  // cloud dashboard loads at the deployment's own address.
+  group('C+. Teammates\' cursors on a cloud dashboard')
+  if (!STACK.teammatePlatformToken) console.log('  (left out: LIVE_TEAMMATE_PLATFORM_TOKEN is not set, so there is no second member)')
+  else {
+
+  /** A second member of the workspace, signed in at the deployment the way the desktop app is: the teammate. */
+  const teammate = { token: '', id: null, events: [], stream: null }
+  const asTeammate = (path, init = {}) =>
+    fetch(`${STACK.deploymentUrl}${path}`, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${teammate.token}`, ...(init.headers ?? {}) },
+    })
+  const pointerPath = () => `/api/agents/${cloudAgentSlug}/dashboards/revenue`
+  const anchorOn = (selector) => ({ selector, fx: 0.5, fy: 0.5, route: '/' })
+
+  await check('C7 a second member joins the workspace and the cloud agent', async () => {
+    expect(NODE3_DATA, 'LIVE_NODE3_DATA_DIR is needed to seed a dashboard on the deployment')
+    const dashboardDir = join(NODE3_DATA, 'agents', cloudAgentSlug, 'workspace', 'artifacts', 'revenue')
+    mkdirSync(dashboardDir, { recursive: true })
+    writeFileSync(join(dashboardDir, 'package.json'), JSON.stringify({ name: 'Q3 Revenue', version: '1.0.0' }))
+    writeFileSync(
+      join(dashboardDir, 'index.html'),
+      '<!doctype html><html><head><meta charset="utf-8"><title>Q3 Revenue</title></head><body style="margin:0;padding:32px;font-family:system-ui">'
+        + '<h1>Q3 revenue</h1><p><span data-testid="emea-value" style="font-size:28px">$1.2M</span></p><p id="notes">Notes</p></body></html>',
+    )
+    const started = await api(page, `/api/agents/${cloudAgentSlug}/start`, { method: 'POST' })
+    expect(started.status < 300, `start failed: ${JSON.stringify(started)}`)
+
+    // A platform-controlled deployment has no sign-up: a member arrives with a grant from the platform.
+    const form = (fields) => ({ method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields) })
+    const grant = await fetch(`${STACK.authIssuerUrl}/token/deployment-assertion`, form({
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      subject_token: STACK.teammatePlatformToken,
+      subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      resource: STACK.deploymentUrl,
+    }))
+    expect(grant.ok, `the platform gave the teammate no grant: ${grant.status} ${await grant.clone().text()}`)
+    const exchanged = await fetch(`${STACK.deploymentUrl}/api/auth/token/exchange`, form({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: (await grant.json()).access_token,
+    }))
+    expect(exchanged.ok, `the deployment did not take the teammate's grant: ${exchanged.status} ${await exchanged.clone().text()}`)
+    teammate.token = (await exchanged.json()).access_token
+    const session = await asTeammate('/api/auth/get-session')
+    teammate.id = (await session.json())?.user?.id
+    expect(teammate.id, 'the teammate has no session on the deployment')
+    const granted = await api(page, `/api/agents/${cloudAgentSlug}/access`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: teammate.id, role: 'user' }),
+    })
+    expectEqual(granted.status, 201, `access failed: ${JSON.stringify(granted.body)}`)
+
+    // The teammate follows the dashboard's cursors, as their browser would.
+    teammate.stream = new AbortController()
+    const live = await asTeammate(`${pointerPath()}/live`, { signal: teammate.stream.signal })
+    expectEqual(live.status, 200, 'the teammate could not follow the dashboard')
+    ;(async () => {
+      const decoder = new TextDecoder()
+      let text = ''
+      for await (const chunk of live.body) {
+        text += decoder.decode(chunk, { stream: true })
+        const frames = text.split('\n\n')
+        text = frames.pop()
+        for (const frame of frames) {
+          const data = frame.split('\n').find((line) => line.startsWith('data: '))
+          if (frame.includes('event: pointer') && data) teammate.events.push(JSON.parse(data.slice(6)))
+        }
+      }
+    })().catch(() => {})
+  })
+
+  await check('C8 the desktop app draws the teammate\'s cursor at the element, on a frame it cannot read', async () => {
+    // The roles this window holds were fetched before the teammate joined.
+    await reload(page)
+    await page.evaluate((slug) => { window.location.hash = `#/agents/${slug}/dashboards/revenue` }, cloudAgentSlug)
+    const value = page.frameLocator('iframe').getByTestId('emea-value')
+    await value.waitFor({ timeout: 60_000 })
+    const frameUrl = page.frames().map((frame) => frame.url()).find((url) => url.includes('/artifacts/revenue'))
+    expect(frameUrl?.startsWith(STACK.deploymentUrl), `the cloud dashboard should load at the deployment, got ${frameUrl}`)
+    expect(new URL(frameUrl).origin !== new URL(page.url()).origin, 'the frame should be another origin than the app window')
+    expectEqual(await page.evaluate(() => document.querySelector('iframe')?.contentDocument ?? null), null, 'the app can read the frame')
+
+    // The teammate points at the figure. Repeated, as a browser's keepalive would: the app's stream may open after the first.
+    const arrow = page.locator('[data-testid="dashboard-cursor"]')
+    await waitFor('the teammate\'s arrow', async () => {
+      const posted = await asTeammate(`${pointerPath()}/pointer`, {
+        method: 'POST',
+        body: JSON.stringify({ kind: 'position', tabId: `teammate-${RUN_ID}`, anchor: anchorOn('[data-testid="emea-value"]') }),
+      })
+      expectEqual(posted.status, 200, 'the teammate\'s report was refused')
+      return (await arrow.count()) === 1
+    }, { timeoutMs: 30_000, intervalMs: 1_000 })
+    await waitFor('the arrow on the figure', async () => {
+      const [target, tip] = await Promise.all([value.boundingBox(), arrow.boundingBox()])
+      return target && tip
+        && Math.abs(tip.x - (target.x + target.width / 2)) < 2
+        && Math.abs(tip.y - (target.y + target.height / 2)) < 2
+    }, { timeoutMs: 15_000 })
+    expectEqual(await arrow.locator('[data-testid="dashboard-cursor-name"]').innerText(), 'Sam', 'the arrow should carry the teammate\'s first name')
+    const stream = requestLog.find((url) => url.includes('/dashboards/revenue/live'))
+    expect(stream?.includes('/cloud/'), `the cursor stream should go through the proxy, got ${stream}`)
+  })
+
+  await check('C9 this window\'s pointer and "look here" reach the teammate through the proxy', async () => {
+    const notes = page.frameLocator('iframe').locator('#notes')
+    const box = await notes.boundingBox()
+    await page.mouse.move(box.x + box.width / 2 - 3, box.y + box.height / 2 - 3)
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    const mine = (kind) => teammate.events.filter((event) => event.kind === kind && event.sender.id !== teammate.id && event.anchor?.selector === '#notes')
+    await waitFor('the teammate to hear this window\'s position', () => mine('position').length > 0, { timeoutMs: 15_000 })
+    await page.mouse.down()
+    await waitFor('the teammate to hear this window\'s look', () => mine('look').length > 0, { timeoutMs: 15_000 })
+    await page.mouse.up()
+    const posts = requestLog.filter((url) => url.includes('/dashboards/revenue/pointer'))
+    expect(posts.length > 0 && posts.every((url) => url.includes('/cloud/')), `pointer reports should go through the proxy: ${posts[0]}`)
+  })
+
+  // Whatever the checks above made of it: the next group starts from the shell, with nobody following.
+  teammate.stream?.abort()
+  await page.evaluate(() => { window.location.hash = '#/' })
+  await waitForAppReady(page)
+
+  }
 
   // ── D ─────────────────────────────────────────────────────────────────────
   group('D. Capability gating, live')
