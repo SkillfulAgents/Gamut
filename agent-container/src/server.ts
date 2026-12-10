@@ -4,6 +4,8 @@ import { serve } from '@hono/node-server';
 // Captures SUPERAGENT_HOST_TOKEN and strips it from process.env — import early
 // so no later module can snapshot an environment that still contains it.
 import { HOST_TOKEN_HEADER, hostAuthEnabled, isValidHostToken } from './host-auth';
+// Sets MCP_PROXY_BASE_URL for the processes this server starts.
+import './mcp-proxy-env';
 import { SessionManager, isSdkSessionNotFound, type UndeliveredTurnReport } from './session-manager';
 import { notifyUndeliveredTurn } from './host-events';
 import { sessionCreationFailure } from './session-creation-error';
@@ -2067,6 +2069,8 @@ app.post('/browser/open', async (c) => {
         }
         const existing = browserSessionOf(body.sessionId);
         if (existing) return existing;
+        // A cloud session can end without the watch's socket closing: ask the browser before attaching to it.
+        if (browserState.active && !(await browserWatch?.answers())) await browserLossCheck();
         let closeLaunchTabs: (() => Promise<void>) | null = null;
         if (!browserState.active) ({ closeLaunchTabs } = await launchBrowser(location));
         try {

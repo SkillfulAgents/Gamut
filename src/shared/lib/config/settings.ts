@@ -91,6 +91,7 @@ export interface ApiKeySettings {
   accountProviderUserId?: string
   exaApiKey?: string
   ydcApiKey?: string
+  tavilyApiKey?: string
   firecrawlApiKey?: string
   /** For the decision model only; `openaiApiKey` is OpenAI voice's. */
   openaiDecisionApiKey?: string
@@ -461,6 +462,7 @@ export interface GlobalSettingsResponse {
     openai: ApiKeyStatus
     exa: ApiKeyStatus
     youcom: ApiKeyStatus
+    tavily: ApiKeyStatus
     firecrawl: ApiKeyStatus
     /** The decision model's OpenAI key; `openai` is OpenAI voice's. */
     openaiDecision: ApiKeyStatus
