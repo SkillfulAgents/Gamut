@@ -49,6 +49,12 @@ const WEB_PROVIDERS: {
     docsUrl: 'https://docs.firecrawl.dev/rate-limits',
   },
   {
+    value: 'keenable',
+    label: 'Keenable',
+    note: 'Web search and full page reading without an API key, rate-limited per IP. Works with every model. Add an API key for higher limits.',
+    docsUrl: 'https://docs.keenable.ai',
+  },
+  {
     value: 'native',
     label: 'Native',
     note: "Uses the model's built-in web tools. Nothing to set up, but not all models have them.",
@@ -158,6 +164,18 @@ export function WebTab() {
                     envVarName="FIRECRAWL_API_KEY"
                     helpText="Saving a key checks it without using credits."
                     placeholder="Enter your Firecrawl API key"
+                    showNotConfiguredAlert={false}
+                  />
+                ) : provider.value === 'keenable' ? (
+                  <ProviderApiKeyInput
+                    providerId="keenable"
+                    label="Keenable API Key (optional)"
+                    apiKeySettingsField="keenableApiKey"
+                    apiKeyStatusKey="keenable"
+                    validationEndpoint="/api/settings/validate-web-key"
+                    validationBody={(apiKey) => ({ provider: 'keenable', apiKey })}
+                    envVarName="KEENABLE_API_KEY"
+                    placeholder="Enter your Keenable API key"
                     showNotConfiguredAlert={false}
                   />
                 ) : null}

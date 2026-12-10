@@ -93,6 +93,7 @@ export interface ApiKeySettings {
   ydcApiKey?: string
   tavilyApiKey?: string
   firecrawlApiKey?: string
+  keenableApiKey?: string
   /** For the decision model only; `openaiApiKey` is OpenAI voice's. */
   openaiDecisionApiKey?: string
   typesafeApiKey?: string
@@ -464,6 +465,7 @@ export interface GlobalSettingsResponse {
     youcom: ApiKeyStatus
     tavily: ApiKeyStatus
     firecrawl: ApiKeyStatus
+    keenable: ApiKeyStatus
     /** The decision model's OpenAI key; `openai` is OpenAI voice's. */
     openaiDecision: ApiKeyStatus
     typesafe: ApiKeyStatus

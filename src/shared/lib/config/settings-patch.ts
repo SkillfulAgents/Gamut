@@ -149,6 +149,7 @@ export const apiKeySettingsPatchSchema = z.object({
   ydcApiKey: z.string(),
   tavilyApiKey: z.string(),
   firecrawlApiKey: z.string(),
+  keenableApiKey: z.string(),
   openaiDecisionApiKey: z.string(),
   typesafeApiKey: z.string(),
   cloudflareApiToken: z.string(),
