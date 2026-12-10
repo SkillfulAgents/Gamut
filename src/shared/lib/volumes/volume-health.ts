@@ -1,7 +1,6 @@
 import type { NotMountedReason, StoredVolume, VolumeSummary, VolumeSummaryWithHealth } from '@shared/lib/types/mount'
 import { GithubAppNotInstalledError } from './github-drive-token'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
-import { VolumePreparingError } from './volume-error'
 import { instantiateVolume } from './volume-factory'
 import { LocalMountableVolume } from './local-mountable-volume'
 import { background } from '@shared/lib/background'
@@ -18,9 +17,8 @@ export function volumeSummary(row: StoredVolume): VolumeSummary {
   }
 }
 
-/** A preparing reason that carries an error is a failed first copy, so it reads as missing. */
 export function volumeHealth(reason: NotMountedReason | null): VolumeSummaryWithHealth['health'] {
-  return reason === null ? 'ok' : reason === 'preparing' ? 'preparing' : 'missing'
+  return reason === null ? 'ok' : 'missing'
 }
 
 /** A read made as an agent tells that agent, so one that started without this drive learns when it changes. */
@@ -46,7 +44,6 @@ async function currentProblem(row: StoredVolume, agentSlug?: string): Promise<No
   try {
     return (await volume.health()).kind === 'directory' ? null : 'not found'
   } catch (error) {
-    if (error instanceof VolumePreparingError) return error.reason ? `preparing: ${error.reason}` : 'preparing'
     if (error instanceof WorkspaceFileError && error.code === 'not-found') return 'not found'
     if (error instanceof WorkspaceFileError && error.code === 'not-accessible') return 'not accessible'
     if (error instanceof GithubAppNotInstalledError) return 'github app not installed'
