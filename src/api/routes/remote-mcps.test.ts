@@ -698,6 +698,69 @@ describe('discoverTools (via POST /)', () => {
     expect(mockInsertValues).not.toHaveBeenCalled()
   })
 
+  it('reads a 401 from the status, not from an error message that happens to hold one', async () => {
+    mockFetch.mockResolvedValueOnce(legacyProbe())
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'Workspace 401 is not enabled for MCP' },
+    }))
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Broken MCP', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(502)
+    expect((await res.json()).error).toContain('Workspace 401 is not enabled')
+    expect(mockDiscoverOAuthMetadata).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an UnsupportedProtocolVersionError', () => new Response(JSON.stringify({
+      jsonrpc: '2.0', id: 1,
+      error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2027-03-01'], requested: '2026-07-28' } },
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } })],
+    ['its server/discover result', () => rpcResponse({ jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2027-03-01', '2027-09-15'] } })],
+  ])('says so, without initialize, when a server names only later revisions in %s', async (_where, probe) => {
+    mockFetch.mockResolvedValueOnce(probe())
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Future MCP', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(502)
+    const { error } = await res.json()
+    expect(error).toContain('2027-03-01')
+    expect(error).toContain('newer than this app supports (2026-07-28)')
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(mockInsertValues).not.toHaveBeenCalled()
+  })
+
+  it('uses initialize when an UnsupportedProtocolVersionError names an older revision', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      jsonrpc: '2.0', id: 1,
+      error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2025-11-25', '2027-03-01'] } },
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 1, result: {} }))
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 200 }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 2, result: { tools: [{ name: 'search' }] } }))
+    mockInsertValues.mockResolvedValue(undefined)
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([{ id: 'mcp-both', name: 'Both', url: 'https://mcp.example.com', toolsJson: '[]' }])
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Both', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(201)
+    expect(JSON.parse(mockFetch.mock.calls[1][1].body).method).toBe('initialize')
+  })
+
   it('returns 502 when tools/list answers with a JSON-RPC error', async () => {
     mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 1, result: {} }))

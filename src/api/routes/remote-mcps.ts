@@ -249,8 +249,9 @@ remoteMcps.post('/', async (c) => {
   try {
     tools = await discoverTools(body.url.trim(), body.accessToken || null)
   } catch (error: any) {
-    // 401 means either auth is needed or the supplied token was rejected.
-    if (error.message?.includes('401')) {
+    // 401 means either auth is needed or the supplied token was rejected. Read
+    // from the status: the message can carry the server's own error text.
+    if (error instanceof McpDiscoveryError && error.status === 401) {
       const discovery = await discoverOAuthMetadata(body.url.trim())
       if (body.accessToken) {
         if (discovery) {
