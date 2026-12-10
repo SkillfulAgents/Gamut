@@ -146,6 +146,7 @@ export function useNewSessionComposer({
     message: composer.message,
     // Not the launcher's own screenshot: it comes with every computer-use task and says nothing about this one.
     attachments: [...composer.attachments, ...(references ?? [])].map(attachmentName).filter((name) => name !== computerUse?.screenshotName),
+    llmProviderId: options.llmProviderId,
     // Text that may hold a password waits for the person to say what to do with it.
     enabled: !!options.auto?.selected && options.auto.ready && composer.potentialSecrets.length === 0,
     hold: agentPending,

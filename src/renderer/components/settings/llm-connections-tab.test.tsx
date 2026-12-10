@@ -187,11 +187,11 @@ describe('expired subscription sign-in', () => {
 
 describe('the models Auto picks from', () => {
   const family = (name: string) => ({ id: `${name}-5`, label: name, family: name, isLatest: true, supportedEfforts: ['medium'] })
-  const edit = async () => {
+  const edit = async (saved: { guidance?: string } = {}) => {
     state.data.connections = [{
       id: 'api', name: 'API', provider: 'anthropic', userId: null, supportsDirectApi: true, canManage: true, canDelete: false,
       modelOverrides: ['haiku', 'sonnet', 'opus', 'fable'].map(family), browserModel: null, dashboardModel: null,
-      autoModels: { fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'balanced' },
+      autoModels: { fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'balanced', ...saved },
     }]
     state.mutate.mockResolvedValue({ id: 'api' })
     render(<LlmConnectionsTab />)
@@ -224,6 +224,29 @@ describe('the models Auto picks from', () => {
     await user.click(screen.getByRole('option', { name: 'Strongest' }))
     await user.click(screen.getByRole('button', { name: /^Save/ }))
     expect(savedBody().autoModels).toEqual({ fast: 'haiku', balanced: 'sonnet', strongest: 'fable', fallback: 'strongest' })
+  })
+
+  it('take the person’s guidance, keep it through other changes, and clear it', async () => {
+    state.autoModel = true
+    const user = await edit({ guidance: 'Opus for pricing.' })
+    expect(screen.getByTestId('connection-auto-guidance')).toHaveValue('Opus for pricing.')
+    await user.click(screen.getByTestId('connection-auto-fallback'))
+    await user.click(screen.getByRole('option', { name: 'Strongest' }))
+    await user.click(screen.getByRole('button', { name: /^Save/ }))
+    expect(savedBody().autoModels).toEqual({ fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'strongest', guidance: 'Opus for pricing.' })
+
+    await user.click(screen.getByRole('button', { name: 'Actions for API' }))
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await user.clear(screen.getByTestId('connection-auto-guidance'))
+    await user.type(screen.getByTestId('connection-auto-guidance'), 'Haiku for meals.')
+    await user.click(screen.getByRole('button', { name: /^Save/ }))
+    expect(savedBody().autoModels).toMatchObject({ fallback: 'balanced', guidance: 'Haiku for meals.' })
+
+    await user.click(screen.getByRole('button', { name: 'Actions for API' }))
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await user.clear(screen.getByTestId('connection-auto-guidance'))
+    await user.click(screen.getByRole('button', { name: /^Save/ }))
+    expect(savedBody().autoModels).toEqual({ fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'balanced' })
   })
 
   it('say why Auto is missing when all three are one model', async () => {

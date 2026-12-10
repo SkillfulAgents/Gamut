@@ -129,6 +129,15 @@ describe('judging a message as it is written', () => {
     expect(JSON.parse(api.fetch.mock.calls[0][1].body)).toEqual({ message: 'review', attachments: ['lease.pdf'] })
   })
 
+  it('names the connection, whose guidance is followed, and asks again on another', async () => {
+    const { type } = mount({ message: 'review the contract', llmProviderId: 'api' })
+    await wait(600)
+    expect(JSON.parse(api.fetch.mock.calls[0][1].body)).toEqual({ message: 'review the contract', attachments: [], llmProviderId: 'api' })
+    type('review the contract', { llmProviderId: 'plan' })
+    await wait(600)
+    expect(api.fetch.mock.calls.map(([, init]) => JSON.parse(init.body).llmProviderId)).toEqual(['api', 'plan'])
+  })
+
   it('has no tier when the request fails', async () => {
     api.fetch.mockResolvedValue({ ok: false })
     const { result } = mount({ message: 'build me a dashboard' })

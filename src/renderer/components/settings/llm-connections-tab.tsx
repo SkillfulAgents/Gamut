@@ -17,6 +17,7 @@ import { cn } from '@shared/lib/utils/cn'
 import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
 import { Input } from '@renderer/components/ui/input'
+import { Textarea } from '@renderer/components/ui/textarea'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@renderer/components/ui/collapsible'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@renderer/components/ui/select'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -32,7 +33,7 @@ import { useModelSettings, useUpdateSettings } from '@renderer/hooks/use-setting
 import { useLlmConnections, useConnectionMutation } from '@renderer/hooks/use-llm-connections'
 import { ProviderModelPickerPopover, SettingsModelSelect } from './settings-model-select'
 import { useExperiment } from '@renderer/hooks/use-experiment'
-import { AUTO_MODEL_TIERS, effectiveAutoModels, offersAutoModel, type AutoModelTier, type StoredAutoModels } from '@shared/lib/llm-provider/auto-model'
+import { AUTO_GUIDANCE_MAX_CHARS, AUTO_MODEL_TIERS, effectiveAutoModels, offersAutoModel, type AutoModelTier, type StoredAutoModels } from '@shared/lib/llm-provider/auto-model'
 import { ReconnectRequiredIcon } from './provider-select'
 import { CatalogEditor } from './model-catalog/catalog-editor'
 import { mergeCatalog } from '@shared/lib/llm-provider/catalog-merge'
@@ -562,6 +563,7 @@ export function ConnectionEditor({
     balanced: autoEdits.balanced ?? savedAuto?.balanced ?? undefined,
     strongest: autoEdits.strongest ?? savedAuto?.strongest ?? undefined,
     fallback: autoEdits.fallback ?? savedAuto?.fallback,
+    guidance: autoEdits.guidance ?? savedAuto?.guidance,
   }, catalog)
   const save = async (validate = false) => {
     if (!validate) {
@@ -596,7 +598,7 @@ export function ConnectionEditor({
         browserModel: browserModel || null,
         dashboardModel: dashboardModel || null,
         ...(Object.keys(autoEdits).length > 0
-          ? { autoModels: { ...Object.fromEntries(AUTO_MODEL_TIERS.flatMap(tier => autoModels[tier] ? [[tier, autoModels[tier]]] : [])), fallback: autoModels.fallback } }
+          ? { autoModels: { ...Object.fromEntries(AUTO_MODEL_TIERS.flatMap(tier => autoModels[tier] ? [[tier, autoModels[tier]]] : [])), fallback: autoModels.fallback, ...(autoModels.guidance ? { guidance: autoModels.guidance } : {}) } }
           : {}),
       }
       if (validate) {
@@ -824,6 +826,22 @@ export function ConnectionEditor({
                   ))}
                 </SelectContent>
               </Select>
+            </div>
+            <div className="grid gap-2 px-4 py-3">
+              <label htmlFor={`${formId}-autoGuidance`} className="text-xs font-normal">
+                Your guidance
+                <div className="text-[11px] text-muted-foreground">Optional. Say which model to use for what, rather than which to avoid. Auto follows it where it covers a message and decides the rest itself.</div>
+              </label>
+              <Textarea
+                id={`${formId}-autoGuidance`}
+                data-testid="connection-auto-guidance"
+                rows={3}
+                className="text-xs md:text-xs"
+                placeholder="e.g. Pricing and contracts always get the Strongest model. Logging meals can use Fast."
+                maxLength={AUTO_GUIDANCE_MAX_CHARS}
+                value={autoEdits.guidance ?? savedAuto?.guidance ?? ''}
+                onChange={event => setAutoEdits(edits => ({ ...edits, guidance: event.target.value }))}
+              />
             </div>
           </div>
           {!offersAutoModel({ autoModels, catalog }) && (

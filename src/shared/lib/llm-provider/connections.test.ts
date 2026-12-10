@@ -69,6 +69,7 @@ import {
   listConnectionsWithSelection,
   resolveGlobalSelection,
   connectionCatalog,
+  connectionAutoGuidance,
 } from './connections'
 import { importLlmConnections } from '../db/data-migrations/0003-import-llm-connections'
 import { runDataMigrations } from '../db/data-migrations'
@@ -1108,6 +1109,27 @@ describe('Auto as a saved selection', () => {
 
     await addClaude({ autoModels: { strongest: 'opus', fallback: 'balanced' } }, id)
     expect((await getConnection(id))!.autoModels).toBeNull()
+  })
+
+  it('keeps the person’s guidance, for those who can use the connection only', async () => {
+    const id = await addClaude({ autoModels: { guidance: 'Opus for pricing.' } })
+    expect(JSON.parse((await getConnection(id))!.autoModels!)).toEqual({ guidance: 'Opus for pricing.' })
+    expect((await info(id)).autoModels).toMatchObject({ guidance: 'Opus for pricing.' })
+    const shared = await connectionAutoGuidance(id, { userId: 'bob', admin: false }, state.settings)
+    expect(shared?.text).toBe('Opus for pricing.')
+    expect(Object.keys(shared!.models)).toEqual(['fast', 'balanced', 'strongest'])
+
+    await state.db!.insert(user).values({ id: 'alice', name: 'Alice', email: 'alice@example.com' }).run()
+    const alice = { userId: 'alice', admin: false }
+    const personal = await saveConnection({
+      name: 'Mine', provider: 'anthropic', userId: 'alice', config: { apiKeys: { anthropicApiKey: 'key' } }, autoModels: { guidance: 'Haiku for meals.' },
+    }, alice)
+    expect((await connectionAutoGuidance(personal, alice, state.settings))?.text).toBe('Haiku for meals.')
+    expect(await connectionAutoGuidance(personal, { userId: 'bob', admin: false }, state.settings)).toBeNull()
+    expect(await connectionAutoGuidance('missing', alice, state.settings)).toBeNull()
+
+    await addClaude({ autoModels: { guidance: '' } }, id)
+    expect(await connectionAutoGuidance(id, admin, state.settings)).toBeNull()
   })
 
   it('stays Auto where it is saved, and runs as the connection\'s fallback tier', async () => {
