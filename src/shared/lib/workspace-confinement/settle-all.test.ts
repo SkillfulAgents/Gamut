@@ -12,7 +12,10 @@ describe('settleAll', () => {
 
   it('fails only once everything has finished, with the first failure there was', async () => {
     let slowDone = false
-    const slow = later(60, 'slow').then(() => (slowDone = true))
+    const slow = later(60, 'slow').then((value) => {
+      slowDone = true
+      return value
+    })
     await expect(settleAll([slow, later(30, 'second', true), later(5, 'first', true)])).rejects.toThrow('first')
     expect(slowDone).toBe(true)
   })
