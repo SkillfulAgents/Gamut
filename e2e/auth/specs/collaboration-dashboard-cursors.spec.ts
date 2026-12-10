@@ -179,6 +179,30 @@ test('teammates see each other’s cursors on a shared dashboard, at the same el
     await samPage.mouse.up()
     await expect(recount).toHaveAttribute('data-clicks', '1')
 
+    // Sam and Nora call for a look at the same time, at different things: Maya gets both rings at once, and each
+    // of them gets the other's. The most rings on screen together is recorded, since a ring lasts about a second.
+    const watchRings = (watched: Page) => watched.evaluate(() => {
+      const seen = window as unknown as { __mostRings?: number }
+      seen.__mostRings = 0
+      new MutationObserver(() => {
+        seen.__mostRings = Math.max(seen.__mostRings ?? 0, document.querySelectorAll('[data-testid="dashboard-cursor-look"]').length)
+      }).observe(document.body, { childList: true, subtree: true })
+    })
+    const mostRings = (watched: Page) => watched.evaluate(() => (window as unknown as { __mostRings?: number }).__mostRings ?? 0)
+    // Sam's ring from before has played out: it would be counted, and a person's looks are sent at most once a second.
+    await expect(page.getByTestId('dashboard-cursor-look')).toHaveCount(0, { timeout: 15_000 })
+    for (const watched of [page, samPage, noraPage]) await watchRings(watched)
+    await pointAt(samPage, '[data-testid="emea-value"]', 0.5, 0.5)
+    await pointAt(noraPage, '#amer h2', 0.1, 0.5)
+    await Promise.all([samPage.mouse.down(), noraPage.mouse.down()])
+    await expect.poll(() => mostRings(page), { timeout: 15_000 }).toBe(2)
+    await expect.poll(() => mostRings(samPage), { timeout: 15_000 }).toBe(1)
+    await expect.poll(() => mostRings(noraPage), { timeout: 15_000 }).toBe(1)
+    await Promise.all([samPage.mouse.up(), noraPage.mouse.up()])
+    // Both arrows are where each of them looked.
+    await expectCursorAt(page, 'Sam', '[data-testid="emea-value"]', 0.5, 0.5)
+    await expectCursorAt(page, 'Nora', '#amer h2', 0.1, 0.5)
+
     // Sam scrolls to the bottom and points there: for Maya, who has not scrolled, he is a chip at the edge.
     await samPage.frameLocator('iframe').locator('#notes').scrollIntoViewIfNeeded()
     await pointAt(samPage, '#notes', 0.5, 0.5)

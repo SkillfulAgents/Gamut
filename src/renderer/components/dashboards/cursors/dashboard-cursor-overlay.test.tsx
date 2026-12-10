@@ -282,6 +282,35 @@ describe('DashboardCursorOverlay', () => {
     expect(onFollowed).toHaveBeenCalledOnce()
   })
 
+  it('draws a ring for each person who calls for a look at the same time, in their own color', () => {
+    const together = rosterOf([
+      event('look', 'sam', anchor('#box-2'), { color: 'tonal-blue' }),
+      event('look', 'nora', anchor('#box-2'), { color: 'tonal-pink' }),
+      event('look', 'vic', anchor('#box-6'), { color: 'tonal-green' }),
+    ])
+    const { rerender } = render(overlay(together))
+    answer()
+    const rings = screen.getAllByTestId('dashboard-cursor-look')
+    // Two on the same spot and one elsewhere: none stands in for another.
+    expect(rings.map(ring => ring.style.transform)).toEqual(['translate(250px, 50px)', 'translate(250px, 50px)', 'translate(650px, 50px)'])
+    expect(new Set(rings.map(ring => (ring.firstElementChild as HTMLElement).style.borderColor)).size).toBe(3)
+    expect(screen.getAllByTestId('dashboard-cursor')).toHaveLength(3)
+
+    // One more arrives while the first three are still playing: they are the same elements, so their animation is not restarted.
+    advance(LOOK_RING_MS / 2)
+    const later = rosterOf([event('look', 'sam', anchor('#box-4'), { color: 'tonal-blue' })], together)
+    rerender(overlay(later))
+    answer()
+    const withLater = screen.getAllByTestId('dashboard-cursor-look')
+    expect(withLater).toHaveLength(4)
+    expect(withLater.slice(0, 3)).toEqual(rings)
+
+    // The first three end; the later one is still playing.
+    advance(LOOK_RING_MS / 2)
+    rerender(overlay(later))
+    expect(screen.getAllByTestId('dashboard-cursor-look').map(ring => ring.style.transform)).toEqual(['translate(450px, 50px)'])
+  })
+
   it('draws a ring for a look, where it points, and removes it when it has played', () => {
     const resting = rosterOf([event('position', 'sam', anchor('#box-2'), { color: 'tonal-blue' })])
     const { rerender } = render(overlay(resting))

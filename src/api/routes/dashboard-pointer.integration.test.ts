@@ -203,6 +203,25 @@ describe('POST /:id/dashboards/:dashboardSlug/pointer', () => {
 })
 
 describe('GET /:id/dashboards/:dashboardSlug/live', () => {
+  it('delivers every "look here" when several people send one at the same moment', async () => {
+    const response = await live('viewer')
+    const stream = reading(response)
+    await stream.until((text) => text.includes('event: ready'))
+    // Together, not one after another: the same spot from two people, and a second tab of one of them.
+    const sent = await Promise.all([
+      post('user', { kind: 'look', tabId: 'tab-00000001', anchor }),
+      post('owner', { kind: 'look', tabId: 'tab-00000002', anchor }),
+      post('owner', { kind: 'look', tabId: 'tab-00000003', anchor: { ...anchor, selector: '#other' } }),
+    ])
+    expect(sent.map((answer) => answer.status)).toEqual([200, 200, 200])
+    const looks = pointerEvents(await stream.until((read) => pointerEvents(read).length >= 3))
+    expect(looks.map((event) => [event.kind, event.sender.id, event.tabId]).sort()).toEqual([
+      ['look', people.owner.id, 'tab-00000002'],
+      ['look', people.owner.id, 'tab-00000003'],
+      ['look', people.user.id, 'tab-00000001'],
+    ].sort())
+  })
+
   it('streams to a Viewer what the others on the dashboard post, and stops following once the client is gone', async () => {
     const subscriptions: Subscription[] = []
     const state = appState()

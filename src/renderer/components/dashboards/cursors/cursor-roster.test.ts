@@ -134,6 +134,23 @@ describe('cursor roster', () => {
     expect(flooded.cursors.has('priya:priya-tab-01')).toBe(true)
   })
 
+  it('keeps a ring per person when several call for a look at once, each ending on its own time', () => {
+    const nora = { id: 'nora', name: 'Nora Patel', avatarColor: 'tonal-pink' as const }
+    const noraLooks = (anchor: DashboardPointerAnchor): DashboardPointerEvent => ({ kind: 'look', sender: nora, tabId: 'nora-tab-0001', anchor })
+    // The same instant, and the same element: neither replaces the other.
+    const roster = fold([[1_000, look(at(0.2))], [1_000, noraLooks(at(0.2))], [1_400, look(at(0.8, '#table'))]])
+    expect(looksToDraw(roster, 1_500).map(ring => [ring.sender.id, ring.anchor.selector, ring.at])).toEqual([
+      ['sam', '#chart', 1_000], ['nora', '#chart', 1_000], ['sam', '#table', 1_400],
+    ])
+    expect(new Set(looksToDraw(roster, 1_500).map(ring => ring.id)).size).toBe(3)
+    // Each person's arrow is where they last looked.
+    expect(cursorsToDraw(roster, 1_500).map(cursor => [cursor.sender.id, cursor.anchor.selector]).sort()).toEqual([['nora', '#chart'], ['sam', '#table']])
+    // The first two end together; the later one plays out.
+    expect(looksToDraw(roster, 1_000 + LOOK_RING_MS).map(ring => ring.anchor.selector)).toEqual(['#table'])
+    expect(nextRosterChangeAt(roster, 1_000 + LOOK_RING_MS)).toBe(1_400 + LOOK_RING_MS)
+    expect(looksToDraw(roster, 1_400 + LOOK_RING_MS)).toEqual([])
+  })
+
   it('makes a short-lived ring for a look, which also places the cursor and counts as an arrival', () => {
     const idle = fold([[0, position(at(0.1))]])
     const roster = fold([[15_000, look(at(0.6))]], idle)
