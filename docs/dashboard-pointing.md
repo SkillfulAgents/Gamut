@@ -190,7 +190,8 @@ Rules that are easy to break:
   stream is open and the page is not asked for the pointer. It is looser than it should be: it
   becomes "presence shows someone else on this dashboard" when presence has merged.
 - **Outside sign-in** there is nobody to show a cursor to: a report is accepted and dropped, and
-  the stream answers 204. The desktop app has accounts only on a cloud workspace.
+  the stream answers 204. The desktop app has accounts only on a cloud workspace; two people's
+  cursors there are checked by `e2e/live/cloud-electron/` (C7 to C9).
 
 What is drawn, and for how long: the arrow glides to each new position (120 ms); the person's
 first name is up for 3 seconds from when the arrow is drawn for an arrival (a first position, a

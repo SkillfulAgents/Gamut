@@ -13,7 +13,7 @@ to a base URL that already has a path. See `docs/cloud-workspace.md`.
 
 ## Two ways to run it
 
-The same 28 checks, the same harness, the same real desktop app — differing only
+The same checks, the same harness, the same real desktop app — differing only
 in what sits on the other end.
 
 | | `ci.mjs` | `run.mjs` |
@@ -64,7 +64,7 @@ build serves both).
    node e2e/live/cloud-electron/run.mjs
    ```
 
-Expect **28 checks passed**. When one fails it prints what was on screen at the
+Expect **30 checks passed** from `ci.mjs` (27 from `run.mjs` against a stack with no second member: the three shared-cursor checks need `LIVE_TEAMMATE_PLATFORM_TOKEN`, which the stub provides). When one fails it prints what was on screen at the
 time; for anything deeper, `node e2e/live/cloud-electron/inspect.mjs` replays a
 switch with every request, response, page error and navigation logged.
 
@@ -74,7 +74,7 @@ switch with every request, response, page error and navigation logged.
 | --- | --- |
 | `stack.mjs` | Where the three nodes live; every value overridable from the environment |
 | `harness.mjs` | Launching Electron with a debugging port, seeding its data dir, attaching over CDP |
-| `run.mjs` | The 28 checks, in six groups — shared by both entry points |
+| `run.mjs` | The checks, in six groups plus shared cursors on a cloud dashboard — shared by both entry points |
 | `ci.mjs` | Raises a stubbed platform + a real deployment, then runs `run.mjs` against them |
 | `stub-platform.mjs` | Discovery and grant minting, with a real RS256 keypair and JWKS |
 | `inspect.mjs` | A switch, narrated — for when a check fails and you need to know why |
