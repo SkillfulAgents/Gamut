@@ -9,6 +9,7 @@ import {
   type DashboardLocateItem,
 } from '@shared/lib/dashboard-inspect-schema'
 import {
+  DASHBOARD_POINTER_ALONE_INTERVAL_MS,
   DASHBOARD_POINTER_BACKOFF_MS,
   DASHBOARD_POINTER_EXPIRY_MS,
   DASHBOARD_POINTER_LOOK_INTERVAL_MS,
@@ -111,6 +112,19 @@ const positionFrom = (tabId: string, over: { selector?: string } = {}): Dashboar
   kind: 'position', sender: { id: 'sam', name: 'Sam Rivera', avatarColor: 'tonal-green' }, tabId, anchor: { selector: over.selector ?? '#card', fx: 0.5, fy: 0.5, route: '/q3' },
 })
 const LEFT = { kind: 'position', tabId: POINTER_TAB_ID, anchor: null }
+/** What a tab with no pointer on the dashboard says: "here, no cursor". The same words as "left". */
+const NO_CURSOR = LEFT
+/**
+ * A teammate's tab is heard on the stream (it has the dashboard open, with no
+ * pointer on it), so this tab is not alone and sends at the usual pace. What
+ * this tab posted in answer is forgotten: the tests that use this are about
+ * what comes after.
+ */
+async function withTeammate() {
+  FakeEventSource.opened[0].emit({ ...positionFrom('sam-tab-0001'), anchor: null })
+  await settle()
+  mocks.apiFetch.mockClear()
+}
 
 beforeEach(() => {
   vi.useFakeTimers({ now: START })
@@ -209,6 +223,7 @@ describe('useDashboardCursors', () => {
 
   it('posts where the page says this tab\'s pointer is, on the dashboard\'s own route', async () => {
     renderCursors()
+    await withTeammate()
     pagePointer('#card')
     expect(reports()).toEqual([{
       path: '/api/agents/agent%20one/dashboards/sales/pointer',
@@ -244,6 +259,7 @@ describe('useDashboardCursors', () => {
 
   it('says the pointer left when the frame loads another document or is on its way to one', async () => {
     const { rerender } = renderCursors()
+    await withTeammate()
     pagePointer('#card')
     await settle()
     // The old page cannot say its pointer is gone, and the new one says nothing until the pointer moves.
@@ -258,6 +274,70 @@ describe('useDashboardCursors', () => {
     await settle()
     rerender({ frameLoads: 3, frameReady: true, active: true })
     expect(reports().map(report => report.body.anchor === null)).toEqual([false, true, false, true])
+  })
+
+  it('reports a moving pointer only every few seconds while no teammate has been heard on the dashboard', async () => {
+    renderCursors()
+    pagePointer('#card', 0.1)
+    await settle()
+    pagePointer('#card', 0.2)
+    await settle()
+    pagePointer('#card', 0.3)
+    await act(async () => { await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_ALONE_INTERVAL_MS - DASHBOARD_POINTER_SEND_INTERVAL_MS * 2 - 1) })
+    expect(reports().map(report => (report.body.anchor as { fx: number }).fx)).toEqual([0.1])
+    // The last move is the one sent.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(reports().map(report => (report.body.anchor as { fx: number }).fx)).toEqual([0.1, 0.3])
+  })
+
+  it('says it is here once its stream is open, with no cursor if its pointer is elsewhere', async () => {
+    renderCursors()
+    expect(mocks.apiFetch).not.toHaveBeenCalled()
+    // Only then: the others answer, and the answer has to be heard.
+    FakeEventSource.opened[0].ready()
+    expect(reports().map(report => report.body)).toEqual([NO_CURSOR])
+    await settle()
+
+    // After a reconnect it says where its pointer is.
+    pagePointer('#card')
+    await settle()
+    FakeEventSource.opened[0].ready()
+    await settle()
+    expect(reports().map(report => report.body.anchor === null)).toEqual([true, false, false])
+  })
+
+  it('answers a teammate heard for the first time, and from then on sends at the usual pace', async () => {
+    renderCursors()
+    const [source] = FakeEventSource.opened
+    pagePointer('#card', 0.1)
+    await settle()
+    // This tab's own echo is not a teammate: nothing is answered, and the pace stays slow.
+    source.emit(positionFrom(POINTER_TAB_ID))
+    await settle()
+    pagePointer('#card', 0.2)
+    await settle()
+    expect(reports()).toHaveLength(1)
+
+    // Sam's tab says it is there. The move that was waiting goes at once, and tells Sam where this pointer is.
+    source.emit({ ...positionFrom('sam-tab-0001'), anchor: null })
+    expect(reports().map(report => (report.body.anchor as { fx: number }).fx)).toEqual([0.1, 0.2])
+    await settle()
+    pagePointer('#card', 0.3)
+    await settle()
+    pagePointer('#card', 0.4)
+    expect(reports().map(report => (report.body.anchor as { fx: number }).fx)).toEqual([0.1, 0.2, 0.3, 0.4])
+
+    // Heard again, Sam is not answered again.
+    await settle()
+    source.emit(positionFrom('sam-tab-0001'))
+    await settle()
+    expect(reports()).toHaveLength(4)
+  })
+
+  it('answers a teammate with "no cursor" when its own pointer is not on the dashboard', async () => {
+    renderCursors()
+    FakeEventSource.opened[0].emit(positionFrom('sam-tab-0001'))
+    expect(reports().map(report => report.body)).toEqual([NO_CURSOR])
   })
 
   it('says the pointer left when the view goes, in a request that outlives it', () => {

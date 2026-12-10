@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  DASHBOARD_POINTER_ALONE_INTERVAL_MS,
+  DASHBOARD_POINTER_EXPIRY_MS,
   DASHBOARD_POINTER_KEEPALIVE_MS,
   DASHBOARD_POINTER_LOOK_INTERVAL_MS,
   DASHBOARD_POINTER_SEND_INTERVAL_MS,
@@ -25,7 +27,19 @@ function recordingPost() {
     await vi.advanceTimersByTimeAsync(0)
   }
   const positions = () => sent.filter(entry => entry.report.kind === 'position').map(entry => entry.report.anchor?.fx ?? null)
-  return { post, sent, answer, positions }
+  /**
+   * A sender that has heard a teammate, and answered them, so it sends at the
+   * usual pace: what most rules here are about. What it sent to get there is
+   * not kept.
+   */
+  const accompanied = async () => {
+    const sender = createDashboardPointerSender(post, TAB)
+    sender.heardTeammate('sam:sam-tab-0001')
+    await answer()
+    sent.length = 0
+    return sender
+  }
+  return { post, sent, answer, positions, accompanied }
 }
 
 describe('dashboard pointer sender', () => {
@@ -39,8 +53,8 @@ describe('dashboard pointer sender', () => {
   })
 
   it('sends one request at a time and at most one per interval, the latest position winning', async () => {
-    const { post, answer, positions } = recordingPost()
-    const sender = createDashboardPointerSender(post, TAB)
+    const { answer, positions, accompanied } = recordingPost()
+    const sender = await accompanied()
     sender.position(at(0.1))
     sender.position(at(0.2))
     sender.position(at(0.3))
@@ -60,8 +74,8 @@ describe('dashboard pointer sender', () => {
   })
 
   it('says nothing when the pointer is where the others already have it', async () => {
-    const { post, answer, positions } = recordingPost()
-    const sender = createDashboardPointerSender(post, TAB)
+    const { answer, positions, accompanied } = recordingPost()
+    const sender = await accompanied()
     sender.position(at(0.1))
     await answer()
     await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS)
@@ -69,9 +83,9 @@ describe('dashboard pointer sender', () => {
     expect(positions()).toEqual([0.1])
   })
 
-  it('repeats a resting position as a keepalive, and stops once the pointer left', async () => {
-    const { post, answer, positions } = recordingPost()
-    const sender = createDashboardPointerSender(post, TAB)
+  it('repeats a resting position as a keepalive, and "no cursor" once the pointer left', async () => {
+    const { answer, positions, accompanied } = recordingPost()
+    const sender = await accompanied()
     sender.position(at(0.1))
     await answer()
     await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_KEEPALIVE_MS)
@@ -84,13 +98,19 @@ describe('dashboard pointer sender', () => {
     sender.leave()
     expect(positions()).toEqual([0.1, 0.1, 0.1, null])
     await answer()
-    await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_KEEPALIVE_MS * 3)
+    // Still here, with no pointer on the dashboard: said at the same pace, so the others know someone can see theirs.
+    await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_KEEPALIVE_MS - 1)
     expect(positions()).toEqual([0.1, 0.1, 0.1, null])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(positions()).toEqual([0.1, 0.1, 0.1, null, null])
+    await answer()
+    await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_KEEPALIVE_MS)
+    expect(positions()).toEqual([0.1, 0.1, 0.1, null, null, null])
   })
 
   it('says "left" once, and only after a position', async () => {
-    const { post, answer, positions } = recordingPost()
-    const sender = createDashboardPointerSender(post, TAB)
+    const { answer, positions, accompanied } = recordingPost()
+    const sender = await accompanied()
     sender.leave()
     expect(positions()).toEqual([])
     sender.position(at(0.1))
@@ -101,8 +121,8 @@ describe('dashboard pointer sender', () => {
   })
 
   it('holds "left" behind a position still in flight, so it cannot land first', async () => {
-    const { post, answer, positions } = recordingPost()
-    const sender = createDashboardPointerSender(post, TAB)
+    const { answer, positions, accompanied } = recordingPost()
+    const sender = await accompanied()
     sender.position(at(0.1))
     sender.leave()
     expect(positions()).toEqual([0.1])
@@ -112,8 +132,8 @@ describe('dashboard pointer sender', () => {
   })
 
   it('holds a position behind a "left" still in flight, so the pointer coming straight back is not undone by it', async () => {
-    const { post, sent, answer, positions } = recordingPost()
-    const sender = createDashboardPointerSender(post, TAB)
+    const { sent, answer, positions, accompanied } = recordingPost()
+    const sender = await accompanied()
     sender.position(at(0.1))
     await answer()
     // The frame reloads ("left"), and the new page says where the pointer is before that has answered.
@@ -127,8 +147,8 @@ describe('dashboard pointer sender', () => {
   })
 
   it('says the spot of a refused look again after the quiet: the others got neither the ring nor the spot', async () => {
-    const { post, sent, answer, positions } = recordingPost()
-    const sender = createDashboardPointerSender(post, TAB)
+    const { sent, answer, positions, accompanied } = recordingPost()
+    const sender = await accompanied()
     expect(sender.look(at(0.7))).toBe(true)
     await answer(3_000)
     await vi.advanceTimersByTimeAsync(2_999)
@@ -155,8 +175,8 @@ describe('dashboard pointer sender', () => {
   })
 
   it('sends a look at most once an interval, and says whether it sent it', async () => {
-    const { post, sent } = recordingPost()
-    const sender = createDashboardPointerSender(post, TAB)
+    const { sent, accompanied } = recordingPost()
+    const sender = await accompanied()
     expect(sender.look(at(0.1))).toBe(true)
     expect(sender.look(at(0.2))).toBe(false)
     await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_LOOK_INTERVAL_MS - 1)
@@ -167,8 +187,8 @@ describe('dashboard pointer sender', () => {
   })
 
   it('goes quiet for as long as a refused report asks, then says again what was not heard', async () => {
-    const { post, answer, sent, positions } = recordingPost()
-    const sender = createDashboardPointerSender(post, TAB)
+    const { answer, sent, positions, accompanied } = recordingPost()
+    const sender = await accompanied()
     sender.position(at(0.1))
     await answer(5_000)
     // Neither a move nor a look is sent meanwhile.
@@ -183,8 +203,8 @@ describe('dashboard pointer sender', () => {
   })
 
   it('says a refused position again after the quiet even though the pointer has not moved', async () => {
-    const { post, answer, positions } = recordingPost()
-    const sender = createDashboardPointerSender(post, TAB)
+    const { answer, positions, accompanied } = recordingPost()
+    const sender = await accompanied()
     sender.position(at(0.1))
     await answer(5_000)
     await vi.advanceTimersByTimeAsync(5_000)
@@ -197,8 +217,8 @@ describe('dashboard pointer sender', () => {
   })
 
   it('still says "left" during the quiet: a cursor nobody can update must not stay', async () => {
-    const { post, answer, positions } = recordingPost()
-    const sender = createDashboardPointerSender(post, TAB)
+    const { answer, positions, accompanied } = recordingPost()
+    const sender = await accompanied()
     sender.position(at(0.1))
     await answer(5_000)
     sender.leave()
@@ -210,8 +230,8 @@ describe('dashboard pointer sender', () => {
   })
 
   it('takes an answer with no number as sent, whatever else it is', async () => {
-    const { post, answer, positions } = recordingPost()
-    const sender = createDashboardPointerSender(post, TAB)
+    const { answer, positions, accompanied } = recordingPost()
+    const sender = await accompanied()
     sender.position(at(0.1))
     await answer(0)
     await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS)
@@ -219,9 +239,149 @@ describe('dashboard pointer sender', () => {
     expect(positions()).toEqual([0.1, 0.2])
   })
 
+  describe('alone on the dashboard', () => {
+    it('reports a moving pointer only every few seconds while it has heard no teammate, and always the last move', async () => {
+      const { post, answer, positions } = recordingPost()
+      const sender = createDashboardPointerSender(post, TAB)
+      sender.position(at(0.1))
+      await answer()
+      sender.position(at(0.2))
+      sender.position(at(0.3))
+      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_ALONE_INTERVAL_MS - 1)
+      expect(positions()).toEqual([0.1])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(positions()).toEqual([0.1, 0.3])
+    })
+
+    it('still says "left" and a look at once: neither is a stream of requests', async () => {
+      const { post, answer, sent } = recordingPost()
+      const sender = createDashboardPointerSender(post, TAB)
+      sender.position(at(0.1))
+      await answer()
+      expect(sender.look(at(0.2))).toBe(true)
+      sender.leave()
+      expect(sent.map(entry => [entry.report.kind, entry.report.anchor?.fx ?? null])).toEqual([['position', 0.1], ['look', 0.2], ['position', null]])
+    })
+
+    it('sends at the usual pace from the moment a teammate is heard, a move that was waiting included', async () => {
+      const { post, answer, positions } = recordingPost()
+      const sender = createDashboardPointerSender(post, TAB)
+      sender.position(at(0.1))
+      await answer()
+      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS)
+      sender.position(at(0.2))
+      expect(positions()).toEqual([0.1])
+
+      sender.heardTeammate('sam:sam-tab-0001')
+      // The waiting move goes at once, and is what the newcomer is told: nothing is said twice.
+      expect(positions()).toEqual([0.1, 0.2])
+      await answer()
+      sender.position(at(0.3))
+      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS)
+      expect(positions()).toEqual([0.1, 0.2, 0.3])
+    })
+
+    it('is alone again once no teammate has been heard for as long as a cursor lasts', async () => {
+      const { answer, positions, accompanied } = recordingPost()
+      const sender = await accompanied()
+      // Their keepalives keep this tab company for as long as they come.
+      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_EXPIRY_MS - 1)
+      sender.heardTeammate('sam:sam-tab-0001')
+      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_EXPIRY_MS / 2)
+      await answer()
+      const before = positions().length
+      sender.position(at(0.1))
+      await answer()
+      sender.position(at(0.2))
+      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS)
+      expect(positions().slice(before)).toEqual([0.1, 0.2])
+
+      await answer()
+      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_EXPIRY_MS)
+      await answer()
+      const alone = positions().length
+      sender.position(at(0.3))
+      await answer()
+      sender.position(at(0.4))
+      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS)
+      expect(positions().slice(alone)).toEqual([0.3])
+      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_ALONE_INTERVAL_MS)
+      expect(positions().slice(alone)).toEqual([0.3, 0.4])
+    })
+
+    it('says hello with what the others last heard: "no cursor" when there is none', async () => {
+      const { post, answer, positions } = recordingPost()
+      const sender = createDashboardPointerSender(post, TAB)
+      sender.hello()
+      expect(positions()).toEqual([null])
+      await answer()
+      sender.position(at(0.1))
+      await answer()
+      // A repeat keeps to the usual pace, alone or not: it is one request.
+      sender.hello()
+      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS)
+      expect(positions()).toEqual([null, 0.1, 0.1])
+    })
+
+    it('answers a teammate heard for the first time, once, and again only after they had gone', async () => {
+      const { post, answer, positions } = recordingPost()
+      const sender = createDashboardPointerSender(post, TAB)
+      sender.position(at(0.1))
+      await answer()
+      /** Long enough for a repeat to take its turn, far too short for a keepalive. */
+      const settle = async () => { await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS); await answer() }
+      sender.heardTeammate('sam:sam-tab-0001')
+      await settle()
+      expect(positions()).toEqual([0.1, 0.1])
+      sender.heardTeammate('sam:sam-tab-0001')
+      sender.heardTeammate('sam:sam-tab-0001')
+      await settle()
+      expect(positions()).toEqual([0.1, 0.1])
+      // Someone else is new, and is told too.
+      sender.heardTeammate('nora:nora-tab-0001')
+      await settle()
+      expect(positions()).toEqual([0.1, 0.1, 0.1])
+
+      // Sam went quiet for longer than a cursor lasts (Nora did not): hearing him again is a first time.
+      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_EXPIRY_MS - 1)
+      sender.heardTeammate('nora:nora-tab-0001')
+      await vi.advanceTimersByTimeAsync(1)
+      await answer()
+      const before = positions().length
+      sender.heardTeammate('sam:sam-tab-0001')
+      await settle()
+      expect(positions().slice(before)).toEqual([0.1])
+    })
+
+    it('two tabs that hear each other say so once each, and then stop', async () => {
+      const a = recordingPost()
+      const b = recordingPost()
+      const first = createDashboardPointerSender(a.post, 'tab-a-0001')
+      const second = createDashboardPointerSender(b.post, 'tab-b-0001')
+      /** What each has posted reaches the other's stream. */
+      const deliver = async () => {
+        let delivered = 0
+        for (const [from, to, key] of [[a, second, 'u1:tab-a-0001'], [b, first, 'u2:tab-b-0001']] as const) {
+          from.sent.splice(0).forEach(() => { to.heardTeammate(key); delivered++ })
+          await from.answer()
+        }
+        // A repeat takes its turn at the usual pace.
+        await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS)
+        return delivered
+      }
+      second.position(at(0.5))
+      await b.answer()
+      b.sent.length = 0
+
+      first.hello()
+      // A's hello, B's answer, A's answer to B (first heard), and then nothing more.
+      expect([await deliver(), await deliver(), await deliver(), await deliver()]).toEqual([1, 1, 1, 0])
+    })
+  })
+
   it('sends nothing once disposed', async () => {
-    const { post, answer, sent } = recordingPost()
-    const sender = createDashboardPointerSender(post, TAB)
+    const { answer, sent, accompanied } = recordingPost()
+    const sender = await accompanied()
     sender.position(at(0.1))
     await answer()
     sender.dispose()
