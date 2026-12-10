@@ -33,6 +33,7 @@ import { useIsReadAloudAvailable, useIsBeingRead, useSpokenWordHighlight } from 
 import { useIsTtsConfigured } from '@renderer/hooks/use-voice-input'
 import { ReadAloudControls } from './read-aloud-controls'
 import { UserAvatar } from '@renderer/components/ui/user-avatar'
+import { SENDER_AVATAR_GAP, SENDER_AVATAR_SIZE, SENDER_NAME_INSET, SENT_MESSAGE_BUBBLE_CLASS } from './sent-message-shape'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
 import { formatCompactDistance } from '@renderer/components/connections/utils'
 import { useMinuteClock } from '@renderer/hooks/use-minute-clock'
@@ -172,12 +173,6 @@ function SentAgo({ date }: { date: Date | string }) {
     </time>
   )
 }
-
-/** The sender's avatar beside their message, sized and spaced as in the iOS app. */
-const SENDER_AVATAR_SIZE = 28
-const SENDER_AVATAR_GAP = 8
-/** The name over the bubble stops short of the avatar and the bubble's rounded corner. */
-const SENDER_NAME_INSET = SENDER_AVATAR_SIZE + SENDER_AVATAR_GAP + 14
 
 /**
  * iMessage-style, as the iOS app draws a shared agent's messages: the bubble
@@ -417,7 +412,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
                   // The mention color, for the message a mention click landed on.
                   highlighted && 'ring-2 ring-violet-500 ring-offset-2 ring-offset-background',
                   !isAssistant && 'overflow-hidden',
-                  isUser && 'px-4 py-2 bg-zinc-100 dark:bg-zinc-800/70',
+                  isUser && SENT_MESSAGE_BUBBLE_CLASS,
                   // Relative for the read-aloud controls, which overlay the
                   // gap under the bubble rather than adding a row to it.
                   isAssistant && 'relative py-1'
