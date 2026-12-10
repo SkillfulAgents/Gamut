@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { checkBrowserLoss, LOSS_RECHECK_DELAYS_MS, type LossCheck, type WatchedBrowserKind } from './browser-loss-check'
+import { attachToOpenBrowser, checkBrowserLoss, LOSS_RECHECK_DELAYS_MS, type LossCheck, type WatchedBrowserKind } from './browser-loss-check'
 
 /** A check whose browser answers as scripted: each look's reconnect and verdict in turn. */
 function scripted(kind: WatchedBrowserKind, looks: Array<{ reconnects?: boolean; verdict?: 'gone' | 'alive' | 'unknown' }>, overrides: Partial<LossCheck> = {}) {
@@ -72,5 +72,49 @@ describe('checkBrowserLoss', () => {
     })
     expect(await checkBrowserLoss(check)).toBe('stale')
     expect(check.close).not.toHaveBeenCalled()
+  })
+})
+
+describe('attachToOpenBrowser', () => {
+  /** Steps that record their order; each attach answers as scripted. */
+  function steps(attaches: Array<'ok' | Error>, gone: boolean) {
+    const order: string[] = []
+    let attach = -1
+    return {
+      order,
+      attach: vi.fn(async () => {
+        attach++
+        order.push('attach')
+        const answer = attaches[attach]
+        if (answer instanceof Error) throw answer
+        return `session-${attach}`
+      }),
+      settleLoss: vi.fn(async () => { order.push('settle'); return gone }),
+      launch: vi.fn(async () => { order.push('launch') }),
+    }
+  }
+
+  it('attaches to the open browser without checking it when the attach works', async () => {
+    const s = steps(['ok'], false)
+    expect(await attachToOpenBrowser(s)).toBe('session-0')
+    expect(s.order).toEqual(['attach'])
+  })
+
+  it('keeps a browser that still answers, and fails with the attach error', async () => {
+    const s = steps([new Error('CDP connection failed')], false)
+    await expect(attachToOpenBrowser(s)).rejects.toThrow('CDP connection failed')
+    expect(s.order).toEqual(['attach', 'settle'])
+  })
+
+  it('replaces a browser that went without the watch seeing it, then attaches to the new one', async () => {
+    const s = steps([new Error('CDP WebSocket connect failed: HTTP error: 410 Gone'), 'ok'], true)
+    expect(await attachToOpenBrowser(s)).toBe('session-1')
+    expect(s.order).toEqual(['attach', 'settle', 'launch', 'attach'])
+  })
+
+  it('replaces the browser only once: an attach to the new one that fails is the error', async () => {
+    const s = steps([new Error('410 Gone'), new Error('new browser failed')], true)
+    await expect(attachToOpenBrowser(s)).rejects.toThrow('new browser failed')
+    expect(s.order).toEqual(['attach', 'settle', 'launch', 'attach'])
   })
 })
