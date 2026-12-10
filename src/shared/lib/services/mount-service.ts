@@ -189,7 +189,7 @@ export async function resolveVolume(slug: string, mountId: string) {
   const row = await mountById(slug, mountId)
   if (!row) return null
   const ops = instantiateVolume(row, slug)
-  return ops && { ops, readOnly: row.readOnly }
+  return ops && { ops, readOnly: row.readOnly, volumeId: row.volumeId }
 }
 
 /** A person following a mount path needs direct access to the drive it resolves to. */
@@ -236,11 +236,14 @@ export async function listVolumes(slug: string, beforeRead?: () => void): Promis
     volumes: judged.flatMap(({ row, reason }) => {
       if (reason !== null) return []
       const driver = instantiateVolume(row)
+      const driveNote = driver?.driveNote
       return [{ volumeId: row.id, name: row.name, volumeName: row.volumeName, cacheMode: driver?.cacheMode ?? 'local',
         ...(driver?.caseInsensitive ? { caseInsensitive: true } : {}),
         ...(driver?.ignoreSize ? { ignoreSize: true } : {}),
         ...(driver?.dirCacheSeconds ? { dirCacheSeconds: driver.dirCacheSeconds } : {}),
-        ...(row.readOnly || driver?.readOnly ? { readOnly: true } : driver?.agentNote && driver.sourceLabel ? { sourceLabel: driver.sourceLabel, agentNote: driver.agentNote } : {}) }]
+        ...(driver?.git ? { git: driver.git } : {}),
+        ...(row.readOnly || driver?.readOnly ? { readOnly: true, ...(driveNote ? { agentNote: driveNote } : {}) }
+          : driver?.agentNote && driver.sourceLabel ? { sourceLabel: driver.sourceLabel, agentNote: [driver.agentNote, driveNote].filter(Boolean).join(' ') } : {}) }]
     }),
     notMounted: judged.flatMap(({ row, reason }) => reason === null ? [] : [{ name: row.name, reason, driveId: row.volumeId }]),
   }

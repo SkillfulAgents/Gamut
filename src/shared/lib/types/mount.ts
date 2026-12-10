@@ -100,9 +100,11 @@ export interface ContainerVolume {
   dirCacheSeconds?: number
   /** Older hosts omit this, and the volume mounts read and write. */
   readOnly?: boolean
+  /** Set for a GitHub drive the container holds as a git clone: the branch, and the folder it shows ('' for the whole repository). */
+  git?: { branch: string; path: string }
   /** Where a drive with an agent note lives. Read-only drives omit it. */
   sourceLabel?: string
-  /** The drive type's agent note. Read-only drives omit it. */
+  /** The drive type's agent note, then any note about this one drive. A read-only drive sends only the latter. */
   agentNote?: string
 }
 
@@ -112,6 +114,8 @@ export type NotMountedReason =
   | `preparing: ${string}`
   | 'not found'
   | 'not accessible'
+  /** A GitHub drive whose repository does not have Gamut's GitHub app. */
+  | 'github app not installed'
   /** A local drive whose folder the App Sandbox can no longer open. */
   | 'pick the folder again'
   | 'unreadable'

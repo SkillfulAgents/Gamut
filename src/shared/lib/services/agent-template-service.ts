@@ -124,6 +124,7 @@ const FULL_EXPORT_EXCLUDE = new Set([
   'node_modules',
   '__pycache__',
   '.browser-profile',
+  '.drives',
 ])
 
 /** Top-level directories excluded from templates entirely */
@@ -131,6 +132,7 @@ const TEMPLATE_EXCLUDE_TOP_DIRS = new Set([
   'uploads',
   'downloads',
   '.browser-profile',
+  '.drives',
 ])
 
 /**

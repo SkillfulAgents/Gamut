@@ -1,4 +1,5 @@
 import type { NotMountedReason, StoredVolume, VolumeSummary, VolumeSummaryWithHealth } from '@shared/lib/types/mount'
+import { GithubAppNotInstalledError } from './github-drive-token'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { VolumePreparingError } from './volume-error'
 import { instantiateVolume } from './volume-factory'
@@ -8,11 +9,12 @@ import { globalFeed } from '@shared/lib/notifications/global-feed'
 
 export function volumeSummary(row: StoredVolume): VolumeSummary {
   const volume = instantiateVolume(row)
+  const attention = volume?.attention
   return {
     id: row.id, name: row.name, type: row.type, hostPath: volume?.hostPath ?? null,
     ...(volume?.sourceLabel ? { sourceLabel: volume.sourceLabel } : {}),
     ...(volume?.readOnly ? { sourceReadOnly: true } : {}),
-    ...(volume?.attention ? { attention: volume.attention } : {}),
+    ...(attention ? { attention } : {}),
   }
 }
 
@@ -47,6 +49,7 @@ async function currentProblem(row: StoredVolume, agentSlug?: string): Promise<No
     if (error instanceof VolumePreparingError) return error.reason ? `preparing: ${error.reason}` : 'preparing'
     if (error instanceof WorkspaceFileError && error.code === 'not-found') return 'not found'
     if (error instanceof WorkspaceFileError && error.code === 'not-accessible') return 'not accessible'
+    if (error instanceof GithubAppNotInstalledError) return 'github app not installed'
     return 'unreadable'
   }
 }

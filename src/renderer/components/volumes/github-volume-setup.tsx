@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useConnectedAccountsByToolkit } from '@renderer/hooks/use-connected-accounts'
 import { ServiceIcon } from '@renderer/components/ui/service-icon'
-import { githubVolumeConfigSchema, type GithubVolumeConfig } from '@shared/lib/volumes/github-schema'
+import { GITHUB_APP_INSTALL_URL, githubVolumeConfigSchema, type GithubVolumeConfig } from '@shared/lib/volumes/github-schema'
 import { VolumeAccountStep, VolumeRemoteDetailsStep } from './volume-account-step'
 import { VolumeFolderPicker, type VolumeFolderSource } from './volume-folder-picker'
 import { VolumeSetupHeader } from './volume-setup-layout'
@@ -67,7 +67,7 @@ function GithubVolumeSetup({ initialDetails, onSubmit, onBack, onCancel, isSavin
           setDetails(current => !current.name || current.name === previousName ? { ...current, name: path.split('/').at(-1) || repo } : current)
           clearError()
         }} />
-      <p className="text-xs text-muted-foreground">Agents commit their changes straight to this branch, and changes on GitHub appear within 30 seconds. To keep an agent from writing, set the drive to read only on its card.</p>
+      <p className="text-xs text-muted-foreground">Agents commit and push their changes straight to this branch, and pull changes made on GitHub. To keep an agent from writing, set the drive to read only on its card. Agents reach the repository through Gamut&apos;s GitHub app, so <a href={GITHUB_APP_INSTALL_URL} target="_blank" rel="noopener noreferrer" className="underline hover:text-foreground">install it</a> on the repository first.</p>
     </VolumeRemoteDetailsStep>}
   </>
 }

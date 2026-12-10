@@ -11,6 +11,7 @@ export const volumesEnvSchema = z.array(z.object({
   ignoreSize: z.boolean().optional(),
   dirCacheSeconds: z.number().int().positive().optional(),
   readOnly: z.boolean().optional(),
+  git: z.object({ branch: z.string().min(1), path: z.string() }).optional(),
   sourceLabel: z.string().optional(),
   agentNote: z.string().optional(),
 }));

@@ -11,6 +11,8 @@ export const githubVolumeConfigSchema = z.object({
   branch: branchSchema, path: githubPathSchema,
 }).strict()
 export type GithubVolumeConfig = z.infer<typeof githubVolumeConfigSchema>
+/** Where a person installs Gamut's GitHub app, which a drive's repository needs. */
+export const GITHUB_APP_INSTALL_URL = 'https://github.com/apps/gamut/installations/new'
 export const githubBrowseSchema = z.object({
   accountId: z.string().min(1), repoId: z.coerce.number().int().positive().optional(),
   branch: branchSchema.optional(), path: githubPathSchema.optional(),

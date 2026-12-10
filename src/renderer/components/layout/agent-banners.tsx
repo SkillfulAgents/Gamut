@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
-import { Loader2, AlertCircle, AlertTriangle, RefreshCw, X } from 'lucide-react'
+import { Loader2, AlertCircle, AlertTriangle, RefreshCw, X, ExternalLink } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import { useUser } from '@renderer/context/user-context'
 import { useAgent, type useStartAgent } from '@renderer/hooks/use-agents'
 import { useRestartAgent } from '@renderer/hooks/use-mounts'
 import { useRuntimeStatus } from '@renderer/hooks/use-runtime-status'
 import { driveProblemLine } from './drive-problem-line'
+import { GITHUB_APP_INSTALL_URL } from '@shared/lib/volumes/github-schema'
+import { openExternalUrl } from '@renderer/lib/open-external'
 
 interface AgentBannersProps {
   slug: string
@@ -34,6 +36,7 @@ export function AgentBanners({ slug, startAgent }: AgentBannersProps) {
   const [dismissedDrives, setDismissedDrives] = useState<string | null>(null)
   if (!missingDrives.length && dismissedDrives !== null) setDismissedDrives(null)
   const canRestart = canUseAgent(slug) && driveLines.some((line) => line.restart)
+  const needsGithubApp = missingDrives.some((drive) => drive.reason === 'github app not installed')
   const { data: runtimeStatus } = useRuntimeStatus()
   const readiness = runtimeStatus?.runtimeReadiness
   const progress = readiness?.pullProgress
@@ -108,6 +111,17 @@ export function AgentBanners({ slug, startAgent }: AgentBannersProps) {
             <span className="flex-1">
               {[...new Set(driveLines.map((line) => line.text))].join(' ')}
             </span>
+            {needsGithubApp && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-6 text-yellow-700 dark:text-yellow-400 hover:bg-yellow-500/20 hover:text-yellow-800 dark:hover:text-yellow-300"
+                onClick={() => void openExternalUrl(GITHUB_APP_INSTALL_URL)}
+              >
+                <ExternalLink />
+                Install app
+              </Button>
+            )}
             {canRestart && (
               <Button
                 size="sm"

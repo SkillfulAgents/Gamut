@@ -12,6 +12,8 @@ export function driveProblemLine({ name, reason }: NotMountedVolume): { text: st
       return { text: `${name} didn't mount. Restart to try again.`, restart: true }
     case 'not accessible':
       return { text: `Drive "${name}" isn't mounted because access was denied. Reconnect its account or share its folder again.`, restart: false }
+    case 'github app not installed':
+      return { text: `Install Gamut's GitHub app on ${name}'s repository to mount it.`, restart: true }
     case 'not found':
       return { text: `${name}'s folder no longer exists.`, restart: false }
     case 'pick the folder again':
