@@ -171,20 +171,61 @@ describe('dashboard pointer sender', () => {
     expect(sent.at(-1)).toEqual({ report: { kind: 'position', tabId: TAB, anchor: null }, pageIsGoing: true })
   })
 
-  it('sends a look at once, even behind a position in flight', () => {
-    const { post, sent } = recordingPost()
+  it('sends a look at once when nothing is in flight, and at its turn behind a request that is', async () => {
+    const { post, sent, answer } = recordingPost()
+    const sender = createDashboardPointerSender(post, TAB)
+    sender.heardTeammate('sam:sam-tab-0001')
+    expect(sender.look(at(0.6))).toBe(true)
+    expect(sent.map(entry => entry.report)).toEqual([{ kind: 'look', tabId: TAB, anchor: at(0.6) }])
+    await answer()
+
+    // Behind a position still on its way: one request at a time.
+    await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_LOOK_INTERVAL_MS)
+    sender.position(at(0.1))
+    expect(sender.look(at(0.7))).toBe(true)
+    expect(sent.map(entry => entry.report.kind)).toEqual(['look', 'position'])
+    await answer()
+    expect(sent.map(entry => [entry.report.kind, entry.report.anchor?.fx ?? null])).toEqual([['look', 0.6], ['position', 0.1], ['look', 0.7]])
+  })
+
+  it('sends a look, the "left" after it and the position after that in the order they happened', async () => {
+    const { post, sent, answer } = recordingPost()
     const sender = createDashboardPointerSender(post, TAB)
     sender.position(at(0.1))
-    sender.look(at(0.6))
-    expect(sent.map(entry => entry.report.kind)).toEqual(['position', 'look'])
-    expect(sent[1].report).toEqual({ kind: 'look', tabId: TAB, anchor: at(0.6) })
+    // All three while the first request is in flight: a look that landed after its "left" would put the arrow back.
+    sender.position(at(0.15))
+    expect(sender.look(at(0.2))).toBe(true)
+    sender.leave()
+    await answer()
+    await answer()
+    await answer()
+    // The move from before the look is older than it and is not sent after it.
+    expect(sent.map(entry => [entry.report.kind, entry.report.anchor?.fx ?? null])).toEqual([['position', 0.1], ['look', 0.2], ['position', null]])
+    // The keepalive now repeats "no cursor", not the look's spot.
+    sent.length = 0
+    await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_KEEPALIVE_MS)
+    expect(sent.map(entry => entry.report.anchor)).toEqual([null])
+  })
+
+  it('keeps a look that is waiting when a newer position arrives, and sends the position after it', async () => {
+    const { post, sent, answer } = recordingPost()
+    const sender = createDashboardPointerSender(post, TAB)
+    sender.heardTeammate('sam:sam-tab-0001')
+    sender.position(at(0.1))
+    sender.look(at(0.2))
+    sender.position(at(0.3))
+    await answer()
+    await answer()
+    await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS)
+    expect(sent.map(entry => [entry.report.kind, entry.report.anchor?.fx ?? null])).toEqual([['position', 0.1], ['look', 0.2], ['position', 0.3]])
   })
 
   it('sends a look at most once an interval, and says whether it sent it', async () => {
-    const { sent, accompanied } = recordingPost()
+    const { sent, answer, accompanied } = recordingPost()
     const sender = await accompanied()
     expect(sender.look(at(0.1))).toBe(true)
     expect(sender.look(at(0.2))).toBe(false)
+    await answer()
     await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_LOOK_INTERVAL_MS - 1)
     expect(sender.look(at(0.3))).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
@@ -266,6 +307,9 @@ describe('dashboard pointer sender', () => {
       await answer()
       expect(sender.look(at(0.2))).toBe(true)
       sender.leave()
+      // The look at once; "left" the moment the look has answered, with no interval between them.
+      expect(sent.map(entry => [entry.report.kind, entry.report.anchor?.fx ?? null])).toEqual([['position', 0.1], ['look', 0.2]])
+      await answer()
       expect(sent.map(entry => [entry.report.kind, entry.report.anchor?.fx ?? null])).toEqual([['position', 0.1], ['look', 0.2], ['position', null]])
     })
 

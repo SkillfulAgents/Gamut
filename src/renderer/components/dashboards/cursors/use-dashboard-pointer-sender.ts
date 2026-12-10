@@ -46,7 +46,7 @@ export type PostPointerReport = (report: DashboardPointerReport, pageIsGoing: bo
 export interface DashboardPointerSender {
   /** The pointer is here now, or (null) it left the dashboard. */
   position: (anchor: DashboardPointerAnchor | null) => void
-  /** A deliberate "look here": sent at once. False when it was not sent: one came just before it, or the server asked for quiet. */
+  /** A deliberate "look here": sent at its turn, ahead of anything waiting. False when it is not sent: one came just before it, or the server asked for quiet. */
   look: (anchor: DashboardPointerAnchor) => boolean
   /**
    * Another tab was heard on this dashboard (`key`: its cursor's key). While
@@ -93,6 +93,8 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
   let said: DashboardPointerAnchor | null = null
   /** The one report waiting its turn. `repeat`: it says again what was said, so it is sent even though nothing changed. */
   let pending: { anchor: DashboardPointerAnchor | null; repeat: boolean } | null = null
+  /** A look waiting its turn. Its own slot: the position that follows a look must not replace it. */
+  let pendingLook: DashboardPointerAnchor | null = null
   let inFlight = false
   let lastSentAt = -Infinity
   let lastLookAt = -Infinity
@@ -140,7 +142,30 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
   }
 
   const flush = () => {
-    if (disposed || pending === null || inFlight || sendTimer !== null) return
+    if (disposed || inFlight) return
+    // A look goes before whatever waits (it happened first) and waits for no interval, only for its turn.
+    if (pendingLook !== null) {
+      const anchor = pendingLook
+      pendingLook = null
+      // A look is also where the pointer is, so the keepalive repeats this spot.
+      said = anchor
+      unheard = false
+      inFlight = true
+      lastSentAt = Date.now()
+      armKeepalive()
+      void post({ kind: 'look', tabId, anchor }, false).then((quietMs) => {
+        inFlight = false
+        if (typeof quietMs === 'number' && quietMs > 0) {
+          quietUntil = Date.now() + quietMs
+          // The others have neither the ring nor the spot: the spot is said again after the quiet.
+          unheard = true
+          if (pending === null && said !== null) pending = { anchor: said, repeat: false }
+        }
+        flush()
+      })
+      return
+    }
+    if (pending === null || sendTimer !== null) return
     const { anchor, repeat } = pending
     // "Left" does not wait for the interval or for a quiet the server asked for: it is one request, and without
     // it the others keep an arrow nobody is behind. A repeated "no cursor" is not that, and waits like the rest.
@@ -219,18 +244,13 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
     look(anchor) {
       const now = Date.now()
       if (disposed || now < quietUntil || now - lastLookAt < DASHBOARD_POINTER_LOOK_INTERVAL_MS) return false
-      // A look is also where the pointer is, so the keepalive repeats this spot.
-      said = anchor
-      pending = null
-      lastSentAt = lastLookAt = now
-      armKeepalive()
-      void post({ kind: 'look', tabId, anchor }, false).then((quietMs) => {
-        if (typeof quietMs !== 'number' || quietMs <= 0) return
-        quietUntil = Date.now() + quietMs
-        // The others have neither the ring nor the spot: the spot is said again after the quiet.
-        unheard = true
-        if (pending === null && said !== null) { pending = { anchor: said, repeat: false }; flush() }
-      })
+      lastLookAt = now
+      // In the same one-request queue as the rest: beside a position or a "left", the two could land in the
+      // other order, and a look that lands after its "left" puts the arrow back.
+      pendingLook = anchor
+      // A position waiting from before the look is older than it.
+      if (pending !== null && pending.anchor !== null) pending = null
+      flush()
       return true
     },
     leave(pageIsGoing = false) {
@@ -245,14 +265,14 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
         return
       }
       // A page that is going cannot wait its turn.
-      pending = null
+      pending = pendingLook = null
       if (said === null) return
       said = null
       void post({ kind: 'position', tabId, anchor: null }, true)
     },
     dispose() {
       disposed = true
-      pending = null
+      pending = pendingLook = null
       teammates.clear()
       for (const timer of [sendTimer, keepaliveTimer, answerTimer]) if (timer !== null) clearTimeout(timer)
       sendTimer = keepaliveTimer = answerTimer = null
