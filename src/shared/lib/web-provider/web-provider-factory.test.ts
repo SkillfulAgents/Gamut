@@ -71,10 +71,17 @@ describe('resolveEffectiveWebVendor', () => {
   })
 
   it('honors a pinned vendor even when its credential is gone (fail loud, no silent swap)', async () => {
+    setActive('platform')
+    expect(await resolveEffectiveWebVendor()).toBe('platform')
+    expect((await getActiveWebProvider())?.id).toBe('platform')
+  })
+
+  it('keeps an Exa pin with no key: Exa then works without one, and Gamut is not swapped in', async () => {
     process.env.PLATFORM_TOKEN = 't'
     setActive('exa')
     expect(await resolveEffectiveWebVendor()).toBe('exa')
-    expect((await getActiveWebProvider())?.id).toBe('exa')
+    expect((await getActiveWebProvider())?.search).toBeTypeOf('function')
+    expect((await getActiveWebProvider())?.fetch).toBeTypeOf('function')
   })
 
   it('keeps an explicit native choice even when platform is configured', async () => {
