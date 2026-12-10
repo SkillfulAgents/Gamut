@@ -1,6 +1,7 @@
 import { getSettings, type AppSettings } from '../config/settings'
 import type { BaseWebProvider } from './base-web-provider'
 import { ExaWebProvider } from './exa-web-provider'
+import { FirecrawlWebProvider } from './firecrawl-web-provider'
 import { ParallelWebProvider } from './parallel-web-provider'
 import { YouComWebProvider } from './youcom-web-provider'
 import { PlatformWebProvider } from './platform-web-provider'
@@ -15,6 +16,7 @@ const WEB_PROVIDERS: Record<WebVendorId, BaseWebProvider> = {
   platform: new PlatformWebProvider(),
   youcom: new YouComWebProvider(),
   tavily: new TavilyWebProvider(),
+  firecrawl: new FirecrawlWebProvider(),
 }
 
 function isVendorId(id: string): id is WebVendorId {
@@ -32,8 +34,8 @@ export function findWebProvider(id: string): BaseWebProvider | null {
 
 /**
  * Sticky like LLM/STT: a stored pin is a contract (broken credential fails loud). A vendor that also
- * works without a key (Exa, You.com, Tavily) does so when none is configured, never when one is
- * refused.
+ * works without a key (Exa, You.com, Tavily, Firecrawl) does so when none is configured, never when
+ * one is refused.
  * Unset → Platform if Gamut login, else native. Exa is never auto-selected.
  */
 export async function resolveEffectiveWebVendor(): Promise<WebProviderId> {

@@ -8,6 +8,7 @@ import { getSettings } from '@shared/lib/config/settings'
 import { ParallelWebProvider } from './parallel-web-provider'
 import { YouComWebProvider } from './youcom-web-provider'
 import { ExaWebProvider } from './exa-web-provider'
+import { FirecrawlWebProvider } from './firecrawl-web-provider'
 import { PlatformWebProvider } from './platform-web-provider'
 import { TavilyWebProvider } from './tavily-web-provider'
 import type { WebProviderId } from './types'
@@ -37,6 +38,7 @@ describe('findWebProvider', () => {
     expect(findWebProvider('parallel')).toBeInstanceOf(ParallelWebProvider)
     expect(findWebProvider('youcom')).toBeInstanceOf(YouComWebProvider)
     expect(findWebProvider('tavily')).toBeInstanceOf(TavilyWebProvider)
+    expect(findWebProvider('firecrawl')).toBeInstanceOf(FirecrawlWebProvider)
     expect(findWebProvider('exa')).toBeInstanceOf(ExaWebProvider)
     expect(findWebProvider('platform')).toBeInstanceOf(PlatformWebProvider)
   })
@@ -81,6 +83,17 @@ describe('resolveEffectiveWebVendor', () => {
 
   it('does not pick Tavily on its own, even with TAVILY_API_KEY', async () => {
     vi.stubEnv('TAVILY_API_KEY', 'k')
+    setActive(undefined)
+    expect(await resolveEffectiveWebVendor()).toBe('native')
+    vi.unstubAllEnvs()
+  })
+
+  it('honors a keyless Firecrawl pin with both tools, and never picks it on its own', async () => {
+    setActive('firecrawl')
+    expect(await resolveEffectiveWebVendor()).toBe('firecrawl')
+    expect((await getActiveWebProvider())?.search).toBeTypeOf('function')
+    expect((await getActiveWebProvider())?.fetch).toBeTypeOf('function')
+    vi.stubEnv('FIRECRAWL_API_KEY', 'k')
     setActive(undefined)
     expect(await resolveEffectiveWebVendor()).toBe('native')
     vi.unstubAllEnvs()

@@ -124,11 +124,7 @@ export abstract class BaseWebProvider {
         const timeoutMs = deadline === undefined ? REQUEST_TIMEOUT_MS : Math.max(0, deadline - Date.now())
         try {
           const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) })
-          if (!res.ok) {
-            const message = `${this.name} request failed: ${res.status}`
-            if (res.status === 429 || res.status >= 500) throw new TransientStatusError(message, res.status, res.headers)
-            throw new NonRetryableError(message, res.status)
-          }
+          if (!res.ok) throw await this.statusError(res)
           return await parse(res)
         } catch (err) {
           if (deadline !== undefined && err instanceof Error && err.name === 'TimeoutError') {
@@ -140,6 +136,17 @@ export abstract class BaseWebProvider {
       RETRY_ATTEMPTS,
       RETRY_BASE_DELAY_MS,
     )
+  }
+
+  /**
+   * The error a non-OK reply becomes. A NonRetryableError ends the call; any other gets the retry.
+   * Override it for a vendor whose error bodies say more than the status.
+   */
+  protected async statusError(res: Response): Promise<Error> {
+    const message = `${this.name} request failed: ${res.status}`
+    return res.status === 429 || res.status >= 500
+      ? new TransientStatusError(message, res.status, res.headers)
+      : new NonRetryableError(message, res.status)
   }
 
   /**

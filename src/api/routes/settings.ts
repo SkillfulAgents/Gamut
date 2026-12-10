@@ -367,6 +367,7 @@ async function buildSettingsResponse(
       exa: getWebProvider('exa').apiKeyStatusFrom(appSettings),
       youcom: getWebProvider('youcom').apiKeyStatusFrom(appSettings),
       tavily: getWebProvider('tavily').apiKeyStatusFrom(appSettings),
+      firecrawl: getWebProvider('firecrawl').apiKeyStatusFrom(appSettings),
       openaiDecision: getDecisionProvider('openai').apiKeyStatusFrom(appSettings),
       typesafe: getDecisionProvider('typesafe').apiKeyStatusFrom(appSettings),
       cloudflare: getDecisionProvider('cloudflare').apiKeyStatusFrom(appSettings),
