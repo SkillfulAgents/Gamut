@@ -46,6 +46,7 @@ vi.mock('./subscription-sign-in', async (importOriginal) => ({
   ),
 }))
 import { LlmConnectionsTab } from './llm-connections-tab'
+import { selectAllMarkdownComposer } from '@renderer/components/messages/markdown-composer-editor'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -226,27 +227,40 @@ describe('the models Auto picks from', () => {
     expect(savedBody().autoModels).toEqual({ fast: 'haiku', balanced: 'sonnet', strongest: 'fable', fallback: 'strongest' })
   })
 
-  it('take the person’s guidance, keep it through other changes, and clear it', async () => {
+  it('take the person’s guidance as Markdown, keep it through other changes, and clear it', async () => {
     state.autoModel = true
-    const user = await edit({ guidance: 'Opus for pricing.' })
-    expect(screen.getByTestId('connection-auto-guidance')).toHaveValue('Opus for pricing.')
+    const user = await edit({ guidance: '**Opus** for pricing.' })
+    const editor = () => screen.getByRole('textbox', { name: 'Your guidance' })
+    expect(editor().querySelector('strong')).toHaveTextContent('Opus')
+    expect(screen.getByTestId('connection-auto-guidance-count')).toHaveTextContent('21 / 1,000')
     await user.click(screen.getByTestId('connection-auto-fallback'))
     await user.click(screen.getByRole('option', { name: 'Strongest' }))
     await user.click(screen.getByRole('button', { name: /^Save/ }))
-    expect(savedBody().autoModels).toEqual({ fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'strongest', guidance: 'Opus for pricing.' })
+    expect(savedBody().autoModels).toEqual({ fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'strongest', guidance: '**Opus** for pricing.' })
 
     await user.click(screen.getByRole('button', { name: 'Actions for API' }))
     await user.click(screen.getByRole('button', { name: 'Edit' }))
-    await user.clear(screen.getByTestId('connection-auto-guidance'))
-    await user.type(screen.getByTestId('connection-auto-guidance'), 'Haiku for meals.')
+    selectAllMarkdownComposer(editor())
+    await user.keyboard('{Backspace}')
+    await user.type(editor(), 'Haiku for **meals**')
+    expect(editor().querySelector('strong')).toHaveTextContent('meals')
     await user.click(screen.getByRole('button', { name: /^Save/ }))
-    expect(savedBody().autoModels).toMatchObject({ fallback: 'balanced', guidance: 'Haiku for meals.' })
+    expect(savedBody().autoModels).toMatchObject({ fallback: 'balanced', guidance: 'Haiku for **meals**' })
 
     await user.click(screen.getByRole('button', { name: 'Actions for API' }))
     await user.click(screen.getByRole('button', { name: 'Edit' }))
-    await user.clear(screen.getByTestId('connection-auto-guidance'))
+    selectAllMarkdownComposer(editor())
+    await user.keyboard('{Backspace}')
     await user.click(screen.getByRole('button', { name: /^Save/ }))
     expect(savedBody().autoModels).toEqual({ fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'balanced' })
+  })
+
+  it('will not save guidance over the limit', async () => {
+    state.autoModel = true
+    await edit({ guidance: 'x'.repeat(1001) })
+    expect(screen.getByTestId('connection-auto-guidance-count')).toHaveTextContent('1,001 / 1,000')
+    expect(screen.getByTestId('connection-auto-guidance-count')).toHaveClass('text-destructive')
+    expect(screen.getByRole('button', { name: /^Save/ })).toBeDisabled()
   })
 
   it('say why Auto is missing when all three are one model', async () => {

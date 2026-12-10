@@ -17,7 +17,7 @@ import { cn } from '@shared/lib/utils/cn'
 import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
 import { Input } from '@renderer/components/ui/input'
-import { Textarea } from '@renderer/components/ui/textarea'
+import { MarkdownComposerEditor } from '@renderer/components/messages/markdown-composer-editor'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@renderer/components/ui/collapsible'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@renderer/components/ui/select'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -565,6 +565,9 @@ export function ConnectionEditor({
     fallback: autoEdits.fallback ?? savedAuto?.fallback,
     guidance: autoEdits.guidance ?? savedAuto?.guidance,
   }, catalog)
+  const autoGuidanceDraft = autoEdits.guidance ?? savedAuto?.guidance ?? ''
+  // The server trims before it counts.
+  const autoGuidanceTooLong = autoGuidanceDraft.trim().length > AUTO_GUIDANCE_MAX_CHARS
   const save = async (validate = false) => {
     if (!validate) {
       saveAttempt.current += 1
@@ -828,20 +831,24 @@ export function ConnectionEditor({
               </Select>
             </div>
             <div className="grid gap-2 px-4 py-3">
-              <label htmlFor={`${formId}-autoGuidance`} className="text-xs font-normal">
+              <div className="text-xs font-normal">
                 Your guidance
                 <div className="text-[11px] text-muted-foreground">Optional. Say which model to use for what, rather than which to avoid. Auto follows it where it covers a message and decides the rest itself.</div>
-              </label>
-              <Textarea
-                id={`${formId}-autoGuidance`}
-                data-testid="connection-auto-guidance"
-                rows={3}
-                className="text-xs md:text-xs"
+              </div>
+              {/* Written with the editor of global guidance and an agent's own instructions. */}
+              <MarkdownComposerEditor
+                value={autoGuidanceDraft}
+                onChange={guidance => setAutoEdits(edits => ({ ...edits, guidance }))}
                 placeholder="e.g. Pricing and contracts always get the Strongest model. Logging meals can use Fast."
-                maxLength={AUTO_GUIDANCE_MAX_CHARS}
-                value={autoEdits.guidance ?? savedAuto?.guidance ?? ''}
-                onChange={event => setAutoEdits(edits => ({ ...edits, guidance: event.target.value }))}
+                ariaLabel="Your guidance"
+                dataTestId="connection-auto-guidance"
+                minRows={3}
+                pickers={false}
+                className="max-h-60 rounded-control border border-input bg-background px-3 py-2 shadow-sm focus-visible:ring-1 focus-visible:ring-ring"
               />
+              <span className={cn('justify-self-end text-[11px] tabular-nums', autoGuidanceTooLong ? 'text-destructive' : 'text-muted-foreground')} data-testid="connection-auto-guidance-count">
+                {autoGuidanceDraft.trim().length.toLocaleString()} / {AUTO_GUIDANCE_MAX_CHARS.toLocaleString()}
+              </span>
             </div>
           </div>
           {!offersAutoModel({ autoModels, catalog }) && (
@@ -934,7 +941,7 @@ export function ConnectionEditor({
         <Button type="button" variant="ghost" onClick={onClose}>
           Cancel
         </Button>
-        <Button type="submit" disabled={mutation.isPending || (isOAuthProvider(provider) && !oauthLoginId && !existing?.isConfigured)}>
+        <Button type="submit" disabled={mutation.isPending || autoGuidanceTooLong || (isOAuthProvider(provider) && !oauthLoginId && !existing?.isConfigured)}>
           {mutation.isPending ? 'Saving…' : saveLabel}
         </Button>
       </DialogFooter>
