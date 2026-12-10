@@ -5,7 +5,7 @@ import { withGlobalModelPricing } from './global-pricing'
 import { findAdminOnlyProviderEnvVars, isProviderEnvVar } from './provider-env'
 import { connectionModelOverridesSchema, normalizeConnectionModelOverrides } from './connection-schema'
 import { mergeCatalog } from './catalog-merge'
-import { AUTO_MODEL, autoModelsToStore, effectiveAutoModels, storedAutoModelsSchema, type AutoModels } from './auto-model'
+import { AUTO_MODEL, autoGuidance, autoModelsToStore, effectiveAutoModels, storedAutoModelsSchema, type AutoGuidance, type AutoModels } from './auto-model'
 import { bestAllowedModel } from './model-availability'
 import { actingAttributionOnce } from './platform-plan-account'
 import type { Attribution } from '../platform-attribution'
@@ -109,6 +109,14 @@ function connectionAutoModels(
 ): AutoModels {
   const stored = row.autoModels ? parseConnectionJson(storedAutoModelsSchema, row.autoModels) : null
   return effectiveAutoModels(providerSchema.parse(row.provider), stored, catalog)
+}
+
+/** Auto's guidance on a connection the viewer can use. Null when it has none, or the viewer cannot use it. */
+export async function connectionAutoGuidance(id: string, viewer: ConnectionViewer, settings: AppSettings): Promise<AutoGuidance | null> {
+  const row = await getConnection(id)
+  if (!row || !canSelectConnection(row, viewer)) return null
+  const catalog = connectionCatalogFrom(row, settings)
+  return autoGuidance(connectionAutoModels(row, catalog), catalog)
 }
 
 // Settings writes are already serialized in the owning app. Keep registry

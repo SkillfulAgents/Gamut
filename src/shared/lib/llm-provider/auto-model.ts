@@ -20,12 +20,17 @@ export type AutoModelTier = (typeof AUTO_MODEL_TIERS)[number]
 
 const modelName = z.string().min(1)
 
+export const AUTO_GUIDANCE_MAX_CHARS = 1000
+/** The person's own words on which model to use for what, e.g. "Opus for anything about pricing". */
+const guidance = z.string().trim().max(AUTO_GUIDANCE_MAX_CHARS)
+
 /** What a connection saves: only what differs from its provider's defaults, so those keep riding upgrades. */
 export const storedAutoModelsSchema = z.object({
   fast: modelName.optional(),
   balanced: modelName.optional(),
   strongest: modelName.optional(),
   fallback: z.enum(AUTO_MODEL_TIERS).optional(),
+  guidance: guidance.optional(),
 })
 export type StoredAutoModels = z.infer<typeof storedAutoModelsSchema>
 
@@ -36,6 +41,8 @@ export const autoModelsSchema = z.object({
   strongest: modelName.nullable(),
   /** The tier used when there is nothing to judge, or the decision model does not answer. */
   fallback: z.enum(AUTO_MODEL_TIERS),
+  /** Weighed before the built-in judgment; absent when the person wrote none. */
+  guidance: guidance.optional(),
 })
 export type AutoModels = z.infer<typeof autoModelsSchema>
 
@@ -71,7 +78,32 @@ export function effectiveAutoModels(
     [stored?.[tier], PROVIDER_TIERS[provider]?.[tier]].find((name) => inCatalog(name, catalog)) ?? null
   const models = { fast: pick('fast'), balanced: pick('balanced'), strongest: pick('strongest') }
   const wanted = stored?.fallback ?? DEFAULT_FALLBACK
-  return { ...models, fallback: [wanted, ...FALLBACK_ORDER].find((tier) => models[tier]) ?? wanted }
+  return {
+    ...models,
+    fallback: [wanted, ...FALLBACK_ORDER].find((tier) => models[tier]) ?? wanted,
+    ...(stored?.guidance ? { guidance: stored.guidance } : {}),
+  }
+}
+
+/** What Auto follows besides its own judgment: the person's guidance, and the model each tier runs by its label. */
+export interface AutoGuidance {
+  text: string
+  /** A model on two tiers is named once, under the first. */
+  models: Partial<Record<AutoModelTier, string>>
+}
+
+/** A connection's guidance, with its models named the way the person names them. Null when it has none. */
+export function autoGuidance(models: AutoModels, catalog: readonly ModelDefinition[]): AutoGuidance | null {
+  if (!models.guidance) return null
+  const named: AutoGuidance['models'] = {}
+  const seen = new Set<string>()
+  for (const tier of AUTO_MODEL_TIERS) {
+    const model = inCatalog(models[tier], catalog)
+    if (!model || seen.has(model.id)) continue
+    seen.add(model.id)
+    named[tier] = model.label
+  }
+  return { text: models.guidance, models: named }
 }
 
 /** What to save for an edit: the provider's own defaults are left out. Null when nothing differs. */
@@ -81,6 +113,7 @@ export function autoModelsToStore(provider: LlmProviderId, edited: StoredAutoMod
     if (edited[tier] && edited[tier] !== PROVIDER_TIERS[provider]?.[tier]) stored[tier] = edited[tier]
   }
   if (edited.fallback && edited.fallback !== DEFAULT_FALLBACK) stored.fallback = edited.fallback
+  if (edited.guidance) stored.guidance = edited.guidance
   return Object.keys(stored).length > 0 ? stored : null
 }
 
