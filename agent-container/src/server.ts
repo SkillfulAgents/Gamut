@@ -2069,6 +2069,8 @@ app.post('/browser/open', async (c) => {
         }
         const existing = browserSessionOf(body.sessionId);
         if (existing) return existing;
+        // A cloud session can end without the watch's socket closing: ask the browser before attaching to it.
+        if (browserState.active && !(await browserWatch?.answers())) await browserLossCheck();
         let closeLaunchTabs: (() => Promise<void>) | null = null;
         if (!browserState.active) ({ closeLaunchTabs } = await launchBrowser(location));
         try {
