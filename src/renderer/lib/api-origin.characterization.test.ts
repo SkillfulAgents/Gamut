@@ -144,6 +144,8 @@ const DIRECT_BASE_URL_CONSUMERS: Record<string, string> = {
   'components/ui/user-avatar.tsx': '<img src> — authenticated workspace photo, including the desktop cloud prefix',
   'components/home/dashboard-card.tsx': '<img src> — dashboard screenshot',
   'components/dashboards/dashboard-view.tsx': '<iframe src> — embedded dashboard',
+  'components/dashboards/cursors/use-dashboard-pointer-stream.ts':
+    "EventSource — teammates' cursors on one open dashboard",
   'components/volumes/volume-file-browser.tsx':
     'volume preview and download URLs — handed to the shared file renderers and media/link elements, so they need a URL rather than apiFetch; getApiBaseUrl() preserves the desktop cloud prefix',
   'lib/workspace-file-url.ts':
