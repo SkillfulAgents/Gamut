@@ -141,6 +141,45 @@ describe('oauth', () => {
       expect(cancel).toHaveBeenCalledOnce()
     })
 
+    it('asks a server that refuses initialize itself in the 2026-07-28 form', async () => {
+      // A 2026-07-28-only server: 400 for a request without that era's headers.
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+        jsonrpc: '2.0', id: 1, error: { code: -32020, message: 'missing required Mcp-Method header' },
+      }), { status: 400, headers: { 'Content-Type': 'application/json' } }))
+      mockFetch.mockResolvedValueOnce(new Response(null, {
+        status: 401,
+        headers: {
+          'WWW-Authenticate': 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"',
+        },
+      }))
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+        resource: 'https://mcp.example.com',
+        authorization_servers: ['https://auth.example.com'],
+      }), { status: 200 }))
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+        authorization_endpoint: 'https://auth.example.com/authorize',
+        token_endpoint: 'https://auth.example.com/token',
+      }), { status: 200 }))
+
+      const result = await discoverOAuthMetadata('https://mcp.example.com/mcp')
+
+      expect(result?.metadata.token_endpoint).toBe('https://auth.example.com/token')
+      const [, init] = mockFetch.mock.calls[1]
+      const headers = new Headers(init.headers)
+      expect(headers.get('Mcp-Method')).toBe('tools/list')
+      expect(headers.get('MCP-Protocol-Version')).toBe('2026-07-28')
+      expect(headers.get('Authorization')).toBeNull()
+      expect(JSON.parse(init.body).method).toBe('tools/list')
+    })
+
+    it('finds no OAuth when a server refuses both forms without asking for credentials', async () => {
+      mockFetch.mockResolvedValueOnce(new Response('Bad Request', { status: 400 }))
+      mockFetch.mockResolvedValueOnce(new Response('Bad Request', { status: 400 }))
+
+      expect(await discoverOAuthMetadata('https://mcp.example.com/mcp')).toBeNull()
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+    })
+
     it('discovers metadata via 401 with WWW-Authenticate header', async () => {
       // Probe: 401 with resource_metadata
       mockFetch.mockResolvedValueOnce(

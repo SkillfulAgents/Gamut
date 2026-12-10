@@ -8,8 +8,10 @@ export class McpDiscoveryError extends Error {
 
 const STATELESS_PROTOCOL_VERSION = '2026-07-28'
 const CLIENT_INFO = { name: 'Gamut', version: '1.0.0' }
+/** UnsupportedProtocolVersionError: a 2026-07-28-era server naming, in `data.supported`, the versions it speaks. */
+const UNSUPPORTED_PROTOCOL_VERSION = -32022
 
-interface JsonRpcError { code?: number; message?: string }
+interface JsonRpcError { code?: number; message?: string; data?: unknown }
 interface JsonRpcReply<T = unknown> { result?: T; error?: JsonRpcError }
 
 /**
@@ -45,7 +47,13 @@ export async function parseMcpResponse(res: Response): Promise<unknown> {
  * /api/remote-mcps connect route and by tooling that needs to verify a server
  * speaks MCP. Kept in @shared so the two cannot drift.
  */
-export async function discoverTools(url: string, accessToken?: string | null, signal?: AbortSignal): Promise<McpToolInfo[]> {
+export async function discoverTools(
+  url: string,
+  accessToken?: string | null,
+  signal?: AbortSignal,
+  /** `reportFailure: false` for a caller whose refusals are routine (the user pressing "Test connection"). */
+  { reportFailure = true }: { reportFailure?: boolean } = {},
+): Promise<McpToolInfo[]> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'Accept': 'application/json, text/event-stream',
@@ -74,6 +82,10 @@ export async function discoverTools(url: string, accessToken?: string | null, si
     }),
   })
 
+  if (!initRes.ok && !reportFailure) {
+    await initRes.body?.cancel().catch(() => undefined)
+    throw new McpDiscoveryError(`Initialize failed: ${initRes.status}`, initRes.status)
+  }
   if (!initRes.ok) {
     // TEMP DIAGNOSTIC (remove after debugging the Lifetimely 401): capture the
     // resource server's own error reason and the token's claims (NOT the raw
@@ -157,19 +169,43 @@ export async function discoverTools(url: string, accessToken?: string | null, si
  * 2026-07-28 server answers `server/discover` with the versions it supports.
  * Older servers predate it and refuse it (an HTTP 4xx or a JSON-RPC error);
  * those, and a 401, get the classic `initialize` handshake.
+ *
+ * A server of this era that speaks only revisions later than ours says so, in
+ * its `server/discover` result or in an UnsupportedProtocolVersionError. It
+ * has no `initialize` either, so that is reported as what it is.
  */
 async function supportsStatelessProtocol(url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<boolean> {
   const res = await mcpSafeFetch(url, statelessRequest('server/discover', 1, headers, signal))
-  if (!res.ok) {
-    await res.body?.cancel()
+  // A refusal is read only when it is JSON: nothing says another body ends.
+  if (!res.ok && !(res.headers.get('content-type') || '').includes('application/json')) {
+    await res.body?.cancel().catch(() => undefined)
     return false
   }
   const reply = await parseMcpResponse(res).catch(() => null) as JsonRpcReply<{ supportedVersions?: unknown }> | null
-  const versions = reply?.result?.supportedVersions
-  return Array.isArray(versions) && versions.includes(STATELESS_PROTOCOL_VERSION)
+  const offered = res.ok ? reply?.result?.supportedVersions : undefined
+  if (Array.isArray(offered) && offered.includes(STATELESS_PROTOCOL_VERSION)) return true
+
+  const refusal = reply?.error?.code === UNSUPPORTED_PROTOCOL_VERSION
+    ? (reply.error.data as { supported?: unknown } | null | undefined)?.supported
+    : undefined
+  const later = [offered, refusal].find(onlyLaterVersions)
+  if (later) {
+    throw new McpDiscoveryError(
+      `This server only speaks MCP protocol ${later.join(', ')}, which is newer than this app supports (${STATELESS_PROTOCOL_VERSION})`,
+      res.status,
+    )
+  }
+  return false
 }
 
-function statelessRequest(method: string, id: number, headers: Record<string, string>, signal?: AbortSignal): RequestInit {
+/** Revisions are dates, so they order as text. */
+function onlyLaterVersions(versions: unknown): versions is string[] {
+  return Array.isArray(versions) && versions.length > 0
+    && versions.every((version) => typeof version === 'string' && version > STATELESS_PROTOCOL_VERSION)
+}
+
+/** A request in the MCP 2026-07-28 form: it stands alone, with no session before it. */
+export function statelessRequest(method: string, id: number, headers: Record<string, string>, signal?: AbortSignal): RequestInit {
   return {
     method: 'POST',
     signal,
