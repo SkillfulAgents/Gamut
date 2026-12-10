@@ -65,6 +65,7 @@ vi.mock('./mcp-server', () => ({
   createChatMcpServer: () => ({}),
   createMeetingsMcpServer: () => ({}),
   createRulesMcpServer: () => ({}),
+  createWebMcpServer: (tools: { search: boolean; fetch: boolean }) => tools,
 }))
 
 vi.mock('./tools/browser', () => ({
@@ -202,6 +203,25 @@ describe('ClaudeCodeProcess caller session on proxied calls', () => {
 describe('sessionProxyBaseUrl', () => {
   it('appends the session segment once, encoded', () => {
     expect(sessionProxyBaseUrl('http://host.test/api/proxy/agent/', 'a b')).toBe('http://host.test/api/proxy/agent/s/a%20b')
+  })
+})
+
+describe('ClaudeCodeProcess web tools', () => {
+  beforeEach(() => {
+    calls.length = 0
+  })
+
+  it.each([
+    ['search and fetch', { webSearchProvider: 'parallel', webFetchProvider: 'parallel' }, { search: true, fetch: true }, ['WebSearch', 'WebFetch']],
+    ['search only', { webSearchProvider: 'youcom' }, { search: true, fetch: false }, ['WebSearch']],
+    ['neither', {}, undefined, []],
+  ])('replaces the built-in tools with the ones the host serves: %s', async (_name, providers, served, replaced) => {
+    const process = new ClaudeCodeProcess({ sessionId: 'web-tools', workingDirectory: '/tmp', ...providers })
+    await process.start()
+
+    const options = calls[0].options as { mcpServers: Record<string, unknown>; disallowedTools: string[] }
+    expect(options.mcpServers.web).toEqual(served)
+    expect(options.disallowedTools.filter((tool) => ['WebSearch', 'WebFetch'].includes(tool))).toEqual(replaced)
   })
 })
 

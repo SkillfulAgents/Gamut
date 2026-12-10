@@ -26,6 +26,18 @@ const MAX_NUM_RESULTS = 25
 // range before handing it to the vendor (defense-in-depth; the host route also re-caps).
 const MAX_FETCH_CHARS = 100_000
 
+/** A 429 / 5xx that outlived the retry. `status` lets a provider explain the one it knows, `headers` hold its Retry-After. */
+export class TransientStatusError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly headers: Headers,
+  ) {
+    super(message)
+    this.name = 'TransientStatusError'
+  }
+}
+
 /**
  * Host-side base for a swappable web vendor. The credential plumbing
  * (settingsKeyField / envVarName / getApiKeyStatus / getEffectiveApiKey) is a verbatim copy of
@@ -97,21 +109,33 @@ export abstract class BaseWebProvider {
    * for the caller to validate with its Zod schema. Retries once on transient failures (429 / 5xx /
    * timeout); a 4xx config error is deterministic, so it throws NonRetryableError to bypass the
    * retry. The timeout is re-armed per attempt.
+   *
+   * `deadline` (epoch ms) is for an operation that makes several requests and must answer by a given
+   * time: each attempt may use all the time left, and running out of it ends the retries.
    */
   protected async fetchJson(
     url: string,
     init: RequestInit,
     parse: (response: Response) => Promise<unknown> = (response) => response.json(),
+    deadline?: number,
   ): Promise<unknown> {
     return withRetry(
       async () => {
-        const res = await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
-        if (!res.ok) {
-          const message = `${this.name} request failed: ${res.status}`
-          if (res.status === 429 || res.status >= 500) throw new Error(message)
-          throw new NonRetryableError(message, res.status)
+        const timeoutMs = deadline === undefined ? REQUEST_TIMEOUT_MS : Math.max(0, deadline - Date.now())
+        try {
+          const res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) })
+          if (!res.ok) {
+            const message = `${this.name} request failed: ${res.status}`
+            if (res.status === 429 || res.status >= 500) throw new TransientStatusError(message, res.status, res.headers)
+            throw new NonRetryableError(message, res.status)
+          }
+          return await parse(res)
+        } catch (err) {
+          if (deadline !== undefined && err instanceof Error && err.name === 'TimeoutError') {
+            throw new NonRetryableError(`${this.name} did not answer in time`)
+          }
+          throw err
         }
-        return parse(res)
       },
       RETRY_ATTEMPTS,
       RETRY_BASE_DELAY_MS,

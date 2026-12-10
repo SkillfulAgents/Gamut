@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "099b0a49-5556-4980-9dc7-ff68f7fe2636",
+  "id": "a0218eee-2150-4db1-9c70-37bee86deea3",
   "prevId": "545dec45-5b63-4b25-aac3-38eb34ab91e4",
   "tables": {
     "agent_acl": {
@@ -2443,6 +2443,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "auto_models": {
+          "name": "auto_models",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "generation": {
           "name": "generation",
           "type": "integer",
@@ -2598,13 +2605,6 @@
         },
         "decided_by_user_id": {
           "name": "decided_by_user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "called_from": {
-          "name": "called_from",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

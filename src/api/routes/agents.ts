@@ -35,6 +35,7 @@ import { getPolyfillJs } from '../speech-recognition-polyfill'
 import accountReauth from './account-reauth'
 import mcpReauth from './mcp-reauth'
 import { agentMemoryRoutes } from './agent-memories'
+import { agentAutoModelRoutes } from './agent-auto-model'
 import { agentBrowserAccountRoutes, sharedAgentRefusal } from './browser-accounts'
 import { getLlmPolyfillJs } from '../llm-polyfill'
 import { getDashboardInspectorJs } from '../dashboard-inspector'
@@ -86,6 +87,7 @@ import {
   type SessionDashboardDispatch,
 } from '@shared/lib/dashboard-dispatch-schema'
 import { getDashboardViewDispatchHostJs } from '../dashboard-view-dispatch-host'
+import { DASHBOARD_KEEP_ALIVE_INTERVAL_MS } from '@shared/lib/dashboard-keep-alive'
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { listWebhookTriggers, listActiveWebhookTriggers, listCancelledWebhookTriggers } from '@shared/lib/services/webhook-trigger-service'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
@@ -319,7 +321,7 @@ import { activeLlmProviderFrom, getLlmProvider } from '@shared/lib/llm-provider'
 import { revokeProxyToken } from '@shared/lib/proxy/token-store'
 import { UPLOADS_DIR, resolveUploadDestPath } from '@shared/lib/utils/workspace-upload-path'
 import { AGENT_PACKAGE_EXTENSION, SKILL_PACKAGE_EXTENSION } from '@shared/lib/utils/package-extensions'
-import { readAgentPreferences, resolveAgentPreferences, updateAgentPreferences } from '@shared/lib/services/agent-preferences-service'
+import { agentPreferencesResponse, readAgentPreferences, readStoredAgentPreferences, updateAgentPreferences } from '@shared/lib/services/agent-preferences-service'
 import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
 import { agentPreferencesUpdateSchema } from '@shared/lib/types/agent-preferences'
 import { cleanupAgentData } from '@shared/lib/services/agent-cleanup-service'
@@ -1700,8 +1702,7 @@ agents.get('/:id/preferences', AgentRead(), async (c) => {
     if (!(await agentExists(slug))) {
       return c.json({ error: 'Agent not found' }, 404)
     }
-    const prefs = await readAgentPreferences(slug)
-    return c.json(prefs)
+    return c.json(await agentPreferencesResponse(await readStoredAgentPreferences(slug)))
   } catch (error) {
     console.error('Failed to get agent preferences:', error)
     return c.json({ error: 'Failed to get agent preferences' }, 500)
@@ -1726,7 +1727,7 @@ agents.put('/:id/preferences', AgentAdmin(), async (c) => {
     await assertConnectionSelectionAccess(parsed.data.defaultLlmProviderId, parsed.data.defaultLlmProviderId ? (await readAgentPreferences(slug)).defaultLlmProviderId : undefined)
     const merged = await updateAgentPreferences(slug, parsed.data)
     // Answer in the GET's form, so the client keeps this instead of reading again.
-    return c.json(await resolveAgentPreferences(merged))
+    return c.json(await agentPreferencesResponse(merged))
   } catch (error) {
     if (error instanceof LlmProviderNotFoundError) return c.json({ error: error.message }, 404)
     console.error('Failed to update agent preferences:', error)
@@ -7974,6 +7975,19 @@ agents.get('/:id/artifacts/:artifactSlug/view', AgentRead(), async (c) => {
        script with a first-match regex, and parse order doesn't matter — the
        host is only referenced from showDashboard(), long after both parse. -->
   <script>${getDashboardViewDispatchHostJs()}</script>
+  <script>
+    // Keep the agent awake while this page is visible, as the in-app dashboard page does.
+    (function () {
+      const keepAliveUrl = ${JSON.stringify(basePath + '/keep-alive')};
+      function ping() {
+        if (document.visibilityState === 'hidden') return;
+        fetch(keepAliveUrl, { method: 'POST' }).catch(() => {});
+      }
+      ping();
+      setInterval(ping, ${DASHBOARD_KEEP_ALIVE_INTERVAL_MS});
+      document.addEventListener('visibilitychange', ping);
+    })();
+  </script>
 </body>
 </html>`
 
@@ -8189,6 +8203,7 @@ agents.get('/:id/pending-requests', AgentRead(), async (c) => {
 agents.route('/', accountReauth)
 agents.route('/', mcpReauth)
 agents.route('/', agentMemoryRoutes)
+agents.route('/', agentAutoModelRoutes)
 agents.route('/', agentBrowserAccountRoutes)
 
 // POST /api/agents/:id/reauth-request/:requestId/dismiss - Give up on a parked

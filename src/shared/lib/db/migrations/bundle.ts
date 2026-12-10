@@ -937,10 +937,26 @@ export const migrationBundle: readonly MigrationMeta[] = [
   },
   {
     "sql": [
+      "ALTER TABLE `llm_connections` ADD `auto_models` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1796771357607,
+    "hash": "f90ec325e6da1c7a4bbbf6f9e3585fff6abf7f8e911853de217200dc912cd442"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `proxy_rule_versions` ADD `prompt` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1796907003137,
+    "hash": "740fa5c5dc870f41ada2d1573bcc973b50e2e2cba226a48fab726772a097af76"
+  },
+  {
+    "sql": [
       "ALTER TABLE `mcp_audit_log` ADD `called_from` text;"
     ],
     "bps": true,
-    "folderMillis": 1796777239318,
+    "folderMillis": 1796931450686,
     "hash": "4e80ec344e9dd0a0d1b0a111b3a53982a200b5f4e86df179ae175a4e3b6d21b8"
   }
 ]

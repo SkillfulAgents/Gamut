@@ -507,7 +507,11 @@ export type ModelPickerSettingsResponse = Pick<
   llmProviderStatus: LlmProviderInfo[]
   connections?: import('../llm-provider/connection-schema').ConnectionInfo[]
   defaultSelection?: import('../llm-provider/connection-schema').ModelSelection
+  /** The saved default is Auto; `defaultSelection` and `models.agentModel` name the model it falls back to, for clients that know only models. */
+  defaultSelectionAuto?: boolean
   legacyLlmProviderId?: string
+  /** Whether a decision model can answer. Without one, "Auto" is always its fallback model. */
+  decisionModelConfigured?: boolean
 }
 
 /**

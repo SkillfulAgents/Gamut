@@ -16,6 +16,7 @@ import {
 } from '../db/schema'
 import { getEffectiveModels, type AppSettings } from '../config/settings'
 import { resolveSelection } from './connection-schema'
+import { AUTO_MODEL } from './auto-model'
 import { getLlmProvider } from './index'
 import * as providerRegistry from './index'
 
@@ -72,7 +73,7 @@ import {
 import { importLlmConnections } from '../db/data-migrations/0003-import-llm-connections'
 import { runDataMigrations } from '../db/data-migrations'
 import { syncProviderSettings, ensureManagedPlatformConnection } from './connection-settings'
-import { bindAgentModelChoice, connectionNeedsAttachment, connectionRuntime } from './connection-runtime'
+import { bindAgentModelChoice, connectionNeedsAttachment, connectionRuntime, resolveConnectionRuntimeInherit } from './connection-runtime'
 import { runWithRequestUser } from '../platform-attribution/request-context'
 import { LlmProviderNotFoundError } from '../agent-runtime-errors/llm-provider-not-found/llm-provider-not-found-error'
 
@@ -1084,5 +1085,96 @@ describe('a model an agent names for an automation', () => {
     await expect(bindAgentModelChoice('model-a', agent)).rejects.toThrow(
       'Unknown model "model-a". Models available to this agent: deepseek-v4, deepseek-r2.'
     )
+  })
+})
+
+describe('Auto as a saved selection', () => {
+  const auto = { model: AUTO_MODEL }
+  const addClaude = (extra: object = {}, id?: string) => saveConnection({
+    name: 'Claude', provider: 'anthropic', config: { apiKeys: { anthropicApiKey: 'key' } }, ...extra,
+  }, admin, id)
+  const info = async (id: string) => (await listConnections(admin)).find((connection) => connection.id === id)!
+
+  it('keeps what the person changed, through saves that do not mention it, until it is changed back', async () => {
+    const id = await addClaude()
+    expect((await getConnection(id))!.autoModels).toBeNull()
+    expect((await info(id)).autoModels).toEqual({ fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'balanced' })
+
+    await addClaude({ autoModels: { fast: 'haiku', balanced: 'sonnet', strongest: 'fable', fallback: 'strongest' } }, id)
+    expect(JSON.parse((await getConnection(id))!.autoModels!)).toEqual({ strongest: 'fable', fallback: 'strongest' })
+    // A rename, or signing in again.
+    await addClaude({ name: 'Renamed' }, id)
+    expect((await info(id)).autoModels).toMatchObject({ strongest: 'fable', fallback: 'strongest' })
+
+    await addClaude({ autoModels: { strongest: 'opus', fallback: 'balanced' } }, id)
+    expect((await getConnection(id))!.autoModels).toBeNull()
+  })
+
+  it('stays Auto where it is saved, and runs as the connection\'s fallback tier', async () => {
+    const id = await addClaude()
+    const sonnet = resolveSelection({ llmProviderId: id, model: 'sonnet' }, [await info(id)])!.wireModel
+    await setGlobalSelection('default', { llmProviderId: id, ...auto })
+    expect((await listConnectionsWithSelection(admin)).defaultSelection).toEqual({ llmProviderId: id, ...auto })
+
+    // The app default, an agent's default, and a pick all reach a run the same way.
+    expect(await resolveSelectionHierarchy()).toMatchObject({ llmProviderId: id, model: sonnet, wireModel: sonnet })
+    expect(await resolveSelectionHierarchy({ llmProviderId: id, ...auto })).toMatchObject({ model: sonnet, wireModel: sonnet })
+    expect((await resolveHelperSelection()).wireModel).toBe(sonnet)
+
+    await addClaude({ autoModels: { fallback: 'fast' } }, id)
+    const haiku = resolveSelection({ llmProviderId: id, model: 'haiku' }, [await info(id)])!.wireModel
+    expect(await resolveSelectionHierarchy()).toMatchObject({ model: haiku, wireModel: haiku })
+  })
+
+  it('runs with an effort and speed its fallback model has, whatever was saved for the stronger ones', async () => {
+    const id = await saveConnection({ name: 'Local', provider: 'generic', config: { apiKeys: { genericApiKey: 'key', genericBaseUrl: 'https://local.example' } },
+      modelOverrides: [
+        { id: 'small', label: 'Small', supportedEfforts: ['low', 'medium'] },
+        { id: 'large', label: 'Large', supportedEfforts: ['low', 'medium', 'max'], supportedSpeeds: ['normal', 'fast'] },
+      ],
+      autoModels: { fast: 'small', strongest: 'large', fallback: 'fast' },
+    }, admin)
+    await setGlobalSelection('default', { llmProviderId: id, model: 'large' })
+    const run = async (defaultModel: string) => resolveConnectionRuntimeInherit(
+      {}, { defaultModel, defaultLlmProviderId: id, defaultEffort: 'max', defaultSpeed: 'fast' }, await getEffectiveModels(), state.settings)
+    expect(await run(AUTO_MODEL)).toMatchObject({ model: 'small', effort: 'medium', speed: 'normal' })
+    expect(await run('large')).toMatchObject({ model: 'large', effort: 'max', speed: 'fast' })
+  })
+
+  it('is given to clients of an agent\'s preferences as the model it falls back to, flagged', async () => {
+    const id = await addClaude()
+    await setGlobalSelection('default', { llmProviderId: id, model: 'opus' })
+    const sonnet = resolveSelection({ llmProviderId: id, model: 'sonnet' }, [await info(id)])!.wireModel
+    const { agentPreferencesResponse } = await import('../services/agent-preferences-service')
+    expect(await agentPreferencesResponse({ defaultModel: AUTO_MODEL, defaultLlmProviderId: id, defaultEffort: 'high' }))
+      .toEqual({ defaultModel: sonnet, defaultModelAuto: true, defaultLlmProviderId: id, defaultEffort: 'high' })
+    expect(await agentPreferencesResponse({ defaultModel: 'opus', defaultLlmProviderId: id })).toEqual({ defaultModel: 'opus', defaultLlmProviderId: id })
+    expect(await agentPreferencesResponse({ defaultEffort: 'high' })).toEqual({ defaultEffort: 'high' })
+  })
+
+  it('counts as unset on a connection with no models for it', async () => {
+    const claude = await addClaude()
+    const other = await add('Other')
+    await setGlobalSelection('default', { llmProviderId: claude, model: 'opus' })
+    expect(await resolveSelectionHierarchy({ llmProviderId: other, ...auto })).toMatchObject({ llmProviderId: claude, model: 'opus' })
+    await expect(setGlobalSelection('default', { llmProviderId: other, ...auto })).rejects.toThrow('Select a model')
+  })
+
+  it('is not a model for summaries, nor one an agent can name for an automation', async () => {
+    const id = await addClaude()
+    await setGlobalSelection('default', { llmProviderId: id, model: 'opus' })
+    await expect(setGlobalSelection('summarizer', { llmProviderId: id, ...auto })).rejects.toThrow('Choose one model for summaries')
+    await expect(bindAgentModelChoice(AUTO_MODEL, {})).rejects.toThrow('Unknown model')
+  })
+
+  it('hands a subscription default a real summarizer model when the previous default was Auto', async () => {
+    const id = await addClaude()
+    await setGlobalSelection('default', { llmProviderId: id, ...auto })
+    const subscription = await saveConnection({
+      name: 'Max', provider: 'claude-subscription', config: { apiKeys: { claudeSubscriptionToken: 'sk-ant-oat01-test' } },
+    }, admin)
+    await setGlobalSelection('default', { llmProviderId: subscription, model: 'opus' })
+    expect(state.settings.llmSummarizer).toMatchObject({ llmProviderId: id })
+    expect(state.settings.llmSummarizer?.model).not.toBe(AUTO_MODEL)
   })
 })
