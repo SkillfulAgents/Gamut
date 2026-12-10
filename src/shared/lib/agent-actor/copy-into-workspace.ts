@@ -89,6 +89,7 @@ export async function copyHostDirIntoWorkspace(
   const walk: Walk = {
     files,
     copyFile: files instanceof LocalFileOps ? (src, dest) => files.copyHostFile(src, dest) : streamFile(files),
+    copyFiles: files instanceof LocalFileOps ? (destDir, entries) => files.copyHostFiles(destDir, entries, { concurrency: FILE_CONCURRENCY }) : undefined,
     excluded: new Set([...ALWAYS_EXCLUDED, ...(options.exclude ?? [])]),
     followSymlinks,
     confineRoot,
@@ -102,6 +103,8 @@ export async function copyHostDirIntoWorkspace(
 interface Walk {
   files: FileOps
   copyFile: (srcPath: string, destPath: string) => Promise<void>
+  /** Make a directory and copy files into it in one go, where the workspace can: the directory is found once for all of them. */
+  copyFiles?: (destDir: string, entries: Array<{ hostPath: string; name: string }>) => Promise<void>
   excluded: Set<string>
   followSymlinks: boolean
   /** Real path every followed link must stay inside; null when links are not followed. */
@@ -152,10 +155,11 @@ async function kindOf(entry: fs.Dirent, hostPath: string, walk: Walk): Promise<E
 }
 
 async function copyTree(walk: Walk, srcDir: string, destDir: string): Promise<void> {
-  await walk.files.mkdir(destDir)
+  if (!walk.copyFiles) await walk.files.mkdir(destDir)
   const entries = await fs.promises.readdir(srcDir, { withFileTypes: true })
   const limit = pLimit(FILE_CONCURRENCY)
   const fileCopies: Promise<void>[] = []
+  const together: Array<{ hostPath: string; name: string }> = []
   const subdirs: Array<{ srcPath: string; destPath: string }> = []
   for (const entry of entries) {
     if (walk.excluded.has(entry.name)) continue
@@ -165,11 +169,14 @@ async function copyTree(walk: Walk, srcDir: string, destDir: string): Promise<vo
     if (kind === 'directory') {
       subdirs.push({ srcPath, destPath })
     } else if (kind === 'file') {
-      fileCopies.push(limit(() => walk.copyFile(srcPath, destPath)))
+      if (walk.copyFiles) together.push({ hostPath: srcPath, name: entry.name })
+      else fileCopies.push(limit(() => walk.copyFile(srcPath, destPath)))
     } else {
       console.warn(`copyHostDirIntoWorkspace: skipped ${srcPath}`)
     }
   }
+  // Makes the directory too, so it is called for one that holds no files as well.
+  if (walk.copyFiles) await walk.copyFiles(destDir, together)
   await Promise.all(fileCopies)
   for (const { srcPath, destPath } of subdirs) {
     if (walk.followSymlinks) {

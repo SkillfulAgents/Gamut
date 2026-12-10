@@ -1006,6 +1006,10 @@ import { listWebhookTriggers } from '@shared/lib/services/webhook-trigger-servic
 import { runtimeCapabilities } from '@shared/lib/facts/capabilities'
 import { osOf } from '@shared/lib/facts/facts-schema'
 import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
+import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+
+// This file watches or replaces Node's `fs`, which the native workspace calls do not go through.
+workspaceFilesGoByPath()
 
 /** Be the desktop app outside the sandbox, on this OS: copying a folder in by its path and computer use are desktop-only. */
 function asDesktopApp(): void {
@@ -4625,6 +4629,16 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
         expect.stringContaining('myfolder/sub/test.txt'),
       )
     }
+  })
+
+  it('answers a destination the workspace refuses with that refusal, not as a server error', async () => {
+    // `uploads` planted as a link that leads out of the workspace: the write is refused before anything lands.
+    vi.mocked(writeFileAtomicStream).mockRejectedValueOnce(new WorkspaceFileError('outside-workspace'))
+    const formData = new FormData()
+    formData.append('file', new File(['hello'], 'test.txt', { type: 'text/plain' }))
+    const res = await postFormData(app, '/api/agents/test-agent/upload-file', formData)
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'Invalid path' })
   })
 
   it('writes the uploaded bytes to disk unchanged (hash-identical)', async () => {

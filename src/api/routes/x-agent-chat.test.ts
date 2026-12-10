@@ -149,6 +149,10 @@ import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { answerSetupRequests } from '@shared/lib/agent-integrations/setup-request'
 import type { AgentIntegrationRecord } from '@shared/lib/agent-integrations/types'
 import { z } from 'zod'
+import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+
+// This file replaces Node's `fs`, which the native workspace calls do not go through.
+workspaceFilesGoByPath()
 
 const FIXED_TIME = new Date('2026-11-03T12:00:00Z')
 
