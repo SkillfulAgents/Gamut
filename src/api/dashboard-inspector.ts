@@ -321,6 +321,8 @@ export function getDashboardInspectorJs(): string {
       var at = pointed(t, x, y);
       if (!at) return;
       at.type = ${JSON.stringify(DASHBOARD_LOOK_TYPE)};
+      // A look is also where the pointer is: the app has a cursor there now, so "left" must follow it.
+      inside = true;
       sayToPointerHost(at);
     }, ${DASHBOARD_LOOK_HOLD_MS}) };
   }

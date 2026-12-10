@@ -60,8 +60,8 @@ interface TeammateCursorsProps {
   shown: boolean
   /** There is (or no longer is) a cursor drawn at an anchor. */
   onDrawing: (drawing: boolean) => void
-  /** Another tab said something, a cursor or "no cursor": someone is there (the key is its cursor's). */
-  onHeard: (key: string) => void
+  /** Another tab said something, a cursor or "no cursor": someone is there (the key is its cursor's). `hello`: it asked where everyone is. */
+  onHeard: (key: string, hello: boolean) => void
   /** The stream is open (again): what others say from now on is heard. */
   onListening: () => void
   onFollowed: () => void
@@ -76,7 +76,7 @@ function TeammateCursors({ frameRef, frameLoads, agentSlug, dashboardSlug, shown
   const [roster, setRoster] = useState<CursorRoster>(EMPTY_CURSOR_ROSTER)
   const onEvent = useCallback((event: DashboardPointerEvent) => {
     const now = Date.now()
-    if (event.tabId !== POINTER_TAB_ID) onHeard(dashboardPointerKey(event))
+    if (event.tabId !== POINTER_TAB_ID) onHeard(dashboardPointerKey(event), event.kind === 'position' && event.hello === true)
     setRoster(previous => pruneCursorRoster(applyPointerEvent(previous, event, now, POINTER_TAB_ID), now))
   }, [onHeard])
   // Nothing is replayed after a gap: a cursor that left during it would stay until it ran out.

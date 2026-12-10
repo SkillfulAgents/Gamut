@@ -116,9 +116,7 @@ const LEFT = { kind: 'position', tabId: POINTER_TAB_ID, anchor: null }
 const NO_CURSOR = LEFT
 /**
  * A teammate's tab is heard on the stream (it has the dashboard open, with no
- * pointer on it), so this tab is not alone and sends at the usual pace. What
- * this tab posted in answer is forgotten: the tests that use this are about
- * what comes after.
+ * pointer on it), so this tab is not alone and sends at the usual pace.
  */
 async function withTeammate() {
   FakeEventSource.opened[0].emit({ ...positionFrom('sam-tab-0001'), anchor: null })
@@ -290,53 +288,58 @@ describe('useDashboardCursors', () => {
     expect(reports().map(report => (report.body.anchor as { fx: number }).fx)).toEqual([0.1, 0.3])
   })
 
-  it('says it is here once its stream is open, with no cursor if its pointer is elsewhere', async () => {
+  it('says hello once its stream is open, with no cursor if its pointer is elsewhere, and again after a reconnect', async () => {
     renderCursors()
     expect(mocks.apiFetch).not.toHaveBeenCalled()
-    // Only then: the others answer, and the answer has to be heard.
+    // Only then: the others answer a hello, and the answer has to be heard.
     FakeEventSource.opened[0].ready()
-    expect(reports().map(report => report.body)).toEqual([NO_CURSOR])
+    expect(reports().map(report => report.body)).toEqual([{ ...NO_CURSOR, hello: true }])
     await settle()
 
-    // After a reconnect it says where its pointer is.
+    // After a reconnect it says where its pointer is, and asks again: what was said meanwhile went unheard.
+    await act(async () => { await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_ALONE_INTERVAL_MS) })
     pagePointer('#card')
     await settle()
     FakeEventSource.opened[0].ready()
     await settle()
-    expect(reports().map(report => report.body.anchor === null)).toEqual([true, false, false])
+    expect(reports().map(report => [report.body.anchor === null, report.body.hello === true])).toEqual([[true, true], [false, false], [false, true]])
   })
 
-  it('answers a teammate heard for the first time, and from then on sends at the usual pace', async () => {
+  it("answers a teammate's hello, not its other reports, and sends at the usual pace once anyone is heard", async () => {
     renderCursors()
     const [source] = FakeEventSource.opened
     pagePointer('#card', 0.1)
     await settle()
-    // This tab's own echo is not a teammate: nothing is answered, and the pace stays slow.
-    source.emit(positionFrom(POINTER_TAB_ID))
+    // This tab's own echo is not a teammate, hello or not: nothing is answered, and the pace stays slow.
+    source.emit({ ...positionFrom(POINTER_TAB_ID), hello: true })
     await settle()
     pagePointer('#card', 0.2)
     await settle()
     expect(reports()).toHaveLength(1)
 
-    // Sam's tab says it is there. The move that was waiting goes at once, and tells Sam where this pointer is.
+    // Sam's tab is heard (a plain report). The move that was waiting goes at once; nothing else is said.
     source.emit({ ...positionFrom('sam-tab-0001'), anchor: null })
     expect(reports().map(report => (report.body.anchor as { fx: number }).fx)).toEqual([0.1, 0.2])
     await settle()
     pagePointer('#card', 0.3)
     await settle()
     pagePointer('#card', 0.4)
-    expect(reports().map(report => (report.body.anchor as { fx: number }).fx)).toEqual([0.1, 0.2, 0.3, 0.4])
-
-    // Heard again, Sam is not answered again.
     await settle()
     source.emit(positionFrom('sam-tab-0001'))
     await settle()
-    expect(reports()).toHaveLength(4)
+    expect(reports().map(report => (report.body.anchor as { fx: number }).fx)).toEqual([0.1, 0.2, 0.3, 0.4])
+
+    // Nora's tab opens and says hello: she is told where this pointer is, without a hello back.
+    source.emit({ ...positionFrom('nora-tab-0001'), anchor: null, hello: true })
+    await settle()
+    expect(reports().map(report => [(report.body.anchor as { fx: number }).fx, report.body.hello === true]).slice(4)).toEqual([[0.4, false]])
   })
 
-  it('answers a teammate with "no cursor" when its own pointer is not on the dashboard', async () => {
+  it('answers a hello with "no cursor" when its own pointer is not on the dashboard', async () => {
     renderCursors()
     FakeEventSource.opened[0].emit(positionFrom('sam-tab-0001'))
+    expect(reports()).toEqual([])
+    FakeEventSource.opened[0].emit({ ...positionFrom('sam-tab-0001'), hello: true })
     expect(reports().map(report => report.body)).toEqual([NO_CURSOR])
   })
 

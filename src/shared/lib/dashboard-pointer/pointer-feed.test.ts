@@ -48,7 +48,7 @@ describe('dashboard pointer feed', () => {
     expect(dashboardPointerChannel(sales).topic.name).toBe('events:dashboard:pointer')
   })
 
-  it('admits the limit per person and dashboard, then refuses, without counting other people or dashboards', async () => {
+  it('admits the limit per person and agent, then refuses, without counting other people or agents', async () => {
     for (let i = 0; i < DASHBOARD_POINTER_RATE_LIMIT; i++) {
       expect((await admitDashboardPointerReport(sales.agentSlug, 'user-1')).admitted).toBe(true)
     }

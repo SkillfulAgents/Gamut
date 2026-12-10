@@ -283,7 +283,7 @@ describe('outside auth mode', () => {
 })
 
 describe('the frames waiting for one slow client', () => {
-  const at = (tabId: string, fx: number): DashboardPointerEvent => ({
+  const at = (tabId: string, fx: number): Extract<DashboardPointerEvent, { kind: 'position' }> => ({
     kind: 'position', tabId, anchor: { ...anchor, fx }, sender: { id: 'u1', name: 'Sam', avatarColor: 'tonal-blue' },
   })
 
@@ -308,6 +308,29 @@ describe('the frames waiting for one slow client', () => {
     release()
     await backgroundSettled()
     expect(written).toEqual([at('tab-0000000a', 0.1), at('tab-0000000b', 0.5), look, look, at('tab-0000000a', 0.4)])
+  })
+
+  it('carries a hello on to the position that replaces it for a slow client, and passes it through the route', async () => {
+    const { createLiveFrames } = await import('./dashboard-pointer')
+    const written: DashboardPointerEvent[] = []
+    let release: () => void = () => {}
+    const frames = createLiveFrames(async (event) => {
+      written.push(event)
+      if (written.length === 1) await new Promise<void>((resolve) => { release = resolve })
+    })
+    frames.push(at('tab-0000000b', 0.5))
+    // While that write waits: a tab says hello, then moves twice. Its question must still be asked.
+    frames.push({ ...at('tab-0000000a', 0.1), hello: true })
+    frames.push(at('tab-0000000a', 0.2))
+    frames.push(at('tab-0000000a', 0.3))
+    release()
+    await backgroundSettled()
+    expect(written).toEqual([at('tab-0000000b', 0.5), { ...at('tab-0000000a', 0.3), hello: true }])
+
+    const seen = await follow()
+    expect((await post('user', { kind: 'position', tabId: position.tabId, anchor: null, hello: true })).status).toBe(200)
+    expect((await post('user', { kind: 'position', tabId: position.tabId, anchor: null, hello: 'yes' })).status).toBe(400)
+    expect(seen.map((event) => [event.kind, event.anchor, event.kind === 'position' && event.hello])).toEqual([['position', null, true]])
   })
 
   it('holds a bounded number of cursors for a client that reads nothing, and writes nothing once closed', async () => {

@@ -298,7 +298,7 @@ describe('DashboardCursorOverlay', () => {
 
     // One more arrives while the first three are still playing: they are the same elements, so their animation is not restarted.
     advance(LOOK_RING_MS / 2)
-    const later = rosterOf([event('look', 'sam', anchor('#box-4'), { color: 'tonal-blue' })], together)
+    const later = rosterOf([event('look', 'ana', anchor('#box-4'), { color: 'tonal-blue' })], together)
     rerender(overlay(later))
     answer()
     const withLater = screen.getAllByTestId('dashboard-cursor-look')

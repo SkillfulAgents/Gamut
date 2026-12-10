@@ -544,11 +544,12 @@ try {
     await page.mouse.up()
     const posts = requestLog.filter((url) => url.includes('/dashboards/revenue/pointer'))
     expect(posts.length > 0 && posts.every((url) => url.includes('/cloud/')), `pointer reports should go through the proxy: ${posts[0]}`)
-
-    teammate.stream.abort()
-    await page.evaluate(() => { window.location.hash = '#/' })
-    await waitForAppReady(page)
   })
+
+  // Whatever the checks above made of it: the next group starts from the shell, with nobody following.
+  teammate.stream?.abort()
+  await page.evaluate(() => { window.location.hash = '#/' })
+  await waitForAppReady(page)
 
   }
 

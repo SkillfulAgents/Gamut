@@ -10,6 +10,7 @@
 import {
   DASHBOARD_POINTER_EXPIRY_MS,
   DASHBOARD_POINTER_IDLE_MS,
+  DASHBOARD_POINTER_LOOK_INTERVAL_MS,
   DASHBOARD_POINTER_MAX_PER_PERSON,
   dashboardPointerKey,
   type DashboardPointerAnchor,
@@ -108,6 +109,8 @@ export function applyPointerEvent(roster: CursorRoster, event: DashboardPointerE
     arrivedAt: arrived ? now : previous.arrivedAt,
   })
   if (event.kind !== 'look') return { ...roster, cursors }
+  // A person's browser sends a look at most once an interval; one that sends more gets one ring, not a wall of them.
+  if (roster.looks.some(ring => ring.key === key && now - ring.at < DASHBOARD_POINTER_LOOK_INTERVAL_MS)) return { ...roster, cursors }
   const look: RosterLook = { id: `look-${++lookSequence}`, key, sender: event.sender, anchor: event.anchor, at: now }
   return { cursors, looks: [...roster.looks, look].slice(-MAX_LOOKS) }
 }

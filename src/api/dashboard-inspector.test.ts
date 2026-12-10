@@ -589,6 +589,22 @@ describe('dashboard inspector', () => {
       }
     })
 
+    it('says the pointer left after a look made with no move before it, as a finger does', () => {
+      vi.useFakeTimers({ now: 1_000_000 })
+      try {
+        const p = page()
+        // A finger pressed and held: no pointermove came first, so the look is the first the app hears of a pointer.
+        p.press(p.button, 130, 225, { pointerType: 'touch' })
+        vi.advanceTimersByTime(DASHBOARD_LOOK_HOLD_MS)
+        expect(p.looks()).toHaveLength(1)
+        expect(p.pointers()).toEqual([])
+        p.h.fire('pointerup', { pointerType: 'touch' })
+        expect(p.pointers()).toEqual([null])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('does not call a quick click, a drag, a secondary press or a press in a text field a "look here"', () => {
       vi.useFakeTimers({ now: 1_000_000 })
       try {

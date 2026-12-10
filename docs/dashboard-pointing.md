@@ -183,8 +183,9 @@ Rules that are easy to break:
   person (tabs), and starts from nothing each time its stream opens.
 - **Alone, a tab sends slowly.** Until a tab has heard another tab on the dashboard (within 50 s),
   its moving pointer is posted every 5 s, not ten times a second. So that tabs can hear each
-  other, one with no pointer on the dashboard repeats "no cursor" every 20 s, each says where it
-  is when its stream opens, and a tab heard for the first time is answered at once.
+  other, one with no pointer on the dashboard repeats "no cursor" every 20 s, and each time a
+  tab's stream opens it says where it is with `hello: true`, which every other tab answers with
+  what it last said (at most once a second: a teammate's browser decides how often it says hello).
 - **The gate is one function**, `shouldShareCursors`: sign-in is on, the agent has a second
   member, the tab is visible (and the dashboard is up). While it is false nothing is sent, no
   stream is open and the page is not asked for the pointer. It is looser than it should be: it

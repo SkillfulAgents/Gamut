@@ -92,9 +92,12 @@ export function createLiveFrames(write: (event: DashboardPointerEvent) => Promis
       // A look gets a key of its own so it neither replaces nor is replaced by a position.
       const key = event.kind === 'position' ? dashboardPointerKey(event) : `look:${looks++}`
       if (!waiting.has(key) && waiting.size >= LIVE_WAITING_MAX) return
+      // A hello still waiting is a question nobody has been asked yet: the position that replaces it carries it on.
+      const replaced = waiting.get(key)
+      const next = event.kind === 'position' && replaced?.kind === 'position' && replaced.hello ? { ...event, hello: true as const } : event
       // Re-inserted, not updated in place: the cursor that moved last is sent last.
       waiting.delete(key)
-      waiting.set(key, event)
+      waiting.set(key, next)
       if (!writing) background(drain(), { name: 'dashboard-pointer-route.write-events' })
     },
     close(): void {

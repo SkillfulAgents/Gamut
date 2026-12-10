@@ -42,6 +42,8 @@ export const DASHBOARD_POINTER_RATE_WINDOW_MS = 10_000
  * brings it back to `DASHBOARD_POINTER_SEND_INTERVAL_MS` at once.
  */
 export const DASHBOARD_POINTER_ALONE_INTERVAL_MS = 5_000
+/** A tab answers the others' hellos at most this often: how often they say hello is their browser's choice. */
+export const DASHBOARD_POINTER_ANSWER_INTERVAL_MS = 1_000
 /** A person's "look here" presses are sent at most this often: one is a call for attention, a stream of them is noise. */
 export const DASHBOARD_POINTER_LOOK_INTERVAL_MS = 1_000
 /** After a report the server refused or could not take, nothing is sent for this long (or for as long as it asks). */
@@ -71,10 +73,12 @@ const tabIdSchema = z.string().min(8).max(64)
  * What a browser posts. Who is posting comes from the session, never the body.
  * - `position`: the pointer is here now; `anchor: null` once when it leaves
  *   the dashboard, the tab is hidden or the page goes away.
+ *   `hello`: this tab has just started listening and asks the others to say
+ *   where they are, since nothing said before it listened is replayed.
  * - `look`: a deliberate "look here" at this spot.
  */
 export const dashboardPointerReportSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('position'), tabId: tabIdSchema, anchor: dashboardPointerAnchorSchema.nullable() }),
+  z.object({ kind: z.literal('position'), tabId: tabIdSchema, anchor: dashboardPointerAnchorSchema.nullable(), hello: z.literal(true).optional() }),
   z.object({ kind: z.literal('look'), tabId: tabIdSchema, anchor: dashboardPointerAnchorSchema }),
 ])
 export type DashboardPointerReport = z.infer<typeof dashboardPointerReportSchema>
@@ -89,7 +93,7 @@ export type DashboardPointerSender = z.infer<typeof dashboardPointerSenderSchema
 
 /** What the server publishes and each open dashboard receives: a report, with who made it. */
 export const dashboardPointerEventSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('position'), sender: dashboardPointerSenderSchema, tabId: tabIdSchema, anchor: dashboardPointerAnchorSchema.nullable() }),
+  z.object({ kind: z.literal('position'), sender: dashboardPointerSenderSchema, tabId: tabIdSchema, anchor: dashboardPointerAnchorSchema.nullable(), hello: z.literal(true).optional() }),
   z.object({ kind: z.literal('look'), sender: dashboardPointerSenderSchema, tabId: tabIdSchema, anchor: dashboardPointerAnchorSchema }),
 ])
 export type DashboardPointerEvent = z.infer<typeof dashboardPointerEventSchema>

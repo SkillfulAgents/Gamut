@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   DASHBOARD_POINTER_EXPIRY_MS,
   DASHBOARD_POINTER_IDLE_MS,
+  DASHBOARD_POINTER_LOOK_INTERVAL_MS,
   DASHBOARD_POINTER_MAX_PER_PERSON,
   type DashboardPointerAnchor,
   type DashboardPointerEvent,
@@ -137,18 +138,36 @@ describe('cursor roster', () => {
   it('keeps a ring per person when several call for a look at once, each ending on its own time', () => {
     const nora = { id: 'nora', name: 'Nora Patel', avatarColor: 'tonal-pink' as const }
     const noraLooks = (anchor: DashboardPointerAnchor): DashboardPointerEvent => ({ kind: 'look', sender: nora, tabId: 'nora-tab-0001', anchor })
+    const vic = { id: 'vic', name: 'Vic Osei', avatarColor: 'tonal-blue' as const }
+    const vicLooks = (anchor: DashboardPointerAnchor): DashboardPointerEvent => ({ kind: 'look', sender: vic, tabId: 'vic-tab-0001', anchor })
     // The same instant, and the same element: neither replaces the other.
-    const roster = fold([[1_000, look(at(0.2))], [1_000, noraLooks(at(0.2))], [1_400, look(at(0.8, '#table'))]])
+    const roster = fold([[1_000, look(at(0.2))], [1_000, noraLooks(at(0.2))], [1_400, vicLooks(at(0.8, '#table'))]])
     expect(looksToDraw(roster, 1_500).map(ring => [ring.sender.id, ring.anchor.selector, ring.at])).toEqual([
-      ['sam', '#chart', 1_000], ['nora', '#chart', 1_000], ['sam', '#table', 1_400],
+      ['sam', '#chart', 1_000], ['nora', '#chart', 1_000], ['vic', '#table', 1_400],
     ])
     expect(new Set(looksToDraw(roster, 1_500).map(ring => ring.id)).size).toBe(3)
-    // Each person's arrow is where they last looked.
-    expect(cursorsToDraw(roster, 1_500).map(cursor => [cursor.sender.id, cursor.anchor.selector]).sort()).toEqual([['nora', '#chart'], ['sam', '#table']])
+    // Each person's arrow is where they looked.
+    expect(cursorsToDraw(roster, 1_500).map(cursor => [cursor.sender.id, cursor.anchor.selector]).sort()).toEqual([['nora', '#chart'], ['sam', '#chart'], ['vic', '#table']])
     // The first two end together; the later one plays out.
     expect(looksToDraw(roster, 1_000 + LOOK_RING_MS).map(ring => ring.anchor.selector)).toEqual(['#table'])
     expect(nextRosterChangeAt(roster, 1_000 + LOOK_RING_MS)).toBe(1_400 + LOOK_RING_MS)
     expect(looksToDraw(roster, 1_400 + LOOK_RING_MS)).toEqual([])
+  })
+
+  it('draws one ring for a person whose looks come faster than a browser sends them, and still moves their arrow', () => {
+    // An honest browser sends a look at most once an interval; this one does not.
+    const fast = fold([[1_000, look(at(0.2))], [1_000 + DASHBOARD_POINTER_LOOK_INTERVAL_MS / 2, look(at(0.6))]])
+    expect(looksToDraw(fast, 1_600).map(ring => ring.anchor.fx)).toEqual([0.2])
+    const [cursor] = cursorsToDraw(fast, 1_600)
+    expect([cursor.anchor.fx, cursor.arrivedAt]).toEqual([0.6, 1_000 + DASHBOARD_POINTER_LOOK_INTERVAL_MS / 2])
+    // Once the interval has passed, the next one is a ring again; the first is still playing.
+    expect(LOOK_RING_MS).toBeGreaterThan(DASHBOARD_POINTER_LOOK_INTERVAL_MS)
+    const next = fold([[1_000 + DASHBOARD_POINTER_LOOK_INTERVAL_MS, look(at(0.9))]], fast)
+    expect(looksToDraw(next, 1_000 + DASHBOARD_POINTER_LOOK_INTERVAL_MS).map(ring => ring.anchor.fx)).toEqual([0.2, 0.9])
+    // Someone else in the same instant as the refused one is not held to that person's pace.
+    const nora = { id: 'nora', name: 'Nora Patel', avatarColor: 'tonal-pink' as const }
+    const both = fold([[1_500, { kind: 'look', sender: nora, tabId: 'nora-tab-0001', anchor: at(0.4) }]], fast)
+    expect(looksToDraw(both, 1_600).map(ring => ring.sender.id)).toEqual(['sam', 'nora'])
   })
 
   it('makes a short-lived ring for a look, which also places the cursor and counts as an arrival', () => {
