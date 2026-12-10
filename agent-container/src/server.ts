@@ -792,7 +792,7 @@ import {
   resolveBrowserRuntimeLocation,
 } from './browser-location';
 import { confirmNoPagesLeft, listPageTargetsExcept, readTabSources, recheckPageTarget } from './browser-liveness';
-import { BrowserWatch } from './browser-watch';
+import { BrowserWatch, WATCH_KEEPALIVE_MS } from './browser-watch';
 import { browserLossMessage, tabsOfSession, type BrowserLossCause } from './browser-loss';
 import { checkBrowserLoss, type WatchedBrowserKind } from './browser-loss-check';
 import { browserCallFailedSchema, hostBrowserStateSchema } from './browser-loss-schema';
@@ -1859,7 +1859,7 @@ let browserWatchKind: WatchedBrowserKind = 'container';
 /** Watch the browser just launched. One that cannot be reached yet is tried again before browser actions (`ensure`). */
 async function startBrowserWatch(cdpUrl: string, kind: WatchedBrowserKind): Promise<BrowserWatch> {
   const watch: BrowserWatch = new BrowserWatch({
-    connectBrowser: () => CdpConnection.openBrowser(cdpUrl, { callTimeoutMs: 10_000 }),
+    connectBrowser: () => CdpConnection.openBrowser(cdpUrl, { callTimeoutMs: 10_000, keepAliveMs: WATCH_KEEPALIVE_MS }),
     onDrop: () => startLossCheck(watch),
     ignore: isSessionStubTarget,
   });

@@ -60,6 +60,7 @@ export class CdpConnection {
   private readonly listeners = new Set<(event: CdpEvent) => void>()
   private readonly closeListeners = new Set<() => void>()
   private closed = false
+  private keepAliveTimer: NodeJS.Timeout | null = null
   /** The page's session, or undefined when the socket is the page's own. */
   pageSession: string | undefined
 
@@ -73,6 +74,7 @@ export class CdpConnection {
     // Closed from the other end: later calls fail at once instead of each
     // waiting out its timeout on a socket that drops what it is sent.
     ws.on('close', () => {
+      this.stopKeepAlive()
       this.closed = true
       this.failAll('CDP connection closed')
       this.notifyClosed()
@@ -93,10 +95,42 @@ export class CdpConnection {
     return ws
   }
 
-  /** A connection to the browser's own endpoint, with no page attached. */
-  static async openBrowser(wsUrl: string, options: { callTimeoutMs?: number } = {}): Promise<CdpConnection> {
+  /**
+   * A connection to the browser's own endpoint, with no page attached.
+   * `keepAliveMs`: ping the socket that often (startKeepAlive).
+   */
+  static async openBrowser(wsUrl: string, options: { callTimeoutMs?: number; keepAliveMs?: number } = {}): Promise<CdpConnection> {
     const ws = await CdpConnection.connect(wsUrl, 'Could not connect to the browser')
-    return new CdpConnection(ws, false, options.callTimeoutMs ?? CALL_TIMEOUT_MS)
+    const connection = new CdpConnection(ws, false, options.callTimeoutMs ?? CALL_TIMEOUT_MS)
+    if (options.keepAliveMs) connection.startKeepAlive(options.keepAliveMs)
+    return connection
+  }
+
+  /**
+   * A socket can die without its close ever arriving (a cloud session that
+   * ended, behind a network that drops the close). Ping it every `intervalMs`;
+   * one still unanswered at the next ping ends the socket, so its close
+   * arrives here. Pings are WebSocket frames, not CDP commands: nothing runs
+   * in the browser.
+   */
+  private startKeepAlive(intervalMs: number): void {
+    let answered = true
+    this.ws.on('pong', () => { answered = true })
+    this.keepAliveTimer = setInterval(() => {
+      if (this.ws.readyState !== WebSocket.OPEN) return
+      if (!answered) {
+        this.ws.terminate()
+        return
+      }
+      answered = false
+      this.ws.ping()
+    }, intervalMs)
+    this.keepAliveTimer.unref()
+  }
+
+  private stopKeepAlive(): void {
+    if (this.keepAliveTimer) clearInterval(this.keepAliveTimer)
+    this.keepAliveTimer = null
   }
 
   static async open(target: CdpPageTarget): Promise<CdpConnection> {
@@ -176,6 +210,7 @@ export class CdpConnection {
 
   close(): void {
     if (this.closed) return
+    this.stopKeepAlive()
     this.closed = true
     this.failAll('CDP connection closed')
     this.ws.close()

@@ -18,10 +18,11 @@
  * Whatever else must hear the browser for as long as it is open rides on the
  * same connection (`use`): the download watcher today. Each rider is handed
  * every connection the watch makes, to subscribe to its events and set what it
- * needs on it, and never closes it. The watch itself sends nothing after the
- * start, except a probe after a browser call failed: a command could count as
- * activity to a provider that times out idle sessions, and an idle socket
- * costs nothing.
+ * needs on it, and never closes it. The watch itself sends no command after
+ * the start, except a probe after a browser call failed: a command could count
+ * as activity to a provider that times out idle sessions. Its socket is pinged
+ * instead (WATCH_KEEPALIVE_MS): a WebSocket frame, not a command, that turns a
+ * socket gone without its close (a cloud session that ended) into a close.
  */
 import type { CdpConnection, CdpEvent } from './login-cdp'
 
@@ -38,6 +39,9 @@ export interface WatchedPage {
  * goes, and those are the pages to bring back.
  */
 export const CLOSED_WITH_BROWSER_MS = 2_000
+
+/** How often the watch's socket is pinged; one unanswered by the next ping counts as closed. */
+export const WATCH_KEEPALIVE_MS = 30_000
 
 /** After a connect that failed, how long `ensure` goes on without trying again (each try may wait out a timeout). */
 const RECONNECT_BACKOFF_MS = 30_000

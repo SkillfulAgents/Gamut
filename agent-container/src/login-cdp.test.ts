@@ -11,15 +11,19 @@ type Handler = (method: string, params: Record<string, any>, sessionId: string |
 interface FakeCdp {
   url: string
   calls: Array<{ method: string; params: Record<string, any>; sessionId?: string }>
+  /** WebSocket pings the endpoint got. */
+  pings: () => number
   close: () => Promise<void>
 }
 
-/** A CDP endpoint answering from a handler; a thrown Error becomes a CDP error. */
-async function fakeCdp(handler: Handler): Promise<FakeCdp> {
-  const server = new WebSocketServer({ port: 0 })
+/** A CDP endpoint answering from a handler; a thrown Error becomes a CDP error. `autoPong: false`: pings go unanswered. */
+async function fakeCdp(handler: Handler, options: { autoPong?: boolean } = {}): Promise<FakeCdp> {
+  const server = new WebSocketServer({ port: 0, autoPong: options.autoPong ?? true })
   await new Promise<void>((resolve) => server.once('listening', () => resolve()))
   const calls: FakeCdp['calls'] = []
+  let pings = 0
   server.on('connection', (socket: WebSocket) => {
+    socket.on('ping', () => { pings++ })
     const push = (event: object) => socket.send(JSON.stringify(event))
     socket.on('message', (raw) => {
       const { id, method, params, sessionId } = JSON.parse(raw.toString())
@@ -37,6 +41,7 @@ async function fakeCdp(handler: Handler): Promise<FakeCdp> {
   return {
     url: `ws://127.0.0.1:${port}/devtools/page/T1`,
     calls,
+    pings: () => pings,
     close: () => new Promise((resolve) => {
       // Open sockets keep close() waiting: end them, so a failed assertion
       // cannot turn into a teardown timeout.
@@ -199,6 +204,33 @@ describe('locateFocusedElement', () => {
 })
 
 describe('the connection', () => {
+  it('pings a browser connection with keepAliveMs, and keeps it while the other end answers', async () => {
+    fake = await fakeCdp(() => ({}))
+    const quiet = await CdpConnection.openBrowser(fake.url)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(fake.pings()).toBe(0)
+
+    const kept = await CdpConnection.openBrowser(fake.url, { keepAliveMs: 20 })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(fake.pings()).toBeGreaterThanOrEqual(3)
+    expect(kept.isClosed).toBe(false)
+    await expect(kept.send('Browser.getVersion')).resolves.toEqual({})
+    quiet.close()
+    kept.close()
+  })
+
+  it('ends a browser connection whose other end stops answering pings, and reports its close', async () => {
+    fake = await fakeCdp(() => ({}), { autoPong: false })
+    const connection = await CdpConnection.openBrowser(fake.url, { keepAliveMs: 20 })
+    const closed = vi.fn()
+    connection.onClose(closed)
+    for (let i = 0; i < 50 && !connection.isClosed; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+
+    expect(connection.isClosed).toBe(true)
+    expect(closed).toHaveBeenCalledTimes(1)
+    await expect(connection.send('Browser.getVersion')).rejects.toThrow('CDP connection closed')
+  })
+
   it('serves a page socket that refuses auto-attach', async () => {
     const served = page({ F0: { active: input('text') } })
     fake = await fakeCdp((method, params, sessionId, push) => {
