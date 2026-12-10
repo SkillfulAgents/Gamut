@@ -945,6 +945,22 @@ export const migrationBundle: readonly MigrationMeta[] = [
   },
   {
     "sql": [
+      "ALTER TABLE `proxy_rule_versions` ADD `prompt` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1796907003137,
+    "hash": "740fa5c5dc870f41ada2d1573bcc973b50e2e2cba226a48fab726772a097af76"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `mcp_audit_log` ADD `called_from` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1796931450686,
+    "hash": "4e80ec344e9dd0a0d1b0a111b3a53982a200b5f4e86df179ae175a4e3b6d21b8"
+  },
+  {
+    "sql": [
       "CREATE TABLE `dashboard_requests` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`agent_slug` text NOT NULL,\n\t`dashboard_slug` text NOT NULL,\n\t`kind` text NOT NULL,\n\t`requester_user_id` text,\n\t`body` text DEFAULT '' NOT NULL,\n\t`anchor` text,\n\t`status` text NOT NULL,\n\t`decided_by_user_id` text,\n\t`decided_at` integer,\n\t`decline_reason` text,\n\t`session_id` text,\n\t`changed` text,\n\t`created_at` integer NOT NULL,\n\t`closed_at` integer\n);\n",
       "\nCREATE INDEX `dashboard_requests_dashboard_idx` ON `dashboard_requests` (`agent_slug`,`dashboard_slug`,`closed_at`);",
       "\nCREATE UNIQUE INDEX `dashboard_requests_session_idx` ON `dashboard_requests` (`agent_slug`,`session_id`);",
@@ -953,7 +969,7 @@ export const migrationBundle: readonly MigrationMeta[] = [
       "\nALTER TABLE `notifications` ADD `dashboard_request_id` text;"
     ],
     "bps": true,
-    "folderMillis": 1796857423648,
+    "folderMillis": 1796933663689,
     "hash": "c51066966c80fc80b28658261a67ec6ad3ee1c75904886c9e365718ee4813bb1"
   }
 ]

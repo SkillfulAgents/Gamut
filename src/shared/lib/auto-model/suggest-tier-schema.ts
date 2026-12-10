@@ -20,6 +20,8 @@ export const suggestModelTierSchema = z.object({
   message: z.string().trim().max(SUGGEST_TIER_MAX_CHARS),
   /** Names of the attached files and folders. */
   attachments: z.array(z.string().min(1).max(500)).max(SUGGEST_TIER_MAX_ATTACHMENTS).default([]),
+  /** The connection Auto is on, whose guidance is followed. Older clients leave it out. */
+  llmProviderId: z.string().min(1).max(200).optional(),
 })
 export type SuggestModelTierInput = z.infer<typeof suggestModelTierSchema>
 

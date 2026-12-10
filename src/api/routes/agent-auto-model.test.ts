@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono, type Context, type Next } from 'hono'
 import { InMemoryFileOps } from '@shared/lib/agent-actor/testing/in-memory-file-ops'
 import type { DecisionAnswer, DecisionRequest } from '@shared/lib/decision/types'
+import type { AutoGuidance } from '@shared/lib/llm-provider/auto-model'
 
 const state = vi.hoisted(() => ({
   experimentOn: true,
@@ -10,6 +11,9 @@ const state = vi.hoisted(() => ({
   error: null as Error | null,
   requests: [] as DecisionRequest[],
   agent: null as unknown,
+  guidance: null as AutoGuidance | null,
+  guidanceAnswer: null as DecisionAnswer | null,
+  guidanceAsks: [] as { id: string; viewer: unknown }[],
 }))
 vi.mock('../middleware/auth', () => ({
   AgentUser: () => async (c: Context, next: Next) =>
@@ -21,13 +25,20 @@ vi.mock('@shared/lib/services/user-settings-service', () => ({
   isExperimentEnabled: async (_userId: string, id: string) => id === 'auto-model' && state.experimentOn,
 }))
 vi.mock('@shared/lib/config/settings', () => ({ getSettings: async () => ({}) }))
+vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: () => true }))
+vi.mock('@shared/lib/llm-provider/connections', () => ({
+  connectionAutoGuidance: async (id: string, viewer: unknown) => {
+    state.guidanceAsks.push({ id, viewer })
+    return state.guidance
+  },
+}))
 vi.mock('@shared/lib/decision', () => ({
   configuredDecisionProviderFrom: () => state.configured
     ? {
         decideFrom: async (_settings: unknown, request: DecisionRequest) => {
           state.requests.push(request)
           if (state.error) throw state.error
-          return { work: state.answer }
+          return { work: state.answer, ...(state.guidanceAnswer ? { guidance: state.guidanceAnswer } : {}) }
         },
       }
     : null,
@@ -62,6 +73,7 @@ beforeEach(async () => {
   Object.assign(state, {
     experimentOn: true, configured: true, error: null, requests: [],
     answer: work({ quick: 0.1, task: 0.8, deep: 0.1 }),
+    guidance: null, guidanceAnswer: null, guidanceAsks: [],
     agent: { name: 'Sales', description: 'Runs the sales process.', files },
   })
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -114,6 +126,56 @@ describe('the tier of model a message needs', () => {
     state.experimentOn = false
     expect((await ask({ message: 'Hello there agent' })).status).toBe(404)
     expect(state.requests).toEqual([])
+  })
+
+  describe('with the person’s guidance', () => {
+    const guided = async (guidanceAnswer: DecisionAnswer | null) => {
+      state.guidanceAnswer = guidanceAnswer
+      return (await (await ask({ message: 'Run the follow-ups for today', llmProviderId: 'conn-1' })).json()).tier
+    }
+    beforeEach(() => {
+      state.guidance = { text: 'Opus for anything about pricing.', models: { fast: 'Haiku 5', balanced: 'Sonnet 5', strongest: 'Opus 5' } }
+    })
+
+    it('asks about it apart from the work, naming the connection’s models', async () => {
+      await guided(work({ fast: 0.1, balanced: 0.1, strongest: 0.1, none: 0.7 }))
+      expect(state.guidanceAsks).toEqual([{ id: 'conn-1', viewer: { userId: 'alice', admin: false } }])
+      expect(state.requests[0].state).toMatchObject({ guidance: 'Opus for anything about pricing.' })
+      expect(Object.keys(state.requests[0].questions)).toEqual(['work', 'guidance'])
+      expect(state.requests[0].questions.guidance).toMatchObject({
+        type: 'choice',
+        options: { fast: 'Haiku 5 (the Fast model)', balanced: 'Sonnet 5 (the Balanced model)', strongest: 'Opus 5 (the Strongest model)' },
+      })
+    })
+
+    it('decides where it clearly covers the message, and leaves the rest to the judgment', async () => {
+      expect(await guided(work({ fast: 0.05, balanced: 0.05, strongest: 0.6, none: 0.3 }))).toBe('strongest')
+      expect(await guided(work({ fast: 0.7, balanced: 0.1, strongest: 0.1, none: 0.1 }))).toBe('fast')
+      // The work alone says balanced.
+      expect(await guided(work({ fast: 0.05, balanced: 0.05, strongest: 0.1, none: 0.8 }))).toBe('balanced')
+      expect(await guided(work({ fast: 0.1, balanced: 0.1, strongest: 0.45, none: 0.35 }))).toBe('balanced')
+      expect(await guided({ type: 'refused' })).toBe('balanced')
+      expect(await guided(null)).toBe('balanced')
+    })
+
+    it('is not asked about without a connection, or one the person cannot use', async () => {
+      expect(await tierFor(work({ quick: 0.1, task: 0.8, deep: 0.1 }))).toBe('balanced')
+      expect(state.guidanceAsks).toEqual([])
+      state.guidance = null
+      await guided(null)
+      expect(Object.keys(state.requests[1].questions)).toEqual(['work'])
+      expect(state.requests[1].state).not.toHaveProperty('guidance')
+    })
+
+    it('offers each model once, and is not asked about when it names none', async () => {
+      state.guidance = { text: 'Opus for pricing.', models: { fast: 'Haiku 5', balanced: 'Opus 5' } }
+      expect(await guided(work({ fast: 0.1, balanced: 0.8, none: 0.1 }))).toBe('balanced')
+      expect(Object.keys(state.requests[0].questions.guidance.type === 'choice' ? state.requests[0].questions.guidance.options : {}))
+        .toEqual(['fast', 'balanced', 'none'])
+      state.guidance = { text: 'Opus for pricing.', models: {} }
+      await guided(null)
+      expect(Object.keys(state.requests[1].questions)).toEqual(['work'])
+    })
   })
 
   it('refuses a body that is not a message', async () => {

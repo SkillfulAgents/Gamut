@@ -32,6 +32,7 @@ itself important.
 - `scheduling-and-resuming.md`
 - `webhooks.md`
 - `hooks.md`
+- `mcp-from-code.md`
 - `media-generation.md`
 - `lead-enrichment.md`
 - `chat-integrations.md`

@@ -20,6 +20,7 @@ import { getRequestListener } from '@hono/node-server'
 import { createServer, request as httpRequest, type ClientRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { runInNewContext } from 'node:vm'
+import { DASHBOARD_KEEP_ALIVE_INTERVAL_MS } from '@shared/lib/dashboard-keep-alive'
 import { Readable, Writable } from 'node:stream'
 import { createHash } from 'node:crypto'
 import { WorkspaceFileError } from '@shared/lib/agent-actor'
@@ -1234,6 +1235,36 @@ describe('GET /:id/artifacts/:artifactSlug/view', () => {
       expect(fetchMock).toHaveBeenCalledTimes(4)
     })
     expect(dom.statusElement.textContent).toBe('Preparing dashboard for first use…')
+  })
+
+  it('pings the keep-alive while the page is visible, and not while it is hidden', async () => {
+    const res = await getReq(createApp(), '/api/agents/test-agent/artifacts/sales/view')
+    const html = await res.text()
+    const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+      .map((match) => match[1])
+      .find((body) => body.includes('/keep-alive'))
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 200 }))
+    const setIntervalMock = vi.fn((_ping: () => void, _ms: number) => 0)
+    const listeners: Array<() => void> = []
+    const document = {
+      visibilityState: 'visible',
+      addEventListener: (_type: string, listener: () => void) => listeners.push(listener),
+    }
+
+    expect(script).toBeDefined()
+    runInNewContext(script!, { document, fetch: fetchMock, setInterval: setIntervalMock })
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock).toHaveBeenCalledWith('/api/agents/test-agent/keep-alive', { method: 'POST' })
+    expect(setIntervalMock).toHaveBeenCalledWith(expect.any(Function), DASHBOARD_KEEP_ALIVE_INTERVAL_MS)
+
+    document.visibilityState = 'hidden'
+    setIntervalMock.mock.calls[0][0]()
+    expect(fetchMock).toHaveBeenCalledOnce()
+
+    document.visibilityState = 'visible'
+    listeners.forEach((listener) => listener())
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })
 

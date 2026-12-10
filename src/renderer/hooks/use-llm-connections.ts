@@ -77,6 +77,8 @@ export function useConnectionMutation(options?: { onSaved?: () => void }) {
       invalidateModelCatalog(queryClient),
       ...(path && /^\/[^/]+$/.test(path) ? [queryClient.invalidateQueries({ queryKey: ['llm-provider-usage', path.slice(1)] })] : []),
       queryClient.invalidateQueries({ queryKey: ['runtime-status'] }),
+      // Answers Auto kept were judged with the connection's earlier models and guidance.
+      queryClient.removeQueries({ queryKey: ['auto-model-tier'] }),
     ]),
   })
 }

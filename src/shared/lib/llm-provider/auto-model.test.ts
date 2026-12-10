@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { autoModelNames, autoModelsToStore, effectiveAutoModels, offersAutoModel, strongerTier } from './auto-model'
+import { autoGuidance, autoModelNames, autoModelsToStore, effectiveAutoModels, offersAutoModel, storedAutoModelsSchema, strongerTier } from './auto-model'
 import { getLlmProvider } from './index'
 import type { ModelDefinition } from './model-catalog-schema'
 
@@ -39,6 +39,23 @@ describe('the models Auto picks from', () => {
     expect(strongerTier('fast', 'balanced')).toBe('balanced')
     expect(strongerTier('strongest', 'balanced')).toBe('strongest')
     expect(autoModelNames(effectiveAutoModels('generic', null, custom), 'fast')).toEqual([])
+  })
+})
+
+describe('the person’s guidance for Auto', () => {
+  it('is saved and served with the models, and clearing it removes it', () => {
+    const saved = autoModelsToStore('anthropic', storedAutoModelsSchema.parse({ fast: 'haiku', guidance: '  Opus for pricing.  ' }))
+    expect(saved).toEqual({ guidance: 'Opus for pricing.' })
+    expect(effectiveAutoModels('anthropic', saved, claude)).toEqual({ fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'balanced', guidance: 'Opus for pricing.' })
+    expect(autoModelsToStore('anthropic', storedAutoModelsSchema.parse({ strongest: 'opus', guidance: '   ' }))).toBeNull()
+    expect(storedAutoModelsSchema.safeParse({ guidance: 'x'.repeat(1001) }).success).toBe(false)
+  })
+
+  it('names each model once, by its label', () => {
+    const labelled = claude.map((m) => ({ ...m, label: m.id.replace('-5', ' 5').replace(/^./, (c) => c.toUpperCase()) }))
+    const models = effectiveAutoModels('anthropic', { balanced: 'opus', guidance: 'Opus for pricing.' }, labelled)
+    expect(autoGuidance(models, labelled)).toEqual({ text: 'Opus for pricing.', models: { fast: 'Haiku 5', balanced: 'Opus 5' } })
+    expect(autoGuidance(effectiveAutoModels('anthropic', null, claude), claude)).toBeNull()
   })
 })
 

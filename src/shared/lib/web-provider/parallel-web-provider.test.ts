@@ -199,7 +199,7 @@ describe('fetch', () => {
 
   it('does not call a tool the server no longer offers', async () => {
     const requests = mockFetchTool(answer(data({ results: [page] })), ['web_search'])
-    await expect(provider.fetch(PAGE_URL, {})).rejects.toThrow('Parallel Search MCP did not advertise web_fetch')
+    await expect(provider.fetch(PAGE_URL, {})).rejects.toThrow('Parallel MCP did not advertise web_fetch')
     expect(methods(requests)).toEqual(['initialize', 'notifications/initialized', 'tools/list', 'DELETE'])
   })
 
