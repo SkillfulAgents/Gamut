@@ -2100,6 +2100,16 @@ describe('settings route', () => {
       expect(mockUpdateSettings.mock.calls[0][0].webProvider).toBe('platform')
     })
 
+    it('returns saved web site lists after editing and reopening settings', async () => {
+      const lists = { webAllowedSites: ['example.com'], webBlockedSites: ['*.example.net'] }
+      const saved = await putSettings(lists)
+      expect(saved.status).toBe(200)
+      expect(await saved.json()).toMatchObject(lists)
+
+      const reopened = await app.request('http://localhost/api/settings')
+      expect(await reopened.json()).toMatchObject(lists)
+    })
+
     it('clears webProvider to automatic (stored undefined) when sent null', async () => {
       mockGetSettings.mockReturnValue({ ...defaultSettings(), webProvider: 'exa' })
       const res = await putSettings({ webProvider: null })

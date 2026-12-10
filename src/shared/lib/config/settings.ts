@@ -447,6 +447,8 @@ export interface GlobalSettingsResponse {
   // PUT still writes the stored pin (or null to clear). `webProviderIsDefault` is true iff stored unset.
   webProvider: WebProviderId
   webProviderIsDefault: boolean
+  webAllowedSites: string[]
+  webBlockedSites: string[]
   apiKeyStatus: {
     anthropic: ApiKeyStatus
     openrouter: ApiKeyStatus

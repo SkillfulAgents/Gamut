@@ -351,6 +351,8 @@ async function buildSettingsResponse(
     modelPricing: appSettings.modelPricing ?? {},
     webProvider: resolveEffectiveWebVendorFrom(appSettings),
     webProviderIsDefault: appSettings.webProvider == null,
+    webAllowedSites: appSettings.webAllowedSites ?? [],
+    webBlockedSites: appSettings.webBlockedSites ?? [],
     apiKeyStatus: {
       anthropic: getLlmProvider('anthropic').apiKeyStatusFrom(appSettings),
       openrouter: getLlmProvider('openrouter').apiKeyStatusFrom(appSettings),

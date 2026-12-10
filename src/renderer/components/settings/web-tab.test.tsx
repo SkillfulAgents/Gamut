@@ -8,12 +8,13 @@ Element.prototype.hasPointerCapture = vi.fn(() => false)
 Element.prototype.releasePointerCapture = vi.fn()
 
 const useSettingsMock = vi.fn()
+const useUpdateSettingsMock = vi.fn()
 const mutateMock = vi.fn()
 const platformAuthMock = vi.fn()
 
 vi.mock('@renderer/hooks/use-settings', () => ({
   useSettings: () => useSettingsMock(),
-  useUpdateSettings: () => ({ mutate: mutateMock }),
+  useUpdateSettings: () => useUpdateSettingsMock(),
 }))
 
 vi.mock('@renderer/hooks/use-platform-auth', () => ({
@@ -38,6 +39,8 @@ import { WebTab } from './web-tab'
 function setup(options?: {
   webProvider?: string
   webProviderIsDefault?: boolean
+  webAllowedSites?: string[]
+  webBlockedSites?: string[]
   connected?: boolean
 }) {
   useSettingsMock.mockReturnValue({
@@ -45,6 +48,8 @@ function setup(options?: {
     data: {
       webProvider: options?.webProvider ?? 'platform',
       webProviderIsDefault: options?.webProviderIsDefault ?? true,
+      webAllowedSites: options?.webAllowedSites,
+      webBlockedSites: options?.webBlockedSites,
     },
   })
   platformAuthMock.mockReturnValue({ data: { connected: options?.connected ?? false } })
@@ -53,6 +58,88 @@ function setup(options?: {
 describe('WebTab', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useUpdateSettingsMock.mockReturnValue({ mutate: mutateMock })
+  })
+
+  it('shows saved rules and saves edits and removals together', async () => {
+    setup({ webAllowedSites: ['example.com', '*.example.com'], webBlockedSites: ['ads.example.com'] })
+    const user = userEvent.setup()
+    render(<WebTab />)
+
+    const allowed = screen.getByRole('textbox', { name: 'Allowed sites' })
+    const blocked = screen.getByRole('textbox', { name: 'Blocked sites' })
+    expect(allowed).toHaveValue('example.com\n*.example.com')
+    expect(blocked).toHaveValue('ads.example.com')
+    await user.clear(allowed)
+    await user.type(allowed, 'docs.example.org{Enter}*.docs.example.org')
+    await user.clear(blocked)
+    await user.click(screen.getByRole('button', { name: 'Save site rules' }))
+
+    expect(mutateMock).toHaveBeenCalledWith({
+      webAllowedSites: ['docs.example.org', '*.docs.example.org'],
+      webBlockedSites: [],
+    })
+  })
+
+  it('keeps an unsaved edit across a settings refresh and only patches the edited list', async () => {
+    setup()
+    const user = userEvent.setup()
+    const { rerender } = render(<WebTab />)
+    const allowed = screen.getByRole('textbox', { name: 'Allowed sites' })
+    const blocked = screen.getByRole('textbox', { name: 'Blocked sites' })
+    expect(blocked).toHaveValue('')
+    await user.type(allowed, '{Enter}')
+    await user.type(blocked, 'ads.example.org')
+
+    setup({ webAllowedSites: ['example.org'] })
+    rerender(<WebTab />)
+    expect(allowed).toHaveValue('example.org')
+    expect(blocked).toHaveValue('ads.example.org')
+    await user.click(screen.getByRole('button', { name: 'Save site rules' }))
+
+    expect(mutateMock).toHaveBeenCalledWith({ webBlockedSites: ['ads.example.org'] })
+  })
+
+  it.each(['https://example.org/path', '127.1'])('rejects a rule that cannot match a result hostname: %s', async (rule) => {
+    setup()
+    const user = userEvent.setup()
+    render(<WebTab />)
+
+    const blocked = screen.getByRole('textbox', { name: 'Blocked sites' })
+    await user.type(blocked, rule)
+    await user.click(screen.getByRole('button', { name: 'Save site rules' }))
+
+    expect(mutateMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent(rule)
+    expect(blocked).toHaveValue(rule)
+  })
+
+  it('preserves a failed edit for retry and picks up later changes after a successful save', async () => {
+    setup()
+    const user = userEvent.setup()
+    const { rerender } = render(<WebTab />)
+    const blocked = screen.getByRole('textbox', { name: 'Blocked sites' })
+    const save = screen.getByRole('button', { name: 'Save site rules' })
+    await user.type(blocked, 'ads.example.org')
+    await user.click(save)
+
+    useUpdateSettingsMock.mockReturnValue({ mutate: mutateMock, isError: true, error: { error: 'Connection lost' } })
+    rerender(<WebTab />)
+    expect(screen.getByRole('alert')).toHaveTextContent('Connection lost')
+    expect(blocked).toHaveValue('ads.example.org')
+    await user.click(save)
+    expect(mutateMock).toHaveBeenCalledTimes(2)
+    expect(mutateMock).toHaveBeenLastCalledWith({ webBlockedSites: ['ads.example.org'] })
+
+    useUpdateSettingsMock.mockReturnValue({ mutate: mutateMock, isSuccess: true })
+    setup({ webBlockedSites: ['ads.example.org'] })
+    rerender(<WebTab />)
+    expect(screen.getByRole('status')).toHaveTextContent('Saved')
+    expect(save).toBeDisabled()
+
+    setup({ webBlockedSites: ['new.example.org'] })
+    rerender(<WebTab />)
+    expect(blocked).toHaveValue('new.example.org')
   })
 
   it('selects Parallel without asking for a key or a Gamut account', async () => {
