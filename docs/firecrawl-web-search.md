@@ -1,7 +1,8 @@
 # Firecrawl web search and page reading
 
-Choose **Settings → Web → Firecrawl** and start a new agent session. Firecrawl then
-serves both web tools, search and page reading, with every model.
+Choose **Settings → Web Search → Firecrawl** to search with Firecrawl on any model.
+Firecrawl also reads pages by default. To have the agent read URLs directly, set
+**Read pages with** to **Native WebFetch**. The choice takes effect on the next chat turn.
 
 Without a key, Firecrawl allows a number of requests and credits per day for each IP
 address and does not publish the numbers. The reply to a request over the limit says
@@ -17,10 +18,10 @@ The selection is saved as `webProvider: "firecrawl"`. It is never chosen
 automatically, not even when a key is set: with no selection, the default is Gamut
 for signed-in users and Native otherwise.
 
-**What is sent to Firecrawl:** the agent's search queries, and the full URL of every
-page it reads with the web fetch tool, query string included. Firecrawl loads the page
-from its own servers, so it cannot read pages on your machine, on a private network or
-behind a sign-in. Self-hosted Firecrawl is not supported.
+Firecrawl receives the agent's search queries. When Firecrawl is the page reader,
+it also receives the full URL of each page it reads, query string included.
+Firecrawl loads the page from its own servers, so it cannot read pages on your
+machine, on a private network or behind a sign-in. Self-hosted Firecrawl is not supported.
 
 ## Search
 
@@ -33,7 +34,7 @@ includes its subdomains.
 Publication dates are sent as a range of whole days. Web results carry no date of
 their own, so the host cannot check them.
 
-## Page reading
+## Page reading with Firecrawl
 
 The host calls `POST https://api.firecrawl.dev/v2/scrape` for the page's main content
 as Markdown.
@@ -54,8 +55,9 @@ it reached, when Firecrawl says it resets, and, without a key, that a key raises
 a reply that marks the keyless free tier's limit is called the free daily limit; a
 per-minute rate limit is called a rate limit.
 
-The allowed and blocked sites policy applies to both tools. A blocked URL is never sent
-to Firecrawl, and a page that redirected to a blocked site is withheld.
+The host's site policy filters Firecrawl search results and blocks disallowed URLs
+before sending page-reading requests to Firecrawl. The host withholds a page when Firecrawl
+reports a redirect to a blocked site.
 
 [Firecrawl API reference](https://docs.firecrawl.dev/api-reference/v2-introduction) ·
 [Keyless limits](https://docs.firecrawl.dev/rate-limits) ·

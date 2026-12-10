@@ -285,12 +285,12 @@ describe('getSettings', () => {
       expect(result.models?.agentEffort).toBe('high')
     })
 
-    it('preserves the web provider selection', async () => {
+    it('defaults existing web providers to provider fetch and reloads a native fetch preference', async () => {
       await storeSettings(JSON.stringify({ webProvider: 'exa' }))
 
-      const result = await getSettings()
-
-      expect(result.webProvider).toBe('exa')
+      expect(await getSettings()).toMatchObject({ webProvider: 'exa', webFetchMode: 'provider' })
+      await mutateSettings((settings) => { settings.webFetchMode = 'native' })
+      expect(await getSettings()).toMatchObject({ webProvider: 'exa', webFetchMode: 'native' })
     })
 
     it('recovers a legacy webSearchProvider selection on upgrade (pre-collapse installs)', async () => {

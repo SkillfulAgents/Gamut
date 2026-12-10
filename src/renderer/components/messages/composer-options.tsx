@@ -7,7 +7,7 @@ import { ComposerOptionsPopover } from './composer-options-popover'
 import type { EffortLevel, SpeedLevel } from '@shared/lib/container/types'
 import type { ModelDefinition } from '@shared/lib/llm-provider'
 import { isFamilyAlias } from '@shared/lib/llm-provider/model-catalog-schema'
-import type { LlmProviderId } from '@shared/lib/config/settings'
+import type { LlmProviderId, WebFetchMode } from '@shared/lib/config/settings'
 import type { RuntimeOptions } from '@shared/lib/container/runtime-options'
 import { bestAllowedModel } from '@shared/lib/llm-provider/model-availability'
 import { useModelLock } from '@renderer/hooks/use-model-lock'
@@ -67,9 +67,9 @@ export interface ComposerOptionsState {
   catalog: ModelDefinition[]
   /** Effective catalog/provider fallback used while a model selection is unresolved. */
   defaultModel: string | undefined
-  /** Active host web-provider id (settings-derived), so the model picker's web-tools availability
-   *  warning knows a configured vendor makes those tools work on any model. Undefined = native. */
+  /** Effective search provider and page-reading mode for the model picker. */
   webProvider?: string
+  webFetchMode?: WebFetchMode
   /** Models the selected connection's provider says cannot run (e.g. a plan excludes them). */
   modelLock?: ModelLock
   /**
@@ -576,6 +576,7 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
       catalog,
       defaultModel: displayedDefault,
       webProvider: settings?.webProvider,
+      webFetchMode: settings?.webFetchMode,
       modelLock,
       toRuntimeOptions: currentRuntimeOptions,
       markSubmitted,

@@ -41,7 +41,7 @@ import type { AppSettings } from '@shared/lib/config/settings'
 import { DEFAULT_AGENT_CAPABILITIES } from '@shared/lib/config/capability-policy-schema'
 import { activeLlmProviderFrom } from '@shared/lib/llm-provider'
 import type { AgentIdentity } from '@shared/lib/llm-provider/base-llm-provider'
-import { activeWebProviderFrom } from '../web-provider'
+import { activeWebFetchProviderFrom, activeWebProviderFrom } from '../web-provider'
 import { captureException, captureMessage, addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { getOrCreateHostToken } from './host-token-store'
@@ -70,6 +70,15 @@ async function listAvailableIntegrationFamilies(): Promise<string[]> {
 }
 
 const execAsync = promisify(exec)
+
+// A missing id leaves that tool to the SDK. Send only ids, never vendor credentials.
+function sessionWebProviders(settings: AppSettings) {
+  const provider = activeWebProviderFrom(settings)
+  return {
+    webSearchProvider: provider?.search ? provider.id : undefined,
+    webFetchProvider: activeWebFetchProviderFrom(settings, provider)?.id,
+  }
+}
 
 /**
  * Common paths where Docker/Podman might be installed.
@@ -1427,14 +1436,6 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       // SDK via CLAUDE_CODE_MAX_CONTEXT_TOKENS, else the CLI assumes 1M for a
       // model it does not know and a smaller one never compacts (CLI 2.1.323+).
       const modelContextWindows = llmRuntime.modelContextWindows
-      // The active web vendor id is a non-secret signal (NOT a model, so no resolveContainerModel).
-      // Resolved once here from global settings so every session-creation caller inherits it. One
-      // stored vendor backs both tools; the two ids sent to the container are the per-tool enablement
-      // signals, each derived from whether the vendor supports that operation (undefined -> native,
-      // the container keeps its built-in WebSearch/WebFetch for that tool).
-      const activeWebProvider = activeWebProviderFrom(settings)
-      const webSearchProvider = activeWebProvider?.search ? activeWebProvider.id : undefined
-      const webFetchProvider = activeWebProvider?.fetch ? activeWebProvider.id : undefined
       // Which integration families this host can run (meetings need a public address and a bot
       // service), so the container registers only tool sets with a working route behind them.
       const availableIntegrationFamilies = await listAvailableIntegrationFamilies()
@@ -1471,8 +1472,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
           dashboardBuilderModel: resolvedDashboardBuilderModel,
           subagentModels,
           modelContextWindows,
-          webSearchProvider,
-          webFetchProvider,
+          ...sessionWebProviders(settings),
           availableIntegrationFamilies,
           maxOutputTokens: options.maxOutputTokens,
           maxThinkingTokens: options.maxThinkingTokens,
@@ -1720,7 +1720,8 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
             ...(shouldQuery !== undefined ? { shouldQuery } : {}),
             ...(isAutomated !== undefined ? { isAutomated } : {}),
             capabilityPolicies,
-          globalInstructions,
+            globalInstructions,
+            ...(!preserveRuntime ? { webProviders: sessionWebProviders(settings) } : {}),
           }),
           signal: controller.signal,
         }

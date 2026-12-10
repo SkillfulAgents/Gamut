@@ -39,6 +39,7 @@ import { WebTab } from './web-tab'
 function setup(options?: {
   webProvider?: string
   webProviderIsDefault?: boolean
+  webFetchMode?: 'provider' | 'native'
   webAllowedSites?: string[]
   webBlockedSites?: string[]
   connected?: boolean
@@ -48,6 +49,7 @@ function setup(options?: {
     data: {
       webProvider: options?.webProvider ?? 'platform',
       webProviderIsDefault: options?.webProviderIsDefault ?? true,
+      webFetchMode: options?.webFetchMode,
       webAllowedSites: options?.webAllowedSites,
       webBlockedSites: options?.webBlockedSites,
     },
@@ -185,7 +187,7 @@ describe('WebTab', () => {
     render(<WebTab />)
     const card = screen.getByRole('radio', { name: /Parallel/i })
     expect(card).toBeChecked()
-    expect(screen.getByText(/searches and the URLs they read are sent to Parallel/)).toBeInTheDocument()
+    expect(screen.getByText(/Parallel receives search queries and any URLs you choose to read with it/)).toBeInTheDocument()
     expect(screen.queryByTestId('api-key-input')).not.toBeInTheDocument()
     await userEvent.click(card)
     expect(mutateMock).toHaveBeenCalledWith({ webProvider: 'parallel' })
@@ -196,6 +198,8 @@ describe('WebTab', () => {
     render(<WebTab />)
     const card = screen.getByRole('radio', { name: /You\.com/i })
     expect(card).toBeChecked()
+    expect(card).toHaveTextContent('Agents read pages with native WebFetch.')
+    expect(screen.queryByRole('combobox', { name: 'Read pages with' })).not.toBeInTheDocument()
     expect(screen.getByTestId('api-key-input')).toBeInTheDocument()
     await userEvent.click(card)
     expect(mutateMock).toHaveBeenCalledWith({ webProvider: 'youcom' })
@@ -213,7 +217,7 @@ describe('WebTab', () => {
     render(<WebTab />)
     const card = screen.getByRole('radio', { name: /Tavily/i })
     expect(card).toBeChecked()
-    expect(screen.getByText(/searches and the URLs they read are sent to Tavily/)).toBeInTheDocument()
+    expect(screen.getByText(/Tavily receives search queries and any URLs you choose to read with it/)).toBeInTheDocument()
     expect(screen.getByTestId('api-key-input')).toBeInTheDocument()
     await userEvent.click(card)
     expect(mutateMock).toHaveBeenCalledWith({ webProvider: 'tavily' })
@@ -265,15 +269,35 @@ describe('WebTab', () => {
     const user = userEvent.setup()
     render(<WebTab />)
 
-    await user.click(screen.getByRole('radio', { name: /Native/i }))
+    await user.click(screen.getByRole('radio', { name: /^Native/i }))
 
     expect(mutateMock).toHaveBeenCalledWith({ webProvider: 'native' })
+  })
+
+  it('switches between the search provider and native WebFetch for reading pages', async () => {
+    setup({ webProvider: 'platform', connected: true })
+    const user = userEvent.setup()
+    const { rerender } = render(<WebTab />)
+    const reader = screen.getByRole('combobox', { name: 'Read pages with' })
+    expect(reader).toHaveTextContent('Gamut')
+    await user.click(reader)
+    await user.click(screen.getByRole('option', { name: 'Native WebFetch' }))
+    expect(mutateMock).toHaveBeenLastCalledWith({ webFetchMode: 'native' })
+
+    setup({ webProvider: 'exa', webFetchMode: 'native' })
+    rerender(<WebTab />)
+    const exaReader = screen.getByRole('combobox', { name: 'Read pages with' })
+    expect(exaReader).toHaveTextContent('Native WebFetch')
+    await user.click(exaReader)
+    await user.click(screen.getByRole('option', { name: 'Exa' }))
+    expect(mutateMock).toHaveBeenLastCalledWith({ webFetchMode: 'provider' })
   })
 
   it('expands the Exa card config only when Exa is selected', () => {
     setup({ webProvider: 'native', webProviderIsDefault: true, connected: false })
     const { unmount } = render(<WebTab />)
     expect(screen.queryByTestId('api-key-input')).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Read pages with' })).not.toBeInTheDocument()
     // The docs link lives in the card description, visible without selection
     expect(screen.getByRole('link', { name: /View Exa docs/i })).toBeInTheDocument()
     unmount()

@@ -1,15 +1,16 @@
 # Parallel web search and page reading
 
-Select **Settings → Web → Parallel** to use the free, keyless Parallel Search MCP
-at `https://search.parallel.ai/mcp`. Start a new agent session after changing the
-provider. It serves both web tools, search and page reading, and works with every
-model. No API key or Gamut account is needed for this provider. Anonymous requests
+Select **Settings → Web Search → Parallel** to use the free, keyless Parallel Search MCP
+at `https://search.parallel.ai/mcp`. Parallel handles search and, by default, page
+reading for every model. To have the agent read URLs directly, set **Read pages with**
+to **Native WebFetch**. The choice takes effect on the next chat turn.
+No API key or Gamut account is needed for this provider. Anonymous requests
 have lower rate limits than authenticated Parallel requests; Parallel does not
 publish the number. This integration always uses anonymous requests.
 
-**What is sent to Parallel:** the agent's search queries, and the full URL of every
-page it reads with the web fetch tool, query string included. Parallel loads the
-page from its own servers (or its cache), so it cannot read pages on your machine,
+Parallel receives the agent's search queries. When Parallel is the page reader,
+it also receives the full URL of each page it reads, query string included. Parallel
+loads the page from its own servers (or its cache), so it cannot read pages on your machine,
 on a private network or behind a sign-in. The agent's browser and shell are not
 affected.
 
@@ -31,7 +32,7 @@ constraints are sent in the search objective and enforced on returned hits. A
 requested domain also matches its subdomains. Results without a usable publication
 date are kept when a date range is requested.
 
-## Page reading
+## Page reading with Parallel
 
 The host asks for the page's full content as Markdown and cuts it to the length the
 agent asked for, and to 100,000 characters at most. A page Parallel cannot read
@@ -44,8 +45,8 @@ spent.
 
 ## Allowed and blocked sites
 
-The host's allowed and blocked site policy applies to both tools: blocked search
-results are removed, and a blocked URL is never sent to Parallel. Parallel follows
+The host's site policy filters Parallel search results and blocks disallowed URLs
+before sending page-reading requests to Parallel. Parallel follows
 redirects and does not report where they led, so a page on an allowed site that
 redirects to a blocked one is not caught.
 

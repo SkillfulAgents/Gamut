@@ -7,7 +7,7 @@ import { createHash } from 'crypto'
 import { isRunningInKubernetes } from '@shared/lib/container/runtime-env'
 import { getDefaultAgentImage, AGENT_IMAGE_REGISTRY } from './version'
 import { captureException } from '@shared/lib/error-reporting'
-import { persistedSettingsSchema } from './settings-schema'
+import { persistedSettingsSchema, webFetchModeSchema, type WebFetchMode } from './settings-schema'
 import {
   isValidCpuLimit,
   isValidImageReference,
@@ -271,6 +271,7 @@ export interface AnalyticsTarget {
 export type { LlmProviderId } from '../llm-provider/provider-types'
 import type { LlmProviderId } from '../llm-provider/provider-types'
 export type { WebProviderId } from '../web-provider/types'
+export type { WebFetchMode } from './settings-schema'
 import type { WebProviderId } from '../web-provider/types'
 
 export interface PlatformAuthSettings {
@@ -330,7 +331,9 @@ export interface AppSettings {
   container: ContainerSettings
   apiKeys?: ApiKeySettings
   llmProvider?: LlmProviderId
-  webProvider?: WebProviderId // unset = Platform when Gamut login present, else native. A stored pin is sticky (no silent fallback). One vendor backs both search + fetch.
+  webProvider?: WebProviderId // unset = Platform when Gamut login present, else native. A stored pin is sticky.
+  /** Defaults to using the search provider for page reads when it offers fetch. */
+  webFetchMode?: WebFetchMode
   webAllowedSites?: string[] // operator allow list; empty = allow all (host-side must-enforce, §8)
   webBlockedSites?: string[] // operator deny list; wins over allow
   app?: AppPreferences
@@ -447,6 +450,8 @@ export interface GlobalSettingsResponse {
   // PUT still writes the stored pin (or null to clear). `webProviderIsDefault` is true iff stored unset.
   webProvider: WebProviderId
   webProviderIsDefault: boolean
+  /** Effective page-reading mode, accounting for the selected provider's capabilities. */
+  webFetchMode: WebFetchMode
   webAllowedSites: string[]
   webBlockedSites: string[]
   apiKeyStatus: {
@@ -509,7 +514,7 @@ export interface GlobalSettingsResponse {
  */
 export type ModelPickerSettingsResponse = Pick<
   GlobalSettingsResponse,
-  'llmProvider' | 'models' | 'webProvider' | 'enableToolSearch' | 'modelPricing'
+  'llmProvider' | 'models' | 'webProvider' | 'webFetchMode' | 'enableToolSearch' | 'modelPricing'
 > & {
   // Every provider's catalog (over 100 KB); only this response carries it.
   llmProviderStatus: LlmProviderInfo[]
@@ -535,6 +540,7 @@ function getDefaultContainerRunner(): string {
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
+  webFetchMode: 'provider',
   container: {
     containerRunner: getDefaultContainerRunner(),
     agentImage: getDefaultAgentImage(),
@@ -677,6 +683,7 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
     // stored value fails the factory's isVendorId narrow and resolves to the automatic default
     // (which may be a vendor, not native).
     webProvider: loaded.webProvider ?? loaded.webSearchProvider,
+    webFetchMode: webFetchModeSchema.catch('provider').parse(loaded.webFetchMode),
     webAllowedSites: loaded.webAllowedSites,
     webBlockedSites: loaded.webBlockedSites,
     models: (() => {
