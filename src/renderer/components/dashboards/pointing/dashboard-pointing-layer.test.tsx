@@ -314,7 +314,7 @@ describe('a request\'s card', () => {
     const mark = finishedMark()
     locate({})
     show([mark], { onFinishedDrawn })
-    expect(onFinishedDrawn).toHaveBeenLastCalledWith(0)
+    expect(onFinishedDrawn).toHaveBeenLastCalledWith({ through: 0, key: '' })
 
     locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }), 'mark:m2': box({ x: 0, y: 0, width: 10, height: 10 }), 'anchor:r1': box({ x: 100, y: 200, width: 400, height: 100 }) })
     const drawn = vi.fn()
@@ -324,7 +324,7 @@ describe('a request\'s card', () => {
       request({ status: 'done', sessionId: 's1', closedAt: (mark.changed?.at ?? 0) + 5, changed: null }),
     ], { onFinishedDrawn: drawn })
     // The done request's pin is the latest finished thing on screen; the mark still going does not count.
-    expect(drawn).toHaveBeenLastCalledWith((mark.changed?.at ?? 0) + 5)
+    expect(drawn).toHaveBeenLastCalledWith({ through: (mark.changed?.at ?? 0) + 5, key: 'm1 r1' })
   })
 
   it('holds for a done request\'s card only while the card is on screen', () => {
@@ -374,25 +374,90 @@ describe('a request\'s card', () => {
     expect(onOpenRequest).not.toHaveBeenCalled()
   })
 
-  it('keeps a change\'s card open when the turn ends and when the fade starts again: the element stays', () => {
-    locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+  it('keeps a change\'s card open when the turn ends, and through a refresh of the frame that loses the element for a moment', () => {
+    const at = { 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) }
+    locate(at)
     const going = { ...finishedMark(), status: 'approved' as const, closedAt: null }
     const { again } = show([going], { showing: 0 })
     fireEvent.click(screen.getByTestId('dashboard-point-changed-tag'))
     const outline = screen.getByTestId('dashboard-point-changed')
 
-    again([finishedMark()], { showing: 0, holding: true })
+    // The turn ends: the same element, its card still open.
+    again([finishedMark()], { showing: 0, leaving: false })
+    expect(screen.getByTestId('dashboard-point-changed')).toBe(outline)
     expect(screen.getByTestId('dashboard-point-changed-card')).toBeInTheDocument()
-    // Its few seconds start (again): the same element, told to start its fade over.
+
+    // The frame refreshes and the new page has not drawn the element yet: nothing to outline.
+    locate({})
+    again([finishedMark()], { showing: 0, leaving: false })
+    expect(screen.queryByTestId('dashboard-point-changed')).toBeNull()
+    // It has: the outline is back with its card open, as the person left it.
+    locate(at)
+    again([finishedMark()], { showing: 0, leaving: false })
+    expect(screen.getByTestId('dashboard-point-changed-card')).toBeInTheDocument()
+
+    // Escape closes it even in the moment the outline is off the screen.
+    locate({})
+    again([finishedMark()], { showing: 0, leaving: false })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    locate(at)
+    again([finishedMark()], { showing: 0, leaving: false })
+    expect(screen.queryByTestId('dashboard-point-changed-card')).toBeNull()
+  })
+
+  it('starts every fade in progress over when the few seconds start again, without drawing anything anew', () => {
+    locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    const { again } = show([finishedMark()], { showing: 0 })
+    const outline = screen.getByTestId('dashboard-point-changed')
+    const fade = { currentTime: 2500 }
+    outline.getAnimations = () => [fade as unknown as Animation]
     again([finishedMark()], { showing: 1 })
     expect(screen.getByTestId('dashboard-point-changed')).toBe(outline)
-    expect(outline).toHaveAttribute('data-leaving-turn', '1')
-    expect(screen.getByTestId('dashboard-point-changed-card')).toBeInTheDocument()
+    expect(fade.currentTime).toBe(0)
+  })
+
+  it('counts a finished outline as shown only while some of it is inside the frame', () => {
+    const frame = { clientWidth: 800, clientHeight: 600 } as HTMLIFrameElement
+    const onFinishedDrawn = vi.fn()
+    locate({ 'mark:m1': box({ x: 100, y: 900, width: 400, height: 100 }) })
+    const { again } = show([finishedMark()], { frameRef: { current: frame }, onFinishedDrawn })
+    // Below the fold: the page can find it, but nobody is looking at it.
+    expect(onFinishedDrawn).toHaveBeenLastCalledWith({ through: 0, key: '' })
+    locate({ 'mark:m1': box({ x: 100, y: 550, width: 400, height: 100 }) })
+    again([finishedMark()], { frameRef: { current: frame }, onFinishedDrawn })
+    expect(onFinishedDrawn).toHaveBeenLastCalledWith({ through: expect.any(Number), key: 'm1' })
+  })
+
+  it('does not draw the outline of a change this person was already shown, though its request is listed for an open card', () => {
+    locate({ 'anchor:r1': box({ x: 100, y: 200, width: 400, height: 100 }), 'mark:r1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    const done = request({ status: 'done', sessionId: 's1', decidedBy: MAYA, closedAt: Date.now(), changed: { selector: '#chart', note: 'Split by region.', at: Date.now() } })
+    show([done], { openRequestId: 'r1', alreadySeen: () => true })
+    expect(screen.getByTestId('dashboard-request-card')).toHaveTextContent('Split by region.')
+    expect(screen.queryByTestId('dashboard-point-changed')).toBeNull()
+  })
+
+  it('leaves Escape to a popover that is open, and takes it once that popover has closed, even while it is still in the document', () => {
+    locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    show([finishedMark()])
+    fireEvent.click(screen.getByTestId('dashboard-point-changed-tag'))
+    const wrapper = document.createElement('div')
+    wrapper.setAttribute('data-radix-popper-content-wrapper', '')
+    wrapper.innerHTML = '<div role="dialog" data-state="open"></div>'
+    document.body.appendChild(wrapper)
+    try {
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(screen.getByTestId('dashboard-point-changed-card')).toBeInTheDocument()
+      wrapper.firstElementChild?.setAttribute('data-state', 'closed')
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(screen.queryByTestId('dashboard-point-changed-card')).toBeNull()
+    } finally {
+      wrapper.remove()
+    }
   })
 
   it('does not ease out finished work that is being held', () => {
     locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) })
-    show([finishedMark()], { holding: true })
+    show([finishedMark()], { leaving: false })
     expect(screen.getByTestId('dashboard-point-changed')).not.toHaveClass('dashboard-point-leaving')
   })
 

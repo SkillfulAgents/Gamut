@@ -118,14 +118,16 @@ again, on any device.
 
 The 4 seconds belong to work that is drawn on a loaded page and that nobody is reading
 (`use-seen-dashboard-work.ts`). They do not run while the frame is loading or refreshing, while
-nothing finished is on screen (its element is on another page of the dashboard, out of view, or
-not found), or while the person reads it: a change's card open, the pointer on a finished
-outline's tag, or a done request's card on screen. Each time they start, the fade of what is easing out
-starts again with them (the element stays, so an open card stays open), so the fade and the
-removal end together. They run whether or not the tab is in
-front. A card over the dashboard (a change's, a request's) closes on Escape or a press anywhere
-outside it, in the app or inside the dashboard, which the page reports (`pointer-down`). Leaving the
-window does not close it.
+nothing finished is on screen (its element is on another page of the dashboard, scrolled out of
+the frame, or not found), or while the person reads it: a change's card open, the pointer on a
+finished outline's tag, or a done request's card on screen. The fade is switched by the same
+condition as the time, and each time the time starts (again, or because another finished piece
+came onto the screen) every fade in progress starts over on the elements as they are, so the
+fade and the removal end together and an open card stays open. They run whether or not the tab
+is in front. A card over the dashboard (a change's, a request's) closes on Escape or a press
+anywhere outside it, in the app or inside the dashboard, which the page reports (`pointer-down`).
+Leaving the window does not close it. Which change's card is open is kept by the layer, so it
+survives the frame's refresh when the turn ends.
 
 How far a person has seen is kept per account in `dashboard_work_seen` (one row per person per
 dashboard: `seen_through`). The list carries it (`seenThrough`), the app hides finished rows at or
