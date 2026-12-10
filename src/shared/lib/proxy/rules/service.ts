@@ -90,7 +90,7 @@ export async function prepareDraft(context: TargetContext, draft: RuleDraft): Pr
     restatement = restated.restatement
   } catch (error) {
     console.warn('[proxy-rules] Restatement failed:', error)
-    report.warnings.push(`An independent description of this rule could not be generated; read the ${draft.prompt === undefined ? 'code' : 'prompt'} before approving.`)
+    report.warnings.push(`An independent description of this rule could not be generated; read the ${draft.prompt === undefined ? 'code' : draft.code === undefined ? 'prompt' : 'code and the prompt'} before approving.`)
   }
   return { draft, report, name, restatement }
 }

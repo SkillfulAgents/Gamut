@@ -32,7 +32,7 @@ interface RuleView {
   description: string
   restatement: string
   patterns: string[]
-  /** The rule has either code or a prompt. */
+  /** The rule has code, a prompt, or both (the code picks which requests the model judges). */
   code?: string
   prompt?: string
   tests: RuleTestCase[]
@@ -214,6 +214,13 @@ function RuleRow({ rule, agentName, onDelete, deleting }: {
   )
 }
 
+function promptLabel(effect: RuleEffectView, hasCode: boolean): string {
+  const verb = effect === 'require' ? 'holds' : 'lets through'
+  return hasCode
+    ? `Of the requests the code returns true for, a model ${verb} those covered by:`
+    : `A model ${verb} requests covered by:`
+}
+
 function RuleDetails({ rule: { description, patterns, effect, code, prompt, warnings } }: { rule: RuleView }) {
   return (
     <div className="mt-2 space-y-2 text-xs">
@@ -222,11 +229,12 @@ function RuleDetails({ rule: { description, patterns, effect, code, prompt, warn
         {patterns.map((p) => <span key={p} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">{p}</span>)}
       </div>
       {warnings.length > 0 && <Warnings warnings={warnings} />}
-      {prompt === undefined ? (
-        <pre className="max-h-64 overflow-auto rounded-item border bg-muted/50 p-2 font-mono text-[11px] leading-5">{code}</pre>
-      ) : (
+      {code !== undefined && (
+        <pre className="max-h-64 overflow-auto rounded-item border bg-muted/50 p-2 font-mono text-[11px] leading-5" data-testid="proxy-rule-code">{code}</pre>
+      )}
+      {prompt !== undefined && (
         <div data-testid="proxy-rule-prompt">
-          <p className="text-muted-foreground">{effect === 'require' ? 'A model holds requests covered by:' : 'A model lets through requests covered by:'}</p>
+          <p className="text-muted-foreground">{promptLabel(effect, code !== undefined)}</p>
           <p className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-item border bg-muted/50 p-2 leading-5">{prompt}</p>
         </div>
       )}

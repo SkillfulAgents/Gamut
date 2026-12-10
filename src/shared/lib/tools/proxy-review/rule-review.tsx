@@ -67,8 +67,9 @@ type Status = 'pending' | 'submitting' | 'allowed' | 'denied'
 
 /**
  * Confirmation card for a proxy rule an agent proposed. Leads with what
- * decides: the description the host generated from the code alone, or the
- * prompt itself. The agent's own words come after and are labelled as such.
+ * decides: the prompt itself, and the description the host generated from the
+ * code and prompt alone. The agent's own words come after and are labelled as
+ * such.
  */
 export function RuleProposalRequestItem({
   reviewId,
@@ -107,9 +108,12 @@ export function RuleProposalRequestItem({
   }
 
   const hasPrompt = proposal.prompt !== undefined
+  const hasCode = proposal.code !== undefined
   const effectText = proposal.effect === 'require'
-    ? `Holds matching requests for review, even ones your policy allows, unless ${hasPrompt ? "a model finds that this doesn't cover them" : 'the code returns true'}.`
-    : `Lets matching requests your policy would review through when ${hasPrompt ? 'a model finds that this covers them' : 'the code returns true'}.`
+    ? hasPrompt && hasCode
+      ? "Holds matching requests for review, even ones your policy allows, when the code returns true, unless a model finds that this doesn't cover them."
+      : `Holds matching requests for review, even ones your policy allows, unless ${hasPrompt ? "a model finds that this doesn't cover them" : 'the code returns true'}.`
+    : `Lets matching requests your policy would review through when ${hasPrompt && hasCode ? 'the code returns true and a model finds that this covers them' : hasPrompt ? 'a model finds that this covers them' : 'the code returns true'}.`
   const deleting = !!proposal.deletesRuleId
   const title = displayText || (deleting
     ? `Delete rule “${proposal.name ?? 'Untitled'}” on ${proposal.targetName}?`
@@ -159,14 +163,14 @@ export function RuleProposalRequestItem({
               {proposal.prompt}
             </p>
           )}
-          {(proposal.restatement || !hasPrompt) && (
+          {(proposal.restatement || hasCode) && (
             <p className={cn('leading-6 text-foreground', hasPrompt ? 'mt-2' : 'mt-1')} data-testid="rule-proposal-restatement">
               {proposal.restatement || 'No independent description could be generated — read the code below before approving.'}
             </p>
           )}
           {hasPrompt && !deleting && (
             <p className="mt-1 text-xs leading-5 text-muted-foreground" data-testid="rule-proposal-judge">
-              Matching requests are sent to your {proposal.judgedBy ?? 'decision model'}, which can make mistakes.
+              {hasCode ? 'Requests the code returns true for' : 'Matching requests'} are sent to your {proposal.judgedBy ?? 'decision model'}, which can make mistakes.
             </p>
           )}
         </div>
@@ -215,7 +219,7 @@ export function RuleProposalRequestItem({
           </ul>
         </div>}
 
-        {proposal.code !== undefined && <Collapsible open={codeOpen} onOpenChange={setCodeOpen}>
+        {hasCode && <Collapsible open={codeOpen} onOpenChange={setCodeOpen}>
           <CollapsibleTrigger className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
             <ChevronRight className={cn('h-3.5 w-3.5 transition-transform', codeOpen && 'rotate-90')} />
             Show code

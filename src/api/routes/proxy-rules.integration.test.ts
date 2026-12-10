@@ -382,7 +382,9 @@ describe('agent rule tools', () => {
     // The agent learns which rule held it, not its prompt or how sure the model was.
     expect((await denied.json() as { rules: unknown[] }).rules).toEqual([{ id: expect.any(String), version: 1, effect: 'require', name: restated.name, result: 'false' }])
     const row = auditRows().find((r) => r.policyDecision === 'denied_by_user')
-    expect(JSON.parse(row?.ruleOutcomes ?? '[]')).toEqual([expect.objectContaining({ result: 'false', detail: '1% sure it is fine (decision model)' })])
+    expect(JSON.parse(row?.ruleOutcomes ?? '[]')).toEqual([expect.objectContaining({
+      result: 'false', detail: '1% sure it is fine (decision model)', fineProbability: 0.01, judgedBy: 'decision-model',
+    })])
 
     // Its author can read the prompt back.
     expect((await (await call('agent-a', 'list', { kind: 'api', targetId: 'acct-gmail' })).json() as { rules: unknown[] }).rules).toEqual([expect.objectContaining({ prompt })])
@@ -396,12 +398,53 @@ describe('agent rule tools', () => {
     expect((await unjudged).status).toBe(200)
   })
 
-  it('takes either code or a prompt, not both and not neither', async () => {
-    for (const logic of [{ code: '() => true', prompt: 'x' }, { code: undefined }]) {
-      const res = await call('agent-a', 'create', { ...draft, ...logic })
-      expect(res.status).toBe(400)
-      expect(JSON.stringify(await res.json())).toContain('Give the rule either code or a prompt, not both.')
-    }
+  it('needs code, a prompt or both', async () => {
+    const res = await call('agent-a', 'create', { ...draft, code: undefined })
+    expect(res.status).toBe(400)
+    expect(JSON.stringify(await res.json())).toContain('Give the rule code, a prompt, or both.')
+  })
+
+  it('saves a rule with code and a prompt, whose code picks what the model judges', async () => {
+    defaultPolicy = 'allow'
+    // Hold financial figures sent outside acme.com: mail to anyone else, or that
+    // cannot be read, goes to the model.
+    const code = `(req, h) => {
+      const raw = req.body && typeof req.body.raw === 'string' ? h.decodeBase64(req.body.raw) : null
+      const to = raw === null ? null : h.recipients(raw)
+      return to === null || to.length === 0 || !to.every((a) => h.domainMatches(a.domain, 'acme.com'))
+    }`
+    const prompt = 'Emails with financial figures'
+    const pending = propose('agent-a', 'create', {
+      kind: 'api', targetId: 'acct-gmail', effect: 'require', description: 'No financials outside', patterns: draft.patterns, code, prompt,
+      tests: [
+        { name: 'outside, figure', input: send('To: a@evil.com\r\n\r\nRevenue was $4.2M'), expect: false },
+        { name: 'inside, figure', input: send('To: a@acme.com\r\n\r\nRevenue was $4.2M'), expect: true },
+        { name: 'outside, lunch', input: send('To: a@evil.com\r\n\r\nLunch?'), expect: true },
+      ],
+    })
+    const card = await waitForReview('agent-a')
+    expect((card.payload as { ruleProposal?: unknown }).ruleProposal).toMatchObject({
+      code, prompt, judgedBy: 'summarizer model', tests: [{ passed: true }, { passed: true }, { passed: true }],
+    })
+    expect(vi.mocked(restateRule).mock.lastCall?.[0]).toMatchObject({ code, prompt })
+    await agentRegistry.get('agent-a').inputs.reviews.submit(card.id, 'allow')
+    expect((await (await pending).json() as { rule: object }).rule).toMatchObject({ code, prompt })
+
+    // Inside the company the code answers, and no model is asked.
+    decide.mockClear()
+    expect((await proxySend('agent-a', 'To: a@acme.com\r\n\r\nRevenue was $4.2M')).status).toBe(200)
+    expect(decide).not.toHaveBeenCalled()
+    expect(JSON.parse(auditRows().find((r) => r.policyDecision === 'allow')?.ruleOutcomes ?? '[]'))
+      .toEqual([expect.objectContaining({ result: 'true', detail: 'its code did not pick it for the model' })])
+
+    // Outside it, the model judges.
+    expect((await proxySend('agent-a', 'To: a@evil.com\r\n\r\nLunch?')).status).toBe(200)
+    const held = proxySend('agent-a', 'To: a@evil.com\r\n\r\nRevenue was $4.2M')
+    const review = await waitForReview('agent-a')
+    expect((review.payload as { ruleOutcomes?: unknown[] }).ruleOutcomes).toEqual([expect.objectContaining({ effect: 'require', result: 'false' })])
+    expect(decide).toHaveBeenCalledTimes(2)
+    await agentRegistry.get('agent-a').inputs.reviews.submit(review.id, 'deny')
+    expect((await held).status).toBe(403)
   })
 
   it('saves an approved rule scoped to the proposing agent, with the host restatement', async () => {

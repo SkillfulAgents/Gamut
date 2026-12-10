@@ -30,6 +30,20 @@ describe('RuleProposalRequestItem', () => {
     expect(screen.queryByText(/the code returns true/)).toBeNull()
   })
 
+  it('shows the prompt and the code of a rule with both, and that the code picks what the model reads', () => {
+    renderCard({ code: '(req) => req.body.external', prompt: 'Emails with financial figures', judgedBy: 'Gamut decision model' })
+    expect(screen.getByTestId('rule-proposal-prompt').textContent).toBe('Emails with financial figures')
+    expect(screen.getByText('Show code')).toBeTruthy()
+    expect(screen.getByText(/when the code returns true, unless a model finds that this doesn't cover them/)).toBeTruthy()
+    expect(screen.getByTestId('rule-proposal-judge').textContent)
+      .toBe('Requests the code returns true for are sent to your Gamut decision model, which can make mistakes.')
+  })
+
+  it('asks the person to read the code when a rule with code has no description', () => {
+    renderCard({ code: '(req) => req.body.external', prompt: 'Emails with financial figures', restatement: '' })
+    expect(screen.getByTestId('rule-proposal-restatement').textContent).toMatch(/read the code below before approving/)
+  })
+
   it('shows the code of a rule with code, and no prompt', () => {
     renderCard({ code: '() => true' })
     expect(screen.getByText('What the code does')).toBeTruthy()

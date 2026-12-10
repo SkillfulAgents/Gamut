@@ -27,7 +27,7 @@ import { agents } from '@shared/lib/agent-actor'
 import { auditRuleChange, auditRuleDecision } from '@shared/lib/proxy/rules/audit-events'
 import { createRule, addRuleVersion, deleteRule, getRule, listRules, toRuleView, type RuleTarget } from '@shared/lib/proxy/rules/store'
 import { agentCanUseTarget, coverageLabels, loadTargetContext, prepareDraft, promptJudgeName, type TargetContext } from '@shared/lib/proxy/rules/service'
-import { MAX_RULES_PER_TARGET, type RuleLogic } from '@shared/lib/proxy/rules/engine'
+import { MAX_RULES_PER_TARGET, ruleLogic } from '@shared/lib/proxy/rules/engine'
 import { RuleJobs, TooManyJobsError } from '@shared/lib/proxy/rules/jobs'
 import type { RuleProposalReview } from '@shared/lib/proxy/rules/proposal-schema'
 import { RULE_HELPERS_DOC } from '@shared/lib/proxy/rules/helpers-source'
@@ -79,7 +79,7 @@ const createSchema = targetSchema.extend({
   replacesRuleId: z.string().optional(),
   // The calling Claude session, so the approval card shows in that session and its chat.
   _callerSessionId: z.string().optional(),
-}).refine((rule) => (rule.code === undefined) !== (rule.prompt === undefined), { error: 'Give the rule either code or a prompt, not both.' })
+}).refine((rule) => rule.code !== undefined || rule.prompt !== undefined, { error: 'Give the rule code, a prompt, or both.' })
 
 const proposalSchema = z.object({ proposalId: z.string().min(1) })
 
@@ -237,7 +237,8 @@ async function proposeRule({ callerSlug, body, target, context, replaces, signal
   replaces: Awaited<ReturnType<typeof getRule>>
   signal: AbortSignal
 }): Promise<Outcome> {
-  const logic: RuleLogic = body.prompt === undefined ? { code: body.code ?? '' } : { prompt: body.prompt }
+  const logic = ruleLogic(body.code, body.prompt)
+  if (!logic) return { status: 400, body: { error: 'Give the rule code, a prompt, or both.' } }
   const prepared = await prepareDraft(context, {
     kind: body.kind,
     effect: body.effect,

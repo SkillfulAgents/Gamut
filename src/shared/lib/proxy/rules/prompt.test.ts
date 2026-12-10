@@ -113,6 +113,13 @@ describe('runPromptRules', () => {
     answering(() => 0, 'summarizer')
     expect((await runPromptRules([hold], email('hi')))[0].detail).toBe('100% sure it is fine (summarizer model)')
   })
+
+  it('keeps how sure the model is as a number, with the model that judged', async () => {
+    answering(() => 0.25)
+    expect((await runPromptRules([hold], email('hi')))[0]).toMatchObject({ fineProbability: 0.75, judgedBy: 'decision-model' })
+    answering(() => 0.97, 'summarizer')
+    expect((await runPromptRules([hold], email('hi')))[0]).toMatchObject({ fineProbability: expect.closeTo(0.03), judgedBy: 'summarizer' })
+  })
 })
 
 describe('evaluateRules with prompts', () => {
@@ -166,6 +173,57 @@ describe('evaluateRules with prompts', () => {
   })
 })
 
+describe('evaluateRules with code and a prompt in one rule', () => {
+  const base = { version: 1, kind: 'api' as const, restatement: '', patterns: ['POST /gmail/v1/users/*/messages/send'], toolSchemaHash: null }
+  const both = (id: string, effect: ActiveRule['effect'], source: string): ActiveRule =>
+    ({ ...base, ruleId: id, versionId: id, name: id, effect, code: source, prompt: `<${id}>` })
+  const ran = (result: Awaited<ReturnType<typeof evaluateRules>>) => result.evaluations.map((e) => `${e.ruleId}:${e.outcome.result}`)
+
+  it('lets a request through only when the code picks it and the model finds it fine', async () => {
+    answering(() => 0.01)
+    const notPicked = await evaluateRules([both('b', 'allow', '() => false')], email('x'), 'review')
+    expect(notPicked).toMatchObject({ decision: 'review', allowedBy: null })
+    expect(notPicked.evaluations[0].outcome).toEqual({ result: 'false', detail: 'its code did not pick it for the model' })
+    expect(decide).not.toHaveBeenCalled()
+
+    expect(await evaluateRules([both('b', 'allow', '() => true')], email('x'), 'review')).toMatchObject({ decision: 'allow', allowedBy: { ruleId: 'b' } })
+    answering(() => 0.99)
+    expect(await evaluateRules([both('b', 'allow', '() => true')], email('x'), 'review')).toMatchObject({ decision: 'review', allowedBy: null })
+  })
+
+  it('holds only what the code picks and the model finds covered', async () => {
+    answering(() => 0.99)
+    const notPicked = await evaluateRules([both('b', 'require', '() => false')], email('x'), 'allow')
+    expect(notPicked).toMatchObject({ decision: 'allow', heldBy: null })
+    expect(ran(notPicked)).toEqual(['b:true'])
+    expect(decide).not.toHaveBeenCalled()
+
+    expect(await evaluateRules([both('b', 'require', '() => true')], email('x'), 'allow')).toMatchObject({ decision: 'review', heldBy: { ruleId: 'b' } })
+    answering(() => 0.01)
+    expect(await evaluateRules([both('b', 'require', '() => true')], email('x'), 'allow')).toMatchObject({ decision: 'allow' })
+  })
+
+  it('sends the request to review without asking when the code fails, for either effect', async () => {
+    answering(() => 0.01)
+    const fails = '() => { throw new Error("no") }'
+    expect(ran(await evaluateRules([both('r', 'require', fails)], email('x'), 'allow'))).toEqual(['r:threw'])
+    const allow = await evaluateRules([both('a', 'allow', fails)], email('x'), 'review')
+    expect(allow).toMatchObject({ decision: 'review' })
+    expect(ran(allow)).toEqual(['a:threw'])
+    expect(decide).not.toHaveBeenCalled()
+  })
+
+  it('asks about every picked rule in the same call as the prompt-only rules', async () => {
+    answering(() => 0.01)
+    const promptOnly: ActiveRule = { ...base, ruleId: 'p', versionId: 'p', name: 'p', effect: 'require', prompt: '<p>' }
+    const result = await evaluateRules([both('b', 'require', '() => true'), promptOnly, both('n', 'require', '() => false')], email('x'), 'allow')
+    expect(result.decision).toBe('allow')
+    expect(decide).toHaveBeenCalledTimes(1)
+    expect(Object.keys(decide.mock.lastCall![0].questions)).toHaveLength(2)
+    expect(ran(result).sort()).toEqual(['b:true', 'n:true', 'p:true'])
+  })
+})
+
 describe('validating a prompt', () => {
   const text = (body: string) => ({ ...SEND, body: { text: body } })
   const draft: RuleDraft = {
@@ -190,7 +248,9 @@ describe('validating a prompt', () => {
     const report = await validateRuleDraft(draft)
     expect(report.testResults.map((r) => r.passed)).toEqual([true, false])
     expect(report.errors).toEqual(['1 of 2 test cases failed.'])
-    expect(report.testResults[1].outcome).toEqual({ result: 'unsure', detail: '40% sure it is fine (decision model)' })
+    expect(report.testResults[1].outcome).toEqual({
+      result: 'unsure', detail: '40% sure it is fine (decision model)', fineProbability: expect.closeTo(0.4), judgedBy: 'decision-model',
+    })
   })
 
   it('stops at the first test no model answers', async () => {
@@ -215,5 +275,49 @@ describe('validating a prompt', () => {
     answering(() => 0.99)
     const report = await validateRuleDraft({ ...draft, tests: [draft.tests[0], { name: 'draft', input: { ...draft.tests[1].input, path: '/gmail/v1/users/me/drafts' }, expect: true }] })
     expect(report.testResults[1]).toMatchObject({ passed: false, error: expect.stringMatching(/matches none of the rule's patterns/) })
+  })
+})
+
+describe('validating a rule with code and a prompt', () => {
+  const mail = (to: string, body: string) => ({ ...SEND, body: { to, text: body } })
+  /** Hold financial figures sent outside acme.com: the code sends outside mail to the model. */
+  const draft: RuleDraft = {
+    kind: 'api', effect: 'require', description: 'No financials outside', patterns: ['POST /gmail/v1/users/*/messages/send'],
+    code: `(req) => !(req.body && typeof req.body.to === 'string' && req.body.to.endsWith('@acme.com'))`,
+    prompt: 'Emails with financial figures',
+    tests: [
+      { name: 'outside, figure', input: mail('a@evil.com', 'Revenue was $4.2M'), expect: false },
+      { name: 'inside, figure', input: mail('a@acme.com', 'Revenue was $4.2M'), expect: true },
+      { name: 'outside, lunch', input: mail('a@evil.com', 'Lunch at 12?'), expect: true },
+    ],
+  }
+
+  it('asks the model only about the tests the code picks', async () => {
+    answering((_, state) => (state.includes('$') ? 0.99 : 0.01))
+    const report = await validateRuleDraft(draft)
+    expect(report.errors).toEqual([])
+    expect(report.testResults.map((r) => [r.name, r.passed, r.outcome.result])).toEqual([
+      ['outside, figure', true, 'false'], ['inside, figure', true, 'true'], ['outside, lunch', true, 'true'],
+    ])
+    expect(report.testResults[1].outcome).toEqual({ result: 'true', detail: 'its code did not pick it for the model' })
+    expect(decide).toHaveBeenCalledTimes(2)
+  })
+
+  it('limits the tests that reach the model, not the ones the code answers for', async () => {
+    answering((_, state) => (state.includes('$') ? 0.99 : 0.01))
+    const inside = Array.from({ length: 30 }, (_, i) => ({ name: `inside ${i}`, input: mail('a@acme.com', 'Revenue was $4.2M'), expect: true }))
+    expect((await validateRuleDraft({ ...draft, tests: [...inside, draft.tests[0], draft.tests[2]] })).errors).toEqual([])
+    expect(decide).toHaveBeenCalledTimes(2)
+
+    decide.mockClear()
+    const outside = Array.from({ length: MAX_PROMPT_TESTS + 1 }, (_, i) => ({ name: `outside ${i}`, input: mail('a@evil.com', 'Lunch'), expect: i > 0 }))
+    expect((await validateRuleDraft({ ...draft, tests: outside })).errors).toEqual([expect.stringContaining('At most 20 test cases may reach the model')])
+    expect(decide).not.toHaveBeenCalled()
+  })
+
+  it('asks nothing when the code does not compile', async () => {
+    const report = await validateRuleDraft({ ...draft, code: '(req) => {' })
+    expect(report.errors).toEqual([expect.stringMatching(/^Code does not compile/)])
+    expect(decide).not.toHaveBeenCalled()
   })
 })

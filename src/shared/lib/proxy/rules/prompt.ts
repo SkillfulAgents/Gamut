@@ -11,11 +11,17 @@ import type { RuleEffect } from './engine'
 import type { RuleInput } from './input'
 import { makeReadable } from './readable'
 
+/** How sure a model is that the request is fine (0 to 1), and which model it was. */
+export interface PromptJudgement {
+  fineProbability: number
+  judgedBy: DecisionResult['source']
+}
+
 export type PromptOutcome =
   /** The model finds the request fine, or finds that it needs review. */
-  | { result: 'true' | 'false'; detail: string }
+  | ({ result: 'true' | 'false'; detail: string } & PromptJudgement)
   /** It leans towards review without being sure. The request goes to review. */
-  | { result: 'unsure'; detail: string }
+  | ({ result: 'unsure'; detail: string } & PromptJudgement)
   /** It refused, or could not be reached. */
   | { result: 'no_answer'; detail: string }
 
@@ -115,7 +121,8 @@ function outcomeOf(answer: DecisionAnswer | undefined, source: DecisionResult['s
   if (answer?.type !== 'yesno') return { result: 'no_answer', detail: 'the model declined to answer' }
   const fine = 1 - answer.probability
   const detail = `${Math.round(fine * 100)}% sure it is fine (${source === 'summarizer' ? 'summarizer model' : 'decision model'})`
-  return { result: fine >= FINE_FROM ? 'true' : fine >= UNSURE_FROM ? 'unsure' : 'false', detail }
+  const judgement = { fineProbability: fine, judgedBy: source }
+  return { result: fine >= FINE_FROM ? 'true' : fine >= UNSURE_FROM ? 'unsure' : 'false', detail, ...judgement }
 }
 
 /** Ask about every rule in one call. Never throws: without an answer, each outcome is `no_answer`. */

@@ -5,7 +5,9 @@
  * question for both effects: is this request fine without review? Either its
  * code answers, where only a literal `true` means yes (false, a throw, a
  * timeout or a non-boolean all mean review), or the decision model does, from
- * the rule's prompt (see prompt.ts), where no answer means review.
+ * the rule's prompt (see prompt.ts), where no answer means review. A rule with
+ * both runs its code first, and the code picks which requests the model judges
+ * (see `codeGate`), so exact checks never rest on the model.
  *   - `require` rules run on every request the policy does not block. Every
  *     matching one must return true, or the request goes to review — even when
  *     the policy would allow it, and whatever any allow rule says.
@@ -41,10 +43,45 @@ export function isRuleEffect(value: unknown): value is RuleEffect {
   return value === 'allow' || value === 'require'
 }
 
-/** What decides: JavaScript code, or a prompt for the decision model. */
-export type RuleLogic = { code: string; prompt?: undefined } | { prompt: string; code?: undefined }
+/**
+ * What decides: JavaScript code, a prompt for the decision model, or both, where
+ * the code picks which requests the model judges.
+ */
+export type RuleLogic =
+  | { code: string; prompt?: undefined }
+  | { prompt: string; code?: undefined }
+  | { code: string; prompt: string }
 
-export type RuleEvaluationOutcome = RuleOutcome | PromptOutcome | { result: 'schema_changed' } | { result: 'budget_exceeded' }
+/** A rule's logic from its optional parts, or null when it has neither. */
+export function ruleLogic(code: string | undefined, prompt: string | undefined): RuleLogic | null {
+  if (prompt === undefined) return code === undefined ? null : { code }
+  return code === undefined ? { prompt } : { code, prompt }
+}
+
+/** A rule with code and a prompt whose code answered for it, without the model. */
+type CodeGateOutcome = { result: 'true' | 'false'; detail: string }
+
+export type RuleEvaluationOutcome =
+  | RuleOutcome
+  | PromptOutcome
+  | CodeGateOutcome
+  | { result: 'schema_changed' }
+  | { result: 'budget_exceeded' }
+
+const NOT_PICKED = 'its code did not pick it for the model'
+
+/**
+ * In a rule with code and a prompt, the code picks which requests the model
+ * judges. A literal true asks the model. A literal false leaves the request to
+ * the other rules: an allow rule does not let it through, and a require rule
+ * does not hold it. Anything else (a throw, a timeout, a non-boolean) means
+ * review, as it does for code alone.
+ */
+export function codeGate(effect: RuleEffect, outcome: RuleEvaluationOutcome): 'ask' | RuleEvaluationOutcome {
+  if (outcome.result === 'true') return 'ask'
+  if (outcome.result === 'false') return { result: effect === 'require' ? 'true' : 'false', detail: NOT_PICKED }
+  return outcome
+}
 
 /** Most live rules one connection can have. */
 export const MAX_RULES_PER_TARGET = 20
@@ -52,8 +89,9 @@ export const MAX_RULES_PER_TARGET = 20
 export const REQUEST_RULE_BUDGET_MS = 250
 /** Time one draft's tests and probes may take before validation stops, when it has code. */
 const VALIDATION_BUDGET_MS = 2_000
-/** Each of a prompt's tests is a model call. */
+/** Each of a prompt's tests is a model call: with code, each test the code sends to the model. */
 export const MAX_PROMPT_TESTS = 20
+const MAX_CODE_TESTS = 100
 const PROMPT_TESTS_AT_ONCE = 5
 const MAX_PROMPT_CHARS = 4_000
 
@@ -160,11 +198,19 @@ export async function evaluateRules(
   const firstToSettle = async (effect: RuleEffect, settles: (e: RuleEvaluation) => boolean): Promise<RuleEvaluation | null> => {
     const prompts: PromptRule[] = []
     for (const rule of applicable.filter((r) => r.effect === effect)) {
-      if (rule.prompt !== undefined) {
+      if (rule.code === undefined) {
         prompts.push(rule)
         continue
       }
       const evaluation = await runCode(rule, rule.code)
+      if (rule.prompt !== undefined) {
+        const gated = codeGate(effect, evaluation.outcome)
+        if (gated === 'ask') {
+          prompts.push(rule)
+          continue
+        }
+        evaluation.outcome = gated
+      }
       evaluations.push(evaluation)
       if (settles(evaluation)) return evaluation
     }
@@ -349,13 +395,15 @@ export async function validateRuleDraft(
   if (!draft.description.trim()) errors.push('A description is required.')
   if (draft.patterns.length === 0) errors.push('At least one pattern is required.')
   if (draft.patterns.length > 50) errors.push('At most 50 patterns are allowed.')
-  if (draft.prompt === undefined) {
-    if (draft.code.length > 20_000) errors.push('Rule code must be under 20,000 characters.')
-    if (draft.tests.length > 100) errors.push('At most 100 test cases are allowed.')
-  } else {
+  if (draft.code !== undefined && draft.code.length > 20_000) errors.push('Rule code must be under 20,000 characters.')
+  if (draft.prompt !== undefined) {
     if (!draft.prompt.trim()) errors.push('The prompt is empty.')
     if (draft.prompt.length > MAX_PROMPT_CHARS) errors.push(`The prompt must be under ${MAX_PROMPT_CHARS.toLocaleString('en-US')} characters.`)
+  }
+  if (draft.code === undefined) {
     if (draft.tests.length > MAX_PROMPT_TESTS) errors.push(`At most ${MAX_PROMPT_TESTS} test cases are allowed for a prompt: each one is a model call.`)
+  } else if (draft.tests.length > MAX_CODE_TESTS) {
+    errors.push(`At most ${MAX_CODE_TESTS} test cases are allowed.`)
   }
   if (draft.tests.length === 0) errors.push('At least one test case is required.')
   if (!draft.tests.some((t) => t.expect === true)) errors.push('Include at least one test that is fine without review (expect: true).')
@@ -486,8 +534,10 @@ async function testCode(draft: RuleDraft, code: string, errors: string[], warnin
 
 /**
  * Run the tests of a draft with a prompt on the model that will judge real
- * requests. Nothing is asked for a draft that already has errors, and the
- * first test without an answer stops the rest: the model is not reachable.
+ * requests. With code, the code runs first and picks the tests the model
+ * judges, as it picks requests. Nothing is asked for a draft that already has
+ * errors, and the first test without an answer stops the rest: the model is
+ * not reachable.
  */
 async function testPrompt(draft: Extract<RuleDraft, { prompt: string }>, errors: string[]): Promise<RuleTestResult[]> {
   const cases = draft.tests.map((test) => ({ test, input: testCaseInput(draft.kind, test.input ?? {}) }))
@@ -498,22 +548,37 @@ async function testPrompt(draft: Extract<RuleDraft, { prompt: string }>, errors:
   if (errors.length > 0) return []
 
   const results = new Map<RuleTestCase, RuleTestResult>()
+  const resultOf = (test: RuleTestCase, input: RuleInput, outcome: RuleEvaluationOutcome): RuleTestResult => {
+    const reaches = reachesRule(draft, input)
+    const answered = outcome.result !== 'no_answer'
+    return {
+      name: test.name,
+      expect: test.expect,
+      outcome,
+      passed: reaches && answered && (outcome.result === 'true') === test.expect,
+      ...(reaches ? {} : { error: UNREACHED }),
+    }
+  }
+  let asked = cases
+  if (draft.code !== undefined) {
+    const picked = await pickForModel(draft, draft.code, cases, errors)
+    if (!picked) return []
+    for (const { test, input, outcome } of picked.decided) results.set(test, resultOf(test, input, outcome))
+    asked = picked.asked
+    if (asked.length > MAX_PROMPT_TESTS) {
+      errors.push(`At most ${MAX_PROMPT_TESTS} test cases may reach the model, since each one is a model call; the code sends it ${asked.length}.`)
+      return []
+    }
+  }
+
   let unanswered: string | null = null
-  const queue = [...cases]
+  const queue = [...asked]
   await Promise.all(Array.from({ length: PROMPT_TESTS_AT_ONCE }, async () => {
     for (let next = queue.shift(); next && !unanswered; next = queue.shift()) {
       const { test, input } = next
       const [outcome] = await runPromptRules([draft], input)
-      const reaches = reachesRule(draft, input)
-      const answered = outcome.result !== 'no_answer'
-      if (!answered) unanswered ??= `Validation stopped at "${test.name}": ${outcome.detail}.`
-      results.set(test, {
-        name: test.name,
-        expect: test.expect,
-        outcome,
-        passed: reaches && answered && (outcome.result === 'true') === test.expect,
-        ...(reaches ? {} : { error: UNREACHED }),
-      })
+      if (outcome.result === 'no_answer') unanswered ??= `Validation stopped at "${test.name}": ${outcome.detail}.`
+      results.set(test, resultOf(test, input, outcome))
     }
   }))
   const testResults = draft.tests.flatMap((test) => results.get(test) ?? [])
@@ -521,6 +586,45 @@ async function testPrompt(draft: Extract<RuleDraft, { prompt: string }>, errors:
   if (failed.length > 0) errors.push(`${failed.length} of ${testResults.length} test cases failed.`)
   if (unanswered) errors.push(unanswered)
   return testResults
+}
+
+/**
+ * Run a draft's code on its tests, in order and within the validation budget,
+ * to split them into those the code sends to the model and those it answers
+ * for (see `codeGate`). Null when the code does not compile or is too slow.
+ */
+async function pickForModel(
+  draft: RuleDraft,
+  code: string,
+  cases: Array<{ test: RuleTestCase; input: RuleInput }>,
+  errors: string[],
+): Promise<{
+  asked: Array<{ test: RuleTestCase; input: RuleInput }>
+  decided: Array<{ test: RuleTestCase; input: RuleInput; outcome: RuleEvaluationOutcome }>
+} | null> {
+  const syntaxError = await checkRuleSyntax(code)
+  if (syntaxError) {
+    errors.push(`Code does not compile: ${syntaxError}`)
+    return null
+  }
+  const asked: Array<{ test: RuleTestCase; input: RuleInput }> = []
+  const decided: Array<{ test: RuleTestCase; input: RuleInput; outcome: RuleEvaluationOutcome }> = []
+  const deadline = performance.now() + VALIDATION_BUDGET_MS
+  for (const { test, input } of cases) {
+    if (performance.now() >= deadline) {
+      errors.push(`Validation stopped after ${asked.length + decided.length} of ${cases.length} test cases: the rule's code is too slow.`)
+      return null
+    }
+    const outcome = await runRule(code, input, { pool: 'validate' })
+    if (outcome.result === 'timeout') {
+      errors.push(`Validation stopped at "${test.name}": the rule's code must finish quickly on every input.`)
+      return null
+    }
+    const gated = codeGate(draft.effect, outcome)
+    if (gated === 'ask') asked.push({ test, input })
+    else decided.push({ test, input, outcome: gated })
+  }
+  return { asked, decided }
 }
 
 // Test inputs arrive in a JSON body, not a request line, so nothing else

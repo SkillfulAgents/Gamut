@@ -98,8 +98,10 @@ function parseJson<T>(text: string, fallback: T): T {
   }
 }
 
+/** A prompt rule without code stores its code as ''. */
 function logicOf(version: ProxyRuleVersion): RuleLogic {
-  return version.prompt === null ? { code: version.code } : { prompt: version.prompt }
+  if (version.prompt === null) return { code: version.code }
+  return version.code ? { code: version.code, prompt: version.prompt } : { prompt: version.prompt }
 }
 
 export function toRuleView({ rule, version }: RuleWithVersion): RuleView {
