@@ -4,6 +4,7 @@ import type { WebProviderId } from '@shared/lib/config/settings'
 import { ProviderApiKeyInput } from './provider-api-key-input'
 import { ProviderCard } from './provider-card'
 import { SettingsSection } from './setting-row'
+import { WebSiteRules } from './web-site-rules'
 
 const WEB_PROVIDERS: {
   value: WebProviderId
@@ -184,6 +185,7 @@ export function WebTab() {
           })}
         </div>
       </SettingsSection>
+      <WebSiteRules allowedSites={settings?.webAllowedSites} blockedSites={settings?.webBlockedSites} disabled={!settings} />
     </div>
   )
 }
