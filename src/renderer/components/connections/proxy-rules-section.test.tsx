@@ -9,10 +9,11 @@ const mocks = vi.hoisted(() => ({
   createSession: vi.fn(),
   agents: [] as Array<{ slug: string; name: string }>,
   assigned: [] as string[],
+  rules: [] as unknown[],
 }))
 
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => mocks.navigate }))
-vi.mock('@renderer/lib/api', () => ({ apiFetch: async () => Response.json({ rules: [] }) }))
+vi.mock('@renderer/lib/api', () => ({ apiFetch: async () => Response.json({ rules: mocks.rules }) }))
 vi.mock('@renderer/hooks/use-agents', () => ({ useAgents: () => ({ data: mocks.agents, isLoading: false }) }))
 vi.mock('@renderer/hooks/use-connected-accounts', () => ({
   useAccountAgents: () => ({ data: { agentSlugs: mocks.assigned }, isLoading: false }),
@@ -61,6 +62,20 @@ describe('ProxyRulesSection', () => {
     mocks.createSession.mockReset()
     mocks.agents = [{ slug: 'mail', name: 'Mail' }, { slug: 'ops', name: 'Ops' }, { slug: 'other', name: 'Other' }]
     mocks.assigned = ['mail', 'ops']
+    mocks.rules = []
+  })
+
+  it('shows the question a rule asks the decision model', async () => {
+    const question = 'Is this email a reply to a customer support request?'
+    mocks.rules = [{
+      id: 'r1', agentSlug: null, createdBy: 'agent', createdByAgentSlug: 'mail', updatedAt: '2026-01-15T17:00:00.000Z',
+      version: 1, effect: 'allow', name: 'Support replies', description: 'Send support replies without review',
+      restatement: 'Allows sends when every recipient is @acme.com.', patterns: ['POST /gmail/v1/users/*/messages/send'],
+      code: '() => true', question, tests: [], warnings: [],
+    }]
+    renderSection()
+    await userEvent.click(await screen.findByTestId('proxy-rule-name'))
+    expect(await screen.findByText(question)).toBeTruthy()
   })
 
   it('asks the only agent with the connection for a rule on every agent, and opens that chat', async () => {
