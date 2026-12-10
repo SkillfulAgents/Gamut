@@ -58,29 +58,3 @@ export async function checkBrowserLoss(check: LossCheck): Promise<LossCheckOutco
   await check.close('unreachable')
   return 'closed'
 }
-
-/** Attaching a session to the browser that was already open, for attachToOpenBrowser. */
-export interface OpenBrowserAttach<T> {
-  /** Attach the session to the browser that is open now. */
-  attach(): Promise<T>
-  /** Settle whether the browser went away, as after a failed call. True when it was closed. */
-  settleLoss(): Promise<boolean>
-  /** Launch a new browser in place of the one that went. */
-  launch(): Promise<void>
-}
-
-/**
- * Attach a session to the browser that was already open. A cloud session
- * that ended can take the watch's socket with it without its close arriving,
- * so the browser still looks open and the attach fails on it. A failed attach
- * settles whether the browser went; one that went is replaced, once.
- */
-export async function attachToOpenBrowser<T>(steps: OpenBrowserAttach<T>): Promise<T> {
-  try {
-    return await steps.attach()
-  } catch (error) {
-    if (!(await steps.settleLoss())) throw error
-  }
-  await steps.launch()
-  return steps.attach()
-}

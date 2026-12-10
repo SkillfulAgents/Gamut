@@ -794,7 +794,7 @@ import {
 import { confirmNoPagesLeft, listPageTargetsExcept, readTabSources, recheckPageTarget } from './browser-liveness';
 import { BrowserWatch } from './browser-watch';
 import { browserLossMessage, tabsOfSession, type BrowserLossCause } from './browser-loss';
-import { attachToOpenBrowser, checkBrowserLoss, type WatchedBrowserKind } from './browser-loss-check';
+import { checkBrowserLoss, type WatchedBrowserKind } from './browser-loss-check';
 import { browserCallFailedSchema, hostBrowserStateSchema } from './browser-loss-schema';
 
 // Bumped each time /browser/open succeeds. External-close detection spans real
@@ -2067,19 +2067,18 @@ app.post('/browser/open', async (c) => {
         }
         const existing = browserSessionOf(body.sessionId);
         if (existing) return existing;
-        const launchedHere: { closeLaunchTabs: (() => Promise<void>) | null } = { closeLaunchTabs: null };
-        const launch = async () => { launchedHere.closeLaunchTabs = (await launchBrowser(location)).closeLaunchTabs; };
-        const attach = () => attachSession(body.sessionId);
+        // A cloud session can end without the watch's socket closing: ask the browser before attaching to it.
+        if (browserState.active && !(await browserWatch?.answers())) await browserLossCheck();
+        let closeLaunchTabs: (() => Promise<void>) | null = null;
+        if (!browserState.active) ({ closeLaunchTabs } = await launchBrowser(location));
         try {
-          const session = browserState.active
-            ? await attachToOpenBrowser({ attach, settleLoss: settleBrowserLoss, launch })
-            : await launch().then(attach);
+          const session = await attachSession(body.sessionId);
           launched = true;
-          await launchedHere.closeLaunchTabs?.();
+          await closeLaunchTabs?.();
           return session;
         } catch (error) {
           // A browser launched for this session, with no session on it.
-          if (launchedHere.closeLaunchTabs) await closeBrowser('The browser failed to open');
+          if (closeLaunchTabs) await closeBrowser('The browser failed to open');
           throw error;
         }
       });
@@ -2224,32 +2223,22 @@ app.post('/browser/close', async (c) => {
   }
 });
 
-/**
- * Settle whether the browser went away under a call that failed. A watch that
- * is connected asks the browser whether it still answers (a socket can be gone
- * without its close arriving); one that is not starts a check, since nothing
- * else will (its first connect failed, or a check left the browser open). A
- * check under way is waited out. True when the browser was closed by then.
- */
-async function settleBrowserLoss(): Promise<boolean> {
+// POST /browser/call-failed - A browser call of the session's just failed.
+// Whether the browser went away under it is settled before the call answers.
+// A watch that is connected asks the browser whether it still answers (a
+// socket can be gone without its close arriving); one that is not starts a
+// check, since nothing else will (its first connect failed, or a check left
+// the browser open). A check under way is waited out. A browser that went is
+// closed by then, and the session has been told (browser-loss.ts).
+app.post('/browser/call-failed', async (c) => {
+  const request = browserCallFailedSchema.safeParse(await c.req.json().catch(() => null));
+  if (!request.success) return c.json({ error: 'sessionId is required' }, 400);
   const watch = browserWatch;
-  if (watch && !browserLossCheck()) {
+  if (browserSessionOf(request.data.sessionId) && watch && !browserLossCheck()) {
     if (watch.connected) await watch.answers();
     else startLossCheck(watch);
   }
   await browserLossCheck();
-  return !browserState.active;
-}
-
-// POST /browser/call-failed - A browser call of the session's just failed.
-// Whether the browser went away under it is settled before the call answers
-// (settleBrowserLoss). A browser that went is closed by then, and the session
-// has been told (browser-loss.ts).
-app.post('/browser/call-failed', async (c) => {
-  const request = browserCallFailedSchema.safeParse(await c.req.json().catch(() => null));
-  if (!request.success) return c.json({ error: 'sessionId is required' }, 400);
-  if (browserSessionOf(request.data.sessionId)) await settleBrowserLoss();
-  else await browserLossCheck();
   return c.json({ success: true });
 });
 
