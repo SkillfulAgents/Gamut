@@ -79,7 +79,7 @@ RUN GNUPGHOME="$(mktemp -d)" && export GNUPGHOME && \
         > "/etc/apt/preferences.d/$pkg" || exit 1; \
     done && \
     apt-get update && \
-    apt-get install -y --no-install-recommends nodejs=22.23.4-1nodesource1 && \
+    apt-get install -y --no-install-recommends nodejs=22.24.0-1nodesource1 && \
     rm -rf /var/lib/apt/lists/* /tmp/nodesource.asc /tmp/nodesource.keys "$GNUPGHOME"
 
 # Jammy's python3.11 package is still a prerelease. Install the distro's
