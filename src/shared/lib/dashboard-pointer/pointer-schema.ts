@@ -35,7 +35,6 @@ export const DASHBOARD_POINTER_IDLE_MS = 10_000
 /** Reports one person may post to one agent's dashboards per window: the send rate with room for a "look" and a retry. */
 export const DASHBOARD_POINTER_RATE_LIMIT = 150
 export const DASHBOARD_POINTER_RATE_WINDOW_MS = 10_000
-/** A report is a selector and a few numbers; anything larger is not one. */
 /**
  * While a tab has heard no teammate on the dashboard, its moving pointer is
  * reported only this often: nobody is there to see it glide. Hearing anyone
@@ -50,6 +49,7 @@ export const DASHBOARD_POINTER_LOOK_INTERVAL_MS = 1_000
 export const DASHBOARD_POINTER_BACKOFF_MS = 5_000
 /** Cursors one person may have on a dashboard (one per tab). Past it their least recently heard one goes. */
 export const DASHBOARD_POINTER_MAX_PER_PERSON = 3
+/** A report is a selector and a few numbers; anything larger is not one. */
 export const DASHBOARD_POINTER_BODY_MAX_BYTES = 4 * 1024
 
 /**

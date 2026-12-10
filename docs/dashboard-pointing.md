@@ -27,7 +27,7 @@ size and the page reflows.
 Every message is a Zod schema and is validated on receipt. The page answers only its trusted
 parent, as before. The app says `anchors: true` only while it has something to draw, and
 `pointer: true` only while cursors are shared, so a page nobody draws on observes nothing and a
-page looked at alone is never asked where the pointer is.
+page of an agent nobody else is on is never asked where the pointer is.
 
 The overlay (`src/renderer/components/dashboards/pointing/`) is the app's own, laid over the
 frame with `pointer-events: none`; only its own buttons and cards take the pointer. An anchor
@@ -179,7 +179,7 @@ Rules that are easy to break:
   per agent because a slug is the caller's word), a 4 KB body, and a slow stream client is sent
   the newest position per cursor, never a backlog. The app sends a position at most ten times a
   second and a "look here" at most once a second, whatever the page says, and after a refused
-  report sends nothing for 5 s (or the `Retry-After`). A receiver keeps at most 3 cursors per
+  report sends nothing but "left" for 5 s (or the `Retry-After`, up to a minute). A receiver keeps at most 3 cursors per
   person (tabs), and starts from nothing each time its stream opens.
 - **Alone, a tab sends slowly.** Until a tab has heard another tab on the dashboard (within 50 s),
   its moving pointer is posted every 5 s, not ten times a second. So that tabs can hear each

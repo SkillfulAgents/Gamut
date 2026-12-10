@@ -207,6 +207,60 @@ describe('dashboard pointer sender', () => {
     expect(sent.map(entry => entry.report.anchor)).toEqual([null])
   })
 
+  it('drops a look that was waiting when the position before it is refused, and does not let the older spot overwrite it later', async () => {
+    const { post, sent, answer } = recordingPost()
+    const sender = createDashboardPointerSender(post, TAB)
+    sender.heardTeammate('sam:sam-tab-0001')
+    sender.position(at(0.1))
+    expect(sender.look(at(0.2))).toBe(true)
+    // The server refuses the position: nothing but "left" goes during the quiet, the look included.
+    await answer(3_000)
+    await vi.advanceTimersByTimeAsync(2_999)
+    expect(sent.map(entry => entry.report.kind)).toEqual(['position'])
+    // After it, what was not heard is said once, and nothing older follows it.
+    await vi.advanceTimersByTimeAsync(1)
+    await answer()
+    await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS * 3)
+    expect(sent.map(entry => [entry.report.kind, entry.report.anchor?.fx ?? null])).toEqual([['position', 0.1], ['position', 0.1]])
+  })
+
+  it('repeats the spot of a look, not the one before it, when a repeat was asked for while the look waited', async () => {
+    const { post, sent, answer } = recordingPost()
+    const sender = createDashboardPointerSender(post, TAB)
+    sender.position(at(0.1))
+    sender.look(at(0.2))
+    // A hello (or a keepalive, or an answer) asked for while both are still to go.
+    sender.hello()
+    await answer()
+    await answer()
+    await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS)
+    expect(sent.map(entry => [entry.report.kind, entry.report.anchor?.fx ?? null])).toEqual([['position', 0.1], ['look', 0.2], ['position', 0.2]])
+  })
+
+  it('does not send a "left" that was waiting from before a look: the pointer is there now', async () => {
+    const { post, sent, answer } = recordingPost()
+    const sender = createDashboardPointerSender(post, TAB)
+    sender.position(at(0.1))
+    sender.leave()
+    expect(sender.look(at(0.2))).toBe(true)
+    await answer()
+    await answer()
+    await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS * 3)
+    expect(sent.map(entry => [entry.report.kind, entry.report.anchor?.fx ?? null])).toEqual([['position', 0.1], ['look', 0.2]])
+  })
+
+  it('sends a look at once past a move that is waiting out the slow pace, and not that older move after it', async () => {
+    const { post, sent, answer } = recordingPost()
+    const sender = createDashboardPointerSender(post, TAB)
+    sender.position(at(0.1))
+    await answer()
+    sender.position(at(0.15))
+    expect(sender.look(at(0.2))).toBe(true)
+    await answer()
+    await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_ALONE_INTERVAL_MS * 2)
+    expect(sent.filter(entry => entry.report.anchor !== null).map(entry => [entry.report.kind, entry.report.anchor?.fx])).toEqual([['position', 0.1], ['look', 0.2]])
+  })
+
   it('keeps a look that is waiting when a newer position arrives, and sends the position after it', async () => {
     const { post, sent, answer } = recordingPost()
     const sender = createDashboardPointerSender(post, TAB)
@@ -360,20 +414,24 @@ describe('dashboard pointer sender', () => {
       expect(await twoMoves(0.3)).toEqual([0.3])
     })
 
-    it('does not let a repeat that is waiting turn a newer move into one: alone, the move keeps the slow pace', async () => {
-      const { post, answer, positions } = recordingPost()
+    it('does not make a hello wait out the slow pace: the move that is waiting carries it, at the usual interval', async () => {
+      const { post, answer, reports } = recordingPost()
       const sender = createDashboardPointerSender(post, TAB)
       sender.position(at(0.1))
       await answer()
-      // A hello a moment later has to wait out the send interval...
-      sender.hello()
-      expect(positions()).toEqual([0.1])
-      // ...and the pointer moves before it has gone.
+      // Alone, with the pointer moving: the next move is seconds away.
       sender.position(at(0.2))
+      // The stream opens. Until the others answer, their cursors are missing here and this one jumps for them.
+      sender.hello()
       await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS)
-      expect(positions()).toEqual([0.1])
-      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_ALONE_INTERVAL_MS)
-      expect(positions()).toEqual([0.1, 0.2])
+      expect(reports()).toEqual([[0.1, false], [0.2, true]])
+      // Still alone after it: the slow pace again.
+      await answer()
+      sender.position(at(0.3))
+      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_ALONE_INTERVAL_MS - DASHBOARD_POINTER_SEND_INTERVAL_MS - 1)
+      expect(reports()).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(DASHBOARD_POINTER_SEND_INTERVAL_MS + 1)
+      expect(reports().at(-1)).toEqual([0.3, false])
     })
   })
 

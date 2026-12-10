@@ -33,6 +33,9 @@ export const POINTER_TAB_ID = typeof crypto !== 'undefined' && 'randomUUID' in c
 /** Other tabs remembered as heard. Far above an honest dashboard; it bounds a member posting under many tab ids. */
 const TEAMMATES_HEARD_MAX = 64
 
+/** The longest quiet a `Retry-After` can ask for: the header is the server's word, and a timer has a ceiling. */
+const REPORT_QUIET_MAX_MS = 60_000
+
 /** Well under the keepalive, so a report that never answers costs a moment, not the cursor. */
 const REPORT_TIMEOUT_MS = 10_000
 
@@ -166,12 +169,14 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
       return
     }
     if (pending === null || sendTimer !== null) return
-    const { anchor, repeat } = pending
+    const { repeat } = pending
+    // A repeat says what the others last heard when it is sent, not when it was asked for: a look may have gone between.
+    const anchor = repeat ? said : pending.anchor
     // "Left" does not wait for the interval or for a quiet the server asked for: it is one request, and without
     // it the others keep an arrow nobody is behind. A repeated "no cursor" is not that, and waits like the rest.
     const left = anchor === null && !repeat
-    // A repeat is one request whoever is there; a move is paced by whether anyone is there to see it.
-    const interval = repeat || !alone() ? DASHBOARD_POINTER_SEND_INTERVAL_MS : DASHBOARD_POINTER_ALONE_INTERVAL_MS
+    // A repeat or a hello is one request whoever is there; a move is paced by whether anyone is there to see it.
+    const interval = repeat || helloDue || !alone() ? DASHBOARD_POINTER_SEND_INTERVAL_MS : DASHBOARD_POINTER_ALONE_INTERVAL_MS
     const wait = left ? 0 : Math.max(lastSentAt + interval, quietUntil) - Date.now()
     if (wait > 0) {
       sendTimer = setTimeout(() => { sendTimer = null; flush() }, wait)
@@ -189,9 +194,13 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
     armKeepalive()
     void post({ kind: 'position', tabId, anchor, ...(hello ? { hello: true as const } : {}) }, false).then((quietMs) => {
       inFlight = false
+      // A refused "left" is taken as said: there is nothing better to do with it, and the "no cursor"
+      // keepalive says it again.
       if (!left && typeof quietMs === 'number' && quietMs > 0) {
         quietUntil = Date.now() + quietMs
         unheard = true
+        // Nothing but "left" is sent during the quiet, a look that was waiting included.
+        pendingLook = null
         if (hello) helloDue = true
         // A move is said again once the quiet is over, unless something newer is waiting by then.
         // A refused repeat is not retried: the keepalive brings the next one.
@@ -234,6 +243,9 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
     hello() {
       if (disposed) return
       helloDue = true
+      // A move waiting out the slow pace of a tab alone carries the hello, and goes now.
+      if (sendTimer !== null) clearTimeout(sendTimer)
+      sendTimer = null
       sayAgain()
     },
     position(anchor) {
@@ -248,8 +260,8 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
       // In the same one-request queue as the rest: beside a position or a "left", the two could land in the
       // other order, and a look that lands after its "left" puts the arrow back.
       pendingLook = anchor
-      // A position waiting from before the look is older than it.
-      if (pending !== null && pending.anchor !== null) pending = null
+      // A move or a "left" waiting from before the look is older than it: the pointer is here now.
+      if (pending !== null && !pending.repeat) pending = null
       flush()
       return true
     },
@@ -292,7 +304,7 @@ function postPointerReport(agentSlug: string, dashboardSlug: string): PostPointe
     if (response.ok) return
     // Readable where the app and the API share an origin; elsewhere (the desktop app) the fallback applies.
     const asked = Number(response.headers.get('Retry-After'))
-    return Number.isFinite(asked) && asked > 0 ? Math.max(asked * 1000, DASHBOARD_POINTER_BACKOFF_MS) : DASHBOARD_POINTER_BACKOFF_MS
+    return Number.isFinite(asked) && asked > 0 ? Math.min(Math.max(asked * 1000, DASHBOARD_POINTER_BACKOFF_MS), REPORT_QUIET_MAX_MS) : DASHBOARD_POINTER_BACKOFF_MS
   }, () => DASHBOARD_POINTER_BACKOFF_MS)
 }
 
