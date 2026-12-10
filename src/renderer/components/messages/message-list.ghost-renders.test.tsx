@@ -56,6 +56,7 @@ const mockStreamState = {
   typingUser: null as { id: string; name?: string } | null,
   peerUserMessages: [] as PeerGhost[],
   discardedCommandUuids: [] as string[],
+  pickedUpSends: new Set<string>() as ReadonlySet<string>,
   thinkingBlocks: [] as unknown[],
   error: null as string | null,
   apiErrorCode: null as string | null,
