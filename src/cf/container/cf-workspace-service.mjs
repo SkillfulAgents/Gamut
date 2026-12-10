@@ -211,9 +211,13 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     if (leave.length) await keepCold(leave)
     const skip = [...changed, ...entries.filter((entry) => entry.packed && named.has(entry.path)).map((entry) => entry.path)]
     let firstError = null
+    const onPartRetry = (message) => {
+      firstError ??= message
+      console.error(`[workspace] ${message}; downloading the part again`)
+    }
     for (let retry = 0; retry <= MAX_PACK_RETRIES; retry++) {
       try {
-        await unpack(packDownload(`${STORE}/pack/${generation}.tar.zst`, fetch), WORKSPACE, skip, packStallMs)
+        await unpack(packDownload(`${STORE}/pack/${generation}.tar.zst`, fetch, { onPartRetry }), WORKSPACE, skip, packStallMs)
         break
       } catch (error) {
         if (retry === MAX_PACK_RETRIES) throw error

@@ -268,14 +268,14 @@ function remoteMcpViews(): RemoteMcpView[] {
 /** Read by the host's MCP proxy to show a card in the calling session only. */
 const CALLER_SESSION_HEADER = 'x-superagent-session-id';
 
-/** The host's account proxy accepts `<agent base>/s/<session>/<account>/...`. */
+/** The host's account and MCP proxies accept `<agent base>/s/<session>/...`. */
 export function sessionProxyBaseUrl(agentBaseUrl: string, sessionId: string): string {
   return `${agentBaseUrl.replace(/\/+$/, '')}/s/${encodeURIComponent(sessionId)}`;
 }
 
 /** Env vars the agent may read directly — the proxy's own vars are documented separately. */
 function agentEnvVars(availableEnvVars?: string[]): string[] {
-  const proxyEnvVars = new Set(['PROXY_BASE_URL', 'PROXY_TOKEN', 'CONNECTED_ACCOUNTS']);
+  const proxyEnvVars = new Set(['PROXY_BASE_URL', 'MCP_PROXY_BASE_URL', 'PROXY_TOKEN', 'CONNECTED_ACCOUNTS']);
   return (availableEnvVars || []).filter(
     name => !name.startsWith('CONNECTED_ACCOUNT_') && !proxyEnvVars.has(name)
   );
@@ -1361,6 +1361,9 @@ export class ClaudeCodeProcess extends EventEmitter {
         // same reason as GAMUT_SESSION_ID.
         ...(process.env.PROXY_BASE_URL && {
           PROXY_BASE_URL: sessionProxyBaseUrl(process.env.PROXY_BASE_URL, this.claudeSessionId || this.sessionId),
+        }),
+        ...(process.env.MCP_PROXY_BASE_URL && {
+          MCP_PROXY_BASE_URL: sessionProxyBaseUrl(process.env.MCP_PROXY_BASE_URL, this.claudeSessionId || this.sessionId),
         }),
         // CLI 2.1.212+ moves MCP tool calls that run >2min to a background
         // task. Our blocking user-input tools (request_user_input et al.)

@@ -813,6 +813,9 @@ export const mcpAuditLog = sqliteTable('mcp_audit_log', {
   ruleVersionId: text('rule_version_id'), // proxy rule version that allowed the request
   ruleOutcomes: text('rule_outcomes'), // JSON RuleEvaluation[] for every rule that ran
   decidedByUserId: text('decided_by_user_id'), // as on proxy_audit_log
+  // What made the call: the agent's own tool call, a script it ran, or a
+  // dashboard or widget. Null when the request did not say, and on older rows.
+  calledFrom: text('called_from', { enum: ['tool', 'script', 'artifact'] }),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
   agentSlugCreatedAtIdx: index('mcp_audit_log_agent_slug_created_at_idx').on(table.agentSlug, table.createdAt),
@@ -1034,8 +1037,9 @@ export const mcpToolPolicies = sqliteTable('mcp_tool_policies', {
   mcpToolUnique: uniqueIndex('mcp_tool_policies_unique').on(table.mcpId, table.toolName),
 }))
 
-// Proxy rules - JS predicates that can move a request the scope/tool policy
-// sends to review to allow. A rule targets one connected account (kind 'api')
+// Proxy rules - JS predicates, or prompts for the decision model, that can move
+// a request the scope/tool policy sends to review to allow, or hold one it
+// allows for review. A rule targets one connected account (kind 'api')
 // or one remote MCP server (kind 'mcp'), optionally only one agent's calls.
 // Deleting a rule is soft so audit rows keep resolving its versions.
 export const proxyRules = sqliteTable('proxy_rules', {
@@ -1066,9 +1070,10 @@ export const proxyRuleVersions = sqliteTable('proxy_rule_versions', {
   name: text('name').notNull(), // short label, written with the restatement
   effect: text('effect', { enum: ['allow', 'require'] }).notNull(), // allow: can lift review; require: can force it
   description: text('description').notNull(), // the request the rule was written from
-  restatement: text('restatement').notNull(), // what the code does, written from the code alone
+  restatement: text('restatement').notNull(), // what the rule does, written from its code or prompt alone
   patterns: text('patterns').notNull(), // JSON string[]: 'METHOD /path' (api) or tool-name globs (mcp)
-  code: text('code').notNull(),
+  code: text('code').notNull(), // empty when the rule has a prompt
+  prompt: text('prompt'), // set when the decision model judges the request instead of code
   tests: text('tests').notNull(), // JSON RuleTestCase[]
   warnings: text('warnings').notNull(), // JSON string[]
   toolSchemaHash: text('tool_schema_hash'), // mcp: hash of matched tools' input schemas at authoring time

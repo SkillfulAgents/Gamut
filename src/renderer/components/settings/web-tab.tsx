@@ -21,7 +21,7 @@ const WEB_PROVIDERS: {
   {
     value: 'exa',
     label: 'Exa',
-    note: 'Web search and full page reading. Works with every model. Bring your own Exa API key.',
+    note: 'Web search and full page reading. Works with every model. No key needed up to Exa’s free limit. Add an API key to use your Exa account’s billing and rate limits.',
     docsUrl: 'https://docs.exa.ai',
   },
   {
@@ -107,13 +107,14 @@ export function WebTab() {
                 {provider.value === 'exa' ? (
                   <ProviderApiKeyInput
                     providerId="exa"
-                    label="Exa API Key"
+                    label="Exa API Key (optional)"
                     apiKeySettingsField="exaApiKey"
                     apiKeyStatusKey="exa"
                     validationEndpoint="/api/settings/validate-web-key"
                     validationBody={(apiKey) => ({ provider: 'exa', apiKey })}
                     envVarName="EXA_API_KEY"
                     placeholder="Enter your Exa API key"
+                    showNotConfiguredAlert={false}
                   />
                 ) : provider.value === 'youcom' ? (
                   <ProviderApiKeyInput

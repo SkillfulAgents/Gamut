@@ -244,6 +244,7 @@ it('reads the metadata itself when the caller passes none', async () => {
 
 it.each([
   ['parallel', { webSearchProvider: 'parallel', webFetchProvider: 'parallel' }],
+  ['exa', { webSearchProvider: 'exa', webFetchProvider: 'exa' }], // no key in these settings
   ['tavily', { webSearchProvider: 'tavily', webFetchProvider: 'tavily' }],
   ['youcom', { webSearchProvider: 'youcom' }],
   ['native', {}],

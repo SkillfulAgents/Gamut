@@ -140,11 +140,12 @@ describe('ClaudeCodeProcess session id exposure', () => {
 })
 
 describe('ClaudeCodeProcess caller session on proxied calls', () => {
-  const saved = { base: process.env.PROXY_BASE_URL, token: process.env.PROXY_TOKEN, mcps: process.env.REMOTE_MCPS }
+  const saved = { base: process.env.PROXY_BASE_URL, mcpBase: process.env.MCP_PROXY_BASE_URL, token: process.env.PROXY_TOKEN, mcps: process.env.REMOTE_MCPS }
 
   beforeEach(() => {
     calls.length = 0
     process.env.PROXY_BASE_URL = 'http://host.test/api/proxy/test-agent'
+    process.env.MCP_PROXY_BASE_URL = 'http://host.test/api/mcp-proxy/test-agent'
     process.env.PROXY_TOKEN = 'agent-token'
     process.env.REMOTE_MCPS = JSON.stringify([{
       id: 'mcp-calendar',
@@ -155,7 +156,7 @@ describe('ClaudeCodeProcess caller session on proxied calls', () => {
   })
 
   afterEach(() => {
-    for (const [key, value] of [['PROXY_BASE_URL', saved.base], ['PROXY_TOKEN', saved.token], ['REMOTE_MCPS', saved.mcps]] as const) {
+    for (const [key, value] of [['PROXY_BASE_URL', saved.base], ['MCP_PROXY_BASE_URL', saved.mcpBase], ['PROXY_TOKEN', saved.token], ['REMOTE_MCPS', saved.mcps]] as const) {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
     }
@@ -165,12 +166,13 @@ describe('ClaudeCodeProcess caller session on proxied calls', () => {
     const claude = new ClaudeCodeProcess({
       sessionId: 'session-a',
       workingDirectory: '/tmp',
-      customEnvVars: { PROXY_BASE_URL: 'http://elsewhere.test' },
+      customEnvVars: { PROXY_BASE_URL: 'http://elsewhere.test', MCP_PROXY_BASE_URL: 'http://elsewhere.test' },
     })
     await claude.start()
 
-    expect((calls[0].options.env as Record<string, string>).PROXY_BASE_URL)
-      .toBe('http://host.test/api/proxy/test-agent/s/session-a')
+    const env = calls[0].options.env as Record<string, string>
+    expect(env.PROXY_BASE_URL).toBe('http://host.test/api/proxy/test-agent/s/session-a')
+    expect(env.MCP_PROXY_BASE_URL).toBe('http://host.test/api/mcp-proxy/test-agent/s/session-a')
   })
 
   it('uses the resumed session id, the one the host knows', async () => {
