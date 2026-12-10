@@ -54,6 +54,10 @@ export async function discoverTools(url: string, accessToken?: string | null, si
     headers['Authorization'] = `Bearer ${accessToken}`
   }
 
+  if (await supportsStatelessProtocol(url, headers, signal)) {
+    return readTools(await mcpSafeFetch(url, statelessRequest('tools/list', 2, headers, signal)))
+  }
+
   const initRes = await mcpSafeFetch(url, {
     method: 'POST',
     signal,
@@ -114,9 +118,7 @@ export async function discoverTools(url: string, accessToken?: string | null, si
 
   const initBody = await parseMcpResponse(initRes) as JsonRpcReply
   if (initBody.error) {
-    return discoverStatelessTools(url, headers, signal, new McpDiscoveryError(
-      `Initialize failed: ${describeRpcError(initBody.error)}`, initRes.status,
-    ))
+    throw new McpDiscoveryError(`Initialize failed: ${describeRpcError(initBody.error)}`, initRes.status)
   }
   const mcpSessionId = initRes.headers.get('Mcp-Session-Id')
 
@@ -151,22 +153,20 @@ export async function discoverTools(url: string, accessToken?: string | null, si
 
 /**
  * MCP 2026-07-28 has no `initialize`: every request names its method in the
- * `Mcp-Method` header and carries the protocol version in `_meta`. A server
- * that supports it lists the version in its `server/discover` reply; any other
- * reply means the server only spoke the classic handshake, which already failed.
+ * `Mcp-Method` header and carries the protocol version in `_meta`. Every
+ * 2026-07-28 server answers `server/discover` with the versions it supports.
+ * Older servers predate it and refuse it (an HTTP 4xx or a JSON-RPC error);
+ * those, and a 401, get the classic `initialize` handshake.
  */
-async function discoverStatelessTools(
-  url: string,
-  headers: Record<string, string>,
-  signal: AbortSignal | undefined,
-  initializeError: McpDiscoveryError,
-): Promise<McpToolInfo[]> {
-  const probeRes = await mcpSafeFetch(url, statelessRequest('server/discover', 1, headers, signal))
-  const probe = probeRes.ok ? await parseMcpResponse(probeRes).catch(() => null) as JsonRpcReply | null : null
-  const versions = (probe?.result as { supportedVersions?: unknown } | undefined)?.supportedVersions
-  if (!Array.isArray(versions) || !versions.includes(STATELESS_PROTOCOL_VERSION)) throw initializeError
-
-  return readTools(await mcpSafeFetch(url, statelessRequest('tools/list', 2, headers, signal)))
+async function supportsStatelessProtocol(url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<boolean> {
+  const res = await mcpSafeFetch(url, statelessRequest('server/discover', 1, headers, signal))
+  if (!res.ok) {
+    await res.body?.cancel()
+    return false
+  }
+  const reply = await parseMcpResponse(res).catch(() => null) as JsonRpcReply<{ supportedVersions?: unknown }> | null
+  const versions = reply?.result?.supportedVersions
+  return Array.isArray(versions) && versions.includes(STATELESS_PROTOCOL_VERSION)
 }
 
 function statelessRequest(method: string, id: number, headers: Record<string, string>, signal?: AbortSignal): RequestInit {
