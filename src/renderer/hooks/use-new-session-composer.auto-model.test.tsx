@@ -98,6 +98,8 @@ describe('sending under Auto', () => {
     expect(composer.composerOptions).toMatchObject({ model: 'opus-5', auto: { tier: 'strongest' } })
     await send()
     expect(judged()).toEqual(['build a pipeline dashboard'])
+    // On the connection Auto is on, whose guidance the server follows.
+    expect(JSON.parse(state.fetch.mock.calls[0][1].body)).toMatchObject({ llmProviderId: 'work' })
     expect(sentModel()).toBe('opus-5')
   })
 

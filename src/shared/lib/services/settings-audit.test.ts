@@ -57,11 +57,27 @@ describe('buildSettingsAuditDetails', () => {
     expect(details?.sections).toEqual(['Model Provider', 'Web Search'])
   })
 
+  it('records a Firecrawl key change under Web Search and redacts the key', () => {
+    const updated = baseSettings()
+    updated.apiKeys = { firecrawlApiKey: 'test-key' }
+    expect(buildSettingsAuditDetails(baseSettings(), updated)).toEqual({
+      sections: ['Web Search'], changes: { 'apiKeys.firecrawlApiKey': 'set' },
+    })
+  })
+
   it('records a You.com key change under Web Search and redacts the key', () => {
     const updated = baseSettings()
     updated.apiKeys = { ydcApiKey: 'test-key' }
     expect(buildSettingsAuditDetails(baseSettings(), updated)).toEqual({
       sections: ['Web Search'], changes: { 'apiKeys.ydcApiKey': 'set' },
+    })
+  })
+
+  it('records a Tavily key change under Web Search and redacts the key', () => {
+    const updated = baseSettings()
+    updated.apiKeys = { tavilyApiKey: 'test-key' }
+    expect(buildSettingsAuditDetails(baseSettings(), updated)).toEqual({
+      sections: ['Web Search'], changes: { 'apiKeys.tavilyApiKey': 'set' },
     })
   })
 

@@ -18,8 +18,9 @@ const webFetch = new Hono()
 webFetch.use('*', IsAgent())
 
 // POST /fetch — allow/deny on the TARGET host before dispatch. Host egress is the fixed vendor
-// host (api.exa.ai / platform proxy / search.parallel.ai), so the internal-range SSRF guard is
-// deferred until a direct/in-container fetch backend lands.
+// host (api.exa.ai / mcp.exa.ai / platform proxy / search.parallel.ai / api.tavily.com /
+// api.firecrawl.dev / api.keenable.ai), so the internal-range SSRF guard is deferred until a
+// direct/in-container fetch backend lands.
 webFetch.post('/fetch', async (c) => {
   let raw: unknown
   try {
@@ -50,8 +51,9 @@ webFetch.post('/fetch', async (c) => {
     // Defense-in-depth re-check: the requested URL was allow-checked pre-dispatch, but a vendor can
     // follow a redirect / canonicalize to a DIFFERENT host. Re-check the returned host so content
     // from a blocked/non-allowed site can't be smuggled past the operator policy via a redirect.
-    // This sees only what the vendor reports: Parallel follows redirects and still returns the
-    // requested URL, so through it a redirect to a blocked host is not caught.
+    // This sees only what the vendor reports: Parallel, Tavily, and Exa without a key follow
+    // redirects and still return the requested URL, so through them a redirect to a blocked host
+    // is not caught.
     if (
       result.url !== url &&
       !isUrlAllowed(result.url, { allowedSites: settings.webAllowedSites, blockedSites: settings.webBlockedSites })

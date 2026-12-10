@@ -21,7 +21,7 @@ const WEB_PROVIDERS: {
   {
     value: 'exa',
     label: 'Exa',
-    note: 'Web search and full page reading. Works with every model. Bring your own Exa API key.',
+    note: 'Web search and full page reading. Works with every model. No key needed up to Exa’s free limit. Add an API key to use your Exa account’s billing and rate limits.',
     docsUrl: 'https://docs.exa.ai',
   },
   {
@@ -35,6 +35,18 @@ const WEB_PROVIDERS: {
     label: 'You.com',
     note: 'Up to 100 searches a day without a key. Add an API key to use your You.com account’s billing and rate limits. Page reading uses the model’s built-in tools when available.',
     docsUrl: 'https://you.com/docs/agents/mcp-server',
+  },
+  {
+    value: 'tavily',
+    label: 'Tavily',
+    note: 'Web search and full page reading. Works with every model. Free for light use; add an API key to use your Tavily account. Your agents’ searches and the URLs they read are sent to Tavily.',
+    docsUrl: 'https://docs.tavily.com',
+  },
+  {
+    value: 'firecrawl',
+    label: 'Firecrawl',
+    note: 'Free web search and full page reading without an API key, up to a daily limit. Works with every model. Add an API key to use your Firecrawl account’s credits and limits. Your agents’ searches and the URLs they read are sent to Firecrawl.',
+    docsUrl: 'https://docs.firecrawl.dev/rate-limits',
   },
   {
     value: 'keenable',
@@ -107,13 +119,14 @@ export function WebTab() {
                 {provider.value === 'exa' ? (
                   <ProviderApiKeyInput
                     providerId="exa"
-                    label="Exa API Key"
+                    label="Exa API Key (optional)"
                     apiKeySettingsField="exaApiKey"
                     apiKeyStatusKey="exa"
                     validationEndpoint="/api/settings/validate-web-key"
                     validationBody={(apiKey) => ({ provider: 'exa', apiKey })}
                     envVarName="EXA_API_KEY"
                     placeholder="Enter your Exa API key"
+                    showNotConfiguredAlert={false}
                   />
                 ) : provider.value === 'youcom' ? (
                   <ProviderApiKeyInput
@@ -126,6 +139,31 @@ export function WebTab() {
                     envVarName="YDC_API_KEY"
                     helpText="Saving a key runs one search to verify access."
                     placeholder="Enter your You.com API key"
+                    showNotConfiguredAlert={false}
+                  />
+                ) : provider.value === 'tavily' ? (
+                  <ProviderApiKeyInput
+                    providerId="tavily"
+                    label="Tavily API Key (optional)"
+                    apiKeySettingsField="tavilyApiKey"
+                    apiKeyStatusKey="tavily"
+                    validationEndpoint="/api/settings/validate-web-key"
+                    validationBody={(apiKey) => ({ provider: 'tavily', apiKey })}
+                    envVarName="TAVILY_API_KEY"
+                    placeholder="Enter your Tavily API key"
+                    showNotConfiguredAlert={false}
+                  />
+                ) : provider.value === 'firecrawl' ? (
+                  <ProviderApiKeyInput
+                    providerId="firecrawl"
+                    label="Firecrawl API Key (optional)"
+                    apiKeySettingsField="firecrawlApiKey"
+                    apiKeyStatusKey="firecrawl"
+                    validationEndpoint="/api/settings/validate-web-key"
+                    validationBody={(apiKey) => ({ provider: 'firecrawl', apiKey })}
+                    envVarName="FIRECRAWL_API_KEY"
+                    helpText="Saving a key checks it without using credits."
+                    placeholder="Enter your Firecrawl API key"
                     showNotConfiguredAlert={false}
                   />
                 ) : provider.value === 'keenable' ? (

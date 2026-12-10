@@ -132,8 +132,8 @@ class KeenableError extends NonRetryableError {
 
 /** As KeenableError, for a failure Keenable says a quick retry can fix. */
 class KeenableRetryableError extends TransientStatusError {
-  constructor(message: string, status: number, readonly body: KeenableErrorBody) {
-    super(message, status)
+  constructor(message: string, status: number, headers: Headers, readonly body: KeenableErrorBody) {
+    super(message, status, headers)
     this.name = 'KeenableRetryableError'
   }
 }
@@ -176,7 +176,7 @@ export class KeenableWebProvider extends BaseWebProvider {
     const message = errorMessage(res.status, body)
     const retryable = body.retryable ?? (res.status === 429 || res.status >= 500)
     return retryable && (body.retry_after_seconds ?? 0) <= MAX_RETRY_WAIT_SECONDS
-      ? new KeenableRetryableError(message, res.status, body)
+      ? new KeenableRetryableError(message, res.status, res.headers, body)
       : new KeenableError(message, res.status, body)
   }
 

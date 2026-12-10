@@ -26,11 +26,12 @@ const MAX_NUM_RESULTS = 25
 // range before handing it to the vendor (defense-in-depth; the host route also re-caps).
 const MAX_FETCH_CHARS = 100_000
 
-/** A 429 / 5xx that outlived the retry. `status` lets a provider explain the one it knows. */
+/** A 429 / 5xx that outlived the retry. `status` lets a provider explain the one it knows, `headers` hold its Retry-After. */
 export class TransientStatusError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly headers: Headers,
   ) {
     super(message)
     this.name = 'TransientStatusError'
@@ -144,7 +145,7 @@ export abstract class BaseWebProvider {
   protected async statusError(res: Response): Promise<Error> {
     const message = `${this.name} request failed: ${res.status}`
     return res.status === 429 || res.status >= 500
-      ? new TransientStatusError(message, res.status)
+      ? new TransientStatusError(message, res.status, res.headers)
       : new NonRetryableError(message, res.status)
   }
 

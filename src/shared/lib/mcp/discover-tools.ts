@@ -6,6 +6,12 @@ export class McpDiscoveryError extends Error {
   constructor(message: string, readonly status: number) { super(message); this.name = 'McpDiscoveryError' }
 }
 
+const STATELESS_PROTOCOL_VERSION = '2026-07-28'
+const CLIENT_INFO = { name: 'Gamut', version: '1.0.0' }
+
+interface JsonRpcError { code?: number; message?: string }
+interface JsonRpcReply<T = unknown> { result?: T; error?: JsonRpcError }
+
 /**
  * Parse an MCP response that may be JSON or SSE (text/event-stream).
  * SSE responses contain lines like "event: message\ndata: {...}\n\n".
@@ -46,6 +52,10 @@ export async function discoverTools(url: string, accessToken?: string | null, si
   }
   if (accessToken) {
     headers['Authorization'] = `Bearer ${accessToken}`
+  }
+
+  if (await supportsStatelessProtocol(url, headers, signal)) {
+    return readTools(await mcpSafeFetch(url, statelessRequest('tools/list', 2, headers, signal)))
   }
 
   const initRes = await mcpSafeFetch(url, {
@@ -106,7 +116,10 @@ export async function discoverTools(url: string, accessToken?: string | null, si
     throw new McpDiscoveryError(`Initialize failed: ${initRes.status}`, initRes.status)
   }
 
-  await parseMcpResponse(initRes)
+  const initBody = await parseMcpResponse(initRes) as JsonRpcReply
+  if (initBody.error) {
+    throw new McpDiscoveryError(`Initialize failed: ${describeRpcError(initBody.error)}`, initRes.status)
+  }
   const mcpSessionId = initRes.headers.get('Mcp-Session-Id')
 
   const toolHeaders: Record<string, string> = { ...headers }
@@ -135,12 +148,58 @@ export async function discoverTools(url: string, accessToken?: string | null, si
     }),
   })
 
-  if (!toolsRes.ok) {
-    throw new McpDiscoveryError(`Tools list failed: ${toolsRes.status}`, toolsRes.status)
-  }
+  return readTools(toolsRes)
+}
 
-  const toolsBody = await parseMcpResponse(toolsRes) as {
-    result?: { tools?: McpToolInfo[] }
+/**
+ * MCP 2026-07-28 has no `initialize`: every request names its method in the
+ * `Mcp-Method` header and carries the protocol version in `_meta`. Every
+ * 2026-07-28 server answers `server/discover` with the versions it supports.
+ * Older servers predate it and refuse it (an HTTP 4xx or a JSON-RPC error);
+ * those, and a 401, get the classic `initialize` handshake.
+ */
+async function supportsStatelessProtocol(url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<boolean> {
+  const res = await mcpSafeFetch(url, statelessRequest('server/discover', 1, headers, signal))
+  if (!res.ok) {
+    await res.body?.cancel()
+    return false
   }
-  return toolsBody.result?.tools || []
+  const reply = await parseMcpResponse(res).catch(() => null) as JsonRpcReply<{ supportedVersions?: unknown }> | null
+  const versions = reply?.result?.supportedVersions
+  return Array.isArray(versions) && versions.includes(STATELESS_PROTOCOL_VERSION)
+}
+
+function statelessRequest(method: string, id: number, headers: Record<string, string>, signal?: AbortSignal): RequestInit {
+  return {
+    method: 'POST',
+    signal,
+    headers: { ...headers, 'MCP-Protocol-Version': STATELESS_PROTOCOL_VERSION, 'Mcp-Method': method },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      method,
+      params: {
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': STATELESS_PROTOCOL_VERSION,
+          'io.modelcontextprotocol/clientCapabilities': {},
+          'io.modelcontextprotocol/clientInfo': CLIENT_INFO,
+        },
+      },
+    }),
+  }
+}
+
+async function readTools(res: Response): Promise<McpToolInfo[]> {
+  if (!res.ok) {
+    throw new McpDiscoveryError(`Tools list failed: ${res.status}`, res.status)
+  }
+  const body = await parseMcpResponse(res) as JsonRpcReply<{ tools?: McpToolInfo[] }>
+  if (body.error) {
+    throw new McpDiscoveryError(`Tools list failed: ${describeRpcError(body.error)}`, res.status)
+  }
+  return body.result?.tools || []
+}
+
+function describeRpcError(error: JsonRpcError): string {
+  return `${error.message || 'JSON-RPC error'} (${error.code})`
 }

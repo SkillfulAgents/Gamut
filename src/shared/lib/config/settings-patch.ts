@@ -147,6 +147,8 @@ export const apiKeySettingsPatchSchema = z.object({
   accountProviderUserId: z.string(),
   exaApiKey: z.string(),
   ydcApiKey: z.string(),
+  tavilyApiKey: z.string(),
+  firecrawlApiKey: z.string(),
   keenableApiKey: z.string(),
   openaiDecisionApiKey: z.string(),
   typesafeApiKey: z.string(),

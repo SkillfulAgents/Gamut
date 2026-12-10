@@ -21,8 +21,15 @@ vi.mock('@renderer/hooks/use-platform-auth', () => ({
 }))
 
 vi.mock('./provider-api-key-input', () => ({
-  ProviderApiKeyInput: ({ layout }: { layout?: 'stacked' | 'rows' }) => (
-    <div data-testid="api-key-input" data-layout={layout ?? 'stacked'} />
+  ProviderApiKeyInput: ({ layout, label, showNotConfiguredAlert = true }: {
+    layout?: 'stacked' | 'rows'
+    label: string
+    showNotConfiguredAlert?: boolean
+  }) => (
+    <div data-testid="api-key-input" data-layout={layout ?? 'stacked'}>
+      {label}
+      {showNotConfiguredAlert && ' (not configured alert)'}
+    </div>
   ),
 }))
 
@@ -67,6 +74,34 @@ describe('WebTab', () => {
     expect(screen.getByTestId('api-key-input')).toBeInTheDocument()
     await userEvent.click(card)
     expect(mutateMock).toHaveBeenCalledWith({ webProvider: 'youcom' })
+  })
+
+  it('offers Exa without a key, and does not warn that none is configured', () => {
+    setup({ webProvider: 'exa', webProviderIsDefault: false, connected: false })
+    render(<WebTab />)
+    expect(screen.getByText(/No key needed up to Exa’s free limit/)).toBeInTheDocument()
+    expect(screen.getByTestId('api-key-input')).toHaveTextContent(/^Exa API Key \(optional\)$/)
+  })
+
+  it('selects Tavily without a Gamut account and shows an optional key field', async () => {
+    setup({ webProvider: 'tavily', webProviderIsDefault: false, connected: false })
+    render(<WebTab />)
+    const card = screen.getByRole('radio', { name: /Tavily/i })
+    expect(card).toBeChecked()
+    expect(screen.getByText(/searches and the URLs they read are sent to Tavily/)).toBeInTheDocument()
+    expect(screen.getByTestId('api-key-input')).toBeInTheDocument()
+    await userEvent.click(card)
+    expect(mutateMock).toHaveBeenCalledWith({ webProvider: 'tavily' })
+  })
+
+  it('selects Firecrawl without a Gamut account and shows an optional key field', async () => {
+    setup({ webProvider: 'firecrawl', webProviderIsDefault: false, connected: false })
+    render(<WebTab />)
+    const card = screen.getByRole('radio', { name: /Firecrawl/i })
+    expect(card).toBeChecked()
+    expect(screen.getByTestId('api-key-input')).toBeInTheDocument()
+    await userEvent.click(card)
+    expect(mutateMock).toHaveBeenCalledWith({ webProvider: 'firecrawl' })
   })
 
   it('selects Keenable without a Gamut account and shows an optional key field', async () => {

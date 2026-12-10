@@ -28,6 +28,7 @@ import pushRouter from './routes/push'
 import platformNotifications from './routes/platform-notifications'
 import proxy from './routes/proxy'
 import mcpProxy from './routes/mcp-proxy'
+import mcpTools from './routes/mcp-tools'
 import cloudProxy, { CLOUD_PROXY_PREFIX, isCloudProxyEnabled } from './routes/cloud-proxy'
 import browser from './routes/browser'
 import skillsets from './routes/skillsets'
@@ -273,6 +274,8 @@ app.route('/api/volume-definitions', volumeDefinitions)
 app.route('/api/team-brain', teamBrain)
 app.route('/api/volume-types', volumeTypes)
 app.route('/api/agent-bootstrap', agentBootstrap)
+// Before the MCP proxy, whose catch-all would take these paths.
+app.route('/api/mcp-proxy', mcpTools)
 app.route('/api/mcp-proxy', mcpProxy)
 app.route('/api/browser', browser)
 app.route('/api/skillsets', skillsets)

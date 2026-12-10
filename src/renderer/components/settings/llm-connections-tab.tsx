@@ -17,6 +17,7 @@ import { cn } from '@shared/lib/utils/cn'
 import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
 import { Input } from '@renderer/components/ui/input'
+import { MarkdownComposerEditor } from '@renderer/components/messages/markdown-composer-editor'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@renderer/components/ui/collapsible'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@renderer/components/ui/select'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -32,7 +33,7 @@ import { useModelSettings, useUpdateSettings } from '@renderer/hooks/use-setting
 import { useLlmConnections, useConnectionMutation } from '@renderer/hooks/use-llm-connections'
 import { ProviderModelPickerPopover, SettingsModelSelect } from './settings-model-select'
 import { useExperiment } from '@renderer/hooks/use-experiment'
-import { AUTO_MODEL_TIERS, effectiveAutoModels, offersAutoModel, type AutoModelTier, type StoredAutoModels } from '@shared/lib/llm-provider/auto-model'
+import { AUTO_GUIDANCE_MAX_CHARS, AUTO_MODEL_TIERS, effectiveAutoModels, offersAutoModel, type AutoModelTier, type StoredAutoModels } from '@shared/lib/llm-provider/auto-model'
 import { ReconnectRequiredIcon } from './provider-select'
 import { CatalogEditor } from './model-catalog/catalog-editor'
 import { mergeCatalog } from '@shared/lib/llm-provider/catalog-merge'
@@ -562,7 +563,11 @@ export function ConnectionEditor({
     balanced: autoEdits.balanced ?? savedAuto?.balanced ?? undefined,
     strongest: autoEdits.strongest ?? savedAuto?.strongest ?? undefined,
     fallback: autoEdits.fallback ?? savedAuto?.fallback,
+    guidance: autoEdits.guidance ?? savedAuto?.guidance,
   }, catalog)
+  const autoGuidanceDraft = autoEdits.guidance ?? savedAuto?.guidance ?? ''
+  // The server trims before it counts.
+  const autoGuidanceTooLong = autoGuidanceDraft.trim().length > AUTO_GUIDANCE_MAX_CHARS
   const save = async (validate = false) => {
     if (!validate) {
       saveAttempt.current += 1
@@ -596,7 +601,7 @@ export function ConnectionEditor({
         browserModel: browserModel || null,
         dashboardModel: dashboardModel || null,
         ...(Object.keys(autoEdits).length > 0
-          ? { autoModels: { ...Object.fromEntries(AUTO_MODEL_TIERS.flatMap(tier => autoModels[tier] ? [[tier, autoModels[tier]]] : [])), fallback: autoModels.fallback } }
+          ? { autoModels: { ...Object.fromEntries(AUTO_MODEL_TIERS.flatMap(tier => autoModels[tier] ? [[tier, autoModels[tier]]] : [])), fallback: autoModels.fallback, ...(autoModels.guidance ? { guidance: autoModels.guidance } : {}) } }
           : {}),
       }
       if (validate) {
@@ -825,6 +830,26 @@ export function ConnectionEditor({
                 </SelectContent>
               </Select>
             </div>
+            <div className="grid gap-2 px-4 py-3">
+              <div className="text-xs font-normal">
+                Your guidance
+                <div className="text-[11px] text-muted-foreground">Optional. Say which model to use for what, rather than which to avoid. Auto follows it where it covers a message and decides the rest itself.</div>
+              </div>
+              {/* Written with the editor of global guidance and an agent's own instructions. */}
+              <MarkdownComposerEditor
+                value={autoGuidanceDraft}
+                onChange={guidance => setAutoEdits(edits => ({ ...edits, guidance }))}
+                placeholder="e.g. Pricing and contracts always get the Strongest model. Logging meals can use Fast."
+                ariaLabel="Your guidance"
+                dataTestId="connection-auto-guidance"
+                minRows={3}
+                pickers={false}
+                className="max-h-60 rounded-control border border-input bg-background px-3 py-2 shadow-sm focus-visible:ring-1 focus-visible:ring-ring"
+              />
+              <span className={cn('justify-self-end text-[11px] tabular-nums', autoGuidanceTooLong ? 'text-destructive' : 'text-muted-foreground')} data-testid="connection-auto-guidance-count">
+                {autoGuidanceDraft.trim().length.toLocaleString()} / {AUTO_GUIDANCE_MAX_CHARS.toLocaleString()}
+              </span>
+            </div>
           </div>
           {!offersAutoModel({ autoModels, catalog }) && (
             <span className="text-xs text-muted-foreground" data-testid="connection-auto-unavailable">Choose at least two different models to use Auto with this provider.</span>
@@ -916,7 +941,7 @@ export function ConnectionEditor({
         <Button type="button" variant="ghost" onClick={onClose}>
           Cancel
         </Button>
-        <Button type="submit" disabled={mutation.isPending || (isOAuthProvider(provider) && !oauthLoginId && !existing?.isConfigured)}>
+        <Button type="submit" disabled={mutation.isPending || autoGuidanceTooLong || (isOAuthProvider(provider) && !oauthLoginId && !existing?.isConfigured)}>
           {mutation.isPending ? 'Saving…' : saveLabel}
         </Button>
       </DialogFooter>

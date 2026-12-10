@@ -22,6 +22,8 @@ interface UseAutoModelTierArgs {
   message: string
   /** Names of the attached files and folders. */
   attachments: string[]
+  /** The connection Auto is on: its guidance is followed. */
+  llmProviderId?: string
   /** Judge while typing: Auto is selected, and the text may be sent to the decision model. */
   enabled: boolean
   /** The agent may still change for this text: wait for it, and then ask at once. */
@@ -51,10 +53,11 @@ async function fetchTier(agentSlug: string, input: SuggestModelTierInput): Promi
   return suggestedModelTierSchema.parse(await res.json()).tier
 }
 
-function tierInput(message: string, attachments: string[]): SuggestModelTierInput {
+function tierInput(message: string, attachments: string[], llmProviderId: string | undefined): SuggestModelTierInput {
   return {
     message: judgedText(message),
     attachments: attachments.slice(0, SUGGEST_TIER_MAX_ATTACHMENTS).map((name) => name.slice(0, 500)),
+    ...(llmProviderId ? { llmProviderId } : {}),
   }
 }
 
@@ -68,9 +71,9 @@ const tierQuery = (agentSlug: string, input: SuggestModelTierInput | null) => ({
 })
 
 /** The tier of model the message being written needs, judged each time typing pauses. */
-export function useAutoModelTier({ agentSlug, message, attachments, enabled, hold = false }: UseAutoModelTierArgs): AutoModelTierState {
+export function useAutoModelTier({ agentSlug, message, attachments, llmProviderId, enabled, hold = false }: UseAutoModelTierArgs): AutoModelTierState {
   const queryClient = useQueryClient()
-  const input = tierInput(message, attachments)
+  const input = tierInput(message, attachments, llmProviderId)
   const inputKey = JSON.stringify(input)
   const ready = enabled && !!agentSlug && (input.attachments.length > 0 || wordCount(input.message) >= DECIDE_MIN_WORDS)
 
@@ -107,11 +110,11 @@ export function useAutoModelTier({ agentSlug, message, attachments, enabled, hol
   const tier = ready && last?.agentSlug === agentSlug ? last.tier : null
 
   const [sending, setSending] = useState(false)
-  const latest = useRef({ agentSlug, attachments })
-  latest.current = { agentSlug, attachments }
+  const latest = useRef({ agentSlug, attachments, llmProviderId })
+  latest.current = { agentSlug, attachments, llmProviderId }
   const decide = useCallback(async (text: string) => {
     const now = latest.current
-    const sent = tierInput(text, now.attachments)
+    const sent = tierInput(text, now.attachments, now.llmProviderId)
     if (!now.agentSlug || (!sent.message && sent.attachments.length === 0)) return null
     setSending(true)
     let timer: number | undefined
