@@ -107,6 +107,42 @@ describe.skipIf(!supported)('native calls on a held folder', () => {
     }
   })
 
+  it('says where a file is whose own name ends in " (deleted)"', async () => {
+    // Linux marks the location of a removed file with that ending; a file may also simply be called that.
+    fs.mkdirSync(path.join(dir, 'old (deleted)'))
+    fs.writeFileSync(path.join(dir, 'old (deleted)', 'notes (deleted)'), 'x')
+    const folder = fs.openSync(path.join(dir, 'old (deleted)'), C.O_RDONLY | C.O_DIRECTORY)
+    const fd = fs.openSync(path.join(dir, 'old (deleted)', 'notes (deleted)'), C.O_RDONLY)
+    try {
+      expect(await calls.pathOf(folder)).toBe(path.join(dir, 'old (deleted)'))
+      expect(await calls.pathOf(fd)).toBe(path.join(dir, 'old (deleted)', 'notes (deleted)'))
+    } finally {
+      fs.closeSync(fd)
+      fs.closeSync(folder)
+    }
+  })
+
+  it.skipIf(process.platform !== 'linux')('Linux: a file removed since it was opened is nowhere', async () => {
+    fs.writeFileSync(path.join(dir, 'removed.txt'), 'x')
+    fs.writeFileSync(path.join(dir, 'kept-by-another-name.txt'), 'x')
+    fs.linkSync(path.join(dir, 'kept-by-another-name.txt'), path.join(dir, 'second-name.txt'))
+    const removed = fs.openSync(path.join(dir, 'removed.txt'), C.O_RDONLY)
+    const renamed = fs.openSync(path.join(dir, 'kept-by-another-name.txt'), C.O_RDONLY)
+    try {
+      fs.unlinkSync(path.join(dir, 'removed.txt'))
+      await expect(calls.pathOf(removed)).rejects.toMatchObject({ code: 'ENOENT' })
+      // The name it was opened by is gone, though the file lives on under another: still nowhere, and
+      // never the location of a different file that has taken a name ending in " (deleted)".
+      fs.unlinkSync(path.join(dir, 'kept-by-another-name.txt'))
+      await expect(calls.pathOf(renamed)).rejects.toMatchObject({ code: 'ENOENT' })
+      fs.writeFileSync(path.join(dir, 'kept-by-another-name.txt (deleted)'), 'an impostor')
+      await expect(calls.pathOf(renamed)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      fs.closeSync(removed)
+      fs.closeSync(renamed)
+    }
+  })
+
   it('follows an open file when it is moved', async () => {
     fs.writeFileSync(path.join(dir, 'before.txt'), 'x')
     const fd = fs.openSync(path.join(dir, 'before.txt'), C.O_RDONLY)

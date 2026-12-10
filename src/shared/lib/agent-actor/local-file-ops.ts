@@ -50,6 +50,7 @@ import {
   openBeneath,
   openFolder,
   removeTree,
+  settleAll,
   statBeneath,
   statName,
   withFolder,
@@ -562,7 +563,8 @@ export class LocalFileOps implements StoreFileOps {
         if (rel === '') return ''
         const fd = await openBeneath(beneath, held.fd, rel, calls.LOOK_ONLY, undefined, 'realpath')
         try {
-          const [real, realRoot] = await Promise.all([calls.pathOf(fd), held.realPath(calls.pathOf)])
+          // Both are waited for before `fd` is closed below, also when one of them fails.
+          const [real, realRoot] = await settleAll([calls.pathOf(fd), held.realPath(calls.pathOf)])
           // Opened beneath the root, so it is inside it; a location that says otherwise is not believed.
           if (!isPathWithinDir(realRoot, real)) throw new WorkspaceFileError('outside-workspace')
           return toWorkspacePath(path.relative(realRoot, real))
@@ -627,7 +629,23 @@ export class LocalFileOps implements StoreFileOps {
     }
     await this.inRootForWrite(root, (held) =>
       withFolder(beneath, held.fd, rel, { create: true }, async (folder) => {
-        await Promise.all(entries.map(({ hostPath, name }) => inTurn(() => copyFileIntoFolder(beneath.calls, folder, name, hostPath))))
+        // After one copy fails, those still waiting their turn are not started, and those under way are
+        // waited for before `folder` is closed: a copy made after the close would create its file in
+        // whichever folder got the number next.
+        let failed = false
+        await settleAll(
+          entries.map(({ hostPath, name }) =>
+            inTurn(async () => {
+              if (failed) return
+              try {
+                await copyFileIntoFolder(beneath.calls, folder, name, hostPath)
+              } catch (error) {
+                failed = true
+                throw error
+              }
+            }),
+          ),
+        )
       }),
     ).catch((error: unknown) => {
       if (nativeCode(error) === 'EEXIST') throw new WorkspaceFileError('not-a-directory', 'A file is in the way')

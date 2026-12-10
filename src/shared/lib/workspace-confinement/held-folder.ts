@@ -14,6 +14,7 @@ import * as fs from 'fs'
 import { tempNameFor } from '@shared/lib/utils/file-storage'
 import { factsOf, NativeCallError, type FileFacts, type NativeCalls } from './native-calls'
 import { openBeneath, statName, type Beneath } from './open-beneath'
+import { settleAll } from './settle-all'
 import { noteStorageCall } from './storage-observer'
 
 // Read when used, not when this module loads: a test that replaces `fs` with a fake may leave `constants` out,
@@ -152,7 +153,9 @@ export async function removeTree(calls: NativeCalls, parentFd: number, name: str
     for (let pass = 0; ; pass++) {
       const entries = await calls.listFolder(folder)
       const subfolders: string[] = []
-      await Promise.all(
+      // Every removal is waited for, a failed one included, before `folder` is closed below: one still
+      // waiting its turn after the close would remove from whichever folder got the number next.
+      await settleAll(
         entries.map(async (entry) => {
           const kind = entry.kind === 'unknown' ? await statName(calls, folder, entry.name).then((facts) => facts.kind, () => 'other' as const) : entry.kind
           if (kind === 'directory') subfolders.push(entry.name)

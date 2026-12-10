@@ -146,6 +146,14 @@ describe.skipIf(!supported)('LocalFileOps reads of a tampered workspace', () => 
           expect(await files.resolve('')).toBe('')
         })
 
+        it('resolves a file whose name ends in " (deleted)", the way Linux marks a removed one', async () => {
+          fs.mkdirSync(path.join(space.root, 'old (deleted)'))
+          fs.writeFileSync(path.join(space.root, 'old (deleted)', 'notes (deleted)'), 'still here')
+          expect(await files.resolve('old (deleted)/notes (deleted)')).toBe('old (deleted)/notes (deleted)')
+          expect(await files.resolve('old (deleted)')).toBe('old (deleted)')
+          expect(decode(await files.getDoc('old (deleted)/notes (deleted)'))).toBe('still here')
+        })
+
         it('accepts the /workspace spelling and a trailing slash', async () => {
           expect(decode(await files.getDoc('/workspace/real/a.txt'))).toBe('inside')
           expect((await files.list('/workspace/real/')).length).toBe(2)

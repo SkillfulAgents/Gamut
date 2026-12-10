@@ -258,6 +258,8 @@ const FOLDER_BATCH_BYTES = 64 * 1024
 const LINUX_BENEATH_RETRIES = 5
 /** The longest link target either platform stores. */
 const LINK_TARGET_MAX_BYTES = 4096
+/** What Linux adds to the location of an open file that has been removed. */
+const DELETED_MARK = ' (deleted)'
 
 /**
  * koffi refuses a call when 256 are already queued. Ours wait here instead,
@@ -510,6 +512,22 @@ async function bind(): Promise<NativeCallsLoad> {
     }
   }
 
+  /**
+   * True when what `fd` holds is the entry at `location`. Asked only of a location ending in the
+   * kernel's mark for a removed file, to tell a live file with that name from a removed one. "Nothing
+   * links to it" settles a removed file from the descriptor alone. Something may still link to it and
+   * the name it was opened by be gone all the same (another name for the same file, or a file moved
+   * over it), so otherwise the entry now at the location is compared with the one held.
+   */
+  const isTheFileAt = async (fd: number, location: string): Promise<boolean> => {
+    const stat = (look: (done: (error: Error | null, stat: fs.Stats) => void) => void): Promise<fs.Stats | null> =>
+      new Promise((resolve) => look((error, found) => resolve(error ? null : found)))
+    const heldStat = await stat((done) => fs.fstat(fd, done))
+    if (!heldStat || heldStat.nlink === 0) return false
+    const current = await stat((done) => fs.lstat(location, done))
+    return current !== null && current.ino === heldStat.ino && current.dev === heldStat.dev
+  }
+
   const pathOf: NativeCalls['pathOf'] = async (fd) => {
     if (fcntlGetPath) {
       const buffer = Buffer.alloc(DARWIN_PATH_MAX_BYTES)
@@ -520,8 +538,9 @@ async function bind(): Promise<NativeCallsLoad> {
     observer?.('readlink')
     try {
       const location = await fs.promises.readlink(`/proc/self/fd/${fd}`)
-      // The kernel marks a file removed since it was opened; it is nowhere.
-      if (location.endsWith(' (deleted)')) throw new NativeCallError('readlink', 'ENOENT', 0)
+      // The kernel marks a file removed since it was opened, and such a file is nowhere. But a file may
+      // simply be called that. It is where the kernel says only if the file at that location is the one held.
+      if (location.endsWith(DELETED_MARK) && !(await isTheFileAt(fd, location))) throw new NativeCallError('readlink', 'ENOENT', 0)
       return location
     } catch (error) {
       if (error instanceof NativeCallError) throw error

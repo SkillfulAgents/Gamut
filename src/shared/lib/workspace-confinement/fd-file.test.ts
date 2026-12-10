@@ -3,6 +3,7 @@ import * as os from 'os'
 import * as path from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { FdFile } from './fd-file'
+import { observeStorageCalls } from './storage-observer'
 
 describe('FdFile', () => {
   let dir: string
@@ -127,5 +128,59 @@ describe('FdFile', () => {
     await streamed.close()
     expect(closed(next)).toBe(false)
     fs.closeSync(next)
+  })
+
+  describe('a close while a read is under way', () => {
+    // The number of a closed file goes to the next file opened. A read that reaches the disk after the
+    // close would read that file instead, so the close waits for the read.
+    let release: () => void
+    const holdReads = (): void => {
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      observeStorageCalls((call) => (call === 'handle.read' ? gate : undefined))
+    }
+    const turn = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20))
+
+    afterEach(() => observeStorageCalls(null))
+
+    it('waits for the read, which still reads its own file', async () => {
+      fs.writeFileSync(file('held'), '0123456789')
+      const fd = fs.openSync(file('held'), fs.constants.O_RDONLY)
+      const f = new FdFile(fd)
+      holdReads()
+      const buffer = Buffer.alloc(4)
+      const reading = f.read(buffer, 0, 4, 3)
+      const closing = f.close()
+      await turn()
+      expect(closed(fd)).toBe(false)
+      release()
+      expect(await reading).toEqual({ bytesRead: 4 })
+      expect(buffer.toString()).toBe('3456')
+      await closing
+      expect(closed(fd)).toBe(true)
+    })
+
+    it('refuses a read that starts after the close', async () => {
+      fs.writeFileSync(file('gone'), 'x')
+      const f = open('gone')
+      await f.close()
+      await expect(f.read(Buffer.alloc(1), 0, 1, 0)).rejects.toMatchObject({ code: 'EBADF' })
+      await expect(f.stat()).rejects.toMatchObject({ code: 'EBADF' })
+      await expect(f.readFile()).rejects.toMatchObject({ code: 'EBADF' })
+    })
+
+    it('a stream abandoned in the middle of a read closes the file only after that read', async () => {
+      fs.writeFileSync(file('abandoned-mid-read'), 'x'.repeat(10_000))
+      const fd = fs.openSync(file('abandoned-mid-read'), fs.constants.O_RDONLY)
+      const stream = new FdFile(fd).createReadStream({ highWaterMark: 1024 })
+      holdReads()
+      stream.resume()
+      await turn()
+      stream.destroy()
+      await turn()
+      expect(closed(fd)).toBe(false)
+      release()
+      await new Promise<void>((resolve) => stream.once('close', () => resolve()))
+      expect(closed(fd)).toBe(true)
+    })
   })
 })

@@ -81,6 +81,11 @@ rule.
   so closing one twice, or while something still uses it, points that use at
   another file. `FdFile` and `withHeldRoot` exist to own them; the test
   suites count open descriptors before and after.
+- **Calls made side by side on one descriptor are all waited for before it is
+  closed**, the failed ones included. `Promise.all` gives up at the first
+  failure and leaves the rest running, and they then land in whichever folder
+  got the number next. Use `settleAll` (`settle-all.ts`); `FdFile` does the
+  same for a close that arrives while a read is under way.
 - **A failed call's error number is read first thing in its callback**, and a
   number the system does not define is not believed: the call is made again
   (`native-calls.ts`). macOS has been seen to answer that way.

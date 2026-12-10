@@ -759,6 +759,41 @@ describe.skipIf(!supported)('LocalFileOps writes to a tampered workspace', () =>
           expect(fs.existsSync(inside('tree'))).toBe(false)
         })
 
+        it('has made its last call by the time a failed recursive delete returns', async () => {
+          // A folder's number goes to the next folder opened as soon as it is closed. A removal still
+          // waiting its turn when the delete gives up would then remove from that folder instead.
+          const { calls } = await workspaceConfinement()
+          const other = path.join(space.base, 'other')
+          fs.mkdirSync(inside('victim'))
+          fs.mkdirSync(other)
+          for (let i = 0; i < 400; i++) {
+            fs.writeFileSync(inside('victim', `f${i}`), '')
+            fs.writeFileSync(path.join(other, `f${i}`), 'keep')
+          }
+          const unlinkAt = calls!.unlinkAt.bind(calls)
+          let refusedOne = false
+          vi.spyOn(calls!, 'unlinkAt').mockImplementation((dirFd, name, options) => {
+            if (refusedOne) return unlinkAt(dirFd, name, options)
+            refusedOne = true
+            return Promise.reject(new NativeCallError('unlinkat', 'EACCES', 13))
+          })
+          const seen: string[] = []
+          calls!.observe((call) => seen.push(call))
+          let reused: number | undefined
+          try {
+            await expect(files.delete('victim', { recursive: true })).rejects.toThrow()
+            // What any other request would do at this moment: open a folder, and get the lowest free number.
+            reused = fs.openSync(other, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY)
+            const madeByThen = seen.length
+            await new Promise((resolve) => setTimeout(resolve, 300))
+            expect(seen.length).toBe(madeByThen)
+          } finally {
+            calls!.observe(null)
+            if (reused !== undefined) fs.closeSync(reused)
+          }
+          expect(fs.readdirSync(other)).toHaveLength(400)
+        })
+
         it('removes a tree 150 folders deep', async () => {
           let dir = inside('chain')
           for (let i = 0; i < 150; i++) dir = path.join(dir, 'd')
@@ -913,6 +948,34 @@ describe.skipIf(!supported)('LocalFileOps writes to a tampered workspace', () =>
             expect(await outcome(files.copyHostFiles('real', [{ hostPath: space.hostFile, name }]))).toBe('error:invalid-path')
           }
           expect(await outcome(files.copyHostFiles('real/a.txt', sources(1)))).toBe('error:not-a-directory')
+        })
+
+        it('has made its last call by the time a failed copy returns, and starts no copy after the failure', async () => {
+          const { calls } = await workspaceConfinement()
+          const other = path.join(space.base, 'other')
+          fs.mkdirSync(other)
+          fs.writeFileSync(path.join(other, 'f5.txt'), 'keep')
+          // A folder with something in it sits at the first file's name: it cannot be replaced, so that copy fails.
+          fs.mkdirSync(inside('imported', 'f0.txt'), { recursive: true })
+          fs.writeFileSync(inside('imported', 'f0.txt', 'in-the-way'), '')
+          const entries = sources(200)
+          const seen: string[] = []
+          calls!.observe((call) => seen.push(call))
+          let reused: number | undefined
+          try {
+            await expect(files.copyHostFiles('imported', entries)).rejects.toThrow()
+            reused = fs.openSync(other, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY)
+            const madeByThen = seen.length
+            await new Promise((resolve) => setTimeout(resolve, 300))
+            expect(seen.length).toBe(madeByThen)
+          } finally {
+            calls!.observe(null)
+            if (reused !== undefined) fs.closeSync(reused)
+          }
+          expect(fs.readdirSync(other)).toEqual(['f5.txt'])
+          expect(fs.readFileSync(path.join(other, 'f5.txt'), 'utf8')).toBe('keep')
+          // The copies already under way finish; the ones still waiting their turn are not started.
+          expect(fs.readdirSync(inside('imported')).length).toBeLessThan(40)
         })
       })
 

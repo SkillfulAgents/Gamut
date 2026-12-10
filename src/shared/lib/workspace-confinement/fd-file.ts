@@ -7,6 +7,11 @@
  * takes that ownership over and closes the descriptor when it ends or is
  * destroyed; `close` after that does nothing, because by then the number may
  * belong to another file.
+ *
+ * For the same reason a close waits for the reads under way, as a
+ * `FileHandle`'s does, and a read that starts after the close is refused
+ * (`EBADF`) without touching the number: either would otherwise read whatever
+ * file the operating system gave the number to next.
  */
 import * as fs from 'fs'
 import { Readable } from 'stream'
@@ -28,7 +33,13 @@ const READ_CHUNK_BYTES = 64 * 1024
 const STREAM_CHUNK_BYTES = 64 * 1024
 
 export class FdFile implements ReadableFile {
+  /** `close` has nothing left to do: it ran, or a stream took the descriptor over. */
   private released = false
+  /** The descriptor is closed, or about to be. Nothing new may use its number. */
+  private closing = false
+  /** Calls on the descriptor that have not come back yet. */
+  private inFlight = 0
+  private whenIdle: Array<() => void> = []
 
   /**
    * `statAtOpen` is the look taken straight after the open, when the opener
@@ -46,17 +57,21 @@ export class FdFile implements ReadableFile {
    */
   async stat(options?: { counted?: boolean }): Promise<fs.Stats> {
     if (options?.counted === false && this.statAtOpen) return this.statAtOpen
-    const held = options?.counted === false ? undefined : noteStorageCall('handle.stat')
-    if (held) await held
-    return this.fstat()
+    return this.during('fstat', async () => {
+      const held = options?.counted === false ? undefined : noteStorageCall('handle.stat')
+      if (held) await held
+      return this.fstat()
+    })
   }
 
-  async read(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }> {
-    const held = noteStorageCall('handle.read')
-    if (held) await held
-    const bytesRead = await this.readAt(buffer, offset, length, position)
-    noteBytesRead(bytesRead)
-    return { bytesRead }
+  read(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }> {
+    return this.during('read', async () => {
+      const held = noteStorageCall('handle.read')
+      if (held) await held
+      const bytesRead = await this.readAt(buffer, offset, length, position)
+      noteBytesRead(bytesRead)
+      return { bytesRead }
+    })
   }
 
   /**
@@ -70,7 +85,11 @@ export class FdFile implements ReadableFile {
    * reads it makes underneath; none when `counted` is false, for a file whose
    * open was already counted as the whole read.
    */
-  async readFile(options?: { counted?: boolean }): Promise<Buffer> {
+  readFile(options?: { counted?: boolean }): Promise<Buffer> {
+    return this.during('read', () => this.readWhole(options))
+  }
+
+  private async readWhole(options?: { counted?: boolean }): Promise<Buffer> {
     const held = options?.counted === false ? undefined : noteStorageCall('handle.readFile')
     if (held) await held
     const stat = this.statAtOpen ?? (await this.fstat())
@@ -113,7 +132,8 @@ export class FdFile implements ReadableFile {
     const closeOnce = (callback: (error?: Error | null) => void, error?: Error | null): void => {
       if (closed) return callback(error)
       closed = true
-      fs.close(this.fd, (closeError) => callback(error ?? closeError))
+      // A stream destroyed in the middle of a read: the read comes back first, then the file is closed.
+      this.closeWhenIdle((closeError) => callback(error ?? closeError))
     }
     const stream: Readable = new Readable({
       highWaterMark: chunkBytes,
@@ -142,7 +162,30 @@ export class FdFile implements ReadableFile {
   close(): Promise<void> {
     if (this.released) return Promise.resolve()
     this.released = true
-    return new Promise((resolve, reject) => fs.close(this.fd, (error) => (error ? reject(error) : resolve())))
+    return new Promise((resolve, reject) => this.closeWhenIdle((error) => (error ? reject(error) : resolve())))
+  }
+
+  /** Close the descriptor once every call on it has come back. From here on, no new call is made on it. */
+  private closeWhenIdle(done: (error: Error | null) => void): void {
+    this.closing = true
+    const close = (): void => fs.close(this.fd, done)
+    if (this.inFlight === 0) close()
+    else this.whenIdle.push(close)
+  }
+
+  /**
+   * Run one of this file's operations, counted so that a close waits for it. Refused once the file is
+   * closing. The whole operation is counted, not each call in it: between two of its calls the
+   * descriptor must still be this file's.
+   */
+  private async during<T>(syscall: string, operation: () => Promise<T>): Promise<T> {
+    if (this.closing) throw Object.assign(new Error(`EBADF: file closed, ${syscall}`), { code: 'EBADF', syscall })
+    this.inFlight++
+    try {
+      return await operation()
+    } finally {
+      if (--this.inFlight === 0) for (const waiting of this.whenIdle.splice(0)) waiting()
+    }
   }
 
   private fstat(): Promise<fs.Stats> {
