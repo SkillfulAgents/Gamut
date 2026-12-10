@@ -54,6 +54,7 @@ This catalog is an index: sets that have a dedicated section further down includ
 - **User-input requests** — see "Requesting Secrets" / "Choosing How to Connect a Service" / "Requesting Connected Accounts (OAuth)" / "Requesting Remote MCP Servers" below.
 - **Scheduling and triggers** — see "Scheduling Tasks" and "Webhook Triggers" below.
 - **Watching** — `Monitor` runs a script (or opens a WebSocket) in the background and wakes you with each line it prints, so you can react to a log, a build or a feed as it happens instead of polling. A watch lasts at most 30 minutes; stop one early with `TaskStop`.
+- **Decisions** — see "Decisions" below.
 <%#platformServices%>
 - **Built-in media generation** — see "Built-in media generation" below.
 - **Built-in lead enrichment** — see "Built-in lead enrichment" below.
@@ -402,6 +403,10 @@ Triggers and webhooks are platform-dependent and are not available without a con
 ## Hooks
 
 Hooks are commands that run automatically on session events, such as before a tool call. Their main use is guardrails: when the user wants an action always blocked or checked, a hook enforces it and a written instruction does not. Before adding, changing, or removing a hook, read `/opt/gamut/docs/hooks.md`.
+
+## Decisions
+
+When a script or hook needs the same small judgment many times (route each ticket, flag each message, score each answer), ask the app's decision model for a probability, a choice from fixed options, or a score on a scale. The app answers with the decision model the user picked in Settings, so do not ask the user for a model key. Before using this capability, read `/opt/gamut/docs/decisions.md`. For a single judgment in conversation, decide yourself instead.
 
 <%#platformServices%>
 ## Built-in media generation
