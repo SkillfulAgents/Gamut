@@ -120,8 +120,9 @@ The 4 seconds belong to work that is drawn on a loaded page and that nobody is r
 (`use-seen-dashboard-work.ts`). They do not run while the frame is loading or refreshing, while
 nothing finished is on screen (its element is on another page of the dashboard, out of view, or
 not found), or while the person reads it: a change's card open, the pointer on a finished
-outline's tag, or a done request's card on screen. Each time they start, what is easing out is
-drawn anew, so the fade and the removal start together. They run whether or not the tab is in
+outline's tag, or a done request's card on screen. Each time they start, the fade of what is easing out
+starts again with them (the element stays, so an open card stays open), so the fade and the
+removal end together. They run whether or not the tab is in
 front. A card over the dashboard (a change's, a request's) closes on Escape or a press anywhere
 outside it, in the app or inside the dashboard, which the page reports (`pointer-down`). Leaving the
 window does not close it.

@@ -59,24 +59,27 @@ function locate(entries: Record<string, { rect: DashboardLocated['rect']; inView
 type Props = ComponentProps<typeof DashboardPointingLayer>
 function show(requests: DashboardRequestView[], props: Partial<Props> = {}) {
   const handlers = { onOpenRequest: vi.fn(), onDecide: vi.fn(), onWithdraw: vi.fn() }
-  render(
+  const layer = (listed: DashboardRequestView[], more: Partial<Props>) => (
     <DashboardPointingLayer
       frameRef={{ current: null }}
       frameLoads={0}
       agentSlug="agent-a"
       routeAgentSlug="revenue-analyst"
       agent={{ slug: 'agent-a', name: 'Revenue Analyst', avatar: { color: 'Blue' } as never }}
-      requests={requests}
+      requests={listed}
       canDecide={false}
       agentHidden={false}
       openRequestId={null}
       busy={false}
       error={null}
       {...handlers}
-      {...props}
-    />,
+      {...more}
+    />
   )
-  return handlers
+  const { rerender } = render(layer(requests, props))
+  /** The same layer with other rows or props, as the next read of the list gives it. */
+  const again = (listed: DashboardRequestView[], more: Partial<Props> = props) => rerender(layer(listed, more))
+  return { ...handlers, again }
 }
 
 beforeEach(() => {
@@ -369,6 +372,22 @@ describe('a request\'s card', () => {
     fireEvent.pointerDown(screen.getByTestId('dashboard-request-card'))
     fireEvent.pointerDown(screen.getByTestId('dashboard-request-pin'))
     expect(onOpenRequest).not.toHaveBeenCalled()
+  })
+
+  it('keeps a change\'s card open when the turn ends and when the fade starts again: the element stays', () => {
+    locate({ 'mark:m1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    const going = { ...finishedMark(), status: 'approved' as const, closedAt: null }
+    const { again } = show([going], { showing: 0 })
+    fireEvent.click(screen.getByTestId('dashboard-point-changed-tag'))
+    const outline = screen.getByTestId('dashboard-point-changed')
+
+    again([finishedMark()], { showing: 0, holding: true })
+    expect(screen.getByTestId('dashboard-point-changed-card')).toBeInTheDocument()
+    // Its few seconds start (again): the same element, told to start its fade over.
+    again([finishedMark()], { showing: 1 })
+    expect(screen.getByTestId('dashboard-point-changed')).toBe(outline)
+    expect(outline).toHaveAttribute('data-leaving-turn', '1')
+    expect(screen.getByTestId('dashboard-point-changed-card')).toBeInTheDocument()
   })
 
   it('does not ease out finished work that is being held', () => {

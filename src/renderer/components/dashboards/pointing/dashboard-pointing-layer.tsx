@@ -64,7 +64,7 @@ export interface DashboardPointingLayerProps {
   holding?: boolean
   /** The person started or stopped reading finished work that is on screen. */
   onHold?: (held: boolean) => void
-  /** Changes each time finished work's few seconds start: what is easing out starts again with them. */
+  /** Changes each time finished work's few seconds start: what is easing out starts its fade again with them. */
   showing?: number
   /** The latest finished work drawn right now, as when it ended (`dashboardWorkFinishedAt`); 0 when none is drawn. */
   onFinishedDrawn?: (through: number) => void
@@ -206,21 +206,23 @@ const FLOATING_OVER_CARD = '[data-radix-popper-content-wrapper]'
 const OPEN_CARD = 'open-card'
 
 /**
- * Finished work is drawn anew each time its few seconds start, so its fade
- * starts with them. Work that is waiting or going keeps one element.
+ * Which of two identical fades finished work uses. It alternates each time
+ * its few seconds start, which starts the fade again with them without
+ * drawing the element anew: a card open on it stays open.
  */
-function leavingKey(request: DashboardRequestView, showing: number): string {
-  return request.status === 'done' ? `${request.id}:${showing}` : request.id
+function leavingTurn(showing: number): '0' | '1' {
+  return showing % 2 === 0 ? '0' : '1'
 }
 
 /** The outline on what the agent says it changed, with its one line on a click. */
-function ChangedMark({ frameRef, agent, routeAgentSlug, request, box, holding, onHold }: {
+function ChangedMark({ frameRef, agent, routeAgentSlug, request, box, holding, showing, onHold }: {
   frameRef: RefObject<HTMLIFrameElement | null>
   agent: Agent | undefined
   routeAgentSlug: string
   request: DashboardRequestView & { changed: NonNullable<DashboardRequestView['changed']> }
   box: DashboardLocated['rect']
   holding: boolean
+  showing: number
   onHold: (id: string, held: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -240,6 +242,7 @@ function ChangedMark({ frameRef, agent, routeAgentSlug, request, box, holding, o
       ref={rootRef}
       // Finished work is on its way out (use-seen-dashboard-work.ts); work still going stays.
       className={cn('dashboard-point-changed', request.status === 'done' && !holding && 'dashboard-point-leaving')}
+      data-leaving-turn={leavingTurn(showing)}
       style={{ left: box.x - 8, top: box.y - 8, width: box.width + 16, height: box.height + 16 }}
       data-testid="dashboard-point-changed"
     >
@@ -508,7 +511,7 @@ export function DashboardPointingLayer({
       {marks.map((request) => {
         const located = boxes.get(markKey(request.id))
         if (!located || !request.changed) return null
-        return <ChangedMark key={leavingKey(request, showing)} frameRef={frameRef} agent={agent} routeAgentSlug={routeAgentSlug} request={{ ...request, changed: request.changed }} box={located.rect} holding={holding} onHold={holdMark} />
+        return <ChangedMark key={request.id} frameRef={frameRef} agent={agent} routeAgentSlug={routeAgentSlug} request={{ ...request, changed: request.changed }} box={located.rect} holding={holding} showing={showing} onHold={holdMark} />
       })}
 
       {pins.map((request) => {
@@ -517,8 +520,9 @@ export function DashboardPointingLayer({
         const isOpen = request.id === openRequestId
         return (
           <button
-            key={leavingKey(request, showing)}
+            key={request.id}
             type="button"
+            data-leaving-turn={leavingTurn(showing)}
             className={cn('dashboard-point-pin', isOpen && 'dashboard-point-pin-open', request.status === 'done' && !holding && 'dashboard-point-leaving')}
             style={{ left: at.x, top: at.y }}
             onClick={() => onOpenRequest(isOpen ? null : request.id)}

@@ -265,6 +265,8 @@ test('the desktop app draws the agent and its mark at a cross-origin dashboard e
     expect((await api.post(`/api/agents/${agentSlug}/sessions/${sessionId}/interrupt`)).ok()).toBeTruthy()
     await expect(agentAtWork).toHaveCount(0, { timeout: 15_000 })
     await expect(outline).toBeVisible()
+    // Still open: the turn ending does not take the card away from someone reading it.
+    await expect(page.getByTestId('dashboard-point-changed-card')).toBeVisible()
     // Let go of it, and it leaves.
     await page.keyboard.press('Escape')
     // The pointer is still on its tag from the click, which also holds it: move away.
