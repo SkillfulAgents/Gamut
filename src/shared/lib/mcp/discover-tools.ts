@@ -1,6 +1,5 @@
 import type { McpToolInfo } from './types'
 import { mcpSafeFetch } from '@shared/lib/mcp/mcp-safe-fetch'
-import { captureMessage } from '@shared/lib/error-reporting'
 
 export class McpDiscoveryError extends Error {
   constructor(message: string, readonly status: number) { super(message); this.name = 'McpDiscoveryError' }
@@ -47,13 +46,7 @@ export async function parseMcpResponse(res: Response): Promise<unknown> {
  * /api/remote-mcps connect route and by tooling that needs to verify a server
  * speaks MCP. Kept in @shared so the two cannot drift.
  */
-export async function discoverTools(
-  url: string,
-  accessToken?: string | null,
-  signal?: AbortSignal,
-  /** `reportFailure: false` for a caller whose refusals are routine (the user pressing "Test connection"). */
-  { reportFailure = true }: { reportFailure?: boolean } = {},
-): Promise<McpToolInfo[]> {
+export async function discoverTools(url: string, accessToken?: string | null, signal?: AbortSignal): Promise<McpToolInfo[]> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'Accept': 'application/json, text/event-stream',
@@ -82,49 +75,8 @@ export async function discoverTools(
     }),
   })
 
-  if (!initRes.ok && !reportFailure) {
-    await initRes.body?.cancel().catch(() => undefined)
-    throw new McpDiscoveryError(`Initialize failed: ${initRes.status}`, initRes.status)
-  }
   if (!initRes.ok) {
-    // TEMP DIAGNOSTIC (remove after debugging the Lifetimely 401): capture the
-    // resource server's own error reason and the token's claims (NOT the raw
-    // token — claims alone can't authenticate, so they're safe to log).
-    let body = ''
-    try { body = await initRes.text() } catch { /* ignore */ }
-    const wwwAuth = initRes.headers.get('WWW-Authenticate')
-    let claims: unknown = null
-    if (accessToken) {
-      const parts = accessToken.split('.')
-      if (parts.length === 3) {
-        try {
-          claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'))
-        } catch { /* not a JWT */ }
-      }
-    }
-    const tokenType = accessToken ? (claims ? 'jwt' : 'opaque-or-unparsable') : 'none'
-    const diagnostic = {
-      url,
-      status: initRes.status,
-      wwwAuthenticate: wwwAuth,
-      body: body.slice(0, 1000),
-      tokenType,
-      tokenClaims: claims,
-    }
-    console.error('[mcp/discover] initialize failed', diagnostic)
-    captureMessage('MCP initialize failed during tool discovery', {
-      level: 'warning',
-      tags: {
-        area: 'remote-mcp',
-        op: 'discover-tools',
-        status: String(initRes.status),
-        tokenType,
-      },
-      extra: diagnostic,
-      // Group every occurrence into one Sentry issue regardless of which
-      // server/status, so it's easy to find while debugging.
-      fingerprint: ['mcp-discover-initialize-failed'],
-    })
+    await initRes.body?.cancel().catch(() => undefined)
     throw new McpDiscoveryError(`Initialize failed: ${initRes.status}`, initRes.status)
   }
 

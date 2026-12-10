@@ -706,7 +706,7 @@ remoteMcps.post('/:id/test-connection', Or(UsersMcpServer(), IsAdmin()), async (
     await validateMcpServerUrl(server.url)
 
     try {
-      await discoverTools(server.url, server.accessToken, undefined, { reportFailure: false })
+      await discoverTools(server.url, server.accessToken)
     } catch (error) {
       if (!(error instanceof McpDiscoveryError) || error.status !== 401) throw error
       await db

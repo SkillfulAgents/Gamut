@@ -42,12 +42,6 @@ vi.mock('@shared/lib/auth/mode', () => ({
 const mockInitiateOAuthFlow = vi.fn()
 const mockInitiateNewServerOAuth = vi.fn()
 const mockCompleteOAuthFlow = vi.fn()
-const mockCaptureMessage = vi.fn()
-vi.mock('@shared/lib/error-reporting', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@shared/lib/error-reporting')>()),
-  captureMessage: (...args: unknown[]) => mockCaptureMessage(...args),
-}))
-
 const mockDiscoverOAuthMetadata = vi.fn()
 const mockValidateAndConsumeOAuthErrorResponse = vi.fn()
 const mockFindAgentsAssignedRemoteMcp = vi.fn().mockResolvedValue(['agent-a'])
@@ -767,19 +761,6 @@ describe('discoverTools (via POST /)', () => {
     expect(JSON.parse(mockFetch.mock.calls[1][1].body).method).toBe('initialize')
   })
 
-  it('reports a refused initialize to error tracking', async () => {
-    mockFetch.mockResolvedValueOnce(legacyProbe())
-    mockFetch.mockResolvedValueOnce(new Response('Forbidden', { status: 403 }))
-
-    await app.request('http://localhost/api/remote-mcps', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Broken MCP', url: 'https://mcp.example.com' }),
-    })
-
-    expect(mockCaptureMessage).toHaveBeenCalledOnce()
-  })
-
   it('returns 502 when tools/list answers with a JSON-RPC error', async () => {
     mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 1, result: {} }))
@@ -834,8 +815,6 @@ describe('POST /:id/test-connection', () => {
 
     expect(await res.json()).toMatchObject({ success: false, needsAuth: true })
     expect(mockSet).toHaveBeenCalledWith(expect.objectContaining({ status: 'auth_required' }))
-    // A refusal here is the answer to the user's question, not an incident.
-    expect(mockCaptureMessage).not.toHaveBeenCalled()
   })
 })
 
