@@ -9,6 +9,7 @@ import xAgentIntegrations from './routes/x-agent-integrations'
 import xAgentConnections from './routes/x-agent-connections'
 import xAgentMeetings from './routes/x-agent-meetings'
 import xAgentSessions from './routes/x-agent-sessions'
+import xAgentDecide from './routes/x-agent-decide'
 import webSearch from './routes/web-search'
 import volumes from './routes/volumes'
 import volumeDefinitions from './routes/volume-definitions'
@@ -252,6 +253,7 @@ app.route('/api/x-agent/connections', xAgentConnections)
 app.route('/api/x-agent/meetings', xAgentMeetings)
 app.route('/api/x-agent/rules', xAgentRules)
 app.route('/api/x-agent/sessions', xAgentSessions)
+app.route('/api/x-agent/decide', xAgentDecide)
 app.route('/api/web-search', webSearch)
 app.route('/api/web-fetch', webFetch)
 app.route('/api/connected-accounts', connectedAccounts)
