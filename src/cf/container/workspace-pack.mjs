@@ -83,6 +83,9 @@ export const PACK_PART_TRIES = 3
  * `partBytes`, `atOnce` at a time. A store that answers the first part with the whole pack (no
  * ranges) is streamed as it is. Cancelling the stream stops the parts still downloading.
  * `onPartRetry` gets why a part is downloaded again.
+ * @param {string} url
+ * @param {*} fetch
+ * @param {{ partBytes?: number, atOnce?: number, tries?: number, onPartRetry?: (message: string) => void }} [options]
  */
 export function packDownload(url, fetch, { partBytes = PACK_PART_BYTES, atOnce = PACK_PARTS_AT_ONCE, tries = PACK_PART_TRIES, onPartRetry = () => {} } = {}) {
   const stop = new AbortController()
