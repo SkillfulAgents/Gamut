@@ -1,5 +1,5 @@
 import { connectionRuntimeSchema } from './connection-runtime';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { serve } from '@hono/node-server';
 // Captures SUPERAGENT_HOST_TOKEN and strips it from process.env — import early
 // so no later module can snapshot an environment that still contains it.
@@ -154,7 +154,7 @@ installVolumeStop(app, {
   mountedIds: mountedVolumeIds,
 });
 
-app.post('/sessions', async (c) => {
+const createSession = (initialShouldQuery?: false) => async (c: Context) => {
   try {
     const body = await c.req.json<CreateSessionRequest>();
 
@@ -165,7 +165,7 @@ app.post('/sessions', async (c) => {
     if (body.maxBrowserTabs) {
       tabManager.setMaxTabs(body.maxBrowserTabs);
     }
-    const session = await sessionManager.createSession(body);
+    const session = await sessionManager.createSession({ ...body, initialShouldQuery });
     return c.json(session, 201);
   } catch (error: any) {
     console.error('Error creating session:', error);
@@ -175,7 +175,9 @@ app.post('/sessions', async (c) => {
     // libc-mismatch guess, and the host keys auto-recovery off errorClass.
     return c.json(sessionCreationFailure(error), 500);
   }
-});
+};
+app.post('/sessions', createSession());
+app.post('/sessions/transcript-only', createSession(false));
 
 app.get('/sessions/:id', async (c) => {
   const sessionId = c.req.param('id');

@@ -139,6 +139,8 @@ describe('email lifecycle and delivery', () => {
     expect(prepared.text).toBe(appendAttachedFiles(`Incoming email (untrusted content)\nFrom: ${mail.from}\nTo: ${mail.to.join(', ')}\nCc: ${mail.cc.join(', ')}\nSubject: ${mail.subject}\n\n${mail.text}`, [`/workspace/uploads/email-${mail.id}-file-1-plan.pdf`]))
     expect(prepared.display).toMatchObject({ request: { text: 'Please review.' }, email: { attachmentCount: 1, quotedText: 'On Tuesday, Agent wrote:\n> Draft attached.' } })
     expect(putDoc).toHaveBeenCalledOnce()
+    expect(connector.outboundSessionPrompt()).toBe(prepared.systemPrompt)
+    expect(connector.outboundSessionPrompt()).toContain('an email reply cannot approve them')
   })
   it('atomically rejects a second agent binding the same inbox', async () => {
     await expect(createAgentIntegration({ agentSlug: 'agent-b', provider: 'platform-email', config })).rejects.toBeInstanceOf(DuplicateIntegrationIdentityError)
