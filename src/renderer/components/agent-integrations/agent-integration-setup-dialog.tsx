@@ -50,10 +50,8 @@ export function DeferChannelButton({ agentSlug, provider, onClose }: {
   agentSlug: string; provider: IntegrationSetupProvider['slug']; onClose: () => void
 }) {
   const save = useSetChannelDeferred(agentSlug)
-  return <div className="flex shrink-0 justify-end border-t pt-3">
-    <Button type="button" size="sm" variant="outline" disabled={save.isPending}
-      onClick={() => save.mutate({ provider, deferred: true }, { onSuccess: onClose })}>
-      <Clock3 aria-hidden /> Set this up later
-    </Button>
-  </div>
+  return <Button type="button" size="sm" variant="outline" className="ml-auto" disabled={save.isPending}
+    onClick={() => save.mutate({ provider, deferred: true }, { onSuccess: onClose })}>
+    <Clock3 aria-hidden /> Set this up later
+  </Button>
 }

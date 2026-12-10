@@ -81,7 +81,7 @@ it('retries setup on the same row after a failed authorization launch', async ()
   fireEvent.click(screen.getByRole('button', { name: 'Connect GitHub' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('Relay unavailable')
   failAuthorization = false
-  fireEvent.click(screen.getByRole('button', { name: 'Continue setup' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Finish setup' }))
   await waitFor(() => expect(fakeLoginWindow.navigate).toHaveBeenCalled())
   expect(creates()).toHaveLength(1)
 })

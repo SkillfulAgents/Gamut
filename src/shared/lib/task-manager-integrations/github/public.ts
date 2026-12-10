@@ -5,5 +5,6 @@ export type PublicGitHubIntegration = PublicAgentIntegration<{
   botLogin?: string
   appName?: string
   appUrl?: string
+  installRequested?: boolean
 }>
 export function isPublicGitHubIntegration(integration: PublicAgentIntegration): integration is PublicGitHubIntegration { return integration.provider === 'github' }

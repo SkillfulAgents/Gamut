@@ -17,11 +17,13 @@ export const githubProvider: IntegrationProvider = {
   serialize(record): PublicGitHubIntegration {
     const { config: raw, ...fields } = record
     const config = parseGitHubConfig(raw)
-    return { ...fields, hasCredentials: !!config.app && !!config.installation && !config.pending && !config.authorizationError,
-      authorizationPendingUntil: config.pending?.expiresAt, reconnectRequired: !!config.authorizationError,
+    const hasCredentials = !!config.app && !!config.installation && !config.pending && !config.authorizationError
+    return { ...fields, hasCredentials,
+      authorizationPendingUntil: config.pending?.expiresAt, reconnectRequired: !!(config.connectedAt || config.installation) && (!!config.authorizationError || (record.status === 'disconnected' && !hasCredentials)),
       healthMessage: config.authorizationError ?? (config.mcp?.available === false ? 'GitHub tools are temporarily unavailable. Incoming work will retry.' : undefined),
       settings: { account: config.installation?.account, botLogin: config.app ? `${config.app.slug}[bot]` : undefined,
-        appName: config.app?.name, appUrl: config.app ? `https://github.com/apps/${config.app.slug}` : undefined } }
+        appName: config.app?.name, appUrl: config.app ? `https://github.com/apps/${config.app.slug}` : undefined,
+        installRequested: config.installationRequested } }
   },
   async create(record) { const { GitHubAgentIntegration } = await import('./github-agent-integration'); return new GitHubAgentIntegration(record) },
   async mcp(record) { const { githubMcpConnection } = await import('./mcp'); return githubMcpConnection(record) },

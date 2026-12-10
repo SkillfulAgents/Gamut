@@ -7,6 +7,10 @@ import type { IntegrationSetupProvider } from './setup-types'
 
 const defer = vi.hoisted(() => vi.fn())
 vi.mock('@renderer/hooks/use-finished-setup', () => ({ useSetChannelDeferred: () => ({ mutate: defer, isPending: false }) }))
+vi.mock('./agent-integration-setup-dialog', async original => ({ ...await original(),
+  AgentIntegrationSetupDialog: ({ provider }: { provider: IntegrationSetupProvider }) => <p>new {provider.label} setup</p> }))
+const remove = vi.hoisted(() => vi.fn(async () => {}))
+vi.mock('@renderer/hooks/use-agent-integrations', async original => ({ ...await original(), useDeleteAgentIntegration: () => ({ mutateAsync: remove, isPending: false }) }))
 
 afterEach(cleanup)
 
@@ -24,4 +28,15 @@ it('saves a pending installation for later unless another installation already c
   const connected = { ...pending, id: 'connected-slack', hasCredentials: true }
   view.rerender(<ChannelSetupDialog agentSlug="a" target={target} integrations={[pending, connected]} onClose={vi.fn()} />)
   expect(screen.queryByRole('button', { name: 'Set this up later' })).toBeNull()
+})
+
+it('starts over: drops the unfinished installation and opens a new setup', async () => {
+  const onClose = vi.fn()
+  render(<ChannelSetupDialog agentSlug="a" target={{ provider, integrationId: pending.id }} integrations={[pending]} onClose={onClose} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Start over' }))
+  expect(await screen.findByText('new Slack setup')).toBeInTheDocument()
+  expect(screen.queryByText('connection settings')).toBeNull()
+  expect(remove).toHaveBeenCalledWith({ id: pending.id, agentSlug: undefined })
+  expect(onClose).not.toHaveBeenCalled()
 })

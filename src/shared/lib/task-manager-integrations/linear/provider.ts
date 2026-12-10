@@ -27,7 +27,8 @@ export const linearProvider: IntegrationProvider = {
     return { ...fields, provider: 'linear', hasCredentials: linear.authorized,
       settings: { runOnStatusChange: linear.runOnStatusChange },
       healthMessage: linear.outbound.message ?? undefined,
-      reconnectRequired: linear.authorizationState === 'reconnect_needed',
+      // Before its first authorization it is unfinished setup, not a lost connection.
+      reconnectRequired: linear.authorizationState === 'reconnect_needed' && !!parseTaskJson(linearConfigSchema, record.config).authorizedAt,
       authorizationPendingUntil: linear.authorizationPendingUntil, refreshIntervalMs: 30000, linear }
   },
   async updateSettings(record, input) {

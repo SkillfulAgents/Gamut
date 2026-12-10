@@ -6,28 +6,31 @@ let handle: TestDatabase
 let testDb: AppDatabase
 vi.mock('../../db', () => ({ get db() { return testDb } }))
 vi.mock('../../error-reporting', () => ({ captureException: vi.fn() }))
-const relay = vi.hoisted(() => ({ updateEndpoint: vi.fn(async () => ({})) }))
+const relay = vi.hoisted(() => ({ updateEndpoint: vi.fn(async () => ({})), disableEndpoint: vi.fn(async () => ({})) }))
+const audit = vi.hoisted(() => vi.fn())
+vi.mock('../../services/audit-log-service', () => ({ logAuditEvent: audit }))
 vi.mock('../../webhook-relay', () => ({ getWebhookRelay: () => relay }))
-import { createAgentIntegration, getAgentIntegration } from '../../services/agent-integration-service'
+import { createAgentIntegration, getAgentIntegration, listAgentIntegrations } from '../../services/agent-integration-service'
 import { githubSetup } from './setup'
 import { readGitHubIntegration, updateGitHubConfig } from './store'
 import { githubProvider } from './provider'
 import { configured, appIdentity, privateKey } from './test-fixtures'
 
 const context = { agentSlug: 'agent', callbackUrl: configured.redirectUri }
+const installed = { id: 456, app_id: 123, account: { id: 2, login: 'team' }, suspended_at: null, permissions: { contents: 'write', issues: 'write', pull_requests: 'write' } }
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>
 beforeEach(async () => {
   handle = await createTestDatabase(); testDb = handle.db; vi.clearAllMocks()
   fetchMock = vi.fn<typeof fetch>(async input => {
     const url = String(input)
     if (url.includes('/app-manifests/')) return Response.json({ id: 123, slug: 'release-helper', name: 'Release Helper', owner: { id: 2, login: 'team' }, pem: privateKey, webhook_secret: appIdentity.webhookSecret })
-    if (url.endsWith('/app/installations/456')) return Response.json({ id: 456, app_id: 123, account: { id: 2, login: 'team' }, suspended_at: null, permissions: { contents: 'write', issues: 'write', pull_requests: 'write' } })
+    if (url.endsWith('/app/installations/456')) return Response.json(installed)
     if (url.includes('/users/')) return Response.json({ id: 9, login: 'release-helper[bot]', type: 'Bot' })
     throw new Error(`Unexpected test request: ${url}`)
   })
   vi.stubGlobal('fetch', fetchMock)
 })
-afterEach(async () => { await handle.close(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+afterEach(async () => { await handle.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers() })
 async function start() {
   const prepared = await githubSetup.prepare({ organization: 'team' }, context)
   const id = await createAgentIntegration({ agentSlug: 'agent', provider: 'github', name: 'Helper', status: prepared.status, config: { ...prepared.config, relay: configured.relay } })
@@ -69,13 +72,65 @@ it('rejects an installation for another app or account', async () => {
   await expect(install(state)).rejects.toThrow('owns this GitHub App')
   expect(relay.updateEndpoint).not.toHaveBeenCalled()
 })
-it('requires write permissions and allows retrying installation without creating another app', async () => {
-  const { id, state } = await start(); await manifest(state)
-  fetchMock.mockResolvedValueOnce(Response.json({ id: 456, app_id: 123, account: { id: 2, login: 'team' }, suspended_at: null, permissions: { contents: 'read' } }))
+it('requires write permissions', async () => {
+  const { state } = await start(); await manifest(state)
+  fetchMock.mockResolvedValueOnce(Response.json({ ...installed, permissions: { contents: 'read' } }))
   await expect(install(state)).rejects.toThrow('write permissions')
+})
+it('keeps the app while an install request waits for an owner, and Check again finishes once approved', async () => {
+  const { id, state } = await start(); await manifest(state)
+  expect(await githubSetup.callback!({ state, parameters: { setup_action: 'request' } })).toEqual({ waiting: true })
+  const waiting = (await readGitHubIntegration(id)).config
+  expect(waiting).toMatchObject({ app: appIdentity, installationRequested: true })
+  expect([waiting.pending, waiting.authorizationError]).toEqual([undefined, undefined])
+  const check = async () => new URL((await githubSetup.authorize!.run((await getAgentIntegration(id))!, {}, context)).url).searchParams.get('state')!
+  const early = await check()
+  fetchMock.mockResolvedValueOnce(Response.json([]))
+  expect(await githubSetup.callback!({ state: early, parameters: {} })).toEqual({ redirectUrl: `https://github.com/apps/release-helper/installations/new?state=${encodeURIComponent(early)}` })
+  fetchMock.mockResolvedValueOnce(Response.json([installed]))
+  expect(await githubSetup.callback!({ state: await check(), parameters: {} })).toEqual({ integrationId: id })
+  const done = (await readGitHubIntegration(id)).config
+  expect(done.installation).toEqual(configured.installation)
+  expect(done.installationRequested).toBeUndefined()
+})
+it('an install request after GitHub removed the installation never reads as connected', async () => {
+  const { id, state } = await start(); await manifest(state); await install(state)
+  // Made before connectedAt existed: the request keeps its connection history.
+  await updateGitHubConfig(id, config => ({ ...config, connectedAt: undefined, authorizationError: 'GitHub access was removed or suspended. Reconnect this integration.' }))
   const { url } = await githubSetup.authorize!.run((await getAgentIntegration(id))!, {}, context)
-  expect(url).toContain('/apps/release-helper/installations/new')
-  expect(await install(new URL(url).searchParams.get('state')!)).toEqual({ integrationId: id })
+  expect(await githubSetup.callback!({ state: new URL(url).searchParams.get('state')!, parameters: { setup_action: 'request' } })).toEqual({ waiting: true })
+  expect(githubProvider.serialize!((await getAgentIntegration(id))!)).toMatchObject({ hasCredentials: false, reconnectRequired: true })
+})
+it('hides an attempt until GitHub creates its app, and deletes it at the next setup once its link expired', async () => {
+  const broken = await createAgentIntegration({ agentSlug: 'agent', provider: 'github', name: 'Broken', status: 'disconnected', config: {} })
+  const empty = await start()
+  const cancelled = await start()
+  const converting = await start()
+  const live = await start()
+  expect((await listAgentIntegrations('agent')).map(row => row.id)).toEqual([broken])
+  expect(await getAgentIntegration(empty.id)).not.toBeNull()
+  await manifest(live.state)
+  await updateGitHubConfig(empty.id, config => ({ ...config, relay: { ...config.relay!, endpointId: 'own' } }))
+  await githubSetup.callback!({ state: cancelled.state, error: 'access_denied' })
+  await updateGitHubConfig(converting.id, config => ({ ...config, pending: { ...config.pending!, claimed: true } }))
+  vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(Date.now() + 16 * 60 * 1000)
+  await start()
+  expect(relay.disableEndpoint).toHaveBeenCalledWith('member', 'own')
+  expect(await getAgentIntegration(converting.id)).not.toBeNull()
+  for (const gone of [empty, cancelled]) expect(await getAgentIntegration(gone.id)).toBeNull()
+  expect((await listAgentIntegrations('agent')).map(row => row.id).sort()).toEqual([broken, live.id].sort())
+  expect(audit).toHaveBeenCalledWith(expect.objectContaining({ objectId: empty.id, action: 'deleted', details: { reason: 'expired-setup-attempt' } }))
+})
+it('a failed first setup reads as unfinished, a failure after connecting as reconnect needed', async () => {
+  const { id, state } = await start()
+  await githubSetup.callback!({ state, error: 'access_denied' })
+  expect(githubProvider.serialize!((await getAgentIntegration(id))!).reconnectRequired).toBe(false)
+  const next = await start(); await manifest(next.state); await install(next.state)
+  await updateGitHubConfig(next.id, config => ({ ...config, authorizationError: 'GitHub access was removed or suspended. Reconnect this integration.' }))
+  expect(githubProvider.serialize!((await getAgentIntegration(next.id))!).reconnectRequired).toBe(true)
+  // Reconnect after revocation started: the error clears, the integration is still disconnected.
+  await githubSetup.authorize!.run((await getAgentIntegration(next.id))!, {}, context)
+  expect(githubProvider.serialize!({ ...(await getAgentIntegration(next.id))!, status: 'disconnected' }).reconnectRequired).toBe(true)
 })
 it('does not put the same app identity on two agents', async () => {
   const first = await start(); await manifest(first.state)

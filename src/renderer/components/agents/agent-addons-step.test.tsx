@@ -37,6 +37,7 @@ vi.mock('@renderer/hooks/use-finished-setup', () => ({
 }))
 vi.mock('@renderer/hooks/use-agent-integrations', () => ({
   useAgentIntegrations: () => ({ data: state.integrations, refetch: vi.fn() }),
+  useDeleteAgentIntegration: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useAvailableAgentIntegrationProviders: () => ({ data: availableProviders?.map(provider => ({ provider })) }),
 }))
 vi.mock('@renderer/components/agent-integrations/agent-integration-setup-dialog', () => ({
