@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 export interface UsageByAgent {
   agentSlug: string
   agentName: string
@@ -29,3 +31,6 @@ export interface SessionUsageTotals {
   priceMissing: boolean
   usageIncomplete: boolean
 }
+
+/** GET /api/agents/:id/budget: the agent's spend in each rolling window. */
+export const agentBudgetSchema = z.object({ spend: z.object({ day: z.number(), week: z.number(), '30d': z.number() }) })
