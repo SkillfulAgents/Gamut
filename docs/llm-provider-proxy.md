@@ -12,6 +12,12 @@ For expiring credentials, the proxy calls the existing authenticated app runtime
 
 ## Translation and capabilities
 
+The agent SDK makes background calls on the chat’s connection, including extraction for
+native `WebFetch`. Gamut uses the saved summarizer when it belongs to that connection
+and can run there. Otherwise it resolves the provider’s summarizer default against its
+runnable catalog, falling back to the chat model. An explicit background-model environment
+override on the connection takes precedence.
+
 Protocol conversion is owned by the shared library. The container owns HTTP, cancellation, routing, credential callbacks and adapter hooks for provider restrictions. It passes through native Messages when only provider adaptations are needed.
 
 Claude Code's local ToolSearch works with deferred tools: the proxy expands `tool_reference` results using schemas present in that request. It sends ordinary tools plus discovered or previously called deferred tools. It maintains no cross-session tool cache. Native server-side tool-search protocols are not emulated.

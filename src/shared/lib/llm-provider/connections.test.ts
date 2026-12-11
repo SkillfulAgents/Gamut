@@ -1036,6 +1036,22 @@ describe('a model the provider says cannot run counts as unset (SUP-1124)', () =
     expect(await resolveHelperSelection()).toMatchObject({ wireModel: 'model-b' })
   })
 
+  it('uses the saved summarizer for SDK background calls only on its own connection and while runnable', async () => {
+    const id = await addThree()
+    const other = await addThree('Other')
+    const selected = await resolveExecutionSelection({ llmProviderId: id, model: 'a' })
+    const backgroundModel = async () => (await connectionRuntime(selected, 'agent')).env.ANTHROPIC_DEFAULT_HAIKU_MODEL
+
+    await setGlobalSelection('summarizer', { llmProviderId: id, model: 'c' })
+    expect(await backgroundModel()).toBe('model-c')
+    locked.add('model-c')
+    expect(await backgroundModel()).toBe('model-a')
+    locked.clear()
+    await setGlobalSelection('summarizer', { llmProviderId: other, model: 'c' })
+    expect(await backgroundModel()).toBe('model-a')
+    expect(state.settings.llmSummarizer).toEqual({ llmProviderId: other, model: 'c' })
+  })
+
   it('gives the container a runnable browser model and offers subagents only runnable models', async () => {
     const id = await addThree()
     await setGlobalSelection('default', { llmProviderId: id, model: 'a' })

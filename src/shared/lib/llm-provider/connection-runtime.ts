@@ -140,16 +140,21 @@ export async function connectionRuntime(resolved: ResolvedConnection, agentId: s
   const availability = await provider.getModelAvailability(catalog, { settings })
   const unavailable = new Set(availability?.unavailable.map(entry => entry.modelId))
   const runnableCatalog = catalog.filter(model => !unavailable.has(model.id))
-  const subagent = (selection: string | null) =>
-    resolveSelection(selection ? { llmProviderId: connection.id, model: selection } : null, [
-      { id: connection.id, catalog: runnableCatalog },
-    ])?.wireModel ?? wireModel
+  const modelChoices = [{ id: connection.id, catalog: runnableCatalog }]
+  const helperModel = (name: string | null) =>
+    resolveSelection(name ? { llmProviderId: connection.id, model: name } : null, modelChoices)?.wireModel ?? wireModel
   const env = Object.fromEntries(LLM_ENV_KEYS.map((key) => [key, '']))
   for (const [key, value] of Object.entries(await provider.getContainerEnvVars({ id: agentId }, settings))) {
     if (value !== undefined) env[key] = value
   }
   const runtimeEnv = parseConnectionJson(connectionConfigSchema, connection.config).runtimeEnv
   Object.assign(env, runtimeEnv)
+  // The SDK sends background calls, including WebFetch extraction, to this connection.
+  // A summarizer selected on a different account cannot be used on this endpoint.
+  if (!env.ANTHROPIC_DEFAULT_HAIKU_MODEL && !env.ANTHROPIC_SMALL_FAST_MODEL) {
+    env.ANTHROPIC_DEFAULT_HAIKU_MODEL = resolveSelection(settings.llmSummarizer, modelChoices)?.wireModel
+      ?? helperModel(provider.getDefaultModel('summarizer'))
+  }
   env.ENABLE_TOOL_SEARCH =
     settings.enableToolSearch === false ? 'false' : (runtimeEnv.ENABLE_TOOL_SEARCH ?? await provider.toolSearchEnv(wireModel))
   const configuredProxy = await provider.getContainerProxyConfig()
@@ -164,8 +169,8 @@ export async function connectionRuntime(resolved: ResolvedConnection, agentId: s
     generation: connection.generation,
     provider: provider.id,
     model: wireModel,
-    browserModel: subagent(connection.browserModel),
-    dashboardBuilderModel: subagent(connection.dashboardModel),
+    browserModel: helperModel(connection.browserModel),
+    dashboardBuilderModel: helperModel(connection.dashboardModel),
     modelPromptHints: [...getContainerModelPromptHints(wireModel, catalog), ...(provider.mediaPrompt ? [provider.mediaPrompt] : [])],
     subagentModels: getSubagentModelCatalog(runnableCatalog),
     modelContextWindows: getModelContextWindowMap(catalog),
