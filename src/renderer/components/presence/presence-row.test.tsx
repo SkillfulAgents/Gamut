@@ -7,7 +7,7 @@ import type { MemberAgent } from '@shared/lib/types/agent-sharing'
 import type { PresentPerson } from '@shared/lib/presence/presence-schema'
 import { UserAvatar } from '@renderer/components/ui/user-avatar'
 import { AVATAR_FACE_KIND_CLASS } from '@renderer/components/ui/user-avatar-stack'
-import { DashboardPresenceRow, SessionPresenceRow } from './presence-row'
+import { DashboardPresenceRow, PresenceRow, SessionPresenceRow } from './presence-row'
 
 const state = vi.hoisted(() => ({
   session: undefined as Partial<ApiSession> | undefined,
@@ -250,11 +250,14 @@ describe('SessionPresenceRow', () => {
     expect(state.clockSubscriptions).toBe(0)
   })
 
-  it('reads and keeps time where the row can show', () => {
+  it('reads where the row can show, and keeps time only while the list is open', () => {
     render(<SessionPresenceRow {...props} />)
     expect(state.sessionReads).toContain('s1')
     expect(state.memberAgentReads).toBeGreaterThan(0)
     expect(state.presenceReads).toContain('revenue')
+    // "Last wrote 5m ago" is in the list only: a closed row does not re-render every minute.
+    expect(state.clockSubscriptions).toBe(0)
+    fireEvent.click(row())
     expect(state.clockSubscriptions).toBeGreaterThan(0)
   })
 })
@@ -315,10 +318,110 @@ describe('DashboardPresenceRow', () => {
     expect(state.memberAgentReads).toBe(0)
   })
 
-  it('does not keep the minute clock: a dashboard has no "last wrote" line', () => {
+  it('does not keep the minute clock, even with the list open: a dashboard has no "last wrote" line', () => {
     state.presence = [onDashboard('sam', 'Sam Rivera')]
     render(<DashboardPresenceRow {...dashboard} />)
-    expect(screen.getByTestId('presence-row-dashboard')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('presence-row-dashboard'))
+    expect(screen.getByTestId('presence-row-dashboard-list')).toBeInTheDocument()
     expect(state.clockSubscriptions).toBe(0)
+  })
+})
+
+describe('PresenceRow', () => {
+  /** A row on agent home: the session's fields from the list, who is here from one read for the whole list. */
+  const onAgentHome = (overrides: Partial<Parameters<typeof PresenceRow>[0]> = {}) => (
+    <PresenceRow
+      agentSlug="revenue" agentName="Revenue Analyst" place={{ kind: 'session', sessionId: 's1' }}
+      here={[]} wrote={{ people: state.session!.participants!, agents: state.session!.agentParticipants! }}
+      size="sm" onItsOwnPage={false} testId="presence-row-session-s1"
+      {...overrides}
+    />
+  )
+  const smallRow = () => screen.getByTestId('presence-row-session-s1')
+  const faces = () => within(smallRow()).getAllByRole('img', { hidden: true })
+
+  it.each([
+    { size: 'md' as const, face: '24px' },
+    { size: 'sm' as const, face: '18px' },
+  ])('draws the same faces at $size, each $face wide', ({ size, face }) => {
+    render(onAgentHome({ size, here: [profile('nora', 'Nora Patel')], wrote: { people: state.session!.participants!.slice(0, 2), agents: [] } }))
+    expect(faces().map(element => element.getAttribute('aria-label'))).toEqual(['Nora Patel', 'Maya Chen', 'Sam Rivera'])
+    expect(faces().map(element => (element as HTMLElement).style.width)).toEqual([face, face, face])
+  })
+
+  it.each(['md', 'sm'] as const)('opens the same list at %s', (size) => {
+    render(onAgentHome({ size, here: [profile('nora', 'Nora Patel')] }))
+    fireEvent.click(smallRow())
+    const list = screen.getByTestId('presence-row-session-s1-list')
+    expect(within(list).getAllByRole('region').map(region => region.getAttribute('aria-label'))).toEqual(['Here now', 'Took part'])
+  })
+
+  it('away from the place, draws the viewer like anyone else: faded when they are not here, and says nobody is here', () => {
+    render(onAgentHome())
+    expect(faces().map(element => [element.getAttribute('aria-label'), element.classList.contains(AVATAR_FACE_KIND_CLASS.away)])).toEqual([
+      ['Maya Chen', true], ['Sam Rivera', true], ['Priya Shah', true],
+    ])
+    expect(smallRow()).toHaveAccessibleName('Nobody is here. Took part: Maya Chen, Sam Rivera, Priya Shah and 1 more. Show everyone')
+  })
+
+  it('away from the place, draws who is here first and in full color, the viewer too when another tab of theirs is there', () => {
+    render(onAgentHome({ here: [profile('maya', 'Maya Chen'), profile('nora', 'Nora Patel')], wrote: { people: state.session!.participants!, agents: [] } }))
+    expect(faces().map(element => [element.getAttribute('aria-label'), element.classList.contains(AVATAR_FACE_KIND_CLASS.away)])).toEqual([
+      ['Maya Chen', false], ['Nora Patel', false], ['Sam Rivera', true], ['Priya Shah', true],
+    ])
+    expect(smallRow()).toHaveAccessibleName('Here now: Maya Chen, Nora Patel. Took part: Sam Rivera, Priya Shah. Show everyone')
+  })
+
+  it('leaves out an empty here now group away from the place', () => {
+    render(onAgentHome())
+    fireEvent.click(smallRow())
+    expect(within(screen.getByTestId('presence-row-session-s1-list')).queryByRole('region', { name: 'Here now' })).toBeNull()
+  })
+
+  it('draws nothing for a session nobody wrote in and nobody is in', () => {
+    render(onAgentHome({ wrote: { people: [], agents: [] } }))
+    expect(screen.queryByTestId('presence-row-session-s1')).toBeNull()
+  })
+
+  it('reads neither the session nor presence: the caller hands both in', () => {
+    render(onAgentHome())
+    expect(state.sessionReads).toEqual([])
+    expect(state.presenceReads).toEqual([])
+  })
+
+  it('keeps clicks and Enter on the faces and in the list from reaching what it stands in', () => {
+    const outer = { click: vi.fn(), key: vi.fn(), menu: vi.fn() }
+    render(
+      // A clickable session row, as on agent home.
+      <div role="button" tabIndex={0} onClick={outer.click} onKeyDown={outer.key} onContextMenu={outer.menu}>
+        {onAgentHome()}
+      </div>,
+    )
+    fireEvent.click(smallRow())
+    fireEvent.keyDown(smallRow(), { key: 'Enter' })
+    const list = screen.getByTestId('presence-row-session-s1-list')
+    fireEvent.contextMenu(list)
+    fireEvent.keyDown(within(list).getByTestId('presence-row-session-s1-jump-user:sam'), { key: ' ' })
+    fireEvent.click(within(list).getByTestId('presence-row-session-s1-jump-user:sam'))
+    expect(outer.click).not.toHaveBeenCalled()
+    expect(outer.key).not.toHaveBeenCalled()
+    expect(outer.menu).not.toHaveBeenCalled()
+  })
+
+  it('lets Escape through, so the list can close', () => {
+    const key = vi.fn()
+    render(<div role="button" tabIndex={0} onKeyDown={key}>{onAgentHome()}</div>)
+    fireEvent.keyDown(smallRow(), { key: 'Escape' })
+    expect(key).toHaveBeenCalled()
+  })
+
+  it('away from the place, a jump opens the session at that message, as a step of its own', () => {
+    render(onAgentHome())
+    fireEvent.click(smallRow())
+    fireEvent.click(screen.getByTestId('presence-row-session-s1-jump-agent:triage'))
+    expect(navigate).toHaveBeenCalledTimes(1)
+    expect(navigate.mock.calls[0]![0]).toEqual({
+      to: '/agents/$slug/sessions/$sessionId', params: { slug: 'revenue', sessionId: 's1' }, search: { message: 'm-triage' },
+    })
   })
 })

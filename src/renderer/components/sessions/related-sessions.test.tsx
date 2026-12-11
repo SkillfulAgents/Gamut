@@ -1,13 +1,26 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { AVATAR_FACE_KIND_CLASS } from '@renderer/components/ui/user-avatar-stack'
 import { RelatedSessions, type SessionItem } from './related-sessions'
 
 vi.mock('@renderer/router/use-route-location', () => ({ useRouteLocation: () => ({}) }))
-vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn() }))
+const navigate = vi.hoisted(() => vi.fn())
+vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
 vi.mock('./session-context-menu', () => ({ SessionContextMenu: ({ children }: { children: unknown }) => children }))
+// The rows' presence rows: everything they need comes from the list, so a read
+// of the session or of presence from a row is a request per row.
+const reads = vi.hoisted(() => ({ session: 0, presence: 0 }))
+vi.mock('@renderer/hooks/use-sessions', () => ({ useSession: () => { reads.session++; return { data: undefined } } }))
+vi.mock('@renderer/hooks/use-presence', () => ({ useAgentPresence: () => { reads.presence++; return { data: [] } } }))
+vi.mock('@renderer/context/user-context', () => ({
+  useUser: () => ({ isAuthMode: true, isAdmin: false, user: { id: 'u9', name: 'Viewer', email: 'v@example.test' }, canAdminAgent: () => false, agentMemberCount: () => 3 }),
+}))
+vi.mock('@renderer/hooks/use-agent-members', () => ({ useAgentMembers: () => ({ data: [] }) }))
+vi.mock('@renderer/hooks/use-agent-member-agents', () => ({ useAgentMemberAgents: () => [] }))
+vi.mock('@renderer/hooks/use-mobile', () => ({ useIsMobile: () => false }))
+vi.mock('@renderer/lib/env', () => ({ getApiBaseUrl: () => '' }))
 
 afterEach(cleanup)
 
@@ -56,42 +69,59 @@ describe('RelatedSessions', () => {
     expect(screen.queryByText(/^Page /)).toBeNull()
   })
 
-  const ann = { id: 'u1', name: 'Ann Lee' }
-  const bob = { id: 'u2', name: 'Bob Roy' }
-  const cy = { id: 'u3', name: 'Cy Park' }
+  const ann = { id: 'u1', name: 'Ann Lee', email: 'ann@example.test' }
+  const bob = { id: 'u2', name: 'Bob Roy', email: 'bob@example.test' }
+  const cy = { id: 'u3', name: 'Cy Park', email: 'cy@example.test' }
+  const triage = { slug: 'triage', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' } } as const
   const shared: SessionItem[] = [
-    { id: 'a', name: 'Chat A', createdAt: '2026-10-02', participants: [ann, bob] },
+    { id: 'a', name: 'Chat A', createdAt: '2026-10-02', participants: [{ ...ann, lastWroteAt: '2026-10-02T10:00:00.000Z', lastMessageId: 'm-ann' }, bob], agentParticipants: [triage] },
     { id: 'b', name: 'Chat B', createdAt: '2026-10-01' },
   ]
+  const presence = (here: [string, typeof ann[]][] = []) => ({ agentName: 'Agent A', peopleHereBySession: new Map(here) })
   /** A row's faces, in the order drawn, with whether each is faded. */
-  const drawn = (sessionId: string) => [...screen.getByTestId(`session-participants-${sessionId}`).querySelectorAll('[role="img"]')]
-    .map(face => [face.getAttribute('aria-label'), face.classList.contains(AVATAR_FACE_KIND_CLASS.away)])
+  const drawn = (sessionId: string) => [...screen.getByTestId(`presence-row-session-${sessionId}`).querySelectorAll('[role="img"], [data-agent-face]')]
+    .map(face => [face.getAttribute('aria-label') ?? face.getAttribute('data-agent-face'), face.classList.contains(AVATAR_FACE_KIND_CLASS.away)])
 
-  it('draws who wrote only when asked, in order and faded while nobody is here, and names them', () => {
+  it('draws who took part only when asked, faded while nobody is here, and names them', () => {
     const { rerender } = render(<RelatedSessions sessions={shared} formatDate={formatDate} agentSlug="agent-a" />)
-    expect(screen.queryByTestId('session-participants-a')).toBeNull()
+    expect(screen.queryByTestId('presence-row-session-a')).toBeNull()
 
-    rerender(<RelatedSessions sessions={shared} formatDate={formatDate} agentSlug="agent-a" showParticipants />)
-    expect(screen.getByTestId('session-participants-a')).toHaveAttribute('title', 'Took part: Ann Lee, Bob Roy')
-    // Nobody is in the session: everyone who wrote is away, as in the session's header.
-    expect(drawn('a')).toEqual([['Ann Lee', true], ['Bob Roy', true]])
-    expect(screen.getByRole('button', { name: /Chat A.*, Took part: Ann Lee, Bob Roy/ })).toBeInTheDocument()
-    expect(screen.queryByTestId('session-participants-b')).toBeNull()
+    rerender(<RelatedSessions sessions={shared} formatDate={formatDate} agentSlug="agent-a" presence={presence()} />)
+    // Nobody is in the session: everyone who wrote is away, as in the session's header. Other agents too.
+    expect(drawn('a')).toEqual([['Ann Lee', true], ['triage', true], ['Bob Roy', true]])
+    expect(screen.getByTestId('presence-row-session-a')).toHaveAccessibleName('Nobody is here. Took part: Ann Lee, Bob Roy, Support Triage. Show everyone')
+    expect(screen.queryByTestId('presence-row-session-b')).toBeNull()
   })
 
   it('draws who has the session open now first and in full color, once, whether or not they wrote', () => {
-    const here = new Map([['a', [bob, cy]], ['b', [cy]], ['not-on-this-page', [ann]]])
-    render(<RelatedSessions sessions={shared} formatDate={formatDate} agentSlug="agent-a" showParticipants peopleHereBySession={here} />)
+    render(<RelatedSessions sessions={shared} formatDate={formatDate} agentSlug="agent-a" presence={presence([['a', [bob, cy]], ['b', [cy]], ['not-on-this-page', [ann]]])} />)
     // Bob wrote and is here: drawn once, as here. Cy never wrote.
-    expect(drawn('a')).toEqual([['Bob Roy', false], ['Cy Park', false], ['Ann Lee', true]])
-    expect(screen.getByTestId('session-participants-a')).toHaveAttribute('title', 'Here now: Bob Roy, Cy Park. Took part: Ann Lee')
+    expect(drawn('a')).toEqual([['Bob Roy', false], ['Cy Park', false], ['triage', true], ['Ann Lee', true]])
+    expect(screen.getByTestId('presence-row-session-a')).toHaveAccessibleName('Here now: Bob Roy, Cy Park. Took part: Ann Lee, Support Triage. Show everyone')
     // A session nobody wrote in still shows who is in it.
     expect(drawn('b')).toEqual([['Cy Park', false]])
-    expect(screen.getByRole('button', { name: /Chat B.*, Here now: Cy Park/ })).toBeInTheDocument()
   })
 
-  it('draws nobody as here when faces are not asked for', () => {
-    render(<RelatedSessions sessions={shared} formatDate={formatDate} agentSlug="agent-a" peopleHereBySession={new Map([['a', [cy]]])} />)
-    expect(screen.queryByTestId('session-participants-a')).toBeNull()
+  it('opens the list from the faces without opening the session, and asks the server nothing per row', async () => {
+    navigate.mockClear()
+    render(<RelatedSessions sessions={shared} formatDate={formatDate} agentSlug="agent-a" presence={presence([['a', [cy]]])} />)
+    await userEvent.click(screen.getByTestId('presence-row-session-a'))
+    const list = screen.getByTestId('presence-row-session-a-list')
+    expect(within(list).getByRole('region', { name: 'Here now' })).toHaveTextContent('Cy Park')
+    expect(navigate).not.toHaveBeenCalled()
+    // The row itself still opens the session.
+    await userEvent.click(screen.getByText('Chat B'))
+    expect(navigate).toHaveBeenCalledWith({ to: '/agents/$slug/sessions/$sessionId', params: { slug: 'agent-a', sessionId: 'b' } })
+    expect(reads.session).toBe(0)
+    expect(reads.presence).toBe(0)
+  })
+
+  it('goes from the list to someone\'s last message in that session, and only there', async () => {
+    navigate.mockClear()
+    render(<RelatedSessions sessions={shared} formatDate={formatDate} agentSlug="agent-a" presence={presence()} />)
+    await userEvent.click(screen.getByTestId('presence-row-session-a'))
+    await userEvent.click(screen.getByTestId('presence-row-session-a-jump-user:u1'))
+    expect(navigate).toHaveBeenCalledTimes(1)
+    expect(navigate).toHaveBeenCalledWith({ to: '/agents/$slug/sessions/$sessionId', params: { slug: 'agent-a', sessionId: 'a' }, search: { message: 'm-ann' } })
   })
 })

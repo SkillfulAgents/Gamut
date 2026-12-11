@@ -1,7 +1,7 @@
 import { Close as PopoverClose } from '@radix-ui/react-popover'
 import { useNavigate } from '@tanstack/react-router'
 import { ArrowUpRight, UserPlus } from 'lucide-react'
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, type KeyboardEvent, type ReactNode, type SyntheticEvent } from 'react'
 import { formatCompactDistance } from '@renderer/components/connections/utils'
 import { useMinuteClock } from '@renderer/hooks/use-minute-clock'
 import { AgentFace } from '@renderer/components/agents/agent-face'
@@ -17,11 +17,12 @@ import { useAgentMemberAgents } from '@renderer/hooks/use-agent-member-agents'
 import { useAgentMembers } from '@renderer/hooks/use-agent-members'
 import { useAgentPresence } from '@renderer/hooks/use-presence'
 import { useSession } from '@renderer/hooks/use-sessions'
-import { presencePlaceKey, type PresencePlace } from '@shared/lib/presence/presence-schema'
-import type { ApiSessionAgentParticipant, ApiSessionParticipant } from '@shared/lib/types/api'
+import { presencePlaceKey, type PresencePlace, type PresentPerson } from '@shared/lib/presence/presence-schema'
+import { cn } from '@shared/lib/utils/cn'
+import type { ApiMessageSender, ApiSessionAgentParticipant, ApiSessionParticipant } from '@shared/lib/types/api'
 import {
   buildPresenceRoster, rosterEntryName, rosterRowEntries, rosterSentence,
-  type RosterEntry, type RosterGroup,
+  type PresenceRoster, type RosterEntry, type RosterGroup,
 } from '@renderer/lib/presence-roster'
 
 const NO_PEOPLE: never[] = []
@@ -57,8 +58,12 @@ function Group({ title, action, children }: { title: string; action?: ReactNode;
  * parameter the thread already lands on (a mention's click target), which
  * loads older pages of a long thread until the message is there.
  */
-function EntryRow({ entry, place }: { entry: RosterEntry; place: PresencePlace['kind'] }) {
-  const navigate = useNavigate()
+function EntryRow({ entry, place, testId, onJump }: {
+  entry: RosterEntry
+  place: PresencePlace['kind']
+  testId: string
+  onJump: (messageId: string) => void
+}) {
   const kind = FACE_KIND[entry.group]
   const name = rosterEntryName(entry)
   const wrote = entry.lastWrote ? `Last wrote ${formatCompactDistance(new Date(entry.lastWrote.at))}` : null
@@ -92,11 +97,8 @@ function EntryRow({ entry, place }: { entry: RosterEntry; place: PresencePlace['
               className="group/entry flex w-full items-center gap-2 rounded-item px-2 py-1.5 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
               title="Go to their last message"
               aria-label={`${name}. ${wrote}. Go to their last message`}
-              data-testid={`presence-row-session-jump-${entry.key}`}
-              // Replaces the entry: the thread drops the target again once it has
-              // landed (also a replace), so a pushed entry would leave a Back step
-              // that goes nowhere.
-              onClick={() => void navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, message: messageId }), replace: true })}
+              data-testid={`${testId}-jump-${entry.key}`}
+              onClick={() => onJump(messageId)}
             >
               {body}
             </button>
@@ -107,92 +109,165 @@ function EntryRow({ entry, place }: { entry: RosterEntry; place: PresencePlace['
   )
 }
 
+interface PresenceListProps {
+  roster: PresenceRoster
+  place: PresencePlace['kind']
+  testId: string
+  onJump: (messageId: string) => void
+  /** The Invite button, for someone who may share the agent. */
+  invite: ReactNode
+}
+
+/** The list behind the faces: Here now, Took part, Has access. Each group shows only with someone in it, except Has access when it offers Invite. */
+function PresenceList({ roster, place, testId, onJump, invite }: PresenceListProps) {
+  const rows = (entries: RosterEntry[]) => entries.map(entry => <EntryRow key={entry.key} entry={entry} place={place} testId={testId} onJump={onJump} />)
+  return (
+    <div className="max-h-[420px] overflow-y-auto">
+      {roster.here.length > 0 && <Group title="Here now">{rows(roster.here)}</Group>}
+      {roster.tookPart.length > 0 && <Group title="Took part">{rows(roster.tookPart)}</Group>}
+      {(roster.hasAccess.length > 0 || invite) && <Group title="Has access" action={invite}>{rows(roster.hasAccess)}</Group>}
+    </div>
+  )
+}
+
 /**
- * A header's row of faces for one place of an agent, and the list it opens
- * (Here now, Took part, Has access). `wrote` is who took part: a session's
- * message authors, and nobody for a dashboard, which has none.
+ * A session's list, with "Last wrote 5m ago" kept moving. The list mounts
+ * only while it is open, so a page of rows that are closed (agent home)
+ * does not re-render every minute, and a dashboard's list, which has no such
+ * line, never ticks.
  */
-function PresenceRow({ agentSlug, agentName, place, wrote, testId }: {
+function TickingPresenceList(props: PresenceListProps) {
+  useMinuteClock()
+  return <PresenceList {...props} />
+}
+
+/** How big the row is: `md` in a page header, `sm` on a row of a list (agent home's sessions). */
+export type PresenceRowSize = 'md' | 'sm'
+
+const SIZES: Record<PresenceRowSize, { stack: 'md' | 'sm'; maxFaces: number; trigger: string }> = {
+  md: { stack: 'md', maxFaces: 5, trigger: 'px-1' },
+  sm: { stack: 'sm', maxFaces: 4, trigger: 'h-6 px-0.5' },
+}
+
+/**
+ * The row stands inside things that react to a click or a key: agent home's
+ * session row opens the session on either. A click on the faces, or anywhere
+ * in the list (which React bubbles through its portal to here), belongs to
+ * the row alone. Only Enter and Space are stopped among keys: Escape has to
+ * reach the popover's own listener to close it.
+ */
+const keepToTheRow = {
+  onClick: (event: SyntheticEvent) => event.stopPropagation(),
+  onContextMenu: (event: SyntheticEvent) => event.stopPropagation(),
+  onKeyDown: (event: KeyboardEvent) => {
+    if (event.key === 'Enter' || event.key === ' ') event.stopPropagation()
+  },
+}
+
+/**
+ * A row of faces for one place of an agent (a session or a dashboard), and
+ * the list it opens (Here now, Took part, Has access). The one component
+ * behind a session's header, a dashboard's header and agent home's session
+ * rows, at `md` or `sm`: the same faces rule (here first in full color, took
+ * part faded) and the same list at both sizes.
+ *
+ * The caller hands in who is here and who took part, so a list of rows asks
+ * the server nothing per row. The members behind "Has access" are read here,
+ * from the agent's one cached roster that every row shares.
+ */
+export function PresenceRow({ agentSlug, agentName, place, here, wrote, size, onItsOwnPage, testId, className }: {
   agentSlug: string
   agentName: string
   place: PresencePlace
+  /** Who has this place open now, without regard to the viewer (see `onItsOwnPage`). */
+  here: readonly ApiMessageSender[]
+  /** Who took part: a session's message authors, and nobody for a dashboard, which has none. */
   wrote: { people: readonly ApiSessionParticipant[]; agents: readonly ApiSessionAgentParticipant[] }
-  /** `presence-row-session` or `presence-row-dashboard`: both can be asked for by name in tests. */
+  size: PresenceRowSize
+  /**
+   * The row is on the place's own page (its header). There the viewer is here
+   * by looking at it, so they head the list even before their own report has
+   * come back, and are left out of the faces, which they know they are among;
+   * and a jump to a message stays on the page. Elsewhere (agent home) the
+   * viewer is drawn like anyone else, here only when another tab of theirs
+   * is, and a jump opens the session.
+   */
+  onItsOwnPage: boolean
+  /** `presence-row-session`, `presence-row-dashboard`, or with a session id on agent home: tests ask for each by name. */
   testId: string
+  className?: string
 }) {
+  const navigate = useNavigate()
   const { isAdmin, canAdminAgent, user } = useUser()
   const { data: members } = useAgentMembers(agentSlug)
   const memberAgents = useAgentMemberAgents(agentSlug)
-  const { data: presence } = useAgentPresence(agentSlug)
 
-  const placeKey = presencePlaceKey(place)
-  const here = (presence ?? NO_PEOPLE).filter(person => presencePlaceKey(person.place) === placeKey)
   const roster = buildPresenceRoster({
     selfId: user?.id ?? null,
-    // The viewer is here by looking at this: their own report need not have come back yet.
-    here: user ? [{ id: user.id, name: user.name, email: user.email, image: getUserImage(user), avatarColor: personColorOf(user.avatarColor) }, ...here] : here,
+    here: user && onItsOwnPage ? [{ id: user.id, name: user.name, email: user.email, image: getUserImage(user), avatarColor: personColorOf(user.avatarColor) }, ...here] : here,
     participants: wrote.people,
     agentParticipants: wrote.agents,
     members: members ?? NO_PEOPLE,
     memberAgents,
   })
-  const row = rosterRowEntries(roster)
-  // Nobody but the viewer is here or has written here: there is no one to show.
+  const withViewer = !onItsOwnPage
+  const row = rosterRowEntries(roster, { withViewer })
+  // Nobody to show: on its own page, nobody but the viewer.
   if (row.length === 0) return null
   const groupOf = new Map(row.map(entry => [entry.key, entry.group]))
   const canInvite = isAdmin || canAdminAgent(agentSlug)
+  const sized = SIZES[size]
+
+  const onJump = (messageId: string) => {
+    if (onItsOwnPage) {
+      // Replaces the entry: the thread drops the target again once it has
+      // landed (also a replace), so a pushed entry would leave a Back step
+      // that goes nowhere.
+      void navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, message: messageId }), replace: true })
+    } else if (place.kind === 'session') {
+      // From another page: a step of its own, so Back returns there.
+      void navigate({ to: '/agents/$slug/sessions/$sessionId', params: { slug: agentSlug, sessionId: place.sessionId }, search: { message: messageId } })
+    }
+  }
+  const invite = canInvite && (
+    <AgentSharePopover
+      agentSlug={agentSlug}
+      agentName={agentName}
+      trigger={(
+        <Button type="button" size="xs" variant="outline" className="h-6 px-2 text-[11px] [&_svg]:size-3" data-testid={`${testId}-invite`}>
+          <UserPlus aria-hidden="true" />
+          Invite
+        </Button>
+      )}
+    />
+  )
+  const listProps: PresenceListProps = { roster, place: place.kind, testId, onJump, invite }
 
   return (
-    <MemberRosterPopover
-      users={NO_PEOPLE}
-      variant="page"
-      label={rosterSentence(roster)}
-      rosterLabel={`People in this ${place.kind === 'dashboard' ? 'dashboard' : 'session'}`}
-      className="px-1"
-      contentClassName="w-[320px]"
-      testIds={{ trigger: testId, count: `${testId}-count`, list: `${testId}-list` }}
-      trigger={(
-        <UserAvatarStack
-          users={row.flatMap(entry => entry.type === 'person' ? [entry.person] : [])}
-          agents={row.flatMap(entry => entry.type === 'agent' ? [entry.agent] : [])}
-          maxFaces={5}
-          size="md"
-          kindOf={face => FACE_KIND[groupOf.get('userId' in face ? `user:${face.userId}` : `agent:${face.agentSlug}`) ?? 'tookPart']}
-          overflowClassName="bg-[color-mix(in_srgb,hsl(var(--foreground))_10%,hsl(var(--background)))] text-foreground"
-          overflowTestId={`${testId}-count`}
-        />
-      )}
-    >
-      <div className="max-h-[420px] overflow-y-auto">
-        <Group title="Here now">
-          {roster.here.map(entry => <EntryRow key={entry.key} entry={entry} place={place.kind} />)}
-        </Group>
-        {roster.tookPart.length > 0 && (
-          <Group title="Took part">
-            {roster.tookPart.map(entry => <EntryRow key={entry.key} entry={entry} place={place.kind} />)}
-          </Group>
+    <span className={cn('inline-flex shrink-0', className)} {...keepToTheRow}>
+      <MemberRosterPopover
+        users={NO_PEOPLE}
+        variant="page"
+        label={rosterSentence(roster, { withViewer })}
+        rosterLabel={`People in this ${place.kind}`}
+        className={sized.trigger}
+        contentClassName="w-[320px]"
+        testIds={{ trigger: testId, count: `${testId}-count`, list: `${testId}-list` }}
+        trigger={(
+          <UserAvatarStack
+            users={row.flatMap(entry => entry.type === 'person' ? [entry.person] : [])}
+            agents={row.flatMap(entry => entry.type === 'agent' ? [entry.agent] : [])}
+            maxFaces={sized.maxFaces}
+            size={sized.stack}
+            kindOf={face => FACE_KIND[groupOf.get('userId' in face ? `user:${face.userId}` : `agent:${face.agentSlug}`) ?? 'tookPart']}
+            overflowClassName="bg-[color-mix(in_srgb,hsl(var(--foreground))_10%,hsl(var(--background)))] text-foreground"
+            overflowTestId={`${testId}-count`}
+          />
         )}
-        {(roster.hasAccess.length > 0 || canInvite) && (
-          <Group
-            title="Has access"
-            action={canInvite && (
-              <AgentSharePopover
-                agentSlug={agentSlug}
-                agentName={agentName}
-                trigger={(
-                  <Button type="button" size="xs" variant="outline" className="h-6 px-2 text-[11px] [&_svg]:size-3" data-testid={`${testId}-invite`}>
-                    <UserPlus aria-hidden="true" />
-                    Invite
-                  </Button>
-                )}
-              />
-            )}
-          >
-            {roster.hasAccess.map(entry => <EntryRow key={entry.key} entry={entry} place={place.kind} />)}
-          </Group>
-        )}
-      </div>
-    </MemberRosterPopover>
+      >
+        {place.kind === 'session' ? <TickingPresenceList {...listProps} /> : <PresenceList {...listProps} />}
+      </MemberRosterPopover>
+    </span>
   )
 }
 
@@ -202,6 +277,13 @@ function useIsShared(agentSlug: string): boolean {
   return isAuthMode && agentMemberCount(agentSlug) > 1
 }
 
+/** Who has this place of the agent open now, from the agent's presence. */
+function usePeopleHereAt(agentSlug: string, place: PresencePlace): PresentPerson[] {
+  const { data: presence } = useAgentPresence(agentSlug)
+  const placeKey = presencePlaceKey(place)
+  return (presence ?? NO_PEOPLE).filter(person => presencePlaceKey(person.place) === placeKey)
+}
+
 /**
  * The session header's row of faces: who is in this session now and who took
  * part in it, people and other agents. It shows only for an agent more than
@@ -209,10 +291,9 @@ function useIsShared(agentSlug: string): boolean {
  * The session's own agent is never in it: its state already shows by the
  * composer.
  *
- * This is only the gate, as DashboardPresenceRow is. Everything that fetches or
- * ticks is in what it mounts, so a header that can never show the row
- * (desktop, an unshared agent) asks the server nothing and does not re-render
- * every minute.
+ * This is only the gate, as DashboardPresenceRow is. Everything that fetches
+ * is in what it mounts, so a header that can never show the row (desktop, an
+ * unshared agent) asks the server nothing.
  */
 export function SessionPresenceRow({ agentSlug, agentName, sessionId }: {
   agentSlug: string
@@ -230,15 +311,12 @@ function SharedSessionPresenceRow({ agentSlug, agentName, sessionId }: {
 }) {
   // The header already reads the session; this is the same cache entry.
   const { data: session } = useSession(sessionId, agentSlug)
-  // "Last wrote 5m ago" keeps moving while the list is open. Here and not in
-  // PresenceRow: a dashboard's list has no such line, so its header has no
-  // reason to re-render every minute.
-  useMinuteClock()
   const place = useMemo((): PresencePlace => ({ kind: 'session', sessionId }), [sessionId])
+  const here = usePeopleHereAt(agentSlug, place)
   if (!session) return null
   return (
     <PresenceRow
-      agentSlug={agentSlug} agentName={agentName} place={place} testId="presence-row-session"
+      agentSlug={agentSlug} agentName={agentName} place={place} here={here} size="md" onItsOwnPage testId="presence-row-session"
       wrote={{ people: session.participants ?? NO_PEOPLE, agents: session.agentParticipants ?? NO_PEOPLE }}
     />
   )
@@ -256,7 +334,16 @@ export function DashboardPresenceRow({ agentSlug, agentName, dashboardSlug }: {
   agentName: string
   dashboardSlug: string
 }) {
-  const place = useMemo((): PresencePlace => ({ kind: 'dashboard', dashboardSlug }), [dashboardSlug])
   if (!useIsShared(agentSlug)) return null
-  return <PresenceRow agentSlug={agentSlug} agentName={agentName} place={place} wrote={NOBODY_WROTE} testId="presence-row-dashboard" />
+  return <SharedDashboardPresenceRow agentSlug={agentSlug} agentName={agentName} dashboardSlug={dashboardSlug} />
+}
+
+function SharedDashboardPresenceRow({ agentSlug, agentName, dashboardSlug }: {
+  agentSlug: string
+  agentName: string
+  dashboardSlug: string
+}) {
+  const place = useMemo((): PresencePlace => ({ kind: 'dashboard', dashboardSlug }), [dashboardSlug])
+  const here = usePeopleHereAt(agentSlug, place)
+  return <PresenceRow agentSlug={agentSlug} agentName={agentName} place={place} here={here} size="md" onItsOwnPage wrote={NOBODY_WROTE} testId="presence-row-dashboard" />
 }

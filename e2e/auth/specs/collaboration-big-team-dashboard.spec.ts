@@ -44,11 +44,11 @@ test('a session a big team wrote in keeps four circles on the agent\'s home, wit
     const [ada, ben, cleo, , , , gus, , , jun] = writers
     const [, lia] = team.readers
     await page.goto(`/agents/${slug}`)
-    const rowFaces = page.getByTestId(`session-participants-${team.sessionId}`)
+    const rowFaces = page.getByTestId(`presence-row-session-${team.sessionId}`)
 
     // Nobody has the session open. Four circles: three faces and "+7" for the
     // rest of the ten who wrote. The words name three and count the rest.
-    await expect(rowFaces).toHaveAttribute('title', `Took part: ${names([ada, ben, cleo]).join(', ')} and 7 more`, { timeout: 20_000 })
+    await expect(rowFaces).toHaveAccessibleName(`Nobody is here. Took part: ${names([ada, ben, cleo]).join(', ')} and 7 more. Show everyone`, { timeout: 20_000 })
     // Nobody is in it, so everyone is away.
     expect(await stackFaces(rowFaces)).toEqual(faded([ada, ben, cleo]))
     await expect(countCircle(rowFaces)).toHaveText('+7')
@@ -57,7 +57,7 @@ test('a session a big team wrote in keeps four circles on the agent\'s home, wit
     // Three people open it, with no reload of this page. They take the three
     // faces. Lia never wrote, so the row now stands for eleven people.
     for (const person of [jun, gus, lia]) await reportHere(team, person, { kind: 'session', sessionId: team.sessionId })
-    await expect(rowFaces).toHaveAttribute('title', `Here now: ${names([jun, gus, lia]).join(', ')}. Took part: ${names([ada, ben, cleo]).join(', ')} and 5 more`, { timeout: 15_000 })
+    await expect(rowFaces).toHaveAccessibleName(`Here now: ${names([jun, gus, lia]).join(', ')}. Took part: ${names([ada, ben, cleo]).join(', ')} and 5 more. Show everyone`, { timeout: 15_000 })
     expect(await stackFaces(rowFaces)).toEqual(inFullColor([jun, gus, lia]))
     await expect(countCircle(rowFaces)).toHaveText('+8')
 

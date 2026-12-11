@@ -95,11 +95,17 @@ export function buildPresenceRoster({ selfId, here, participants, agentParticipa
 }
 
 /**
- * The faces of the row: who is here, then who took part. Never the viewer,
- * who knows they are there.
+ * Whether the row draws the viewer. On the place's own page it does not: they
+ * know they are there. Elsewhere (agent home's session rows) it does, like
+ * anyone else: they are here only when another tab of theirs is.
  */
-export function rosterRowEntries(roster: PresenceRoster): RosterEntry[] {
-  return [...roster.here, ...roster.tookPart].filter(entry => !(entry.type === 'person' && entry.isSelf))
+export interface RosterViewer {
+  withViewer: boolean
+}
+
+/** The faces of the row: who is here, then who took part. */
+export function rosterRowEntries(roster: PresenceRoster, { withViewer }: RosterViewer = { withViewer: false }): RosterEntry[] {
+  return [...roster.here, ...roster.tookPart].filter(entry => withViewer || !(entry.type === 'person' && entry.isSelf))
 }
 
 /** How many people a group names before it counts the rest. */
@@ -118,23 +124,15 @@ export function nameAFewAndCountTheRest(names: readonly string[]): string {
 }
 
 /**
- * A row of faces with no list behind it, in words: "Here now: Sam Rivera.
- * Took part: Priya Shah", with only the parts that have someone. Each part
- * counts its own rest.
+ * The row in words, for a screen reader: the faces themselves are decoration.
+ * Each group counts its own rest. With nobody here it says so: "nobody else"
+ * where the viewer is (their own page), "nobody" where they are not.
  */
-export function hereAndTookPartInWords(here: readonly string[], tookPart: readonly string[]): string {
-  return [
-    here.length ? `Here now: ${nameAFewAndCountTheRest(here)}` : '',
-    tookPart.length ? `Took part: ${nameAFewAndCountTheRest(tookPart)}` : '',
-  ].filter(Boolean).join('. ')
-}
-
-/** The row in words, for a screen reader: the faces themselves are decoration. Each group counts its own rest. */
-export function rosterSentence(roster: PresenceRoster): string {
-  const names = (group: RosterGroup) => rosterRowEntries(roster).filter(entry => entry.group === group).map(rosterEntryName)
+export function rosterSentence(roster: PresenceRoster, viewer: RosterViewer = { withViewer: false }): string {
+  const names = (group: RosterGroup) => rosterRowEntries(roster, viewer).filter(entry => entry.group === group).map(rosterEntryName)
   const here = names('here')
   const tookPart = names('tookPart')
-  const parts = [here.length ? `Here now: ${nameAFewAndCountTheRest(here)}` : 'Nobody else is here']
+  const parts = [here.length ? `Here now: ${nameAFewAndCountTheRest(here)}` : viewer.withViewer ? 'Nobody is here' : 'Nobody else is here']
   if (tookPart.length) parts.push(`Took part: ${nameAFewAndCountTheRest(tookPart)}`)
   return `${parts.join('. ')}. Show everyone`
 }

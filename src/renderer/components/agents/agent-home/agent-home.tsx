@@ -346,8 +346,7 @@ export function AgentHome({ agent, onSessionCreated }: AgentHomeProps) {
                         showHeader={false}
                         searchQuery={sessionSearch}
                         sortOrder={sessionSort}
-                        showParticipants={showSessionParticipants}
-                        peopleHereBySession={peopleHereBySession}
+                        presence={showSessionParticipants ? { agentName: agent.name, peopleHereBySession } : undefined}
                         // A search looks through every session, a page at a time.
                         pageSize={allSessions || sessionSearch ? ALL_SESSIONS_PAGE : RECENT_SESSIONS}
                         limit={allSessions || sessionSearch ? undefined : RECENT_SESSIONS}

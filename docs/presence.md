@@ -8,9 +8,9 @@ Auth mode only, and only for an agent a second person can open (the rule the mem
 
 | Surface | What it shows | Reads |
 |---|---|---|
-| A session's header (`SessionPresenceRow`, `presence-row.tsx`) | Who is in the session now, who took part, and a list of everyone | Presence, the session, the members |
+| A session's header (`SessionPresenceRow`; the row is `PresenceRow` in `presence-row.tsx`) | Who is in the session now, who took part, and a list of everyone | Presence, the session, the members |
 | A dashboard's header (`DashboardPresenceRow`) | Who has the dashboard open now, and a list with who has access | Presence, the members |
-| The session rows on an agent's home (`RelatedSessions`) | Who is in each session now, then who wrote in it | Presence, once for the whole list (`usePeopleHereBySession`) |
+| The session rows on an agent's home (`RelatedSessions`, the same `PresenceRow` at `sm`) | Who is in each session now, then who wrote in it | Presence, once for the whole list (`usePeopleHereBySession`) |
 
 Nothing else shows presence. The sidebar does not: an agent's member faces there and on its home say who has access, and its session and dashboard rows carry no faces.
 

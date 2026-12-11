@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentMember } from '@shared/lib/agent-members-schema'
 import type { MemberAgent } from '@shared/lib/types/agent-sharing'
-import { buildPresenceRoster, hereAndTookPartInWords, nameAFewAndCountTheRest, rosterEntryName, rosterRowEntries, rosterSentence } from './presence-roster'
+import { buildPresenceRoster, nameAFewAndCountTheRest, rosterEntryName, rosterRowEntries, rosterSentence } from './presence-roster'
 
 const profile = (id: string, name: string) => ({ id, name, email: `${id}@example.test`, image: null, avatarColor: 'tonal-blue' as const })
 const member = (id: string, name: string, role: AgentMember['role'], invited?: true): AgentMember => ({ ...profile(id, name), role, ...(invited ? { invited } : {}) })
@@ -63,6 +63,11 @@ describe('buildPresenceRoster', () => {
 
   it('says the row in words', () => {
     expect(rosterSentence(roster)).toBe('Nobody else is here. Took part: Sam Rivera, Former Member, Support Triage. Show everyone')
+  })
+
+  it('draws and names the viewer like anyone else where asked: a row away from the place', () => {
+    expect(rosterRowEntries(roster, { withViewer: true }).map(rosterEntryName)).toEqual(['Maya Chen', 'Sam Rivera', 'Former Member', 'Support Triage'])
+    expect(rosterSentence(roster, { withViewer: true })).toBe('Nobody is here. Took part: Maya Chen, Sam Rivera, Former Member and 1 more. Show everyone')
   })
 
   it('names three of a big team and counts the rest', () => {
@@ -150,18 +155,5 @@ describe('nameAFewAndCountTheRest', () => {
     { names: ['Ada', 'Ben', 'Cleo', 'Dev', 'Eli', 'Fay', 'Gus'], said: 'Ada, Ben, Cleo and 4 more' },
   ])('says $names.length as "$said"', ({ names, said }) => {
     expect(nameAFewAndCountTheRest(names)).toBe(said)
-  })
-})
-
-describe('hereAndTookPartInWords', () => {
-  it.each([
-    { here: ['Sam'], tookPart: ['Priya'], said: 'Here now: Sam. Took part: Priya' },
-    { here: ['Sam'], tookPart: [], said: 'Here now: Sam' },
-    { here: [], tookPart: ['Priya', 'Maya'], said: 'Took part: Priya, Maya' },
-    // Each part counts its own rest.
-    { here: ['Ada', 'Ben', 'Cleo', 'Dev'], tookPart: ['Eli', 'Fay', 'Gus', 'Hana', 'Ida'], said: 'Here now: Ada, Ben, Cleo and 1 more. Took part: Eli, Fay, Gus and 2 more' },
-    { here: [], tookPart: [], said: '' },
-  ])('says "$said"', ({ here, tookPart, said }) => {
-    expect(hereAndTookPartInWords(here, tookPart)).toBe(said)
   })
 })

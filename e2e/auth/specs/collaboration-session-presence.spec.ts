@@ -250,8 +250,8 @@ test('agent home\'s session rows and a dashboard\'s header show who is where, an
 
     // The agent's home. Its row for the session: the member wrote and is away.
     await page.goto(`/agents/${slug}`)
-    const rowFaces = page.getByTestId(`session-participants-${sessionId}`)
-    await expect(rowFaces).toHaveAttribute('title', 'Took part: Mark Member', { timeout: 20_000 })
+    const rowFaces = page.getByTestId(`presence-row-session-${sessionId}`)
+    await expect(rowFaces).toHaveAccessibleName('Nobody is here. Took part: Mark Member. Show everyone', { timeout: 20_000 })
     expect(await stackFaces(rowFaces)).toEqual([{ name: 'Mark Member', faded: true }])
     // One read for the whole list. The agent's home is not a place, so the page reports nothing.
     await expect.poll(() => asked.reads).toBe(1)
@@ -283,17 +283,17 @@ test('agent home\'s session rows and a dashboard\'s header show who is where, an
     // The member opens the session: the owner's row shows him here, with no reload.
     const memberPage = await member.context.newPage()
     await memberPage.goto(`/agents/${slug}/sessions/${sessionId}`)
-    await expect(rowFaces).toHaveAttribute('title', 'Here now: Mark Member', { timeout: 15_000 })
+    await expect(rowFaces).toHaveAccessibleName('Here now: Mark Member. Show everyone', { timeout: 15_000 })
     expect(await stackFaces(rowFaces)).toEqual([{ name: 'Mark Member', faded: false }])
     // The viewer opens it too. She never wrote, and is drawn as here after him.
     const viewerPage = await viewer.context.newPage()
     await viewerPage.goto(`/agents/${slug}/sessions/${sessionId}`)
-    await expect(rowFaces).toHaveAttribute('title', 'Here now: Mark Member, Vera Viewer', { timeout: 15_000 })
+    await expect(rowFaces).toHaveAccessibleName('Here now: Mark Member, Vera Viewer. Show everyone', { timeout: 15_000 })
     // The viewer of a row is drawn like anyone else: in a second tab on the
     // agent's home, the member sees himself here, by name.
     const memberHome = await member.context.newPage()
     await memberHome.goto(`/agents/${slug}`)
-    await expect(memberHome.getByTestId(`session-participants-${sessionId}`)).toHaveAttribute('title', 'Here now: Mark Member, Vera Viewer', { timeout: 15_000 })
+    await expect(memberHome.getByTestId(`presence-row-session-${sessionId}`)).toHaveAccessibleName('Here now: Mark Member, Vera Viewer. Show everyone', { timeout: 15_000 })
     await memberHome.close()
     // None of it reaches the sidebar or the member faces, and the owner's page still reports nothing.
     await expectSidebarAsItWas()
@@ -304,7 +304,7 @@ test('agent home\'s session rows and a dashboard\'s header show who is where, an
 
     // The viewer moves to the dashboard: she is no longer in the session.
     await viewerPage.goto(`/agents/${slug}/dashboards/revenue`)
-    await expect(rowFaces).toHaveAttribute('title', 'Here now: Mark Member', { timeout: 15_000 })
+    await expect(rowFaces).toHaveAccessibleName('Here now: Mark Member. Show everyone', { timeout: 15_000 })
     await expectSidebarAsItWas()
 
     // The dashboard's own header, for the owner once they open it.
@@ -324,7 +324,7 @@ test('agent home\'s session rows and a dashboard\'s header show who is where, an
     await viewerPage.close({ runBeforeUnload: true })
     await expect(header).toHaveCount(0, { timeout: 15_000 })
     await page.goto(`/agents/${slug}`)
-    await expect(rowFaces).toHaveAttribute('title', 'Took part: Mark Member', { timeout: 15_000 })
+    await expect(rowFaces).toHaveAccessibleName('Nobody is here. Took part: Mark Member. Show everyone', { timeout: 15_000 })
   } finally {
     await team.close()
   }
