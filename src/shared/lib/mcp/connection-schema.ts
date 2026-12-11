@@ -7,6 +7,8 @@ export const mcpRefreshResponseSchema = z.object({
   expires_in: z.number().optional(),
 })
 
+export const integrationMcpToolsSchema = z.array(z.object({ name: z.string(), description: z.string().optional(), inputSchema: z.record(z.string(), z.unknown()).optional() }))
+
 const cachedToolSchema = z.object({
   name: z.string(),
   description: z.string().optional().catch(undefined),
