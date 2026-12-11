@@ -52,6 +52,7 @@ import {
   type AgentCapabilitySettings,
   type CapabilityPolicy,
 } from './capability-policy-schema'
+import { limitUsdSchema, SPEND_WINDOW_IDS, type AgentBudgetLimits, type SpendWindow } from './agent-budget-schema'
 
 export type { AgentCapabilitySettings, CapabilityPolicy } from './capability-policy-schema'
 
@@ -386,6 +387,12 @@ export interface AppSettings {
    * preferences, and must not be able to loosen its own policy.
    */
   agentCapabilityOverrides?: Record<string, AgentCapabilityOverride>
+  /**
+   * Per-agent spend limits keyed by agent slug, set by the agent's owners or
+   * an admin. Host-side for the same reason as the launch policies: the agent
+   * must not be able to lift its own limit.
+   */
+  agentBudgetLimits?: Record<string, AgentBudgetLimits>
   /**
    * Guidance appended to every agent's system prompt (its "Global Guidance"
    * section). Admin-edited; readable by every signed-in user.
@@ -768,6 +775,23 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
           const parsed = capabilityPolicySchema.safeParse(value)
           if (parsed.success) entry[key] = parsed.data
           else console.warn(`Invalid agentCapabilityOverrides.${slug}.${key} in settings; using the global policy:`, value)
+        }
+        if (Object.keys(entry).length > 0) out[slug] = entry
+      }
+      return out
+    })(),
+    // Per window, like the overrides above: one bad value must not lift the agent's other limits.
+    agentBudgetLimits: (() => {
+      if (loaded.agentBudgetLimits === undefined) return undefined
+      const out: Record<string, AgentBudgetLimits> = {}
+      for (const [slug, raw] of Object.entries(loaded.agentBudgetLimits ?? {})) {
+        const entry: AgentBudgetLimits = {}
+        for (const window of SPEND_WINDOW_IDS) {
+          const value: unknown = typeof raw === 'object' && raw !== null ? Reflect.get(raw, window) : undefined
+          if (value === undefined) continue
+          const parsed = limitUsdSchema.safeParse(value)
+          if (parsed.success) entry[window] = parsed.data
+          else console.warn(`Invalid agentBudgetLimits.${slug}.${window} in settings; ignoring it:`, value)
         }
         if (Object.keys(entry).length > 0) out[slug] = entry
       }
@@ -1266,6 +1290,30 @@ export async function clearAgentCapabilityOverride(agentSlug: string): Promise<v
     const overrides = { ...draft.agentCapabilityOverrides }
     delete overrides[agentSlug]
     draft.agentCapabilityOverrides = overrides
+  })
+}
+
+/** Set one window's spend limit on an agent, or remove it with null. */
+export async function updateAgentBudgetLimit(agentSlug: string, window: SpendWindow, limitUsd: number | null): Promise<AgentBudgetLimits> {
+  const { after } = await updateSettings((draft) => {
+    const all = { ...draft.agentBudgetLimits }
+    const entry: AgentBudgetLimits = { ...(Object.hasOwn(all, agentSlug) ? all[agentSlug] : {}) }
+    if (limitUsd === null) delete entry[window]
+    else entry[window] = limitUsd
+    if (Object.keys(entry).length > 0) all[agentSlug] = entry
+    else delete all[agentSlug]
+    draft.agentBudgetLimits = all
+  })
+  return after.agentBudgetLimits?.[agentSlug] ?? {}
+}
+
+/** Drop a deleted agent's spend limits so a new agent reusing the slug starts without them. */
+export async function clearAgentBudgetLimits(agentSlug: string): Promise<void> {
+  await updateSettings((draft) => {
+    if (!draft.agentBudgetLimits || !Object.hasOwn(draft.agentBudgetLimits, agentSlug)) return false
+    const all = { ...draft.agentBudgetLimits }
+    delete all[agentSlug]
+    draft.agentBudgetLimits = all
   })
 }
 

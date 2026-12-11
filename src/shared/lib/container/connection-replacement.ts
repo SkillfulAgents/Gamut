@@ -61,7 +61,8 @@ export async function finishConnectionReplacement(
       sessionId,
       content: buildConnectionReplacementMessage(change),
       uuid: randomUUID(),
-      options: { shouldQuery: true },
+      // Carries on the turn it interrupted, which the spend limits already admitted.
+      options: { shouldQuery: true, continuesAdmittedTurn: true },
     }),
   ))
   for (const result of deliveries) {

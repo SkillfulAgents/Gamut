@@ -123,7 +123,7 @@ describe('recoverFromUnexpectedDeath', () => {
     expect(deps.sendMessage).toHaveBeenCalledTimes(1)
     expect(deps.sendMessage.mock.calls[0][0]).toBe('sess-1')
     expect(deps.sendMessage.mock.calls[0][1]).toBe(TEST_RESUME_PROMPT)
-    expect(deps.sendMessage.mock.calls[0][3]).toEqual({ shouldQuery: true })
+    expect(deps.sendMessage.mock.calls[0][3]).toEqual({ shouldQuery: true, continuesAdmittedTurn: true })
     expect(deps.markRecovered).toHaveBeenCalledWith(['sess-1'])
     expect(deps.settleRecoveringSessions).not.toHaveBeenCalled()
     expect(deps.syncAgentStatus).not.toHaveBeenCalled()
@@ -155,7 +155,7 @@ describe('recoverFromUnexpectedDeath', () => {
       'sess-1',
       TEST_RESUME_PROMPT,
       expect.any(String),
-      { shouldQuery: true },
+      { shouldQuery: true, continuesAdmittedTurn: true },
     )
     expect(deps.observeUnexpectedDeath).toHaveBeenCalledWith({
       lastFatalResult: 'oom_sigkill',
@@ -188,6 +188,7 @@ describe('recoverFromUnexpectedDeath', () => {
     expect(deps.sendMessage).toHaveBeenCalledTimes(1)
     expect(deps.sendMessage).toHaveBeenCalledWith('sess-1', 'keep going', TEST_MESSAGE_UUID, {
       shouldQuery: true,
+      continuesAdmittedTurn: true,
     })
   })
 
@@ -210,6 +211,7 @@ describe('recoverFromUnexpectedDeath', () => {
     expect(deps.markRecovered).toHaveBeenCalledWith(['sess-1'])
     expect(deps.sendMessage).toHaveBeenCalledWith('sess-1', 'keep going', TEST_MESSAGE_UUID, {
       shouldQuery: true,
+      continuesAdmittedTurn: true,
     })
     expect(deps.syncAgentStatus).toHaveBeenCalledTimes(1)
   })
@@ -415,7 +417,7 @@ describe('recoverFromUnexpectedDeath', () => {
       'sess-1',
       'keep going',
       TEST_MESSAGE_UUID,
-      { shouldQuery: true },
+      { shouldQuery: true, continuesAdmittedTurn: true },
     ])
     expect(deps.syncAgentStatus).not.toHaveBeenCalled()
   })
@@ -475,7 +477,7 @@ describe('recoverFromUnexpectedDeath', () => {
       'sess-1',
       '[SYSTEM] note',
       TEST_MESSAGE_UUID,
-      { shouldQuery: false },
+      { shouldQuery: false, continuesAdmittedTurn: true },
     ])
   })
 

@@ -37,6 +37,7 @@ import { getAgentWorkspaceDir } from '@shared/lib/config/data-dir'
 import { z } from 'zod'
 import { getAppPort } from '@shared/lib/proxy/host-url'
 import { getSettings } from '@shared/lib/config/settings'
+import { assertWithinBudget } from '@shared/lib/services/agent-spend-service'
 import type { AppSettings } from '@shared/lib/config/settings'
 import { resolveAgentCapabilities } from '@shared/lib/config/capability-policy-schema'
 import { activeLlmProviderFrom } from '@shared/lib/llm-provider'
@@ -1411,6 +1412,8 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       // and the global instructions all come from it. The session's later
       // messages each read their own (see sendMessage).
       const settings = await getSettings()
+      // A transcript-only create starts no turn, so the spend limits let it through.
+      if (options.initialShouldQuery !== false) await assertWithinBudget(settings, this.config.agentId)
       // Resolve stored selections (bare aliases or concrete ids) to the active
       // provider's concrete wire id before the container ever sees them.
       const selected = await resolveSelectionHierarchyFrom(settings, await storedSelection(options.model, options.llmProviderId, settings))
@@ -1655,6 +1658,11 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       settings = await getSettings()
     } catch (error) {
       throw new MessageNotAcceptedError('unavailable', error instanceof Error ? error.message : 'Settings unavailable', { cause: error })
+    }
+    // Before the provider binding is stored. An append starts no turn, and recovery
+    // carries on one already admitted; a queued follow-up is checked like any send.
+    if (options?.shouldQuery !== false && !options?.continuesAdmittedTurn) {
+      await assertWithinBudget(settings, this.config.agentId)
     }
     let llmRuntime: ConnectionRuntime | undefined
     const result: SendMessageResult = { llmDefault: Boolean(settings.llmDefault) }

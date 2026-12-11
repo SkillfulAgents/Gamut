@@ -126,6 +126,8 @@ vi.mock('@shared/lib/error-reporting', () => ({
 }))
 
 import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
+import { AgentSpendLimitError } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
+import { captureException } from '@shared/lib/error-reporting'
 import { taskScheduler } from './task-scheduler'
 
 const wakeExecutionAt = new Date('2026-06-26T17:00:00.000Z')
@@ -381,6 +383,17 @@ describe('TaskScheduler session wake (resume) branch', () => {
     await taskScheduler.triggerExecution()
 
     expect(mockMarkTaskFailed).toHaveBeenCalledWith('regular-task-1', expect.any(String))
+  })
+
+  it('a scheduled wake refused by the spend limit fails at once, with no retry hold and no crash report', async () => {
+    mockGetDueTasks.mockResolvedValue([createWakeTask()])
+    mockSendMessage.mockRejectedValue(new MessageNotAcceptedError('rejected', 'over budget', { cause: new AgentSpendLimitError('over budget') }))
+
+    await taskScheduler.triggerExecution()
+
+    expect(mockMarkTaskFailed).toHaveBeenCalledOnce()
+    expect(mockMarkTaskFailed).toHaveBeenCalledWith('wake-task-1', expect.stringContaining('over budget'))
+    expect(captureException).not.toHaveBeenCalled()
   })
 
   it('signals the resumed session once, and starts no other', async () => {

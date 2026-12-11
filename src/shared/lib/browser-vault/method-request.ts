@@ -2,8 +2,10 @@ import { randomUUID } from 'crypto'
 import { agents } from '@shared/lib/agent-actor'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { background } from '@shared/lib/background'
+import { spendLimitRefusal } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 import { db } from '@shared/lib/db'
 import { messageAuthor } from '@shared/lib/db/schema'
+import { deleteMessageAuthorBestEffort } from '@shared/lib/services/message-author'
 import { buildSignInMethodRequestMessage } from '@shared/lib/utils/sign-in-method-request'
 import { recordPasskeyFor } from './passkey-capture'
 import { getAccount, markSignInMethodAsked, type VaultAccount } from './vault-service'
@@ -45,6 +47,7 @@ export async function askForSignInMethod(input: Asking): Promise<boolean> {
   if (!(await markSignInMethodAsked(account.id, sessionId))) return false
   await recordPasskeyFor({ agentSlug, sessionId, account, asked: { request: true } })
   const delivery = await deliverRequest({ ...input, again: false })
+  if (!delivery) return false
   if (delivery.status === 'sent' && delivery.queued) background(askAgainAfterTurn(input), { name: 'browser-vault.ask-again-after-turn' })
   return true
 }
@@ -77,6 +80,11 @@ async function deliverRequest(input: Asking & { again: boolean }) {
     coalesce: true,
     // Every window draws it at once, the owner's too: no window sent it.
     echo: { content },
+  }).catch(async (error: unknown) => {
+    if (!spendLimitRefusal(error)) throw error
+    // Over its spend limit the agent starts no turn: the request never went, so it leaves no attribution behind.
+    if (isAuthMode() && account.ownerId) await deleteMessageAuthorBestEffort(agentSlug, sessionId, uuid)
+    return null
   })
 }
 

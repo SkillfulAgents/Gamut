@@ -1,4 +1,5 @@
 import { deliveryFailure } from '@shared/lib/agent-actor/delivery-errors'
+import { spendLimitRefusal } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 import { background } from '@shared/lib/background'
 import { PassTask, taskManager } from '@shared/lib/background-work'
 import { z } from 'zod'
@@ -225,11 +226,14 @@ export class IntegrationDeliveryQueue {
         return
       }
       if (handedOff) { await this.reconcile({ ...row, owner }, owner, error); return }
-      const terminal = permanent(error) || attempts >= MAX_ATTEMPTS
+      const refusal = spendLimitRefusal(error)
+      const terminal = !!refusal || permanent(error) || attempts >= MAX_ATTEMPTS
+      const envelope = refusal ? parseDeliveryEnvelope(row.envelope) : null
+      if (envelope && refusal) envelope.route.refusal = refusal.message
       await this.store.change(row.id, owner, { state: terminal ? 'failed' : 'pending',
         error: terminal ? 'Dispatch failed' : 'Dispatch will retry', noticeState: terminal ? 'pending' : 'none',
-        nextAttemptAt: terminal ? new Date() : this.retryAt(attempts) })
-      if (terminal) this.report(error, 'dispatch-exhausted', { ...row, attempts })
+        nextAttemptAt: terminal ? new Date() : this.retryAt(attempts), ...(envelope ? { envelope: JSON.stringify(envelope) } : {}) })
+      if (terminal && !refusal) this.report(error, 'dispatch-exhausted', { ...row, attempts })
     }
   }
   private async reconcile(row: DeliveryRecord, owner: string, error?: unknown) {

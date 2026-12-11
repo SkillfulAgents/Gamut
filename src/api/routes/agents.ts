@@ -314,7 +314,8 @@ import { RepoRelativePathSchema } from '@shared/lib/types/skillset-schema'
 import { transformMessages, type TransformedMessage, type TransformedItem } from '@shared/lib/utils/message-transform'
 import { subagentOwnEntries } from '@shared/lib/utils/fork-subagent-transcript'
 import { workflowRoutes } from './workflows'
-import { effectiveModelsFrom, getSettings, getTeamBrain, mutateSettings, VALID_SCRIPT_TYPES } from '@shared/lib/config/settings'
+import { effectiveModelsFrom, getSettings, getTeamBrain, mutateSettings, updateAgentBudgetLimit, VALID_SCRIPT_TYPES } from '@shared/lib/config/settings'
+import { agentBudgetLimitPatchSchema } from '@shared/lib/config/agent-budget-schema'
 import { readyTeamBrain } from '@shared/lib/config/team-brain-schema'
 import { getServerCapabilities } from '@shared/lib/facts/server-facts'
 import { endComputerUseSessions } from '@shared/lib/computer-use/executor'
@@ -1752,7 +1753,30 @@ agents.put('/:id/preferences', AgentAdmin(), async (c) => {
 agents.route('/:id/members', agentMembers)
 agents.route('/:id/member-agents', agentShares)
 
-agents.get('/:id/budget', AgentAdmin(), async (c) => c.json({ spend: await spendByWindow(getAgentId(c)) }))
+agents.get('/:id/budget', AgentAdmin(), async (c) => {
+  const slug = getAgentId(c)
+  return c.json({ spend: await spendByWindow(slug), limits: (await getSettings()).agentBudgetLimits?.[slug] ?? {} })
+})
+
+agents.put('/:id/budget',
+  AgentAdmin(),
+  bodyLimit({ maxSize: 1024 }),
+  zValidator('json', agentBudgetLimitPatchSchema),
+  async (c) => {
+    const slug = getAgentId(c)
+    const { window, limitUsd } = c.req.valid('json')
+    const limits = await updateAgentBudgetLimit(slug, window, limitUsd)
+    await logAuditEvent({
+      userId: getCurrentUserId(c),
+      object: 'policy',
+      objectId: slug,
+      action: 'updated',
+      details: { type: 'budget', window, limitUsd },
+    })
+    globalFeed.publish({ type: 'agent_budget_changed', agentSlug: slug })
+    return c.json({ limits })
+  },
+)
 
 // GET /api/agents/:id/access - List users with roles on this agent
 agents.get('/:id/access', AgentAdmin(), async (c) => {

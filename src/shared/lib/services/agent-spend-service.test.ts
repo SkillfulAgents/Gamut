@@ -17,9 +17,12 @@ let handle: TestDatabase
 vi.mock('../db', () => ({ get db() { return testDb } }))
 vi.mock('../notifications/global-feed', () => ({ globalFeed: { publish: vi.fn() } }))
 vi.mock('../config/settings', () => ({ getSettings: () => ({}), getModelCatalogSettings: () => ({}) }))
+const getAgent = vi.hoisted(() => vi.fn(async (slug: string) => ({ slug, name: 'Sales Ops' })))
+vi.mock('../agent-actor/agent-catalog', () => ({ agents: { get: getAgent } }))
 
-import { recordSessionSpend, spendByWindow } from './agent-spend-service'
+import { assertWithinBudget, recordSessionSpend, recordSessionSpendAround, spendByWindow } from './agent-spend-service'
 import { loadSessionUsageTotals } from './usage-service'
+import { spendLimitRefusal } from '../agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 import { globalFeed } from '../notifications/global-feed'
 
 stopForcingWorkspaceFilesAfterEachTest()
@@ -113,6 +116,16 @@ describe('recordSessionSpend', () => {
     expect(await ledgerSum()).toBeCloseTo(2 * (await menuCost('s1')), 9)
   })
 
+  it('counts a removal mid-turn exactly: unread spend before it stays, spend after it counts', async () => {
+    await record('s1', NOW)
+    request('s1', 10_000)
+    const beforeRemoval = await menuCost('s1')
+    await recordSessionSpendAround(store, 's1', () => menuUsage('s1'), async () => writeFileSync(path.join(workspace, 'transcripts/s1.jsonl'), ''), () => NOW + 1)
+    request('s1', 20_000)
+    await record('s1', NOW + 2)
+    expect(await ledgerSum()).toBeCloseTo(beforeRemoval + (await menuCost('s1')), 9)
+  })
+
   it('writes one session in order, and a failed read does not stop the next', async () => {
     const beforeTurn = await menuUsage('s1')
     let release: (() => void) | undefined
@@ -144,5 +157,53 @@ describe('recordSessionSpend', () => {
     const ids = (await testDb.select({ id: agentSpend.id }).from(agentSpend)).map((r) => r.id)
     expect(ids).toEqual(expect.arrayContaining(['b', 'c', 'd', 'e']))
     expect(ids).not.toContain('a')
+  })
+})
+
+describe('assertWithinBudget', () => {
+  beforeEach(async () => {
+    handle = await createTestDatabase()
+    testDb = handle.db
+    await seedAgents(testDb, 'sales')
+    // Spent in the last day $5, in the last 7 days $8, in the last 30 days $20.
+    await testDb.insert(agentSpend).values([
+      { id: 'a', agentSlug: 'sales', sessionId: 's1', endedAt: new Date(NOW - 20 * DAY), costUsd: 12, sessionCostUsd: 0 },
+      { id: 'b', agentSlug: 'sales', sessionId: 's1', endedAt: new Date(NOW - 3 * DAY), costUsd: 3, sessionCostUsd: 0 },
+      { id: 'c', agentSlug: 'sales', sessionId: 's1', endedAt: new Date(NOW - 1000), costUsd: 5, sessionCostUsd: 0 },
+    ])
+  })
+  afterEach(async () => {
+    await handle.close()
+  })
+  const check = (limits: Record<string, number>) => assertWithinBudget({ agentBudgetLimits: { sales: limits } }, 'sales', NOW)
+
+  it.each([
+    ['day', 5, 'Sales Ops reached its $5/day budget. It can run again once its spend over the last day drops below $5, or an owner or admin raises the limit.'],
+    ['week', 7.5, 'Sales Ops reached its $7.50/week budget. It can run again once its spend over the last 7 days drops below $7.50, or an owner or admin raises the limit.'],
+    ['30d', 20, 'Sales Ops reached its $20/30d budget. It can run again once its spend over the last 30 days drops below $20, or an owner or admin raises the limit.'],
+  ])('refuses a new turn at or over the %s limit, with the sentence the card shows', async (window, limit, sentence) => {
+    const error = await check({ [window]: limit }).catch((e: unknown) => e)
+    expect(error).toMatchObject({ name: 'MessageNotAcceptedError', reason: 'rejected', message: sentence })
+    expect(spendLimitRefusal(error)?.message).toBe(sentence)
+  })
+
+  it('lets a turn through under every limit, and when the agent has none', async () => {
+    await expect(check({ day: 5.01, week: 9, '30d': 21 })).resolves.toBeUndefined()
+    await expect(assertWithinBudget({ agentBudgetLimits: { other: { day: 1 } } }, 'sales')).resolves.toBeUndefined()
+    await expect(assertWithinBudget({}, 'sales')).resolves.toBeUndefined()
+  })
+
+  it('names the longest window reached, which takes longest to clear', async () => {
+    await expect(check({ day: 1, '30d': 10 })).rejects.toThrow('$10/30d')
+  })
+
+  it('still refuses, by slug, when the agent\'s name cannot be read', async () => {
+    getAgent.mockRejectedValueOnce(new Error('registry not ready'))
+    await expect(check({ day: 5 })).rejects.toMatchObject({ reason: 'rejected', message: expect.stringMatching(/^sales reached its \$5\/day budget/) })
+  })
+
+  it('refuses as unavailable when the spend read fails, never letting the turn through', async () => {
+    vi.spyOn(testDb, 'select').mockImplementationOnce(() => { throw new Error('database is locked') })
+    await expect(check({ day: 100 })).rejects.toMatchObject({ reason: 'unavailable', message: 'database is locked' })
   })
 })
