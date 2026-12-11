@@ -11,6 +11,7 @@ import { Switch } from '@renderer/components/ui/switch'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { PolicyDecisionDropdown } from '@renderer/components/ui/policy-decision-toggle'
 import { IntegrationList, IntegrationRow } from '@renderer/components/connections/integration-row'
+import { ContentCanvas } from '@renderer/components/layout/content-shell'
 import { PageTitle, SettingsPageContainer } from '@renderer/components/layout/settings-page'
 import { startViewTransition } from '@renderer/lib/view-transition'
 import { useUser } from '@renderer/context/user-context'
@@ -19,6 +20,13 @@ import { useRenderTracker } from '@renderer/lib/perf'
 import type { ApiAgent } from '@renderer/hooks/use-agents'
 import { agentsListQuery } from '@renderer/hooks/query-options'
 import { AGENT_MEMBER_AGENTS_QUERY_KEY } from '@renderer/hooks/use-agent-member-agents'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@renderer/components/ui/tabs'
+import { InboundPermissions } from './inbound-permissions'
+import { SegmentedControl, type SegmentedOption } from '@renderer/components/ui/segmented-control'
+import { HubView } from './prototypes/hub-view'
+import { MapView } from './prototypes/map-view'
+import { LanesView } from './prototypes/lanes-view'
+import { TreeView } from './prototypes/tree-view'
 
 type Operation = 'list' | 'read' | 'invoke'
 type Decision = 'allow' | 'review' | 'block'
@@ -50,19 +58,88 @@ function policyKey(operation: Operation, targetSlug: string | null): string {
   return `${operation}::${targetSlug ?? ''}`
 }
 
+type Direction = 'outbound' | 'inbound'
+type PrototypeView = 'list' | 'hub' | 'map' | 'lanes' | 'tree'
+const VIEWS: SegmentedOption<PrototypeView>[] = [
+  { value: 'list', label: 'List' },
+  { value: 'hub', label: 'Hub' },
+  { value: 'map', label: 'Map' },
+  { value: 'lanes', label: 'Lanes' },
+  { value: 'tree', label: 'Tree' },
+]
+
 /**
- * Standalone page for an agent's agent-to-agent connections — the policies
- * this agent has remembered for listing, reading, and messaging other
- * workspace agents. Presented like the Agent Connections page: a Switch per
- * target agent ("connected" = it may send messages, the same relationship a
- * drawn home-graph edge creates). Every row carries a Permissions popover with
- * the independent fine-grained controls (Read / Send × Allow / Review /
- * Block), so inspecting or changing one permission never grants the other.
+ * Standalone page for an agent's agent-to-agent permissions, in two tabs: the
+ * agents this one can call (its own policies) and the agents that can call it
+ * (theirs on it, InboundPermissions).
  */
 export function XAgentPermissionsView({ agentSlug }: XAgentPermissionsViewProps) {
   useRenderTracker('XAgentPermissionsView')
   const navigate = useNavigate()
   const { track } = useAnalyticsTracking()
+  const [direction, setDirection] = useState<Direction>('outbound')
+  const [view, setView] = useState<PrototypeView>('list')
+  // Where a view puts its main action: the title row's right end (as Settings' sections do, SettingsHeaderActions).
+  const [titleActions, setTitleActions] = useState<HTMLElement | null>(null)
+
+  useEffect(() => {
+    track('agent_permissions_viewed', { agentSlug })
+  }, [track, agentSlug])
+
+  // A sidebar switch to another agent starts on its own outbound tab.
+  useEffect(() => {
+    setDirection('outbound')
+  }, [agentSlug])
+
+  return (
+    <SettingsPageContainer>
+      {/* Agent Home's off-white page, so the cards here lift off it as they do there. */}
+      <ContentCanvas />
+      <PageTitle
+        title="Agent-to-agent connections"
+        back={{
+          onClick: () => {
+            void navigate({ to: '/agents/$slug', params: { slug: agentSlug } })
+          },
+          testId: 'x-agent-permissions-back-button',
+        }}
+        actions={<div ref={setTitleActions} className="flex items-center gap-2 empty:hidden" />}
+      />
+      {view === 'hub' ? <HubView agentSlug={agentSlug} />
+        : view === 'map' ? <MapView agentSlug={agentSlug} />
+          : view === 'lanes' ? <LanesView agentSlug={agentSlug} />
+          : view === 'tree' ? <TreeView agentSlug={agentSlug} titleActions={titleActions} />
+            : (
+              <Tabs value={direction} onValueChange={(value) => setDirection(value as Direction)}>
+                <TabsList aria-label="Direction">
+                  <TabsTrigger value="outbound" data-testid="x-agent-tab-outbound">Who can this agent call</TabsTrigger>
+                  <TabsTrigger value="inbound" data-testid="x-agent-tab-inbound">Who can call this agent</TabsTrigger>
+                </TabsList>
+                <TabsContent value="outbound" className="mt-6">
+                  <OutboundPermissions agentSlug={agentSlug} />
+                </TabsContent>
+                <TabsContent value="inbound" className="mt-6">
+                  <InboundPermissions agentSlug={agentSlug} />
+                </TabsContent>
+              </Tabs>
+            )}
+      {/* PROTOTYPE: the view switcher and the map views are design explorations. Pinned to the window's bottom corner, out of the page's layout, so each view shows as it would ship. */}
+      <div className="fixed bottom-4 right-6 z-10 rounded-control shadow-md">
+        <SegmentedControl aria-label="View" value={view} options={VIEWS} onChange={setView} data-testid="x-agent-view-switcher" />
+      </div>
+    </SettingsPageContainer>
+  )
+}
+
+/**
+ * The policies this agent has remembered for listing, reading, and messaging
+ * other workspace agents. Presented like the Agent Connections page: a Switch
+ * per target agent ("connected" = it may send messages, the same relationship
+ * a drawn home-graph edge creates). Every row carries a Permissions popover
+ * with the independent fine-grained controls (Read / Send × Allow / Review /
+ * Block), so inspecting or changing one permission never grants the other.
+ */
+function OutboundPermissions({ agentSlug }: XAgentPermissionsViewProps) {
   const queryClient = useQueryClient()
   const { isAuthMode, rolesReady, canUseAgent, canAccessAgent } = useUser()
   const canManage = !isAuthMode || (rolesReady && canUseAgent(agentSlug))
@@ -77,10 +154,6 @@ export function XAgentPermissionsView({ agentSlug }: XAgentPermissionsViewProps)
    * the catch-up effect below once the server state agrees.
    */
   const [connectOverrides, setConnectOverrides] = useState<Record<string, boolean>>({})
-
-  useEffect(() => {
-    track('agent_permissions_viewed', { agentSlug })
-  }, [track, agentSlug])
 
   // Reset transient UI state when switching agents via the sidebar.
   useEffect(() => {
@@ -355,17 +428,7 @@ export function XAgentPermissionsView({ agentSlug }: XAgentPermissionsViewProps)
   const notConnectedAgents = otherAgents.filter((a) => !isConnected(a.slug))
 
   return (
-    <SettingsPageContainer>
-      <PageTitle
-        title="Connect this agent to others"
-        back={{
-          onClick: () => {
-            void navigate({ to: '/agents/$slug', params: { slug: agentSlug } })
-          },
-          testId: 'x-agent-permissions-back-button',
-        }}
-      />
-
+    <>
       {isAuthMode && !rolesReady ? (
         <p className="text-sm text-muted-foreground">Checking permissions...</p>
       ) : !canView ? (
@@ -503,6 +566,6 @@ export function XAgentPermissionsView({ agentSlug }: XAgentPermissionsViewProps)
 
         </div>
       )}
-    </SettingsPageContainer>
+    </>
   )
 }
