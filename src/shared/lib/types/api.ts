@@ -198,8 +198,8 @@ export interface ApiSession extends RuntimeOptions {
   /** Auth mode: the people who wrote in it, in the order they first did. */
   participants?: ApiSessionParticipant[]
   /**
-   * Auth mode, single read only: the other agents that wrote in it, in the
-   * order they first did. Never the session's own agent.
+   * Auth mode: the other agents that wrote in it, in the order they first
+   * did. Never the session's own agent.
    */
   agentParticipants?: ApiSessionAgentParticipant[]
 }

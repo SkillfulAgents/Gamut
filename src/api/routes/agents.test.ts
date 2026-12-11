@@ -11314,6 +11314,25 @@ describe('sessions list query contract — GET /:id/sessions', () => {
     expect(mockGetSessionRosters).toHaveBeenCalledWith('test-agent', ['newest', 'middle'])
   })
 
+  it('answers each row\'s people and other agents who took part, in auth mode', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    vi.mocked(listSessions).mockResolvedValue([
+      sessionInfo('wrote-in', '2026-01-02T00:00:00Z'),
+      sessionInfo('nobody-wrote', '2026-01-01T00:00:00Z'),
+    ])
+    const sam = { id: 'sam', name: 'Sam', email: 'sam@co.com', image: null, lastWroteAt: '2026-01-02T00:00:00.000Z', lastMessageId: 'm-sam' }
+    const triage = { slug: 'triage', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' }, lastWroteAt: '2026-01-02T00:01:00.000Z', lastMessageId: 'm-triage' }
+    mockGetSessionRosters.mockResolvedValueOnce(new Map([['wrote-in', { people: [sam], agents: [triage] }]]))
+
+    const body = await (await getReq(app, URL)).json()
+    const sessions = Array.isArray(body) ? body : body.sessions
+    const byId = new Map(sessions.map((session: { id: string }) => [session.id, session]))
+
+    expect(byId.get('wrote-in')).toMatchObject({ participants: [sam], agentParticipants: [triage] })
+    expect(byId.get('nobody-wrote')).not.toHaveProperty('participants')
+    expect(byId.get('nobody-wrote')).not.toHaveProperty('agentParticipants')
+  })
+
   it('accepts notable=false as the ordinary visible-list path', async () => {
     const res = await getReq(app, URL + '?notable=false&limit=2')
 

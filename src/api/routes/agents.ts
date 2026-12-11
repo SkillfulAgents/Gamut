@@ -2194,13 +2194,14 @@ agents.get('/:id/sessions', AgentRead(), async (c) => {
     ])
     const sessionsWithStatus = withSessionStatus(sessionList, live).map((session) => {
       const wake = wakesBySession.get(session.id)
-      const people = rosters?.get(session.id)?.people
+      const roster = rosters?.get(session.id)
       return {
         ...session,
         hasUnreadNotifications:
           unreadSessionIds.has(session.id) || markedUnreadSessionIds.has(session.id),
         hasUnreadMention: mentionedSessionIds.has(session.id),
-        ...(people ? { participants: people } : {}),
+        // Agent home draws each row's faces from these, with no request per row.
+        ...(roster ? { participants: roster.people, agentParticipants: roster.agents } : {}),
         ...(wake
           ? {
               pendingWakeAt: wake.nextExecutionAt.toISOString(),
