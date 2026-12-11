@@ -17,6 +17,8 @@ vi.mock('@renderer/hooks/use-agents', () => ({
 vi.mock('@renderer/context/user-context', () => ({ useUser: () => ({ canUseAgent: () => state.canUseAgent }) }))
 vi.mock('@renderer/hooks/use-mounts', () => ({ useRestartAgent: () => state.restart }))
 vi.mock('@renderer/hooks/use-runtime-status', () => ({ useRuntimeStatus: () => ({ data: undefined }) }))
+const openExternalUrl = vi.fn()
+vi.mock('@renderer/lib/open-external', () => ({ openExternalUrl: (url: string) => openExternalUrl(url) }))
 
 const startAgent = { isError: false, error: null } as unknown as Parameters<typeof AgentBanners>[0]['startAgent']
 const banners = () => <AgentBanners slug="agent-a" startAgent={startAgent} />
@@ -45,6 +47,19 @@ describe('AgentBanners: drives the agent started without', () => {
     state.canUseAgent = false
     rerender(banners())
     expect(screen.queryByRole('button', { name: 'Restart' })).toBeNull()
+  })
+
+  it("links to Gamut's GitHub app only for a drive whose repository lacks it", () => {
+    state.missingDrives = [{ name: 'Notes', reason: 'failed in the agent' }]
+    const { rerender } = render(banners())
+    expect(screen.queryByRole('button', { name: 'Install app' })).toBeNull()
+
+    state.missingDrives = [{ name: 'Notes', reason: 'github app not installed' }]
+    rerender(banners())
+    expect(screen.getByText("Install Gamut's GitHub app on Notes's repository to mount it.")).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Install app' }))
+    expect(openExternalUrl).toHaveBeenCalledWith('https://github.com/apps/gamut/installations/new')
+    expect(screen.getByRole('button', { name: 'Restart' })).toBeTruthy()
   })
 
   it('keeps a dismissal until the list changes or empties at a stop', () => {

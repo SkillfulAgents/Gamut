@@ -1092,14 +1092,15 @@ describe('walkTemplateFiles (via exportAgentTemplate)', () => {
     expect(entries.some((e) => e.startsWith('downloads/'))).toBe(false)
   })
 
-  it('excludes top-level .browser-profile/ directory', async () => {
+  it("excludes top-level .browser-profile/ and the drives' git clones", async () => {
     createWorkspace('test-agent', {
       'AGENTS.md': MINIMAL_INSTRUCTIONS,
       '.browser-profile/Default/Cookies': 'binary',
+      '.drives/d1/README.md': 'private repository',
     })
     const buf = await exportAgentTemplate('test-agent')
     const entries = await getZipEntries(buf)
-    expect(entries.some((e) => e.includes('.browser-profile'))).toBe(false)
+    expect(entries.some((e) => e.includes('.browser-profile') || e.includes('.drives'))).toBe(false)
   })
 
   it('does NOT exclude nested downloads/ directories (only top-level)', async () => {
@@ -2428,12 +2429,14 @@ describe('exportAgentFull', () => {
     expect(entryNames).not.toContain('broken-link')
   })
 
-  it('excludes .browser-profile from the export', async () => {
+  it("excludes .browser-profile and the drives' git clones from the export", async () => {
     const workspaceDir = path.join(testDir, 'agents', 'full-agent', 'workspace')
     const bpDir = path.join(workspaceDir, '.browser-profile')
     fs.mkdirSync(bpDir, { recursive: true })
     fs.writeFileSync(path.join(workspaceDir, 'AGENTS.md'), MINIMAL_INSTRUCTIONS)
     fs.writeFileSync(path.join(bpDir, 'cookies.db'), 'data')
+    fs.mkdirSync(path.join(workspaceDir, '.drives', 'd1'), { recursive: true })
+    fs.writeFileSync(path.join(workspaceDir, '.drives', 'd1', 'README.md'), 'private repository')
 
     const zipBuffer = await exportAgentFull('full-agent')
     const reader = await openZipFromBuffer(zipBuffer)
@@ -2441,6 +2444,7 @@ describe('exportAgentFull', () => {
     reader.close()
 
     expect(entryNames).not.toContain('.browser-profile/cookies.db')
+    expect(entryNames).not.toContain('.drives/d1/README.md')
   })
 
   it('releases the lock when the caller destroys the stream before reading it', async () => {

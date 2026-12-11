@@ -1,5 +1,6 @@
 import type { ByteRange, FileKind } from '@shared/lib/agent-actor/types'
 import type { VolumeAttention, VolumeCacheMode, VolumeType } from '@shared/lib/types/mount'
+import { VolumeError } from './volume-error'
 
 /** One entry of a volume, with what a WebDAV listing reports. `name` is '' for the volume root. */
 export interface VolumeEntry {
@@ -44,6 +45,8 @@ export abstract class BaseMountableVolume<C> {
   readonly readOnly: boolean = false
   /** How long the mount trusts a folder listing, when the cache policy's default is wrong for the source. */
   readonly dirCacheSeconds: number | null = null
+  /** Set when the container holds the volume as a git clone instead of mounting it. */
+  readonly git: { branch: string; path: string } | null = null
 
   constructor(readonly id: string, readonly name: string, readonly config: C) {}
 
@@ -71,6 +74,11 @@ export abstract class BaseMountableVolume<C> {
     return null
   }
 
+  /** What an agent must know about this one drive, said even when it is read only, or null. */
+  get driveNote(): string | null {
+    return null
+  }
+
   abstract list(path: string): Promise<VolumeEntry[]>
   abstract stat(path: string): Promise<VolumeEntry>
   /** Advisory root health for settings and mount status. Remote drivers may cache it. */
@@ -86,4 +94,12 @@ export abstract class BaseMountableVolume<C> {
   abstract delete(path: string): Promise<void>
   abstract mkdir(path: string): Promise<void>
   abstract move(from: string, to: string): Promise<void>
+
+  /** Where the container's git reaches the repository of a volume with `git`, the header the host sends there, and the account it acts as. */
+  async gitRemote(): Promise<{ url: string; authorization: string; accountId: string }> {
+    throw new VolumeError('Not a git drive', 403)
+  }
+
+  /** The repository refused or redirected what `gitRemote()` gave, so the next one is fetched anew. */
+  forgetGitRemote(): void {}
 }

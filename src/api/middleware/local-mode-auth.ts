@@ -50,6 +50,7 @@ const CONTAINER_FACING_PREFIXES = [
   '/api/browser/',
   '/api/llm-runtime/',
   '/api/volumes/',
+  '/api/volume-git/',
 ]
 
 /**

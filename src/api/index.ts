@@ -13,6 +13,7 @@ import xAgentSessions from './routes/x-agent-sessions'
 import xAgentDecide from './routes/x-agent-decide'
 import webSearch from './routes/web-search'
 import volumes from './routes/volumes'
+import volumeGit from './routes/volume-git'
 import volumeDefinitions from './routes/volume-definitions'
 import teamBrain from './routes/team-brain'
 import volumeTypes from './routes/volume-types'
@@ -275,6 +276,7 @@ app.route('/api/push', pushRouter)
 app.route('/api/platform-notifications', platformNotifications)
 app.route('/api/proxy', proxy)
 app.route('/api/volumes', volumes)
+app.route('/api/volume-git', volumeGit)
 app.route('/api/volume-definitions', volumeDefinitions)
 app.route('/api/team-brain', teamBrain)
 app.route('/api/volume-types', volumeTypes)

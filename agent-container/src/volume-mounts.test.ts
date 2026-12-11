@@ -5,14 +5,16 @@ import * as path from 'path'
 import * as http from 'http'
 import { spawn } from 'child_process'
 import { EventEmitter } from 'events'
-import { cacheHoldsUnsent, fitIndex, mountVolumes, mountedVolumeIds, parseVolumes, readIndex, rcloneMountArgs, syncVolumes, untilMountAnswers, volumeAnswers, waitForUploads } from './volume-mounts'
+import { cacheHoldsUnsent, drainVolumeUploads, finishVolumeStop, fitIndex, mountedDrives, mountVolumes, mountedVolumeIds, parseVolumes, readIndex, rcloneMountArgs, syncVolumes, untilMountAnswers, volumeAnswers, waitForUploads } from './volume-mounts'
 import { createVolumeCache } from './volume-recovery'
+import { mountGitDrive, shareGitDriveAuth } from './git-drive'
 
 vi.mock('child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('child_process')>()),
   spawn: vi.fn(),
   execFile: vi.fn((_file: string, _args: string[], callback: (error: Error | null) => void) => callback(null)),
 }))
+vi.mock('./git-drive', () => ({ mountGitDrive: vi.fn(async () => {}), shareGitDriveAuth: vi.fn() }))
 vi.mock('./volume-recovery', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./volume-recovery')>()),
   createVolumeCache: vi.fn(async () => '/tmp/volume-cache'),
@@ -385,5 +387,37 @@ describe('syncVolumes', () => {
 
     expect(await syncVolumes([], [])).toEqual({ changed: true, recovered: 1, recoveryErrors: 0 })
     expect(fs.existsSync(path.join(path.dirname(path.dirname(slow)), 'recovered-volume-uploads', path.basename(slow)))).toBe(true)
+  })
+})
+
+describe('git drives', () => {
+  it('mounts a git drive without rclone, and stopping leaves its clone alone', async () => {
+    vi.mocked(spawn).mockClear()
+    await mountVolumes(parseVolumes(JSON.stringify([{ volumeId: 'g', name: 'repo', cacheMode: 'local', git: { branch: 'main', path: '' } }])))
+    expect(spawn).not.toHaveBeenCalled()
+    expect(mountedDrives().map((d) => d.path)).toEqual(['/mounts/repo'])
+    expect(await drainVolumeUploads(Date.now() + 1_000)).toBe(true)
+    expect(await finishVolumeStop(true)).toEqual({ drained: true, recovered: 0, recoveryErrors: 0 })
+  })
+
+  it('shares git auth at boot with no git drive, so a session started then can use one a live sync adds', async () => {
+    vi.mocked(shareGitDriveAuth).mockClear()
+    await mountVolumes([])
+    expect(shareGitDriveAuth).toHaveBeenCalledOnce()
+  })
+
+  it('takes a git drive out live by removing only its link', async () => {
+    await mountVolumes([])
+    const rm = vi.spyOn(fs.promises, 'rm').mockResolvedValue(undefined)
+    const repo = { volumeId: 'g', name: 'repo', cacheMode: 'local' as const, readOnly: true, git: { branch: 'main', path: '' } }
+    await syncVolumes([repo], [])
+    expect(mountedVolumeIds()).toEqual(['g'])
+    // A live mount fits the host's 30 s post with its index read.
+    expect(mountGitDrive).toHaveBeenLastCalledWith(expect.objectContaining({ volumeId: 'g', readOnly: true }), expect.any(String), expect.any(Object), undefined, 20_000)
+
+    expect(await syncVolumes([], [])).toEqual({ changed: true, recovered: 0, recoveryErrors: 0 })
+    expect(rm).toHaveBeenCalledExactlyOnceWith('/mounts/repo', { force: true })
+    expect(mountedVolumeIds()).toEqual([])
+    rm.mockRestore()
   })
 })

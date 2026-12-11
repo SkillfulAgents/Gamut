@@ -146,15 +146,18 @@ export function dropPlatformVolumeKeys(): void {
   expiries.clear()
 }
 
+/** When credentials expire and when to renew them, by this machine's clock. The expiry is by the issuer's
+ * clock: measured against this machine's, a fast clock would see them as nearly expired and fetch new ones on every call. */
+export function renewalTimes(expiration: Date, sentAt: number | undefined, now = Date.now()) {
+  const clockOffsetMs = sentAt === undefined ? 0 : now - sentAt
+  const expiresAt = expiration.getTime() + clockOffsetMs
+  return { expiresAt, renewAt: expiresAt - Math.min(RENEW_MS, Math.max(0, expiresAt - now) / 2), clockOffsetMs }
+}
+
 async function fetchGrant(volumeId: string, auth: Attribution): Promise<Grant> {
   const { data, sentAt } = await platformRequest(auth, { op: 'credentials', method: 'POST', route: `/${encodeURIComponent(volumeId)}/credentials` }, grantSchema)
-  const now = Date.now()
-  // The expiry is by the platform's clock. Measured against this machine's, a fast clock would see
-  // the keys as nearly expired and fetch new ones on every call.
-  const clockOffsetMs = sentAt === undefined ? 0 : now - sentAt
   const { expiration, ...credentials } = data.credentials
-  const expiresAt = expiration.getTime() + clockOffsetMs
-  return { location: data.location, credentials, expiresAt, renewAt: expiresAt - Math.min(RENEW_MS, Math.max(0, expiresAt - now) / 2), clockOffsetMs }
+  return { location: data.location, credentials, ...renewalTimes(expiration, sentAt) }
 }
 
 // Personal keys all share one attribution key, so the slot names the bearer itself. Members are

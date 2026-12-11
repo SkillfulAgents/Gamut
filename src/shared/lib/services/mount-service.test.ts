@@ -13,6 +13,7 @@ import { addMount, agentsWithVolume, attachMount, getMounts, getMountsWithHealth
 import { createVolumeDefinition, updateVolumeDefinition } from './volume-service'
 import { volumeHealth } from '@shared/lib/volumes/volume-health'
 import { BaseMountableVolume } from '@shared/lib/volumes/base-mountable-volume'
+import { GithubGitMountableVolume } from '@shared/lib/volumes/github-git-mountable-volume'
 
 let handle: TestDatabase
 let tmpDir: string
@@ -86,6 +87,7 @@ describe('SQLite mount attachments', () => {
     expect(b.id).not.toBe(a.id)
     expect(await handle.db.select().from(volumeDefinitions).all()).toHaveLength(1)
     const volume = await resolveVolume('agent-b', b.id)
+    expect(volume?.volumeId).toBe(a.volumeId)
     expect((await volume!.ops.list('')).map(entry => entry.name)).toEqual(['a.txt'])
     expect(await resolveVolume('agent-b', a.id)).toBeNull()
     expect(await resolveVolume('test-agent', a.volumeId)).toBeNull()
@@ -124,6 +126,23 @@ describe('SQLite mount attachments', () => {
     expect((await listVolumes('test-agent')).volumes[0]).toMatchObject({ sourceLabel: 'Repo · team', agentNote: 'Writes are commits.' })
     await setMountReadOnly('test-agent', mount.id, true, viewer)
     expect((await listVolumes('test-agent')).volumes[0]).not.toHaveProperty('agentNote')
+  })
+  it('sends a git drive its branch and folder, so the container clones it', async () => {
+    vi.spyOn(GithubGitMountableVolume.prototype, 'health').mockResolvedValue({ name: '', kind: 'directory', size: 0, mtimeMs: 0 })
+    await storedMount('g1', 'handbook', { accountId: 'a1', repoId: 7, owner: 'acme', repo: 'handbook', branch: 'main', path: 'docs' }, 'github')
+    expect((await listVolumes('test-agent')).volumes[0]).toMatchObject({ name: 'handbook', git: { branch: 'main', path: 'docs' } })
+  })
+  it("adds a GitHub drive's old-changes line to its git note, and sends the line alone to a read-only attachment", async () => {
+    vi.stubEnv('SUPERAGENT_DATA_DIR', tmpDir)
+    vi.spyOn(GithubGitMountableVolume.prototype, 'health').mockResolvedValue({ name: '', kind: 'directory', size: 0, mtimeMs: 0 })
+    await storedMount('g1', 'handbook', { accountId: 'a1', repoId: 7, owner: 'acme', repo: 'handbook', branch: 'main', path: 'docs' }, 'github')
+    fs.mkdirSync(path.join(tmpDir, 'volumes', 'g1'), { recursive: true })
+    fs.writeFileSync(path.join(tmpDir, 'volumes', 'g1', 'edits.json'), JSON.stringify({ version: 1, unpushed: { 'a.md': {} }, held: {} }))
+    const line = '"/mounts/handbook": Changes saved before this drive moved to git may not have reached GitHub. Tell the person, so they can check GitHub and redo what is missing.'
+    expect((await listVolumes('test-agent')).volumes[0].agentNote).toMatch(/^Drives whose source starts with "GitHub".* "\/mounts\/handbook": Changes saved before/)
+    await setMountReadOnly('test-agent', 'g1', true, viewer)
+    expect((await listVolumes('test-agent')).volumes[0]).toMatchObject({ readOnly: true, agentNote: line })
+    vi.unstubAllEnvs()
   })
   it('attaches read-only when asked, an attachment the agent already had included', async () => {
     const mount = await add(folder('brain'))
@@ -311,10 +330,12 @@ describe('volume health and stored configuration', () => {
       ready.mockRestore()
     }
   })
+
   it('shows a first copy in progress as preparing, and a failed one as missing', () => {
     expect([volumeHealth(null), volumeHealth('preparing'), volumeHealth('preparing: GitHub refused access'), volumeHealth('not found')])
       .toEqual(['ok', 'preparing', 'missing', 'missing'])
   })
+
   it('reports a deleted folder or a root replaced by a symlink as missing', async () => {
     const dir = folder('replaced')
     await add(dir)
