@@ -5,6 +5,7 @@ import {
   proxyTokens,
   agentConnectedAccounts,
   agentBrowserAccounts,
+  agentSpend,
   browserAccountSessions,
   browserAccounts,
   scheduledTasks,
@@ -64,6 +65,7 @@ import { agentIntegrationRegistry } from '../agent-integrations/registry'
 function factoryResetTables(): SQLiteTable[] { return [
   // Leaf / no-FK-to-reset-table audit + attribution rows
   proxyAuditLog,
+  agentSpend,
   proxyTokens,
   mcpAuditLog,
   messageAuthor,

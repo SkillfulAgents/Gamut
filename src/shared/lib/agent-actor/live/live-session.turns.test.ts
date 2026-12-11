@@ -18,6 +18,8 @@ vi.mock('@shared/lib/services/session-service', () => ({
   finalizeAutomationStatus: vi.fn(() => Promise.resolve('updated')),
   recordErrorProvider: vi.fn(() => Promise.resolve()),
 }))
+vi.mock('@shared/lib/services/usage-service', () => ({ loadSessionUsageTotals: vi.fn(() => Promise.resolve({ totalCost: 0.25 })) }))
+vi.mock('@shared/lib/services/agent-spend-service', () => ({ recordSessionSpend: vi.fn((_store: unknown, _id: string, read: () => Promise<unknown>) => read().then(() => undefined)) }))
 const mockRecordSessionActivity = vi.fn()
 const mockRecordProvisionalSessionActivity = vi.fn((_store: unknown, _id: string, at: number) => ({
   recordedAtMs: at,
@@ -56,6 +58,8 @@ vi.mock('@shared/lib/llm-provider', async (importOriginal) => {
 import { attachLiveSessionsHarness, createStreamClient, type StreamClient } from '../testing/live-sessions-harness'
 import type { SessionNotification } from '../host-port'
 import { getSessionMetadata, recordErrorProvider } from '@shared/lib/services/session-service'
+import { recordSessionSpend } from '@shared/lib/services/agent-spend-service'
+import { loadSessionUsageTotals } from '@shared/lib/services/usage-service'
 import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
 
 const SESSION_ID = 'test-session-1'
@@ -1497,6 +1501,28 @@ describe('API error code tracking', () => {
     })
 
     expect(recordErrorProvider).toHaveBeenCalledExactlyOnceWith(expect.anything(), SESSION_ID, 'error-1', 'platform')
+  })
+
+  it('records the session cost when a turn starts and when it ends, not at a subagent\'s result or a pause', async () => {
+    sessions().markActive(SESSION_ID)
+    mockClient.emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, parent_tool_use_id: 'tool-1' })
+    mockClient.emit({ type: 'result', subtype: 'resume', is_error: false, num_turns: 1 })
+    mockClient.emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1 })
+    await vi.waitFor(() => expect(loadSessionUsageTotals).toHaveBeenCalledTimes(2))
+    expect(vi.mocked(recordSessionSpend).mock.calls.map((call) => call[1])).toEqual([SESSION_ID, SESSION_ID])
+  })
+
+  it('records the session cost at a turn the runtime starts, and at a send after its result while background work runs, not at a queued message', async () => {
+    mockClient.emit({ type: 'system', subtype: 'capabilities', session_state_events: true })
+    mockClient.emit({ type: 'system', subtype: 'session_state_changed', state: 'running' })
+    sessions().markActive(SESSION_ID)
+    await vi.waitFor(() => expect(loadSessionUsageTotals).toHaveBeenCalledTimes(1))
+    mockClient.emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1 })
+    sessions().markActive(SESSION_ID)
+    sessions().markActive(SESSION_ID)
+    await vi.waitFor(() => expect(loadSessionUsageTotals).toHaveBeenCalledTimes(3))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(loadSessionUsageTotals).toHaveBeenCalledTimes(3)
   })
 
   it('broadcasts stream_delta with apiErrorCode when no text was streaming', () => {

@@ -56,6 +56,7 @@ vi.mock('@renderer/hooks/use-agent-capabilities', () => ({
   useUpdateAgentCapabilities: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 
+vi.mock('@renderer/hooks/use-agent-budget', () => ({ useAgentBudget: () => ({ data: undefined, isError: false }) }))
 vi.mock('@renderer/hooks/use-agent-preferences', () => ({
   useAgentPreferences: () => ({ data: {} }),
   useUpdateAgentPreferences: () => ({ mutate: vi.fn(), isPending: false }),

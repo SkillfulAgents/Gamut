@@ -21,6 +21,7 @@ import { searchInviteCandidates } from '@shared/lib/team-directory/invite-candid
 import { DirectoryInviteError, inviteDirectoryPerson, notifyInvitedUser } from '@shared/lib/team-directory/invited-users'
 import { directoryRefSchema } from '@shared/lib/team-directory/candidate-schema'
 import { getSessionParticipants } from '@shared/lib/services/session-participants-service'
+import { spendByWindow } from '@shared/lib/services/agent-spend-service'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
@@ -1750,6 +1751,8 @@ agents.put('/:id/preferences', AgentAdmin(), async (c) => {
 
 agents.route('/:id/members', agentMembers)
 agents.route('/:id/member-agents', agentShares)
+
+agents.get('/:id/budget', AgentAdmin(), async (c) => c.json({ spend: await spendByWindow(getAgentId(c)) }))
 
 // GET /api/agents/:id/access - List users with roles on this agent
 agents.get('/:id/access', AgentAdmin(), async (c) => {

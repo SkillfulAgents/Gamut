@@ -775,6 +775,21 @@ export const proxyAuditLog = sqliteTable('proxy_audit_log', {
   accountAgentIdx: index('proxy_audit_log_account_agent_idx').on(table.accountId, table.agentSlug),
 }))
 
+// Agent spend ledger: one row per top-level turn, priced as the session's usage view prices it
+export const agentSpend = sqliteTable('agent_spend', {
+  id: text('id').primaryKey(),
+  // Cascades on agent delete: a migration that rebuilds `agents` must set these rows aside first.
+  agentSlug: text('agent_slug').notNull().references(() => agents.slug, { onDelete: 'cascade' }),
+  sessionId: text('session_id').notNull(),
+  endedAt: integer('ended_at', { mode: 'timestamp_ms' }).notNull(),
+  costUsd: real('cost_usd').notNull(),
+  // The session's cost up to this row, the baseline its next turn is measured from.
+  sessionCostUsd: real('session_cost_usd').notNull(),
+}, (table) => ({
+  agentSlugEndedAtIdx: index('agent_spend_agent_slug_ended_at_idx').on(table.agentSlug, table.endedAt),
+  sessionIdEndedAtIdx: index('agent_spend_session_id_ended_at_idx').on(table.sessionId, table.endedAt),
+}))
+
 // Remote MCP servers registered at app level
 export const remoteMcpServers = sqliteTable('remote_mcp_servers', {
   id: text('id').primaryKey(),
