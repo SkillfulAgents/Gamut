@@ -337,7 +337,10 @@ jobs:
       - name: Start the dev server
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        # The agent container runs as UID 1000 and the runner as 1001: without
+        # this, the container cannot write the workspace folders the server makes.
         run: |
+          umask 000
           nohup npm run dev > dev-server.log 2>&1 &
           for i in $(seq 1 60); do
             curl -sf http://localhost:47891/api/runtime-status > /dev/null && exit 0
