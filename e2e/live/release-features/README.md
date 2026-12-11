@@ -5,7 +5,7 @@ Feature checks for a running host with a real agent runtime and a real model. A 
 - `chat.spec.ts`: create an agent and chat; run Bash; read a file the agent wrote through the files API; queue a message while a turn runs; interrupt a turn; put the agent to sleep, then resume the same session.
 - `upgrade.spec.ts`: sessions created under the previous version on this host stay indexed and resume on this version. It uses one long-lived agent on the host (the fixture agent).
 
-The `release-features` job in `test.yml` runs `chat.spec.ts` on every pull request, against a dev server with a real model. The upgrade check needs a host that ran an older version, so only the release canary runs it.
+The `release-features` job in `test.yml` runs `chat.spec.ts` on every pull request, against a dev server with a real model (Haiku, the cheapest). The upgrade check needs a host that ran an older version, so only the release canary runs it.
 
 ## Run against a local server
 

@@ -345,6 +345,17 @@ jobs:
           done
           echo "dev server did not answer within 3 min"; exit 1
 
+      # The checks do not need a strong model; the cheapest keeps each PR run cheap.
+      - name: Default the agent model to Haiku
+        run: |
+          curl -sf -X PUT http://localhost:47891/api/settings \
+            -H 'Content-Type: application/json' -d '{"models":{"agentModel":"haiku"}}' > /dev/null
+          model=$(curl -sf http://localhost:47891/api/settings/models | jq -r .models.agentModel)
+          case "$model" in
+            *haiku*) echo "agent model: $model" ;;
+            *) echo "agent model is $model, not Haiku"; exit 1 ;;
+          esac
+
       # The first agent start pulls the agent image.
       - name: Wait for the agent runtime
         run: |
