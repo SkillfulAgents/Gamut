@@ -516,6 +516,14 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
     if (authorization.ok) return authorization
     const protocolResponse = await authRequiredProtocolResponse()
     if (protocolResponse) return protocolResponse
+    if ('reason' in authorization) {
+      // No reconnect card: the stored refresh token is still good, so only this call fails.
+      const message = 'The MCP server\'s sign-in could not be refreshed because its token endpoint did not answer. Try the call again.'
+      await logMcpAuditEntry({ agentSlug, remoteMcpId: mcpId, remoteMcpName: mcp.descriptor.name,
+        method, requestPath: mcpMethodInfo, statusCode: 503, errorMessage: message,
+        durationMs: Date.now() - startTime, matchedTool: toolName ?? undefined })
+      return c.json({ error: 'mcp_token_refresh_unavailable', message }, 503)
+    }
     const recovered = await mcp.recoverAuthorization(c.req.raw.signal, callerSessionId)
     if (!recovered.ok) return reauthFailureResponse(recovered)
     const refreshed = await mcp.authorization()
