@@ -7457,6 +7457,10 @@ agents.get('/:id/files/*', AgentRead(), async (c) => {
       return c.json({ error: error.status === 400 ? 'Invalid path' : error.message }, error.status)
     }
     console.error('Failed to download file:', error)
+    captureException(error, {
+      tags: { component: 'agents', operation: 'download-file' },
+      extra: { agentSlug: c.req.param('id') },
+    })
     return c.json({ error: 'Failed to download file' }, 500)
   }
 })
