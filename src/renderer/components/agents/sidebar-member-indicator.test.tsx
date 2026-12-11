@@ -16,7 +16,7 @@ const user = { isAuthMode: true, isAdmin: false, canAdminAgent: vi.fn((_slug: st
 vi.mock('@renderer/context/user-context', () => ({ useUser: () => user }))
 
 const members: AgentMember[] = Array.from({ length: 6 }, (_, i) => ({
-  id: `member-${i}`, name: `Person ${i}`, email: `person-${i}@example.test`, image: null,
+  id: `member-${i}`, name: `Person ${i}`, email: `person-${i}@example.test`, image: null, avatarColor: 'tonal-blue',
   role: i === 0 ? 'owner' : 'viewer',
 }))
 const props = { agentSlug: 'shared-agent', agentName: 'Shared Agent', memberCount: 6 }

@@ -13,6 +13,7 @@ const root = fileURLToPath(new URL('../../..', import.meta.url))
 const out = path.join(root, 'dist/cf-worker')
 const sources = ['src/api', 'src/cf', 'src/shared', 'src/web', 'src/main', 'agent-container/src']
 const entry = path.join(root, 'src/cf/index.ts')
+const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 // A Worker cannot `require('cloudflare:workers')`, so the CommonJS files import it through this ESM file.
 const workersModule = path.join(out, 'cloudflare-workers.mjs')
 
@@ -30,6 +31,7 @@ function emit(from) {
   if (from === entry || !/\.tsx?$/.test(from)) return fs.copyFileSync(from, to)
   const esm = stripTypes(fs.readFileSync(from, 'utf8'), {
     loader: from.endsWith('x') ? 'tsx' : 'ts', format: 'esm', jsx: 'automatic', target: 'es2022', sourcefile: from,
+    define: { __APP_VERSION__: JSON.stringify(version) },
   }).code
   // `import.meta` exists only in ESM, so such a file stays ESM and its own imports load eagerly.
   if (esm.includes('import.meta')) return fs.writeFileSync(to.replace(/\.tsx?$/, '.js'), esm)

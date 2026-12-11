@@ -2,6 +2,7 @@ import { test, expect, type APIRequestContext, type Page } from '@playwright/tes
 import { AppPage } from '../pages/app.page'
 import { AgentPage, getCurrentAgentSlug } from '../pages/agent.page'
 import { SessionPage } from '../pages/session.page'
+import { createAgent, createSession, uniqueName, waitForSessionIdle } from '../helpers/agents'
 
 function getCurrentSessionId(page: Page) {
   const match = page.url().match(/\/sessions\/([^/?#]+)/)
@@ -79,8 +80,15 @@ test.describe('Session long sleep (schedule_resume)', () => {
     return { agentSlug, sessionId }
   }
 
-  test('schedule_resume creates a pending wake with banner and sidebar badge', async ({ page, request }) => {
-    const { agentSlug, sessionId } = await scheduleResumeInNewSession(page)
+  test('schedule_resume shows the banner and sidebar badge in the open session', async ({ page, request }, testInfo) => {
+    const agent = await createAgent(request, uniqueName(testInfo, 'Sleep Agent'))
+    const initial = await createSession(request, agent, 'Check the review')
+    await waitForSessionIdle(request, agent, initial)
+    const agentSlug = agent.slug
+    const sessionId = initial.id
+    await gotoSession(page, agentSlug, sessionId)
+    await sessionPage.waitForResponse()
+    await sessionPage.sendMessage('schedule resume until the review is approved')
 
     // A real wake row is persisted, targeting THIS session
     const session = await waitForPendingWake(request, agentSlug, sessionId)
@@ -88,9 +96,7 @@ test.describe('Session long sleep (schedule_resume)', () => {
     expect(session.pendingWakeSummary).toBe('Waiting on the review to be approved')
     expect(new Date(session.pendingWakeAt!).getTime()).toBeGreaterThan(Date.now())
 
-    await gotoSession(page, agentSlug, sessionId)
-
-    // The auto-resume banner shows the user-facing summary above the composer.
+    // Read the live banner before any navigation could fetch the saved wake again.
     const banner = page.locator('[data-testid="pending-wake-banner"]')
     await expect(banner).toBeVisible({ timeout: 15000 })
     await expect(banner).toContainText('Auto-resumes')

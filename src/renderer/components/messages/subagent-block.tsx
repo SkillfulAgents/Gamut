@@ -1,5 +1,5 @@
 
-import { useRef, useMemo, useState } from 'react'
+import { useEffect, useRef, useMemo, useState } from 'react'
 import { cn } from '@shared/lib/utils/cn'
 import { ArrowLeft, ChevronRight, Workflow } from 'lucide-react'
 import { StreamingToolCallItem, StatusIndicator } from './tool-call-item'
@@ -13,6 +13,8 @@ import { formatElapsed } from '@renderer/hooks/use-elapsed-timer'
 import { formatModelSlug } from '@renderer/lib/model-label'
 import { modelSlugFromAgentType } from '@shared/lib/workflows/workflow-schemas'
 import { SubagentAvatar } from '@renderer/components/agents/agent-avatar/subagent-avatar'
+import { useStickToBottom } from './use-stick-to-bottom'
+import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { useSessionTray } from '@renderer/context/session-tray-context'
 
 const SUBAGENT_LABEL_CLASS =
@@ -176,10 +178,28 @@ export function SubagentTranscript(props: SubAgentBlockProps & {
   const { toolCall, sessionId, agentSlug, isSessionActive, activeSubagent, onBack } = props
   const { subagentId, status, isRunning, subagentDisplayType, description, prompt, resultText, stats } = useSubagentRun(props)
 
-  // Both entry points read the same transcript query, invalidated by the session stream.
-  const { data: subMessages } = useSubagentMessages(sessionId, agentSlug, subagentId)
-  const firstMessage = subMessages?.[0]
+  // The trailing page of the subagent's transcript; stream events refresh it with deltas.
+  const {
+    data: subMessages,
+    fetchOlder,
+    hasOlder,
+    isFetchingOlder,
+    olderFailed,
+  } = useSubagentMessages(sessionId, agentSlug, subagentId)
+  const media = useMemo(
+    () => (subagentId ? { agentSlug, sessionId, subagent: { subagentId } } : undefined),
+    [agentSlug, sessionId, subagentId],
+  )
+  // Only the transcript's first page starts with the task.
+  const firstMessage = hasOlder ? undefined : subMessages?.[0]
   const task = prompt || (firstMessage?.type === 'user' ? firstMessage.content.text : '')
+  const [showAll, setShowAll] = useState(false)
+
+  // "Show earlier messages" walks the older pages until the transcript's start.
+  // A failed page stops the walk, and the button comes back to retry it.
+  useEffect(() => {
+    if (showAll && hasOlder && !isFetchingOlder && !olderFailed) void fetchOlder()
+  }, [showAll, hasOlder, isFetchingOlder, olderFailed, fetchOlder])
 
   // The parent selects this block's original or resumed run. A SendMessage
   // run has a different tool id but still streams into the same transcript.
@@ -223,6 +243,7 @@ export function SubagentTranscript(props: SubAgentBlockProps & {
   }, [resultText, flatItems])
 
   const totalItems = flatItems.length
+  const follow = useStickToBottom()
   const hasStreamingContent = !!(subagentStreamingMessage && !isStreamingMessagePersisted)
     || !!(subagentStreamingToolUse && !isStreamingToolUsePersisted)
 
@@ -255,47 +276,87 @@ export function SubagentTranscript(props: SubAgentBlockProps & {
         </span>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto px-4 pb-4">
-        {/* The task it was given, so the transcript reads on its own. */}
-        {task && (
-          <div className="mb-3 rounded-item bg-muted/50 px-3 py-2 text-xs" data-testid="subagent-task">
-            <div className="mb-1 text-2xs text-muted-foreground/70">Task</div>
-            <div className="whitespace-pre-wrap break-words text-foreground/80">{task}</div>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {/* A labelled, focusable scroll region, like the message list: keyboard users drive it with its scroll keys. */}
+        {/* eslint-disable jsx-a11y/no-noninteractive-tabindex */}
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
+        <div
+          ref={follow.scrollRef}
+          className="min-h-0 flex-1 overflow-auto px-4 pb-4"
+          style={{ overflowAnchor: 'none' }}
+          onScroll={follow.handleScroll}
+          onWheel={follow.handleWheelGesture}
+          onTouchStart={follow.handleTouchStart}
+          onTouchMove={follow.handleTouchMove}
+          onTouchEnd={follow.handleTouchEnd}
+          onTouchCancel={follow.handleTouchEnd}
+          onPointerDown={follow.handlePointerDown}
+          onKeyDown={follow.handleScrollKey}
+          role="region"
+          aria-label="Subagent transcript"
+          tabIndex={0}
+          data-testid="subagent-transcript-scroller"
+        >
+          <div ref={follow.contentRef}>
+            {/* The task it was given, so the transcript reads on its own. */}
+            {task && (
+              <div className="mb-3 rounded-item bg-muted/50 px-3 py-2 text-xs" data-testid="subagent-task">
+                <div className="mb-1 text-2xs text-muted-foreground/70">Task</div>
+                <div className="whitespace-pre-wrap break-words text-foreground/80">{task}</div>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              {totalItems === 0 && isRunning && !hasStreamingContent && (
+                <div className="text-xs text-muted-foreground italic py-2">
+                  Sub-agent is working...
+                </div>
+              )}
+              {totalItems === 0 && !isRunning && !subagentId && (
+                <div className="text-xs text-muted-foreground italic py-2">
+                  No sub-agent messages available
+                </div>
+              )}
+
+              {hasOlder && (!showAll || olderFailed) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    follow.releaseFollow()
+                    if (showAll) void fetchOlder()
+                    else setShowAll(true)
+                  }}
+                  className="text-xs text-foreground hover:text-foreground/70 font-medium transition-colors py-1"
+                  data-testid="subagent-show-earlier"
+                >
+                  Show earlier messages
+                </button>
+              )}
+
+              <TranscriptItems items={flatItems} agentSlug={agentSlug} isSessionActive={isSessionActive} media={media} />
+
+              {/* Streaming text from subagent (not yet persisted) */}
+              {subagentStreamingMessage && !isStreamingMessagePersisted && (
+                <TranscriptText mode="streaming" agentSlug={agentSlug}>{subagentStreamingMessage}</TranscriptText>
+              )}
+
+              {/* Streaming tool use from subagent (not yet persisted) */}
+              {subagentStreamingToolUse && !isStreamingToolUsePersisted && (
+                <StreamingToolCallItem
+                  name={subagentStreamingToolUse.name}
+                  partialInput={subagentStreamingToolUse.partialInput}
+                />
+              )}
+
+              {/* Result summary from tool_result (available immediately, no JSONL refetch needed) */}
+              {resultText && !isResultInFlatItems && !isRunning && (
+                <TranscriptText mode="settled" agentSlug={agentSlug}>{resultText}</TranscriptText>
+              )}
+            </div>
           </div>
-        )}
-
-        <div className="space-y-3">
-          {totalItems === 0 && isRunning && !hasStreamingContent && (
-            <div className="text-xs text-muted-foreground italic py-2">
-              Sub-agent is working...
-            </div>
-          )}
-          {totalItems === 0 && !isRunning && !subagentId && (
-            <div className="text-xs text-muted-foreground italic py-2">
-              No sub-agent messages available
-            </div>
-          )}
-
-          <TranscriptItems items={flatItems} agentSlug={agentSlug} isSessionActive={isSessionActive} />
-
-          {/* Streaming text from subagent (not yet persisted) */}
-          {subagentStreamingMessage && !isStreamingMessagePersisted && (
-            <TranscriptText mode="streaming" agentSlug={agentSlug}>{subagentStreamingMessage}</TranscriptText>
-          )}
-
-          {/* Streaming tool use from subagent (not yet persisted) */}
-          {subagentStreamingToolUse && !isStreamingToolUsePersisted && (
-            <StreamingToolCallItem
-              name={subagentStreamingToolUse.name}
-              partialInput={subagentStreamingToolUse.partialInput}
-            />
-          )}
-
-          {/* Result summary from tool_result (available immediately, no JSONL refetch needed) */}
-          {resultText && !isResultInFlatItems && !isRunning && (
-            <TranscriptText mode="settled" agentSlug={agentSlug}>{resultText}</TranscriptText>
-          )}
         </div>
+        {/* eslint-enable jsx-a11y/no-noninteractive-tabindex */}
+        {!follow.isAtBottom && <ScrollToBottomButton onClick={follow.scrollToBottom} />}
       </div>
 
       {/* Stats footer — show live usage while running, final stats when completed */}

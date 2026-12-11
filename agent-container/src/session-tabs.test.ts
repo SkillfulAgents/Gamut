@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TabInfo } from './tab-manager'
-import { closesTabs, labelTabList, ownTabCount, popupsOf, tabAfterClose, tabCloses, type TabsAsSeen } from './session-tabs'
+import { closesTabs, labelTabList, ownTabCount, popupsOf, reusableTab, tabAfterClose, tabCloses, type TabsAsSeen } from './session-tabs'
 
 const tab = (tabId: string, active = false, url = `https://site.example/${tabId}`): TabInfo =>
   ({ tabId, targetId: `T-${tabId}`, label: null, url, title: tabId, active })
@@ -86,6 +86,25 @@ describe('tabAfterClose', () => {
 
   it('does nothing when the session is on a tab already', () => {
     expect(tabAfterClose(seen([tab('t1', true), tab('t4')]), 0)).toBeNull()
+  })
+})
+
+describe('reusableTab', () => {
+  const view = seen([])
+
+  it('lets an attached session take any tab another session is not on', () => {
+    expect(reusableTab('T-t1', view, false)).toBe(true)
+    expect(reusableTab('T-t2', view, false)).toBe(true)
+    expect(reusableTab('T-t9', view, false)).toBe(true)
+    expect(reusableTab('T-t3', view, false)).toBe(false)
+  })
+
+  it('lets a session that just attached take only a tab no session opened, such as one the last session left open', () => {
+    expect(reusableTab('T-t9', view, true)).toBe(true)
+    expect(reusableTab('T-t1', view, true)).toBe(false)
+    expect(reusableTab('T-t2', view, true)).toBe(false)
+    expect(reusableTab('T-t3', view, true)).toBe(false)
+    expect(reusableTab(undefined, view, true)).toBe(false)
   })
 })
 

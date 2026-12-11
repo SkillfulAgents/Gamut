@@ -3,7 +3,6 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { coldFilesHandler } from './cold-files.mjs'
 
-const HASH = 'c'.repeat(64)
 const BYTES = '0123456789'
 
 let server: http.Server | undefined
@@ -21,7 +20,7 @@ async function serving(whole = false) {
     const range = /^bytes=(\d+)-(\d+)$/.exec(init.headers?.range ?? '')
     return range && !whole ? new Response(BYTES.slice(Number(range[1]), Number(range[2]) + 1), { status: 206 }) : new Response(BYTES)
   }
-  const files = [{ path: 'media/launch video.mp4', hash: HASH, size: BYTES.length, mode: 0o644, mtimeMs: Date.UTC(2026, 9, 22, 12), kind: 'file' }]
+  const files = [{ path: 'media/launch video.mp4', size: BYTES.length, mode: 0o644, mtimeMs: Date.UTC(2026, 9, 22, 12), kind: 'file' }]
   server = http.createServer(coldFilesHandler({ files, store: 'http://workspace.internal', fetch: store as unknown as typeof fetch }))
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
   return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked }
@@ -42,7 +41,7 @@ describe('the cold files server', () => {
     expect(asked).toEqual([])
   })
 
-  it('reads a file from the store by its hash, whole or only the bytes asked for', async () => {
+  it('reads a file from the store at its path, whole or only the bytes asked for', async () => {
     const { origin, asked } = await serving()
     const file = `${origin}/media/launch%20video.mp4`
 
@@ -53,7 +52,8 @@ describe('the cold files server', () => {
     expect([whole.status, await whole.text()]).toEqual([200, BYTES])
     expect([part.status, part.headers.get('content-range'), await part.text()]).toEqual([206, 'bytes 2-5/10', '2345'])
     expect([tail.status, tail.headers.get('content-range'), await tail.text()]).toEqual([206, 'bytes 8-9/10', '89'])
-    expect(asked).toEqual([`/blobs/${HASH} whole`, `/blobs/${HASH} bytes=2-5`, `/blobs/${HASH} bytes=8-9`])
+    const stored = '/files/media/launch%20video.mp4'
+    expect(asked).toEqual([`${stored} whole`, `${stored} bytes=2-5`, `${stored} bytes=8-9`])
   })
 
   it('fails a read when the store answers a range with the whole file', async () => {
@@ -70,7 +70,7 @@ describe('the cold files server', () => {
       pull: (controller) => controller.enqueue(new Uint8Array(64 * 1024)),
       cancel: () => void (cancelled += 1),
     }), { status: 206 })
-    const files = [{ path: 'media/launch video.mp4', hash: HASH, size: 1024 ** 3, mode: 0o644, mtimeMs: 0, kind: 'file' }]
+    const files = [{ path: 'media/launch video.mp4', size: 1024 ** 3, mode: 0o644, mtimeMs: 0, kind: 'file' }]
     server = http.createServer(coldFilesHandler({ files, store: 'http://workspace.internal', fetch: store as unknown as typeof fetch }))
     await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`

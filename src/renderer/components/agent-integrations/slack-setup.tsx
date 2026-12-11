@@ -142,7 +142,7 @@ function SlackWebhookSetupForm({ agentSlug, onClose, choice, onCreated, agent, n
     steps={[
       {
         label: 'Create the app',
-        subtitle: <><strong>Create app in Slack</strong> opens Slack with the app’s settings filled in. Pick your workspace and create the app.</>,
+        subtitle: <>Sign in to Slack in your browser first. <strong>Create app in Slack</strong> then opens it with the app’s settings filled in. Pick your workspace and create the app.</>,
         content: <>
           <IntegrationSetupField id="setup-integration-name" label="App name" {...name.input} disabled={busy || !!created} />
           {created && <div><IntegrationSetupWizardLink variant="button" href={slackAppCreationUrl(app, created.webhookUrl)}>Create app in Slack</IntegrationSetupWizardLink></div>}
@@ -161,8 +161,11 @@ function SlackWebhookSetupForm({ agentSlug, onClose, choice, onCreated, agent, n
         subtitle: created
           ? <>In Slack, go to <strong>Basic Information → App Credentials</strong> and copy the <strong>Signing Secret</strong>.</>
           : <>Once you’ve created the app, go to <strong>Basic Information → App Credentials</strong> in Slack and copy the <strong>Signing Secret</strong>.</>,
-        content: <IntegrationSetupField id="setup-signingSecret" label="Signing Secret" type="password" autoComplete="new-password" value={signingSecret}
-          onChange={event => setSigningSecret(event.target.value)} placeholder="Paste signing secret" disabled={!created} />,
+        content: <>
+          <IntegrationSetupField id="setup-signingSecret" label="Signing Secret" type="password" autoComplete="new-password" value={signingSecret}
+            onChange={event => setSigningSecret(event.target.value)} placeholder="Paste signing secret" disabled={!created} />
+          {created && <IntegrationSetupNote>Slack opened without the app’s settings? Try going back and clicking Create app in Slack again.</IntegrationSetupNote>}
+        </>,
       },
       // Uploaded on the page the Signing Secret is copied from, so it comes while they're on it.
       ...(iconStep ? [iconStep] : []),
@@ -213,7 +216,7 @@ export function SlackConnectionSettings({ integration }: { integration: PublicAg
     <div className="space-y-3" data-testid="slack-finish-setup">
       <p className="text-sm">Finish setting up this agent’s Slack app.</p>
       <ol className="list-decimal list-outside ml-5 space-y-1.5 text-xs text-muted-foreground">
-        <li>Create the app in Slack. Its settings are already filled in for this agent: pick your workspace and create it.
+        <li>Sign in to Slack in your browser, then create the app. Its settings are already filled in for this agent: pick your workspace and create it.
           <div className="mt-2"><IntegrationSetupWizardLink variant="button" href={creationUrl}>Create app in Slack</IntegrationSetupWizardLink></div>
         </li>
         <li>In <strong className="font-medium">Basic Information → App Credentials</strong>, copy the <strong className="font-medium">Signing Secret</strong> and paste it here.</li>

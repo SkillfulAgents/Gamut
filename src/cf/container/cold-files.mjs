@@ -3,6 +3,8 @@
 // the kernel lays the local disk over the mount (overlayfs), so the agent sees one /workspace:
 // a cold file's bytes come from the store when it is read, and every write lands on the local disk.
 // The list is fixed for the life of the mount: overlayfs needs the files under it to stay as they are.
+// So does each file's object in the store, also after the agent moves the file: a move copies no
+// bytes, and the moved file is still read at the path the start found it.
 // Only root may mount an overlay, and this runs as the agent's user, so a root helper that the
 // container starts with makes that one mount when asked (cf-workspace-start.sh).
 import fs from 'node:fs'
@@ -124,7 +126,7 @@ export function coldFilesHandler({ files, store, fetch = globalThis.fetch }) {
       const headers = { 'accept-ranges': 'bytes', 'content-length': String(range ? range.end - range.start + 1 : file.size) }
       if (range) headers['content-range'] = `bytes ${range.start}-${range.end}/${file.size}`
       if (req.method === 'HEAD') return res.writeHead(200, headers).end()
-      const stored = await fetch(`${store}/blobs/${file.hash}`, range ? { headers: { range: `bytes=${range.start}-${range.end}` } } : undefined)
+      const stored = await fetch(`${store}/files/${file.path.split('/').map(encodeURIComponent).join('/')}`, range ? { headers: { range: `bytes=${range.start}-${range.end}` } } : undefined)
       // A store that answers a range with the whole file would hand the reader the wrong bytes.
       if (stored.status !== (range ? 206 : 200) || !stored.body) {
         await stored.body?.cancel()

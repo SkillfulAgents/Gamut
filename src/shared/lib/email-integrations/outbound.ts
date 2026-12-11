@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { agents } from '../agent-actor'
+import { agents, readWorkspaceFile } from '../agent-actor'
 import type { AgentIntegrationRecord, IntegrationTool } from '../agent-integrations/types'
 import { parseEmailConfig, emailMessageSchema, emailSendSchema } from './config-schema'
 import { clientFor } from './gateway-client'
@@ -31,8 +31,8 @@ export async function sendToolEmail(record: AgentIntegrationRecord, input: z.inf
       const attachmentIds: string[] = []
       let size = 0
       for (const path of input.attachment_paths) {
-        const data = await (await agents.require(record.agentSlug)).files.getDoc(path)
-        if (data === null || data.byteLength > 5 * 1024 * 1024) throw new Error('Attachment is missing or exceeds 5 MiB')
+        const data = await readWorkspaceFile((await agents.require(record.agentSlug)).files, path, 5 * 1024 * 1024)
+        if (data === null) throw new Error('Attachment is missing')
         size += data.byteLength
         if (size > 10 * 1024 * 1024) throw new Error('Total attachments exceed 10 MiB')
         const response = await client.request(`/mailboxes/${config.mailboxId}/attachments`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': sanitizeUploadFilename(path).replace(/[^\x20-\x7e]/g, '_') }, body: new Uint8Array(data) })

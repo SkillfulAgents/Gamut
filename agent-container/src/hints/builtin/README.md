@@ -6,12 +6,15 @@ name: uv-run-env-file
 description: Shown in the hints list
 triggers:
   - event: PreToolUse          # PreToolUse | PostToolUse
-    tool: Bash                 # exact tool name, MCP tools included
+    tool: Bash                 # exact tool name, MCP tools included; '@connected-mcp' = any tool of an MCP server the user connected
     input:                     # optional; every field must match its glob
       command: uv run *
+    input_not:                 # optional; a part (or value) that also matches its glob here doesn't count
+      command: '*--env-file*'  # every field here must also be in input
   - event: UserPromptSubmit
     prompt: \bdeploy\b         # case-insensitive regex on the prompt text
 repeat: turn                   # optional; turn (default) = first match per user message, once = per session, always = every match
+after: 5                       # optional; tool triggers only. Fire from the 5th match on, counted from each user message and separately in each subagent
 deny: true                     # optional; PreToolUse triggers only. When the hint fires (per repeat), refuse the call with the body as the reason
 requires: platform             # optional; load the hint only when platform services are on (PLATFORM_AUTH_ACTIVE=true)
 ---
@@ -30,7 +33,7 @@ Short text the agent sees when a trigger matches.
 
 The SDK records this text in the session transcript (a `hook_additional_context` attachment, or the refused call's tool result), so transcript analysis finds fires by the tag. There is no version attribute: to tell versions of a hint apart, hash the recorded body and compare it with the hint file's git history.
 
-Globs: `*` matches anything, spaces match any whitespace, and a trailing ` *` means "this word, then anything" (`ls *` matches `ls -la`, not `lsof`). A Bash `command` is checked part by part after splitting on `&&`, `||`, `;`, `|` and newlines, and the glob only has to match one part. The split does not understand quotes. Other fields are checked as one value (booleans and numbers as text, e.g. `"true"`); a missing field never matches.
+Globs: `*` matches anything, spaces match any whitespace, and a trailing ` *` means "this word, then anything" (`ls *` matches `ls -la`, not `lsof`). A Bash `command` is checked part by part after splitting on `&&`, `||`, `;`, `|` and newlines, and the glob only has to match one part. The split does not understand quotes. Other fields are checked as one value (booleans and numbers as text, e.g. `"true"`); a missing field never matches. `input_not` removes a part (or the whole value) that also matches its glob before the check, so `command: uv run *` with `input_not: { command: '*--env-file*' }` fires on `cd /app && uv run x.py` but not on `cd /app && uv run --env-file .env x.py`.
 
 Set `BUILTIN_HINTS=0` in the container env to turn all built-in hints off. `requires` and `BUILTIN_HINTS` are read once at start.
 

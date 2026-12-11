@@ -166,6 +166,7 @@ import { registerComputerUseScreenshotDecoder } from './computer-use-screenshots
 import { isAllowedRendererPermission } from './renderer-permissions'
 import { agentIntegrationManager } from '@shared/lib/agent-integrations/agent-integration-manager'
 import { getUserSettings } from '@shared/lib/services/user-settings-service'
+import { isNotificationTypeEnabled } from '@shared/lib/notifications/notification-preferences'
 
 // Set the app name (shows in macOS menu bar instead of "Electron" during dev)
 app.name = 'SuperAgent'
@@ -269,21 +270,7 @@ function dismissReviewNotification(reviewId: string): void {
  */
 async function isNotificationTypeAllowedLocally(notificationType: string | undefined): Promise<boolean> {
   try {
-    const settings = await getUserSettings('local')
-    const n = settings.notifications
-    if (!n.enabled) return false
-    switch (notificationType) {
-      case 'session_complete':
-        return n.sessionComplete !== false
-      case 'session_waiting':
-        return n.sessionWaiting !== false
-      case 'session_scheduled':
-        return n.sessionScheduled !== false
-      case 'platform_notification':
-        return n.platformNotification !== false
-      default:
-        return true
-    }
+    return isNotificationTypeEnabled((await getUserSettings('local')).notifications, notificationType ?? '')
   } catch {
     // If settings can't be loaded, default to showing the notification —
     // failing closed would silently drop notifications on a misconfigured
@@ -1529,7 +1516,7 @@ function startNotificationListener(): void {
         dismissReviewNotification(data.requestId)
       }
 
-      // A session finished, is waiting or was scheduled: its name and recency
+      // A session finished or is waiting: its name and recency
       // may have moved. Only this computer's stream, so the cloud workspace
       // relies on Spotlight's own poll.
       if (data.type === 'os_notification') requestSpotlightSync()

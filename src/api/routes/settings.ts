@@ -1,6 +1,7 @@
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { resolveSelection } from '@shared/lib/llm-provider/connection-schema'
+import { AUTO_MODEL, defaultSelectionForClients } from '@shared/lib/llm-provider/auto-model'
 import { mergeCatalog } from '@shared/lib/llm-provider/catalog-merge'
 import { listConnectionsWithSelection } from '@shared/lib/llm-provider/connections'
 import { syncProviderSettings } from '@shared/lib/llm-provider/connection-settings'
@@ -52,7 +53,10 @@ import { getTenantId } from '@shared/lib/analytics/tenant-id'
 import { deleteRecord } from '@shared/lib/app-records/records'
 import { PLATFORM_CLIENT_INSTANCE_ID_RECORD_KEY, SETTINGS_RECORD_KEY } from '@shared/lib/app-records/record-schemas'
 import { getVoiceProvider } from '@shared/lib/voice'
+import { DECISION_PROVIDER_IDS, configuredDecisionProviderFrom, getDecisionProvider } from '@shared/lib/decision'
+import { cloudflareAccountIdFrom } from '@shared/lib/decision/cloudflare-provider'
 import {
+  activeWebFetchProviderFrom,
   findWebProvider,
   getWebProvider,
   resolveEffectiveWebVendorFrom,
@@ -70,6 +74,7 @@ import { stopAgentsAndRemoveWorkspaces } from '@shared/lib/services/agent-servic
 import fs from 'fs'
 import { credentialBroker } from '../credentials/credential-broker'
 import { CredentialBrokerError } from '../credentials/types'
+import { releaseAllHeldRoots } from '@shared/lib/workspace-confinement'
 
 const settings = new Hono()
 
@@ -152,19 +157,23 @@ settings.get('/model-icons/:fileName', Authenticated(), serveUploadedModelIcon)
 settings.get('/models', Authenticated(), async (c) => {
   try {
     const appSettings = await getSettings()
-    const { connections, defaultSelection } = await listConnectionsWithSelection({ userId: getCurrentUserId(c), admin: false }, appSettings)
+    const { connections, defaultSelection: savedDefault } = await listConnectionsWithSelection({ userId: getCurrentUserId(c), admin: false }, appSettings)
+    const { defaultSelection, defaultSelectionAuto } = defaultSelectionForClients(savedDefault, connections)
     const root = connections.find(connection => connection.id === defaultSelection?.llmProviderId)
     const response: ModelPickerSettingsResponse = {
       enableToolSearch: appSettings.enableToolSearch ?? true,
       modelPricing: appSettings.modelPricing ?? {},
       connections,
       defaultSelection: defaultSelection ?? undefined,
+      defaultSelectionAuto,
       legacyLlmProviderId: appSettings.llmLegacyProviderId,
+      decisionModelConfigured: configuredDecisionProviderFrom(appSettings) !== null,
       llmProvider: root?.provider ?? appSettings.llmProvider ?? 'anthropic',
       // Each provider's effective catalog is built once; the default connection's replaces its provider's.
       llmProviderStatus: allProviderInfoFrom(appSettings).map(p => root?.provider === p.id ? { ...p, catalog: root.catalog } : p),
       models: { ...effectiveModelsFrom(appSettings), ...(defaultSelection ? { agentModel: defaultSelection.model } : {}) },
       webProvider: resolveEffectiveWebVendorFrom(appSettings),
+      webFetchMode: activeWebFetchProviderFrom(appSettings) ? 'provider' : 'native',
     }
     return c.json(response)
   } catch (error) {
@@ -345,6 +354,9 @@ async function buildSettingsResponse(
     modelPricing: appSettings.modelPricing ?? {},
     webProvider: resolveEffectiveWebVendorFrom(appSettings),
     webProviderIsDefault: appSettings.webProvider == null,
+    webFetchMode: activeWebFetchProviderFrom(appSettings) ? 'provider' : 'native',
+    webAllowedSites: appSettings.webAllowedSites ?? [],
+    webBlockedSites: appSettings.webBlockedSites ?? [],
     apiKeyStatus: {
       anthropic: getLlmProvider('anthropic').apiKeyStatusFrom(appSettings),
       openrouter: getLlmProvider('openrouter').apiKeyStatusFrom(appSettings),
@@ -360,6 +372,12 @@ async function buildSettingsResponse(
       openai: getVoiceProvider('openai').apiKeyStatusFrom(appSettings),
       exa: getWebProvider('exa').apiKeyStatusFrom(appSettings),
       youcom: getWebProvider('youcom').apiKeyStatusFrom(appSettings),
+      tavily: getWebProvider('tavily').apiKeyStatusFrom(appSettings),
+      firecrawl: getWebProvider('firecrawl').apiKeyStatusFrom(appSettings),
+      keenable: getWebProvider('keenable').apiKeyStatusFrom(appSettings),
+      openaiDecision: getDecisionProvider('openai').apiKeyStatusFrom(appSettings),
+      typesafe: getDecisionProvider('typesafe').apiKeyStatusFrom(appSettings),
+      cloudflare: getDecisionProvider('cloudflare').apiKeyStatusFrom(appSettings),
     },
     models: effectiveModelsFrom(appSettings),
     agentLimits: appSettings.agentLimits ?? {},
@@ -373,6 +391,8 @@ async function buildSettingsResponse(
     runtimeReadiness: containerHost.getReadiness(),
     auth: appSettings.auth,
     voice: appSettings.voice ?? {},
+    decision: appSettings.decision,
+    cloudflareAccountId: cloudflareAccountIdFrom(appSettings),
     tenantId: await getTenantId(),
     computerUse: appSettings.computerUse,
     shareAnalytics: appSettings.shareAnalytics !== false,
@@ -468,7 +488,8 @@ settings.put(
           const provider = root.llmProviderId.slice('legacy-'.length) as LlmProviderId
           if (Object.hasOwn(body.modelCatalog, provider)) {
             const catalog = mergeCatalog(getLlmProvider(provider).getBuiltinCatalog(), after.modelCatalog?.[provider]?.overrides ?? [])
-            if (!resolveSelection(root, [{ id: root.llmProviderId, catalog }])) {
+            // Auto names no model: a tier that loses its own goes to the provider's default or the fallback.
+            if (root.model !== AUTO_MODEL && !resolveSelection(root, [{ id: root.llmProviderId, catalog }])) {
               problem = { status: 400, message: 'Change the app default before removing its model' }
               return false
             }
@@ -962,6 +983,17 @@ settings.post('/validate-web-key', async (c) => {
   }
 })
 
+// POST /api/settings/validate-decision-key - Validate a decision provider key before saving it.
+// Platform uses the Gamut login, not a key.
+settings.post('/validate-decision-key', async (c) => {
+  const body = z.object({
+    provider: z.enum(DECISION_PROVIDER_IDS).exclude(['platform']),
+    apiKey: z.string().min(1),
+  }).safeParse(await c.req.json().catch(() => null))
+  if (!body.success) return c.json({ valid: false, error: 'A decision provider and API key are required' }, 400)
+  return c.json(await getDecisionProvider(body.data.provider).validateKey(body.data.apiKey, await getSettings()))
+})
+
 /** A missing path counts as removed: some runtimes throw for it despite `force`. */
 async function removeIfPresent(target: string): Promise<void> {
   try {
@@ -994,6 +1026,8 @@ settings.post('/factory-reset', async (c) => {
     await stopAllAgents()
     containerHost.clearRuntimes()
     await removeIfPresent(getAgentsDataDir())
+    // Every workspace folder is gone; the ones held open for file operations are let go.
+    releaseAllHeldRoots()
 
     // Clear every agent/app-owned relational table (children before parents).
     // Better Auth tables (user/session/account/verification) are preserved.

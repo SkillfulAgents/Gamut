@@ -1,9 +1,10 @@
 import { teamsCardLink } from '@shared/lib/chat-integrations/teams-deep-links'
+import { cn } from '@shared/lib/utils/cn'
 import { File, MessagesSquare } from 'lucide-react'
 import { IntegrationEventLine, IntegrationMessageFooter, PersonAvatar, formatSentAt, sentAtOf } from './message-parts'
 import type { IntegrationMessageProps } from './types'
 
-export function TeamsIntegrationMessage({ display, message, renderMarkdown }: IntegrationMessageProps) {
+export function TeamsIntegrationMessage({ display, message, mode, renderMarkdown }: IntegrationMessageProps) {
   const { request, source } = display
   const link = teamsCardLink(request?.url, source)
   const author = request?.author ?? { name: 'Teams member' }
@@ -15,7 +16,7 @@ export function TeamsIntegrationMessage({ display, message, renderMarkdown }: In
         <IntegrationEventLine display={display} />
         {location && <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" title={location}>
           <MessagesSquare className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-300" aria-hidden />
-          <span className="truncate">{location}</span>
+          <span className="truncate">{mode === 'sent' ? `To ${location}` : location}</span>
         </span>}
       </div>
       <div className="flex items-start gap-2.5 p-3">
@@ -25,7 +26,7 @@ export function TeamsIntegrationMessage({ display, message, renderMarkdown }: In
             <span className="font-semibold text-foreground" data-testid="integration-message-author">{author.name}</span>
             {time && <span className="text-muted-foreground tabular-nums">{time}</span>}
           </div>
-          <div className="w-fit max-w-full break-words rounded-item rounded-tl-sm bg-indigo-50/75 px-3 py-2 text-sm text-foreground dark:bg-indigo-400/10 [&_p]:my-0" data-testid="integration-message-request">
+          <div className={cn('w-fit max-w-full break-words rounded-item rounded-tl-sm px-3 py-2 text-sm text-foreground [&_p]:my-0', mode === 'sent' ? 'bg-muted' : 'bg-indigo-50/75 dark:bg-indigo-400/10')} data-testid="integration-message-request">
             {request?.text ? renderMarkdown(request.text) : <span className="inline-flex items-center gap-1.5 text-muted-foreground"><File size={14} />Shared attachment</span>}
           </div>
         </div>

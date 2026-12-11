@@ -1995,7 +1995,67 @@ describe('session-service', () => {
       const delta = await getSessionMessagesDelta(createLocalSessionStore('test-agent'), 'delta-session', {
         after: 'u-0',
       })
-      expect(delta).toEqual({ messages: [], anchor: null, resync: true })
+      expect(delta).toEqual({ messages: [], anchor: null, resync: true, beyondTail: true })
+    })
+
+    it('says the anchor is beyond the tail, not rewritten, when a row larger than the byte window ends the transcript', async () => {
+      const pasted = 'x'.repeat(5 * 1024 * 1024)
+      await createSessionFile('test-agent', 'delta-session', [
+        ...makeThread(3),
+        {
+          type: 'user',
+          uuid: 'u-big',
+          timestamp: '2026-01-01T00:05:00.000Z',
+          sessionId: 'delta-session',
+          parentUuid: 'a-2',
+          message: { role: 'user', content: pasted },
+        },
+      ])
+
+      const delta = await getSessionMessagesDelta(createLocalSessionStore('test-agent'), 'delta-session', {
+        after: 'u-big',
+      })
+      expect(delta).toEqual({ messages: [], anchor: null, resync: true, beyondTail: true })
+    })
+
+    it('grows the line window within the byte budget to reach a result past many short rows', async () => {
+      const progress = Array.from({ length: 2200 }, (_, i) => ({
+        type: 'progress',
+        uuid: `p-${i}`,
+        timestamp: '2026-01-01T00:06:00.000Z',
+        sessionId: 'delta-session',
+      }))
+      await createSessionFile('test-agent', 'delta-session', [
+        ...makeThread(2),
+        {
+          type: 'assistant',
+          uuid: 'tc',
+          timestamp: '2026-01-01T00:05:00.000Z',
+          sessionId: 'delta-session',
+          parentUuid: 'a-1',
+          message: {
+            id: 'msg-tc',
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'sleep 60' } }],
+          },
+        },
+        ...progress,
+        {
+          type: 'user',
+          uuid: 'tr-1',
+          timestamp: '2026-01-01T00:07:00.000Z',
+          sessionId: 'delta-session',
+          parentUuid: 'tc',
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'finished' }] },
+        },
+      ])
+
+      const delta = await getSessionMessagesDelta(createLocalSessionStore('test-agent'), 'delta-session', {
+        after: 'tc',
+      })
+      expect(delta.resync).toBeUndefined()
+      const call = delta.messages.find((m) => m.id === 'tc')
+      expect(call?.type === 'assistant' && call.toolCalls[0]?.result).toBe('finished')
     })
 
     it('rejects with AbortError when the signal is already aborted', async () => {

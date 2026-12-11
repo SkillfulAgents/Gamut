@@ -30,15 +30,15 @@ describe('useAddMount', () => {
   it('adds a picked folder as a local volume', async () => {
     const { result } = renderHook(() => useAddMount(), { wrapper: Wrapper })
 
-    await act(() => result.current.mutateAsync({ agentSlug: 'a1', hostPath: '/Users/joe/code', restart: true }))
+    await act(() => result.current.mutateAsync({ agentSlug: 'a1', hostPath: '/Users/joe/code' }))
 
     expect(mockApiFetch).toHaveBeenCalledWith('/api/agents/a1/mounts', expect.objectContaining({ method: 'POST' }))
-    expect(JSON.parse(String(mockApiFetch.mock.calls[0][1]?.body))).toEqual({ type: 'local', config: { path: '/Users/joe/code' }, restart: true })
+    expect(JSON.parse(String(mockApiFetch.mock.calls[0][1]?.body))).toEqual({ type: 'local', config: { path: '/Users/joe/code' } })
   })
   it('attaches a saved definition by reference without resending source configuration', async () => {
     const { result } = renderHook(() => useAddMount(), { wrapper: Wrapper })
-    await act(() => result.current.mutateAsync({ agentSlug: 'a1', volumeId: 'saved', restart: true }))
-    expect(JSON.parse(String(mockApiFetch.mock.calls[0][1]?.body))).toEqual({ volumeId: 'saved', restart: true })
+    await act(() => result.current.mutateAsync({ agentSlug: 'a1', volumeId: 'saved' }))
+    expect(JSON.parse(String(mockApiFetch.mock.calls[0][1]?.body))).toEqual({ volumeId: 'saved' })
   })
 
   it('creates and attaches a named volume with the selected visibility in one request', async () => {

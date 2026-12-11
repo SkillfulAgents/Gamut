@@ -1,9 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from 'react'
+import { Check } from 'lucide-react'
 import { useIsDark } from '@renderer/hooks/use-theme'
-import { htmlPreviewBodyStyle, htmlPreviewDocument } from '@shared/lib/html-preview'
+import { useSendMessage } from '@renderer/hooks/use-messages'
+import { useMessageStream } from '@renderer/hooks/use-message-stream'
+import { appendToSessionDraft, useDraftsStore } from '@renderer/context/drafts-context'
+import { AnalyticsContext } from '@renderer/context/analytics-context'
+import { Button } from '@renderer/components/ui/button'
+import { cn } from '@shared/lib/utils/cn'
+import { focusSessionComposer } from './composer-focus'
+import { STREAM_READY, useStreamingHtmlPreview } from './streaming-html-preview'
+import { htmlPreviewBodyStyle, htmlPreviewControlStyle, htmlPreviewDocument } from '@shared/lib/html-preview'
 
 const HEIGHT_MESSAGE = 'superagent:html-block-height'
 const WHEEL_MESSAGE = 'superagent:html-block-wheel'
+const FORMS_MESSAGE = 'superagent:html-block-forms'
+const READ_MESSAGE = 'superagent:html-block-read-forms'
+const VALUES_MESSAGE = 'superagent:html-block-form-values'
+// How long the app waits for the preview's answer to its own read.
+const READ_TIMEOUT_MS = 3000
+// A message longer than this is cut, so one preview can't fill the agent's context.
+const MAX_FORM_TEXT = 8000
 const INITIAL_HEIGHT = 160
 const MAX_HEIGHT = 3000
 const MAX_REMEMBERED_HEIGHTS = 200
@@ -19,7 +35,7 @@ function rememberHeight(source: string, height: number): void {
 
 const THEME_TOKENS = [
   'background', 'foreground', 'card', 'card-foreground', 'primary', 'primary-foreground',
-  'muted', 'muted-foreground', 'accent', 'destructive', 'border', 'ring', 'radius',
+  'muted', 'muted-foreground', 'accent', 'destructive', 'border', 'input', 'ring', 'radius', 'brand', 'control-radius-ratio',
   'chart-1', 'chart-2', 'chart-3', 'chart-4', 'chart-5',
 ]
 
@@ -34,7 +50,10 @@ function themeStyle(): string {
     htmlPreviewBodyStyle(fontFamily) +
     // Focus rings follow the app's ring color; mouse clicks show none.
     ':focus-visible{outline:2px solid hsl(var(--ring))!important;outline-offset:2px}' +
-    ':focus:not(:focus-visible){outline:none!important}'
+    ':focus:not(:focus-visible){outline:none!important}' +
+    htmlPreviewControlStyle() +
+    // A field shows focus on every click, so its ring is Input's: one pixel, on the border.
+    ':where(input:not([type=checkbox],[type=radio],[type=range]),select,textarea):focus-visible{outline-width:1px!important;outline-offset:-1px!important}'
   )
 }
 
@@ -43,7 +62,7 @@ function themeStyle(): string {
 // the chat's scroll engine never sees it, so it's forwarded.
 // A report caused by the frame only getting taller means the content follows the frame's height
 // (100vh, innerHeight), so growing for it would loop up to the cap.
-const FRAME_SCRIPT = `(() => {
+const FRAME_SCRIPT = `
   const root = document.documentElement
   let lastWidth = innerWidth
   let followsFrame = false
@@ -53,41 +72,215 @@ const FRAME_SCRIPT = `(() => {
     // Two frames: the first runs before this resize's ResizeObserver callback.
     requestAnimationFrame(() => requestAnimationFrame(() => { followsFrame = false }))
   })
-  const post = () => {
+  const reportHeight = () => {
     const height = document.body ? document.body.scrollHeight : root.scrollHeight
     root.style.overflowY = height > ${MAX_HEIGHT} || (followsFrame && height > innerHeight + 4) ? 'auto' : 'hidden'
     parent.postMessage({ type: '${HEIGHT_MESSAGE}', height, followsFrame }, '*')
   }
-  const observer = new ResizeObserver(post)
+  const observer = new ResizeObserver(reportHeight)
   observer.observe(root)
   addEventListener('DOMContentLoaded', () => observer.observe(document.body))
-  addEventListener('load', post)
+  addEventListener('load', reportHeight)
   // Non-passive: Chromium skips passive wheel listeners in a frame that can't scroll. Never prevented.
   document.addEventListener('wheel', (event) => {
     const canScroll = event.deltaY < 0 ? root.scrollTop > 0 : root.scrollTop < root.scrollHeight - root.clientHeight - 1
     if (root.style.overflowY !== 'auto' || !canScroll) parent.postMessage({ type: '${WHEEL_MESSAGE}', deltaY: event.deltaY }, '*')
   }, { passive: false })
-})()`
+`
 
-/** The document as the chat renders it: policy, theme, and frame script come before authored markup. */
-function renderHtmlBlockDocument(source: string, scheme: 'light' | 'dark'): string {
-  return htmlPreviewDocument(source, scheme, `<style>${themeStyle()}</style><script>${FRAME_SCRIPT}</script>`)
+// Only our bridge gets the nonce. This port belongs to the document that opened it,
+// so navigating the frame cannot deliver later chat text to a different page.
+const STREAMING_SCRIPT = `
+  const channel = new MessageChannel()
+  const template = document.createElement('template')
+  channel.port1.onmessage = ({ data }) => {
+    template.innerHTML = data
+    template.content.querySelectorAll('script, meta, base').forEach(el => el.remove())
+    document.body.replaceChildren(template.content)
+    // Positioned content can change scrollHeight without resizing the body or root.
+    reportHeight()
+  }
+  parent.postMessage({ type: '${STREAM_READY}', nonce: document.currentScript.nonce }, '*', [channel.port2])
+`
+
+const FORM_SCRIPT = `
+  // Forms get the app's Send bar. Their values go to the app only when it asks, after a click on that bar.
+  // Every named field is listed, empty ones too, so an unanswered field reads as unanswered.
+  // An invalid form shows the browser's own message and answers nothing.
+  addEventListener('load', () => parent.postMessage({ type: '${FORMS_MESSAGE}', count: document.forms.length }, '*'))
+  // A slider's track fills up to its thumb (the base style reads --fill).
+  const fill = (el) => {
+    const min = el.min === '' ? 0 : Number(el.min)
+    const max = el.max === '' ? 100 : Number(el.max)
+    el.style.setProperty('--fill', (max > min ? ((Number(el.value) - min) / (max - min)) * 100 : 0) + '%')
+  }
+  addEventListener('load', () => document.querySelectorAll('input[type=range]').forEach(fill))
+  document.addEventListener('input', (event) => { if (event.target.matches?.('input[type=range]')) fill(event.target) }, true)
+  // An <ol data-reorder="name"> is a list the person drags into order (Alt+Up/Down from the keyboard). Each item
+  // carries a hidden field of that name, so the form's values list the items in their order.
+  // Positions come from offsetTop, which ignores the transforms used to animate, so a move mid-slide still lands right.
+  const ITEM = 'ol[data-reorder] > li'
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
+  const slide = (el, from) => {
+    const delta = from - el.offsetTop
+    if (!delta || calm) return
+    el.style.transition = 'none'
+    el.style.transform = 'translateY(' + delta + 'px)'
+    el.getBoundingClientRect()
+    el.style.transition = 'transform 150ms ease'
+    el.style.transform = ''
+  }
+  const move = (li, before) => {
+    const others = [...li.parentElement.children].filter((el) => el !== li)
+    const tops = others.map((el) => el.offsetTop)
+    li.parentElement.insertBefore(li, before)
+    others.forEach((el, i) => slide(el, tops[i]))
+  }
+  addEventListener('DOMContentLoaded', () => {
+    for (const list of document.querySelectorAll('ol[data-reorder]')) {
+      const name = list.getAttribute('data-reorder')
+      for (const li of list.children) {
+        if (li.tagName !== 'LI') continue
+        li.tabIndex = 0
+        li.setAttribute('aria-description', 'Drag, or hold Alt and press an arrow key, to move')
+        if (!name) continue
+        const field = document.createElement('input')
+        field.type = 'hidden'
+        field.name = name
+        field.value = li.dataset.value || li.textContent.trim().replace(/\\s+/g, ' ')
+        li.append(field)
+      }
+    }
+  })
+  let drag = null
+  document.addEventListener('pointerdown', (event) => {
+    const li = event.button === 0 && event.target.closest?.(ITEM)
+    if (!li) return
+    const list = li.parentElement
+    drag = { li, list, grab: event.clientY - list.getBoundingClientRect().top - li.offsetTop }
+    li.setPointerCapture(event.pointerId)
+    li.style.transition = 'none'
+    li.setAttribute('data-dragging', '')
+  })
+  document.addEventListener('pointermove', (event) => {
+    if (!drag) return
+    const { li, list, grab } = drag
+    const top = Math.max(0, Math.min(event.clientY - list.getBoundingClientRect().top - grab, list.clientHeight - li.offsetHeight))
+    const center = top + li.offsetHeight / 2
+    for (;;) {
+      const prev = li.previousElementSibling
+      const next = li.nextElementSibling
+      if (prev && center < prev.offsetTop + prev.offsetHeight / 2) move(li, prev)
+      else if (next && center > next.offsetTop + next.offsetHeight / 2) move(li, next.nextElementSibling)
+      else break
+    }
+    li.style.transform = 'translateY(' + (top - li.offsetTop) + 'px)'
+  })
+  const drop = () => {
+    if (!drag) return
+    const { li } = drag
+    drag = null
+    li.style.transition = calm ? 'none' : 'transform 150ms ease'
+    li.style.transform = ''
+    li.removeAttribute('data-dragging')
+  }
+  document.addEventListener('pointerup', drop)
+  document.addEventListener('pointercancel', drop)
+  document.addEventListener('keydown', (event) => {
+    const li = event.target.closest?.(ITEM)
+    if (!li || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
+    event.preventDefault()
+    const up = event.key === 'ArrowUp'
+    const other = up ? li.previousElementSibling : li.nextElementSibling
+    if (!other) return
+    if (!event.altKey) return other.focus()
+    const from = li.offsetTop
+    move(li, up ? other : other.nextElementSibling)
+    slide(li, from)
+    li.focus()
+  })
+  const unnamed = ['submit', 'button', 'reset', 'image', 'file', 'fieldset', 'output']
+  addEventListener('message', (event) => {
+    if (event.source !== parent || event.data?.type !== '${READ_MESSAGE}') return
+    const all = [...document.forms]
+    const invalid = !all.every((form) => form.reportValidity())
+    const forms = invalid ? [] : all.map((form) => {
+      const values = new FormData(form)
+      const names = [...new Set([...form.elements].filter((el) => el.name && !el.matches(':disabled') && !unnamed.includes(el.type)).map((el) => el.name))]
+      return {
+        name: form.getAttribute('aria-label') || form.getAttribute('name') || '',
+        fields: names.map((name) => [name, values.getAll(name).filter((value) => typeof value === 'string')]),
+      }
+    })
+    parent.postMessage({ type: '${VALUES_MESSAGE}', nonce: event.data.nonce, invalid, forms }, '*')
+  })
+`
+
+/** The session a preview's form may send to or write a draft for; null (the default) where nobody can send. */
+export type HtmlFormTarget = { sessionId: string; agentSlug: string }
+const HtmlFormTargetContext = createContext<HtmlFormTarget | null>(null)
+export const HtmlFormTargetProvider = HtmlFormTargetContext.Provider
+
+/** A preview's form values as the message the person sends: one block per form, one line per field. Null when there is no form. */
+export function formText(forms: unknown): string | null {
+  if (!Array.isArray(forms)) return null
+  const blocks: string[] = []
+  for (const form of forms) {
+    if (typeof form !== 'object' || form === null || !('fields' in form) || !Array.isArray(form.fields)) continue
+    const name = 'name' in form && typeof form.name === 'string' ? oneLine(form.name) : ''
+    blocks.push([`From preview${name ? `: ${name}` : ''}`, ...form.fields.flatMap(fieldLine)].join('\n'))
+  }
+  if (!blocks.length) return null
+  // A form with no fields counts only when no form has any, so a decorative form doesn't pad a real answer.
+  const filled = blocks.filter((block) => block.includes('\n'))
+  const text = (filled.length ? filled : blocks).join('\n\n')
+  return text.length > MAX_FORM_TEXT ? `${text.slice(0, MAX_FORM_TEXT)}\n(cut at ${MAX_FORM_TEXT} characters)` : text
 }
 
-export function HtmlBlock({ source, fallback }: { source: string; fallback: ReactNode }) {
+// "(none)" is a group with nothing checked, "(empty)" a field left blank. Later lines of a value are indented under it.
+function fieldLine(field: unknown): string[] {
+  if (!Array.isArray(field) || typeof field[0] !== 'string' || !Array.isArray(field[1])) return []
+  const values = field[1].filter((value): value is string => typeof value === 'string')
+  const shown = values.length ? values.map((value) => (value.trim() ? value : '(empty)')).join(', ') : '(none)'
+  return [`- ${oneLine(field[0])}: ${shown.replace(/\r\n?|\n/g, '\n  ')}`]
+}
+
+const oneLine = (text: string) => text.replace(/\s+/g, ' ')
+
+/** The document as the chat renders it: policy, theme, and frame script come before authored markup. */
+function renderHtmlBlockDocument(source: string | undefined, scheme: 'light' | 'dark') {
+  const style = `<style>${themeStyle()}</style>`
+  const script = `(() => {${FRAME_SCRIPT}${source === undefined ? STREAMING_SCRIPT : FORM_SCRIPT}})()`
+  if (source === undefined) {
+    const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
+    const body = `</head><body inert><script nonce="${nonce}">${script}</script></body>`
+    return { srcDoc: htmlPreviewDocument(body, scheme, style, nonce), nonce }
+  }
+  return { srcDoc: htmlPreviewDocument(source, scheme, `${style}<script>${script}</script>`) }
+}
+
+export function HtmlBlock({ source, fallback, streaming = false }: { source: string; fallback: ReactNode; streaming?: boolean }) {
   const scheme = useIsDark() ? 'dark' : 'light'
-  const srcDoc = useMemo(() => renderHtmlBlockDocument(source, scheme), [source, scheme])
+  const savedSource = streaming ? undefined : source
+  const { srcDoc, nonce } = useMemo(() => renderHtmlBlockDocument(savedSource, scheme), [savedSource, scheme])
   const frameRef = useRef<HTMLIFrameElement>(null)
-  const [height, setHeight] = useState(() => measuredHeights.get(source) ?? INITIAL_HEIGHT)
+  useStreamingHtmlPreview(frameRef, nonce, source)
+  const [height, setHeight] = useState(() => streaming ? 1 : measuredHeights.get(source) ?? INITIAL_HEIGHT)
   const heightRef = useRef(height)
   const loadedDoc = useRef<string | null>(null)
   const [navigatedAway, setNavigatedAway] = useState(false)
+  const target = useContext(HtmlFormTargetContext)
+  const [hasForm, setHasForm] = useState(false)
+  // Read from the source too, so a form's card is there from the first paint instead of appearing on load.
+  const sourceHasForm = useMemo(() => /<form[\s>]/i.test(source), [source])
+  const isForm = hasForm || sourceHasForm
 
   // The CSP can't stop the frame loading another page into itself, and that page has no CSP.
   // A second load of the same document means it did, so show the source instead.
   // A new document (theme switch) starts fresh, even if it matches one whose load never finished.
   useEffect(() => {
     loadedDoc.current = null
+    setHasForm(false)
   }, [srcDoc])
   const onLoad = useCallback((event: SyntheticEvent<HTMLIFrameElement>) => {
     const doc = event.currentTarget.srcdoc
@@ -99,7 +292,11 @@ export function HtmlBlock({ source, fallback }: { source: string; fallback: Reac
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current
       if (!frame || event.source !== frame.contentWindow) return
-      const data = event.data as { type?: unknown; height?: unknown; deltaY?: unknown; followsFrame?: unknown } | null
+      const data = event.data as { type?: unknown; height?: unknown; deltaY?: unknown; followsFrame?: unknown; count?: unknown } | null
+      if (data?.type === FORMS_MESSAGE) {
+        setHasForm(typeof data.count === 'number' && data.count > 0)
+        return
+      }
       if (data?.type === WHEEL_MESSAGE && typeof data.deltaY === 'number' && Number.isFinite(data.deltaY)) {
         // A script can post these on its own; only scroll the chat while the pointer is on the preview.
         if (frame.matches(':hover')) frame.dispatchEvent(new WheelEvent('wheel', { deltaY: data.deltaY, bubbles: true }))
@@ -109,28 +306,102 @@ export function HtmlBlock({ source, fallback }: { source: string; fallback: Reac
       const next = Math.min(Math.max(Math.ceil(data.height), 1), MAX_HEIGHT)
       if (data.followsFrame === true && next > heightRef.current) return
       heightRef.current = next
-      rememberHeight(source, next)
+      if (savedSource !== undefined) rememberHeight(savedSource, next)
       setHeight(next)
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [source])
+  }, [savedSource])
 
   if (navigatedAway) return fallback
 
   return (
-    <div className="my-3" data-testid="html-block">
+    // A preview holding a form is a card like the question card's, on a lighter shadow, with the app's buttons inside it.
+    <div className={cn('my-3', isForm && 'rounded-dialog border bg-card p-4 shadow-sm')} data-testid="html-block">
       <iframe
         ref={frameRef}
         srcDoc={srcDoc}
         title="HTML preview"
         onLoad={onLoad}
+        tabIndex={streaming ? -1 : undefined}
         // Scripts run in an opaque origin: no app cookies, storage, or same-origin APIs.
         sandbox="allow-scripts"
         // Matching the document's color-scheme keeps the frame transparent instead of a default canvas.
         style={{ height, colorScheme: scheme }}
-        className="block w-full border-0 bg-transparent"
+        className={`block w-full border-0 bg-transparent${streaming ? ' pointer-events-none' : ''}`}
       />
+      {!streaming && hasForm && target && <HtmlFormBar frameRef={frameRef} target={target} />}
+    </div>
+  )
+}
+
+/** The app's own buttons under a preview's form. Only a click here asks the preview for its values. */
+function HtmlFormBar({ frameRef, target }: { frameRef: RefObject<HTMLIFrameElement | null>; target: HtmlFormTarget }) {
+  const drafts = useDraftsStore()
+  const { mutate: sendMessage, isPending } = useSendMessage()
+  // Read without the throwing hook: a preview also renders where there is no provider.
+  const analytics = useContext(AnalyticsContext)
+  const { isActive } = useMessageStream(target.sessionId, target.agentSlug, ['isActive'])
+  const [sent, setSent] = useState(false)
+  // Only the answer to the app's own request, after a click on these buttons, counts.
+  const pendingRead = useRef<{ nonce: string; mode: 'send' | 'reply'; at: number } | null>(null)
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const pending = pendingRead.current
+      const data = event.data as { type?: unknown; nonce?: unknown; invalid?: unknown; forms?: unknown } | null
+      if (!pending || event.source !== frameRef.current?.contentWindow || data?.type !== VALUES_MESSAGE) return
+      if (data.nonce !== pending.nonce || performance.now() - pending.at > READ_TIMEOUT_MS) return
+      pendingRead.current = null
+      if (data.invalid === true) return
+      const text = formText(data.forms)
+      if (text === null) return
+      if (pending.mode === 'send') {
+        if (isActive || isPending) return
+        sendMessage({ sessionId: target.sessionId, agentSlug: target.agentSlug, content: text }, {
+          onSuccess: (result) => {
+            setSent(true)
+            // This send skips the composer, which is where typed messages are counted.
+            analytics?.track('message_sent', {
+              origin: 'user', input_mode: 'form',
+              session_id: target.sessionId, credential_source: result.credentialSource ?? 'unknown',
+              notify_only: false,
+            })
+          },
+        })
+      } else {
+        appendToSessionDraft(drafts, target.sessionId, text, { prepend: false })
+        queueMicrotask(() => focusSessionComposer(target.sessionId))
+      }
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [frameRef, target, drafts, sendMessage, isActive, isPending, analytics])
+
+  useEffect(() => {
+    if (!sent) return
+    const reset = setTimeout(() => setSent(false), 2000)
+    return () => clearTimeout(reset)
+  }, [sent])
+
+  const readForms = (mode: 'send' | 'reply') => {
+    pendingRead.current = { nonce: crypto.randomUUID(), mode, at: performance.now() }
+    frameRef.current?.contentWindow?.postMessage({ type: READ_MESSAGE, nonce: pendingRead.current.nonce }, '*')
+  }
+
+  return (
+    // End-aligned, the primary action last, as on a request card.
+    <div className="mt-4 flex justify-end gap-2" data-testid="html-form-bar">
+      <Button size="sm" variant="soft" onClick={() => readForms('reply')}>Add to reply</Button>
+      <Button size="sm" onClick={() => readForms('send')} disabled={isPending || isActive || sent}>
+        {/* Both labels hold the button's width, so Sent doesn't shift Add to reply. */}
+        <span className="grid">
+          <span className={cn('col-start-1 row-start-1', sent && 'invisible')} aria-hidden={sent}>Submit</span>
+          <span className={cn('col-start-1 row-start-1 inline-flex items-center justify-center gap-1', !sent && 'invisible')} aria-hidden={!sent}>
+            <Check />Sent
+          </span>
+        </span>
+      </Button>
     </div>
   )
 }

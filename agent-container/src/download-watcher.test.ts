@@ -4,7 +4,9 @@
  * download begins (`Browser.downloadWillBegin`, with the page's name and a
  * guid), reports progress, and completes or is canceled. The provider stores
  * it under its guid whether anyone listens or not, and its copy appears a
- * moment after completion.
+ * moment after completion. The watcher listens on the browser watch's
+ * connection (browser-watch.ts), which a fake link stands in for: it hands
+ * the watcher each connection, and brings a dropped one back.
  */
 import * as fs from 'fs'
 import * as os from 'os'
@@ -60,18 +62,41 @@ class FakeBrowser {
   }
 }
 
+/** The browser watch, as the watcher sees it. */
+class FakeLink {
+  riders = new Set<(connection: CdpConnection) => void>()
+  /** The browser cannot be reached: no connection comes. */
+  unreachable = false
+  constructor(private readonly browser: FakeBrowser) {}
+  use(rider: (connection: CdpConnection) => void) {
+    this.riders.add(rider)
+    const current = this.browser.current
+    if (current && !current.isClosed) rider(current as unknown as CdpConnection)
+    return () => { this.riders.delete(rider) }
+  }
+  /** Like the watch's: connects only when it never has; a dropped connection is brought back by `reconnect`. */
+  async ensure() {
+    if (!this.unreachable && this.browser.connections.length === 0) this.reconnect()
+  }
+  /** A new connection, handed to every rider (the watch after a drop it found was only the socket). */
+  reconnect() {
+    const connection = new FakeConnection()
+    this.browser.connections.push(connection)
+    for (const rider of this.riders) rider(connection as unknown as CdpConnection)
+  }
+}
+
 let dir: string
 let browser: FakeBrowser
+let link: FakeLink
 let read: ReturnType<typeof vi.fn<(guid: string) => Promise<HostFileAnswer>>>
 let list: ReturnType<typeof vi.fn<() => Promise<HostListAnswer>>>
 
+/** A watcher as the browser opens: the watch has connected already. */
 function watcher(overrides: Partial<ConstructorParameters<typeof DownloadWatcher>[0]> = {}) {
+  void link.ensure()
   return new DownloadWatcher({
-    connectBrowser: async () => {
-      const connection = new FakeConnection()
-      browser.connections.push(connection)
-      return connection as unknown as CdpConnection
-    },
+    link,
     host: { read, list },
     downloadsDir: dir,
     pollMs: 5,
@@ -80,7 +105,7 @@ function watcher(overrides: Partial<ConstructorParameters<typeof DownloadWatcher
   })
 }
 
-/** A watcher as the browser opens: its first look at the provider's files done, then connected. */
+/** A watcher as the browser opens: its first look at the provider's files done, and its behaviour set. */
 async function connected(overrides: Parameters<typeof watcher>[0] = {}) {
   const w = watcher(overrides)
   w.start()
@@ -91,9 +116,16 @@ async function connected(overrides: Parameters<typeof watcher>[0] = {}) {
 
 const saved = (name: string) => path.join(dir, name)
 
+/** The watch brings its dropped connection back; the watcher is ready for the next action. */
+async function reconnected(w: DownloadWatcher) {
+  link.reconnect()
+  await w.ensure()
+}
+
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'download-watcher-'))
   browser = new FakeBrowser()
+  link = new FakeLink(browser)
   read = vi.fn(async (guid: string) => {
     const copy = browser.stored.get(guid)
     if (!copy || copy.pendingReads-- > 0) return { kind: 'pending' as const }
@@ -107,7 +139,7 @@ afterEach(() => {
 })
 
 describe('DownloadWatcher', () => {
-  it('sets allowAndName with events on, over a connection it keeps open', async () => {
+  it("sets allowAndName with events on, over the link's connection", async () => {
     const w = await connected()
     expect(browser.current.sent).toEqual([{ method: 'Browser.setDownloadBehavior', params: CLOUD_DOWNLOAD_BEHAVIOR }])
     expect(CLOUD_DOWNLOAD_BEHAVIOR).toEqual({ behavior: 'allowAndName', downloadPath: 'downloads', eventsEnabled: true })
@@ -222,17 +254,17 @@ describe('DownloadWatcher', () => {
     expect(await w.report(0, 2_000)).toEqual([{ suggestedFilename: 'report.pdf', saved: { path: saved('report.pdf'), size: 7 } }])
     expect(fs.readFileSync(saved('report.pdf'), 'utf8')).toBe('clicked')
     browser.current.close()
-    await w.ensure()
+    await reconnected(w)
     await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2))
     expect(read.mock.calls).toEqual([['click']])
   })
 
-  it('sets the behaviour again on reapply, and connects again when its socket has gone', async () => {
+  it('sets the behaviour again on reapply, and on each connection the link hands it', async () => {
     const w = await connected()
     await w.reapply()
     expect(browser.current.sent).toHaveLength(2)
     browser.current.close()
-    await w.ensure()
+    await reconnected(w)
     expect(browser.connections).toHaveLength(2)
     expect(browser.current.sent).toEqual([{ method: 'Browser.setDownloadBehavior', params: CLOUD_DOWNLOAD_BEHAVIOR }])
   })
@@ -257,7 +289,7 @@ describe('DownloadWatcher', () => {
     browser.stored.set('old-guid', { bytes: Buffer.from('from an earlier container'), pendingReads: 0 })
     const w = await connected()
     browser.current.close()
-    await w.ensure()
+    await reconnected(w)
     await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2))
     expect(read).not.toHaveBeenCalled()
     expect(await w.report(0, 10)).toEqual([])
@@ -269,7 +301,7 @@ describe('DownloadWatcher', () => {
     // Heard by no one: the provider stores it all the same.
     browser.download('missed-guid', 'missed.csv', 'k,v')
     expect(fs.readdirSync(dir)).toEqual([])
-    await w.ensure()
+    await reconnected(w)
     await vi.waitFor(() => expect(fs.existsSync(saved('missed-guid'))).toBe(true))
     expect(fs.readFileSync(saved('missed-guid'), 'utf8')).toBe('k,v')
     expect(await w.report(Date.now(), 10)).toEqual([{ suggestedFilename: 'missed-guid', saved: { path: saved('missed-guid'), size: 3 } }])
@@ -280,7 +312,7 @@ describe('DownloadWatcher', () => {
     browser.download('live', 'live.csv', '', { complete: false })
     browser.stored.set('other.crdownload', { bytes: Buffer.from('partial'), pendingReads: 0 })
     browser.current.close()
-    await w.ensure()
+    await reconnected(w)
     await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2))
     expect(read).not.toHaveBeenCalled()
   })
@@ -292,7 +324,7 @@ describe('DownloadWatcher', () => {
     browser.current.close()
     // It finishes while nobody listens: the new connection hears nothing of it.
     browser.stored.set('mid', { bytes: Buffer.from('a,b'), pendingReads: 0 })
-    await w.ensure()
+    await reconnected(w)
     await vi.waitFor(() => expect(fs.existsSync(saved('export.csv'))).toBe(true))
     expect(await w.report(since, 1_000)).toEqual([{ suggestedFilename: 'export.csv', saved: { path: saved('export.csv'), size: 3 } }])
   })
@@ -303,40 +335,45 @@ describe('DownloadWatcher', () => {
     list.mockRejectedValueOnce(new Error('host answered 502'))
     const w = await connected()
     browser.current.close()
-    await w.ensure()
+    await reconnected(w)
     await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2))
     expect(read).not.toHaveBeenCalled()
     // From then on new files are fetched.
     browser.current.close()
     browser.download('new-guid', 'new.txt', 'new')
-    await w.ensure()
+    await reconnected(w)
     await vi.waitFor(() => expect(fs.existsSync(saved('new-guid'))).toBe(true))
     expect(fs.existsSync(saved('old-guid'))).toBe(false)
   })
 
-  it('backs off after a failed connection instead of trying on every action', async () => {
-    let attempts = 0
-    const w = watcher({
-      reconnectBackoffMs: 60_000,
-      connectBrowser: async () => { attempts++; throw new Error('Could not connect to the browser') },
-    })
-    await expect(w.ensure()).rejects.toThrow('Could not connect')
-    await w.ensure()
-    await w.ensure()
-    expect(attempts).toBe(1)
+  it("opens no connection of its own, and leaves the link's open when it closes", async () => {
+    const w = await connected()
+    await w.close()
+    expect(browser.connections).toHaveLength(1)
+    expect(browser.current.isClosed).toBe(false)
+    expect(browser.current.listeners.size).toBe(0)
+    // Nor does it take up a connection the link makes after.
+    link.reconnect()
+    expect(browser.current.sent).toEqual([])
+    expect(link.riders.size).toBe(0)
   })
 
-  it('lets go of a connection that opened while it was closing', async () => {
+  it('waits for the behaviour on a connection the link just handed it', async () => {
+    const w = await connected()
     let release: () => void = () => {}
     const gate = new Promise<void>((resolve) => { release = resolve })
-    const connection = new FakeConnection()
-    connection.send = async (method: string) => { await gate; connection.sent.push({ method, params: {} }); return {} }
-    const w = watcher({ connectBrowser: async () => connection as unknown as CdpConnection })
-    const connecting = w.ensure()
-    await w.close()
+    browser.current.close()
+    const next = new FakeConnection()
+    next.send = async (method: string, params: Record<string, unknown> = {}) => { await gate; next.sent.push({ method, params }); return {} }
+    browser.connections.push(next)
+    for (const rider of link.riders) rider(next as unknown as CdpConnection)
+    let ready = false
+    const ensured = w.ensure().then(() => { ready = true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(ready).toBe(false)
     release()
-    await connecting
-    expect(connection.isClosed).toBe(true)
+    await ensured
+    expect(next.sent).toEqual([{ method: 'Browser.setDownloadBehavior', params: CLOUD_DOWNLOAD_BEHAVIOR }])
   })
 
   it('names a download the browser finished whose copy is not read yet as such', async () => {
@@ -357,15 +394,16 @@ describe('DownloadWatcher', () => {
       { suggestedFilename: 'unheard', saved: { path: saved('unheard'), size: 7 } },
     ]))
     expect(reports).toHaveLength(2)
-    await w.ensure()
-    expect(browser.connections).toHaveLength(1)
+    expect(link.riders.size).toBe(0)
   })
 
   it('on close, takes no old file for new even when it never connected', async () => {
     browser.stored.set('old-guid', { bytes: Buffer.from('old'), pendingReads: 0 })
-    const w = watcher({ connectBrowser: async () => { throw new Error('Could not connect to the browser') } })
+    link.unreachable = true
+    const w = watcher()
     w.start()
-    await expect(w.ensure()).rejects.toThrow('Could not connect')
+    await w.ensure()
+    expect(browser.connections).toEqual([])
     // Downloaded while nobody listened: fetched at close, the old file not.
     browser.stored.set('unheard', { bytes: Buffer.from('new'), pendingReads: 0 })
     expect(await w.close(2_000)).toEqual([{ suggestedFilename: 'unheard', saved: { path: saved('unheard'), size: 3 } }])
@@ -389,14 +427,8 @@ describe('DownloadWatcher', () => {
 
 describe('DownloadWatcher for a browser that saves into the workspace itself', () => {
   function local() {
-    return new DownloadWatcher({
-      connectBrowser: async () => {
-        const connection = new FakeConnection()
-        browser.connections.push(connection)
-        return connection as unknown as CdpConnection
-      },
-      downloadsDir: dir,
-    })
+    void link.ensure()
+    return new DownloadWatcher({ link, downloadsDir: dir })
   }
   /** The browser saved it where its event says. */
   function completeHere(guid: string, name: string, content: string) {

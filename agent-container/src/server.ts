@@ -1,21 +1,24 @@
 import { connectionRuntimeSchema } from './connection-runtime';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { serve } from '@hono/node-server';
 // Captures SUPERAGENT_HOST_TOKEN and strips it from process.env — import early
 // so no later module can snapshot an environment that still contains it.
 import { HOST_TOKEN_HEADER, hostAuthEnabled, isValidHostToken } from './host-auth';
+// Sets MCP_PROXY_BASE_URL for the processes this server starts.
+import './mcp-proxy-env';
 import { SessionManager, isSdkSessionNotFound, type UndeliveredTurnReport } from './session-manager';
 import { notifyUndeliveredTurn } from './host-events';
 import { sessionCreationFailure } from './session-creation-error';
 import { CreateSessionRequest, SendMessageRequest } from './types';
 import { agentCapabilityPoliciesSchema, speedLevelSchema } from './capability-policies';
 import { globalInstructionsSchema } from './global-instructions';
+import { sessionWebProvidersSchema } from './session-persistence-schema';
 import type { UUID } from 'crypto';
 import * as http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import * as fs from 'fs';
 import * as path from 'path';
-import { execFile, execSync } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import { promisify } from 'util';
 import { z } from 'zod';
 
@@ -33,8 +36,8 @@ import {
   parseDashboardProxyRoute,
   requestedWebSocketProtocols,
 } from './dashboard-proxy';
-import { tabManager, type NewTabResult } from './tab-manager';
-import { closesTabs, labelTabList, ownTabCount, popupsOf, tabAfterClose, tabCloses, type TabsAsSeen } from './session-tabs';
+import { tabManager, type NewTabResult, type TabInfo } from './tab-manager';
+import { closesTabs, labelTabList, ownTabCount, popupsOf, reusableTab, tabAfterClose, tabCloses, type TabsAsSeen } from './session-tabs';
 import { startTabPolling, stopTabPolling } from './tab-poll';
 import { runBrowserUpload } from './browser-upload';
 import { runBrowserDownload } from './browser-download';
@@ -69,7 +72,7 @@ import { browserCommand } from './browser-gate';
 import { forgetInjectedSecrets, redactInjectedSecrets, redactInjectedSecretsDeep, rememberInjectedSecret } from './injected-secrets';
 import { selectActivePageTarget } from './active-page-target';
 import { decodeChromeTargetTitle } from './chrome-target-title';
-import { drainVolumeUploads, finishVolumeStop, mountVolumes, mountedVolumeIds, parseVolumes, unmountVolumes } from './volume-mounts';
+import { drainVolumeUploads, finishVolumeStop, mountVolumes, mountedVolumeIds, parseVolumes, syncVolumes, unmountVolumes } from './volume-mounts';
 import { installVolumeStop } from './volume-stop';
 
 // Global error handlers to prevent crashes from AbortError during interrupts
@@ -142,9 +145,17 @@ installVolumeStop(app, {
   stopWriters: async () => { await Promise.all([dashboardManager.stopAll(), sessionManager.stopAll()]); },
   drain: drainVolumeUploads,
   finish: finishVolumeStop,
+  // New sessions render the new drive list, so a process warmed with the old one goes.
+  sync: async (volumes, leave) => {
+    const { changed, ...recovery } = await syncVolumes(volumes, leave);
+    if (changed) await sessionManager.discardPrewarmed('drives changed');
+    return recovery;
+  },
+  announce: () => sessionManager.announceDriveChange(),
+  mountedIds: mountedVolumeIds,
 });
 
-app.post('/sessions', async (c) => {
+const createSession = (initialShouldQuery?: false) => async (c: Context) => {
   try {
     const body = await c.req.json<CreateSessionRequest>();
 
@@ -155,7 +166,7 @@ app.post('/sessions', async (c) => {
     if (body.maxBrowserTabs) {
       tabManager.setMaxTabs(body.maxBrowserTabs);
     }
-    const session = await sessionManager.createSession(body);
+    const session = await sessionManager.createSession({ ...body, initialShouldQuery });
     return c.json(session, 201);
   } catch (error: any) {
     console.error('Error creating session:', error);
@@ -165,7 +176,9 @@ app.post('/sessions', async (c) => {
     // libc-mismatch guess, and the host keys auto-recovery off errorClass.
     return c.json(sessionCreationFailure(error), 500);
   }
-});
+};
+app.post('/sessions', createSession());
+app.post('/sessions/transcript-only', createSession(false));
 
 app.get('/sessions/:id', async (c) => {
   const sessionId = c.req.param('id');
@@ -321,6 +334,7 @@ app.post('/sessions/:id/messages', async (c) => {
       isAutomated: body.isAutomated,
       capabilityPolicies: agentCapabilityPoliciesSchema.parse(body.capabilityPolicies),
       globalInstructions: globalInstructionsSchema.parse(body.globalInstructions),
+      webProviders: sessionWebProvidersSchema.optional().parse(body.webProviders),
     });
 
     return c.json({ success: true }, 201);
@@ -772,16 +786,22 @@ import {
   detachBrowserSession,
   onBrowserSessionReleased,
   releaseBrowserSession,
+  browserLossCheck,
+  setBrowserLossCheck,
 } from './browser-state';
 import {
   BROWSER_OPEN_LOCATIONS,
   type BrowserOpenLocation,
   type BrowserRuntimeLocation,
+  browserOpenLocationError,
   requiresBrowserLocationSwitch,
   resolveBrowserRuntimeLocation,
-  shouldRefuseImplicitHostLoopback,
 } from './browser-location';
 import { confirmNoPagesLeft, listPageTargetsExcept, readTabSources, recheckPageTarget } from './browser-liveness';
+import { BrowserWatch } from './browser-watch';
+import { browserLossMessage, tabsOfSession, type BrowserLossCause } from './browser-loss';
+import { checkBrowserLoss, type WatchedBrowserKind } from './browser-loss-check';
+import { browserCallFailedSchema, hostBrowserStateSchema } from './browser-loss-schema';
 
 // Bumped each time /browser/open succeeds. External-close detection spans real
 // time (two target lookups 750ms apart, then a confirmation request); a browser
@@ -853,6 +873,16 @@ import { readChromeDebugPort } from './chrome-debug-port';
  */
 const OWNER_SESSION = process.env.AGENT_BROWSER_SESSION || 'default';
 
+/**
+ * Signal every process whose command line matches. Run without a shell: a
+ * shell's own command line (`sh -c 'pkill -f agent-browser'`) matches the
+ * pattern, so pkill would kill the shell and the call would return before
+ * pkill was done. pkill exits 1 when nothing matched.
+ */
+function pkill(pattern: string): void {
+  try { execFileSync('pkill', ['-f', pattern], { timeout: 3000, stdio: 'ignore' }); } catch { /* none matched */ }
+}
+
 // Clean up every agent-browser instance (the owner's and the sessions'), the
 // container's Chrome and the owner's socket file. Prevents "Daemon failed to
 // start" errors when a previous daemon is left running (e.g. browser closed
@@ -860,10 +890,10 @@ const OWNER_SESSION = process.env.AGENT_BROWSER_SESSION || 'default';
 // timed out). Only while no session uses the browser.
 function cleanupAgentBrowserDaemon(): void {
   try { fs.unlinkSync(tabManager.socketPath(OWNER_SESSION)); } catch { /* ignore missing */ }
-  try { execSync('pkill -f "agent-browser" 2>/dev/null || true', { timeout: 3000 }); } catch { /* ignore */ }
+  pkill('agent-browser');
   // Also kill Chrome processes spawned by the daemon — otherwise they survive
   // and hold the profile SingletonLock, causing "File exists" on retry.
-  try { execSync('pkill -f "chrome.*--headless" 2>/dev/null || true', { timeout: 3000 }); } catch { /* ignore */ }
+  pkill('chrome.*--headless');
   // Remove stale SingletonLock from the profile directory
   const profile = process.env.AGENT_BROWSER_PROFILE || '/workspace/.browser-profile';
   try { fs.unlinkSync(path.join(profile, 'SingletonLock')); } catch { /* ignore */ }
@@ -1133,11 +1163,13 @@ async function runWithEffect(
 const ACTION_DOWNLOAD_WAIT_MS = 20_000;
 
 /**
- * Before an action that may start a download: the download watcher must be on
- * (it reconnects here if its socket went). Answers the action's start.
+ * Before an action that may start a download: the browser watch's connection
+ * is up (it connects here if it never could at launch), and the download
+ * watcher listens on it. Answers the action's start.
  */
 async function downloadsWatched(): Promise<number> {
-  await downloadWatcher?.ensure().catch((err) => console.error('[Browser] Download watcher:', err instanceof Error ? err.message : err));
+  await browserWatch?.ensure();
+  await downloadWatcher?.ensure();
   return Date.now();
 }
 
@@ -1528,6 +1560,7 @@ function openerOf(targetId: string): BrowserSession | undefined {
  * (closeLaunchTabs), so a session sees only the tabs that were opened for it.
  */
 async function launchBrowser(location: BrowserRuntimeLocation): Promise<{ closeLaunchTabs: () => Promise<void> }> {
+  stopBrowserWatch();
   const hostBrowser = await launchHostBrowserIfNeeded(location);
   const profile = process.env.AGENT_BROWSER_PROFILE || '/workspace/.browser-profile';
 
@@ -1563,31 +1596,30 @@ async function launchBrowser(location: BrowserRuntimeLocation): Promise<{ closeL
     cdpUrl = endpoint.stdout.trim();
   }
 
+  browserOpenGeneration++;
+  _setBrowserState({ active: true, cdpUrl, location });
+
+  // The container's one auxiliary connection to the browser (browser-watch.ts):
+  // it notices the browser going away without the agent closing it, and the
+  // download watcher listens on it.
+  void downloadWatcher?.close();
+  downloadWatcher = null;
+  const watch = await startBrowserWatch(cdpUrl, !hostBrowser ? 'container' : hostBrowser.remote ? 'cloud' : 'host-chrome');
+
   // The downloads a page starts, seen through to /workspace/downloads
   // (download-watcher.ts): a cloud browser's are fetched through the host; the
   // container's own Chrome saves there itself, and the watcher keeps it able
   // to. Chrome on the host saves there from its preferences, and needs none.
-  void downloadWatcher?.close();
-  downloadWatcher = null;
-  const browserUrl = cdpUrl;
-  const connectBrowser = () => CdpConnection.openBrowser(browserUrl, { callTimeoutMs: 10_000 });
   if (hostBrowser?.remote && hostBrowser.sessionId) {
-    downloadWatcher = new DownloadWatcher({ connectBrowser, host: hostDownloads(hostBrowser.sessionId), downloadsDir: WORKSPACE_DOWNLOADS_DIR });
+    downloadWatcher = new DownloadWatcher({ link: watch, host: hostDownloads(hostBrowser.sessionId), downloadsDir: WORKSPACE_DOWNLOADS_DIR });
   } else if (hostBrowser?.remote) {
     console.log('[Browser] The host named no session for this cloud browser: its downloads are not fetched');
   } else if (!hostBrowser) {
-    downloadWatcher = new DownloadWatcher({ connectBrowser, downloadsDir: WORKSPACE_DOWNLOADS_DIR });
+    downloadWatcher = new DownloadWatcher({ link: watch, downloadsDir: WORKSPACE_DOWNLOADS_DIR });
   }
-  if (downloadWatcher) {
-    // Before any page loads: what a provider has already is not this browser's to fetch.
-    downloadWatcher.start();
-    await downloadWatcher.ensure().catch((err) => {
-      console.error('[Browser] Could not start watching the browser\'s downloads:', err instanceof Error ? err.message : err);
-    });
-  }
-
-  browserOpenGeneration++;
-  _setBrowserState({ active: true, cdpUrl, location });
+  // Before any page loads: what a provider has already is not this browser's to fetch.
+  downloadWatcher?.start();
+  await downloadWatcher?.ensure();
   const launchTabs = (await getAllPageTargets()).filter(t => isBlankPage(t.url)).map(t => t.id);
   return { closeLaunchTabs: () => closeTargets(launchTabs) };
 }
@@ -1658,6 +1690,27 @@ async function noteOpenedTab(s: BrowserSession): Promise<string | undefined> {
   if (current && !openerOf(current)) s.opened.add(current);
   s.tabCount = ownTabCount(tabs, s.opened);
   return current;
+}
+
+/**
+ * Move the session onto a tab already at the URL it opens. A session that
+ * just attached takes the tab as one it opened, and the blank tab it attached
+ * on closes. False when the switch failed: the session is still on its tab.
+ */
+async function moveToTab(s: BrowserSession, tab: TabInfo, attaching: boolean): Promise<boolean> {
+  const switched = await execBrowser(['tab', tab.tabId], s);
+  if (switched.exitCode !== 0) return false;
+  const attachTab = s.openingTargetId;
+  if (attaching && tab.targetId && attachTab) {
+    s.openingTargetId = undefined;
+    s.opened.add(tab.targetId);
+    s.opened.delete(attachTab);
+    await closeTargets([attachTab]);
+  }
+  await syncTabCount(s);
+  // The tree baseline is the session's tab's; the same tab keeps its own.
+  s.trees.reset();
+  return true;
 }
 
 /** Count the session's tabs as its instance lists them now. */
@@ -1762,7 +1815,12 @@ const CLOSE_DOWNLOAD_DRAIN_MS = 15_000;
 async function closeBrowser(reason: string, options: { drainDownloads?: boolean } = {}): Promise<DownloadReport[]> {
   const { location } = browserState;
   const sessions = browserSessions();
+  // Closed on purpose: the watch's connection going is no loss. The download
+  // watcher listens on it while the drain lets downloads finish, so it closes after.
+  const watch = browserWatch;
+  browserWatch = null;
   const downloads = options.drainDownloads ? await downloadWatcher?.close(CLOSE_DOWNLOAD_DRAIN_MS) ?? [] : [];
+  watch?.stop();
   if (location === 'container') await execOwner(['close']);
   cleanupAgentBrowserDaemon();
   await stopHostBrowserIfNeeded(location);
@@ -1779,6 +1837,9 @@ async function closeBrowser(reason: string, options: { drainDownloads?: boolean 
 // (browser-state.ts), with its instance and tabs, as before sessions shared it.
 onBrowserSessionReleased((s, last) => {
   if (last) {
+    // Left running, inactive: the next session launches it again. The watch's
+    // connection stays open until then, so a download under way still lands;
+    // a loss is not looked for in a browser nobody is on.
     cleanupCdpScreencast(s);
     broadcastBrowserEvent(false, s);
     return;
@@ -1788,6 +1849,174 @@ onBrowserSessionReleased((s, last) => {
   });
 });
 
+// ── A browser that closes without the agent ────────────────────────────────
+// A cloud browser's session ends at the provider's timeout, the container's
+// Chrome can crash, and the user can quit, or close every window of, the
+// Chrome on their computer. The watch (browser-watch.ts) sees its connection
+// go, and browser-loss-check.ts decides whether the browser went with it. A
+// browser with no page left is seen by the screencast. Each way ends in
+// handleBrowserLoss: the browser is closed, and each session that was on it is
+// told which tabs it had (browser-loss.ts).
+
+let browserWatch: BrowserWatch | null = null;
+/** Which browser the watch is on: how its loss is decided (browser-loss-check.ts). */
+let browserWatchKind: WatchedBrowserKind = 'container';
+
+/** Watch the browser just launched. One that cannot be reached yet is tried again before browser actions (`ensure`). */
+async function startBrowserWatch(cdpUrl: string, kind: WatchedBrowserKind): Promise<BrowserWatch> {
+  const watch: BrowserWatch = new BrowserWatch({
+    connectBrowser: () => CdpConnection.openBrowser(cdpUrl, { callTimeoutMs: 10_000 }),
+    onDrop: () => startLossCheck(watch),
+    ignore: isSessionStubTarget,
+  });
+  browserWatch = watch;
+  browserWatchKind = kind;
+  await watch.start().catch((err: unknown) => {
+    console.error('[Browser] Could not connect to watch the browser; trying again before its next action:', err instanceof Error ? err.message : err);
+  });
+  return watch;
+}
+
+function stopBrowserWatch(): void {
+  browserWatch?.stop();
+  browserWatch = null;
+}
+
+/**
+ * Decide whether the browser went with the watch's connection, as the check
+ * under way (browserLossCheck): browser_open, a failed browser call and a
+ * viewer with nothing to stream wait for it.
+ */
+function startLossCheck(watch: BrowserWatch): void {
+  const generation = browserOpenGeneration;
+  const kind = browserWatchKind;
+  const seenAt = Date.now();
+  const check = checkBrowserLoss({
+    kind,
+    reconnect: () => watch.reconnect(),
+    verdict: () => browserGoneVerdict(kind),
+    current: () => browserWatch === watch && browserOpenGeneration === generation && browserState.active,
+    close: (cause) => handleBrowserLoss(cause, seenAt),
+    leaveOpen: () => watch.rearm(),
+    sleep,
+  }).then(
+    (outcome) => {
+      if (outcome === 'reconnected') console.log('[Browser] The watch connection dropped and came back: the browser is still there');
+      if (outcome === 'left-open') console.log('[Browser] Chrome on the host did not answer, and the host did not say it exited: left open');
+    },
+    (error: unknown) => console.error('[Browser] Checking whether the browser went away failed:', error),
+  );
+  setBrowserLossCheck(check);
+}
+
+function hostRequestHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (process.env.PROXY_TOKEN) headers['Authorization'] = `Bearer ${process.env.PROXY_TOKEN}`;
+  return headers;
+}
+
+/**
+ * Whoever can tell says whether the browser is gone: its own endpoint for the
+ * container's Chrome; for the others the host, which asks the provider (a
+ * cloud browser) or checks Chrome's process (Chrome on the user's computer).
+ */
+async function browserGoneVerdict(kind: WatchedBrowserKind): Promise<'gone' | 'alive' | 'unknown'> {
+  if (kind === 'container') {
+    try {
+      const res = await fetch(`${getCdpHttpEndpoint()}/json/version`, { signal: AbortSignal.timeout(3_000) });
+      return res.ok ? 'alive' : 'gone';
+    } catch {
+      return 'gone';
+    }
+  }
+  const hostAppUrl = process.env.HOST_APP_URL;
+  if (!hostAppUrl) return 'unknown';
+  try {
+    const res = await fetch(`${hostAppUrl}/api/browser/host-browser-state`, {
+      method: 'POST',
+      headers: hostRequestHeaders(),
+      body: JSON.stringify({ agentId: process.env.AGENT_ID || 'default' }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return 'unknown';
+    const answer = hostBrowserStateSchema.safeParse(await res.json());
+    if (!answer.success) return 'unknown';
+    return answer.data.state === 'ended' ? 'gone' : answer.data.state === 'running' ? 'alive' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** How long telling the sessions waits on stopping what may still run of a browser that closed without the agent. */
+const LOSS_STOP_WAIT_MS = 15_000;
+
+/**
+ * The browser closed without the agent closing it: a provider ended it, its
+ * process exited (the container's Chrome crashed, or the user quit Chrome on
+ * their computer), it stopped answering, or no page was left in it. It is
+ * closed here too: the viewers, the instances, the requests only it could
+ * answer, and whatever of it may still run. Each session that was on it is
+ * then told, in its transcript and without a turn, what was seen and which
+ * tabs it had (browser-loss.ts). Whether, when and what to open again is the
+ * agent's decision.
+ *
+ * The state is reset before the first await: a caller that closes its own
+ * viewer socket after calling this relies on /browser/status already
+ * answering "inactive".
+ */
+async function handleBrowserLoss(cause: BrowserLossCause, at: number): Promise<void> {
+  const { location } = browserState;
+  if (!browserState.active || !location) {
+    // A close can race the active flag, and a pending browser_input is
+    // unanswerable once the browser is gone either way.
+    rejectBrowserBoundInputs('The browser was closed before the user completed this request');
+    return;
+  }
+  const pages = browserWatch?.openPages() ?? [];
+  const sessions = browserSessions();
+  const told = sessions.map(s => ({ sessionId: s.sessionId, opened: new Set(s.opened) }));
+  console.log(`[Browser] The ${location} browser closed without the agent (${cause}) with ${pages.length} page(s), ${sessions.length} session(s) on it`);
+  // Told before their sockets close, so they do not reconnect.
+  for (const viewer of screencasts.values()) {
+    if (viewer.clientWs.readyState === WebSocket.OPEN) {
+      viewer.clientWs.send(JSON.stringify({ type: 'browser_closed' }));
+      viewer.clientWs.close();
+    }
+  }
+  stopBrowserWatch();
+  cleanupAgentBrowserDaemon();
+  cleanupCdpScreencast();
+  for (const s of sessions) broadcastBrowserEvent(false, s);
+  _setBrowserState({ active: false, cdpUrl: null, location: null });
+  resetPerBrowserState();
+  rejectBrowserBoundInputs('The browser was closed before the user completed this request');
+  // Before the sessions are told, so a browser_open they make after it starts
+  // clean; but not for longer than LOSS_STOP_WAIT_MS, since a host that cannot
+  // be reached would hold the message (and a failed call waiting on it) for
+  // as long as the request hangs.
+  await Promise.race([stopHostBrowserIfNeeded(location), sleep(LOSS_STOP_WAIT_MS)]);
+  // A browser gone while it launched, before a session was on it, has no one
+  // to tell: the open that launched it fails.
+  await Promise.all(told.map(async ({ sessionId, opened }) => {
+    const message = browserLossMessage(cause, at, tabsOfSession(pages, opened, told.length === 1));
+    try {
+      await sessionManager.sendMessage(sessionId, message, undefined, { shouldQuery: false });
+    } catch (error) {
+      console.error(`[Browser] Could not tell session ${sessionId} its browser closed:`, error);
+    }
+  }));
+}
+
+/**
+ * The screencast found no page left in the browser, twice over, and Chrome
+ * itself said so: Chrome on macOS outlives its last window. Closed as any
+ * browser that closed without the agent, as the check under way.
+ */
+function closeBrowserWithNoPages(): Promise<void> {
+  const closing = handleBrowserLoss('no-pages', Date.now());
+  setBrowserLossCheck(closing);
+  return closing;
+}
 
 /** A URL's #fragment, '' when it has none or does not parse. */
 function urlHash(url: string): string {
@@ -1813,15 +2042,12 @@ app.post('/browser/open', async (c) => {
       return c.json({ error: `location must be one of: ${BROWSER_OPEN_LOCATIONS.join(', ')}` }, 400);
     }
 
+    // A browser whose watch just dropped may be gone: the check under way
+    // settles first, so the page opens in a browser that is there.
+    await browserLossCheck();
     const location = resolveBrowserRuntimeLocation(body.location, browserState.location);
-    if (shouldRefuseImplicitHostLoopback(body.url, body.location, location)) {
-      return c.json({
-        error:
-          'This loopback URL would open on the host machine because no browser location was specified. ' +
-          'Retry with location="container" for a service inside the agent container, or explicitly pass ' +
-          'location="configured" to open the host browser\'s loopback interface. The current browser was left unchanged.',
-      }, 400);
-    }
+    const locationError = browserOpenLocationError(body.url, body.location, location);
+    if (locationError) return c.json({ error: locationError }, 400);
     let switchedFrom: BrowserRuntimeLocation | null = null;
 
     let s = browserSessionOf(body.sessionId);
@@ -1839,7 +2065,7 @@ app.post('/browser/open', async (c) => {
             const where = browserState.location === 'container' ? 'the agent container' : 'the configured browser provider';
             throw new BrowserOpenRefusal(
               `Another session of this agent is using the browser in ${where}, and opening at location="${body.location}" would close it. ` +
-              'The browser was left unchanged; omit location to open the page in it.',
+              'Retry the location switch after the other session finishes using this browser.',
             );
           }
           switchedFrom = browserState.location;
@@ -1847,6 +2073,8 @@ app.post('/browser/open', async (c) => {
         }
         const existing = browserSessionOf(body.sessionId);
         if (existing) return existing;
+        // A cloud session can end without the watch's socket closing: ask the browser before attaching to it.
+        if (browserState.active && !(await browserWatch?.answers())) await browserLossCheck();
         let closeLaunchTabs: (() => Promise<void>) | null = null;
         if (!browserState.active) ({ closeLaunchTabs } = await launchBrowser(location));
         try {
@@ -1862,34 +2090,26 @@ app.post('/browser/open', async (c) => {
       });
     }
     if (!s) throw new Error('The browser session is missing');
-    if (!attaching) {
-      // A viewer that lost its stream can reconnect on the next open, too.
-      broadcastBrowserEvent(true, s);
-      // A tab already at this URL, unless another session is on it now (its
-      // instance holds that tab: the switch would fail).
-      const inUse = await currentTabs(browserSessions().filter(other => other !== s));
-      const matchingTab = await tabManager.findMatchingTab(s.key, body.url, (tab) => !inUse.has(tab.targetId ?? ''));
-      if (matchingTab) {
-        if (!matchingTab.active) {
-          await execBrowser(['tab', matchingTab.tabId], s);
-          await syncTabCount(s);
-          // The tree baseline is the session's tab's; the same tab keeps its own.
-          s.trees.reset();
-        }
-        s.urls.observe(matchingTab.url); // seed URL baseline for post-action digests
-        // An anchor the tab is not at (#section-b on a tab at #section-a):
-        // the tab is now active, and the open below takes it there.
-        const wantHash = urlHash(body.url);
-        if (!wantHash || wantHash === urlHash(matchingTab.url)) {
-          notifyBrowserAction();
-          return c.json({
-            success: true,
-            switchedToExisting: true,
-            tabId: matchingTab.tabId,
-            url: matchingTab.url,
-            location,
-          });
-        }
+    // A viewer that lost its stream can reconnect on the next open, too.
+    if (!attaching) broadcastBrowserEvent(true, s);
+    // A tab already at this URL that the session may take (reusableTab).
+    const seen = await tabsAsSeen(s);
+    const matchingTab = await tabManager.findMatchingTab(s.key, body.url, (tab) => reusableTab(tab.targetId, seen, attaching));
+    const onMatchingTab = matchingTab !== null && (matchingTab.active || await moveToTab(s, matchingTab, attaching));
+    if (matchingTab && onMatchingTab) {
+      s.urls.observe(matchingTab.url); // seed URL baseline for post-action digests
+      // An anchor the tab is not at (#section-b on a tab at #section-a):
+      // the tab is now active, and the open below takes it there.
+      const wantHash = urlHash(body.url);
+      if (!wantHash || wantHash === urlHash(matchingTab.url)) {
+        notifyBrowserAction();
+        return c.json({
+          success: true,
+          switchedToExisting: true,
+          tabId: matchingTab.tabId,
+          url: matchingTab.url,
+          location,
+        });
       }
     }
     // A timed-out navigation can leave the old page in place. Compare browser document
@@ -2009,6 +2229,25 @@ app.post('/browser/close', async (c) => {
   }
 });
 
+// POST /browser/call-failed - A browser call of the session's just failed.
+// Whether the browser went away under it is settled before the call answers.
+// A watch that is connected asks the browser whether it still answers (a
+// socket can be gone without its close arriving); one that is not starts a
+// check, since nothing else will (its first connect failed, or a check left
+// the browser open). A check under way is waited out. A browser that went is
+// closed by then, and the session has been told (browser-loss.ts).
+app.post('/browser/call-failed', async (c) => {
+  const request = browserCallFailedSchema.safeParse(await c.req.json().catch(() => null));
+  if (!request.success) return c.json({ error: 'sessionId is required' }, 400);
+  const watch = browserWatch;
+  if (browserSessionOf(request.data.sessionId) && watch && !browserLossCheck()) {
+    if (watch.connected) await watch.answers();
+    else startLossCheck(watch);
+  }
+  await browserLossCheck();
+  return c.json({ success: true });
+});
+
 // POST /browser/release - The session stops using the browser without closing it.
 // Used by automated sessions (cron/webhook) on exit: the browser, its cookies
 // and the other sessions' tabs stay.
@@ -2029,51 +2268,6 @@ app.post('/browser/release', async (c) => {
     console.error('[Browser] Error releasing browser:', error);
     return c.json({ error: error.message || 'Failed to release browser' }, 500);
   }
-});
-
-/**
- * Drop every trace of a browser the user closed on us.
- *
- * Reached two ways: the host telling us Chrome's process died, and the
- * screencast finding no page left to stream (macOS keeps Chrome alive after
- * its last window closes, so only the second one catches that). Until this
- * runs, /browser/status keeps answering "active" and the viewer keeps
- * reconnecting to a browser that no longer exists.
- *
- * The state reset is synchronous: callers that also close a viewer socket rely
- * on the status endpoint already answering "inactive" by the time they do.
- */
-async function handleExternalBrowserClose(
-  reason: string,
-  options: { stopHostBrowser: boolean },
-): Promise<void> {
-  const sessions = browserSessions();
-  const location = browserState.location;
-
-  if (location) {
-    cleanupAgentBrowserDaemon();
-    cleanupCdpScreencast();
-    for (const s of sessions) broadcastBrowserEvent(false, s);
-    _setBrowserState({ active: false, cdpUrl: null, location: null });
-    resetPerBrowserState();
-    console.log(`[Browser] Browser closed externally (${reason}), state cleaned up`);
-  }
-  // Outside the guard: an external close can race the active flag, and a
-  // pending browser_input is unanswerable once the browser is gone either way.
-  rejectBrowserBoundInputs('The browser was closed before the user completed this request');
-
-  // Only when we detected this ourselves. A host-driven close has already torn
-  // the process down — the window is gone but, on macOS, the app it belonged
-  // to is still running and still holding the profile.
-  if (location && options.stopHostBrowser) {
-    await stopHostBrowserIfNeeded(location);
-  }
-}
-
-// POST /browser/notify-closed - Host browser was closed externally, clean up state
-app.post('/browser/notify-closed', async (c) => {
-  await handleExternalBrowserClose('host reported the process exited', { stopHostBrowser: false });
-  return c.json({ success: true });
 });
 
 // POST /browser/snapshot - Get accessibility tree snapshot
@@ -4232,6 +4426,7 @@ function connectCdpToTarget(s: BrowserSession, targetId: string, wsUrl: string, 
       if (!target) {
         target = await recheckPageTarget(() => findActivePageTarget(s), sleep);
       }
+      if (!target && await viewerFoundBrowserGone(s, clientWs)) return;
       if (target && screencasts.get(s) === state && clientWs.readyState === WebSocket.OPEN) {
         console.log('[CDP] Recovering from closed target, switching to', target.id);
         state.autoFollow = true;
@@ -4242,10 +4437,9 @@ function connectCdpToTarget(s: BrowserSession, targetId: string, wsUrl: string, 
         (await confirmNoPagesLeft(listPageTargetsStrict)) &&
         browserOpenGeneration === generationAtDetection
       ) {
-        // The tab we were streaming was the last one — the user closed the
-        // browser. Same ordering rule as the connect path: state first, so the
-        // viewer's status check on the socket close answers "inactive".
-        const cleanup = handleExternalBrowserClose('streamed page closed with no page left', { stopHostBrowser: true });
+        // The tab we were streaming was the last one: the user closed the
+        // browser's last window. State first, as on the connect path.
+        const cleanup = closeBrowserWithNoPages();
         if (clientWs.readyState === WebSocket.OPEN) {
           clientWs.send(JSON.stringify({ type: 'browser_closed' }));
           clientWs.close();
@@ -4383,6 +4577,24 @@ function notifyBrowserAction() {
   for (const viewer of screencasts.values()) followSession(viewer);
 }
 
+/**
+ * A viewer that found no page to stream while a check of whether the browser
+ * went away is under way: it waits for the answer. True when the session's
+ * browser is gone by then (the viewer was told, browser_closed, and closed),
+ * so the caller stops.
+ */
+async function viewerFoundBrowserGone(s: BrowserSession, clientWs: WebSocket): Promise<boolean> {
+  const check = browserLossCheck();
+  if (!check) return false;
+  await check;
+  if (browserSessionOf(s.sessionId) === s) return false;
+  if (clientWs.readyState === WebSocket.OPEN) {
+    clientWs.send(JSON.stringify({ type: 'browser_closed' }));
+    clientWs.close();
+  }
+  return true;
+}
+
 function followSession(viewer: Screencast) {
   const s = viewer.session;
   const currentClient = viewer.clientWs;
@@ -4444,6 +4656,7 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
       ws.close();
       return;
     }
+    if (!target && await viewerFoundBrowserGone(s, ws)) return;
     if (!target) {
       if (
         (await confirmNoPagesLeft(listPageTargetsStrict)) &&
@@ -4454,7 +4667,7 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
         // the viewer's post-close status check sees "inactive" and stops
         // reconnecting to a browser that's gone.
         console.error('[CDP] No page target left — treating the browser as closed');
-        const cleanup = handleExternalBrowserClose('no page target left', { stopHostBrowser: true });
+        const cleanup = closeBrowserWithNoPages();
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'browser_closed' }));
           ws.close();
@@ -4579,13 +4792,14 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
             modifiers: data.modifiers || 0,
           }));
         } else if (data.type === 'input_keyboard') {
+          // Omit nativeVirtualKeyCode in both keyboard paths to keep preview input in the page.
+          // A native keydown can open About Chrome on macOS, hiding the tab we are streaming.
           cdpScreencast.cdpWs.send(cdpMsg(cdpScreencast, 'Input.dispatchKeyEvent', {
             type: data.eventType,
             key: data.key,
             code: data.code,
             text: data.text,
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: data.modifiers || 0,
           }));
         } else if (data.type === 'input_press') {
@@ -4602,7 +4816,6 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
             text: isPrintable ? data.key : '',
             unmodifiedText: isPrintable ? data.key : '',
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: mods,
             commands,
           }));
@@ -4610,7 +4823,6 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
           cdpScreencast.cdpWs.send(cdpMsg(cdpScreencast, 'Input.dispatchKeyEvent', {
             type: 'keyUp', key: data.key, code: data.code,
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: mods,
           }));
         } else if (data.type === 'input_paste' && data.text) {

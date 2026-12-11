@@ -7,6 +7,7 @@ import { Label } from '@renderer/components/ui/label'
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@renderer/components/ui/dialog'
 import { VolumeVisibilityLabel, VolumeVisibilitySelect } from './volume-visibility-select'
 import type { VolumeDetails } from './volume-details-schema'
+import type { VolumeSetupProps } from './volume-setup'
 
 export function VolumeSetupHeader({ title, description, Logo, steps, step }: {
   title: string; description: string; Logo: ComponentType<{ className?: string }>; steps: string[]; step: number
@@ -30,16 +31,23 @@ export function VolumeSetupHeader({ title, description, Logo, steps, step }: {
 /** A host whose drive every member must reach (Team Brain's set-up) makes it Everyone's and leaves out "Who can add this drive?". */
 export const VolumeEveryoneOnlyContext = createContext(false)
 
+/**
+ * A host that saves the drive itself (Team Brain's set-up) names it, so no set-up asks for a name, and it brings its
+ * own Gamut drive screen, which says which drive to use or what to name a new one instead of making it.
+ */
+export const VolumeHostedSetupContext = createContext<{ GamutDriveScreen: ComponentType<VolumeSetupProps> } | null>(null)
+
 export function VolumeDetailsFields({ value, onChange, disabled, isGlobal = false, children }: {
   value: VolumeDetails; onChange: (value: VolumeDetails) => void; disabled: boolean; isGlobal?: boolean; children: ReactNode
 }) {
   const { isAuthMode, isAdmin } = useUser()
   const everyoneOnly = useContext(VolumeEveryoneOnlyContext)
+  const hosted = useContext(VolumeHostedSetupContext) !== null
   return <>
-    <div className="space-y-2">
+    {!hosted && <div className="space-y-2">
       <Label htmlFor="volume-name">Name</Label>
       <Input id="volume-name" value={value.name} onChange={event => onChange({ ...value, name: event.target.value })} maxLength={255} disabled={disabled} required />
-    </div>
+    </div>}
     {children}
     {isAuthMode && !everyoneOnly && <div className="space-y-2">
       <Label htmlFor="volume-access">Who can add this drive?</Label>

@@ -229,7 +229,6 @@ describe('getSettings', () => {
       expect(result.app?.notifications?.sessionComplete).toBe(false)
       expect(result.app?.notifications?.enabled).toBe(true) // default
       expect(result.app?.notifications?.sessionWaiting).toBe(true) // default
-      expect(result.app?.notifications?.sessionScheduled).toBe(true) // default
     })
 
     it('merges partial app preferences with defaults', async () => {
@@ -286,12 +285,12 @@ describe('getSettings', () => {
       expect(result.models?.agentEffort).toBe('high')
     })
 
-    it('preserves the web provider selection', async () => {
+    it('defaults existing web providers to provider fetch and reloads a native fetch preference', async () => {
       await storeSettings(JSON.stringify({ webProvider: 'exa' }))
 
-      const result = await getSettings()
-
-      expect(result.webProvider).toBe('exa')
+      expect(await getSettings()).toMatchObject({ webProvider: 'exa', webFetchMode: 'provider' })
+      await mutateSettings((settings) => { settings.webFetchMode = 'native' })
+      expect(await getSettings()).toMatchObject({ webProvider: 'exa', webFetchMode: 'native' })
     })
 
     it('recovers a legacy webSearchProvider selection on upgrade (pre-collapse installs)', async () => {
@@ -1482,7 +1481,6 @@ describe('DEFAULT_SETTINGS', () => {
       enabled: true,
       sessionComplete: true,
       sessionWaiting: true,
-      sessionScheduled: true,
     })
   })
 
@@ -1699,5 +1697,17 @@ describe('globalInstructions', () => {
     await storeSettings(JSON.stringify({ globalInstructions: value }))
     expect((await getSettings()).globalInstructions).toBeUndefined()
     warn.mockRestore()
+  })
+})
+
+describe('decision', () => {
+  it('loads a known provider', async () => {
+    await storeSettings(JSON.stringify({ decision: { provider: 'openai' } }))
+    expect((await getSettings()).decision).toEqual({ provider: 'openai' })
+  })
+
+  it('reads an unknown provider from a newer version as unset', async () => {
+    await storeSettings(JSON.stringify({ decision: { provider: 'some-future-provider' } }))
+    expect((await getSettings()).decision).toBeUndefined()
   })
 })

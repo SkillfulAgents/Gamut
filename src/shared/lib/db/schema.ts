@@ -2,6 +2,8 @@ import { relations, sql } from 'drizzle-orm'
 import { sqliteTable, text, integer, real, uniqueIndex, index, check, primaryKey, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
 import { AGENT_INTEGRATION_PROVIDERS } from '@shared/lib/agent-integrations/provider-types'
 import { NOTIFICATION_TYPES } from '@shared/lib/notifications/notification-filters'
+import { DEFAULT_PERSON_COLOR, PERSON_COLORS } from '@shared/lib/person-color'
+import type { SlackThreadEntry } from '@shared/lib/chat-integrations/slack-thread-state-schema'
 
 // =============================================================================
 // Better Auth tables (user, session, account, verification)
@@ -16,6 +18,10 @@ export const user = sqliteTable('user', {
   emailVerified: integer('email_verified', { mode: 'boolean' }).default(false).notNull(),
   image: text('image'),
   avatarOverride: text('avatar_override'),
+  // The person's color, the same on every screen (shared/lib/person-color.ts).
+  // Given when the row is made (auth/person-color-assignment.ts); the default
+  // is what a row gets if that is ever skipped.
+  avatarColor: text('avatar_color', { enum: PERSON_COLORS }).notNull().default(DEFAULT_PERSON_COLOR),
   createdAt: integer('created_at', { mode: 'timestamp_ms' })
     .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
     .notNull(),
@@ -54,6 +60,8 @@ export const llmConnections = sqliteTable('llm_connections', {
   modelOverrides: text('model_overrides').notNull().default('[]'),
   browserModel: text('browser_model'),
   dashboardModel: text('dashboard_model'),
+  // JSON (storedAutoModelsSchema): the models "Auto" picks from, where they differ from the provider's defaults.
+  autoModels: text('auto_models'),
   generation: integer('generation').notNull().default(0),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
@@ -574,16 +582,17 @@ export const notifications = sqliteTable('notifications', {
   title: text('title').notNull(),
   body: text('body').notNull(),
   isRead: integer('is_read', { mode: 'boolean' }).notNull().default(false),
-  // NOTE: most notifications are agent/session-scoped, NOT per-user. Read state
-  // is shared across everyone with access to the agent (a teammate
-  // acknowledging a "session waiting"/"session complete" item clears it for the
-  // team), and those rows leave `recipient_user_id` null. Cross-agent isolation
-  // is enforced by getAccessibleAgentSlugs() in the service layer and by
-  // HasNotificationAccess on the by-id routes.
+  // A shared row is for everyone with access to the agent: its read state is
+  // shared (a teammate acknowledging it clears it for the team) and it leaves
+  // `recipient_user_id` null. Chat-integration events, and a session's
+  // completion or wait when no member has written in the session, are shared.
+  // Cross-agent isolation is enforced by getAccessibleAgentSlugs() in the
+  // service layer and by HasNotificationAccess on the by-id routes.
   //
-  // A targeted row (`session_mention`: one per person tagged in a message) names
-  // its recipient, so its read state is that person's alone and nobody else
-  // sees it. Every read applies `recipient_user_id IS NULL OR = me`. Plain text
+  // A targeted row names its recipient, so its read state is that person's
+  // alone and nobody else sees it: `session_mention` (one per person tagged in
+  // a message), and a session's completion or wait (one per member who wrote in
+  // it). Every read applies `recipient_user_id IS NULL OR = me`. Plain text
   // with no FK, like `session_unread_marks.user_id`.
   recipientUserId: text('recipient_user_id'),
   /** The transcript message a targeted row points at (the mention). */
@@ -805,6 +814,9 @@ export const mcpAuditLog = sqliteTable('mcp_audit_log', {
   ruleVersionId: text('rule_version_id'), // proxy rule version that allowed the request
   ruleOutcomes: text('rule_outcomes'), // JSON RuleEvaluation[] for every rule that ran
   decidedByUserId: text('decided_by_user_id'), // as on proxy_audit_log
+  // What made the call: the agent's own tool call, a script it ran, or a
+  // dashboard or widget. Null when the request did not say, and on older rows.
+  calledFrom: text('called_from', { enum: ['tool', 'script', 'artifact'] }),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
   agentSlugCreatedAtIdx: index('mcp_audit_log_agent_slug_created_at_idx').on(table.agentSlug, table.createdAt),
@@ -1026,8 +1038,9 @@ export const mcpToolPolicies = sqliteTable('mcp_tool_policies', {
   mcpToolUnique: uniqueIndex('mcp_tool_policies_unique').on(table.mcpId, table.toolName),
 }))
 
-// Proxy rules - JS predicates that can move a request the scope/tool policy
-// sends to review to allow. A rule targets one connected account (kind 'api')
+// Proxy rules - JS predicates, or prompts for the decision model, that can move
+// a request the scope/tool policy sends to review to allow, or hold one it
+// allows for review. A rule targets one connected account (kind 'api')
 // or one remote MCP server (kind 'mcp'), optionally only one agent's calls.
 // Deleting a rule is soft so audit rows keep resolving its versions.
 export const proxyRules = sqliteTable('proxy_rules', {
@@ -1058,9 +1071,10 @@ export const proxyRuleVersions = sqliteTable('proxy_rule_versions', {
   name: text('name').notNull(), // short label, written with the restatement
   effect: text('effect', { enum: ['allow', 'require'] }).notNull(), // allow: can lift review; require: can force it
   description: text('description').notNull(), // the request the rule was written from
-  restatement: text('restatement').notNull(), // what the code does, written from the code alone
+  restatement: text('restatement').notNull(), // what the rule does, written from its code or prompt alone
   patterns: text('patterns').notNull(), // JSON string[]: 'METHOD /path' (api) or tool-name globs (mcp)
-  code: text('code').notNull(),
+  code: text('code').notNull(), // empty when the rule has a prompt
+  prompt: text('prompt'), // set when the decision model judges the request instead of code
   tests: text('tests').notNull(), // JSON RuleTestCase[]
   warnings: text('warnings').notNull(), // JSON string[]
   toolSchemaHash: text('tool_schema_hash'), // mcp: hash of matched tools' input schemas at authoring time
@@ -1251,7 +1265,7 @@ export const slackThreadState = sqliteTable('slack_thread_state', {
   integrationId: text('integration_id').primaryKey()
     .references(() => chatIntegrations.id, { onDelete: 'cascade' }),
   botUserId: text('bot_user_id').notNull(),
-  activeThreads: text('active_threads', { mode: 'json' }).$type<string[]>().notNull(),
+  activeThreads: text('active_threads', { mode: 'json' }).$type<SlackThreadEntry[]>().notNull(),
 })
 
 export const chatIntegrationAccess = sqliteTable('chat_integration_access', {

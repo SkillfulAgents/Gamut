@@ -67,7 +67,7 @@ function VolumeAgentsList({ volume }: { volume: VolumeDefinitionSummary }) {
   const add = useAddMount()
   const remove = useRemoveMount()
   return <section className="min-w-0 space-y-3" aria-label="Drive agents">
-    <p className="text-xs text-muted-foreground">Running agents pick up drive changes after a restart.</p>
+    <p className="text-xs text-muted-foreground">Running agents pick up drive changes right away.</p>
     {volume.globalAccess ? <p className="text-sm font-medium">Every agent has this drive</p> : <AgentAssignmentList
       agents={(agents.data ?? []).filter(agent => !isAuthMode || (rolesReady && canUseAgent(agent.slug)))}
       assignedSlugs={(assignment.data?.attachments ?? []).map(item => item.agentSlug)}

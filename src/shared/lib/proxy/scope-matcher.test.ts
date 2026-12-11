@@ -317,15 +317,23 @@ describe('matchScopes', () => {
     expect(matchScopes('linear', 'POST', '/graphql', undefined, graphql('mutation { notAMappedField }')).endpointAmbiguous).toBe(true)
   })
 
-  it('endpointDescription: only GraphQL paths list operations that disagree', () => {
+  it('endpointDescription: outside GraphQL, a tie disagrees only where its keys do', () => {
+    // One REST endpoint that runs operations of different risk (Google Ads' :mutate creates or
+    // removes) lists one entry per operation, so the call is unnamed and every key must agree.
+    // Entries that share their keys share one wording, so the call keeps its name.
     for (const [toolkit, map] of Object.entries(SCOPE_MAPS)) {
-      const byPath = new Map<string, Set<string>>()
+      const byPath = new Map<string, Map<string, Set<string>>>()
       for (const e of map.scopeMap) {
         const key = `${e.method} ${e.pathPattern}`
-        byPath.set(key, (byPath.get(key) ?? new Set()).add(e.description ?? ''))
+        const descriptions = byPath.get(key) ?? new Map<string, Set<string>>()
+        const keys = [...e.sufficientScopes].sort().join(' ')
+        descriptions.set(e.description ?? '', (descriptions.get(e.description ?? '') ?? new Set()).add(keys))
+        byPath.set(key, descriptions)
       }
       for (const [path, descriptions] of byPath) {
-        if (descriptions.size > 1) expect([...descriptions].every((d) => /^(Query|Mutation): /.test(d)), `${toolkit} ${path}`).toBe(true)
+        if (descriptions.size < 2 || [...descriptions.keys()].every((d) => /^(Query|Mutation): /.test(d))) continue
+        const keySets = [...descriptions.values()].map((sets) => [...sets].sort().join('|'))
+        expect(new Set(keySets).size, `${toolkit} ${path}`).toBe(keySets.length)
       }
     }
     // Mailchimp's batch subscribe belongs to POST /lists/{id}, which the map does not list.
@@ -381,6 +389,20 @@ describe('isValidApiScope', () => {
     expect(isValidApiScope('gmail', null as unknown as string)).toBe(false)
     expect(isValidApiScope('gmail', undefined as unknown as string)).toBe(false)
     expect(isValidApiScope('gmail', 123 as unknown as string)).toBe(false)
+  })
+})
+
+describe('Atlassian OAuth gateway paths', () => {
+  it('matches a gateway call against the site-relative rule', () => {
+    const result = matchScopes('confluence', 'DELETE', '/ex/confluence/238cc158/wiki/api/v2/spaces/1', 'api.atlassian.com')
+    expect(result.scopes).toEqual(['write:confluence-space'])
+    expect(result.endpointDescription).toBe('Delete a space')
+    expect(matchScopes('confluence', 'DELETE', '/ex/confluence/238cc158/wiki/api/v2/spaces/1', 'API.Atlassian.com').scopes).toEqual(['write:confluence-space'])
+  })
+
+  it('strips only the toolkit\'s own gateway prefix on the gateway host', () => {
+    expect(matchScopes('confluence', 'DELETE', '/ex/confluence/238cc158/wiki/api/v2/spaces/1', 'acme.atlassian.net').matched).toBe(false)
+    expect(matchScopes('confluence', 'DELETE', '/ex/jira/238cc158/wiki/api/v2/spaces/1', 'api.atlassian.com').matched).toBe(false)
   })
 })
 

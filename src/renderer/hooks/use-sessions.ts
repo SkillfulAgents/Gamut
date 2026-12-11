@@ -179,7 +179,7 @@ export function useSession(id: string | null, agentSlug: string | null = null) {
     queryKey: ['session', id, resolvedSlug],
     // `apiJson` throws `HttpError` carrying the status, so the session leaf can
     // distinguish a 404 (missing session) from a 5xx/network error.
-    queryFn: () => apiJson<ApiSession>(`/api/agents/${resolvedSlug}/sessions/${id}`),
+    queryFn: ({ signal }) => apiJson<ApiSession>(`/api/agents/${resolvedSlug}/sessions/${id}`, { signal }),
     enabled: !!id && !!resolvedSlug,
     // A 404 here means the session is genuinely missing: the backend's
     // getSession is metadata-authoritative, so a just-created session — which is

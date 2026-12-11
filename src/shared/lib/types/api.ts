@@ -14,6 +14,8 @@ import type { ApiAgentWidget } from '@shared/lib/widgets/widget-schema'
 import type { UnansweredReason } from '@shared/lib/tools/types'
 import type { IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
 import type { AgentAvatar } from './agent-avatar'
+import type { PersonColor } from '@shared/lib/person-color'
+import type { NotificationTypeName } from '@shared/lib/notifications/notification-filters'
 
 export type { ApiAgentWidget }
 
@@ -239,6 +241,7 @@ export interface ApiMessageContent {
  */
 export interface ApiMessageSender {
   image?: string | null
+  avatarColor?: PersonColor
   id: string
   name: string
   email: string
@@ -271,6 +274,11 @@ export interface ApiMessage {
   queued?: boolean
   /** Copied into this session by a fork. The thread draws the fork point after the last one. */
   forked?: boolean
+  /**
+   * Ids of the other sends the runtime delivered in this same user turn. A
+   * send whose id is here is delivered, the same as a match on `id`.
+   */
+  mergedSendUuids?: string[]
   /**
    * Summarized extended-thinking blocks persisted in the session transcript,
    * in order. Absent when the turn had no thinking or the transcript predates
@@ -371,10 +379,19 @@ export interface ApiMonitorEvent {
   forked?: boolean
 }
 
-/**
- * Union type for all message-like items in the API response
- */
-export type ApiMessageOrBoundary = ApiMessage | ApiCompactBoundary | ApiMemoryRecall | ApiInformational | ApiMonitorEvent
+/** A message sent through a chat integration and recorded in the destination session. */
+export interface ApiOutboundChatMessage {
+  id: string
+  type: 'outbound_chat_message'
+  content: ApiMessageContent
+  /** The destination card, when the host knows which integration sent the message. */
+  integration?: IntegrationMessageDisplay
+  createdAt: Date
+  forked?: boolean
+}
+
+/** All message-like items in the API response. */
+export type ApiMessageOrBoundary = ApiMessage | ApiCompactBoundary | ApiMemoryRecall | ApiInformational | ApiMonitorEvent | ApiOutboundChatMessage
 
 // ============================================================================
 // Secret API Types
@@ -504,7 +521,7 @@ export interface ApiScheduledTask extends StoredRuntimeOptions {
  */
 export interface ApiNotification {
   id: string
-  type: 'session_complete' | 'session_waiting' | 'session_scheduled' | 'session_webhook' | 'session_chat_integration' | 'session_mention'
+  type: NotificationTypeName
   sessionId: string
   agentSlug: string
   title: string

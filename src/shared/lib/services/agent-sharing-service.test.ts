@@ -59,3 +59,22 @@ it('edits only this direction, preserves restrictions, and removes only direct g
   await changeAgentShare('caller', 'target', 'remove')
   expect(await evaluate('caller', 'invoke', 'target')).toBe('block')
 })
+
+it('lists a caller allowed to message this agent by name though its owners have no role here, and only that', async () => {
+  const now = new Date()
+  const slugs = ['target', 'named', 'named-reader', 'everyone']
+  await handle.db.insert(agents).values(slugs.map(slug => ({ slug, name: slug, createdAt: now }))).run()
+  await handle.db.insert(user).values(['viewer', 'stranger'].map(id => ({ id, name: id, email: id + '@example.test' }))).run()
+  const acl = (userId: string, slug: string, role: 'owner' | 'viewer') =>
+    handle.db.insert(agentAcl).values({ id: userId + slug, userId, agentSlug: slug, role, createdAt: now }).run()
+  for (const slug of slugs) await acl('viewer', slug, 'viewer')
+  for (const slug of slugs.slice(1)) await acl('stranger', slug, 'owner')
+  await changeAgentShare('named', 'target', 'user')
+  await setPolicy('named-reader', 'read', 'target', 'allow')
+  await setPolicy('everyone', 'invoke', null, 'allow')
+
+  const open = await listAgentShares(['target'], 'viewer', true)
+  // Reading still needs the owners' role on the target, and so does the allow for all agents.
+  expect(open.target.direct).toEqual([expect.objectContaining({ slug: 'named', role: 'user', readDecision: 'block' })])
+  expect(open.target.global).toEqual([])
+})

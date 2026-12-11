@@ -51,6 +51,15 @@ function declaresScope(toolkit: string, scope: string): boolean {
   return all.includes(scope)
 }
 
+// OAuth 3LO calls reach an Atlassian site through api.atlassian.com/ex/<product>/<cloudId>;
+// the scope maps hold the site-relative path.
+function siteRelativePath(toolkit: string, targetPath: string, targetHost?: string): string {
+  const prefix = `/ex/${toolkit}/`
+  if (targetHost?.toLowerCase() !== 'api.atlassian.com' || !targetPath.startsWith(prefix)) return targetPath
+  const rest = targetPath.indexOf('/', prefix.length)
+  return rest === -1 ? targetPath : targetPath.slice(rest)
+}
+
 /**
  * Match a request against scope maps to determine which scopes apply.
  * Pure function — no DB or side effects.
@@ -71,7 +80,7 @@ export function matchScopes(
 ): ScopeMatchResult {
   const empty: ScopeMatchResult = { matched: false, scopes: [], descriptions: {}, endpointDescription: undefined }
 
-  const own = matchProvider(toolkit, method, targetPath, body)
+  const own = matchProvider(toolkit, method, siteRelativePath(toolkit, targetPath, targetHost), body)
   if (own) return own
   if (!targetHost) return empty
 

@@ -13,15 +13,16 @@ import {
   McpOAuthSetupError,
 } from '@shared/lib/mcp/oauth'
 import type { McpToolInfo } from '@shared/lib/mcp/types'
+import { orderRedirectCandidates } from '@shared/lib/mcp/common-servers'
 import { getAppBaseUrlFromRequest, getCurrentUserId } from '@shared/lib/auth/config'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { getViewerUserId } from '@shared/lib/auth/ownership'
 import { Authenticated, UsersMcpServer, IsAdmin, Or } from '../middleware/auth'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
+import { analyticsUrlOrigin } from '@shared/lib/analytics/url-origin'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
-import { mcpSafeFetch } from '@shared/lib/mcp/mcp-safe-fetch'
 import { validateMcpDiscoveryUrl } from '@shared/lib/utils/url-safety'
-import { discoverTools } from '@shared/lib/mcp/discover-tools'
+import { discoverTools, McpDiscoveryError } from '@shared/lib/mcp/discover-tools'
 import {
   findAgentsAssignedRemoteMcp,
   resumeMcpReauthWaits,
@@ -249,8 +250,9 @@ remoteMcps.post('/', async (c) => {
   try {
     tools = await discoverTools(body.url.trim(), body.accessToken || null)
   } catch (error: any) {
-    // 401 means either auth is needed or the supplied token was rejected.
-    if (error.message?.includes('401')) {
+    // 401 means either auth is needed or the supplied token was rejected. Read
+    // from the status: the message can carry the server's own error text.
+    if (error instanceof McpDiscoveryError && error.status === 401) {
       const discovery = await discoverOAuthMetadata(body.url.trim())
       if (body.accessToken) {
         if (discovery) {
@@ -370,7 +372,7 @@ remoteMcps.post('/initiate-oauth', async (c) => {
 
     let result
     try {
-      result = await initiateOAuthFlow(body.mcpId, server.url, redirectCandidates, !!body.electron, clientNameOverride, clientIdOverride, clientSecretOverride)
+      result = await initiateOAuthFlow(body.mcpId, server.url, orderRedirectCandidates(server.url, redirectCandidates), !!body.electron, clientNameOverride, clientIdOverride, clientSecretOverride)
     } catch (e) {
       if (e instanceof McpOAuthSetupError) return c.json({ error: e.message }, 500)
       throw e
@@ -395,7 +397,7 @@ remoteMcps.post('/initiate-oauth', async (c) => {
     // New server: OAuth-first flow (no DB insert yet)
     let result
     try {
-      result = await initiateNewServerOAuth(body.url.trim(), body.name.trim(), redirectCandidates, !!body.electron, getViewerUserId(c) ?? undefined, clientNameOverride, clientIdOverride, clientSecretOverride)
+      result = await initiateNewServerOAuth(body.url.trim(), body.name.trim(), orderRedirectCandidates(body.url, redirectCandidates), !!body.electron, getViewerUserId(c) ?? undefined, clientNameOverride, clientIdOverride, clientSecretOverride)
     } catch (e) {
       if (e instanceof McpOAuthSetupError) return c.json({ error: e.message }, 500)
       throw e
@@ -510,7 +512,7 @@ remoteMcps.get('/oauth-callback', async (c) => {
   // on this MCP can safely reload its token and retry.
   await resumeMcpReauthWaits(result.mcpId)
 
-  trackServerEvent('mcp_oauth_succeeded', { url: serverUrl, mcpId: result.mcpId })
+  trackServerEvent('mcp_oauth_succeeded', { url: serverUrl ? analyticsUrlOrigin(serverUrl) : undefined, mcpId: result.mcpId })
   return c.html(mcpOAuthCallbackBody(
     { type: 'mcp-oauth-callback', state, success: true, mcpId: result.mcpId },
     'OAuth successful! You can close this window.',
@@ -704,30 +706,10 @@ remoteMcps.post('/:id/test-connection', Or(UsersMcpServer(), IsAdmin()), async (
   try {
     await validateMcpServerUrl(server.url)
 
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json, text/event-stream',
-    }
-    if (server.accessToken) {
-      headers['Authorization'] = `Bearer ${server.accessToken}`
-    }
-
-    const res = await mcpSafeFetch(server.url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        method: 'initialize',
-        params: {
-          protocolVersion: '2025-03-26',
-          capabilities: {},
-          clientInfo: { name: 'Gamut', version: '1.0.0' },
-        },
-        id: 1,
-      }),
-    })
-
-    if (res.status === 401) {
+    try {
+      await discoverTools(server.url, server.accessToken)
+    } catch (error) {
+      if (!(error instanceof McpDiscoveryError) || error.status !== 401) throw error
       await db
         .update(remoteMcpServers)
         .set({ status: 'auth_required', errorMessage: 'Authentication required', updatedAt: new Date() })
@@ -739,10 +721,6 @@ remoteMcps.post('/:id/test-connection', Or(UsersMcpServer(), IsAdmin()), async (
         needsAuth: true,
         liveRefresh,
       })
-    }
-
-    if (!res.ok) {
-      throw new Error(`Server returned ${res.status}`)
     }
 
     await db

@@ -9,11 +9,13 @@ import { ContentBlock, JsonlMessageEntry, JsonlSystemEntry } from '@shared/lib/t
 import type { ProviderErrorPresentation } from '@shared/lib/llm-provider/error-presentation'
 import type { IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
 import { subagentReport } from './subagent-report'
-import type { ApiAgent, ApiToolCall } from '@shared/lib/types/api'
+import type { ApiAgent, ApiOutboundChatMessage, ApiToolCall } from '@shared/lib/types/api'
+import { outboundChatBody } from './outbound-chat-message'
 import { makeThinkingBlockId } from '@shared/lib/utils/thinking-block-id'
 import { isSyntheticPlaceholderMessage } from '@shared/lib/utils/synthetic-message'
 import { parseMonitorNotification, type MonitorNotification } from '@shared/lib/utils/monitor-notifications'
 import { unansweredQuestionsFrom, type UnansweredReason } from '@shared/lib/tools/types'
+import type { PersonColor } from '@shared/lib/person-color'
 
 export interface TransformedThinkingBlock {
   /** Stable live↔persisted identity when the SDK message id is available. */
@@ -43,6 +45,7 @@ export interface TransformedMessage {
   createdAt: Date
   sender?: {
     image?: string | null
+    avatarColor?: PersonColor
     id: string
     name: string
     email: string
@@ -59,6 +62,8 @@ export interface TransformedMessage {
   queued?: boolean
   /** Copied into this session by a fork; the thread marks the fork point after the last one */
   forked?: boolean
+  /** Ids of the other sends the runtime delivered in this same user turn */
+  mergedSendUuids?: string[]
   /**
    * Summarized extended-thinking blocks, in order. Only present when the
    * transcript carries non-empty text (CLI 2.1.181+ — older transcripts persist
@@ -130,6 +135,7 @@ export type TransformedItem =
   | TransformedMemoryRecall
   | TransformedInformational
   | TransformedMonitorEvent
+  | ApiOutboundChatMessage
 
 /**
  * Parse a user message that may contain SDK-injected slash command XML tags.
@@ -597,6 +603,18 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
       continue
     }
 
+    const sentText = outboundChatBody(entry)
+    if (sentText !== null) {
+      result.push({
+        id: entry.uuid,
+        type: 'outbound_chat_message',
+        content: { text: sentText },
+        createdAt: new Date(entry.timestamp),
+        ...(entry.forkedFrom && { forked: true }),
+      })
+      continue
+    }
+
     const content = entry.message.content
     let text = ''
     let messageType: 'user' | 'assistant' = entry.type
@@ -678,6 +696,7 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
       ...(entry.error && { apiError: entry.error }),
       ...(entry.isQueuedCommand && { queued: true }),
       ...(entry.forkedFrom && { forked: true }),
+      ...(entry.mergedSendUuids?.length && { mergedSendUuids: entry.mergedSendUuids }),
       ...(thinking && thinking.length > 0 && { thinking }),
       ...(entry.message.usage && {
         usage: {

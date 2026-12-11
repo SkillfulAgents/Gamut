@@ -13,7 +13,7 @@ export interface SearchSource {
   url: string
   publishedDate?: string
   snippet?: string
-  /** The page's declared icon, when the vendor supplied one. Guessing /favicon.ico misses ~40%. */
+  /** The vendor's icon for the page, when it supplied one. The renderer falls back to /favicon.ico. */
   favicon?: string
 }
 

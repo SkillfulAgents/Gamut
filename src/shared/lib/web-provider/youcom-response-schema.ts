@@ -22,6 +22,9 @@ const YouComWebHitSchema = z.object({
   snippets: z.array(z.string()).nullish(),
   contents: z.object({ highlights: z.array(z.string()).nullish() }).nullish(),
   page_age: z.string().nullish(),
+  // You.com's icon for the result's site, served by its own icon service
+  // (https://you.com/favicon?domain=...). A display value, so a malformed one is dropped alone.
+  favicon_url: z.string().nullish().catch(undefined),
 })
 
 export type YouComWebHit = z.infer<typeof YouComWebHitSchema>

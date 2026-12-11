@@ -9,6 +9,7 @@ import {
   stripAnsi,
   extractScreenshotPath,
 } from './browser'
+import { attachBrowserSession, resetBrowserState, setBrowserLossCheck, setBrowserState } from '../browser-state'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -640,5 +641,67 @@ describe('SUP-1265 tools', () => {
     const names = createBrowserTools(() => 's').map(t => t.name)
     expect(names).toContain('browser_read')
     expect(names).toContain('browser_capture_traffic')
+  })
+})
+
+describe('a browser call that failed', () => {
+  afterEach(() => {
+    resetBrowserState()
+  })
+
+  /** The container's answers, by endpoint: what each call is told, in order. */
+  function container(answers: Record<string, () => Response>) {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => {
+      const endpoint = String(url).split('/browser/')[1]
+      calls.push(endpoint)
+      return (answers[endpoint] ?? (() => new Response(JSON.stringify({ success: true }), { status: 200 })))()
+    }))
+    return calls
+  }
+  const failed = () => new Response(JSON.stringify({ error: 'Target page, context or browser has been closed' }), { status: 500 })
+  const clickTool = () => createBrowserTools(() => 'session-1').find(candidate => candidate.name === 'browser_click') as any
+
+  it('settles whether the browser went away under it before answering, and answers with the call\'s own error', async () => {
+    setBrowserState({ active: true, cdpUrl: 'ws://127.0.0.1:9222/devtools/browser/x', location: 'container' })
+    attachBrowserSession('session-1')
+    const calls = container({ click: failed })
+
+    const result = await clickTool().handler({ ref: '@e1' })
+
+    expect(calls).toEqual(['click', 'call-failed'])
+    expect(result.content[0].text).toContain('Target page, context or browser has been closed')
+  })
+
+  it('waits for a check under way even when the browser is already gone for the session', async () => {
+    setBrowserLossCheck(new Promise(() => {}))
+    const calls = container({ click: failed })
+
+    await clickTool().handler({ ref: '@e1' })
+
+    expect(calls).toEqual(['click', 'call-failed'])
+  })
+
+  it('asks nothing more after a call that worked, or with no browser and no check', async () => {
+    setBrowserState({ active: true, cdpUrl: 'ws://127.0.0.1:9222/devtools/browser/x', location: 'container' })
+    attachBrowserSession('session-1')
+    const worked = container({})
+    await clickTool().handler({ ref: '@e1' })
+    expect(worked).toEqual(['click'])
+
+    resetBrowserState()
+    const noBrowser = container({ click: () => new Response(JSON.stringify({ error: 'Browser is not active' }), { status: 400 }) })
+    await clickTool().handler({ ref: '@e1' })
+    expect(noBrowser).toEqual(['click'])
+  })
+
+  it('does not ask after browser_close', async () => {
+    setBrowserState({ active: true, cdpUrl: 'ws://127.0.0.1:9222/devtools/browser/x', location: 'container' })
+    attachBrowserSession('session-1')
+    const calls = container({ close: failed })
+
+    await (createBrowserTools(() => 'session-1').find(candidate => candidate.name === 'browser_close') as any).handler({})
+
+    expect(calls).toEqual(['close'])
   })
 })

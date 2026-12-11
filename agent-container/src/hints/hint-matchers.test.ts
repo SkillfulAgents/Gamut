@@ -80,6 +80,24 @@ describe('compileTrigger', () => {
     expect(needsPath({ event: 'PostToolUse', toolName: 'Write', toolInput: {} })).toBe(false)
   })
 
+  it.each([
+    ['uv run fetch.py', true],
+    ['uv run --env-file .env fetch.py', false],
+    ['cd /app && uv run --env-file .env fetch.py', false],
+    ['uv run --env-file .env a.py && uv run b.py', true],
+    ['echo --env-file && uv run b.py', true],
+  ])('drops Bash parts that match input_not: %s is %s', (command, expected) => {
+    const matches = compileTrigger({ event: 'PreToolUse', tool: 'Bash', input: { command: 'uv run *' }, input_not: { command: '*--env-file*' } })
+    expect(matches(bash(command))).toBe(expected)
+  })
+
+  it('applies input_not to a whole-value field', () => {
+    const write = (file_path: string) => ({ event: 'PostToolUse' as const, toolName: 'Write', toolInput: { file_path } })
+    const skill = compileTrigger({ event: 'PostToolUse', tool: 'Write', input: { file_path: '/workspace/.claude/skills/*' }, input_not: { file_path: '*/SKILL.md' } })
+    expect(skill(write('/workspace/.claude/skills/a/run.py'))).toBe(true)
+    expect(skill(write('/workspace/.claude/skills/a/SKILL.md'))).toBe(false)
+  })
+
   it('matches the prompt text case-insensitively', () => {
     const matches = compileTrigger({ event: 'UserPromptSubmit', prompt: '\\bdeploy\\b' })
     expect(matches({ event: 'UserPromptSubmit', prompt: 'Please Deploy the fix' })).toBe(true)

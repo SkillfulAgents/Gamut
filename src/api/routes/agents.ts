@@ -35,6 +35,7 @@ import { getPolyfillJs } from '../speech-recognition-polyfill'
 import accountReauth from './account-reauth'
 import mcpReauth from './mcp-reauth'
 import { agentMemoryRoutes } from './agent-memories'
+import { agentAutoModelRoutes } from './agent-auto-model'
 import { agentBrowserAccountRoutes, sharedAgentRefusal } from './browser-accounts'
 import { getLlmPolyfillJs } from '../llm-polyfill'
 import { getDashboardInspectorJs } from '../dashboard-inspector'
@@ -44,8 +45,8 @@ import {
   injectDashboardRuntime,
 } from '../dashboard-runtime'
 import { parsePagination } from '../pagination'
-import { MESSAGES_PAGE_MAX_LIMIT, capMessagesPageLimit, clampMessagesPageBytes } from '@shared/lib/messages-page'
 import { streamJsonArrayResponse } from '../stream-json-array'
+import { mediaResponse, messagesListRequest, pagedMessagesResponse } from '../messages-response'
 import { readLimitedJsonBody } from '../lib/read-limited-json-body'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
 import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
@@ -71,7 +72,6 @@ import {
   WorkspaceFileError,
   joinWorkspacePath,
   normalizeWorkspacePath,
-  decodeMediaRef,
   sortSessionsNewestFirst,
   SESSIONS_LIST_MAX_LIMIT,
   deliveryFailure,
@@ -87,6 +87,7 @@ import {
   type SessionDashboardDispatch,
 } from '@shared/lib/dashboard-dispatch-schema'
 import { getDashboardViewDispatchHostJs } from '../dashboard-view-dispatch-host'
+import { DASHBOARD_KEEP_ALIVE_INTERVAL_MS } from '@shared/lib/dashboard-keep-alive'
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { listWebhookTriggers, listActiveWebhookTriggers, listCancelledWebhookTriggers } from '@shared/lib/services/webhook-trigger-service'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
@@ -183,14 +184,14 @@ import {
   storeUploadChunk,
 } from '@shared/lib/utils/chunked-upload'
 import { MAX_UPLOAD_CHUNKS, uploadIdSchema } from '@shared/lib/utils/chunked-upload-schema'
-import { getMountsWithHealth, addMount, attachMount, removeMount, setMountReadOnly, volumeSummary, resolveMountPath } from '@shared/lib/services/mount-service'
+import { getMountsWithHealth, addMount, attachMount, canRemoveMount, removeMount, setMountReadOnly, volumeSummary, resolveMountPath } from '@shared/lib/services/mount-service'
 import { isMountPath } from '@shared/lib/utils/workspace-path'
 import { isSecretsDocumentPath, SECRETS_FILE_OWNER_ONLY } from '@shared/lib/agent-actor/config-schema'
 import { serveVolumeFile, volumeFailure } from '../lib/volume-file'
 import { addMountSchema, updateMountSchema } from '@shared/lib/services/mount-schema'
 import { releaseVolume, VolumeError } from '@shared/lib/services/volume-service'
 import { volumeViewer } from '../lib/volume-access'
-import { afterMountChange, changeDrives } from '../lib/mount-change'
+import { afterMountChange, changeAgentDrive, changeDrives } from '../lib/mount-change'
 import { readAgentHooks, removeAgentHook } from '@shared/lib/services/agent-hooks-service'
 import { removeAgentHookSchema } from '@shared/lib/services/agent-hooks-schema'
 import {
@@ -320,7 +321,7 @@ import { activeLlmProviderFrom, getLlmProvider } from '@shared/lib/llm-provider'
 import { revokeProxyToken } from '@shared/lib/proxy/token-store'
 import { UPLOADS_DIR, resolveUploadDestPath } from '@shared/lib/utils/workspace-upload-path'
 import { AGENT_PACKAGE_EXTENSION, SKILL_PACKAGE_EXTENSION } from '@shared/lib/utils/package-extensions'
-import { readAgentPreferences, resolveAgentPreferences, updateAgentPreferences } from '@shared/lib/services/agent-preferences-service'
+import { agentPreferencesResponse, readAgentPreferences, readStoredAgentPreferences, updateAgentPreferences } from '@shared/lib/services/agent-preferences-service'
 import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
 import { agentPreferencesUpdateSchema } from '@shared/lib/types/agent-preferences'
 import { cleanupAgentData } from '@shared/lib/services/agent-cleanup-service'
@@ -1633,8 +1634,7 @@ agents.delete('/:id', ResolveAgent(), AgentAdmin(), async (c) => {
 
     // Turning Team Brain off: no other agent keeps reading a brain that no longer syncs. The drive and its files stay.
     const teamBrain = await getTeamBrain()
-    // Running agents drop it on their next start.
-    if (teamBrain?.agentSlug === slug) await changeDrives(() => releaseVolume(teamBrain.volumeId, slug))
+    if (teamBrain?.agentSlug === slug) await changeDrives(() => releaseVolume(teamBrain.volumeId, slug), { removes: (row, agent) => row.volumeId === teamBrain.volumeId && agent !== slug })
 
     // Clean up all peripheral data (triggers, integrations, tasks, ACLs, etc.).
     // This runs BEFORE the irreversible workspace removal: if any peripheral
@@ -1702,8 +1702,7 @@ agents.get('/:id/preferences', AgentRead(), async (c) => {
     if (!(await agentExists(slug))) {
       return c.json({ error: 'Agent not found' }, 404)
     }
-    const prefs = await readAgentPreferences(slug)
-    return c.json(prefs)
+    return c.json(await agentPreferencesResponse(await readStoredAgentPreferences(slug)))
   } catch (error) {
     console.error('Failed to get agent preferences:', error)
     return c.json({ error: 'Failed to get agent preferences' }, 500)
@@ -1728,7 +1727,7 @@ agents.put('/:id/preferences', AgentAdmin(), async (c) => {
     await assertConnectionSelectionAccess(parsed.data.defaultLlmProviderId, parsed.data.defaultLlmProviderId ? (await readAgentPreferences(slug)).defaultLlmProviderId : undefined)
     const merged = await updateAgentPreferences(slug, parsed.data)
     // Answer in the GET's form, so the client keeps this instead of reading again.
-    return c.json(await resolveAgentPreferences(merged))
+    return c.json(await agentPreferencesResponse(merged))
   } catch (error) {
     if (error instanceof LlmProviderNotFoundError) return c.json({ error: error.message }, 404)
     console.error('Failed to update agent preferences:', error)
@@ -2442,26 +2441,6 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
   }
 })
 
-const messagesListQuerySchema = z
-  .object({
-    limit: z.coerce.number().int().min(1).max(MESSAGES_PAGE_MAX_LIMIT).optional(),
-    cursor: z.string().min(1).max(200).optional(),
-    after: z.string().min(1).max(200).optional(),
-    // Opt-in: images ship as refs to the media endpoint instead of inline
-    // base64. Absent means inline, so clients that predate the media endpoint
-    // (and the unpaginated path below) are unaffected.
-    media: z.literal('ref').optional(),
-    // Opt-in `max_bytes`: a soft budget on the raw transcript bytes behind a
-    // backward page, clamped by clampMessagesPageBytes. Absent means the
-    // reader's default, so clients that predate it are unaffected. Validated
-    // on every paginated request, honored on backward pages only: a forward
-    // delta is already bounded by the live turn.
-    maxBytes: z.coerce.number().int().min(1).optional(),
-  })
-  // Backward paging and the forward delta are different protocols; a request
-  // mixing them has no coherent meaning.
-  .refine((q) => !(q.cursor && q.after), { message: 'cursor and after are mutually exclusive' })
-
 // Presentation is derived fresh per response (not persisted), so provider copy
 // changes apply to history retroactively.
 async function attachProviderErrorPresentations(transformed: TransformedItem[], actor: AgentOperations, sessionId: string): Promise<void> {
@@ -2541,40 +2520,13 @@ async function annotateAndRecoverMessages(
   ])
 }
 
-// Buffers, not strings: Readable.toWeb hands chunks straight to the web
-// ReadableStream, whose byte consumers reject non-Uint8Array chunks.
-function* messagesPageJsonChunks(page: {
-  messages: TransformedItem[]
-  nextCursor: string | null
-}): Generator<Buffer> {
-  yield Buffer.from('{"messages":[')
-  for (let i = 0; i < page.messages.length; i++) {
-    yield Buffer.from((i === 0 ? '' : ',') + JSON.stringify(page.messages[i]))
-  }
-  yield Buffer.from(`],"nextCursor":${JSON.stringify(page.nextCursor)}}`)
-}
-
 // GET /api/agents/:id/sessions/:sessionId/messages - Get messages for a session
 agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
   try {
     const sessionId = c.req.param('sessionId')
     const actor = getResolvedAgent(c)
 
-    const rawLimit = c.req.query('limit')
-    const rawCursor = c.req.query('cursor')
-    const rawAfter = c.req.query('after')
-    const rawMedia = c.req.query('media')
-    const rawMaxBytes = c.req.query('max_bytes')
-    // `media` and `max_bytes` select the paginated branch too: they are only
-    // honored there, so leaving them out would silently serve the full
-    // transcript to a client that asked for refs or for a bounded response —
-    // and skip validating the value at all.
-    const paginated =
-      rawLimit !== undefined ||
-      rawCursor !== undefined ||
-      rawAfter !== undefined ||
-      rawMedia !== undefined ||
-      rawMaxBytes !== undefined
+    const paging = messagesListRequest(c)
 
     if (!(await actor.sessions.exists(sessionId))) {
       // A live session whose first turn has not persisted anything yet: the
@@ -2585,7 +2537,7 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
       // keeps showing the running turn and picks the lines up as they land.
       // (sessionIsKnown keeps the containment guarantee for the id.)
       if ((await actor.sessions.live(sessionId)).isActive && (await actor.sessions.isKnown(sessionId))) {
-        return paginated ? c.json({ messages: [], nextCursor: null }) : c.json([])
+        return paging ? c.json({ messages: [], nextCursor: null }) : c.json([])
       }
       // No JSONL transcript on disk — e.g. it was deleted by the CLI's
       // retention cleanup while the metadata entry lingers in the nav. Signal
@@ -2594,62 +2546,11 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
       return c.json({ error: 'Session transcript not found' }, 404)
     }
 
-    if (paginated) {
-      const parsed = messagesListQuerySchema.safeParse({
-        ...(rawLimit !== undefined ? { limit: rawLimit } : {}),
-        ...(rawCursor !== undefined ? { cursor: rawCursor } : {}),
-        ...(rawAfter !== undefined ? { after: rawAfter } : {}),
-        ...(rawMedia !== undefined ? { media: rawMedia } : {}),
-        ...(rawMaxBytes !== undefined ? { maxBytes: rawMaxBytes } : {}),
-      })
-      if (!parsed.success) {
-        return c.json({ error: 'Invalid pagination' }, 400)
-      }
-      // The renderer aborts superseded refetches; honor that server-side too.
-      // The signal threads down to the tail reader so an abandoned request
-      // stops paying for transcript reads (multi-second on network volumes)
-      // instead of running the full read/parse/serialize pipeline to
-      // completion for a client that hung up.
-      if (parsed.data.after !== undefined) {
-        // Forward delta: upserted items at-or-after the anchor (a live-session
-        // refetch only cares about lines appended since the last read). The
-        // window is bounded by the active turn near EOF, so this stays a few
-        // KB while the full trailing page is multi-MB on long sessions.
-        const delta = await actor.messages.delta(sessionId, {
-          after: parsed.data.after,
-          signal: c.req.raw.signal,
-          media: parsed.data.media,
-        })
-        c.req.raw.signal.throwIfAborted()
-        await annotateAndRecoverMessages(delta.messages, actor, sessionId)
-        c.req.raw.signal.throwIfAborted()
-        return c.json({
-          messages: delta.messages,
-          anchor: delta.anchor,
-          ...(delta.resync ? { resync: true as const } : {}),
-        })
-      }
-      // Without `max_bytes` no budget is passed and the reader's default
-      // applies — the same call as before the parameter existed.
-      const byteBudget = clampMessagesPageBytes(parsed.data.maxBytes)
-      const page = await actor.messages.page(sessionId, {
-        limit: capMessagesPageLimit(parsed.data.limit, parsed.data.cursor),
-        cursor: parsed.data.cursor,
-        signal: c.req.raw.signal,
-        media: parsed.data.media,
-        ...(byteBudget !== undefined ? { byteBudget } : {}),
-      })
-      c.req.raw.signal.throwIfAborted()
-      await annotateAndRecoverMessages(page.messages, actor, sessionId)
-      c.req.raw.signal.throwIfAborted()
-      // Serialize item-by-item instead of one JSON.stringify of the whole
-      // envelope: pages hold multi-MB tool results, and a monolithic response
-      // string was one of the transients that made concurrent page fetches
-      // OOM the process. Readable.from pulls lazily, so writes see real
-      // backpressure from the socket.
-      return c.body(Readable.toWeb(Readable.from(messagesPageJsonChunks(page))) as ReadableStream, 200, {
-        'Content-Type': 'application/json',
-      })
+    if (paging) {
+      if (!paging.success) return c.json({ error: 'Invalid pagination' }, 400)
+      return await pagedMessagesResponse(c, actor, sessionId, paging.data, (items) =>
+        annotateAndRecoverMessages(items, actor, sessionId),
+      )
     }
 
     const messages = await actor.messages.withCompact(sessionId)
@@ -2716,25 +2617,7 @@ agents.get('/:id/sessions/:sessionId/media/:ref', AgentRead(), async (c) => {
       return c.json({ error: 'Session transcript not found' }, 404)
     }
 
-    const ref = decodeMediaRef(c.req.param('ref'))
-    if (!ref) return c.json({ error: 'Invalid media reference' }, 400)
-
-    const blob = await actor.messages.media(sessionId, ref, c.req.raw.signal)
-    // Deletion and retention rewrite transcripts in place, so a ref the client
-    // still holds can address bytes that have moved or gone. Gone for good —
-    // the client shows a placeholder rather than retrying.
-    if (!blob) return c.json({ error: 'Media no longer available' }, 410)
-
-    return c.body(blob.stream, 200, {
-      'Content-Type': blob.mimeType,
-      'Content-Length': String(blob.bytes),
-      // A ref names an immutable byte span: any edit to the transcript
-      // invalidates it rather than changing what it points at.
-      'Cache-Control': 'private, max-age=31536000, immutable',
-      // The type comes from a magic-number sniff, never from the ref — keep
-      // the browser from second-guessing it.
-      'X-Content-Type-Options': 'nosniff',
-    })
+    return await mediaResponse(c, actor, sessionId)
   } catch (error) {
     if (c.req.raw.signal.aborted) {
       return new Response(null, { status: 499 })
@@ -2825,6 +2708,24 @@ agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), a
     // sessionId and subagentId are unvalidated URL segments; the actor keeps
     // the read inside this agent's own sessions directory and refuses an id
     // that cannot name a transcript. Either refusal is "no such transcript".
+    const paging = messagesListRequest(c)
+    if (paging) {
+      if (!paging.success) return c.json({ error: 'Invalid pagination' }, 400)
+      try {
+        return await pagedMessagesResponse(
+          c,
+          actor,
+          sessionId,
+          paging.data,
+          (items) => attachProviderErrorPresentations(items, actor, sessionId),
+          { subagentId },
+        )
+      } catch (error) {
+        if (error instanceof WorkspaceFileError) return c.json({ error: 'Subagent transcript not found' }, 404)
+        throw error
+      }
+    }
+
     let entries: JsonlEntry[]
     try {
       entries = await actor.sessions.subagentTranscript(sessionId, subagentId)
@@ -2840,15 +2741,31 @@ agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), a
     )
     const transformed = transformMessages(messageEntries)
     await attachProviderErrorPresentations(transformed, actor, sessionId)
-    // Fanned out in parallel across all subagent ids by the activity log, so
-    // stream the serialization instead of building one JSON string per request.
+    // A client that does not page gets the whole transcript here, so stream
+    // the serialization instead of building one JSON string per request.
     return streamJsonArrayResponse(c, transformed, {
       logLabel: 'subagent messages',
       tags: { component: 'agents', operation: 'stream-subagent-messages' },
     })
   } catch (error) {
+    if (c.req.raw.signal.aborted) return new Response(null, { status: 499 })
     console.error('Failed to fetch subagent messages:', error)
     return c.json({ error: 'Failed to fetch subagent messages' }, 500)
+  }
+})
+
+// GET /api/agents/:id/sessions/:sessionId/subagent/:agentId/media/:ref - Bytes
+// of one image a subagent's `media=ref` page addressed. The read checks the
+// transcript's real location, as the subagent messages route does.
+agents.get('/:id/sessions/:sessionId/subagent/:agentId/media/:ref', AgentRead(), async (c) => {
+  try {
+    const actor = getResolvedAgent(c)
+    return await mediaResponse(c, actor, c.req.param('sessionId'), { subagentId: c.req.param('agentId') })
+  } catch (error) {
+    if (error instanceof WorkspaceFileError) return c.json({ error: 'Subagent transcript not found' }, 404)
+    if (c.req.raw.signal.aborted) return new Response(null, { status: 499 })
+    console.error('Failed to fetch subagent media:', error)
+    return c.json({ error: 'Failed to fetch media' }, 500)
   }
 })
 
@@ -6872,6 +6789,12 @@ async function respondUploadFile(c: Context) {
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
     }
+    // The workspace refused the destination: a link that leads out of it, a file where a folder should
+    // be. That is the state of the agent's own folder, answered as such, not a failure of this server
+    // to report.
+    if (error instanceof WorkspaceFileError) {
+      return c.json({ error: error.message }, error.status)
+    }
     console.error('Failed to upload file:', error)
     captureException(error, { tags: { component: 'agents', operation: 'upload-file' }, extra: { agentSlug: getAgentId(c) } })
     return c.json({ error: 'Failed to upload file' }, 500)
@@ -6989,10 +6912,8 @@ agents.post('/:id/mounts', AgentUser(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     let mount
-    let restart: boolean | undefined
     try {
       const input = addMountSchema.parse(await c.req.json())
-      restart = input.restart
       mount = 'volumeId' in input
         ? await attachMount(agentSlug, input.volumeId, volumeViewer(c), { readOnly: input.readOnly })
         : await addMount(agentSlug, input.type, input.config, volumeViewer(c), { name: input.name, visibility: input.visibility, onlyNew: input.onlyNew })
@@ -7003,7 +6924,7 @@ agents.post('/:id/mounts', AgentUser(), async (c) => {
     }
     const summary = { ...volumeSummary(mount), volumeId: mount.volumeId, volumeName: mount.volumeName, ...('unchanged' in mount ? { unchanged: true } : {}) }
 
-    await afterMountChange(agentSlug, restart)
+    await afterMountChange(agentSlug)
     // A source the agent already had adds no attachment, so no audit row.
     if ('unchanged' in mount) return c.json(summary, 200)
 
@@ -7040,13 +6961,12 @@ agents.delete('/:id/mounts/:mountId', AgentUser(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const mountId = c.req.param('mountId')
-    const restart = c.req.query('restart') === 'true'
 
-    if (!(await removeMount(agentSlug, mountId, volumeViewer(c), getAuthorizedAgentRole(c)))) {
-      return c.json({ error: 'Drive not found' }, 404)
-    }
-
-    await afterMountChange(agentSlug, restart)
+    const viewer = volumeViewer(c)
+    const role = getAuthorizedAgentRole(c)
+    if (!(await canRemoveMount(agentSlug, mountId, viewer, role))) return c.json({ error: 'Drive not found' }, 404)
+    const removed = await changeAgentDrive(agentSlug, mountId, () => removeMount(agentSlug, mountId, viewer, role))
+    if (!removed) return c.json({ error: 'Drive not found' }, 404)
 
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'mount', objectId: `${agentSlug}/${mountId}`, action: 'deleted' })
     return c.json({ success: true })
@@ -8061,6 +7981,19 @@ agents.get('/:id/artifacts/:artifactSlug/view', AgentRead(), async (c) => {
        script with a first-match regex, and parse order doesn't matter — the
        host is only referenced from showDashboard(), long after both parse. -->
   <script>${getDashboardViewDispatchHostJs()}</script>
+  <script>
+    // Keep the agent awake while this page is visible, as the in-app dashboard page does.
+    (function () {
+      const keepAliveUrl = ${JSON.stringify(basePath + '/keep-alive')};
+      function ping() {
+        if (document.visibilityState === 'hidden') return;
+        fetch(keepAliveUrl, { method: 'POST' }).catch(() => {});
+      }
+      ping();
+      setInterval(ping, ${DASHBOARD_KEEP_ALIVE_INTERVAL_MS});
+      document.addEventListener('visibilitychange', ping);
+    })();
+  </script>
 </body>
 </html>`
 
@@ -8276,6 +8209,7 @@ agents.get('/:id/pending-requests', AgentRead(), async (c) => {
 agents.route('/', accountReauth)
 agents.route('/', mcpReauth)
 agents.route('/', agentMemoryRoutes)
+agents.route('/', agentAutoModelRoutes)
 agents.route('/', agentBrowserAccountRoutes)
 
 // POST /api/agents/:id/reauth-request/:requestId/dismiss - Give up on a parked

@@ -547,6 +547,26 @@ describe('/list', () => {
     const body = await res.json()
     expect(body.agents.map((a: { slug: string }) => a.slug)).toEqual(['visible-agent'])
   })
+
+  it('lists in auth mode an agent the caller is allowed to invoke by name, though no owner of it can see the agent', async () => {
+    authModeEnabled = true
+    const { setPolicy } = await import('@shared/lib/services/x-agent-policy-service')
+    await setPolicy(CALLER_SLUG, 'list', null, 'allow')
+    await setPolicy(CALLER_SLUG, 'invoke', 'granted-agent', 'allow')
+    // None of these brings an agent the owners cannot see into the list.
+    await setPolicy(CALLER_SLUG, 'invoke', null, 'allow')
+    await setPolicy(CALLER_SLUG, 'read', 'read-agent', 'allow')
+    await setPolicy(CALLER_SLUG, 'invoke', 'asking-agent', 'review')
+    await seedAgentRows(['granted-agent', 'read-agent', 'asking-agent', 'hidden-agent'])
+    await testDb.insert(schema.agentAcl).values(['granted-agent', 'read-agent', 'asking-agent', 'hidden-agent'].map((agentSlug) => ({
+      id: randomUUID(), userId: OTHER_USER_ID, agentSlug, role: 'owner' as const, createdAt: new Date(),
+    })))
+    mockListAgents.mockResolvedValue(['granted-agent', 'read-agent', 'asking-agent', 'hidden-agent', CALLER_SLUG]
+      .map((slug) => ({ slug, frontmatter: { name: slug } })))
+    const res = await authedFetch('/x-agent/list', {})
+    const body = await res.json()
+    expect(body.agents.map((a: { slug: string }) => a.slug)).toEqual(['granted-agent'])
+  })
   it('describes each agent: its people, the agents it is shared with, and its account services', async () => {
     authModeEnabled = true
     const { setPolicy } = await import('@shared/lib/services/x-agent-policy-service')
@@ -1862,13 +1882,34 @@ describe('/invoke', () => {
     )
   })
 
-  it('blocks in auth mode when caller owner lacks user role on target', async () => {
+  it('asks in auth mode when caller owner lacks user role on target and nothing allows it', async () => {
     authModeEnabled = true
-    reviewDecisions.push('allow') // would be allowed by policy if ACL passed
+    reviewDecisions.push('allow')
     // OWNER_USER_ID has no ACL row on TARGET_SLUG
     const res = await authedFetch('/x-agent/invoke', { slug: TARGET_SLUG, prompt: 'hi' })
+    expect(res.status).toBe(200)
+    expect(xAgentReviewRequests).toHaveLength(1)
+  })
+
+  it('passes in auth mode without the owner\'s role when allowed on the target itself', async () => {
+    authModeEnabled = true
+    const { setPolicy } = await import('@shared/lib/services/x-agent-policy-service')
+    await setPolicy(CALLER_SLUG, 'invoke', TARGET_SLUG, 'allow')
+    const res = await authedFetch('/x-agent/invoke', { slug: TARGET_SLUG, prompt: 'hi' })
+    expect(res.status).toBe(200)
+    expect(xAgentReviewRequests).toHaveLength(0)
+  })
+
+  it('asks in auth mode without the owner\'s role when allowed for all agents', async () => {
+    authModeEnabled = true
+    const { setPolicy } = await import('@shared/lib/services/x-agent-policy-service')
+    await setPolicy(CALLER_SLUG, 'invoke', null, 'allow')
+    reviewDecisions.push('deny')
+    const res = await authedFetch('/x-agent/invoke', { slug: TARGET_SLUG, prompt: 'hi' })
     expect(res.status).toBe(403)
-    expect((await res.json()).error).toMatch(/no user access/i)
+    expect((await res.json()).error).toBe('Denied by user.')
+    expect(xAgentReviewRequests).toHaveLength(1)
+    expect(mockCreateSession).not.toHaveBeenCalled()
   })
 
   it('passes in auth mode when caller owner has user role on target', async () => {
@@ -2899,23 +2940,32 @@ describe('cross-agent authorization decision table', () => {
     // Auth mode: the caller's owners need a role on the target first.
     { name: 'auth, same owner on both', auth: true, targetAcl: [[OWNER_USER_ID, 'owner']], exact: 'allow', expect: 'ok', asks: false },
     { name: 'auth, owner is a user of the target', auth: true, targetAcl: [[OWNER_USER_ID, 'user']], exact: 'allow', expect: 'ok', asks: false },
-    { name: 'auth, owner is a viewer of the target', auth: true, targetAcl: [[OWNER_USER_ID, 'viewer']], exact: 'allow', expect: { read: 'ok', invoke: 'no-access' }, asks: false },
-    { name: 'auth, owner is a viewer, no policy, approved', auth: true, targetAcl: [[OWNER_USER_ID, 'viewer']], review: 'allow', expect: { read: 'ok', invoke: 'no-access' }, asks: true },
-    { name: 'auth, owner has no role on the target', auth: true, exact: 'allow', global: 'allow', expect: 'no-access', asks: false },
-    { name: 'auth, no role on the target and blocked: the ACL answers first', auth: true, exact: 'block', expect: 'no-access', asks: false },
-    { name: 'auth, no role on the target and no policy: no card', auth: true, review: 'allow', expect: 'no-access', asks: true },
-    { name: 'auth, only someone else has a role on the target', auth: true, targetAcl: [[OTHER_USER_ID, 'owner']], exact: 'allow', expect: 'no-access', asks: false },
-    { name: 'auth, caller has no owner', auth: true, callerOwners: [], targetAcl: [[OWNER_USER_ID, 'owner']], exact: 'allow', expect: 'no-access', asks: false },
+    // Invoking: an allow on the target itself needs no role of the owners';
+    // anything else that gets past a block asks without it.
+    { name: 'auth, owner is a viewer of the target', auth: true, targetAcl: [[OWNER_USER_ID, 'viewer']], exact: 'allow', expect: 'ok', asks: false },
+    { name: 'auth, owner is a viewer, no policy, approved', auth: true, targetAcl: [[OWNER_USER_ID, 'viewer']], review: 'allow', expect: 'ok', asks: true },
+    { name: 'auth, owner has no role on the target, allowed on it', auth: true, exact: 'allow', global: 'allow', expect: { read: 'no-access', invoke: 'ok' }, asks: false },
+    { name: 'auth, no role on the target and blocked: reading meets the ACL, invoking the block', auth: true, exact: 'block', expect: { read: 'no-access', invoke: 'blocked' }, asks: false },
+    { name: 'auth, no role on the target and no policy: invoking asks, approved', auth: true, review: 'allow', expect: { read: 'no-access', invoke: 'ok' }, asks: true },
+    { name: 'auth, no role on the target and no policy: invoking asks, denied', auth: true, review: 'deny', expect: { read: 'no-access', invoke: 'denied' }, asks: true },
+    { name: 'auth, no role on the target, all agents allowed: invoking asks, approved', auth: true, global: 'allow', review: 'allow', expect: { read: 'no-access', invoke: 'ok' }, asks: true },
+    { name: 'auth, no role on the target, all agents allowed: invoking asks, denied', auth: true, global: 'allow', review: 'deny', expect: { read: 'no-access', invoke: 'denied' }, asks: true },
+    { name: 'auth, no role on the target, on review over all allowed: invoking asks', auth: true, exact: 'review', global: 'allow', review: 'allow', expect: { read: 'no-access', invoke: 'ok' }, asks: true },
+    { name: 'auth, no role on the target, allowed on it over all blocked', auth: true, exact: 'allow', global: 'block', expect: { read: 'no-access', invoke: 'ok' }, asks: false },
+    { name: 'auth, no role on the target, all agents blocked', auth: true, global: 'block', expect: { read: 'no-access', invoke: 'blocked' }, asks: false },
+    { name: 'auth, only someone else has a role on the target', auth: true, targetAcl: [[OTHER_USER_ID, 'owner']], exact: 'allow', expect: { read: 'no-access', invoke: 'ok' }, asks: false },
+    { name: 'auth, caller has no owner', auth: true, callerOwners: [], targetAcl: [[OWNER_USER_ID, 'owner']], exact: 'allow', expect: { read: 'no-access', invoke: 'ok' }, asks: false },
     { name: 'auth, second owner of the caller has the role', auth: true, callerOwners: [OWNER_USER_ID, OTHER_USER_ID], targetAcl: [[OTHER_USER_ID, 'user']], exact: 'allow', expect: 'ok', asks: false },
     { name: 'auth, one owner views and the other uses', auth: true, callerOwners: [OWNER_USER_ID, OTHER_USER_ID], targetAcl: [[OWNER_USER_ID, 'viewer'], [OTHER_USER_ID, 'user']], exact: 'allow', expect: 'ok', asks: false },
     { name: 'auth, with access, blocked', auth: true, targetAcl: [[OWNER_USER_ID, 'owner']], exact: 'block', expect: 'blocked', asks: false },
     { name: 'auth, with access, all agents blocked', auth: true, targetAcl: [[OWNER_USER_ID, 'user']], global: 'block', expect: 'blocked', asks: false },
+    { name: 'auth, with access, all agents allowed', auth: true, targetAcl: [[OWNER_USER_ID, 'user']], global: 'allow', expect: 'ok', asks: false },
     { name: 'auth, with access, no policy, approved', auth: true, targetAcl: [[OWNER_USER_ID, 'user']], review: 'allow', expect: 'ok', asks: true },
     { name: 'auth, with access, no policy, denied', auth: true, targetAcl: [[OWNER_USER_ID, 'user']], review: 'deny', expect: 'denied', asks: true },
     { name: 'auth, with access, target on review over all allowed, denied', auth: true, targetAcl: [[OWNER_USER_ID, 'user']], exact: 'review', global: 'allow', review: 'deny', expect: 'denied', asks: true },
     { name: 'auth, missing target', auth: true, target: 'missing', global: 'allow', expect: 'not-found', asks: false },
     { name: 'auth, display slug, with access, allowed', auth: true, target: 'display', targetAcl: [[OWNER_USER_ID, 'user']], exact: 'allow', expect: 'ok', asks: false },
-    { name: 'auth, display slug, no role on the target', auth: true, target: 'display', exact: 'allow', expect: 'no-access', asks: false },
+    { name: 'auth, display slug, no role on the target', auth: true, target: 'display', exact: 'allow', expect: { read: 'no-access', invoke: 'ok' }, asks: false },
     { name: 'auth, display slug, with access, blocked', auth: true, target: 'display', targetAcl: [[OWNER_USER_ID, 'user']], exact: 'block', expect: 'blocked', asks: false },
   ]
 
@@ -2993,8 +3043,9 @@ describe('cross-agent authorization decision table', () => {
         expectTargetUntouched()
       }
 
-      // A card is raised only once the ACL has let the request through, and
-      // names the resolved target, never what the request called it.
+      // A card is raised only once the ACL has let a read through (an invoke
+      // meets no ACL), and names the resolved target, never what the request
+      // called it.
       const reachesPolicy = outcome === 'ok' || outcome === 'blocked' || outcome === 'denied'
       if (row.asks && reachesPolicy) {
         expect(xAgentReviewRequests).toHaveLength(1)
@@ -3146,14 +3197,14 @@ describe('cross-agent authorization decision table', () => {
       expectTargetUntouched()
     })
 
-    it('invoke: an unknown session is reported only after the ACL and the policy', async () => {
+    it('invoke: an unknown session is reported only after the policy', async () => {
       authModeEnabled = true
       const { setPolicy } = await import('@shared/lib/services/x-agent-policy-service')
       mockSessionIsKnown.mockResolvedValue(false)
       const body = { slug: TARGET_SLUG, prompt: 'hi', sessionId: 'unknown-session' }
 
-      expect(await answer('invoke', body)).toEqual({ status: 403, body: { error: ROUTES.invoke.noAccess } })
-      await grant(OWNER_USER_ID, TARGET_SLUG, 'user')
+      reviewDecisions.push('deny')
+      expect(await answer('invoke', body)).toEqual({ status: 403, body: { error: 'Denied by user.' } })
       await setPolicy(CALLER_SLUG, 'invoke', TARGET_SLUG, 'block')
       expect(await answer('invoke', body)).toEqual({ status: 403, body: { error: 'Blocked by policy' } })
       await setPolicy(CALLER_SLUG, 'invoke', TARGET_SLUG, 'allow')
@@ -3211,11 +3262,20 @@ describe('cross-agent authorization decision table', () => {
       expect(refused.body.error).toMatch(/one hop/)
     })
 
-    it.each(['get-sessions', 'get-transcript', 'invoke'] as const)('%s: the ACL answers even when the policy cannot be read', async (routeName) => {
+    it.each(['get-sessions', 'get-transcript'] as const)('%s: the ACL answers even when the policy cannot be read', async (routeName) => {
       authModeEnabled = true
       policyReadsFail()
       expect(await answer(routeName, ROUTES[routeName].body(TARGET_SLUG)))
         .toEqual({ status: 403, body: { error: ROUTES[routeName].noAccess } })
+    })
+
+    it('invoke: a policy that cannot be read fails the request whatever the owners\' role', async () => {
+      authModeEnabled = true
+      policyReadsFail()
+      const res = await authedFetch('/x-agent/invoke', ROUTES.invoke.body(TARGET_SLUG))
+      expect(res.status).toBe(500)
+      expectTargetUntouched()
+      expect(xAgentReviewRequests).toHaveLength(0)
     })
 
     it.each(['get-sessions', 'get-transcript', 'invoke'] as const)('%s: a policy that cannot be read fails a request the ACL lets through', async (routeName) => {

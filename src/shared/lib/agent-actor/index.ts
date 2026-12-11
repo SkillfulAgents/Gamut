@@ -14,6 +14,7 @@ export { containerHost, type ContainerHost } from './host'
 export { agents } from './agent-catalog'
 export { identityFromInstructions } from './agent-directories'
 export { copyHostDirIntoWorkspace } from './copy-into-workspace'
+export { readWorkspaceFile } from './read-sized'
 export { CONFIG_DOCS, ConfigDocError, type ConfigDoc, type ConfigDocErrorCode, type ConfigDocId } from './config-schema'
 export { updateConfigDoc } from './update-config-doc'
 // Pure helpers of the fenced transcript modules that routes still need: how a
@@ -65,6 +66,7 @@ export type {
   MemoryOps,
   OpenFile,
   SubagentRef,
+  SubagentTranscriptRef,
   OpenWebSocketInit,
   WebSocketTarget,
   ReviewOps,

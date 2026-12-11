@@ -71,8 +71,9 @@ describe('single-session read — small profile', () => {
     // streamed for a count no client read, plus a second metadata read. The
     // metadata is read from the session index now, not from a file.
     expectWithinBudget('small: GET session (10MB transcript)', measurement, {
-      totalOps: 3,
-      ops: { realpath: 2, stat: 1, readFile: 0 },
+      // Was 3: the second realpath was the workspace root's, which is held open now.
+      totalOps: 2,
+      ops: { realpath: 1, stat: 1, readFile: 0 },
       bytesRead: 0,
       wallMs: 100,
     })

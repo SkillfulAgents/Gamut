@@ -21,7 +21,8 @@ it.each(['main', 'previous PR build'])('upgrades %s and preserves the existing a
   const previous = from === 'main' ? migrationBundle.slice(0, index) : [...migrationBundle.slice(0, 70), previewMigration]
   handle = await createTestDatabase({ migrations: previous })
   const db = handle.db
-  await db.insert(user).values({ id: 'payer', name: 'Payer', email: 'payer@example.test' }).run()
+  // Raw SQL: the table is as it was at this migration, without the columns the schema has since gained.
+  await db.run(sql`INSERT INTO user (id, name, email) VALUES ('payer', 'Payer', 'payer@example.test')`)
   await db.run(sql`INSERT INTO message_author (id, session_id, agent_slug, user_id, created_at)
                    VALUES ('human', 'session', 'recipient', 'payer', 100)`)
   await db.run(sql`INSERT INTO message_author (id, session_id, agent_slug, integration_id, display, created_at)

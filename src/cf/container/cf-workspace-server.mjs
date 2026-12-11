@@ -25,5 +25,6 @@ const service = createWorkspaceService({
 http.createServer(service.handle).listen(PORT)
 service.warm()
 
-// As PID 1, Node ignores SIGTERM unless it handles it, and the container would never stop.
+// Cloudflare's SIGTERM reaches here through tini (gamut-start). Unhandled, it would end this
+// process at once, before the agent it runs had stopped.
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => service.stop(signal))

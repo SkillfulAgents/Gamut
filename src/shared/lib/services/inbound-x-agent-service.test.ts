@@ -22,7 +22,7 @@ describe('buildInboundXAgentDetails', () => {
       theirs: { mcpInvocation: { userId: 'bob', clientName: null }, createdAt: '2026-08-20T10:00:00.000Z' },
       call: { invokedByAgentSlug: 'caller-a', createdAt: '2026-08-19T10:00:00.000Z' },
     }
-    const base = { targetSlug: 'target', metadata, agents: [agent('target', 'Target'), agent('caller-a', 'Alpha')], aclRows: [], evaluatePolicy: () => 'review' as const }
+    const base = { targetSlug: 'target', metadata, agents: [agent('target', 'Target'), agent('caller-a', 'Alpha')], aclRows: [], evaluatePolicy: () => ({ decision: 'review' as const, scope: 'default' as const }) }
 
     const local = await buildInboundXAgentDetails({ ...base, authMode: false })
     expect(local.sessions).toEqual([
@@ -49,7 +49,7 @@ describe('buildInboundXAgentDetails', () => {
       agents: [agent('target', 'Target'), agent('caller-a', 'Alpha'), agent('caller-b', 'Beta')],
       authMode: false,
       aclRows: [],
-      evaluatePolicy: (caller) => caller === 'caller-b' ? 'block' : 'review',
+      evaluatePolicy: (caller) => ({ decision: caller === 'caller-b' ? 'block' : 'review', scope: 'agent' }),
     }))
 
     expect(result.sessions.map((session) => session.id)).toEqual(['newest', 'old'])
@@ -119,12 +119,40 @@ describe('buildInboundXAgentDetails', () => {
         { agentSlug: 'caller-c', userId: 'owner-a', role: 'owner' },
         { agentSlug: 'caller-c', userId: 'viewer', role: 'viewer' },
       ],
-      evaluatePolicy: () => 'allow',
+      evaluatePolicy: () => ({ decision: 'allow', scope: 'all' }),
     }))
 
     expect(result.callers.map((caller) => [caller.slug, caller.canAccess])).toEqual([
       ['caller-a', false],
       ['caller-c', true],
+    ])
+  })
+
+  it('lists a caller allowed on this agent by name whatever its owners\' role here', async () => {
+    const aclRows = [
+      { agentSlug: 'target', userId: 'target-owner', role: 'owner' },
+      { agentSlug: 'named', userId: 'stranger', role: 'owner' },
+      { agentSlug: 'all', userId: 'stranger', role: 'owner' },
+      { agentSlug: 'asks', userId: 'stranger', role: 'owner' },
+    ]
+    const decisions = {
+      named: { decision: 'allow', scope: 'agent' },
+      all: { decision: 'allow', scope: 'all' },
+      asks: { decision: 'review', scope: 'agent' },
+    } as const
+    const result = await buildInboundXAgentDetails({
+      targetSlug: 'target',
+      metadata: {},
+      agents: [agent('target', 'Target'), agent('named', 'Named'), agent('all', 'All'), agent('asks', 'Asks')],
+      authMode: true,
+      viewerUserId: 'target-owner',
+      aclRows,
+      evaluatePolicy: (caller) => decisions[caller as keyof typeof decisions],
+    })
+
+    // The allow for all agents and the review bring no access of their own.
+    expect(result.callers.map((caller) => [caller.slug, caller.decision, caller.canAccess])).toEqual([
+      ['named', 'allow', false],
     ])
   })
 
@@ -140,7 +168,7 @@ describe('buildInboundXAgentDetails', () => {
         { agentSlug: 'target', userId: 'owner', role: 'user' },
         { agentSlug: 'caller', userId: 'owner', role: 'owner' },
       ],
-      evaluatePolicy: () => 'review',
+      evaluatePolicy: () => ({ decision: 'review', scope: 'default' }),
     }))
 
     expect(result.callers[0].canAccess).toBe(true)

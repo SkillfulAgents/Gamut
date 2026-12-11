@@ -138,6 +138,21 @@ describe('targeted agent cache updates', () => {
       expect(client.getQueryState(recent)?.isInvalidated).toBe(true)
     })
 
+    it('keeps a deferred wake refresh when the turn goes idle in a hidden tab', async () => {
+      const client = seededSessionClient([session('sess-1')])
+      const detail = ['session', 'sess-1', 'agent-a']
+      const list = ['sessions', 'agent-a']
+      for (const key of [detail, list]) {
+        await client.invalidateQueries({ queryKey: key, refetchType: 'none' })
+      }
+
+      applySessionActivityStatus(client, 'agent-a', 'sess-1', { isActive: false })
+
+      expect(client.getQueryData<ApiSession>(detail)?.isActive).toBe(false)
+      expect(client.getQueryState(detail)?.isInvalidated).toBe(true)
+      expect(client.getQueryState(list)?.isInvalidated).toBe(true)
+    })
+
     it('raises the flag on the session entry and the agent rollup in every cache', () => {
       const client = seededSessionClient([session('sess-1'), session('sess-2')])
 

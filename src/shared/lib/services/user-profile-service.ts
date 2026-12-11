@@ -1,21 +1,23 @@
-import { and, eq, inArray, notInArray, or, sql, type AnyColumn } from 'drizzle-orm'
+import { and, eq, notInArray, or, sql, type AnyColumn } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { user } from '@shared/lib/db/schema'
 import { getUserImage, type UserImageFields } from '@shared/lib/user-profile-schema'
+import { personColorOf } from '@shared/lib/person-color'
 
 export function userProfileFields() {
   return {
     id: user.id, name: user.name, email: user.email,
-    image: user.image, avatarOverride: user.avatarOverride, status: user.status,
+    image: user.image, avatarOverride: user.avatarOverride, avatarColor: user.avatarColor, status: user.status,
   }
 }
 
 type ProfileRow = Pick<typeof user.$inferSelect, keyof ReturnType<typeof userProfileFields>>
-export type UserSenderSource = { id: string; name: string } & UserImageFields
+export type UserSenderSource = { id: string; name: string; avatarColor?: string | null } & UserImageFields
 
 /** The existing live-message/typing summary intentionally excludes email. */
 export function toUserSender(profile: UserSenderSource) {
-  return { id: profile.id, name: profile.name, image: getUserImage(profile) }
+  return { id: profile.id, name: profile.name, image: getUserImage(profile), avatarColor: personColorOf(profile.avatarColor) }
 }
 
 /** `invited`: someone shared with or mentioned before joining (team directories); only present when true. */
@@ -27,7 +29,7 @@ export function toUserProfile(profile: ProfileRow) {
 export async function getUserSummaries(userIds: readonly string[]) {
   const ids = [...new Set(userIds)]
   const profiles = ids.length
-    ? await db.select(userProfileFields()).from(user).where(inArray(user.id, ids)).all()
+    ? await db.select(userProfileFields()).from(user).where(inList(user.id, ids)).all()
     : []
   return new Map(profiles.map(profile => [profile.id, toUserProfile(profile)]))
 }

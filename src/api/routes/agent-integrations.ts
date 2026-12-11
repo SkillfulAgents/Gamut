@@ -31,6 +31,8 @@ import {
 import type { ChatAccessStatus } from '@shared/lib/services/chat-integration-access-service'
 import { listAgentIntegrationSessions, archiveAgentIntegrationSession, getAgentIntegrationSessionById, getAgentIntegrationSessionBySessionId, deleteAgentIntegrationSessionsByIntegration } from '@shared/lib/services/agent-integration-session-service'
 import { agentIntegrationManager } from '@shared/lib/agent-integrations/agent-integration-manager'
+import { agents } from '@shared/lib/agent-actor'
+import type { PublicIntegrationSession } from '@shared/lib/agent-integrations/public'
 import { cleanupIntegrationResource } from '@shared/lib/agent-integrations/cleanup'
 import { listAgentIntegrationsHandler } from './agent-integration-list'
 import { assertIntegrationAvailable, decodeIcon, getIntegrationSetup, integrationSetupContext, prepareIntegrationSetup, testIntegrationCredentials, setupError } from '@shared/lib/agent-integrations/setup'
@@ -584,9 +586,18 @@ agentIntegrationsRouter.get('/:integrationId/status', IntegrationAgentRole('view
 // GET /api/agent-integrations/:integrationId/sessions - List chat sessions for an integration
 agentIntegrationsRouter.get('/:integrationId/sessions', IntegrationAgentRole('viewer'), async (c) => {
   try {
-    const id = c.req.param('integrationId')
-    const sessions = await listAgentIntegrationSessions(id)
-    return c.json(sessions.map(({ providerData: _providerData, ...session }) => session))
+    const integration = c.get('agentIntegration' as never) as NonNullable<Awaited<ReturnType<typeof getAgentIntegration>>>
+    const [sessions, live] = await Promise.all([
+      listAgentIntegrationSessions(integration.id),
+      agents.require(integration.agentSlug).then((actor) => actor.live()),
+    ])
+    const active = new Set(live.activeSessionIds)
+    const awaiting = new Set(live.awaitingSessionIds)
+    return c.json(sessions.map(({ providerData: _providerData, ...session }): PublicIntegrationSession => ({
+      ...session,
+      isActive: active.has(session.sessionId),
+      isAwaitingInput: awaiting.has(session.sessionId),
+    })))
   } catch (error) {
     console.error('Failed to list agent integration sessions:', error)
     captureException(error, { tags: { ...SENTRY_TAGS, operation: 'list-sessions' }, extra: { integrationId: c.req.param('integrationId') } })

@@ -3,8 +3,9 @@ import type { ChatAgentIntegration, IncomingMessage, ToolOutcome } from './chat-
 import type { AgentIntegrationRecord } from '../agent-integrations/types'
 import type { SessionActivity } from '../types/agent'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
-import { agents, WorkspaceFileError, workspaceBasename } from '../agent-actor'
-import { NoImageError, segments, type ChatSegment, type VisualSegment } from './chat-visuals'
+import { agents, readWorkspaceFile, WorkspaceFileError, workspaceBasename } from '../agent-actor'
+import { MAX_FILE_DOWNLOAD_SIZE } from './chat-input'
+import { NoImageError, segments, segmentsSource, type ChatSegment, type VisualSegment } from './chat-visuals'
 import { getToolDefinition, getToolPresentation } from '@shared/lib/tools/registry'
 import { formatToolName } from '@shared/lib/tools/types'
 import { requestCardFromRegistry } from './request-card'
@@ -552,7 +553,7 @@ export async function finalizeStreaming(managed: ManagedConnector): Promise<void
   if (!undelivered.length) return
   // The chat was unreachable. Put what did not arrive back in front of anything
   // streamed since, so the next finalize retries it, and re-throw so callers log it.
-  const restored = undelivered.map((segment) => segment.source).join('')
+  const restored = segmentsSource(undelivered)
   managed.streamingState = {
     currentMessageId: draftId ?? managed.streamingState.currentMessageId,
     accumulatedText: restored + managed.streamingState.accumulatedText,
@@ -568,7 +569,7 @@ export class UndeliveredMessageError extends Error {
   constructor(undelivered: ChatSegment[], cause: unknown) {
     super('Message not fully sent', { cause })
     this.name = 'UndeliveredMessageError'
-    this.undeliveredText = undelivered.map((segment) => segment.source).join('').trim()
+    this.undeliveredText = segmentsSource(undelivered).trim()
   }
 }
 
@@ -588,22 +589,25 @@ export async function deliverMarkdown(
   const all = segments(text, { settledOnly: false }).segments
   const { deadline = Infinity } = options
   let draftId = options.draftId
-  const { alsoSendToChannel, turn } = options
+  const { alsoSendToChannel, turn, proactive } = options
   let messageId = ''
+  const rememberId = (id: string) => {
+    if (!proactive || !messageId) messageId = id
+  }
   for (const [index, segment] of all.entries()) {
     try {
       if (Date.now() >= deadline) {
         // Out of time: the rest goes out as one text, any visual in it as its source.
-        const rest = all.slice(index).map(({ source }) => source).join('')
-        if (rest.trim()) messageId = await sendText(connector, chatId, rest, draftId, { alsoSendToChannel, turn })
+        const rest = segmentsSource(all.slice(index))
+        if (rest.trim()) rememberId(await sendText(connector, chatId, rest, draftId, { alsoSendToChannel, turn, proactive }))
         return { messageId, undelivered: [] }
       }
       if (segment.kind === 'visual') {
-        messageId = await sendVisual(connector, agentSlug, chatId, segment, draftId, { alsoSendToChannel, deadline: options.deadline, turn, proactive: options.proactive })
+        rememberId(await sendVisual(connector, agentSlug, chatId, segment, draftId, { alsoSendToChannel, deadline: options.deadline, turn, proactive }))
         draftId = null
       } else if (segment.source.trim() || all.length === 1) {
         // A reply of only whitespace still goes out, as before: the connector words it.
-        messageId = await sendText(connector, chatId, segment.source, draftId, { alsoSendToChannel, turn })
+        rememberId(await sendText(connector, chatId, segment.source, draftId, { alsoSendToChannel, turn, proactive }))
         draftId = null
       }
     } catch (error) {
@@ -616,7 +620,7 @@ export async function deliverMarkdown(
 /** A reply turn's state that decides which of its texts quotes the user's message. */
 type Turn = Pick<ManagedConnector, 'quoteSent'>
 
-async function sendText(connector: ChatAgentIntegration, chatId: string, text: string, draftId: string | null | undefined, { alsoSendToChannel, turn }: { alsoSendToChannel?: boolean; turn?: Turn }): Promise<string> {
+async function sendText(connector: ChatAgentIntegration, chatId: string, text: string, draftId: string | null | undefined, { alsoSendToChannel, turn, proactive }: { alsoSendToChannel?: boolean; turn?: Turn; proactive?: boolean }): Promise<string> {
   // Only text that shows as a message counts as posted or may quote: a reaction alone does not.
   const shows = connector.carriesText(chatId, text)
   // The turn's first such text quotes. Claimed before the await, and given back if the send fails.
@@ -625,13 +629,18 @@ async function sendText(connector: ChatAgentIntegration, chatId: string, text: s
   const replyToExternalId = claimed ? connector.quotedMessage(chatId) : undefined
   try {
     let sentId = draftId
+    let refusal: unknown
     if (draftId) {
       try {
         await connector.finalizeStreamingMessage(chatId, draftId, text, replyToExternalId)
-      } catch { sentId = null /* sent as a new message below */ }
+      } catch (error) { sentId = null; refusal = error /* sent as a new message below */ }
     }
-    sentId ||= await connector.sendMessage(chatId, { text, ...(alsoSendToChannel && { alsoSendToChannel }), ...(replyToExternalId && { replyToExternalId }) })
+    sentId ||= await connector.sendMessage(chatId, { text, ...(alsoSendToChannel && { alsoSendToChannel }), ...(replyToExternalId && { replyToExternalId }), ...(proactive && { proactive }) })
     if (shows) connector.messagePosted(chatId)
+    if (draftId && sentId !== draftId) {
+      reportError(refusal, 'finalize-message', { provider: connector.provider, chatId, messageId: draftId })
+      await connector.retireStreamingMessage(chatId, draftId).catch((err) => console.error('[ChatAgentIntegration] Failed to retire draft:', err))
+    }
     return sentId
   } catch (error) {
     if (claimed && turn) turn.quoteSent = false
@@ -656,7 +665,7 @@ async function sendVisual(
     return messageId
   } catch (err) {
     if (!(err instanceof NoImageError)) reportError(err, 'send-visual', { provider: connector.provider }, 'warning')
-    return sendText(connector, chatId, segment.source, draftId, { alsoSendToChannel, turn })
+    return sendText(connector, chatId, segment.source, draftId, { alsoSendToChannel, turn, proactive })
   }
 }
 
@@ -670,14 +679,14 @@ async function sendDeliveredFile(
     // filePath is a workspace path as the agent wrote it (`/workspace/output.png`).
     // The actor keeps it inside the workspace: a path that would leave it —
     // through `..` or a link — is refused (status 400) before anything is read.
-    const fileData = await (await agents.require(managed.integration.agentSlug)).files.getDoc(filePath)
+    const fileData = await readWorkspaceFile((await agents.require(managed.integration.agentSlug)).files, filePath, MAX_FILE_DOWNLOAD_SIZE)
     if (fileData === null) {
       // Benign: the file isn't host-visible (e.g. a not-yet-flushed write across
       // the VM file-share). The text fallback below still reaches the user, so
       // don't page Sentry.
       console.error('[ChatAgentIntegration] Delivered file not found:', filePath)
     } else {
-      await managed.connector.sendFile(managed.chatId, Buffer.from(fileData), workspaceBasename(filePath), description, { workspacePath: filePath })
+      await managed.connector.sendFile(managed.chatId, fileData, workspaceBasename(filePath), description, { workspacePath: filePath })
       managed.connector.messagePosted(managed.chatId)
       return
     }

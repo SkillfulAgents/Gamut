@@ -1,0 +1,38 @@
+{
+  "sessionId": "9124d120-a7db-4ea8-8adc-ee344aadc876",
+  "agentSlug": "probe",
+  "sdkVersion": "0.3.336",
+  "cliVersion": "2.1.336",
+  "capturedAt": "2026-12-04",
+  "model": "claude-haiku-4-5-20251001",
+  "startActive": true,
+  "subagents": [
+    {
+      "parentToolId": "toolu_01Vt4SCr5VNq3p2UqAeut75B",
+      "taskId": "ad98b7cadca447d0b",
+      "agentId": "ad98b7cadca447d0b",
+      "subagentType": "general-purpose",
+      "description": "word probe"
+    }
+  ],
+  "source": "capture-fixtures.mjs (.claude/skills/update-claude-deps): direct Agent SDK query() with streaming input, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1, includePartialMessages, perTaskStopAffordance; host capture wrapper (t = ms since start, message.content = SDK frame)",
+  "description": "Real capture (SDK 0.3.336 / CLI 2.1.336). A background subagent completes, then the lead resumes it with SendMessage; probes agent_id / run_id across the two runs.",
+  "backgroundTasks": [
+    {
+      "taskId": "ad98b7cadca447d0b",
+      "taskType": "local_agent",
+      "startedT": 3390,
+      "prematureIdleT": null,
+      "realCompletionT": 4427
+    },
+    {
+      "taskId": "ad98b7cadca447d0b",
+      "taskType": "local_agent",
+      "startedT": 8592,
+      "prematureIdleT": null,
+      "realCompletionT": 9371
+    }
+  ],
+  "settledT": 10441,
+  "totalEntries": 159
+}
