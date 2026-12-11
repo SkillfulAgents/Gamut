@@ -65,6 +65,7 @@ import {
 import { getPlatformBaseUrl, getPlatformCallbackUri } from '@shared/lib/platform-auth/config'
 import { osNotificationOptions, reviewIdOf, reviewNotificationId } from './os-notification-options'
 import { areOsNotificationsBlocked } from './notification-authorization'
+import { getBlockedMicrophonePermission, openMicrophoneSettings } from './microphone-permissions'
 import { probeNowPlaying, pauseNowPlaying, resumeNowPlaying, releaseAllNowPlaying, watchNowPlayingHolder } from './music-control'
 import { APPLE_PASSWORDS_CHROME_EXTENSION_URL } from '@shared/lib/credentials/apple-passwords-links'
 
@@ -580,6 +581,9 @@ ipcMain.on('renderer-painted', (event) => {
 ipcMain.handle('open-external', async (_event, url: string) => {
   await safeOpenExternalFromApp(url)
 })
+
+ipcMain.handle('get-blocked-microphone-permission', () => getBlockedMicrophonePermission())
+ipcMain.handle('open-microphone-settings', () => openMicrophoneSettings())
 
 // The Gamut sign-in in a sheet on the app's window (ASWebAuthenticationSession),
 // which the Mac App Store build uses instead of the default browser. Only the

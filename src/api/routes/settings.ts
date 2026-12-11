@@ -56,6 +56,7 @@ import { getVoiceProvider } from '@shared/lib/voice'
 import { DECISION_PROVIDER_IDS, configuredDecisionProviderFrom, getDecisionProvider } from '@shared/lib/decision'
 import { cloudflareAccountIdFrom } from '@shared/lib/decision/cloudflare-provider'
 import {
+  activeWebFetchProviderFrom,
   findWebProvider,
   getWebProvider,
   resolveEffectiveWebVendorFrom,
@@ -73,6 +74,7 @@ import { stopAgentsAndRemoveWorkspaces } from '@shared/lib/services/agent-servic
 import fs from 'fs'
 import { credentialBroker } from '../credentials/credential-broker'
 import { CredentialBrokerError } from '../credentials/types'
+import { releaseAllHeldRoots } from '@shared/lib/workspace-confinement'
 
 const settings = new Hono()
 
@@ -171,6 +173,7 @@ settings.get('/models', Authenticated(), async (c) => {
       llmProviderStatus: allProviderInfoFrom(appSettings).map(p => root?.provider === p.id ? { ...p, catalog: root.catalog } : p),
       models: { ...effectiveModelsFrom(appSettings), ...(defaultSelection ? { agentModel: defaultSelection.model } : {}) },
       webProvider: resolveEffectiveWebVendorFrom(appSettings),
+      webFetchMode: activeWebFetchProviderFrom(appSettings) ? 'provider' : 'native',
     }
     return c.json(response)
   } catch (error) {
@@ -351,6 +354,9 @@ async function buildSettingsResponse(
     modelPricing: appSettings.modelPricing ?? {},
     webProvider: resolveEffectiveWebVendorFrom(appSettings),
     webProviderIsDefault: appSettings.webProvider == null,
+    webFetchMode: activeWebFetchProviderFrom(appSettings) ? 'provider' : 'native',
+    webAllowedSites: appSettings.webAllowedSites ?? [],
+    webBlockedSites: appSettings.webBlockedSites ?? [],
     apiKeyStatus: {
       anthropic: getLlmProvider('anthropic').apiKeyStatusFrom(appSettings),
       openrouter: getLlmProvider('openrouter').apiKeyStatusFrom(appSettings),
@@ -1020,6 +1026,8 @@ settings.post('/factory-reset', async (c) => {
     await stopAllAgents()
     containerHost.clearRuntimes()
     await removeIfPresent(getAgentsDataDir())
+    // Every workspace folder is gone; the ones held open for file operations are let go.
+    releaseAllHeldRoots()
 
     // Clear every agent/app-owned relational table (children before parents).
     // Better Auth tables (user/session/account/verification) are preserved.

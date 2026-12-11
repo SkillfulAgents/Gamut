@@ -44,6 +44,7 @@ itself important.
 - `exa.md`
 - `in-app-links.md`
 - `agent-and-skill-packages.md`
+- `decisions.md`
 
 `computer-use.md` and everything under `computer-use/` are generated from the
 skills of the installed agent-desktop (`npm run docs:computer-use`); edit the

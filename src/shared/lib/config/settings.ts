@@ -7,7 +7,7 @@ import { createHash } from 'crypto'
 import { isRunningInKubernetes } from '@shared/lib/container/runtime-env'
 import { getDefaultAgentImage, AGENT_IMAGE_REGISTRY } from './version'
 import { captureException } from '@shared/lib/error-reporting'
-import { persistedSettingsSchema } from './settings-schema'
+import { persistedSettingsSchema, webFetchModeSchema, type WebFetchMode } from './settings-schema'
 import {
   isValidCpuLimit,
   isValidImageReference,
@@ -47,7 +47,10 @@ import { getCatalogDefaultModels } from '../llm-provider/model-catalog-defaults'
 import {
   capabilityPolicySchema,
   DEFAULT_AGENT_CAPABILITIES,
+  resolveAgentCapabilities,
+  type AgentCapabilityOverride,
   type AgentCapabilitySettings,
+  type CapabilityPolicy,
 } from './capability-policy-schema'
 
 export type { AgentCapabilitySettings, CapabilityPolicy } from './capability-policy-schema'
@@ -271,6 +274,7 @@ export interface AnalyticsTarget {
 export type { LlmProviderId } from '../llm-provider/provider-types'
 import type { LlmProviderId } from '../llm-provider/provider-types'
 export type { WebProviderId } from '../web-provider/types'
+export type { WebFetchMode } from './settings-schema'
 import type { WebProviderId } from '../web-provider/types'
 
 export interface PlatformAuthSettings {
@@ -330,7 +334,9 @@ export interface AppSettings {
   container: ContainerSettings
   apiKeys?: ApiKeySettings
   llmProvider?: LlmProviderId
-  webProvider?: WebProviderId // unset = Platform when Gamut login present, else native. A stored pin is sticky (no silent fallback). One vendor backs both search + fetch.
+  webProvider?: WebProviderId // unset = Platform when Gamut login present, else native. A stored pin is sticky.
+  /** Defaults to using the search provider for page reads when it offers fetch. */
+  webFetchMode?: WebFetchMode
   webAllowedSites?: string[] // operator allow list; empty = allow all (host-side must-enforce, §8)
   webBlockedSites?: string[] // operator deny list; wins over allow
   app?: AppPreferences
@@ -378,6 +384,12 @@ export interface AppSettings {
   enableToolSearch?: boolean
   /** Launch policies for subagents (Task/Agent) and workflows (Workflow tool). */
   agentCapabilities?: AgentCapabilitySettings
+  /**
+   * Per-agent launch policies keyed by agent slug, set by the agent's owners or
+   * an admin. Host-side on purpose: the agent can write its own workspace
+   * preferences, and must not be able to loosen its own policy.
+   */
+  agentCapabilityOverrides?: Record<string, AgentCapabilityOverride>
   /**
    * Guidance appended to every agent's system prompt (its "Global Guidance"
    * section). Admin-edited; readable by every signed-in user.
@@ -447,6 +459,10 @@ export interface GlobalSettingsResponse {
   // PUT still writes the stored pin (or null to clear). `webProviderIsDefault` is true iff stored unset.
   webProvider: WebProviderId
   webProviderIsDefault: boolean
+  /** Effective page-reading mode, accounting for the selected provider's capabilities. */
+  webFetchMode: WebFetchMode
+  webAllowedSites: string[]
+  webBlockedSites: string[]
   apiKeyStatus: {
     anthropic: ApiKeyStatus
     openrouter: ApiKeyStatus
@@ -507,7 +523,7 @@ export interface GlobalSettingsResponse {
  */
 export type ModelPickerSettingsResponse = Pick<
   GlobalSettingsResponse,
-  'llmProvider' | 'models' | 'webProvider' | 'enableToolSearch' | 'modelPricing'
+  'llmProvider' | 'models' | 'webProvider' | 'webFetchMode' | 'enableToolSearch' | 'modelPricing'
 > & {
   // Every provider's catalog (over 100 KB); only this response carries it.
   llmProviderStatus: LlmProviderInfo[]
@@ -533,6 +549,7 @@ function getDefaultContainerRunner(): string {
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
+  webFetchMode: 'provider',
   container: {
     containerRunner: getDefaultContainerRunner(),
     agentImage: getDefaultAgentImage(),
@@ -675,6 +692,7 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
     // stored value fails the factory's isVendorId narrow and resolves to the automatic default
     // (which may be a vendor, not native).
     webProvider: loaded.webProvider ?? loaded.webSearchProvider,
+    webFetchMode: webFetchModeSchema.catch('provider').parse(loaded.webFetchMode),
     webAllowedSites: loaded.webAllowedSites,
     webBlockedSites: loaded.webBlockedSites,
     models: (() => {
@@ -740,6 +758,22 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
         const parsed = capabilityPolicySchema.safeParse(raw)
         if (parsed.success) out[key] = parsed.data
         else console.warn(`Invalid agentCapabilities.${key} in settings; using default:`, raw)
+      }
+      return out
+    })(),
+    agentCapabilityOverrides: (() => {
+      if (loaded.agentCapabilityOverrides === undefined) return undefined
+      const out: Record<string, AgentCapabilityOverride> = {}
+      for (const [slug, raw] of Object.entries(loaded.agentCapabilityOverrides ?? {})) {
+        const entry: AgentCapabilityOverride = {}
+        for (const key of Object.keys(DEFAULT_AGENT_CAPABILITIES) as (keyof AgentCapabilitySettings)[]) {
+          const value = (raw as Record<string, unknown> | null)?.[key]
+          if (value === undefined) continue
+          const parsed = capabilityPolicySchema.safeParse(value)
+          if (parsed.success) entry[key] = parsed.data
+          else console.warn(`Invalid agentCapabilityOverrides.${slug}.${key} in settings; using the global policy:`, value)
+        }
+        if (Object.keys(entry).length > 0) out[slug] = entry
       }
       return out
     })(),
@@ -1204,10 +1238,39 @@ export async function getApnsRelayConfig(): Promise<{ url: string | null; enable
   return { url, enabled }
 }
 
-/** Resolved launch policies for subagents/workflows (defaults applied). */
-export async function getAgentCapabilitySettings(): Promise<AgentCapabilitySettings> {
-  const settings = await getSettings()
-  return settings.agentCapabilities ?? DEFAULT_AGENT_CAPABILITIES
+/** The launch policies in effect for one agent: its overrides over the global policy. */
+export async function getAgentCapabilitySettings(agentSlug: string): Promise<AgentCapabilitySettings> {
+  return resolveAgentCapabilities(await getSettings(), agentSlug)
+}
+
+/** Apply a patch to one agent's overrides: a policy sets a key, null clears it. */
+export async function updateAgentCapabilityOverride(
+  agentSlug: string,
+  patch: Partial<Record<keyof AgentCapabilitySettings, CapabilityPolicy | null>>,
+): Promise<AgentCapabilityOverride> {
+  const { after } = await updateSettings((draft) => {
+    const overrides = { ...draft.agentCapabilityOverrides }
+    const entry: AgentCapabilityOverride = { ...(Object.hasOwn(overrides, agentSlug) ? overrides[agentSlug] : {}) }
+    for (const [key, value] of Object.entries(patch) as [keyof AgentCapabilitySettings, CapabilityPolicy | null | undefined][]) {
+      if (value === undefined) continue
+      if (value === null) delete entry[key]
+      else entry[key] = value
+    }
+    if (Object.keys(entry).length > 0) overrides[agentSlug] = entry
+    else delete overrides[agentSlug]
+    draft.agentCapabilityOverrides = overrides
+  })
+  return after.agentCapabilityOverrides?.[agentSlug] ?? {}
+}
+
+/** Drop a deleted agent's overrides so a new agent reusing the slug starts on the global policy. */
+export async function clearAgentCapabilityOverride(agentSlug: string): Promise<void> {
+  await updateSettings((draft) => {
+    if (!draft.agentCapabilityOverrides || !Object.hasOwn(draft.agentCapabilityOverrides, agentSlug)) return false
+    const overrides = { ...draft.agentCapabilityOverrides }
+    delete overrides[agentSlug]
+    draft.agentCapabilityOverrides = overrides
+  })
 }
 
 /** The global guidance every agent receives; '' when none is set. */

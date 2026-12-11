@@ -4,6 +4,7 @@ import { useIsDark } from '@renderer/hooks/use-theme'
 import { useSendMessage } from '@renderer/hooks/use-messages'
 import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { appendToSessionDraft, useDraftsStore } from '@renderer/context/drafts-context'
+import { AnalyticsContext } from '@renderer/context/analytics-context'
 import { Button } from '@renderer/components/ui/button'
 import { cn } from '@shared/lib/utils/cn'
 import { focusSessionComposer } from './composer-focus'
@@ -338,6 +339,8 @@ export function HtmlBlock({ source, fallback, streaming = false }: { source: str
 function HtmlFormBar({ frameRef, target }: { frameRef: RefObject<HTMLIFrameElement | null>; target: HtmlFormTarget }) {
   const drafts = useDraftsStore()
   const { mutate: sendMessage, isPending } = useSendMessage()
+  // Read without the throwing hook: a preview also renders where there is no provider.
+  const analytics = useContext(AnalyticsContext)
   const { isActive } = useMessageStream(target.sessionId, target.agentSlug, ['isActive'])
   const [sent, setSent] = useState(false)
   // Only the answer to the app's own request, after a click on these buttons, counts.
@@ -355,7 +358,17 @@ function HtmlFormBar({ frameRef, target }: { frameRef: RefObject<HTMLIFrameEleme
       if (text === null) return
       if (pending.mode === 'send') {
         if (isActive || isPending) return
-        sendMessage({ sessionId: target.sessionId, agentSlug: target.agentSlug, content: text }, { onSuccess: () => setSent(true) })
+        sendMessage({ sessionId: target.sessionId, agentSlug: target.agentSlug, content: text }, {
+          onSuccess: (result) => {
+            setSent(true)
+            // This send skips the composer, which is where typed messages are counted.
+            analytics?.track('message_sent', {
+              origin: 'user', input_mode: 'form',
+              session_id: target.sessionId, credential_source: result.credentialSource ?? 'unknown',
+              notify_only: false,
+            })
+          },
+        })
       } else {
         appendToSessionDraft(drafts, target.sessionId, text, { prepend: false })
         queueMicrotask(() => focusSessionComposer(target.sessionId))
@@ -363,7 +376,7 @@ function HtmlFormBar({ frameRef, target }: { frameRef: RefObject<HTMLIFrameEleme
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [frameRef, target, drafts, sendMessage, isActive, isPending])
+  }, [frameRef, target, drafts, sendMessage, isActive, isPending, analytics])
 
   useEffect(() => {
     if (!sent) return

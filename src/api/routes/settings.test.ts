@@ -2100,6 +2100,38 @@ describe('settings route', () => {
       expect(mockUpdateSettings.mock.calls[0][0].webProvider).toBe('platform')
     })
 
+    it('returns saved web site lists after editing and reopening settings', async () => {
+      const lists = { webAllowedSites: ['example.com'], webBlockedSites: ['*.example.net'] }
+      const saved = await putSettings(lists)
+      expect(saved.status).toBe(200)
+      expect(await saved.json()).toMatchObject(lists)
+
+      const reopened = await app.request('http://localhost/api/settings')
+      expect(await reopened.json()).toMatchObject(lists)
+    })
+
+    it('keeps the fetch preference across search providers and reports the effective mode', async () => {
+      mockGetSettings.mockReturnValue({ ...defaultSettings(), webProvider: 'exa' })
+      expect(await (await putSettings({ webFetchMode: 'native' })).json()).toMatchObject({
+        webProvider: 'exa', webFetchMode: 'native',
+      })
+      expect(await (await putSettings({ webProvider: 'parallel' })).json()).toMatchObject({
+        webProvider: 'parallel', webFetchMode: 'native',
+      })
+      expect(await (await putSettings({ webFetchMode: 'provider', webProvider: 'youcom' })).json()).toMatchObject({
+        webProvider: 'youcom', webFetchMode: 'native',
+      })
+      expect(await (await putSettings({ webProvider: 'exa' })).json()).toMatchObject({
+        webProvider: 'exa', webFetchMode: 'provider',
+      })
+    })
+
+    it('rejects an unknown fetch mode without writing', async () => {
+      const res = await putSettings({ webFetchMode: 'exa' })
+      expect(res.status).toBe(400)
+      expect(mockUpdateSettings).not.toHaveBeenCalled()
+    })
+
     it('clears webProvider to automatic (stored undefined) when sent null', async () => {
       mockGetSettings.mockReturnValue({ ...defaultSettings(), webProvider: 'exa' })
       const res = await putSettings({ webProvider: null })
@@ -2630,6 +2662,7 @@ describe('settings reads per request', () => {
   })
 
   it('answers the model picker from one settings read, which the connection listing reuses', async () => {
+    mockGetSettings.mockReturnValue({ ...defaultSettings(), webProvider: 'exa', webFetchMode: 'native' })
     vi.mocked(listConnectionsWithSelection).mockResolvedValueOnce({
       connections: [], defaultSelection: { llmProviderId: 'legacy-anthropic', model: 'opus' }, summarizerSelection: null,
     })
@@ -2638,6 +2671,7 @@ describe('settings reads per request', () => {
     expect(mockGetSettings).toHaveBeenCalledTimes(1)
     expect(listConnectionsWithSelection).toHaveBeenCalledWith(expect.anything(), mockGetSettings.mock.results[0]?.value)
     const body = await res.json()
+    expect(body).toMatchObject({ webProvider: 'exa', webFetchMode: 'native' })
     expect(body.defaultSelection).toEqual({ llmProviderId: 'legacy-anthropic', model: 'opus' })
     expect(body.models.agentModel).toBe('opus')
   })

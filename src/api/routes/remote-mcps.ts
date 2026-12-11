@@ -19,6 +19,7 @@ import { isAuthMode } from '@shared/lib/auth/mode'
 import { getViewerUserId } from '@shared/lib/auth/ownership'
 import { Authenticated, UsersMcpServer, IsAdmin, Or } from '../middleware/auth'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
+import { analyticsUrlOrigin } from '@shared/lib/analytics/url-origin'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
 import { validateMcpDiscoveryUrl } from '@shared/lib/utils/url-safety'
 import { discoverTools, McpDiscoveryError } from '@shared/lib/mcp/discover-tools'
@@ -511,7 +512,7 @@ remoteMcps.get('/oauth-callback', async (c) => {
   // on this MCP can safely reload its token and retry.
   await resumeMcpReauthWaits(result.mcpId)
 
-  trackServerEvent('mcp_oauth_succeeded', { url: serverUrl, mcpId: result.mcpId })
+  trackServerEvent('mcp_oauth_succeeded', { url: serverUrl ? analyticsUrlOrigin(serverUrl) : undefined, mcpId: result.mcpId })
   return c.html(mcpOAuthCallbackBody(
     { type: 'mcp-oauth-callback', state, success: true, mcpId: result.mcpId },
     'OAuth successful! You can close this window.',

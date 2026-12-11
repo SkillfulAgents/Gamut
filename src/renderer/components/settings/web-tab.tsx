@@ -1,9 +1,11 @@
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@renderer/components/ui/select'
 import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { usePlatformAuthStatus } from '@renderer/hooks/use-platform-auth'
-import type { WebProviderId } from '@shared/lib/config/settings'
+import type { WebFetchMode, WebProviderId } from '@shared/lib/config/settings'
 import { ProviderApiKeyInput } from './provider-api-key-input'
 import { ProviderCard } from './provider-card'
-import { SettingsSection } from './setting-row'
+import { SettingField, SettingsSection } from './setting-row'
+import { WebSiteRules } from './web-site-rules'
 
 const WEB_PROVIDERS: {
   value: WebProviderId
@@ -27,25 +29,25 @@ const WEB_PROVIDERS: {
   {
     value: 'parallel',
     label: 'Parallel',
-    note: 'Free web search and full page reading without an API key. Works with every model. Your agents’ searches and the URLs they read are sent to Parallel.',
+    note: 'Free web search and full page reading without an API key. Works with every model. Parallel receives search queries and any URLs you choose to read with it.',
     docsUrl: 'https://docs.parallel.ai/integrations/mcp/search-mcp',
   },
   {
     value: 'youcom',
     label: 'You.com',
-    note: 'Up to 100 searches a day without a key. Add an API key to use your You.com account’s billing and rate limits. Page reading uses the model’s built-in tools when available.',
+    note: 'Up to 100 searches a day without a key. Add an API key to use your You.com account’s billing and rate limits. Agents read pages with native WebFetch.',
     docsUrl: 'https://you.com/docs/agents/mcp-server',
   },
   {
     value: 'tavily',
     label: 'Tavily',
-    note: 'Web search and full page reading. Works with every model. Free for light use; add an API key to use your Tavily account. Your agents’ searches and the URLs they read are sent to Tavily.',
+    note: 'Web search and full page reading. Works with every model. Free for light use; add an API key to use your Tavily account. Tavily receives search queries and any URLs you choose to read with it.',
     docsUrl: 'https://docs.tavily.com',
   },
   {
     value: 'firecrawl',
     label: 'Firecrawl',
-    note: 'Free web search and full page reading without an API key, up to a daily limit. Works with every model. Add an API key to use your Firecrawl account’s credits and limits. Your agents’ searches and the URLs they read are sent to Firecrawl.',
+    note: 'Free web search and full page reading without an API key, up to a daily limit. Works with every model. Add an API key to use your Firecrawl account’s credits and limits. Firecrawl receives search queries and any URLs you choose to read with it.',
     docsUrl: 'https://docs.firecrawl.dev/rate-limits',
   },
   {
@@ -57,7 +59,7 @@ const WEB_PROVIDERS: {
   {
     value: 'native',
     label: 'Native',
-    note: "Uses the model's built-in web tools. Nothing to set up, but not all models have them.",
+    note: 'Uses the model provider’s native search and the agent’s built-in WebFetch. Native search support varies by model.',
   },
 ]
 
@@ -74,8 +76,7 @@ export function WebTab() {
     <div className="space-y-6">
       <SettingsSection title="Web provider">
         <p className="text-[11px] text-muted-foreground px-1">
-          How your agents search the web and read pages. If you don&apos;t pick one, Gamut is
-          used when you&apos;re signed in; otherwise Native.
+          Gamut is the default search provider when you&apos;re signed in. Otherwise, agents use Native.
         </p>
         <div role="radiogroup" aria-label="Web provider" className="space-y-3 pt-1">
           {WEB_PROVIDERS.map((provider) => {
@@ -116,74 +117,101 @@ export function WebTab() {
                 disabledReason={gated ? 'Requires Gamut account' : undefined}
                 onSelect={() => updateSettings.mutate({ webProvider: provider.value })}
               >
-                {provider.value === 'exa' ? (
-                  <ProviderApiKeyInput
-                    providerId="exa"
-                    label="Exa API Key (optional)"
-                    apiKeySettingsField="exaApiKey"
-                    apiKeyStatusKey="exa"
-                    validationEndpoint="/api/settings/validate-web-key"
-                    validationBody={(apiKey) => ({ provider: 'exa', apiKey })}
-                    envVarName="EXA_API_KEY"
-                    placeholder="Enter your Exa API key"
-                    showNotConfiguredAlert={false}
-                  />
-                ) : provider.value === 'youcom' ? (
-                  <ProviderApiKeyInput
-                    providerId="youcom"
-                    label="You.com API Key (optional)"
-                    apiKeySettingsField="ydcApiKey"
-                    apiKeyStatusKey="youcom"
-                    validationEndpoint="/api/settings/validate-web-key"
-                    validationBody={(apiKey) => ({ provider: 'youcom', apiKey })}
-                    envVarName="YDC_API_KEY"
-                    helpText="Saving a key runs one search to verify access."
-                    placeholder="Enter your You.com API key"
-                    showNotConfiguredAlert={false}
-                  />
-                ) : provider.value === 'tavily' ? (
-                  <ProviderApiKeyInput
-                    providerId="tavily"
-                    label="Tavily API Key (optional)"
-                    apiKeySettingsField="tavilyApiKey"
-                    apiKeyStatusKey="tavily"
-                    validationEndpoint="/api/settings/validate-web-key"
-                    validationBody={(apiKey) => ({ provider: 'tavily', apiKey })}
-                    envVarName="TAVILY_API_KEY"
-                    placeholder="Enter your Tavily API key"
-                    showNotConfiguredAlert={false}
-                  />
-                ) : provider.value === 'firecrawl' ? (
-                  <ProviderApiKeyInput
-                    providerId="firecrawl"
-                    label="Firecrawl API Key (optional)"
-                    apiKeySettingsField="firecrawlApiKey"
-                    apiKeyStatusKey="firecrawl"
-                    validationEndpoint="/api/settings/validate-web-key"
-                    validationBody={(apiKey) => ({ provider: 'firecrawl', apiKey })}
-                    envVarName="FIRECRAWL_API_KEY"
-                    helpText="Saving a key checks it without using credits."
-                    placeholder="Enter your Firecrawl API key"
-                    showNotConfiguredAlert={false}
-                  />
-                ) : provider.value === 'keenable' ? (
-                  <ProviderApiKeyInput
-                    providerId="keenable"
-                    label="Keenable API Key (optional)"
-                    apiKeySettingsField="keenableApiKey"
-                    apiKeyStatusKey="keenable"
-                    validationEndpoint="/api/settings/validate-web-key"
-                    validationBody={(apiKey) => ({ provider: 'keenable', apiKey })}
-                    envVarName="KEENABLE_API_KEY"
-                    placeholder="Enter your Keenable API key"
-                    showNotConfiguredAlert={false}
-                  />
-                ) : null}
+                {provider.value !== 'native' && (
+                  <div className="space-y-4">
+                    {provider.value !== 'youcom' && (
+                      <SettingField
+                        name="Read pages with"
+                        htmlFor="web-fetch-mode"
+                        right={
+                          <Select
+                            variant="row"
+                            value={settings?.webFetchMode ?? 'provider'}
+                            disabled={gated || updateSettings.isPending}
+                            onValueChange={(mode) => updateSettings.mutate({ webFetchMode: mode as WebFetchMode })}
+                          >
+                            <SelectTrigger id="web-fetch-mode">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="provider">{provider.label}</SelectItem>
+                              <SelectItem value="native">Native WebFetch</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        }
+                      />
+                    )}
+                    {provider.value === 'exa' ? (
+                      <ProviderApiKeyInput
+                        providerId="exa"
+                        label="Exa API Key (optional)"
+                        apiKeySettingsField="exaApiKey"
+                        apiKeyStatusKey="exa"
+                        validationEndpoint="/api/settings/validate-web-key"
+                        validationBody={(apiKey) => ({ provider: 'exa', apiKey })}
+                        envVarName="EXA_API_KEY"
+                        placeholder="Enter your Exa API key"
+                        showNotConfiguredAlert={false}
+                      />
+                    ) : provider.value === 'youcom' ? (
+                      <ProviderApiKeyInput
+                        providerId="youcom"
+                        label="You.com API Key (optional)"
+                        apiKeySettingsField="ydcApiKey"
+                        apiKeyStatusKey="youcom"
+                        validationEndpoint="/api/settings/validate-web-key"
+                        validationBody={(apiKey) => ({ provider: 'youcom', apiKey })}
+                        envVarName="YDC_API_KEY"
+                        helpText="Saving a key runs one search to verify access."
+                        placeholder="Enter your You.com API key"
+                        showNotConfiguredAlert={false}
+                      />
+                    ) : provider.value === 'tavily' ? (
+                      <ProviderApiKeyInput
+                        providerId="tavily"
+                        label="Tavily API Key (optional)"
+                        apiKeySettingsField="tavilyApiKey"
+                        apiKeyStatusKey="tavily"
+                        validationEndpoint="/api/settings/validate-web-key"
+                        validationBody={(apiKey) => ({ provider: 'tavily', apiKey })}
+                        envVarName="TAVILY_API_KEY"
+                        placeholder="Enter your Tavily API key"
+                        showNotConfiguredAlert={false}
+                      />
+                    ) : provider.value === 'firecrawl' ? (
+                      <ProviderApiKeyInput
+                        providerId="firecrawl"
+                        label="Firecrawl API Key (optional)"
+                        apiKeySettingsField="firecrawlApiKey"
+                        apiKeyStatusKey="firecrawl"
+                        validationEndpoint="/api/settings/validate-web-key"
+                        validationBody={(apiKey) => ({ provider: 'firecrawl', apiKey })}
+                        envVarName="FIRECRAWL_API_KEY"
+                        helpText="Saving a key checks it without using credits."
+                        placeholder="Enter your Firecrawl API key"
+                        showNotConfiguredAlert={false}
+                      />
+                    ) : provider.value === 'keenable' ? (
+                      <ProviderApiKeyInput
+                        providerId="keenable"
+                        label="Keenable API Key (optional)"
+                        apiKeySettingsField="keenableApiKey"
+                        apiKeyStatusKey="keenable"
+                        validationEndpoint="/api/settings/validate-web-key"
+                        validationBody={(apiKey) => ({ provider: 'keenable', apiKey })}
+                        envVarName="KEENABLE_API_KEY"
+                        placeholder="Enter your Keenable API key"
+                        showNotConfiguredAlert={false}
+                      />
+                    ) : null}
+                  </div>
+                )}
               </ProviderCard>
             )
           })}
         </div>
       </SettingsSection>
+      <WebSiteRules allowedSites={settings?.webAllowedSites} blockedSites={settings?.webBlockedSites} disabled={!settings} />
     </div>
   )
 }

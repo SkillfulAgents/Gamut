@@ -1580,6 +1580,28 @@ describe('workspace images in a reply', () => {
     expect(mock.sentMessages.map((m) => m.message.text)).toEqual([text])
   })
 
+  it('keeps the proactive receipt and restores a deferred thumbnail as markdown when the deadline expires', async () => {
+    const mock = getMock(managed)
+    const deadline = 2_000
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    const send = vi.spyOn(mock, 'sendMessage').mockImplementationOnce(async () => {
+      now.mockReturnValue(deadline)
+      return 'first'
+    })
+
+    const { messageId, undelivered } = await deliverMarkdown(
+      mock, managed.integration.agentSlug, managed.chatId, `- ${IMAGE} Chart\n\nAfter.`, { deadline, proactive: true },
+    )
+
+    expect(send.mock.calls.map(([, { text, proactive }]) => [text, proactive])).toEqual([
+      ['- Chart', true],
+      [`\n\n${IMAGE} \n\nAfter.`, true],
+    ])
+    expect(mock.sentFiles).toEqual([])
+    expect(messageId).toBe('first')
+    expect(undelivered).toEqual([])
+  })
+
   it('names what did not arrive when a proactive send fails after its first part', async () => {
     await writeImage()
     const mock = getMock(managed)
