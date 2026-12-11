@@ -133,7 +133,10 @@ jobs:
         run: npm install -g npm@11.14.1
 
       - name: Install dependencies
-        run: npm ci
+        # Use the matching headers bundled with the runner's Node installation.
+        run: |
+          node_dir="$(node -p 'require("node:path").dirname(require("node:path").dirname(process.execPath))')"
+          npm_package_config_node_gyp_nodedir="$node_dir" npm ci
 
       # For scripts/build-limactl.sh: the Store build's limactl is built from
       # source, without the private Virtualization.framework class in Lima's
