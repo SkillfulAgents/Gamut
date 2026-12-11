@@ -8,6 +8,9 @@ import { LLM_CONNECTIONS_CHANGED_EVENT } from '@shared/lib/llm-provider/connecti
 import { invalidateModelCatalog } from '@renderer/lib/model-catalog-query'
 import { resolveRouteAgentId } from '@renderer/hooks/use-agents'
 import type { ApiAgent } from '@shared/lib/types/api'
+import { DASHBOARD_REQUESTS_CHANGED_EVENT } from '@shared/lib/dashboard-requests/schema'
+import { invalidateDashboardRequests } from '@renderer/components/dashboards/pointing/use-dashboard-requests'
+import { toast } from 'sonner'
 /**
  * Global Notification Handler
  *
@@ -399,6 +402,20 @@ export function GlobalNotificationHandler() {
 
             const notificationType = data.notificationType as string | undefined
 
+            // A change request on a dashboard has no session to open: its
+            // notice opens the dashboard at the request's pin. In a window the
+            // person is looking at it is a toast with "Open"; otherwise the OS
+            // shows it, as it does any other notification.
+            if (notificationType === 'dashboard_request') {
+              const { dashboardSlug, dashboardRequestId: requestId, title, body } = data as { dashboardSlug?: unknown; dashboardRequestId?: unknown; title?: unknown; body?: unknown }
+              if (!agentSlug || typeof dashboardSlug !== 'string' || typeof requestId !== 'string' || typeof title !== 'string' || typeof body !== 'string') break
+              if (!isNotificationTypeEnabled(userSettingsRef.current, notificationType)) break
+              const open = () => void navigate({ to: '/agents/$slug/dashboards/$dashSlug', params: { slug: agentSlug, dashSlug: dashboardSlug }, search: { request: requestId } })
+              if (isTabVisible) toast(title, { description: body, action: { label: 'Open', onClick: open } })
+              else showOSNotification(title, body, open, { context: { agentSlug, notificationId: data.notificationId } })
+              break
+            }
+
             // For actionable types (`session_waiting`) we also surface the
             // notification when the window is on screen but unfocused —
             // `document.visibilityState` stays 'visible' on alt-tab, so
@@ -648,6 +665,15 @@ export function GlobalNotificationHandler() {
                 refreshing: false,
                 lastError: typeof data.error === 'string' ? data.error : 'Refresh failed',
               })
+            }
+            break
+          }
+
+          case DASHBOARD_REQUESTS_CHANGED_EVENT: {
+            // A request was raised, decided or finished, or the agent marked
+            // what it changed: open views of that dashboard read again.
+            if (typeof data.agentSlug === 'string' && typeof data.dashboardSlug === 'string') {
+              invalidateDashboardRequests(queryClient, data.agentSlug, data.dashboardSlug)
             }
             break
           }

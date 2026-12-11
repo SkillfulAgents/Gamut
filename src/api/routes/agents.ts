@@ -30,6 +30,8 @@ import { z } from 'zod'
 import { zValidator } from '@hono/zod-validator'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
 import { startWithCreationSetup } from '@shared/lib/services/session-creation-setup'
+import { registerDashboardRequestRoutes } from './dashboard-requests'
+import { dashboardDeleted, memberLeftAgent } from '@shared/lib/dashboard-requests/lifecycle'
 import { completeAgentCreation, reserveAgentCreation } from './agent-creation-request'
 import { getPolyfillJs } from '../speech-recognition-polyfill'
 import accountReauth from './account-reauth'
@@ -1917,6 +1919,7 @@ agents.delete('/:id/access/:userId', AgentAdmin(), async (c) => {
     if (outcome === 'not-a-member') return c.json({ error: 'User does not have access to this agent' }, 404)
     if (outcome === 'last-owner') return c.json({ error: 'Cannot remove access: agent must have at least one owner' }, 400)
     await notifyAgentMembersChanged(slug, targetUserId)
+    await memberLeftAgent(slug, targetUserId)
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'agent_access', objectId: slug, action: 'revoked', details: { targetUserId } })
     return c.body(null, 204)
   } catch (error) {
@@ -1935,6 +1938,7 @@ agents.post('/:id/leave', AgentRead(), async (c) => {
     if (outcome === 'not-a-member') return c.json({ error: 'You do not have access to this agent' }, 400)
     if (outcome === 'last-owner') return c.json({ error: 'Cannot leave: you are the only owner' }, 400)
     await notifyAgentMembersChanged(slug, userId)
+    await memberLeftAgent(slug, userId)
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'agent_access', objectId: slug, action: 'revoked', details: { targetUserId: userId } })
     return c.body(null, 204)
   } catch (error) {
@@ -2259,10 +2263,20 @@ agents.get('/:id/sessions/:sessionId/llm-connections', AgentUser(), async c => {
 })
 
 // POST /api/agents/:id/sessions - Create a new session with initial message
-agents.post('/:id/sessions', AgentUser(), async (c) => {
+agents.post('/:id/sessions', AgentUser(), (c) => startSessionForCaller(c, () => c.req.json()))
+
+/**
+ * Start a session on the route's agent in the caller's name. The handler of
+ * `POST /:id/sessions`, as a function so the one other caller that starts a
+ * session for a person (an Owner approving a Viewer's dashboard request) goes
+ * through exactly this: limits, attribution, mentions, naming and errors.
+ * `readBody` is read inside the try, as the route always read its JSON.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- the route's untyped JSON body, validated field by field below
+async function startSessionForCaller(c: Context, readBody: () => Promise<any>): Promise<Response> {
   try {
     const slug = getAgentId(c)
-    const body = await c.req.json()
+    const body = await readBody()
     const { message } = body
     // A session the caller names gets no generated name.
     const name = typeof body.name === 'string' ? body.name.trim() : ''
@@ -2446,6 +2460,11 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
     console.error('Failed to create session:', error)
     return c.json({ error: 'Failed to create session' }, 500)
   }
+}
+
+registerDashboardRequestRoutes(agents, {
+  // An Owner passes AgentUser(), which is what the sessions route asks of its caller.
+  startSession: (c, message) => startSessionForCaller(c, async () => ({ message })),
 })
 
 // Presentation is derived fresh per response (not persisted), so provider copy
@@ -7635,6 +7654,7 @@ agents.delete('/:id/artifacts/:artifactSlug', AgentAdmin(), async (c) => {
     }
 
     await deleteArtifactFromFilesystem(agentSlug, artifactSlug)
+    await dashboardDeleted({ agentSlug, dashboardSlug: artifactSlug })
     return c.body(null, 204)
   } catch (error) {
     console.error('Failed to delete artifact:', error)

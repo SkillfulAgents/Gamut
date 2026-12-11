@@ -1,4 +1,5 @@
-import type { DashboardLogEntry, DashboardSnapshot } from '@shared/lib/dashboard-inspect-schema'
+import { dashboardRoute, type DashboardLogEntry, type DashboardSnapshot } from '@shared/lib/dashboard-inspect-schema'
+import { markChangeInstruction } from '@shared/lib/dashboard-requests/request-message'
 import { appendAttachedFiles } from '@shared/lib/utils/attached-files'
 import { appendDashboardCommentContext } from '@shared/lib/utils/dashboard-comment'
 import { appendDictationNote } from '@shared/lib/utils/dictation-note'
@@ -41,19 +42,6 @@ const LOG_LINE_CHARS = 500
 function quote(value: string, max = 200): string {
   const capped = value.length > max ? `${value.slice(0, max)}…` : value
   return `"${capped.replace(/"/g, '\\"')}"`
-}
-
-/** The dashboard's own route: the URL past its mount. */
-export function dashboardRoute(url: string, basePath?: string): string {
-  try {
-    const parsed = new URL(url)
-    let path = parsed.pathname
-    if (basePath && path.startsWith(basePath)) path = `/${path.slice(basePath.length)}`
-    else if (basePath && `${path}/` === basePath) path = '/'
-    return `${path}${parsed.search}${parsed.hash}`
-  } catch {
-    return url
-  }
 }
 
 /** How long before the comment an entry was logged: `-4.2s`, `-3m05s`, `-1h12m`. */
@@ -121,7 +109,8 @@ function elementLine(snapshot: DashboardSnapshot | null): string | null {
   if (element.label) parts.push(`labelled ${quote(element.label)}`)
   if (element.text) parts.push(`reading ${quote(element.text)}`)
   if (element.context) parts.push(`inside text ${quote(element.context, 300)}`)
-  return `- Under the pin: ${parts.join(', ')}; path \`${element.path.replace(/`/g, "'")}\``
+  const selector = element.selector ? `; CSS selector \`${element.selector.replace(/`/g, "'")}\`` : ''
+  return `- Under the pin: ${parts.join(', ')}; path \`${element.path.replace(/`/g, "'")}\`${selector}`
 }
 
 /**
@@ -157,6 +146,10 @@ export function buildDashboardCommentMessage(input: DashboardCommentInput): stri
   } else {
     lines.push('- Not pinned to a spot: the comment is about what was on screen as a whole')
   }
+  // The dashboard outlines what the agent says it changed. A pinned comment
+  // names the element to start from; without one the agent names it itself
+  // (measured: with no such line, agents leave an unpinned comment unmarked).
+  lines.push(markChangeInstruction(dashboard.slug, pin ? sent?.element?.selector : undefined))
   if (page?.selection) lines.push(`- Text they had selected: ${quote(page.selection, 500)}`)
   if (input.screenshotPath) {
     lines.push(`- Screenshot of what they saw (before the comment overlay): ${input.screenshotPath}`)

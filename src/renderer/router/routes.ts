@@ -8,6 +8,7 @@ import { AgentNotFound, AgentLoadError } from './route-fallbacks'
 import { lenient } from './zod-search'
 import {
   chatSearchSchema,
+  dashboardSearchSchema,
   connectionsSearchSchema,
   exploreSearchSchema,
   homeSearchSchema,
@@ -266,6 +267,7 @@ export const dashboardRoute = createRoute({
   getParentRoute: () => agentLayoutRoute,
   path: 'dashboards/$dashSlug',
   params: { parse: (raw) => ({ dashSlug: z.string().min(1).parse(raw.dashSlug) }) },
+  validateSearch: lenient(dashboardSearchSchema),
   component: DashboardRoute,
 })
 

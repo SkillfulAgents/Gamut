@@ -1,0 +1,265 @@
+/* What the app draws over a dashboard at its elements: the agent where it is
+   working, its outline on what it changed, and request pins with their cards
+   (dashboard-pointing-layer.tsx). The layer takes no click from the dashboard:
+   only its own buttons and cards take the pointer. Nothing here moves by
+   itself; the agent's avatar brings its own motion. */
+
+.dashboard-point-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  overflow: hidden;
+  pointer-events: none;
+  --point-hud: 14 165 233; /* sky-500, comment mode's own color: never a person's */
+}
+.dashboard-point-layer button,
+.dashboard-point-layer a {
+  pointer-events: auto;
+}
+
+/* Cards drawn over the dashboard */
+.dashboard-point-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-popover);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.22);
+  pointer-events: auto;
+}
+.dashboard-point-card-popover {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  width: 320px;
+  pointer-events: auto;
+}
+.dashboard-point-quote {
+  margin-top: 8px;
+  padding-left: 10px;
+  border-left: 2px solid hsl(var(--border));
+  color: hsl(var(--foreground));
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.dashboard-point-card > .dashboard-point-quote {
+  margin-top: 0;
+}
+.dashboard-point-link {
+  align-self: flex-start;
+  color: hsl(var(--muted-foreground));
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* The word that marks the agent */
+.dashboard-point-agent-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+/* The agent at work */
+.dashboard-point-agent {
+  position: absolute;
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  transform: translate(-13px, -13px);
+}
+.dashboard-point-agent-beside-pin {
+  transform: translate(40px, -36px);
+}
+.dashboard-point-agent-avatar {
+  display: inline-flex;
+  border-radius: 9999px;
+  filter: drop-shadow(0 1px 4px rgb(0 0 0 / 0.35));
+  flex-shrink: 0;
+}
+.dashboard-point-agent-column {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 2px;
+}
+.dashboard-point-agent-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  height: 22px;
+  padding: 0 6px 0 4px;
+  border-radius: 6px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.22);
+  cursor: pointer;
+}
+.dashboard-point-agent-steps {
+  width: 232px;
+  gap: 7px;
+}
+
+/* What the agent changed */
+.dashboard-point-changed {
+  position: absolute;
+  border-radius: 10px;
+  background: rgb(var(--point-hud) / 0.05);
+  /* A white edge under the blue: the page is the agent's, light or dark, whatever the app's theme. */
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.7), 0 0 0 3px rgb(var(--point-hud) / 0.8);
+}
+.dashboard-point-changed-anchor {
+  position: absolute;
+  right: 10px;
+  top: -13px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+.dashboard-point-changed-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px 0 4px;
+  border-radius: 9999px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  font-size: 11px;
+  white-space: nowrap;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.2);
+  cursor: pointer;
+}
+.dashboard-point-changed-card {
+  width: 260px;
+}
+
+/* The request pin: the face of the person who asked, and a badge for its state */
+.dashboard-point-pin {
+  position: absolute;
+  display: block;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  line-height: 0;
+  transform: translate(0, -100%);
+}
+.dashboard-point-pin:focus-visible {
+  outline: 2px solid rgb(var(--point-hud));
+  outline-offset: 3px;
+  border-radius: 9999px;
+}
+.dashboard-point-pin-bubble {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50% 50% 50% 3px;
+  background: hsl(var(--popover));
+  box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.95), 0 1px 5px rgb(0 0 0 / 0.38);
+  flex-shrink: 0;
+}
+.dashboard-point-pin-closed > [role='img'] {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+.dashboard-point-pin-open .dashboard-point-pin-bubble {
+  box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.95), 0 0 0 4px rgb(var(--point-hud) / 0.75), 0 1px 5px rgb(0 0 0 / 0.38);
+}
+.dashboard-point-pin-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  background: hsl(var(--foreground));
+  color: hsl(var(--background));
+  box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.95);
+}
+.dashboard-point-pin-badge-pending {
+  background: #ea580c; /* orange-600, the request cards' own */
+  color: #fff;
+}
+
+/* The element a Viewer is pointing a request at, inside comment mode's overlay */
+.dashboard-point-target {
+  position: absolute;
+  border-radius: 10px;
+  background: rgb(14 165 233 / 0.06);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.7), 0 0 0 2px rgb(14 165 233 / 0.7);
+  pointer-events: none;
+}
+
+/* The element the agent is working on, before it says what it changed: the
+   same outline, quieter, with no tag. */
+.dashboard-point-working {
+  background: rgb(var(--point-hud) / 0.03);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.7), 0 0 0 2px rgb(var(--point-hud) / 0.45);
+}
+
+/* Finished work leaves: shown for a few seconds on an open dashboard, then gone
+   (DASHBOARD_FINISHED_WORK_SHOWN_MS in use-seen-dashboard-work.ts removes it;
+   this eases it out over the last third). It holds, then lets go slowly at
+   first and settles, the way a highlight dims: the outline loosens a little as
+   it goes so it reads as leaving, not as being switched off. Runs once. */
+.dashboard-point-leaving {
+  animation: dashboard-point-leave 4s both;
+}
+
+@keyframes dashboard-point-leave {
+  0%, 62% {
+    opacity: 1;
+    /* `scale`, not `transform`: a pin is already placed with a transform. */
+    scale: 1;
+    filter: blur(0);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  100% {
+    opacity: 0;
+    scale: 1.012;
+    filter: blur(1.5px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @keyframes dashboard-point-leave {
+    0%, 62% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+}
+
+/* An open card is read, not passed over: it sits above pins and outlines. */
+.dashboard-point-changed:has(.dashboard-point-changed-card),
+.dashboard-point-card-popover {
+  z-index: 3;
+}

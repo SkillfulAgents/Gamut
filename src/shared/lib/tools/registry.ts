@@ -65,6 +65,7 @@ import {
   startDashboardDef,
   listDashboardsDef,
   getDashboardLogsDef,
+  markDashboardChangeDef,
 } from './dashboard-tools/definition'
 import {
   listAgentsDef,
@@ -158,6 +159,7 @@ const definitions: Record<string, ToolDefinition> = {
   'mcp__dashboards__start_dashboard': startDashboardDef,
   'mcp__dashboards__list_dashboards': listDashboardsDef,
   'mcp__dashboards__get_dashboard_logs': getDashboardLogsDef,
+  'mcp__dashboards__mark_dashboard_change': markDashboardChangeDef,
 
   // MCP tools - x-agent (cross-agent work)
   'mcp__agents__list_agents': listAgentsDef,

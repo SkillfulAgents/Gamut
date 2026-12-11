@@ -91,6 +91,11 @@ async function hostWorkFor(event: GlobalFeedEvent): Promise<void> {
     const { widgetRefreshService } = await import('@shared/lib/services/widget-refresh-service')
     widgetRefreshService.afterSessionSettled(event.agentSlug)
   }
+  // A turn ended or failed: what the session was doing on a dashboard is over.
+  if ((event.type === 'session_idle' || event.type === 'session_error') && typeof event.agentSlug === 'string' && typeof event.sessionId === 'string') {
+    const { dashboardWorkEnded } = await import('@shared/lib/dashboard-requests/lifecycle')
+    await dashboardWorkEnded(event.agentSlug, event.sessionId, event.type === 'session_error')
+  }
   // A widget's refresh ran and its script failed: that is the agent's code, and
   // no turn is going to notice on its own. Ask the agent to fix it.
   if (event.type === 'widget_snapshot_ready' && typeof event.agentSlug === 'string' && typeof event.widgetSlug === 'string' && typeof event.error === 'string' && event.error) {

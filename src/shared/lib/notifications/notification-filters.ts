@@ -19,6 +19,10 @@ export const NOTIFICATION_TYPES = [
   'session_waiting',
   'session_chat_integration',
   'session_mention',
+  // A Viewer's request for a change on a dashboard: raised (to the agent's
+  // Owners), then approved, declined or done (to the Viewer). It opens the
+  // dashboard at the request, not a session, and shows under All only.
+  'dashboard_request',
 ] as const
 export type NotificationTypeName = (typeof NOTIFICATION_TYPES)[number]
 

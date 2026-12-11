@@ -14,6 +14,8 @@ import {
   agentAcl,
   messageAuthor,
   proxyRules,
+  dashboardRequests,
+  dashboardWorkSeen,
 } from '@shared/lib/db/schema'
 import { eq, and, inArray } from 'drizzle-orm'
 import { cancelWebhookTriggerWithCleanup } from '@shared/lib/services/webhook-trigger-service'
@@ -45,6 +47,9 @@ export async function cleanupAgentData(agentSlug: string): Promise<void> {
     db.delete(proxyRules).where(eq(proxyRules.agentSlug, agentSlug)),
     db.delete(agentAcl).where(eq(agentAcl.agentSlug, agentSlug)),
     db.delete(messageAuthor).where(eq(messageAuthor.agentSlug, agentSlug)),
+    // Requests and marks on its dashboards: a later agent with the same slug must not show them.
+    db.delete(dashboardRequests).where(eq(dashboardRequests.agentSlug, agentSlug)),
+    db.delete(dashboardWorkSeen).where(eq(dashboardWorkSeen.agentSlug, agentSlug)),
     // Todo board items outlive the agent: they let go of it instead.
     ...unlinkAgentStatements(agentSlug),
   ])

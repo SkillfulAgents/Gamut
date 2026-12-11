@@ -3,6 +3,8 @@ import { CommentBox } from '@renderer/components/comments/comment-box'
 import { DragHandle } from '@renderer/components/comments/drag-handle'
 import { percentIn } from '@renderer/components/file-preview/comments/kinds/types'
 import type { CommentPin } from './dashboard-comment-message'
+// The outline of a request's target element is one of the pointing layer's marks.
+import '../pointing/dashboard-pointing.css'
 
 interface DashboardCommentOverlayProps {
   /** Null: not pinned yet, so the comment is on the dashboard as a whole. */
@@ -14,6 +16,15 @@ interface DashboardCommentOverlayProps {
   error: string | null
   /** Playing its way out. */
   closing: boolean
+  /**
+   * A request for a change, from someone who cannot instruct the agent: the
+   * same gesture with other words, and the element the pin is on outlined,
+   * because a request is kept at that element. Absent: a comment, as always.
+   */
+  request?: {
+    /** The box of the element under the pin, in the frame's CSS pixels. Null: nothing the page can name is there. */
+    target: { x: number; y: number; width: number; height: number } | null
+  }
 }
 
 /** Where an unplaced pin waits. */
@@ -28,7 +39,7 @@ const MARGIN = 12
  * there (and the box with it); dragging moves the pin alone. The dashboard
  * under it is still, the way the screenshot caught it.
  */
-export function DashboardCommentOverlay({ pin, onPin, onSend, onClose, sending, error, closing }: DashboardCommentOverlayProps) {
+export function DashboardCommentOverlay({ pin, onPin, onSend, onClose, sending, error, closing, request }: DashboardCommentOverlayProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ width: 0, height: 0 })
@@ -92,7 +103,9 @@ export function DashboardCommentOverlay({ pin, onPin, onSend, onClose, sending, 
     <div
       ref={rootRef}
       role="application"
-      aria-label="Comment mode: click the dashboard to pin your comment to a spot"
+      aria-label={request
+        ? 'Request a change: click the part of the dashboard you want changed'
+        : 'Comment mode: click the dashboard to pin your comment to a spot'}
       tabIndex={-1}
       data-testid="dashboard-comment-overlay"
       data-state={closing ? 'closed' : 'open'}
@@ -119,6 +132,14 @@ export function DashboardCommentOverlay({ pin, onPin, onSend, onClose, sending, 
       <span className="dashboard-comment-corner bottom-3 left-3 border-b-2 border-l-2" aria-hidden />
       <span className="dashboard-comment-corner bottom-3 right-3 border-b-2 border-r-2" aria-hidden />
 
+      {request?.target && (
+        <span
+          className="dashboard-point-target"
+          data-testid="dashboard-request-target"
+          style={{ left: request.target.x - 6, top: request.target.y - 6, width: request.target.width + 12, height: request.target.height + 12 }}
+          aria-hidden
+        />
+      )}
       <DragHandle
         x={at.x}
         y={at.y}
@@ -131,9 +152,11 @@ export function DashboardCommentOverlay({ pin, onPin, onSend, onClose, sending, 
       <div ref={boxRef} data-comment-overlay className="dashboard-comment-box absolute z-20 w-72 cursor-auto" style={{ left: MARGIN, top: MARGIN }}>
         <CommentBox
           variant="glow"
-          label={pin ? 'Pinned to this spot · drag or click to move' : 'Whole dashboard · click to pin a spot'}
+          label={request
+            ? (pin ? 'The agent’s owner approves it first' : 'Click the part of the dashboard you want changed')
+            : (pin ? 'Pinned to this spot · drag or click to move' : 'Whole dashboard · click to pin a spot')}
           placeholder="What should change?"
-          submitLabel="Send"
+          submitLabel={request ? 'Send request' : 'Send'}
           busy={sending}
           busyLabel="Sending…"
           error={error}

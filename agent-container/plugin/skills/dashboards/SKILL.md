@@ -17,6 +17,7 @@ Build one when the user needs a rich, reusable visual artifact rather than a cha
 - **`start_dashboard`** — Start a dashboard server (or restart it after code changes)
 - **`list_dashboards`** — List all dashboards and their status
 - **`get_dashboard_logs`** — Read stdout/stderr logs from a dashboard (useful for debugging)
+- **`mark_dashboard_change`** — After editing an existing dashboard, mark the element you changed with one line saying what changed; people looking at the dashboard see it outlined
 - **Browser tools** — Open the running dashboard with `browser_open(..., location="container")`, inspect its rendered/accessibility state, exercise controls, and check client-side errors
 
 ## Quick Start (React)
@@ -219,6 +220,7 @@ The following APIs are automatically available in all dashboards (injected by th
 - **Use Bun APIs** — `Bun.serve()`, `Bun.file()`, etc. are fast and built-in
 - **Check logs on errors** — use `get_dashboard_logs` to debug crashes
 - **Restart after changes** — use `start_dashboard` after modifying source code
+- **Mark what you changed** — after editing a dashboard that already existed, call `mark_dashboard_change` with the changed element's selector (prefer an `id`) and one line saying what changed. Not for a new dashboard, and not when nothing on the page changed
 - **Verify interactively** — use `browser_open(..., location="container")` after every restart and exercise the changed behavior
 - **Static assets** — serve them from the same directory or use inline styles/scripts for simplicity
 

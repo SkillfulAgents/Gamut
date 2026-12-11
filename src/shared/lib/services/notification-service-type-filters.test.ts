@@ -153,6 +153,7 @@ describe('notification type filters', () => {
       expect(counts.session_complete).toEqual({ total: 0, unread: 0 })
       // Retired types go out zeroed, for a desktop that still expects them.
       expect(Object.keys(counts).sort()).toEqual([
+        'dashboard_request',
         'session_chat_integration',
         'session_complete',
         'session_mention',
