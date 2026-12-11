@@ -561,6 +561,34 @@
       "when": 1796692725558,
       "tag": "0079_smooth_orphan",
       "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "6",
+      "when": 1796771357607,
+      "tag": "0080_fresh_roland_deschain",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "6",
+      "when": 1796907003137,
+      "tag": "0081_proxy_rule_prompt",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "6",
+      "when": 1796931450686,
+      "tag": "0082_mcp_audit_called_from",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "6",
+      "when": 1796938863684,
+      "tag": "0083_session_waits",
+      "breakpoints": true
     }
   ]
 }

@@ -12,6 +12,26 @@ import type { SttProtocol, VoiceTokenResponse } from './stt-protocol'
  */
 export type VoiceProviderSettings = Pick<AppSettings, 'apiKeys' | 'platformAuth'>
 
+export interface SttProvider {
+  getSttProtocol(): SttProtocol
+  getEphemeralToken(settings: VoiceProviderSettings): Promise<VoiceTokenResponse>
+  transcribe?(audio: Buffer, mimeType: string, settings: VoiceProviderSettings): Promise<string>
+}
+
+export interface TtsProvider {
+  getTtsVoices(): readonly TtsVoiceInfo[]
+  hasTtsVoice(id: unknown): boolean
+  resolveTtsVoice(...picks: unknown[]): string | undefined
+  getTtsConnection(settings: VoiceProviderSettings): Promise<TtsConnection>
+  getTtsSynthesis(): TtsSynthesisProvider | null
+}
+
+export interface RealtimeProvider {
+  getConversationEngine(): Exclude<VoiceConversationEngine, 'chained'>
+  getLiveConversation(): LiveConversationProvider
+}
+
+/** Shared credentials. A connection can implement any subset of the three capabilities. */
 export abstract class BaseVoiceProvider {
   abstract readonly id: VoiceProvider
   abstract readonly name: string
@@ -52,14 +72,19 @@ export abstract class BaseVoiceProvider {
   /** Validate an API key. Returns { valid: true } or { valid: false, error: string }. */
   abstract validateKey(apiKey: string): Promise<{ valid: boolean; error?: string }>
 
-  /** Wire protocol the renderer uses for dictation sockets. */
-  getSttProtocol(): SttProtocol {
-    return 'deepgram'
-  }
-
   protected missingCredentialMessage(): string {
     return `No API key configured for ${this.name}. Add one in Settings > Voice.`
   }
+
+  getLiveConversation(): LiveConversationProvider | null {
+    return null
+  }
+}
+
+/** Shared implementation for the existing providers that offer both speech services. */
+export abstract class BaseSpeechProvider extends BaseVoiceProvider implements SttProvider, TtsProvider {
+  abstract getSttProtocol(): SttProtocol
+  abstract getTtsVoices(): readonly TtsVoiceInfo[]
 
   /** Mint a short-lived ephemeral token for client-side use. */
   abstract mintEphemeralToken(apiKey: string): Promise<string>
@@ -72,26 +97,6 @@ export abstract class BaseVoiceProvider {
     }
     const token = await this.mintEphemeralToken(apiKey)
     return { provider: this.id, token, protocol: this.getSttProtocol() }
-  }
-
-  /** Renderer implementation used for an independently running agent session. */
-  getConversationEngine(): VoiceConversationEngine | null {
-    return this.supportsTts() ? 'chained' : null
-  }
-
-  /** Host-side delegated conversation sessions, when supported by the provider. */
-  getLiveConversation(): LiveConversationProvider | null {
-    return null
-  }
-
-  /**
-   * Voices this provider can read with, in the order the settings picker
-   * shows them. Empty when the provider cannot synthesize speech. The ids
-   * are the provider's own (they go straight into its synthesis request),
-   * which is why the catalogue lives with the provider and not in settings.
-   */
-  getTtsVoices(): readonly TtsVoiceInfo[] {
-    return []
   }
 
   /** Optional server-side synthesis; token-based providers use their own socket. */
@@ -151,25 +156,11 @@ export abstract class BaseVoiceProvider {
     return { provider: this.id, token }
   }
 
-  /** Whether this provider supports batch audio file transcription. */
-  supportsTranscription(): boolean {
-    return false
-  }
+  abstract transcribeAudio(apiKey: string, audioBuffer: Buffer, mimeType: string): Promise<string>
 
-  /** Transcribe an audio buffer to text. Override in providers that support it. */
-  async transcribeAudio(_apiKey: string, _audioBuffer: Buffer, _mimeType: string): Promise<string> {
-    throw new Error(`Batch transcription not supported by ${this.name}`)
-  }
-
-  /** Convenience: resolve the effective key and transcribe an audio buffer. */
-  async transcribe(audioBuffer: Buffer, mimeType: string): Promise<string> {
-    if (!this.supportsTranscription()) {
-      throw new Error(`Batch transcription not supported by ${this.name}`)
-    }
-    const apiKey = await this.getEffectiveApiKey()
-    if (!apiKey) {
-      throw new VoiceProviderError(this.missingCredentialMessage(), 400)
-    }
+  async transcribe(audioBuffer: Buffer, mimeType: string, settings?: VoiceProviderSettings): Promise<string> {
+    const apiKey = await this.getEffectiveApiKey(settings)
+    if (!apiKey) throw new VoiceProviderError(this.missingCredentialMessage(), 400)
     return this.transcribeAudio(apiKey, audioBuffer, mimeType)
   }
 }

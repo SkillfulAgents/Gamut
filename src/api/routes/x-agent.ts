@@ -39,9 +39,6 @@ import {
 } from '@shared/lib/services/x-agent/operations'
 import { invokeAgent } from '@shared/lib/services/x-agent/invoke'
 
-// Kept here for the route's tests, which pin the env override's bounds.
-export { resolveSyncWaitTimeoutMs } from '@shared/lib/services/x-agent/sync-wait'
-
 // Typed context variables for the x-agent router. Using Hono's generic instead
 // of `as never` casts gives us type safety on c.get/c.set.
 type XAgentVariables = { callerSlug: string }
@@ -157,7 +154,6 @@ xAgent.post('/get-sessions', zValidator('json', getSessionsBodySchema), async (c
 const getTranscriptBodySchema = z.object({
   slug: z.string(),
   sessionId: z.string(),
-  sync: z.boolean().optional(),
   // Most recent N view-rows. Omitted = the whole view.
   limit: z.number().int().min(1).max(500).optional(),
   // Default quiet: spoken turns, internals collapsed. true = today's compact view.
@@ -206,7 +202,6 @@ const invokeBodySchema = z.object({
   slug: z.string().optional(),
   prompt: z.string().min(1),
   sessionId: z.string().optional(),
-  sync: z.boolean().optional(),
   attachments: xAgentAttachmentsSchema.optional(),
   model: z.string().min(1).optional(),
   effort: z.enum(EFFORT_LEVELS).optional(),

@@ -19,6 +19,7 @@ interface GlobalSettingsSnapshot {
   shareAnalytics: boolean
   voice?: {
     sttProvider?: VoiceProvider
+    routing?: { stt: VoiceProvider | null; tts: VoiceProvider | null; conversation: VoiceProvider | 'chained' | null }
   }
 }
 
@@ -324,14 +325,21 @@ test.describe('Settings persistence', () => {
     }
   })
 
-  test('Voice tab: STT provider selection persists', async ({ page, request }) => {
-    await saveSettings(request, { voice: { sttProvider: 'openai' } })
+  test('Voice tab: the three provider selections persist independently', async ({ page, request }) => {
+    await saveSettings(request, { voice: { sttProvider: 'openai' }, apiKeys: { openaiApiKey: 'sk-e2e-voice' } })
+    await page.route('**/api/settings/validate-stt-key', route => route.fulfill({ json: { valid: true } }))
     await appPage.reload()
 
     try {
       await openSettings(page)
       await goToTab(page, 'voice')
 
+      await expect(page.locator('#stt-provider')).toContainText('OpenAI')
+      // Connect the second provider before selecting it. Saving a key keeps all three choices.
+      await page.locator('#deepgram-api-key').fill('deepgram-e2e-voice')
+      const keySave = waitForSettingsSave(page)
+      await page.getByRole('button', { name: 'Validate & save' }).click()
+      await keySave
       await expect(page.locator('#stt-provider')).toContainText('OpenAI')
 
       const savePromise = waitForSettingsSave(page)
@@ -340,6 +348,11 @@ test.describe('Settings persistence', () => {
 
       await expect(page.locator('#stt-provider')).toContainText('Deepgram')
       await expect(page.locator('#deepgram-api-key')).toBeVisible()
+      await expect(page.locator('#tts-provider')).toContainText('OpenAI')
+      await expect(page.locator('#conversation-provider')).toContainText('OpenAI')
+      const modeSave = waitForSettingsSave(page)
+      await pickSelectOption(page, 'conversation-provider', 'Chained')
+      await modeSave
 
       await closeSettings(page)
       await openSettings(page)
@@ -349,8 +362,16 @@ test.describe('Settings persistence', () => {
 
       const persisted = await settings(request)
       expect(persisted.voice?.sttProvider).toBe('deepgram')
+      expect(persisted.voice?.routing).toEqual({ stt: 'deepgram', tts: 'openai', conversation: 'chained' })
+      await expect(page.locator('#conversation-provider')).toContainText('Chained')
+      await expect(page.locator('#tts-provider')).toContainText('OpenAI')
+      const ttsSave = waitForSettingsSave(page)
+      await pickSelectOption(page, 'tts-provider', 'Off')
+      await ttsSave
+      expect((await settings(request)).voice?.routing).toEqual({ stt: 'deepgram', tts: null, conversation: 'chained' })
+      await expect(page.getByText('Choose both speech providers to use this mode.')).toBeVisible()
     } finally {
-      await saveSettings(request, { voice: { sttProvider: 'openai' } })
+      await saveSettings(request, { voice: { sttProvider: 'openai' }, apiKeys: { openaiApiKey: '', deepgramApiKey: '' } })
     }
   })
 
