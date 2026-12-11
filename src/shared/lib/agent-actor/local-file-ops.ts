@@ -36,6 +36,7 @@
  * thousand-file import slow.
  */
 import * as fs from 'fs'
+import * as os from 'os'
 import * as path from 'path'
 import { Readable } from 'stream'
 import pLimit from 'p-limit'
@@ -273,6 +274,25 @@ function isNativeAbsence(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP'
 }
 
+/**
+ * A file handle network storage (NFS, S3 Files) no longer knows: the VM replaced the file after the host
+ * looked its name up. Node has no name for this errno: its errors say "Unknown system error -116".
+ */
+function isStaleHandle(error: unknown): boolean {
+  if (nativeCode(error) === 'ESTALE') return true
+  return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).errno === -os.constants.errno.ESTALE
+}
+
+/** Run a read once more after a stale handle: the kernel drops the stale lookup, so the next one finds the new file. */
+async function onceMoreIfStale<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read()
+  } catch (error) {
+    if (!isStaleHandle(error)) throw error
+    return read()
+  }
+}
+
 /** A confined write's failure: a file where a folder should be is `not-a-directory`, a pipe is `not-a-file`; the rest as for reads. */
 function fromConfinedWriteError(error: unknown): never {
   if (error instanceof WorkspaceFileError) throw error
@@ -435,17 +455,18 @@ export class LocalFileOps implements StoreFileOps {
   private async openToRead(beneath: Beneath, workspacePath: string, countAs?: 'readFile'): Promise<FdFile> {
     const { rel, root } = this.absolute(workspacePath)
     if (rel === '') throw new WorkspaceFileError('not-a-file')
-    const fd = await this.inRoot(root, (held) => openBeneath(beneath, held.fd, rel, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK, undefined, countAs))
     // Only a file or a directory is handed on. The agent can leave other things at a path: a named pipe,
     // a socket, and, where its container may make them, a device node that stands for a disk of this
     // machine. Nothing is ever read from one of those. (The look costs nothing: the open brought it.)
-    let stat: fs.Stats
-    try {
-      stat = await fstatOf(fd)
-    } catch (error) {
-      await beneath.calls.close(fd).catch(() => {})
-      throw error
-    }
+    const { fd, stat } = await onceMoreIfStale(async () => {
+      const opened = await this.inRoot(root, (held) => openBeneath(beneath, held.fd, rel, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK, undefined, countAs))
+      try {
+        return { fd: opened, stat: await fstatOf(opened) }
+      } catch (error) {
+        await beneath.calls.close(opened).catch(() => {})
+        throw error
+      }
+    })
     if (!stat.isFile() && !stat.isDirectory()) {
       await beneath.calls.close(fd).catch(() => {})
       throw new WorkspaceFileError('not-a-file')
@@ -739,7 +760,7 @@ export class LocalFileOps implements StoreFileOps {
     const { rel, root } = this.absolute(workspacePath)
     let facts
     try {
-      facts = await this.inRoot(root, (held) => statBeneath(beneath, held.fd, rel))
+      facts = await onceMoreIfStale(() => this.inRoot(root, (held) => statBeneath(beneath, held.fd, rel)))
     } catch (error) {
       // Absent, or leading out of the workspace: nothing here for the caller either way.
       if (!isNativeAbsence(error) && nativeCode(error) !== 'EXDEV') return fromFsError(error)

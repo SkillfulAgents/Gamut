@@ -514,6 +514,44 @@ describe.skipIf(!supported)('LocalFileOps reads of a tampered workspace', () => 
           expect(decode(await files.getDoc('real/a.txt'))).toBe('inside')
         })
 
+        it('a stale handle on network storage is looked up once more, and the read answers', async () => {
+          // What Node gives for ESTALE: it has no name for the errno, so only the number says what it is.
+          const errno = -os.constants.errno.ESTALE
+          const stale = Object.assign(new Error(`Unknown system error ${errno}, fstat`), { code: `Unknown system error ${errno}`, errno })
+          await files.getDoc('real/a.txt')
+          const { calls } = await workspaceConfinement()
+          // Only the first open fails, whichever call the tier uses for it, as when the VM has just replaced the file.
+          const staleOnce = (): (() => void) => {
+            let failed = false
+            type Open = NonNullable<typeof calls>['openAt']
+            const failFirst = (real: Open): Open => (...args) => {
+              if (failed) return real(...args)
+              failed = true
+              return Promise.reject(stale)
+            }
+            // Taken before spying: read after, they would be the spies themselves.
+            const kernelOpen = failFirst(calls!.openBeneathKernel.bind(calls))
+            const plainOpen = failFirst(calls!.openAt.bind(calls))
+            const spies = [
+              vi.spyOn(calls!, 'openBeneathKernel').mockImplementation(kernelOpen),
+              vi.spyOn(calls!, 'openAt').mockImplementation(plainOpen),
+            ]
+            return () => spies.forEach((spy) => spy.mockRestore())
+          }
+          const reads: Array<[() => Promise<unknown>, unknown]> = [
+            [async () => decode(await files.getDoc('real/a.txt')), 'inside'],
+            [async () => (await files.stat('real/a.txt'))?.size, 6],
+          ]
+          for (const [read, expected] of reads) {
+            const restore = staleOnce()
+            try {
+              expect(await read()).toBe(expected)
+            } finally {
+              restore()
+            }
+          }
+        })
+
         it('permission denied is not-accessible, and a name too long is invalid-path', async () => {
           await files.getDoc('real/a.txt')
           const restore = await failing('EACCES')
