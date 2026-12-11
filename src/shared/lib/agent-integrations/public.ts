@@ -3,7 +3,10 @@ import type { AgentIntegrationRecord } from './types'
 import type { PublicProvisionedApp } from './provisioned-app'
 
 /** Session fields returned to clients. Provider addresses and outstanding actions stay on the host. */
-export type PublicIntegrationSession = Omit<AgentIntegrationSession, 'providerData'>
+export type PublicIntegrationSession = Omit<AgentIntegrationSession, 'providerData'> & {
+  isActive: boolean
+  isAwaitingInput: boolean
+}
 
 export type IntegrationCapability = 'reset_conversation' | 'session_timeout' | 'tool_activity'
 
