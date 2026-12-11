@@ -1,6 +1,10 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
+import type { z } from 'zod'
 import { agentBudgetSchema } from '@shared/lib/types/usage'
+import type { AgentBudgetLimitPatch } from '@shared/lib/config/agent-budget-schema'
+
+export type AgentBudget = z.infer<typeof agentBudgetSchema>
 
 export function useAgentBudget(agentSlug: string) {
   return useQuery({
@@ -13,5 +17,26 @@ export function useAgentBudget(agentSlug: string) {
     enabled: !!agentSlug,
     // Spend also leaves a window as time passes, with no turn to announce it.
     refetchInterval: 60_000,
+  })
+}
+
+export function useUpdateAgentBudget(agentSlug: string) {
+  const queryClient = useQueryClient()
+  return useMutation<void, Error, AgentBudgetLimitPatch>({
+    mutationFn: async (patch) => {
+      const res = await apiFetch(`/api/agents/${agentSlug}/budget`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      })
+      if (!res.ok) {
+        const payload: { error?: unknown } | null = await res.json().catch(() => null)
+        throw new Error(typeof payload?.error === 'string' ? payload.error : 'Could not save the limit. Try again.')
+      }
+    },
+    // The dialog shows a failed save itself.
+    meta: { skipGlobalErrorToast: true },
+    // Settles once the meters have reloaded, so a closing dialog never shows the old limit.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['agent-budget', agentSlug] }),
   })
 }

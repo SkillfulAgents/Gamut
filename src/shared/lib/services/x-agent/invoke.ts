@@ -16,6 +16,7 @@ import { runWithOptionalUser } from '@shared/lib/platform-attribution'
 import { getAgentRecord } from '@shared/lib/services/agent-service'
 import { agents } from '@shared/lib/agent-actor'
 import { deliveryFailure, startFailure } from '@shared/lib/agent-actor/delivery-errors'
+import { spendLimitRefusal } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 import type { FileOps } from '@shared/lib/agent-actor/types'
 import type { ContainerSession, EffortLevel, SpeedLevel } from '@shared/lib/container/types'
 import type { SessionMetadata } from '@shared/lib/types/agent'
@@ -610,6 +611,8 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
       if (err instanceof XAgentAttachmentError) {
         return fail(err.status, err.message)
       }
+      const refusal = spendLimitRefusal(err)
+      if (refusal) return fail(429, refusal.message)
       const message = err instanceof Error ? err.message : String(err)
       console.error('[x-agent] invoke failed', {
         ...callerLog,

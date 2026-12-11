@@ -8,6 +8,9 @@ import type { AppDatabase } from '../db/drivers/types'
 import { chatIntegrations, integrationDeliveries } from '../db/schema'
 import { deliveryStore, DELIVERY_RETENTION_MS, type DeliveryRecord } from './delivery-store'
 import { IntegrationDeliveryQueue, DeliveryCancelled, PermanentDeliveryError, type DeliveryAttempt } from './delivery-queue'
+import { MessageNotAcceptedError } from '../container/message-dispatch-error'
+import { AgentSpendLimitError } from '../agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
+import { captureException } from '../error-reporting'
 import { deliveryEnvelopeSchema } from './delivery-schema'
 import type { IntegrationInputEvent } from './types'
 let database: AppDatabase
@@ -129,6 +132,20 @@ describe('durable integration delivery (common SQL path)', () => {
     await settled({ noticeState: 'sent', noticeAttempts: 2 })
     expect(deliveryEnvelopeSchema.parse(JSON.parse(notice.mock.calls[1][0].envelope!)).route.replyTarget).toEqual(route.replyTarget)
     expect(dispatch).toHaveBeenCalledOnce()
+  })
+  it('integration input refused by the spend limit fails at once, with one notice carrying the reason and no retry or crash report', async () => {
+    const sentence = 'Sales Ops reached its $20/day budget.'
+    vi.mocked(captureException).mockClear()
+    dispatch.mockImplementation(async (_row, attempt) => {
+      await attempt.handoff(undefined, async () => {
+        throw new DeliveryError('rejected', sentence, { cause: new MessageNotAcceptedError('rejected', sentence, { cause: new AgentSpendLimitError(sentence) }) })
+      })
+    })
+    const q = queue(); await q.start(); await q.accept('integration', event(), route)
+    await settled({ state: 'failed', attempts: 1, noticeState: 'sent' })
+    expect(dispatch).toHaveBeenCalledOnce(); expect(notice).toHaveBeenCalledOnce()
+    expect(deliveryEnvelopeSchema.parse(JSON.parse(notice.mock.calls[0][0].envelope!)).route.refusal).toBe(sentence)
+    expect(captureException).not.toHaveBeenCalled()
   })
   it('a follow-up is handed off while the previous agent turn is still running', async () => {
     // Handoff acceptance resolves; there is deliberately no turn-completed callback.

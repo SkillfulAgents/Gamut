@@ -12,6 +12,7 @@ import { handleMutationError, handleQueryError, createAppQueryClient } from './q
 import { AgentRuntimeRequestError, readAgentRuntimeError } from '@shared/lib/agent-runtime-errors/agent-runtime-request-error'
 import { LlmProviderNotFoundError } from '@shared/lib/agent-runtime-errors/llm-provider-not-found/llm-provider-not-found-error'
 import { ProviderReconnectRequiredError } from '@shared/lib/agent-runtime-errors/provider-reconnect-required/provider-reconnect-required-error'
+import { AgentSpendLimitError } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 
 beforeEach(() => {
   mockToastError.mockClear()
@@ -49,6 +50,14 @@ describe('handleMutationError', () => {
 
     handleMutationError(error, { agentRuntimeErrorsShownInline: true })
     expect(mockToastError).toHaveBeenCalledWith('LLM provider not found')
+  })
+
+  it('does not report a spend limit refusal, while another runtime error is still reported', async () => {
+    handleMutationError(await readAgentRuntimeError(new AgentSpendLimitError('Sales Ops reached its $20/day budget.').toHttpResponse(), 'Failed to send message'), { agentRuntimeErrorsShownInline: true })
+    expect(mockCapture).not.toHaveBeenCalled()
+
+    handleMutationError(await readAgentRuntimeError(new LlmProviderNotFoundError().toHttpResponse(), 'Failed to send message'), { agentRuntimeErrorsShownInline: true })
+    expect(mockCapture).toHaveBeenCalledTimes(1)
   })
 
   it('skips the toast for an error with a preview only when the caller shows it inline', async () => {

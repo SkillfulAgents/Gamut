@@ -8,15 +8,15 @@ import { db } from '@shared/lib/db'
 import { agentSpend } from '@shared/lib/db/schema'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { serializeByKey } from '@shared/lib/utils/keyed-queue'
+import type { AppSettings } from '@shared/lib/config/settings'
+import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
+import { AgentSpendLimitError } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
+import { formatLimitUsd, SPEND_WINDOW_IDS, SPEND_WINDOWS, type SpendWindow } from '@shared/lib/config/agent-budget-schema'
 import type { SessionStore } from '@shared/lib/agent-actor/session-store'
+import { agents } from '@shared/lib/agent-actor/agent-catalog'
 import type { z } from 'zod'
 import type { agentBudgetSchema, SessionUsageTotals } from '@shared/lib/types/usage'
 
-const DAY_MS = 86_400_000
-
-/** Rolling windows, as the platform's spend caps (windows.ts). */
-export const SPEND_WINDOWS = { day: DAY_MS, week: 7 * DAY_MS, '30d': 30 * DAY_MS } as const
-export type SpendWindow = keyof typeof SPEND_WINDOWS
 export type SpendByWindow = z.infer<typeof agentBudgetSchema>['spend']
 
 const PRUNE_EVERY_MS = 60 * 60_000
@@ -31,8 +31,30 @@ let lastPruneAt = 0
  * A lower cost from an incomplete read is skipped.
  */
 export function recordSessionSpend(store: SessionStore, sessionId: string, read: () => Promise<SessionUsageTotals>, now = Date.now): Promise<void> {
-  return serializeByKey(`agent-spend:${store.slug}/${sessionId}`, async () => recordCost(store.slug, sessionId, await read(), now()))
+  return serializeByKey(spendKey(store, sessionId), async () => recordCost(store.slug, sessionId, await read(), now()))
 }
+
+/**
+ * Runs a change that lowers the session's cost (a removal from history) between two reads, in
+ * the session's read order. Spend before it stays, and spend after it, mid-turn too, counts in full.
+ */
+export function recordSessionSpendAround<T>(store: SessionStore, sessionId: string, read: () => Promise<SessionUsageTotals>, change: () => Promise<T>, now = Date.now): Promise<T> {
+  const record = async () => {
+    try {
+      await recordCost(store.slug, sessionId, await read(), now())
+    } catch (error) {
+      console.error('[agent-spend] Failed to record spend around a removal:', error)
+    }
+  }
+  return serializeByKey(spendKey(store, sessionId), async () => {
+    await record()
+    const result = await change()
+    await record()
+    return result
+  })
+}
+
+const spendKey = (store: SessionStore, sessionId: string) => `agent-spend:${store.slug}/${sessionId}`
 
 async function recordCost(agentSlug: string, sessionId: string, { totalCost, usageIncomplete }: SessionUsageTotals, now: number): Promise<void> {
   const [previous] = await db.select({ sessionCostUsd: agentSpend.sessionCostUsd }).from(agentSpend)
@@ -67,4 +89,35 @@ export async function spendByWindow(agentSlug: string, now = Date.now()): Promis
     '30d': sql<number>`coalesce(sum(${agentSpend.costUsd}), 0)`,
   }).from(agentSpend).where(and(eq(agentSpend.agentSlug, agentSlug), gte(agentSpend.endedAt, new Date(since('30d')))))
   return row
+}
+
+// Longest first: when several limits are reached, the longest takes longest to clear.
+const BINDING_ORDER = SPEND_WINDOW_IDS.toReversed()
+const WINDOW_SPANS: Record<SpendWindow, string> = { day: 'day', week: '7 days', '30d': '30 days' }
+
+/**
+ * Refuses a new turn when the agent's spend in any window is at or over its limit there.
+ * A spend read that fails refuses as unavailable, so a retry can still run it: the gate never fails open.
+ */
+export async function assertWithinBudget(
+  settings: Pick<AppSettings, 'agentBudgetLimits'>,
+  agentSlug: string,
+  now = Date.now(),
+): Promise<void> {
+  const limits = Object.hasOwn(settings.agentBudgetLimits ?? {}, agentSlug) ? settings.agentBudgetLimits?.[agentSlug] : undefined
+  if (!limits || Object.keys(limits).length === 0) return
+  let spend: SpendByWindow
+  try {
+    spend = await spendByWindow(agentSlug, now)
+  } catch (error) {
+    throw new MessageNotAcceptedError('unavailable', error instanceof Error ? error.message : 'Spend unavailable', { cause: error })
+  }
+  for (const window of BINDING_ORDER) {
+    const limit = limits[window]
+    if (limit === undefined || spend[window] < limit) continue
+    // The name only words the refusal: a failed lookup still refuses, by slug.
+    const name = (await agents.get(agentSlug).catch(() => null))?.name || agentSlug
+    const sentence = `${name} reached its ${formatLimitUsd(limit)}/${window} budget. It can run again once its spend over the last ${WINDOW_SPANS[window]} drops below ${formatLimitUsd(limit)}, or an owner or admin raises the limit.`
+    throw new MessageNotAcceptedError('rejected', sentence, { cause: new AgentSpendLimitError(sentence) })
+  }
 }

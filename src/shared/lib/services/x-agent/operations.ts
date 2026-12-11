@@ -38,7 +38,7 @@ import {
   type XAgentCaller,
 } from './caller'
 
-export type XAgentErrorStatus = 400 | 403 | 404 | 409 | 413 | 500 | 502 | 504
+export type XAgentErrorStatus = 400 | 403 | 404 | 409 | 413 | 429 | 500 | 502 | 504
 
 /** A refusal or failure, with the status the routes answer it with. */
 export interface XAgentFailure {

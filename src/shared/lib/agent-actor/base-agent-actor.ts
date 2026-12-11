@@ -11,6 +11,7 @@ import { recordSessionActivity } from '@shared/lib/services/session-activity'
 import * as transcripts from './local-transcript-ops'
 import { syncAgentConnectionEnvironment } from '@shared/lib/container/connection-runtime-sync'
 import { loadDailyUsageData, loadSessionUsageTotals } from '@shared/lib/services/usage-service'
+import { recordSessionSpendAround } from '@shared/lib/services/agent-spend-service'
 import { scanArtifactsIn } from '@shared/lib/services/artifact-scan'
 import { runWidgetRefresh } from '@shared/lib/services/widget-refresh-run'
 import type { WidgetRefreshOutcome, WidgetRefreshRequest } from '@shared/lib/widgets/agent-widget-refreshes'
@@ -437,8 +438,7 @@ function createSessionOps(
     }),
     updateMetadata: (sessionId, updates) => sessionService.updateSessionMetadata(store, sessionId, updates),
     fileRealPathWithinAgent: (sessionId) => sessionService.sessionFileRealPathWithinAgent(store, sessionId),
-    usage: (sessionId) =>
-      loadSessionUsageTotals({ files: store.files, transcript: transcriptPath(store, sessionId) }),
+    usage: (sessionId) => sessionUsageTotals(store, sessionId),
     byScheduledTask: (taskId) => sessionService.getSessionsByScheduledTask(store, taskId),
     byWebhookTrigger: (triggerId) => sessionService.getSessionsByWebhookTrigger(store, triggerId),
     forScheduledExecution: (taskId, executionAt) =>
@@ -497,6 +497,10 @@ function createSessionOps(
   }
 }
 
+function sessionUsageTotals(store: SessionStore, sessionId: string) {
+  return loadSessionUsageTotals({ files: store.files, transcript: transcriptPath(store, sessionId) })
+}
+
 function createMessageOps(
   slug: AgentSlug,
   store: SessionStore,
@@ -505,6 +509,9 @@ function createMessageOps(
 ): MessageOps {
   const client = async () => state.runtime().getClient()
   const live = state.sessions
+  // A made-up session id is not counted: its first read would leave a ledger row that is never pruned.
+  const removeCounted = async (sessionId: string, remove: () => Promise<boolean>) =>
+    (await sessionService.sessionIsKnown(store, sessionId)) && recordSessionSpendAround(store, sessionId, () => sessionUsageTotals(store, sessionId), remove)
   return {
     deliver: (request) => delivery.deliver(request),
     // A message held while the session recovers never reached the container.
@@ -532,8 +539,8 @@ function createMessageOps(
         : sessionService.getSessionMessagesDelta(store, sessionId, opts),
     findLastEntry: (sessionId, query, options) =>
       sessionService.findLastSessionEntry(store, sessionId, matchesTranscriptQuery(query), options),
-    remove: (sessionId, messageUuid) => sessionService.removeMessage(store, sessionId, messageUuid),
-    removeToolCall: (sessionId, toolCallId) => sessionService.removeToolCall(store, sessionId, toolCallId),
+    remove: (sessionId, messageUuid) => removeCounted(sessionId, () => sessionService.removeMessage(store, sessionId, messageUuid)),
+    removeToolCall: (sessionId, toolCallId) => removeCounted(sessionId, () => sessionService.removeToolCall(store, sessionId, toolCallId)),
     appendAssistant: (...args) => appendAssistantEntry(store, ...args),
     forkedUserUuids: (sessionId) => transcripts.forkedUserUuids(store, sessionId),
     rawLog: (sessionId) => transcripts.openRawLog(store, sessionId),

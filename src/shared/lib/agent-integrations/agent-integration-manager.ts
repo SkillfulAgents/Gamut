@@ -201,7 +201,7 @@ export class AgentIntegrationManager implements Service {
     await connector.deliver(context, { type: 'message', inputId: row.eventId,
       text: row.state === 'uncertain'
         ? 'I could not confirm whether your message reached the agent, so I have not sent it again. Please check the conversation before retrying.'
-        : 'I could not deliver your message to the agent after retrying. Please try again.' })
+        : route.refusal ?? 'I could not deliver your message to the agent after retrying. Please try again.' })
   }
 
   // Integration-level: one connector per integration

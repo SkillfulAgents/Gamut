@@ -67,6 +67,10 @@ vi.mock('@shared/lib/agent-actor', () => ({
 import { backgroundSettled } from '@shared/lib/background'
 import { agents } from '@shared/lib/agent-actor'
 import { DeliveryError } from '@shared/lib/agent-actor/delivery-errors'
+import { notAcceptedError } from '@shared/lib/agent-actor/delivery'
+import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
+import { AgentSpendLimitError } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
+import { captureException } from '@shared/lib/error-reporting'
 import { LOST_AFTER_MS, sessionIdsInWaits, sessionWaits } from '@shared/lib/session-waits'
 import { sessionWaits as sessionWaitsTable } from '../../db/schema'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
@@ -393,6 +397,18 @@ describe('a session waiting on the session it invoked', () => {
       expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
       expect(mockLookAgain).not.toHaveBeenCalled()
     }
+  })
+
+  it('closes a wait whose notice the waiter\'s spend limit refused, with no crash report', async () => {
+    const sentence = 'A reached its $5/day budget.'
+    await openWait()
+    calleeRunning = false
+    deliver.mockRejectedValueOnce(notAcceptedError(new MessageNotAcceptedError('rejected', sentence, { cause: new AgentSpendLimitError(sentence) })))
+    vi.mocked(captureException).mockClear()
+    await settled(B, 'completed')
+    await sweepWaits()
+    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(captureException).not.toHaveBeenCalled()
   })
 
   it('deletes a row of its kind its schema refuses, and never reads another kind', async () => {
