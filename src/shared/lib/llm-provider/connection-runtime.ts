@@ -149,11 +149,9 @@ export async function connectionRuntime(resolved: ResolvedConnection, agentId: s
   }
   const runtimeEnv = parseConnectionJson(connectionConfigSchema, connection.config).runtimeEnv
   Object.assign(env, runtimeEnv)
-  // The SDK sends background calls, including WebFetch extraction, to this connection.
-  // A summarizer selected on a different account cannot be used on this endpoint.
+  // SDK background calls, including WebFetch extraction, use the chat connection's endpoint.
   if (!env.ANTHROPIC_DEFAULT_HAIKU_MODEL && !env.ANTHROPIC_SMALL_FAST_MODEL) {
-    env.ANTHROPIC_DEFAULT_HAIKU_MODEL = resolveSelection(settings.llmSummarizer, modelChoices)?.wireModel
-      ?? helperModel(provider.getDefaultModel('summarizer'))
+    env.ANTHROPIC_DEFAULT_HAIKU_MODEL = helperModel(provider.getDefaultModel('summarizer'))
   }
   env.ENABLE_TOOL_SEARCH =
     settings.enableToolSearch === false ? 'false' : (runtimeEnv.ENABLE_TOOL_SEARCH ?? await provider.toolSearchEnv(wireModel))
