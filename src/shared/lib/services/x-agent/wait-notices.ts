@@ -24,7 +24,6 @@ import {
   sessionWaits,
   type CalleeLook,
   type CalleeVerdict,
-  type PauseCause,
   type SessionRef,
   type SessionWait,
   type SessionWaitData,
@@ -32,8 +31,8 @@ import {
   type WaitOutcome,
 } from '@shared/lib/session-waits'
 import { PARKED_CALL_KINDS } from '@shared/lib/tools/requests/request-schema'
-import { SYSTEM_MESSAGE_PREFIX } from '@shared/lib/utils/system-message'
 import { readLastAssistantReply, type LastAssistantReply } from './sync-wait'
+import { finishNotice, pauseNotice } from './wait-notice-message'
 
 /** The note invoke_agent returns when a wait opened. */
 export const INVOKE_WAIT_NOTE =
@@ -50,11 +49,6 @@ export const SESSION_WAITS_SWEEP_TASK = 'agent.session-waits-sweep'
 const SWEEP_RETRY_MS = 60_000
 /** How soon a look that found another holding the wait's claim, or failed before it, tries again with what it saw. */
 const CONTENDED_RETRY_MS = 5_000
-
-const PAUSE_REASONS: Record<Exclude<PauseCause, 'wake'>, string> = {
-  wait: 'it is waiting on another agent',
-  person: 'it is waiting for a person',
-}
 
 const waiterOf = ({ agentSlug, sessionId }: SessionRef) => ({ type: 'session' as const, agentSlug, sessionId })
 
@@ -441,39 +435,4 @@ export async function lookAgainSoon(): Promise<void> {
 export async function cancelSweep(): Promise<void> {
   sweepDueAt = 0
   await taskManager().cancel(SESSION_WAITS_SWEEP_TASK)
-}
-
-const LINE_BREAK = /\r\n|\r|\n|\u2028|\u2029/
-
-/**
- * The host's line names the agent by its name, on one line, with its slug, or
- * by its slug once the agent is gone; the callee's words are quoted line by
- * line, so they never read as the host's.
- */
-const NAME_LIMIT = 80
-const ERROR_LIMIT = 200
-
-function calleeLabel(on: SessionRef, name: string | undefined): string {
-  return name ? `${JSON.stringify(name.replace(/\s+/g, ' ').trim().slice(0, NAME_LIMIT))} (${on.agentSlug}, session ${on.sessionId})` : `${on.agentSlug} (session ${on.sessionId})`
-}
-
-function quoted(lastMessage: string): string {
-  return `\nIts last message:\n${lastMessage.split(LINE_BREAK).map((line) => `> ${line}`).join('\n')}`
-}
-
-export function finishNotice(on: SessionRef, name: string | undefined, outcome: WaitOutcome, { error, lastMessage, unread = false }: { error?: string; lastMessage?: string; unread?: boolean } = {}): string {
-  // Lost is only what the host knows: no settle heard. The callee may have finished, or its script may run on.
-  const header = outcome === 'lost'
-    ? `${SYSTEM_MESSAGE_PREFIX}Agent ${calleeLabel(on, name)} went idle without a result the app heard. You will not be notified again: read its transcript to see where it stopped.`
-    : `${SYSTEM_MESSAGE_PREFIX}Agent ${calleeLabel(on, name)} finished: ${outcome}${error ? ` (${JSON.stringify(error.replace(/\s+/g, ' ').trim().slice(0, ERROR_LIMIT))})` : ''}.`
-  if (unread) return `${header}\nIts last message could not be read.`
-  return lastMessage === undefined ? header : `${header}${quoted(lastMessage)}`
-}
-
-function pauseNotice(on: SessionRef, name: string | undefined, causes: PauseCause[], resumesAt: number | undefined, lastMessage: string | undefined): string {
-  const reasons = causes.map((cause) => cause !== 'wake'
-    ? PAUSE_REASONS[cause]
-    : `it scheduled a wake-up${resumesAt ? ` for ${new Date(resumesAt).toISOString()}` : ''}`).join('; ')
-  const header = `${SYSTEM_MESSAGE_PREFIX}Agent ${calleeLabel(on, name)} paused: ${reasons}. You will be notified when it finishes.`
-  return lastMessage === undefined ? header : `${header}${quoted(lastMessage)}`
 }
