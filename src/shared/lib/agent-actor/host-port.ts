@@ -60,6 +60,8 @@ export interface HostCalls {
   hostScript: { request: { script: string; scriptType: string }; response: HostScriptOutput }
   /** Answer a request_login call from the user's vault, or say how to leave it for the user. */
   loginRequest: { request: LoginRequestCall; response: LoginDecision }
+  /** Close the session's waits, or one wait by id. True when a wait was closed. */
+  stopSessionWaits: { request: { agentSlug: string; sessionId: string; waitId?: string }; response: boolean }
 }
 
 /** A request_login call, with its raw streamed input. */

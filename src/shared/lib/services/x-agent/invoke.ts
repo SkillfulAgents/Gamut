@@ -28,6 +28,7 @@ import { getSecretEnvVars } from '@shared/lib/services/secrets-service'
 import { resolveSessionDefaults, type SessionRuntimePick } from '@shared/lib/services/session-defaults'
 import { captureException } from '@shared/lib/error-reporting'
 import { appendAttachedFiles } from '@shared/lib/utils/attached-files'
+import { DEADLINE, raceDeadline } from '@shared/lib/utils/race-deadline'
 import {
   removeTransferredAttachments,
   transferXAgentAttachments,
@@ -42,17 +43,39 @@ import {
   startRead,
   type XAgentCaller,
 } from './caller'
-import {
-  DELIVERY_CUTOFF_MS,
-  SUBSCRIBE_TIMEOUT_MS,
-  deliveryCutoffError,
-  lateDeliveryRevokedError,
-  subscribeWithTimeout,
-} from './sync-wait'
 import { fail, type XAgentResult } from './operations'
 import { calleeBaseline, INVOKE_NO_WAIT_NOTE, INVOKE_WAIT_NOTE, openCalleeWait } from './wait-notices'
 
 const X_AGENT_SENTRY = { area: 'x-agent', op: 'invoke' } as const
+
+// Leave a minute before the container's 300s response-header timeout. A
+// late prompt could start work after the caller has already retried.
+const DELIVERY_CUTOFF_MS = 240_000
+const SUBSCRIBE_TIMEOUT_MS = Number(process.env.X_AGENT_SUBSCRIBE_TIMEOUT_MS) || 30_000
+
+function deliveryCutoffError(): string {
+  return (
+    `Target agent took too long to become ready (over ${Math.round(DELIVERY_CUTOFF_MS / 1000)}s), ` +
+    'so the prompt was NOT delivered. It is safe to retry.'
+  )
+}
+
+function lateDeliveryRevokedError(): string {
+  return (
+    `Target agent took too long to start the session (over ${Math.round(DELIVERY_CUTOFF_MS / 1000)}s total). ` +
+    'The invocation was cancelled and any late-created session is revoked, so nothing is running — ' +
+    'it is safe to retry.'
+  )
+}
+
+async function subscribeWithTimeout(subscribe: Promise<void>): Promise<void> {
+  const result = await raceDeadline(subscribe, Date.now() + SUBSCRIBE_TIMEOUT_MS)
+  if (result === DEADLINE) {
+    // The stalled attach may still settle later. Handle a late rejection.
+    subscribe.catch(() => {})
+    throw new Error(`Timed out attaching to session stream after ${SUBSCRIBE_TIMEOUT_MS}ms`)
+  }
+}
 
 /**
  * Resolve the user who sent the message currently driving an agent session.

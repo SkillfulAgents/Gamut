@@ -24,7 +24,7 @@ const mockPendingWake = vi.fn(async (..._args: unknown[]): Promise<{ id: string;
 vi.mock('@shared/lib/services/scheduled-task-service', () => ({ getPendingWakeForSession: (...args: unknown[]) => mockPendingWake(...args) }))
 const REPLY = { content: 'Done.\nSee report.md', isApiErrorMessage: false }
 const mockReply = vi.fn(async (..._args: unknown[]): Promise<typeof REPLY | null> => REPLY)
-vi.mock('./sync-wait', () => ({ readLastAssistantReply: (...args: unknown[]) => mockReply(...args) }))
+vi.mock('./last-assistant-reply', () => ({ readLastAssistantReply: (...args: unknown[]) => mockReply(...args) }))
 
 // Two agents: a waits in s1 on b's session s9.
 const stored = new Map<string, { lastActivityAt: number }>()

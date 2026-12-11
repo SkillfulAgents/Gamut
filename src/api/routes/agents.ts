@@ -262,7 +262,7 @@ import { widgetRefreshService, withRefreshingFlags } from '@shared/lib/services/
 import { widgetSchemeSchema, widgetSizeSchema } from '@shared/lib/widgets/widget-schema'
 import { getSessionIdsWithUnreadMentions, getSessionIdsWithUnreadNotifications, getUnreadMentionsByAgents, getUnreadNotificationPreviewsByAgents } from '@shared/lib/services/notification-service'
 import { invokedSessionResult, INVOKE_AGENT_TOOL, type InvokedSession } from '@shared/lib/services/x-agent/invoked-session-schema'
-import { recheckWaiter, stopWaitsOf } from '@shared/lib/services/x-agent/wait-notices'
+import { recheckWaiter } from '@shared/lib/services/x-agent/wait-notices'
 import { sessionWaits, type SessionWait } from '@shared/lib/session-waits'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents } from '@shared/lib/services/session-unread-service'
@@ -3305,13 +3305,6 @@ agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
     return c.json({ error: 'Invalid interrupt scope' }, 400)
   }
   try {
-    const waiter = { agentSlug: getAgentId(c), sessionId }
-    // Before the stop: its settle then finds no wait left, so a session waiting on this one hears it finished, not paused.
-    // A failure here must not keep this session running: its stop below still goes.
-    if (body.data.scope === 'all') {
-      await stopWaitsOf(waiter)
-        .catch((error) => captureException(error, { tags: { component: 'agents', operation: 'stop-waits' }, extra: { sessionId } }))
-    }
     // A turn stop that would leave only untracked background work open is a
     // full stop, without asking: there is no keep/kill choice to offer when
     // the task list is empty. A container that is not running (crashed or
@@ -3372,18 +3365,10 @@ agents.post('/:id/sessions/:sessionId/tasks/:taskId/stop', AgentUser(), async (c
   if (!(await actor.sessions.isKnown(sessionId))) {
     return c.json({ error: 'Session not found' }, 404)
   }
-  if (await stopWaitsOf({ agentSlug: getAgentId(c), sessionId }, taskIdParam.data)) {
-    return c.json({ success: true })
-  }
-
-  const info = await actor.container.status()
-  if (info.status !== 'running') {
-    return c.json({ error: 'Agent is not running' }, 409)
-  }
-
   try {
-    const stopped = await actor.sessions.stopTask(sessionId, taskIdParam.data)
-    if (!stopped) {
+    const result = await actor.sessions.stopTask(sessionId, taskIdParam.data)
+    if (result === 'not-running') return c.json({ error: 'Agent is not running' }, 409)
+    if (result === 'not-stopped') {
       return c.json({ error: 'Task could not be stopped' }, 409)
     }
     return c.json({ success: true })

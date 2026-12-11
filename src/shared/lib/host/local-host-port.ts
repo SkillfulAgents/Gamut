@@ -125,6 +125,7 @@ export const localHostCalls: HostCallHandlers = {
   computerUseAppIcon: async ({ app }) => (await import('@shared/lib/computer-use/app-icon')).getAppIconBase64(app),
   hostScript: async ({ script, scriptType }) => (await import('./script')).runHostScript(script, scriptType),
   loginRequest: async (request) => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request),
+  stopSessionWaits: async ({ waitId, ...waiter }) => (await import('@shared/lib/services/x-agent/wait-notices')).stopWaitsOf(waiter, waitId),
 }
 
 /** What each host event does in this process. */

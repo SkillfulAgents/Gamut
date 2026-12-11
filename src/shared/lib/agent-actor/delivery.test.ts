@@ -627,6 +627,7 @@ describe('stop', () => {
   beforeEach(async () => {
     await delivery().attach(SESSION)
     sessions().markActive(SESSION)
+    live.host.answer('stopSessionWaits', false)
     vi.mocked(client.interruptSession).mockResolvedValue({ interrupted: true, processKept: false })
   })
 
@@ -636,6 +637,17 @@ describe('stop', () => {
     expect(client.interruptSession).toHaveBeenCalledWith(SESSION, { scope: 'turn' })
     expect(sessions().isActive(SESSION)).toBe(false)
     expect(denyAllForAgent).toHaveBeenCalledWith(SLUG, SESSION)
+    expect(live.host.calls).not.toContainEqual(['stopSessionWaits', expect.anything()])
+  })
+
+  it('closes its outgoing waits before interrupting the container on a full stop', async () => {
+    const closed = vi.fn(async () => true)
+    live.host.answer('stopSessionWaits', closed)
+
+    await delivery().stop(SESSION, { scope: 'all' })
+
+    expect(closed).toHaveBeenCalledWith({ agentSlug: SLUG, sessionId: SESSION })
+    expect(closed.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(client.interruptSession).mock.invocationCallOrder[0])
   })
 
   it('leaves an idle session alone when asked to stop only a running one', async () => {
@@ -739,6 +751,7 @@ describe('stop', () => {
     vi.spyOn(sessions(), 'hasOnlyUntrackedBackgroundWork').mockReturnValue(true)
     expect(await delivery().stop(SESSION, { scope: 'turn', escalateUntracked: true })).toMatchObject({ escalated: true })
     expect(client.interruptSession).toHaveBeenCalledWith(SESSION, { scope: 'all' })
+    expect(live.host.calls).not.toContainEqual(['stopSessionWaits', expect.anything()])
   })
 
   it('reads the turn generation just before the interrupt, for the mark to tell the stopped turn from a later one', async () => {

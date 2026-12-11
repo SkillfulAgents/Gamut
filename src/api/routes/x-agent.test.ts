@@ -165,17 +165,6 @@ vi.mock('@shared/lib/container/container-host', async () => {
 })
 
 // Live sessions
-// Sync waits pass the REMAINING end-to-end budget (deadline stamped at handler
-// entry minus pre-wait work), so the exact timeoutMs varies — assert the shape
-// and that it stays within (0, 120s].
-function expectBoundedSyncWait(sessionId: string): void {
-  expect(mockWaitForIdle).toHaveBeenCalledWith('target-agent', sessionId, {
-    timeoutMs: expect.any(Number),
-  })
-  const opts = mockWaitForIdle.mock.calls.at(-1)?.[2] as { timeoutMs: number }
-  expect(opts.timeoutMs).toBeGreaterThan(0)
-  expect(opts.timeoutMs).toBeLessThanOrEqual(120_000)
-}
 const mockIsSessionActive = vi.fn((_agentSlug?: string, _sessionId?: string): boolean => false)
 const mockActiveIds = vi.fn((_agentSlug: string): string[] => [])
 const mockIsSessionAwaitingInput = vi.fn((_agentSlug?: string, _sessionId?: string): boolean => false)
@@ -290,7 +279,6 @@ vi.mock('@shared/lib/error-reporting', () => ({
 // ----------------------------------------------------------------------------
 
 import xAgentRoute from './x-agent'
-import { resolveSyncWaitTimeoutMs } from '@shared/lib/services/x-agent/sync-wait'
 import { INVOKE_WAIT_NOTE } from '@shared/lib/services/x-agent/wait-notices'
 import { backgroundSettled } from '@shared/lib/background'
 
@@ -1529,9 +1517,7 @@ describe('/invoke', () => {
     expect(mockDeleteSession).toHaveBeenCalledWith('new-sess-id')
   })
 
-  it('refuses to create a session past the delivery cutoff, even for async invokes', async () => {
-    // Async invokes also respond only after delivery, so the same ghost-run
-    // hazard applies without sync.
+  it('refuses to create a session past the delivery cutoff', async () => {
     reviewDecisions.push('allow')
     const realNow = Date.now.bind(Date)
     let clockOffsetMs = 0
@@ -1980,120 +1966,22 @@ describe('/get-transcript', () => {
     expect((await res.json()).status).toBe('awaiting_input')
   })
 
-  it('waits for idle when sync=true and session is running', async () => {
-    reviewDecisions.push('allow')
-    mockIsSessionActive.mockImplementation(() => true)
-    mockWaitForIdle.mockImplementation(async () => {
-      mockIsSessionActive.mockReturnValue(false)
-      return 'idle' as const
-    })
-    mockGetTranscript.mockResolvedValue([])
-    const res = await authedFetch('/x-agent/get-transcript', {
-      slug: TARGET_SLUG,
-      sessionId: 'sess-1',
-      sync: true,
-    })
-    // Capped below the container fetch's 300s header timeout: sync reads are a
-    // bounded long-poll, not an unbounded wait.
-    expectBoundedSyncWait('sess-1')
-    const body = await res.json()
-    expect(body.status).toBe('idle')
-  })
-
-  it('returns transcript-so-far with status running (200) when the sync wait times out', async () => {
-    // Timeout is the long-poll expiring, not a failure: the caller gets the
-    // current transcript and can call again with sync=true to keep waiting.
+  it('returns the current transcript when an older client sends sync: true', async () => {
     reviewDecisions.push('allow')
     mockIsSessionActive.mockReturnValue(true)
-    mockWaitForIdle.mockResolvedValueOnce('timeout')
     mockGetTranscript.mockResolvedValue([
       { type: 'user', message: { role: 'user', content: 'hello' } },
     ])
+
     const res = await authedFetch('/x-agent/get-transcript', {
       slug: TARGET_SLUG,
       sessionId: 'sess-1',
       sync: true,
     })
+
     expect(res.status).toBe(200)
-    const body = await res.json()
-    expect(body.status).toBe('running')
-    expect(body.messages).toHaveLength(1)
-  })
-
-  it('reconciles after a sync wait so idle responses include the awaited reply', async () => {
-    // 'result' clears isActive before the final assistant entry is flushed —
-    // without reconciling against the pre-wait boundary, the handler returns
-    // status idle with a transcript missing the very reply it waited for.
-    reviewDecisions.push('allow')
-    const oldEntry = { type: 'assistant', uuid: 'a-old', message: { role: 'assistant', content: 'old answer' } }
-    const newEntry = { type: 'assistant', uuid: 'a-new', message: { role: 'assistant', content: 'fresh answer' } }
-    let transcript = [oldEntry]
-    let reads = 0
-    mockGetTranscript.mockImplementation(async () => {
-      reads++
-      // Read 1 = boundary capture, read 2 = first reconcile attempt (stale),
-      // read 3 onward sees the flushed reply.
-      if (reads >= 3) transcript = [oldEntry, newEntry]
-      return transcript
-    })
-    mockIsSessionActive.mockReturnValue(true)
-    mockWaitForIdle.mockImplementation(async () => {
-      mockIsSessionActive.mockReturnValue(false)
-      return 'idle' as const
-    })
-    const res = await authedFetch('/x-agent/get-transcript', {
-      slug: TARGET_SLUG,
-      sessionId: 'sess-1',
-      sync: true,
-    })
-    const body = await res.json()
-    expect(body.status).toBe('idle')
-    expect(body.messages.map((m: { content: string }) => m.content)).toContain('fresh answer')
-  })
-
-  it('reconciles when the turn ends between the wait timing out and the status read', async () => {
-    // A timeout followed by the turn finishing in the gap is the same flush
-    // race as a completion: without reconciling, the response reports idle
-    // with a transcript missing the reply it waited for.
-    reviewDecisions.push('allow')
-    const oldEntry = { type: 'assistant', uuid: 'a-old', message: { role: 'assistant', content: 'old answer' } }
-    const newEntry = { type: 'assistant', uuid: 'a-new', message: { role: 'assistant', content: 'fresh answer' } }
-    let transcript = [oldEntry]
-    let reads = 0
-    mockGetTranscript.mockImplementation(async () => {
-      reads++
-      if (reads >= 3) transcript = [oldEntry, newEntry]
-      return transcript
-    })
-    mockIsSessionActive.mockReturnValue(true)
-    mockWaitForIdle.mockImplementationOnce(async () => {
-      mockIsSessionActive.mockReturnValue(false) // turn ended...
-      return 'timeout' as const // ...but the wait had already timed out
-    })
-    const res = await authedFetch('/x-agent/get-transcript', {
-      slug: TARGET_SLUG,
-      sessionId: 'sess-1',
-      sync: true,
-    })
-    const body = await res.json()
-    expect(body.status).toBe('idle')
-    expect(body.messages.map((m: { content: string }) => m.content)).toContain('fresh answer')
-  })
-
-  it('still 504s when the sync wait fails for a non-timeout reason', async () => {
-    reviewDecisions.push('allow')
-    mockIsSessionActive.mockReturnValue(true)
-    mockWaitForIdle.mockRejectedValueOnce(new Error('waitForIdle aborted'))
-    const res = await authedFetch('/x-agent/get-transcript', {
-      slug: TARGET_SLUG,
-      sessionId: 'sess-1',
-      sync: true,
-    })
-    expect(res.status).toBe(504)
-    expect((await res.json()).error).toMatch(/did not idle.*aborted/)
-    // Only the pre-wait boundary capture read the transcript — the failure
-    // must short-circuit before the response transcript is assembled.
-    expect(mockGetTranscript).toHaveBeenCalledTimes(1)
+    expect(await res.json()).toMatchObject({ status: 'running', total: 1, messages: [{ content: 'hello' }] })
+    expect(mockWaitForIdle).not.toHaveBeenCalled()
   })
 
   it('returns only the last `limit` messages and the total count', async () => {
@@ -2426,32 +2314,6 @@ describe('/download-file', () => {
     expect(res.status).toBe(400)
     expect(await res.json()).toEqual({ error: 'Delivered file path is invalid' })
     expect(mockTargetOpen).not.toHaveBeenCalled()
-  })
-})
-
-describe('resolveSyncWaitTimeoutMs', () => {
-  it('defaults to 120s when unset or unparseable', () => {
-    expect(resolveSyncWaitTimeoutMs(undefined)).toBe(120_000)
-    expect(resolveSyncWaitTimeoutMs('')).toBe(120_000)
-    expect(resolveSyncWaitTimeoutMs('not-a-number')).toBe(120_000)
-  })
-
-  it('rejects non-positive and non-finite overrides', () => {
-    // A zero/negative budget would promote every sync call immediately, and
-    // Infinity would restore the unbounded wait behind the transport cliff.
-    expect(resolveSyncWaitTimeoutMs('0')).toBe(120_000)
-    expect(resolveSyncWaitTimeoutMs('-5000')).toBe(120_000)
-    expect(resolveSyncWaitTimeoutMs('Infinity')).toBe(120_000)
-    expect(resolveSyncWaitTimeoutMs('NaN')).toBe(120_000)
-  })
-
-  it('lets overrides shorten the wait but never extend it', () => {
-    expect(resolveSyncWaitTimeoutMs('30000')).toBe(30_000)
-    expect(resolveSyncWaitTimeoutMs('120000')).toBe(120_000)
-    // The tool docs promise "up to ~2 minutes" and the transport dies at 300s
-    // — a longer override would break the former and threaten the latter.
-    expect(resolveSyncWaitTimeoutMs('240000')).toBe(120_000)
-    expect(resolveSyncWaitTimeoutMs('600000')).toBe(120_000)
   })
 })
 

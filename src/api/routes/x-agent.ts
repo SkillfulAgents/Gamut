@@ -154,7 +154,6 @@ xAgent.post('/get-sessions', zValidator('json', getSessionsBodySchema), async (c
 const getTranscriptBodySchema = z.object({
   slug: z.string(),
   sessionId: z.string(),
-  sync: z.boolean().optional(),
   // Most recent N view-rows. Omitted = the whole view.
   limit: z.number().int().min(1).max(500).optional(),
   // Default quiet: spoken turns, internals collapsed. true = today's compact view.

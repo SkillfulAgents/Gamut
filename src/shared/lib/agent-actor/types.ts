@@ -477,8 +477,8 @@ export interface SessionOps {
   markActive(sessionId: string): Promise<void>
   /** `LiveSessions.markIdle` */
   markIdle(sessionId: string): Promise<void>
-  /** `client.stopTask` — stop one background task by its SDK task id. */
-  stopTask(sessionId: string, taskId: string): Promise<boolean>
+  /** Stop one background task or stop waiting on an invoked session. */
+  stopTask(sessionId: string, taskId: string): Promise<StopSessionTaskResult>
   /** The saved context, or an on-demand measurement from an already running process. */
   contextBreakdown(sessionId: string, refresh: boolean): Promise<SessionContext>
   /**
@@ -764,6 +764,7 @@ export interface StartSessionRequest {
 }
 
 export interface StopSessionOptions {
+  /** A full stop also closes waits held by the session. */
   scope: 'turn' | 'all'
   /** Only a session that is running: an idle one is left alone (`skipped-idle`). */
   ifActive?: boolean
@@ -797,6 +798,8 @@ export interface StopSessionResult extends InterruptSessionResult {
   /** The turn stop became a full stop (`escalateUntracked`). */
   escalated: boolean
 }
+
+export type StopSessionTaskResult = 'stopped' | 'not-running' | 'not-stopped'
 
 export interface InputOps {
   // Open requests — the agent's own `AgentInputRequests` store, owned by the

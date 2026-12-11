@@ -23,7 +23,7 @@ import { resolveAppLinkContext, withSessionUrl } from '@shared/lib/agent-integra
 import { callerHasRoleOnTarget, userXAgentCaller } from '@shared/lib/services/x-agent/caller'
 import { invokeAgent } from '@shared/lib/services/x-agent/invoke'
 import type { XAgentFailure } from '@shared/lib/services/x-agent/operations'
-import { readLastAssistantReply } from '@shared/lib/services/x-agent/sync-wait'
+import { readLastAssistantReply } from '@shared/lib/services/x-agent/last-assistant-reply'
 import { sessionWaits } from '@shared/lib/session-waits'
 import { resolveSignedUpload, takeSignedUpload } from '@shared/lib/signed-file-urls/signed-file-urls'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'

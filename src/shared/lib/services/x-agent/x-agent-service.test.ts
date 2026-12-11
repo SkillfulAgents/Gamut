@@ -1,27 +1,17 @@
 // @libsql-must-pass
 import { agents } from '@shared/lib/agent-actor'
 /**
- * The x-agent service seen from its callers: the per-call sync wait, and the
- * user caller's authorization (its own agent_acl role, no policy, no review).
+ * The x-agent service seen from its callers, including a user caller's
+ * authorization through its own agent_acl role.
  * The agent-facing wire contract is pinned by src/api/routes/x-agent.test.ts.
  */
-import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { backgroundSettled } from '@shared/lib/background'
 import { randomUUID } from 'crypto'
 import * as schema from '../../db/schema'
 import type { AppDatabase } from '../../db/drivers/types'
 import { createTestDatabase, type TestDatabase } from '../../db/testing/create-test-database'
 import type { AgentRole } from '@shared/lib/types/agent'
-
-// The configured sync wait is read when sync-wait.ts loads. Pin it to the
-// default (unset) before any import, whatever the shell sets, so the tests
-// below can assume a 120s maximum.
-vi.hoisted(() => {
-  vi.stubEnv('X_AGENT_SYNC_WAIT_TIMEOUT_MS', undefined)
-})
-afterAll(() => {
-  vi.unstubAllEnvs()
-})
 
 let testDb: AppDatabase
 let handle: TestDatabase
@@ -94,9 +84,7 @@ const SESSION_ID = 'session-1'
 const NEW_SESSION_ID = 'session-new'
 
 // The target agent, as the operations reach it.
-const mockWaitForIdle = vi.fn(async (..._args: unknown[]): Promise<'idle' | 'timeout'> => 'idle')
 const mockDeliver = vi.fn(async (..._args: unknown[]) => {})
-const mockIsActive = vi.fn(() => false)
 const mockStart = vi.fn(async (..._args: unknown[]) => ({ id: NEW_SESSION_ID }))
 const fakeActor = {
   container: { start: vi.fn(async () => {}) },
@@ -126,8 +114,7 @@ const fakeActor = {
     broadcastUpdate: vi.fn(async () => {}),
     list: vi.fn(async (): Promise<Array<Record<string, unknown>>> => [{ id: SESSION_ID, name: 'A session', createdAt: new Date(0), lastActivityAt: new Date(0) }]),
     readMetadata: vi.fn(async (): Promise<Record<string, Record<string, unknown>>> => ({})),
-    live: vi.fn(async () => ({ isActive: mockIsActive(), isAwaitingInput: false, openRequests: [] })),
-    waitForIdle: (...args: unknown[]) => mockWaitForIdle(...args),
+    live: vi.fn(async () => ({ isActive: false, isAwaitingInput: false, openRequests: [] })),
     start: (...args: unknown[]) => mockStart(...args),
   },
   messages: {
@@ -152,7 +139,7 @@ vi.mock('@shared/lib/agent-actor', () => ({
 import { userXAgentCaller, agentXAgentCaller, type XAgentCaller } from './caller'
 import { getTargetSessions, getTargetTranscript, listVisibleAgents, openDeliveredFile, toListedAgent } from './operations'
 import { invokeAgent } from './invoke'
-import { effectiveSyncWaitMs, readLastAssistantMessage, readLastAssistantReply } from './sync-wait'
+import { readLastAssistantReply } from './last-assistant-reply'
 
 async function seedRole(userId: string, agentSlug: string, role: AgentRole) {
   await testDb.insert(schema.agentAcl).values({ id: randomUUID(), userId, agentSlug, role, createdAt: new Date() })
@@ -161,12 +148,6 @@ async function seedRole(userId: string, agentSlug: string, role: AgentRole) {
 /** What the operation handed the target's sessions.start. */
 function lastStart(): { name: string; metadata: Record<string, unknown> } {
   return mockStart.mock.calls.at(-1)?.[0] as { name: string; metadata: Record<string, unknown> }
-}
-
-/** The timeoutMs the operation handed the target's waitForIdle. */
-function lastWaitTimeoutMs(): number {
-  const options = mockWaitForIdle.mock.calls.at(-1)?.[1] as { timeoutMs: number }
-  return options.timeoutMs
 }
 
 beforeEach(async () => {
@@ -180,8 +161,6 @@ beforeEach(async () => {
   )
   authModeEnabled = false
   vi.clearAllMocks()
-  mockWaitForIdle.mockResolvedValue('idle')
-  mockIsActive.mockReturnValue(false)
   mockEvaluatePolicy.mockResolvedValue('allow')
   mockStart.mockResolvedValue({ id: NEW_SESSION_ID })
 })
@@ -237,41 +216,6 @@ describe('an agent caller that gives up on its invoke', () => {
     expect(await result).toEqual({ ok: false, status: 403, error: 'Request aborted' })
     expect(mockWithdrawReview).toHaveBeenCalledOnce()
     expect(mockStart).not.toHaveBeenCalled()
-  })
-})
-
-describe('the sync wait a caller asks for', () => {
-  const caller = () => userXAgentCaller({ userId: USER_ID })
-
-  it('is the configured maximum when the caller asks for none', () => {
-    expect(effectiveSyncWaitMs(undefined)).toBe(120_000)
-    expect(effectiveSyncWaitMs(0)).toBe(120_000)
-    expect(effectiveSyncWaitMs(-1)).toBe(120_000)
-    expect(effectiveSyncWaitMs(Number.NaN)).toBe(120_000)
-  })
-
-  it('is clamped to the configured maximum', () => {
-    expect(effectiveSyncWaitMs(5_000)).toBe(5_000)
-    expect(effectiveSyncWaitMs(600_000)).toBe(120_000)
-    expect(effectiveSyncWaitMs(Number.POSITIVE_INFINITY)).toBe(120_000)
-  })
-
-  it('bounds a sync transcript read the same way', async () => {
-    mockIsActive.mockReturnValue(true)
-    mockWaitForIdle.mockResolvedValueOnce('timeout')
-    const short = await getTargetTranscript(caller(), { slug: TARGET, sessionId: SESSION_ID, sync: true, syncWaitMs: 2_000 })
-    expect(lastWaitTimeoutMs()).toBeLessThanOrEqual(2_000)
-    expect(short).toMatchObject({ ok: true, value: { status: 'running' } })
-
-    mockWaitForIdle.mockResolvedValueOnce('timeout')
-    await getTargetTranscript(caller(), { slug: TARGET, sessionId: SESSION_ID, sync: true, syncWaitMs: 900_000 })
-    expect(lastWaitTimeoutMs()).toBeGreaterThan(100_000)
-    expect(lastWaitTimeoutMs()).toBeLessThanOrEqual(120_000)
-
-    mockWaitForIdle.mockResolvedValueOnce('timeout')
-    await getTargetTranscript(caller(), { slug: TARGET, sessionId: SESSION_ID, sync: true })
-    expect(lastWaitTimeoutMs()).toBeGreaterThan(100_000)
-    expect(lastWaitTimeoutMs()).toBeLessThanOrEqual(120_000)
   })
 })
 
@@ -448,9 +392,9 @@ describe('the last assistant reply after a boundary', () => {
     })
   })
 
-  it('counts a system entry as the reply unless told not to, as the x-agent read always has', async () => {
+  it('counts a system entry as the reply by default', async () => {
     findLastEntry.mockImplementation(async () => ({ type: 'system', uuid: 'sys', subtype: 'compact_boundary' }))
-    expect(await readLastAssistantMessage(await agents.require(TARGET), SESSION_ID)).toEqual({ role: 'system', content: '[context compacted]' })
+    expect(await readLastAssistantReply(await agents.require(TARGET), SESSION_ID)).toMatchObject({ role: 'system', content: '[context compacted]' })
     expect(await readLastAssistantReply(await agents.require(TARGET), SESSION_ID, { attempts: 1, includeSystem: false })).toBeNull()
   })
 })

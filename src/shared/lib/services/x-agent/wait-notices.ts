@@ -31,7 +31,7 @@ import {
   type WaitOutcome,
 } from '@shared/lib/session-waits'
 import { PARKED_CALL_KINDS } from '@shared/lib/tools/requests/request-schema'
-import { readLastAssistantReply, type LastAssistantReply } from './sync-wait'
+import { readLastAssistantReply, type LastAssistantReply } from './last-assistant-reply'
 import { finishNotice, pauseNotice } from './wait-notice-message'
 
 /** The note invoke_agent returns when a wait opened. */

@@ -434,7 +434,7 @@ vi.mock('@shared/lib/services/x-agent/wait-notices', async (importOriginal) => (
   ...await importOriginal<typeof import('@shared/lib/services/x-agent/wait-notices')>(),
   recheckWaiter: vi.fn(async () => {}),
   closeWaitsOf: vi.fn(async () => {}),
-  stopWaitsOf: vi.fn(async () => {}),
+  stopWaitsOf: vi.fn(async () => false),
 }))
 vi.mock('@shared/lib/session-waits', async (importOriginal) => ({
   ...await importOriginal<typeof import('@shared/lib/session-waits')>(),
@@ -12585,7 +12585,7 @@ describe('cross-agent session scoping', () => {
       const res = await postJson(app, url(OWN_SESSION, '/interrupt'), { scope: 'all' })
 
       expect(res.status).toBe(200)
-      expect(stopWaitsOf).toHaveBeenCalledWith({ agentSlug: ATTACKER, sessionId: OWN_SESSION })
+      expect(stopWaitsOf).toHaveBeenCalledWith({ agentSlug: ATTACKER, sessionId: OWN_SESSION }, undefined)
       expect(mockInterruptSession).toHaveBeenCalledWith(OWN_SESSION, { scope: 'all' })
       expect(mockLiveSessions.markInterrupted).toHaveBeenCalledWith(ATTACKER, OWN_SESSION, { processKept: false, turnGenerationBefore: 0 })
     })
