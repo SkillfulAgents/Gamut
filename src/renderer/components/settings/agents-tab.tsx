@@ -3,11 +3,10 @@ import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronUp, Loader2, Search } from 'lucide-react'
 import { Input } from '@renderer/components/ui/input'
-import { UserAvatar } from '@renderer/components/ui/user-avatar'
+import { UserAvatarStack } from '@renderer/components/ui/user-avatar-stack'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
 import { AgentSharePopover } from '@renderer/components/agents/agent-share-popover'
 import { useAgentMembers } from '@renderer/hooks/use-agent-members'
-import { useUser } from '@renderer/context/user-context'
 import { apiFetch } from '@renderer/lib/api'
 import type { AgentMember } from '@shared/lib/agent-members-schema'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
@@ -93,10 +92,8 @@ export function AgentsTab() {
 }
 
 function AgentRow({ agent }: { agent: AdminAgent }) {
-  const { user: currentUser } = useUser()
   const { data: members, isError } = useAgentMembers(agent.slug)
   const sorted = (members ?? []).filter(member => !member.invited).sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role])
-  const hidden = sorted.length - MEMBERS_SHOWN
 
   return (
     <div
@@ -116,21 +113,18 @@ function AgentRow({ agent }: { agent: AdminAgent }) {
           <button
             type="button"
             data-testid={`agent-members-${agent.slug}`}
-            className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 rounded-item px-1.5 py-1 text-left cursor-pointer hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex min-w-0 items-center gap-2 rounded-item px-1.5 py-1 text-left cursor-pointer hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {isError ? (
               <span className="text-xs text-muted-foreground">Could not load members</span>
             ) : !members ? null : sorted.length === 0 ? (
               <span className="text-xs text-muted-foreground">{members.length ? 'Invited, not joined yet' : 'No members'}</span>
-            ) : sorted.slice(0, MEMBERS_SHOWN).map(member => (
-              <span key={member.id} className="inline-flex items-center gap-1.5 text-xs">
-                <UserAvatar user={member} size={18} />
-                <span>{member.name || member.email}</span>
-                {member.id === currentUser?.id && <span className="text-2xs text-muted-foreground">(you)</span>}
-                <span className="capitalize text-muted-foreground">{member.role}</span>
-              </span>
-            ))}
-            {hidden > 0 && <span className="text-xs text-muted-foreground">+{hidden}</span>}
+            ) : (
+              <>
+                <UserAvatarStack users={sorted.slice(0, MEMBERS_SHOWN)} size="md" />
+                <span className="text-xs text-muted-foreground">{sorted.length} {sorted.length === 1 ? 'member' : 'members'}</span>
+              </>
+            )}
           </button>
         )}
       />

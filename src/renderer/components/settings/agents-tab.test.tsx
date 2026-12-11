@@ -15,7 +15,6 @@ const rosters: Record<string, unknown[]> = {
   legal: [member('pending', 'owner', true)],
 }
 
-vi.mock('@renderer/context/user-context', () => ({ useUser: () => ({ user: { id: 'ada' } }) }))
 vi.mock('@renderer/hooks/use-agent-members', () => ({ useAgentMembers: (slug: string) => ({ data: rosters[slug], isError: slug === 'broken' }) }))
 vi.mock('@renderer/components/agents/agent-avatar/agent-avatar', () => ({ AgentAvatar: () => null }))
 vi.mock('@renderer/components/agents/agent-share-popover', () => ({
@@ -30,17 +29,13 @@ import { AgentsTab } from './agents-tab'
 afterEach(cleanup)
 
 describe('AgentsTab', () => {
-  it('shows each agent its live roster: joined members owners first, you marked, the rest as +N', async () => {
+  it('counts the joined members in each live roster', async () => {
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <AgentsTab />
       </QueryClientProvider>,
     )
-    const sales = within(await screen.findByTestId('agent-members-sales'))
-    expect(sales.queryByText('pending')).toBeNull()
-    expect(sales.getAllByText(/^(ola|ada|uma|vic|val)$/).map(el => el.textContent)).toEqual(['ola', 'ada', 'uma', 'vic'])
-    expect(sales.getByText('(you)')).toBeInTheDocument()
-    expect(sales.getByText('+1')).toBeInTheDocument()
+    expect(await screen.findByTestId('agent-members-sales')).toHaveTextContent('5 members')
     expect(within(screen.getByTestId('agent-members-billing')).getByText('No members')).toBeInTheDocument()
     expect(within(screen.getByTestId('agent-members-legal')).getByText('Invited, not joined yet')).toBeInTheDocument()
     expect(screen.getByTestId('agent-members-loading')).toBeEmptyDOMElement()
