@@ -1,3 +1,4 @@
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { testDeliveryAttempt } from '../agent-integrations/testing/delivery-attempt'
 import type { IntegrationRoute } from '../agent-integrations/types'
 import type { DeliveryAttempt } from '../agent-integrations/delivery-queue'
@@ -158,6 +159,7 @@ describe('chat-integration inbound access gate', () => {
     testSqlite = new Database(':memory:')
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
+    await seedAgents(testDb, 'test-agent')
     seedIntegration(true)
 
     // The spend-stop stub rejects ensureRunning, which the handler logs via
@@ -332,6 +334,7 @@ describe('chat-integration callback access gate', () => {
     testSqlite = new Database(':memory:')
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
+    await seedAgents(testDb, 'test-agent')
     seedIntegration(true)
 
     mockSubmitReview.mockReset()
@@ -361,6 +364,23 @@ describe('chat-integration callback access gate', () => {
     // Bound to the integration's agent: a caller-supplied review id must not be
     // decidable through another agent's chat.
     expect(mockSubmitReview).toHaveBeenCalledWith('test-agent', 'test-review', 'allow', undefined)
+  })
+
+  it('reports the pending review decision to its card, including a second click after settlement', async () => {
+    const id = insertAccess('c1', 'pending')
+    await approveChatAccess(id, 'owner')
+    const onReviewResult = vi.fn()
+    const response: IntegrationResponseEvent = {
+      type: 'response', externalId: 'c1', requestId: 'test-review', requestKind: 'review', value: 'allow', onReviewResult,
+    }
+    mockSubmitReview.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    await mgr.handleInteractiveResponse(INT, response)
+    await mgr.handleInteractiveResponse(INT, { ...response, value: 'deny' })
+    expect(mockSubmitReview.mock.calls).toEqual([
+      ['test-agent', 'test-review', 'allow', undefined],
+      ['test-agent', 'test-review', 'deny', undefined],
+    ])
+    expect(onReviewResult.mock.calls).toEqual([[true], [false]])
   })
 
   it('revoked chat → silently dropped before review/resolve', async () => {

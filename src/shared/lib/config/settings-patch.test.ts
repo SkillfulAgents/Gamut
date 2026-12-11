@@ -104,6 +104,14 @@ describe('settingsPatchSchema', () => {
     ).toBe(false)
   })
 
+  it('accepts a session lifetime up to 400 days and rejects one outside that', () => {
+    const accepts = (hours: number) => settingsPatchSchema.safeParse({ auth: { sessionMaxLifetimeHrs: hours } }).success
+    expect(accepts(1)).toBe(true)
+    expect(accepts(9600)).toBe(true)
+    expect(accepts(9601)).toBe(false)
+    expect(accepts(0)).toBe(false)
+  })
+
   it('accepts null and empty-string clear semantics', () => {
     expect(
       settingsPatchSchema.safeParse({

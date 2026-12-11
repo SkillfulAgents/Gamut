@@ -21,15 +21,17 @@ export interface McpInvocation {
   callerSessionId?: string
 }
 
-/** Audit fields for proxy rules that ran on the invocation. */
+/** Audit fields for proxy rules that ran on the invocation, and for who decided its review. */
 export interface McpRuleAudit {
   ruleVersionId?: string
   ruleOutcomes?: string
+  /** The user who approved or denied the call on its review card (auth mode). */
+  decidedByUserId?: string
 }
 
 export type McpAccessResult =
   | ({ ok: true; policyDecision: string } & McpRuleAudit)
-  | ({ ok: false; reason: 'blocked' | 'denied' | 'review_timeout' | 'rules_unavailable'; rules?: ReportedRule[]; denyReason?: string } & McpRuleAudit)
+  | ({ ok: false; reason: 'blocked' | 'denied' | 'review_timeout' | 'rules_unavailable' | 'missing'; rules?: ReportedRule[]; denyReason?: string } & McpRuleAudit)
 
 export type McpAuthorization =
   | { ok: true; accessToken: string | null }

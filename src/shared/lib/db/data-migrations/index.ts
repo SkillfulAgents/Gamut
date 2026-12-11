@@ -26,6 +26,7 @@ import { moveSessionSlashCommandsMigration } from './0008-move-session-slash-com
 import { importHostRecords } from './0009-import-host-records'
 import { importSessionMetadataMigration } from './0010-import-session-metadata'
 import { removeChromeProfileImport } from './0011-remove-chrome-profile-import-copies'
+import { storePersonColors } from './0012-store-person-colors'
 
 /** The query surface a migration gets. Await every statement: the driver may answer asynchronously. */
 export type DataMigrationDb = Pick<AppDatabase, 'select' | 'insert' | 'update' | 'delete'>
@@ -47,7 +48,7 @@ export interface DataMigration {
 }
 
 /** Every data migration, in the order they are applied. */
-export const DATA_MIGRATIONS: readonly DataMigration[] = [importAgentsFromDirectories, globalModelPricing, importLlmConnections, renameDefaultConnections, renameClaudeMdToAgentsMd, importVolumeDefinitions, normalizeCobaltAvatarColor, moveSessionSlashCommandsMigration, importHostRecords, importSessionMetadataMigration, removeChromeProfileImport]
+export const DATA_MIGRATIONS: readonly DataMigration[] = [importAgentsFromDirectories, globalModelPricing, importLlmConnections, renameDefaultConnections, renameClaudeMdToAgentsMd, importVolumeDefinitions, normalizeCobaltAvatarColor, moveSessionSlashCommandsMigration, importHostRecords, importSessionMetadataMigration, removeChromeProfileImport, storePersonColors]
 
 /**
  * Apply every migration in `migrations` the ledger does not list, in id

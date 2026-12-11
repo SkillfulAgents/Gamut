@@ -1,4 +1,4 @@
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import { captureException } from '@shared/lib/error-reporting'
 import { formatProviderName } from './presentation'
 import type { AgentIntegrationRecord } from './types'
@@ -10,9 +10,9 @@ import type { AgentIntegrationRecord } from './types'
  * is the account it was missing.
  */
 export async function answerSetupRequests(integration: AgentIntegrationRecord): Promise<void> {
-  const inputs = agentRegistry.get(integration.agentSlug).inputs
   const value = `${formatProviderName(integration.provider)} is set up (integration ID: ${integration.id}). Call list_agent_integrations for its identity, instructions and tools.`
   try {
+    const { inputs } = await agents.require(integration.agentSlug)
     const open = (await inputs.snapshot())
       .filter(request => request.kind === 'integration_setup' && request.payload.provider === integration.provider)
     for (const request of open) await inputs.answer(request.id, value)

@@ -2,6 +2,7 @@
 import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { UserAvatar, userInitials } from './user-avatar'
+import { DEFAULT_PERSON_COLOR } from '@shared/lib/person-color'
 vi.mock('@renderer/lib/env', () => ({ getApiBaseUrl: () => 'http://localhost:47891/cloud/test-key' }))
 
 describe('UserAvatar', () => {
@@ -13,6 +14,24 @@ describe('UserAvatar', () => {
     expect(screen.getByRole('img', { name: 'Ada Lovelace' })).toHaveTextContent('AL')
     rerender(<UserAvatar user={{ ...user, image: 'https://example.com/new.png' }} />)
     expect(container.querySelector('img')?.src).toBe('https://example.com/new.png')
+  })
+
+  it('draws the stored color, whatever the id, and never works one out', () => {
+    const background = (user: Parameters<typeof UserAvatar>[0]['user']) =>
+      (render(<UserAvatar user={user} />).container.firstChild as HTMLElement).style.background
+    const pink = background({ id: 'u1', name: 'Ada', avatarColor: 'tonal-pink' })
+    // The same person under another key (the @ menu once passed `user:<id>`).
+    expect(background({ id: 'user:u1', name: 'Ada', avatarColor: 'tonal-pink' })).toBe(pink)
+    expect(background({ id: 'u1', name: 'Ada', avatarColor: 'tonal-teal' })).not.toBe(pink)
+  })
+
+  it('draws someone with no stored color, or one it does not know, in the default whatever their id or name', () => {
+    const background = (user: Parameters<typeof UserAvatar>[0]['user']) =>
+      (render(<UserAvatar user={user} />).container.firstChild as HTMLElement).style.background
+    const fallback = background({ id: 'u1', name: 'Ada', avatarColor: DEFAULT_PERSON_COLOR })
+    expect(background({ id: 'u1', name: 'Ada' })).toBe(fallback)
+    expect(background({ id: 'another-id', name: 'Grace' })).toBe(fallback)
+    expect(background({ id: 'u1', name: 'Ada', avatarColor: 'not-a-color' })).toBe(fallback)
   })
 
   it('uses a stable color across name changes and safe initials for incomplete profiles', () => {

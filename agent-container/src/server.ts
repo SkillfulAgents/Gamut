@@ -1,21 +1,24 @@
 import { connectionRuntimeSchema } from './connection-runtime';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { serve } from '@hono/node-server';
 // Captures SUPERAGENT_HOST_TOKEN and strips it from process.env — import early
 // so no later module can snapshot an environment that still contains it.
 import { HOST_TOKEN_HEADER, hostAuthEnabled, isValidHostToken } from './host-auth';
+// Sets MCP_PROXY_BASE_URL for the processes this server starts.
+import './mcp-proxy-env';
 import { SessionManager, isSdkSessionNotFound, type UndeliveredTurnReport } from './session-manager';
 import { notifyUndeliveredTurn } from './host-events';
 import { sessionCreationFailure } from './session-creation-error';
 import { CreateSessionRequest, SendMessageRequest } from './types';
 import { agentCapabilityPoliciesSchema, speedLevelSchema } from './capability-policies';
 import { globalInstructionsSchema } from './global-instructions';
+import { sessionWebProvidersSchema } from './session-persistence-schema';
 import type { UUID } from 'crypto';
 import * as http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import * as fs from 'fs';
 import * as path from 'path';
-import { execFile, execSync } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import { promisify } from 'util';
 import { z } from 'zod';
 
@@ -33,11 +36,12 @@ import {
   parseDashboardProxyRoute,
   requestedWebSocketProtocols,
 } from './dashboard-proxy';
-import { tabManager, type NewTabResult } from './tab-manager';
-import { closesTabs, labelTabList, ownTabCount, popupsOf, tabAfterClose, tabCloses, type TabsAsSeen } from './session-tabs';
+import { tabManager, type NewTabResult, type TabInfo } from './tab-manager';
+import { closesTabs, labelTabList, ownTabCount, popupsOf, reusableTab, tabAfterClose, tabCloses, type TabsAsSeen } from './session-tabs';
 import { startTabPolling, stopTabPolling } from './tab-poll';
 import { runBrowserUpload } from './browser-upload';
 import { runBrowserDownload } from './browser-download';
+import { DownloadWatcher, hostDownloads, type DownloadReport } from './download-watcher';
 import { updateEnvFileEntry, healEnvFilePermissions } from './env-file-store';
 import { isAgentIdentityEnvKey } from './attribution-headers';
 import {
@@ -68,7 +72,7 @@ import { browserCommand } from './browser-gate';
 import { forgetInjectedSecrets, redactInjectedSecrets, redactInjectedSecretsDeep, rememberInjectedSecret } from './injected-secrets';
 import { selectActivePageTarget } from './active-page-target';
 import { decodeChromeTargetTitle } from './chrome-target-title';
-import { drainVolumeUploads, finishVolumeStop, mountVolumes, mountedVolumeIds, parseVolumes, unmountVolumes } from './volume-mounts';
+import { drainVolumeUploads, finishVolumeStop, mountVolumes, mountedVolumeIds, parseVolumes, syncVolumes, unmountVolumes } from './volume-mounts';
 import { installVolumeStop } from './volume-stop';
 
 // Global error handlers to prevent crashes from AbortError during interrupts
@@ -141,9 +145,17 @@ installVolumeStop(app, {
   stopWriters: async () => { await Promise.all([dashboardManager.stopAll(), sessionManager.stopAll()]); },
   drain: drainVolumeUploads,
   finish: finishVolumeStop,
+  // New sessions render the new drive list, so a process warmed with the old one goes.
+  sync: async (volumes, leave) => {
+    const { changed, ...recovery } = await syncVolumes(volumes, leave);
+    if (changed) await sessionManager.discardPrewarmed('drives changed');
+    return recovery;
+  },
+  announce: () => sessionManager.announceDriveChange(),
+  mountedIds: mountedVolumeIds,
 });
 
-app.post('/sessions', async (c) => {
+const createSession = (initialShouldQuery?: false) => async (c: Context) => {
   try {
     const body = await c.req.json<CreateSessionRequest>();
 
@@ -154,7 +166,7 @@ app.post('/sessions', async (c) => {
     if (body.maxBrowserTabs) {
       tabManager.setMaxTabs(body.maxBrowserTabs);
     }
-    const session = await sessionManager.createSession(body);
+    const session = await sessionManager.createSession({ ...body, initialShouldQuery });
     return c.json(session, 201);
   } catch (error: any) {
     console.error('Error creating session:', error);
@@ -164,7 +176,9 @@ app.post('/sessions', async (c) => {
     // libc-mismatch guess, and the host keys auto-recovery off errorClass.
     return c.json(sessionCreationFailure(error), 500);
   }
-});
+};
+app.post('/sessions', createSession());
+app.post('/sessions/transcript-only', createSession(false));
 
 app.get('/sessions/:id', async (c) => {
   const sessionId = c.req.param('id');
@@ -320,6 +334,7 @@ app.post('/sessions/:id/messages', async (c) => {
       isAutomated: body.isAutomated,
       capabilityPolicies: agentCapabilityPoliciesSchema.parse(body.capabilityPolicies),
       globalInstructions: globalInstructionsSchema.parse(body.globalInstructions),
+      webProviders: sessionWebProvidersSchema.optional().parse(body.webProviders),
     });
 
     return c.json({ success: true }, 201);
@@ -771,16 +786,22 @@ import {
   detachBrowserSession,
   onBrowserSessionReleased,
   releaseBrowserSession,
+  browserLossCheck,
+  setBrowserLossCheck,
 } from './browser-state';
 import {
   BROWSER_OPEN_LOCATIONS,
   type BrowserOpenLocation,
   type BrowserRuntimeLocation,
+  browserOpenLocationError,
   requiresBrowserLocationSwitch,
   resolveBrowserRuntimeLocation,
-  shouldRefuseImplicitHostLoopback,
 } from './browser-location';
 import { confirmNoPagesLeft, listPageTargetsExcept, readTabSources, recheckPageTarget } from './browser-liveness';
+import { BrowserWatch } from './browser-watch';
+import { browserLossMessage, tabsOfSession, type BrowserLossCause } from './browser-loss';
+import { checkBrowserLoss, type WatchedBrowserKind } from './browser-loss-check';
+import { browserCallFailedSchema, hostBrowserStateSchema } from './browser-loss-schema';
 
 // Bumped each time /browser/open succeeds. External-close detection spans real
 // time (two target lookups 750ms apart, then a confirmation request); a browser
@@ -818,16 +839,19 @@ const execFileAsync = promisify(execFile);
 import { resolveRunCommandArgs, runCommandRefusal, runCommands } from './browser-command-args';
 import { validatePressKey } from './press-key';
 import { prepareEvalScript, finalizeEvalOutput, evalErrorHint } from './eval-script';
-import { judgeSelectCommit, parseSelectOptions, targetOptionMatches, SELECT_COMMIT_SETTLE_MS } from './select-verify';
+import { judgeSelectCommit, parseSelectOptions, selectRefusalText, SELECT_COMMIT_SETTLE_MS } from './select-verify';
 import { classifyWaitTarget, WAIT_PAGE_PROBE_SCRIPT, parseWaitPageProbe } from './wait-target';
 
 /** Budget for the page probe around a wait — independent of the exec ceiling. */
 const WAIT_PAGE_PROBE_TIMEOUT_MS = 3000;
 import { resolveCommittedValue } from './field-value-readback';
-import { capBrowserOutput, redactCdpUrls, describeExecFailure, stripWebMcpNotices, cliJsonError, extractScreenshotPath, navigationNetError, BROWSER_EXEC_TIMEOUT_MS, MAX_BROWSER_OUTPUT_CHARS, MAX_SNAPSHOT_RAW_CHARS, MAX_BROWSER_ERROR_CHARS } from './browser-output';
+import { topFrameScript, ranInFrame, stepOutOfFrame, atTopFrame, selectFramePath } from './top-frame-probe';
+import { frameTargetOf, nextFramePath, runFrameBatch, sameFramePath, describeFramePath, isFrameRef } from './frame-selection';
+import { frameInventory, formatFrameInventory, formatFrameLine, frameUrlShown, parseFrameInfo, FRAME_INFO_SCRIPT, type SelectedFrame } from './frame-inventory';
+import { capBrowserOutput, redactCdpUrls, describeExecFailure, commandWarnings, cliJsonError, extractScreenshotPath, navigationNetError, navigationLoadTimeoutMs, BROWSER_EXEC_TIMEOUT_MS, MAX_BROWSER_OUTPUT_CHARS, MAX_SNAPSHOT_RAW_CHARS, MAX_BROWSER_ERROR_CHARS } from './browser-output';
 import { capSnapshot, capReadText, compactWithText, countRefs, formatIframePlaceholders, formatTextFooter, THIN_TREE_REFS } from './snapshot-format';
 import { observerScript, parseObservation, EMPTY_OBSERVATION, PREVIEW_CHARS, THIN_TREE_PREVIEW_CHARS, type PageObservation } from './page-observer';
-import { formatStatusLine, waitForLoaded } from './page-status';
+import { formatStatusLine, isBlankPage, unconfirmedNavigation, waitForLoaded } from './page-status';
 import { activeTabAddress, resolveErrorPageUrl } from './error-page-url';
 import { observeAction, pressPolicy, effectWantsTree, sameDocument, newDocument, ACTION_POLICIES, type ActionEffect, type ActionPolicy, type EffectTreeDiff } from './action-settle';
 import { diffTrees, formatUnknownRef, goneRefOf, lineWithoutRef, parseTreeRefs } from './tree-diff';
@@ -839,32 +863,6 @@ import { parseNetworkActivity, type NetworkActivity } from './network-activity';
 import { harSchema, redactHar, summarizeEndpoints, formatCaptureSummary, captureFileName, bodyFileName, requestFileName, readableBody } from './traffic-capture';
 import { type UrlDigest, type ScrollInfo, parseScrollInfo } from './browser-digest';
 
-// Ensure Chrome download preferences are set in the browser profile directory.
-// Merges with existing preferences to avoid overwriting other settings.
-async function ensureBrowserDownloadPreferences(profileDir: string, downloadDir: string): Promise<void> {
-  const prefsDir = path.join(profileDir, 'Default');
-  const prefsPath = path.join(prefsDir, 'Preferences');
-
-  await fs.promises.mkdir(prefsDir, { recursive: true });
-  await fs.promises.mkdir(downloadDir, { recursive: true });
-
-  let prefs: Record<string, any> = {};
-  try {
-    const existing = await fs.promises.readFile(prefsPath, 'utf-8');
-    prefs = JSON.parse(existing);
-  } catch {
-    // No existing preferences file
-  }
-
-  prefs.download = {
-    ...prefs.download,
-    default_directory: downloadDir,
-    prompt_for_download: false,
-  };
-
-  await fs.promises.writeFile(prefsPath, JSON.stringify(prefs, null, 2));
-}
-
 import { readChromeDebugPort } from './chrome-debug-port';
 
 /**
@@ -875,6 +873,16 @@ import { readChromeDebugPort } from './chrome-debug-port';
  */
 const OWNER_SESSION = process.env.AGENT_BROWSER_SESSION || 'default';
 
+/**
+ * Signal every process whose command line matches. Run without a shell: a
+ * shell's own command line (`sh -c 'pkill -f agent-browser'`) matches the
+ * pattern, so pkill would kill the shell and the call would return before
+ * pkill was done. pkill exits 1 when nothing matched.
+ */
+function pkill(pattern: string): void {
+  try { execFileSync('pkill', ['-f', pattern], { timeout: 3000, stdio: 'ignore' }); } catch { /* none matched */ }
+}
+
 // Clean up every agent-browser instance (the owner's and the sessions'), the
 // container's Chrome and the owner's socket file. Prevents "Daemon failed to
 // start" errors when a previous daemon is left running (e.g. browser closed
@@ -882,23 +890,47 @@ const OWNER_SESSION = process.env.AGENT_BROWSER_SESSION || 'default';
 // timed out). Only while no session uses the browser.
 function cleanupAgentBrowserDaemon(): void {
   try { fs.unlinkSync(tabManager.socketPath(OWNER_SESSION)); } catch { /* ignore missing */ }
-  try { execSync('pkill -f "agent-browser" 2>/dev/null || true', { timeout: 3000 }); } catch { /* ignore */ }
+  pkill('agent-browser');
   // Also kill Chrome processes spawned by the daemon — otherwise they survive
   // and hold the profile SingletonLock, causing "File exists" on retry.
-  try { execSync('pkill -f "chrome.*--headless" 2>/dev/null || true', { timeout: 3000 }); } catch { /* ignore */ }
+  pkill('chrome.*--headless');
   // Remove stale SingletonLock from the profile directory
   const profile = process.env.AGENT_BROWSER_PROFILE || '/workspace/.browser-profile';
   try { fs.unlinkSync(path.join(profile, 'SingletonLock')); } catch { /* ignore */ }
 }
 
-type BrowserExecOptions = { timeoutMs?: number; outputCap?: number };
+type BrowserExecOptions = {
+  timeoutMs?: number;
+  outputCap?: number;
+  /** A command of the step out of the agent's frame itself, which every other command of the session waits for (stepOutOfFrame). */
+  withinFrameStep?: boolean;
+};
 
 // Execute an agent-browser CLI command in a session's own instance: attached
 // to the agent's Chrome and pinned to the session's tab. Never while a
-// saved-session operation of that session runs (browser-gate.ts).
-function execBrowser(args: string[], s: BrowserSession, opts: BrowserExecOptions = {}): ReturnType<typeof runBrowserCommand> {
+// saved-session operation of that session runs (browser-gate.ts), nor while
+// the harness has stepped out of the agent's frame to read the top page.
+async function execBrowser(args: string[], s: BrowserSession, opts: BrowserExecOptions = {}): ReturnType<typeof runBrowserCommand> {
+  if (!opts.withinFrameStep) while (s.frameStep) await s.frameStep;
   const instance = ['--session', s.key, '--cdp', browserState.cdpUrl ?? '', '--pin-tab'];
   return browserCommand(s.sessionId, () => runBrowserCommand(instance, args, opts));
+}
+
+/**
+ * Run a harness probe script on the session's top frame, whatever frame the
+ * agent selected (top-frame-probe.ts): one `eval` when the instance is on the
+ * top frame, as it is unless the agent ran `frame <target>`.
+ */
+async function probeTopFrame(s: BrowserSession, script: string, opts: BrowserExecOptions = {}): Promise<{ stdout: string; exitCode: number }> {
+  const r = await execBrowser(['eval', topFrameScript(script)], s, opts);
+  if (r.exitCode !== 0) return r;
+  if (!ranInFrame(r.stdout)) {
+    // On the top frame: any frame the agent selected has been left (a
+    // navigation, a tab change or a removed frame resets it in the CLI).
+    s.framePath = [];
+    return r;
+  }
+  return stepOutOfFrame(s, script, (args) => execBrowser(args, s, { ...opts, withinFrameStep: true }));
 }
 
 /** A command for the instance that launches (and closes) the container's Chrome: no session's tab. */
@@ -911,12 +943,12 @@ async function runBrowserCommand(
   instance: string[],
   args: string[],
   opts: BrowserExecOptions = {},
-): Promise<{ stdout: string; exitCode: number }> {
+): Promise<{ stdout: string; exitCode: number; warnings?: string[] }> {
   const started = Date.now();
   const outputCap = opts.outputCap ?? MAX_BROWSER_OUTPUT_CHARS;
   const fullArgs = [...instance, ...args];
   try {
-    const { stdout } = await execFileAsync('agent-browser', fullArgs, {
+    const { stdout, stderr } = await execFileAsync('agent-browser', fullArgs, {
       timeout: opts.timeoutMs ?? BROWSER_EXEC_TIMEOUT_MS,
       // Large-but-legitimate outputs must not THROW (the throw path used to
       // stuff up to 1 MiB of partial output into an error string);
@@ -929,8 +961,11 @@ async function runBrowserCommand(
       },
     });
     // Raw on purpose: the server parses this output itself. Text bound for the
-    // agent is redacted where it leaves (the browser tools' results).
-    return { stdout: capBrowserOutput(stripWebMcpNotices(stdout.trim()), outputCap), exitCode: 0 };
+    // agent is redacted where it leaves (the browser tools' results). The
+    // CLI's warnings about the page (a value it truncated, a range it
+    // snapped to its step) come on stderr: the action routes pass them on.
+    const warnings = commandWarnings(String(stderr ?? ''));
+    return { stdout: capBrowserOutput(stdout.trim(), outputCap), exitCode: 0, ...(warnings.length > 0 && { warnings: warnings.map(w => capBrowserOutput(w, MAX_BROWSER_ERROR_CHARS)) }) };
   } catch (error: any) {
     // Full, unsanitized detail (incl. the command line with the CDP URL) goes
     // to container logs for connectivity debugging — never to the model.
@@ -975,9 +1010,28 @@ async function observeUrlDigest(s: BrowserSession): Promise<UrlDigest | null> {
   return s.urls.observe(await addressBarUrl(s, r.stdout.trim()));
 }
 
-/** Run a page-observer script in the session's page; null when the page cannot be read. */
-async function observePage(s: BrowserSession, script: string): Promise<string | null> {
-  const r = await execBrowser(['eval', script], s);
+/**
+ * The frame the agent selected, read inside it: its address and title. Null
+ * when none is selected; a remembered selection the CLI has since dropped (a
+ * navigation, a tab change, the frame removed) is forgotten here. A frame
+ * that does not answer the read is still the selected one, so what the
+ * routes read and show stays the frame's (review of #2262: browser_read
+ * returned the page around a frame whose answer did not parse).
+ */
+async function selectedFrame(s: BrowserSession): Promise<SelectedFrame | null> {
+  if (s.framePath.length === 0) return null;
+  const target = describeFramePath(s.framePath);
+  const r = await execBrowser(['eval', FRAME_INFO_SCRIPT], s);
+  if (r.exitCode === 0 && r.stdout.trim() === 'null') {
+    s.framePath = [];
+    return null;
+  }
+  return (r.exitCode === 0 ? parseFrameInfo(r.stdout, target) : null) ?? { target, url: null, title: null };
+}
+
+/** Run a page-observer script in the session's page (its top frame); null when the page cannot be read. */
+async function observePage(s: BrowserSession, script: string, timeoutMs?: number): Promise<string | null> {
+  const r = await probeTopFrame(s, script, { timeoutMs });
   return r.exitCode === 0 ? r.stdout : null;
 }
 
@@ -995,8 +1049,8 @@ async function screenshotCssScale(s: BrowserSession): Promise<number | undefined
 }
 
 /** One observation of the session's current page. */
-async function observeNow(s: BrowserSession, opts: { previewChars?: number } = {}): Promise<PageObservation> {
-  const out = await observePage(s, observerScript(opts));
+async function observeNow(s: BrowserSession, opts: { previewChars?: number; timeoutMs?: number } = {}): Promise<PageObservation> {
+  const out = await observePage(s, observerScript(opts), opts.timeoutMs);
   const obs = out === null ? null : parseObservation(out);
   return obs ? withAddressBarUrl(s, obs) : EMPTY_OBSERVATION;
 }
@@ -1018,6 +1072,21 @@ const actionNetwork = (s: BrowserSession) => ({
 const TREE_READ_TIMEOUT_MS = 10_000;
 
 /**
+ * Since 0.44 a snapshot whose page loaded a new document while it was being
+ * captured fails ("The document changed while the snapshot was being
+ * captured … Take the snapshot again", upstream #2685) instead of mixing two
+ * documents' nodes. The new document is there to read: take it once more.
+ */
+const SNAPSHOT_DOCUMENT_CHANGED = /The document changed while the snapshot was being captured/;
+
+/** A snapshot of the session's page, taken again once when the document changed under it. */
+async function readSnapshot(s: BrowserSession, args: string[], opts: BrowserExecOptions = {}): ReturnType<typeof runBrowserCommand> {
+  const first = await execBrowser(args, s, opts);
+  if (first.exitCode === 0 || !SNAPSHOT_DOCUMENT_CHANGED.test(first.stdout)) return first;
+  return execBrowser(args, s, opts);
+}
+
+/**
  * Read the interactive tree after an action and diff it, by ref, against the
  * last tree the agent was shown on this page (tree-diff.ts). The read becomes
  * the new baseline either way. Null when it could not run or there was no
@@ -1025,7 +1094,7 @@ const TREE_READ_TIMEOUT_MS = 10_000;
  */
 async function readTreeDiff(s: BrowserSession, url: string, exclude: { refs?: string[]; subtrees?: string[]; overlayOpened?: boolean }, docStart = 0): Promise<EffectTreeDiff | null> {
   const prior = s.trees.get(url, docStart);
-  const r = await execBrowser(['snapshot', '-i', '-c'], s, { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+  const r = await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
   if (r.exitCode !== 0) return null;
   const now = Date.now();
   // Diff before the read becomes the baseline: the baseline's `seen` lines
@@ -1053,8 +1122,9 @@ async function runWithEffect(
   s: BrowserSession,
   action: (before: PageObservation | null) => Promise<{ exitCode: number; stdout: string }>,
   policy: ActionPolicy,
-  opts: { excludeRefs?: string[]; excludeSubtrees?: string[] } = {},
-): Promise<{ result: { exitCode: number; stdout: string }; digest: UrlDigest | null; effect: ActionEffect | null; settleMs: number; treeDiff: EffectTreeDiff | null; docStart: number }> {
+  opts: { excludeRefs?: string[]; excludeSubtrees?: string[]; reportDownloads?: boolean } = {},
+): Promise<{ result: { exitCode: number; stdout: string }; digest: UrlDigest | null; effect: ActionEffect | null; settleMs: number; treeDiff: EffectTreeDiff | null; docStart: number; downloads: DownloadReport[] | null }> {
+  const startedAt = await downloadsWatched();
   const settled = await observeAction({
     exec: action,
     isFailure: r => r.exitCode !== 0,
@@ -1064,7 +1134,7 @@ async function runWithEffect(
   });
   noteChallenge(settled.before);
   noteChallenge(settled.after);
-  if (settled.result.exitCode !== 0) return { result: settled.result, digest: null, effect: null, settleMs: 0, treeDiff: null, docStart: 0 };
+  if (settled.result.exitCode !== 0) return { result: settled.result, digest: null, effect: null, settleMs: 0, treeDiff: null, docStart: 0, downloads: null };
   const lastReported = s.urls.last();
   const recorded = settled.after?.url ? s.urls.observe(await addressBarUrl(s, settled.after.url)) : await observeUrlDigest(s);
   // With both reads in hand, the action navigated when the URL differs
@@ -1085,7 +1155,37 @@ async function runWithEffect(
   const treeDiff = effect && digest && effectWantsTree(effect, policy.verb)
     ? await readTreeDiff(s, digest.url, { refs: opts.excludeRefs, subtrees: opts.excludeSubtrees, overlayOpened: effect.opened.length > 0 }, docStart)
     : null;
-  return { result: settled.result, digest, effect, settleMs: settled.waitedMs, treeDiff, docStart };
+  const downloads = opts.reportDownloads === false ? null : await downloadsSince(s, startedAt);
+  return { result: settled.result, digest, effect, settleMs: settled.waitedMs, treeDiff, docStart, downloads };
+}
+
+/** How long an action waits for a download it started to reach the workspace. */
+const ACTION_DOWNLOAD_WAIT_MS = 20_000;
+
+/**
+ * Before an action that may start a download: the browser watch's connection
+ * is up (it connects here if it never could at launch), and the download
+ * watcher listens on it. Answers the action's start.
+ */
+async function downloadsWatched(): Promise<number> {
+  await browserWatch?.ensure();
+  await downloadWatcher?.ensure();
+  return Date.now();
+}
+
+/**
+ * After the action: the downloads its result names (null: none). One it
+ * started lands in the workspace first, so the file is there when the agent
+ * looks. Another session's tab's downloads are that session's to hear about.
+ */
+async function downloadsSince(s: BrowserSession, startedAt: number): Promise<DownloadReport[] | null> {
+  const watcher = downloadWatcher;
+  if (!watcher) return null;
+  const reports = await watcher.report(startedAt, ACTION_DOWNLOAD_WAIT_MS, (frameId) => {
+    const opener = frameId ? openerOf(frameId) : undefined;
+    return !opener || opener === s;
+  });
+  return reports.length > 0 ? reports : null;
 }
 
 /**
@@ -1108,12 +1208,12 @@ async function explainUnknownRef(s: BrowserSession, stdout: string, actionRef?: 
   if (!was) {
     // A ref from before the page loaded a new document (the observer's load
     // start moved on): every ref of that document is gone.
-    const old = s.trees.fromPreviousDocument(ref);
+    const old = s.trees.fromPreviousDocument(ref, page.url, page.docStart);
     return old
       ? `${stdout}\n${ref} was ${lineWithoutRef(old.text).slice(0, 160)} on the previous page load (${old.url}); the page has loaded a new document since, and refs from before the load do not carry over.`
       : stdout;
   }
-  const fresh = await execBrowser(['snapshot', '-i', '-c'], s, { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+  const fresh = await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
   if (fresh.exitCode !== 0) return stdout;
   s.trees.set(page.url, fresh.stdout, 'action', Date.now(), page.docStart);
   return stdout + formatUnknownRef(ref, was, parseTreeRefs(fresh.stdout));
@@ -1122,15 +1222,17 @@ async function explainUnknownRef(s: BrowserSession, stdout: string, actionRef?: 
 /**
  * Run a ref action; when the CLI answers `Unknown ref` for it, read the tree
  * once and, if the ref is in it, run the action again. The CLI drops its whole
- * ref table when a snapshot fails part-way or a tab command runs, and a read
- * brings every ref back unchanged — so the agent's ref was right all along.
+ * ref table when a tab command runs (new, switch, close, a click that opens a
+ * tab, a new window), and a read brings every ref back unchanged — so the
+ * agent's ref was right all along. A ref of a document the page has since
+ * replaced is refused as such (0.44+) and is not retried: it is not coming back.
  * When the ref is not back, the first answer stands (explainUnknownRef).
  */
 async function withRefRestore(s: BrowserSession, ref: string | undefined, run: () => Promise<{ exitCode: number; stdout: string }>): Promise<{ exitCode: number; stdout: string }> {
   const r = await run();
   const id = r.exitCode !== 0 && ref ? /Unknown ref: @?(e\d+)/.exec(r.stdout)?.[1] : undefined;
   if (!id || id !== ref?.replace(/^@/, '')) return r;
-  const fresh = await execBrowser(['snapshot', '-i', '-c'], s, { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+  const fresh = await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
   if (fresh.exitCode !== 0 || !parseTreeRefs(fresh.stdout).lines.has(id)) return r;
   console.log(`[Browser] ${id} was unknown to the CLI but is in a fresh read — running the action again`);
   return run();
@@ -1158,6 +1260,8 @@ function resetPerBrowserState(): void {
   closePreparedLogins();
   forgetInjectedSecrets();
   void passkeyKeeper.disarm();
+  void downloadWatcher?.close();
+  downloadWatcher = null;
 }
 
 /**
@@ -1196,8 +1300,15 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 interface HostBrowserInfo {
   cdpUrl: string;
-  /** Host-filesystem path where Chrome should save downloads */
-  hostDownloadDir: string;
+  /**
+   * A cloud browser (Browserbase, Steel, ...): it saves downloads on the
+   * provider's machine, and the download watcher fetches them. Chrome on the
+   * host saves into the agent's workspace itself: its profile's preferences
+   * name the host side of /workspace/downloads (chrome-provider.ts).
+   */
+  remote: boolean;
+  /** The provider's id for a cloud browser's session: the host's downloads routes take it. */
+  sessionId?: string;
 }
 
 // Relay a container-side browser-launch failure to the host for Sentry.
@@ -1220,7 +1331,7 @@ function reportHostBrowserLaunchError(
 }
 
 // Launch the host browser via CDP when this open request resolved to the host.
-// Returns the CDP WebSocket URL and host download dir, or undefined if not using host browser.
+// Returns the CDP WebSocket URL and whether it is a cloud browser, or undefined if not using host browser.
 // Throws if the request resolves to the host but that browser fails to launch.
 async function launchHostBrowserIfNeeded(location: BrowserRuntimeLocation): Promise<HostBrowserInfo | undefined> {
   if (location !== 'host') {
@@ -1266,11 +1377,11 @@ async function launchHostBrowserIfNeeded(location: BrowserRuntimeLocation): Prom
     throw new Error(`Failed to launch host browser: ${body}`);
   }
 
-  const data = await response.json() as { port?: number; cdpUrl?: string; downloadDir?: string };
+  const data = await response.json() as { port?: number; cdpUrl?: string; sessionId?: string };
 
   // Remote providers (e.g. Browserbase) return a CDP URL directly
   if (data.cdpUrl) {
-    return { cdpUrl: data.cdpUrl, hostDownloadDir: data.downloadDir || '' };
+    return { cdpUrl: data.cdpUrl, remote: true, ...(typeof data.sessionId === 'string' && data.sessionId ? { sessionId: data.sessionId } : {}) };
   }
 
   // Local providers (e.g. Chrome) return a port — resolve to CDP URL
@@ -1327,64 +1438,18 @@ async function launchHostBrowserIfNeeded(location: BrowserRuntimeLocation): Prom
     /^ws:\/\/[^/]+/,
     `ws://${cdpHost}`
   );
-  return { cdpUrl: debuggerUrl, hostDownloadDir: data.downloadDir || '' };
+  return { cdpUrl: debuggerUrl, remote: false };
 }
 
-// Use CDP to tell Chrome where to save downloads. This must be called AFTER
-// agent-browser has connected (via --cdp) so our call is the last to set
-// the download behavior, overriding Playwright's internal interception.
-async function setDownloadBehaviorViaCDP(cdpUrl: string, downloadPath: string): Promise<void> {
-  if (!downloadPath) return;
+// The open browser's downloads (download-watcher.ts): none for Chrome on the host.
+let downloadWatcher: DownloadWatcher | null = null;
 
-  return new Promise<void>((resolve, reject) => {
-    const ws = new WebSocket(cdpUrl);
-    const timeout = setTimeout(() => {
-      ws.close();
-      reject(new Error('CDP setDownloadBehavior timed out'));
-    }, 5000);
-
-    ws.on('open', () => {
-      ws.send(JSON.stringify({
-        id: 1,
-        method: 'Browser.setDownloadBehavior',
-        params: {
-          behavior: 'allowAndName',
-          downloadPath,
-          eventsEnabled: false,
-        },
-      }));
-    });
-
-    ws.on('message', (data) => {
-      const msg = JSON.parse(data.toString());
-      if (msg.id === 1) {
-        clearTimeout(timeout);
-        ws.close();
-        if (msg.error) {
-          reject(new Error(`CDP error: ${msg.error.message}`));
-        } else {
-          resolve();
-        }
-      }
-    });
-
-    ws.on('error', (err) => {
-      clearTimeout(timeout);
-      reject(err);
-    });
-  });
-}
-
-// The CDP download path applied for the current browser (host path in host
-// mode, /workspace/downloads locally). Playwright connections made mid-session
-// (browser_upload/browser_download) can clobber Browser.setDownloadBehavior,
-// so we remember what we applied and re-apply it after those calls.
-let appliedCdpDownloadPath: string | null = null;
-
+// Playwright connections made mid-session (browser_upload/browser_download)
+// reset Browser.setDownloadBehavior when they leave: the download watcher sets
+// it again (without, the container's Chrome refuses every download after).
 async function reapplyDownloadBehavior(): Promise<void> {
-  if (!browserState.cdpUrl || !appliedCdpDownloadPath) return;
   try {
-    await setDownloadBehaviorViaCDP(browserState.cdpUrl, appliedCdpDownloadPath);
+    await downloadWatcher?.reapply();
   } catch (err) {
     console.error('[Browser] Failed to re-apply download behavior via CDP:', err);
   }
@@ -1447,11 +1512,6 @@ function inBrowserLifecycle<T>(work: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** Page targets that are blank: what a launched Chrome starts with, and what an attaching session's instance opens. */
-function isBlankPage(url: string): boolean {
-  return url === 'about:blank' || url.startsWith('chrome://newtab') || url.startsWith('chrome://new-tab-page');
-}
-
 /** Run `work` over a short-lived connection to the browser itself. */
 async function withBrowserConnection<T>(work: (cdp: CdpConnection) => Promise<T>): Promise<T> {
   const cdp = await CdpConnection.openBrowser(await browserWsUrl());
@@ -1500,14 +1560,18 @@ function openerOf(targetId: string): BrowserSession | undefined {
  * (closeLaunchTabs), so a session sees only the tabs that were opened for it.
  */
 async function launchBrowser(location: BrowserRuntimeLocation): Promise<{ closeLaunchTabs: () => Promise<void> }> {
+  stopBrowserWatch();
   const hostBrowser = await launchHostBrowserIfNeeded(location);
   const profile = process.env.AGENT_BROWSER_PROFILE || '/workspace/.browser-profile';
 
-  // Create /workspace/downloads and name it in the profile's preferences. The
-  // headless shell does not read those preferences: the Chrome agent-browser
-  // launches saves there because of AGENT_BROWSER_DOWNLOAD_PATH (Dockerfile),
-  // and a host browser because of setDownloadBehaviorViaCDP below.
-  await ensureBrowserDownloadPreferences(profile, WORKSPACE_DOWNLOADS_DIR);
+  // Every browser's downloads end up in /workspace/downloads. The Chrome
+  // agent-browser launches here (the headless shell, which reads no profile
+  // preferences) saves there because of AGENT_BROWSER_DOWNLOAD_PATH
+  // (Dockerfile), kept so by the download watcher below; Chrome on the host
+  // saves into the host side of the same folder (its profile's preferences,
+  // chrome-provider.ts); a cloud browser saves on the provider's machine,
+  // from where the download watcher fetches it.
+  await fs.promises.mkdir(WORKSPACE_DOWNLOADS_DIR, { recursive: true });
 
   // Clear leftover instances first. While a browser is active they hold the
   // container's Chrome, so this cleanup (which pkills agent-browser and
@@ -1532,20 +1596,30 @@ async function launchBrowser(location: BrowserRuntimeLocation): Promise<{ closeL
     cdpUrl = endpoint.stdout.trim();
   }
 
-  // Override Playwright's download interception via CDP so downloads go to workspace.
-  // For host browser: use the host-filesystem path (volume-mounted as /workspace).
-  appliedCdpDownloadPath = null;
-  if (hostBrowser) {
-    try {
-      await setDownloadBehaviorViaCDP(cdpUrl, hostBrowser.hostDownloadDir || WORKSPACE_DOWNLOADS_DIR);
-      appliedCdpDownloadPath = hostBrowser.hostDownloadDir || WORKSPACE_DOWNLOADS_DIR;
-    } catch (err) {
-      console.error('[Browser] Failed to set download behavior via CDP:', err);
-    }
-  }
-
   browserOpenGeneration++;
   _setBrowserState({ active: true, cdpUrl, location });
+
+  // The container's one auxiliary connection to the browser (browser-watch.ts):
+  // it notices the browser going away without the agent closing it, and the
+  // download watcher listens on it.
+  void downloadWatcher?.close();
+  downloadWatcher = null;
+  const watch = await startBrowserWatch(cdpUrl, !hostBrowser ? 'container' : hostBrowser.remote ? 'cloud' : 'host-chrome');
+
+  // The downloads a page starts, seen through to /workspace/downloads
+  // (download-watcher.ts): a cloud browser's are fetched through the host; the
+  // container's own Chrome saves there itself, and the watcher keeps it able
+  // to. Chrome on the host saves there from its preferences, and needs none.
+  if (hostBrowser?.remote && hostBrowser.sessionId) {
+    downloadWatcher = new DownloadWatcher({ link: watch, host: hostDownloads(hostBrowser.sessionId), downloadsDir: WORKSPACE_DOWNLOADS_DIR });
+  } else if (hostBrowser?.remote) {
+    console.log('[Browser] The host named no session for this cloud browser: its downloads are not fetched');
+  } else if (!hostBrowser) {
+    downloadWatcher = new DownloadWatcher({ link: watch, downloadsDir: WORKSPACE_DOWNLOADS_DIR });
+  }
+  // Before any page loads: what a provider has already is not this browser's to fetch.
+  downloadWatcher?.start();
+  await downloadWatcher?.ensure();
   const launchTabs = (await getAllPageTargets()).filter(t => isBlankPage(t.url)).map(t => t.id);
   return { closeLaunchTabs: () => closeTargets(launchTabs) };
 }
@@ -1576,7 +1650,8 @@ async function attachSession(sessionId: string): Promise<BrowserSession> {
     await execBrowser(['close'], s);
     throw new Error(attached.stdout);
   }
-  await noteOpenedTab(s);
+  s.openingTargetId = await noteOpenedTab(s);
+  broadcastBrowserEvent(true, s);
   return s;
 }
 
@@ -1608,12 +1683,34 @@ async function prepareNewTabWindow(s: BrowserSession): Promise<() => Promise<voi
 }
 
 /** The tab the session just attached on is one it opened; the browser's other tabs are not new to it. */
-async function noteOpenedTab(s: BrowserSession): Promise<void> {
+async function noteOpenedTab(s: BrowserSession): Promise<string | undefined> {
   const tabs = await tabManager.queryTabs(s.key).catch(() => []);
   s.seenTabs = new Set(tabs.flatMap(t => (t.targetId ? [t.targetId] : [])));
   const current = tabs.find(t => t.active)?.targetId;
   if (current && !openerOf(current)) s.opened.add(current);
   s.tabCount = ownTabCount(tabs, s.opened);
+  return current;
+}
+
+/**
+ * Move the session onto a tab already at the URL it opens. A session that
+ * just attached takes the tab as one it opened, and the blank tab it attached
+ * on closes. False when the switch failed: the session is still on its tab.
+ */
+async function moveToTab(s: BrowserSession, tab: TabInfo, attaching: boolean): Promise<boolean> {
+  const switched = await execBrowser(['tab', tab.tabId], s);
+  if (switched.exitCode !== 0) return false;
+  const attachTab = s.openingTargetId;
+  if (attaching && tab.targetId && attachTab) {
+    s.openingTargetId = undefined;
+    s.opened.add(tab.targetId);
+    s.opened.delete(attachTab);
+    await closeTargets([attachTab]);
+  }
+  await syncTabCount(s);
+  // The tree baseline is the session's tab's; the same tab keeps its own.
+  s.trees.reset();
+  return true;
 }
 
 /** Count the session's tabs as its instance lists them now. */
@@ -1705,10 +1802,25 @@ async function detachSession(s: BrowserSession, reason: string): Promise<void> {
   console.log(`[Browser] Session ${s.sessionId} stopped using the browser (${browserSessions().length} still on it)`);
 }
 
-/** Close the agent's browser: Chrome itself, and every session's use of it. */
-async function closeBrowser(reason: string): Promise<void> {
+/** How long closing a cloud browser waits for downloads still being fetched from the provider. */
+const CLOSE_DOWNLOAD_DRAIN_MS = 15_000;
+
+/**
+ * Close the agent's browser: Chrome itself, and every session's use of it.
+ * With `drainDownloads` (an agent's own close), a cloud browser's downloads
+ * still being fetched land first, any the watcher missed are fetched, and
+ * those not named yet are answered. A shutdown or a provider switch does not
+ * wait for them.
+ */
+async function closeBrowser(reason: string, options: { drainDownloads?: boolean } = {}): Promise<DownloadReport[]> {
   const { location } = browserState;
   const sessions = browserSessions();
+  // Closed on purpose: the watch's connection going is no loss. The download
+  // watcher listens on it while the drain lets downloads finish, so it closes after.
+  const watch = browserWatch;
+  browserWatch = null;
+  const downloads = options.drainDownloads ? await downloadWatcher?.close(CLOSE_DOWNLOAD_DRAIN_MS) ?? [] : [];
+  watch?.stop();
   if (location === 'container') await execOwner(['close']);
   cleanupAgentBrowserDaemon();
   await stopHostBrowserIfNeeded(location);
@@ -1717,6 +1829,7 @@ async function closeBrowser(reason: string): Promise<void> {
   _setBrowserState({ active: false, cdpUrl: null, location: null });
   resetPerBrowserState();
   rejectBrowserBoundInputs(reason);
+  return downloads;
 }
 
 // A session that ended (deleted, evicted while idle, an automated turn done)
@@ -1724,6 +1837,9 @@ async function closeBrowser(reason: string): Promise<void> {
 // (browser-state.ts), with its instance and tabs, as before sessions shared it.
 onBrowserSessionReleased((s, last) => {
   if (last) {
+    // Left running, inactive: the next session launches it again. The watch's
+    // connection stays open until then, so a download under way still lands;
+    // a loss is not looked for in a browser nobody is on.
     cleanupCdpScreencast(s);
     broadcastBrowserEvent(false, s);
     return;
@@ -1733,11 +1849,182 @@ onBrowserSessionReleased((s, last) => {
   });
 });
 
+// ── A browser that closes without the agent ────────────────────────────────
+// A cloud browser's session ends at the provider's timeout, the container's
+// Chrome can crash, and the user can quit, or close every window of, the
+// Chrome on their computer. The watch (browser-watch.ts) sees its connection
+// go, and browser-loss-check.ts decides whether the browser went with it. A
+// browser with no page left is seen by the screencast. Each way ends in
+// handleBrowserLoss: the browser is closed, and each session that was on it is
+// told which tabs it had (browser-loss.ts).
+
+let browserWatch: BrowserWatch | null = null;
+/** Which browser the watch is on: how its loss is decided (browser-loss-check.ts). */
+let browserWatchKind: WatchedBrowserKind = 'container';
+
+/** Watch the browser just launched. One that cannot be reached yet is tried again before browser actions (`ensure`). */
+async function startBrowserWatch(cdpUrl: string, kind: WatchedBrowserKind): Promise<BrowserWatch> {
+  const watch: BrowserWatch = new BrowserWatch({
+    connectBrowser: () => CdpConnection.openBrowser(cdpUrl, { callTimeoutMs: 10_000 }),
+    onDrop: () => startLossCheck(watch),
+    ignore: isSessionStubTarget,
+  });
+  browserWatch = watch;
+  browserWatchKind = kind;
+  await watch.start().catch((err: unknown) => {
+    console.error('[Browser] Could not connect to watch the browser; trying again before its next action:', err instanceof Error ? err.message : err);
+  });
+  return watch;
+}
+
+function stopBrowserWatch(): void {
+  browserWatch?.stop();
+  browserWatch = null;
+}
+
+/**
+ * Decide whether the browser went with the watch's connection, as the check
+ * under way (browserLossCheck): browser_open, a failed browser call and a
+ * viewer with nothing to stream wait for it.
+ */
+function startLossCheck(watch: BrowserWatch): void {
+  const generation = browserOpenGeneration;
+  const kind = browserWatchKind;
+  const seenAt = Date.now();
+  const check = checkBrowserLoss({
+    kind,
+    reconnect: () => watch.reconnect(),
+    verdict: () => browserGoneVerdict(kind),
+    current: () => browserWatch === watch && browserOpenGeneration === generation && browserState.active,
+    close: (cause) => handleBrowserLoss(cause, seenAt),
+    leaveOpen: () => watch.rearm(),
+    sleep,
+  }).then(
+    (outcome) => {
+      if (outcome === 'reconnected') console.log('[Browser] The watch connection dropped and came back: the browser is still there');
+      if (outcome === 'left-open') console.log('[Browser] Chrome on the host did not answer, and the host did not say it exited: left open');
+    },
+    (error: unknown) => console.error('[Browser] Checking whether the browser went away failed:', error),
+  );
+  setBrowserLossCheck(check);
+}
+
+function hostRequestHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (process.env.PROXY_TOKEN) headers['Authorization'] = `Bearer ${process.env.PROXY_TOKEN}`;
+  return headers;
+}
+
+/**
+ * Whoever can tell says whether the browser is gone: its own endpoint for the
+ * container's Chrome; for the others the host, which asks the provider (a
+ * cloud browser) or checks Chrome's process (Chrome on the user's computer).
+ */
+async function browserGoneVerdict(kind: WatchedBrowserKind): Promise<'gone' | 'alive' | 'unknown'> {
+  if (kind === 'container') {
+    try {
+      const res = await fetch(`${getCdpHttpEndpoint()}/json/version`, { signal: AbortSignal.timeout(3_000) });
+      return res.ok ? 'alive' : 'gone';
+    } catch {
+      return 'gone';
+    }
+  }
+  const hostAppUrl = process.env.HOST_APP_URL;
+  if (!hostAppUrl) return 'unknown';
+  try {
+    const res = await fetch(`${hostAppUrl}/api/browser/host-browser-state`, {
+      method: 'POST',
+      headers: hostRequestHeaders(),
+      body: JSON.stringify({ agentId: process.env.AGENT_ID || 'default' }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return 'unknown';
+    const answer = hostBrowserStateSchema.safeParse(await res.json());
+    if (!answer.success) return 'unknown';
+    return answer.data.state === 'ended' ? 'gone' : answer.data.state === 'running' ? 'alive' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** How long telling the sessions waits on stopping what may still run of a browser that closed without the agent. */
+const LOSS_STOP_WAIT_MS = 15_000;
+
+/**
+ * The browser closed without the agent closing it: a provider ended it, its
+ * process exited (the container's Chrome crashed, or the user quit Chrome on
+ * their computer), it stopped answering, or no page was left in it. It is
+ * closed here too: the viewers, the instances, the requests only it could
+ * answer, and whatever of it may still run. Each session that was on it is
+ * then told, in its transcript and without a turn, what was seen and which
+ * tabs it had (browser-loss.ts). Whether, when and what to open again is the
+ * agent's decision.
+ *
+ * The state is reset before the first await: a caller that closes its own
+ * viewer socket after calling this relies on /browser/status already
+ * answering "inactive".
+ */
+async function handleBrowserLoss(cause: BrowserLossCause, at: number): Promise<void> {
+  const { location } = browserState;
+  if (!browserState.active || !location) {
+    // A close can race the active flag, and a pending browser_input is
+    // unanswerable once the browser is gone either way.
+    rejectBrowserBoundInputs('The browser was closed before the user completed this request');
+    return;
+  }
+  const pages = browserWatch?.openPages() ?? [];
+  const sessions = browserSessions();
+  const told = sessions.map(s => ({ sessionId: s.sessionId, opened: new Set(s.opened) }));
+  console.log(`[Browser] The ${location} browser closed without the agent (${cause}) with ${pages.length} page(s), ${sessions.length} session(s) on it`);
+  // Told before their sockets close, so they do not reconnect.
+  for (const viewer of screencasts.values()) {
+    if (viewer.clientWs.readyState === WebSocket.OPEN) {
+      viewer.clientWs.send(JSON.stringify({ type: 'browser_closed' }));
+      viewer.clientWs.close();
+    }
+  }
+  stopBrowserWatch();
+  cleanupAgentBrowserDaemon();
+  cleanupCdpScreencast();
+  for (const s of sessions) broadcastBrowserEvent(false, s);
+  _setBrowserState({ active: false, cdpUrl: null, location: null });
+  resetPerBrowserState();
+  rejectBrowserBoundInputs('The browser was closed before the user completed this request');
+  // Before the sessions are told, so a browser_open they make after it starts
+  // clean; but not for longer than LOSS_STOP_WAIT_MS, since a host that cannot
+  // be reached would hold the message (and a failed call waiting on it) for
+  // as long as the request hangs.
+  await Promise.race([stopHostBrowserIfNeeded(location), sleep(LOSS_STOP_WAIT_MS)]);
+  // A browser gone while it launched, before a session was on it, has no one
+  // to tell: the open that launched it fails.
+  await Promise.all(told.map(async ({ sessionId, opened }) => {
+    const message = browserLossMessage(cause, at, tabsOfSession(pages, opened, told.length === 1));
+    try {
+      await sessionManager.sendMessage(sessionId, message, undefined, { shouldQuery: false });
+    } catch (error) {
+      console.error(`[Browser] Could not tell session ${sessionId} its browser closed:`, error);
+    }
+  }));
+}
+
+/**
+ * The screencast found no page left in the browser, twice over, and Chrome
+ * itself said so: Chrome on macOS outlives its last window. Closed as any
+ * browser that closed without the agent, as the check under way.
+ */
+function closeBrowserWithNoPages(): Promise<void> {
+  const closing = handleBrowserLoss('no-pages', Date.now());
+  setBrowserLossCheck(closing);
+  return closing;
+}
 
 /** A URL's #fragment, '' when it has none or does not parse. */
 function urlHash(url: string): string {
   try { return new URL(url).hash; } catch { return ''; }
 }
+
+/** A document probe on a slow tab must not consume another full CLI deadline. */
+const OPEN_PROBE_TIMEOUT_MS = 2_000;
 
 // POST /browser/open - Start browser and navigate to URL
 app.post('/browser/open', async (c) => {
@@ -1755,21 +2042,16 @@ app.post('/browser/open', async (c) => {
       return c.json({ error: `location must be one of: ${BROWSER_OPEN_LOCATIONS.join(', ')}` }, 400);
     }
 
+    // A browser whose watch just dropped may be gone: the check under way
+    // settles first, so the page opens in a browser that is there.
+    await browserLossCheck();
     const location = resolveBrowserRuntimeLocation(body.location, browserState.location);
-    if (shouldRefuseImplicitHostLoopback(body.url, body.location, location)) {
-      return c.json({
-        error:
-          'This loopback URL would open on the host machine because no browser location was specified. ' +
-          'Retry with location="container" for a service inside the agent container, or explicitly pass ' +
-          'location="configured" to open the host browser\'s loopback interface. The current browser was left unchanged.',
-      }, 400);
-    }
+    const locationError = browserOpenLocationError(body.url, body.location, location);
+    if (locationError) return c.json({ error: locationError }, 400);
     let switchedFrom: BrowserRuntimeLocation | null = null;
 
     let s = browserSessionOf(body.sessionId);
-    // A browser net-new to this session (it just attached: to a browser it
-    // launched, or one another session uses) is the one moment the
-    // browser-guide hint belongs on the result.
+    // An open that attached the session owns its initial preview target and guide hint.
     let launched = false;
     // A session's first open lands in the tab its instance opened on attaching.
     const attaching = !s || requiresBrowserLocationSwitch(browserState.location, location);
@@ -1783,7 +2065,7 @@ app.post('/browser/open', async (c) => {
             const where = browserState.location === 'container' ? 'the agent container' : 'the configured browser provider';
             throw new BrowserOpenRefusal(
               `Another session of this agent is using the browser in ${where}, and opening at location="${body.location}" would close it. ` +
-              'The browser was left unchanged; omit location to open the page in it.',
+              'Retry the location switch after the other session finishes using this browser.',
             );
           }
           switchedFrom = browserState.location;
@@ -1791,6 +2073,8 @@ app.post('/browser/open', async (c) => {
         }
         const existing = browserSessionOf(body.sessionId);
         if (existing) return existing;
+        // A cloud session can end without the watch's socket closing: ask the browser before attaching to it.
+        if (browserState.active && !(await browserWatch?.answers())) await browserLossCheck();
         let closeLaunchTabs: (() => Promise<void>) | null = null;
         if (!browserState.active) ({ closeLaunchTabs } = await launchBrowser(location));
         try {
@@ -1806,43 +2090,50 @@ app.post('/browser/open', async (c) => {
       });
     }
     if (!s) throw new Error('The browser session is missing');
-    if (!attaching) {
-      // A tab already at this URL, unless another session is on it now (its
-      // instance holds that tab: the switch would fail).
-      const inUse = await currentTabs(browserSessions().filter(other => other !== s));
-      const matchingTab = await tabManager.findMatchingTab(s.key, body.url, (tab) => !inUse.has(tab.targetId ?? ''));
-      if (matchingTab) {
-        if (!matchingTab.active) {
-          await execBrowser(['tab', matchingTab.tabId], s);
-          await syncTabCount(s);
-          // The tree baseline is the session's tab's; the same tab keeps its own.
-          s.trees.reset();
-        }
-        s.urls.observe(matchingTab.url); // seed URL baseline for post-action digests
-        // An anchor the tab is not at (#section-b on a tab at #section-a):
-        // the tab is now active, and the open below takes it there.
-        const wantHash = urlHash(body.url);
-        if (!wantHash || wantHash === urlHash(matchingTab.url)) {
-          notifyBrowserAction();
-          return c.json({
-            success: true,
-            switchedToExisting: true,
-            tabId: matchingTab.tabId,
-            url: matchingTab.url,
-            location,
-          });
-        }
+    // A viewer that lost its stream can reconnect on the next open, too.
+    if (!attaching) broadcastBrowserEvent(true, s);
+    // A tab already at this URL that the session may take (reusableTab).
+    const seen = await tabsAsSeen(s);
+    const matchingTab = await tabManager.findMatchingTab(s.key, body.url, (tab) => reusableTab(tab.targetId, seen, attaching));
+    const onMatchingTab = matchingTab !== null && (matchingTab.active || await moveToTab(s, matchingTab, attaching));
+    if (matchingTab && onMatchingTab) {
+      s.urls.observe(matchingTab.url); // seed URL baseline for post-action digests
+      // An anchor the tab is not at (#section-b on a tab at #section-a):
+      // the tab is now active, and the open below takes it there.
+      const wantHash = urlHash(body.url);
+      if (!wantHash || wantHash === urlHash(matchingTab.url)) {
+        notifyBrowserAction();
+        return c.json({
+          success: true,
+          switchedToExisting: true,
+          tabId: matchingTab.tabId,
+          url: matchingTab.url,
+          location,
+        });
       }
     }
+    // A timed-out navigation can leave the old page in place. Compare browser document
+    // identities across the open, including redirects, without relying on the host's clock.
+    let previousDocument: Pick<PageObservation, 'url' | 'docStart'> | null = null;
+    if (!launched) {
+      const before = await observePage(s, 'JSON.stringify({url: location.href, docStart: performance.timeOrigin})', OPEN_PROBE_TIMEOUT_MS);
+      previousDocument = parseObservation(before ?? '') ?? EMPTY_OBSERVATION;
+    }
 
-    let result = await execBrowser(['open', body.url], s);
+    let result;
+    try {
+      result = await execBrowser(['open', body.url], s);
+    } finally {
+      if (launched) s.openingTargetId = undefined;
+    }
     // The session's tab was closed under it (by another session, or the
     // user): the page opens in a new tab of its own.
-    if (result.exitCode !== 0 && /tab_gone/.test(result.stdout)) {
+    const replaceClosedTab = result.exitCode !== 0 && /tab_gone/.test(result.stdout);
+    if (replaceClosedTab) {
       const opened = await prepareNewTabWindow(s);
       result = await execBrowser(['tab', 'new', body.url], s);
       await opened();
-      if (result.exitCode === 0) await noteOpenedTab(s);
+      previousDocument = null;
     }
 
     // A navigation Chrome answered with its own error page (refused
@@ -1850,23 +2141,33 @@ app.post('/browser/open', async (c) => {
     // exits non-zero, but the tab is on Chrome's error document for that
     // address, and the landing report below says so.
     const navNetError = result.exitCode !== 0 ? navigationNetError(result.stdout) : null;
-    if (result.exitCode !== 0 && !navNetError) {
+    const loadTimeoutMs = result.exitCode !== 0 ? navigationLoadTimeoutMs(result.stdout) : null;
+    if (result.exitCode !== 0 && !navNetError && loadTimeoutMs === null) {
       return c.json({ error: `${result.stdout} [location=${location}]`, success: false }, 500);
     }
 
+    // Probe the landing document once. It supplies the tool result and the URL
+    // baseline for the next action, even when a subresource held up load.
+    const observed = browserSessionOf(s.sessionId) === s
+      ? await observeNow(s, {
+        previewChars: THIN_TREE_PREVIEW_CHARS,
+        timeoutMs: loadTimeoutMs === null ? undefined : OPEN_PROBE_TIMEOUT_MS,
+      })
+      : EMPTY_OBSERVATION;
+    if (browserSessionOf(s.sessionId) !== s) {
+      return c.json({ error: 'The session stopped using this browser during navigation.', success: false }, 409);
+    }
+    if (loadTimeoutMs !== null) {
+      const issue = unconfirmedNavigation(body.url, observed, previousDocument);
+      if (issue) return c.json({ error: `${result.stdout} [location=${location}]. ${issue}`, success: false }, 500);
+    }
+    if (replaceClosedTab) await noteOpenedTab(s);
     // The daemon's count, not the one from before: the launch tabs closed
     // after the session attached, and a stale count reads as a tab more.
     await syncTabCount(s);
     s.urls.reset();
     // A new document: no tree from before it can be diffed against.
     s.trees.reset();
-    // Read the landing page once: it seeds the URL baseline so the FIRST
-    // post-action digest can distinguish "navigated" from "unchanged", and it
-    // tells the tool where the browser actually ended up — final URL, title,
-    // HTTP status, challenge wall, net error — instead of echoing the requested
-    // URL (transcript-mining theme 2: a 429, a login redirect and about:blank
-    // all used to read "Browser opened and navigating to <url>").
-    const observed = await observeNow(s, { previewChars: THIN_TREE_PREVIEW_CHARS });
     // The headless shell's error page carries no ERR_ code in its text; the
     // CLI's navigation error does.
     const page = navNetError && observed.url && (!observed.netError || observed.netError === 'net error')
@@ -1879,10 +2180,9 @@ app.post('/browser/open', async (c) => {
       const fallback = await execBrowser(['get', 'url'], s);
       if (fallback.exitCode === 0 && fallback.stdout.trim()) s.urls.observe(await addressBarUrl(s, fallback.stdout.trim()));
     }
-    broadcastBrowserEvent(true, s);
     notifyBrowserAction();
 
-    return c.json({ success: true, location, switchedFrom, page, launched });
+    return c.json({ success: true, location, switchedFrom, page, launched, ...(loadTimeoutMs !== null && { loadTimeoutMs }) });
   } catch (error: any) {
     if (error instanceof BrowserOpenRefusal) return c.json({ error: error.message }, 409);
     console.error('[Browser] Error opening browser:', error);
@@ -1908,6 +2208,7 @@ app.post('/browser/close', async (c) => {
     // awaiters unblock instead of hanging for the 24h human-input TTL behind a
     // card the user can no longer act on.
     const reason = 'The browser was closed before the user completed this request';
+    let downloads: DownloadReport[] = [];
     const othersStay = await inBrowserLifecycle(async () => {
       const s = browserSessionOf(body.sessionId);
       // Other sessions still use it: only this session lets go, and its tabs close.
@@ -1917,15 +2218,34 @@ app.post('/browser/close', async (c) => {
       }
       // The last one (or a close with no browser of this session's, as from the
       // viewer's close button after a restart): Chrome itself goes.
-      if (s || browserSessions().length === 0) await closeBrowser(reason);
+      if (s || browserSessions().length === 0) downloads = await closeBrowser(reason, { drainDownloads: true });
       return browserSessions().length > 0;
     });
 
-    return c.json({ success: true, othersStay });
+    return c.json({ success: true, othersStay, ...(downloads.length > 0 && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error closing browser:', error);
     return c.json({ error: error.message || 'Failed to close browser' }, 500);
   }
+});
+
+// POST /browser/call-failed - A browser call of the session's just failed.
+// Whether the browser went away under it is settled before the call answers.
+// A watch that is connected asks the browser whether it still answers (a
+// socket can be gone without its close arriving); one that is not starts a
+// check, since nothing else will (its first connect failed, or a check left
+// the browser open). A check under way is waited out. A browser that went is
+// closed by then, and the session has been told (browser-loss.ts).
+app.post('/browser/call-failed', async (c) => {
+  const request = browserCallFailedSchema.safeParse(await c.req.json().catch(() => null));
+  if (!request.success) return c.json({ error: 'sessionId is required' }, 400);
+  const watch = browserWatch;
+  if (browserSessionOf(request.data.sessionId) && watch && !browserLossCheck()) {
+    if (watch.connected) await watch.answers();
+    else startLossCheck(watch);
+  }
+  await browserLossCheck();
+  return c.json({ success: true });
 });
 
 // POST /browser/release - The session stops using the browser without closing it.
@@ -1948,51 +2268,6 @@ app.post('/browser/release', async (c) => {
     console.error('[Browser] Error releasing browser:', error);
     return c.json({ error: error.message || 'Failed to release browser' }, 500);
   }
-});
-
-/**
- * Drop every trace of a browser the user closed on us.
- *
- * Reached two ways: the host telling us Chrome's process died, and the
- * screencast finding no page left to stream (macOS keeps Chrome alive after
- * its last window closes, so only the second one catches that). Until this
- * runs, /browser/status keeps answering "active" and the viewer keeps
- * reconnecting to a browser that no longer exists.
- *
- * The state reset is synchronous: callers that also close a viewer socket rely
- * on the status endpoint already answering "inactive" by the time they do.
- */
-async function handleExternalBrowserClose(
-  reason: string,
-  options: { stopHostBrowser: boolean },
-): Promise<void> {
-  const sessions = browserSessions();
-  const location = browserState.location;
-
-  if (location) {
-    cleanupAgentBrowserDaemon();
-    cleanupCdpScreencast();
-    for (const s of sessions) broadcastBrowserEvent(false, s);
-    _setBrowserState({ active: false, cdpUrl: null, location: null });
-    resetPerBrowserState();
-    console.log(`[Browser] Browser closed externally (${reason}), state cleaned up`);
-  }
-  // Outside the guard: an external close can race the active flag, and a
-  // pending browser_input is unanswerable once the browser is gone either way.
-  rejectBrowserBoundInputs('The browser was closed before the user completed this request');
-
-  // Only when we detected this ourselves. A host-driven close has already torn
-  // the process down — the window is gone but, on macOS, the app it belonged
-  // to is still running and still holding the profile.
-  if (location && options.stopHostBrowser) {
-    await stopHostBrowserIfNeeded(location);
-  }
-}
-
-// POST /browser/notify-closed - Host browser was closed externally, clean up state
-app.post('/browser/notify-closed', async (c) => {
-  await handleExternalBrowserClose('host reported the process exited', { stopHostBrowser: false });
-  return c.json({ success: true });
 });
 
 // POST /browser/snapshot - Get accessibility tree snapshot
@@ -2047,17 +2322,11 @@ app.post('/browser/snapshot', async (c) => {
 
     // The snapshot has its own cap (capSnapshot) that reports the true size;
     // the exec-level cap must not truncate first.
-    const result = await execBrowser(snapshotArgs, s, { outputCap: MAX_SNAPSHOT_RAW_CHARS });
+    const result = await readSnapshot(s, snapshotArgs, { outputCap: MAX_SNAPSHOT_RAW_CHARS });
 
     if (result.exitCode !== 0) {
-      // agent-browser clears its ref table before it resolves the scope, so a
-      // selector that matched nothing left every ref "Unknown" (bench, Toyota:
-      // two clicks on refs still on the page failed). One unscoped read
-      // restores the table — refs persist, so they come back unchanged.
-      if (body.scope) {
-        const restore = await execBrowser(['snapshot', '-i', '-c'], s, { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
-        if (restore.exitCode === 0 && probe.url) s.trees.set(probe.url, restore.stdout, 'snapshot', Date.now(), probe.docStart);
-      }
+      // A failed snapshot leaves the CLI's refs as they were (0.44+,
+      // upstream #2666): a scope that matched nothing no longer resets them.
       return c.json({ error: result.stdout, success: false }, 500);
     }
 
@@ -2089,15 +2358,22 @@ app.post('/browser/snapshot', async (c) => {
     // page and would read as everything else having been removed.
     if (!body.scope && probe.url) s.trees.set(probe.url, result.stdout, 'snapshot', Date.now(), probe.docStart);
 
-    const header = formatStatusLine(probe, refCount, { waitedMs });
+    // With a frame selected the tree is that frame's (the CLI's snapshot
+    // follows the selection): the page line says where the page is, the frame
+    // line where the tree is from, and the page's text footer and frame
+    // placeholders, which describe the page, are left out.
+    const frame = await selectedFrame(s);
+    const header = frame
+      ? `${formatStatusLine(probe, null, { waitedMs })}\n${formatFrameLine(frame, refCount)}`
+      : formatStatusLine(probe, refCount, { waitedMs });
     return c.json({
       snapshot:
         (header ? `${header}\n\n` : '') +
-        capSnapshot(tree, Boolean(body.scope), probe.top.find(t => t.kind === 'dialog' || t.kind === 'alertdialog')) +
-        formatTextFooter(probe, { fullText, scoped: Boolean(body.scope), previewChars }) +
-        formatIframePlaceholders(iframes, tree),
+        capSnapshot(tree, Boolean(body.scope), frame ? undefined : probe.top.find(t => t.kind === 'dialog' || t.kind === 'alertdialog')) +
+        (frame ? '' : formatTextFooter(probe, { fullText, scoped: Boolean(body.scope), previewChars }) + formatIframePlaceholders(iframes, tree)),
       iframes,
       page: { ...probe, preview: probe.preview.slice(0, previewChars) },
+      ...(frame && { frame }),
       tabCount: s.tabCount,
     });
   } catch (error: any) {
@@ -2128,7 +2404,7 @@ app.post('/browser/click', async (c) => {
     // field is still closing (bench: Google Hotels).
     const target = s.trees.get((await tabManager.queryTabs(s.key).catch(() => [])).find(t => t.active)?.url ?? '')?.seen.get(body.ref.replace(/^@/, '')) ?? '';
     const clickedField = target === '' || /^(textbox|searchbox|combobox|textarea)\b/.test(target);
-    const { result, digest, effect, settleMs, treeDiff } = await runWithEffect(
+    const { result, digest, effect, settleMs, treeDiff, downloads } = await runWithEffect(
       s,
       (before) => {
         humanInput = useHumanInput(before);
@@ -2143,7 +2419,7 @@ app.post('/browser/click', async (c) => {
 
     const tabInfo = await detectNewTab(s);
     notifyBrowserAction();
-    return c.json({ success: true, settleMs, ...(digest && { digest }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(tabInfo && { tabInfo }), ...(humanInput ? { humanInput: true } : {}) });
+    return c.json({ success: true, settleMs, ...(digest && { digest }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(tabInfo && { tabInfo }), ...(humanInput ? { humanInput: true } : {}), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error clicking:', error);
     return c.json({ error: error.message || 'Failed to click' }, 500);
@@ -2168,9 +2444,11 @@ app.post('/browser/fill', async (c) => {
     // raise a validation message or reveal fields, and the result should say
     // so. The field's own line is left out of the tree diff — the read-back
     // below reports it.
-    const { result, digest, effect, settleMs, treeDiff, docStart } = await runWithEffect(
+    const { result, digest, effect, settleMs, treeDiff, docStart, downloads } = await runWithEffect(
       s,
-      () => withRefRestore(s, body.ref, () => execBrowser(['fill', body.ref, body.value], s)),
+      // The value after `--`: "-v", "--json" or "--" are text to fill, not
+      // flags (the CLI reads a flag-shaped argument before `--` as its own).
+      () => withRefRestore(s, body.ref, () => execBrowser(['fill', body.ref, '--', body.value], s)),
       ACTION_POLICIES.fill,
       { excludeRefs: [body.ref] },
     );
@@ -2188,7 +2466,7 @@ app.post('/browser/fill', async (c) => {
     if (digest) s.trees.acknowledge(digest.url, body.ref, committedValue, docStart);
 
     notifyBrowserAction();
-    return c.json({ success: true, settleMs, ...(committedValue !== null && { committedValue }), ...(effect && { effect }), ...(treeDiff && { treeDiff }) });
+    return c.json({ success: true, settleMs, ...(committedValue !== null && { committedValue }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error filling:', error);
     return c.json({ error: error.message || 'Failed to fill' }, 500);
@@ -2222,10 +2500,7 @@ app.post('/browser/scroll', async (c) => {
     }
 
     const readScroll = async (): Promise<ScrollInfo | null> => {
-      const probe = await execBrowser(
-        ['eval', 'JSON.stringify({y:window.scrollY,vh:window.innerHeight,h:document.documentElement.scrollHeight})'],
-        s
-      );
+      const probe = await probeTopFrame(s, 'JSON.stringify({y:window.scrollY,vh:window.innerHeight,h:document.documentElement.scrollHeight})');
       return probe.exitCode === 0 ? parseScrollInfo(probe.stdout) : null;
     };
     let scrollInfo = await readScroll();
@@ -2279,7 +2554,7 @@ app.post('/browser/wait', async (c) => {
     // it again (review: one hang could cost ~60 s). A browser that does not
     // answer in time simply yields no page line.
     const probePage = async (): Promise<{ url: string; readyState: string } | null> => {
-      const probe = await execBrowser(['eval', WAIT_PAGE_PROBE_SCRIPT], s, { timeoutMs: WAIT_PAGE_PROBE_TIMEOUT_MS });
+      const probe = await probeTopFrame(s, WAIT_PAGE_PROBE_SCRIPT, { timeoutMs: WAIT_PAGE_PROBE_TIMEOUT_MS });
       const page = probe.exitCode === 0 ? parseWaitPageProbe(probe.stdout) : null;
       return page ? { ...page, url: await addressBarUrl(s, page.url) } : null;
     };
@@ -2330,7 +2605,7 @@ app.post('/browser/press', async (c) => {
       return c.json({ error: noBrowserOpen() }, 400);
     }
 
-    const { result, digest, effect, settleMs, treeDiff } = await runWithEffect(
+    const { result, digest, effect, settleMs, treeDiff, downloads } = await runWithEffect(
       s,
       () => execBrowser(['press', body.key], s),
       pressPolicy(body.key),
@@ -2342,7 +2617,7 @@ app.post('/browser/press', async (c) => {
 
     const tabInfo = await detectNewTab(s);
     notifyBrowserAction();
-    return c.json({ success: true, settleMs, ...(digest && { digest }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(tabInfo && { tabInfo }) });
+    return c.json({ success: true, settleMs, ...(digest && { digest }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(tabInfo && { tabInfo }), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error pressing key:', error);
     return c.json({ error: error.message || 'Failed to press key' }, 500);
@@ -2447,8 +2722,12 @@ app.post('/browser/read', async (c) => {
     if (probe.url) s.urls.observe(probe.url);
 
     // The page's whole text comes back as one JSON string: past the default
-    // exec cap it would be cut mid-string and unparseable.
-    const raw = await execBrowser(['eval', readerScript()], s, { outputCap: MAX_SNAPSHOT_RAW_CHARS });
+    // exec cap it would be cut mid-string and unparseable. With a frame
+    // selected (browser_frame) the text is that frame's: the reader runs in it.
+    const frame = await selectedFrame(s);
+    const raw = frame
+      ? await execBrowser(['eval', readerScript()], s, { outputCap: MAX_SNAPSHOT_RAW_CHARS })
+      : await probeTopFrame(s, readerScript(), { outputCap: MAX_SNAPSHOT_RAW_CHARS });
     const read = raw.exitCode === 0 ? parseReadResult(raw.stdout) : null;
     if (!read) {
       // No page to answer: the session's tab was closed under it.
@@ -2471,14 +2750,15 @@ app.post('/browser/read', async (c) => {
     } else {
       content = text;
       // Nothing visible is an observation too — not an empty result to read as "no data".
-      if (!content) note = `The reader found no visible text on the page${probe.textChars > 0 ? `; the document's innerText has ${probe.textChars.toLocaleString('en-US')} chars (browser_snapshot with fullText:true shows text beside refs)` : ''}.`;
+      if (!content && frame) note = 'The reader found no visible text in the selected frame.';
+      else if (!content) note = `The reader found no visible text on the page${probe.textChars > 0 ? `; the document's innerText has ${probe.textChars.toLocaleString('en-US')} chars (browser_snapshot with fullText:true shows text beside refs)` : ''}.`;
     }
 
     // A dialog or banner on top reads like the page's own text; name it.
     const onTop = probe.top.length > 0
       ? `\nOpen on top of the page: ${probe.top.map(t => `${t.kind}${t.name ? ` ${JSON.stringify(t.name)}` : ''}`).join(', ')}`
       : '';
-    const header = formatStatusLine(probe, null, { waitedMs }) + (formatStatusLine(probe, null) ? onTop : '');
+    const header = formatStatusLine(probe, null, { waitedMs }) + (formatStatusLine(probe, null) ? onTop : '') + (frame ? `\n${formatFrameLine(frame, null)}` : '');
     return c.json({
       success: true,
       text: (header ? `${header}\n\n` : '') + (content ? capReadText(content, { collectTruncated: read.truncated && !body.outline && !body.section }) : '') + (note ? `${content ? '\n\n' : ''}${note}` : '') + formatUnreadFrames(read.frames),
@@ -2528,7 +2808,14 @@ app.post('/browser/capture-traffic', async (c) => {
     s.capture = null;
     try {
       if (stopped.exitCode !== 0) {
-        return c.json({ error: stopped.stdout, success: false }, 500);
+        // The session's instance holds no recording (0.44+ #2689; it drops
+        // one when it restarts). The CLI's advice names a command
+        // browser_run refuses.
+        const lost = /no_har_recording:/.test(stopped.stdout);
+        const error = lost
+          ? 'The browser instance had no recording to stop (agent-browser drops one when its instance restarts), so nothing was saved. browser_capture_traffic with action="start" begins a new one.'
+          : stopped.stdout;
+        return c.json({ error, success: false }, 500);
       }
       const har = harSchema.parse(JSON.parse(await fs.promises.readFile(rawPath, 'utf-8')));
       // By name (tokens, cookies, auth headers), then by value: a password or
@@ -2598,10 +2885,13 @@ app.post('/browser/capture-traffic', async (c) => {
 // POST /browser/select - Select dropdown option by ref
 app.post('/browser/select', async (c) => {
   try {
-    const body = await c.req.json<{ sessionId: string; ref: string; value: string }>();
+    const body = await c.req.json<{ sessionId: string; ref: string; value: string; by?: 'value' | 'label' }>();
 
     if (!body.sessionId || !body.ref || body.value === undefined) {
       return c.json({ error: 'sessionId, ref, and value are required' }, 400);
+    }
+    if (body.by !== undefined && body.by !== 'value' && body.by !== 'label') {
+      return c.json({ error: 'by must be "value" or "label"' }, 400);
     }
 
     const s = browserSessionOf(body.sessionId);
@@ -2609,44 +2899,85 @@ app.post('/browser/select', async (c) => {
       return c.json({ error: noBrowserOpen() }, 400);
     }
 
-    // Read the element's value before and after: the CLI reports "✓ Done"
-    // even when nothing commits (custom dropdown divs, React-reverted
-    // selects) — the read-back is what makes the result honest.
+    // Read a native <select>'s value before and after: the CLI reports
+    // "✓ Done" even when the page reverts it (React-controlled selects) —
+    // the read-back is what makes the result honest (select-verify.ts).
     const readValue = async (): Promise<string | null> => {
       const r = await execBrowser(['get', 'value', body.ref], s);
       return r.exitCode === 0 ? r.stdout.trim() : null;
     };
 
-    const before = await readValue();
+    // The target's options as the CLI reads them through the ref (its inner
+    // HTML): none when the read fails.
+    const readOptions = async (): Promise<ReturnType<typeof parseSelectOptions> | null> => {
+      const html = await execBrowser(['get', 'html', body.ref], s);
+      return html.exitCode === 0 ? parseSelectOptions(html.stdout) : null;
+    };
 
-    const { result, digest, effect, settleMs, treeDiff, docStart } = await runWithEffect(
+    const before = await readValue();
+    // A native <select> has <option>s inside it before the select; a
+    // combobox or listbox widget never has. Read before, because a change
+    // handler can empty the list (select-verify.ts). Null: not known.
+    const optionsBefore = await readOptions();
+    const native = optionsBefore === null ? null : optionsBefore.length > 0;
+
+    // The value after `--`: an option text such as "-- Select --" or "-v" is
+    // a value, not a flag.
+    const selectArgs = ['select', body.ref, ...(body.by ? ['--by', body.by] : []), '--', body.value];
+    const { result, digest, effect, settleMs, treeDiff, docStart, downloads } = await runWithEffect(
       s,
-      () => withRefRestore(s, body.ref, () => execBrowser(['select', body.ref, body.value], s)),
+      () => withRefRestore(s, body.ref, () => execBrowser(selectArgs, s)),
       { ...ACTION_POLICIES.select, settleMs: SELECT_COMMIT_SETTLE_MS },
       { excludeSubtrees: [body.ref] },
     );
 
     if (result.exitCode !== 0) {
-      return c.json({ error: await explainUnknownRef(s, result.stdout, body.ref), success: false }, 500);
+      return c.json({ error: selectRefusalText(await explainUnknownRef(s, result.stdout, body.ref)), success: false }, 500);
     }
+
+    // The select loaded a new document (a sort or language picker that
+    // submits its form): the ref is the old document's, and its value
+    // cannot be read on the new one.
+    if (digest?.navigated && !digest.sameDocument) {
+      notifyBrowserAction();
+      return c.json({ success: true, navigated: true, digest, settleMs });
+    }
+
+    // A combobox or listbox the CLI opened and picked the matching
+    // role=option in: there is no value to read back; its own tree line is
+    // (what a combobox shows, a listbox's selected options), and it becomes
+    // the baseline.
+    const answerWidget = async () => {
+      const tree = await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+      const id = body.ref.replace(/^@/, '');
+      const lines = tree.exitCode === 0 ? parseTreeRefs(tree.stdout).lines : null;
+      const line = lines?.get(id);
+      const shows = line?.value || undefined;
+      const selected = lines && line
+        ? [...lines.values()].filter(l => l.parent === id && l.attrs.includes('selected')).map(l => l.name)
+        : [];
+      if (tree.exitCode === 0 && digest) s.trees.set(digest.url, tree.stdout, 'action', Date.now(), docStart);
+      notifyBrowserAction();
+      return c.json({ success: true, widget: true, settleMs, ...(shows !== undefined && { shows }), ...(selected.length > 0 && { selected }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(downloads && { downloads }) });
+    };
+    if (native === false) return answerWidget();
 
     const after = await readValue();
 
-    // Unchanged value that is not the requested string: the agent may have
-    // asked by label for the option that was already selected. Focus the
-    // target and read ITS selected option — a probe over every <select> on
-    // the page could be satisfied by a different dropdown.
-    let labelMatches = false;
-    if (after !== null && after === before && after !== body.value) {
-      // Read the target's own option list through the same ref the select
-      // and the value read used. No page script: a page-wide search, a
-      // focused element or the element at the target's rectangle can all be
-      // a different dropdown (each verified the wrong one in review).
-      const html = await execBrowser(['get', 'html', body.ref], s);
-      labelMatches = html.exitCode === 0 && targetOptionMatches(parseSelectOptions(html.stdout), body.value, after);
-    }
+    // The read-back value is the request itself, unless the request was by
+    // label. Otherwise ITS option list says which option holds the value:
+    // a probe over every <select> on the page could be satisfied by a
+    // different dropdown. Through the same ref the select and the value
+    // read used, and no page script: a page-wide search, a focused element
+    // or the element at the target's rectangle can all be a different
+    // dropdown (each verified the wrong one in review).
+    const valueIsRequest = after !== null && after === body.value && body.by !== 'label';
+    const options = valueIsRequest ? null : await readOptions();
+    // Not known before (the ref was restored for the select): an element with
+    // no <option>s now is taken for a widget, as nothing says otherwise.
+    if (native === null && options !== null && options.length === 0) return answerWidget();
 
-    const judgement = judgeSelectCommit(body.value, before, after, labelMatches);
+    const judgement = judgeSelectCommit(body.value, body.by, before, after, options);
     if (!judgement.ok) {
       return c.json({ error: judgement.reason, success: false }, 500);
     }
@@ -2655,7 +2986,7 @@ app.post('/browser/select', async (c) => {
     if (digest) s.trees.acknowledge(digest.url, body.ref, null, docStart);
 
     notifyBrowserAction();
-    return c.json({ success: true, committedValue: judgement.committed, settleMs, ...(effect && { effect }), ...(treeDiff && { treeDiff }) });
+    return c.json({ success: true, committedValue: judgement.committed, settleMs, ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error selecting:', error);
     return c.json({ error: error.message || 'Failed to select' }, 500);
@@ -2676,7 +3007,7 @@ app.post('/browser/hover', async (c) => {
       return c.json({ error: noBrowserOpen() }, 400);
     }
 
-    const { result, effect, settleMs, treeDiff } = await runWithEffect(
+    const { result, effect, settleMs, treeDiff, downloads } = await runWithEffect(
       s,
       () => withRefRestore(s, body.ref, () => execBrowser(['hover', body.ref], s)),
       ACTION_POLICIES.hover,
@@ -2687,7 +3018,7 @@ app.post('/browser/hover', async (c) => {
     }
 
     notifyBrowserAction();
-    return c.json({ success: true, settleMs, ...(effect && { effect }), ...(treeDiff && { treeDiff }) });
+    return c.json({ success: true, settleMs, ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error hovering:', error);
     return c.json({ error: error.message || 'Failed to hover' }, 500);
@@ -2707,8 +3038,8 @@ app.post('/browser/upload', async (c) => {
       urlsMatch: (left, right) => tabManager.urlsMatch(left, right),
     });
 
-    // Playwright's CDP attach can reset Browser.setDownloadBehavior — re-apply
-    // ours so click-triggered downloads keep landing in the workspace.
+    // Playwright's CDP connection resets Browser.setDownloadBehavior when it
+    // leaves: the download watcher sets it again.
     await reapplyDownloadBehavior();
 
     if (!result.success) {
@@ -2730,16 +3061,18 @@ app.post('/browser/download', async (c) => {
   try {
     const rawBody = await c.req.json().catch(() => ({}));
     const s = browserSessionOf(String(rawBody?.sessionId ?? ''));
+    const watcher = downloadWatcher;
     const result = await runBrowserDownload(rawBody, {
       validateSession: browserSessionRefusal,
       isBrowserActive: () => s !== null,
       getConnectionUrl: () => browserState.cdpUrl || getCdpHttpEndpoint(),
       getActiveTargetUrl: async () => (s ? (await findActivePageTarget(s))?.url ?? null : null),
       urlsMatch: (left, right) => tabManager.urlsMatch(left, right),
+      onDownloadFrame: watcher ? (frameId) => watcher.ignoreDownloadFrame(frameId) : undefined,
     });
 
-    // Playwright's CDP attach can reset Browser.setDownloadBehavior — re-apply
-    // ours so click-triggered downloads keep landing in the workspace.
+    // Playwright's CDP connection resets Browser.setDownloadBehavior when it
+    // leaves: the download watcher sets it again.
     await reapplyDownloadBehavior();
 
     if (!result.success) {
@@ -2772,14 +3105,14 @@ app.post('/browser/type', async (c) => {
     // this is what drives keystroke-listening widgets (Stripe card fields,
     // OTP boxes, typeaheads) that programmatic fill cannot. Through the
     // settle, so a suggestion list the typing opened is reported.
-    const { result, digest, effect, settleMs, treeDiff, docStart } = await runWithEffect(
+    const { result, digest, effect, settleMs, treeDiff, docStart, downloads } = await runWithEffect(
       s,
       async () => {
         if (body.ref) {
           const focusResult = await withRefRestore(s, body.ref, () => execBrowser(['focus', body.ref as string], s));
           if (focusResult.exitCode !== 0) return focusResult;
         }
-        return execBrowser(['keyboard', 'type', body.text], s);
+        return execBrowser(['keyboard', 'type', '--', body.text], s);
       },
       ACTION_POLICIES.type,
       { excludeRefs: body.ref ? [body.ref] : [] },
@@ -2799,7 +3132,7 @@ app.post('/browser/type', async (c) => {
     }
 
     notifyBrowserAction();
-    return c.json({ success: true, settleMs, ...(committedValue !== null && { committedValue }), ...(effect && { effect }), ...(treeDiff && { treeDiff }) });
+    return c.json({ success: true, settleMs, ...(committedValue !== null && { committedValue }), ...(effect && { effect }), ...(treeDiff && { treeDiff }), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error typing:', error);
     return c.json({ error: error.message || 'Failed to type' }, 500);
@@ -2821,6 +3154,7 @@ app.post('/browser/eval', async (c) => {
     }
 
     const { script, wrapped } = prepareEvalScript(body.script);
+    const startedAt = await downloadsWatched();
     const result = await execBrowser(['eval', script], s);
 
     if (result.exitCode !== 0) {
@@ -2828,10 +3162,111 @@ app.post('/browser/eval', async (c) => {
     }
 
     notifyBrowserAction();
-    return c.json({ success: true, output: finalizeEvalOutput(result.stdout), wrapped });
+    const downloads = await downloadsSince(s, startedAt);
+    return c.json({ success: true, output: finalizeEvalOutput(result.stdout), wrapped, ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error running eval:', error);
     return c.json({ error: error.message || 'Failed to run eval' }, 500);
+  }
+});
+
+/**
+ * The page's frames, for browser_frame without a target: the top frame's
+ * observer lists the visible iframes, and the page's tree gives each the ref
+ * of its `Iframe` line. Read on the top frame whatever frame is selected.
+ */
+async function pageFrames(s: BrowserSession): Promise<string> {
+  // Held while the document loads, like a snapshot: right after an open, a
+  // page that mounts its frames late lists them before the tree has them.
+  const { obs: observed } = await waitForLoaded(async () => {
+    const out = await observePage(s, observerScript());
+    return out === null ? null : parseObservation(out);
+  });
+  const obs = observed ?? EMPTY_OBSERVATION;
+  const run = (args: string[]) => execBrowser(args, s, { withinFrameStep: true, timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+  const readTree = async (): Promise<string> => {
+    const tree = s.framePath.length > 0
+      ? await atTopFrame(s, run, () => run(['snapshot', '-i', '-c']))
+      : await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+    return tree.exitCode === 0 ? tree.stdout : '';
+  };
+  // A frame is in the DOM (the observer lists it) before the tree has its
+  // line: a page that mounts its frames by script (Stripe) showed none in the
+  // tree right after load and both 3 s later. Read again while a named frame
+  // has no line yet, a few times.
+  let entries = frameInventory(obs.iframes, await readTree());
+  const unlisted = (): boolean => entries.some(e => e.title && !e.ref);
+  for (let attempt = 0; attempt < FRAME_TREE_RETRIES && unlisted(); attempt++) {
+    await sleep(FRAME_TREE_RETRY_MS);
+    entries = frameInventory(obs.iframes, await readTree());
+  }
+  return formatFrameInventory(entries, s.framePath.length > 0 ? describeFramePath(s.framePath) : null);
+}
+
+/** How many more tree reads, how far apart, while a listed frame has no tree line yet. */
+const FRAME_TREE_RETRIES = 3;
+const FRAME_TREE_RETRY_MS = 800;
+
+// POST /browser/frame - Select an iframe (by ref or selector), go back to the page, or list the frames
+app.post('/browser/frame', async (c) => {
+  try {
+    const body = await c.req.json<{ sessionId: string; target?: string }>();
+    if (!body.sessionId) {
+      return c.json({ error: 'sessionId is required' }, 400);
+    }
+    const s = browserSessionOf(body.sessionId);
+    if (!s) {
+      return c.json({ error: noBrowserOpen() }, 400);
+    }
+    const target = typeof body.target === 'string' ? body.target.trim() : '';
+    if (!target) {
+      // Forget a selection the CLI has dropped before saying which is selected.
+      await selectedFrame(s);
+      return c.json({ success: true, frames: await pageFrames(s) });
+    }
+    if (target === 'main' || target === 'top') {
+      const r = await execBrowser(['frame', 'main'], s);
+      if (r.exitCode !== 0) return c.json({ error: r.stdout, success: false }, 500);
+      if (s.framePath.length > 0) s.trees.reset();
+      s.framePath = [];
+      const page = await observeNow(s);
+      notifyBrowserAction();
+      return c.json({ success: true, main: true, url: page.url, title: page.title });
+    }
+    // A selector resolves inside the frame selected now, a ref anywhere on
+    // the page (frame-selection.ts).
+    const before = s.framePath;
+    let r = await execBrowser(['frame', target], s);
+    if (r.exitCode !== 0 && isFrameRef(target) && /Unknown ref/.test(r.stdout)) {
+      // A snapshot inside a frame replaced the CLI's refs with that frame's:
+      // the page's refs (its Iframe lines among them) come back with a read
+      // of the page. Read it there, then select again.
+      await execBrowser(['frame', 'main'], s);
+      s.framePath = [];
+      await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+      r = await execBrowser(['frame', target], s);
+      // Not selected: the agent's frames as they were (review of #2262: a
+      // failed switch left the session on the top page).
+      if (r.exitCode !== 0 && before.length > 0 && await selectFramePath(before, (args) => execBrowser(args, s))) s.framePath = before;
+    }
+    if (r.exitCode !== 0) {
+      // What the page has to select instead: facts, not a guess at which.
+      return c.json({ error: `${r.stdout}\n${await pageFrames(s)}`, success: false }, 500);
+    }
+    const next = nextFramePath(before, target);
+    if (!sameFramePath(before, next)) s.trees.reset();
+    s.framePath = next;
+    const frame = await selectedFrame(s);
+    notifyBrowserAction();
+    return c.json({
+      success: true,
+      target,
+      ...(next.length > 1 && { path: describeFramePath(next) }),
+      ...(frame && frame.url !== null && { url: frameUrlShown(frame.url), title: frame.title }),
+    });
+  } catch (error: any) {
+    console.error('[Browser] Error selecting frame:', error);
+    return c.json({ error: error.message || 'Failed to select frame' }, 500);
   }
 });
 
@@ -2866,14 +3301,32 @@ app.post('/browser/run', async (c) => {
 
     const opensTab = commands.some(command => command[0]?.toLowerCase() === 'tab' && command[1]?.toLowerCase() === 'new');
     const tabOpened = opensTab ? await prepareNewTabWindow(s) : null;
-    const result = await execBrowser(commandArgs, s);
+    // A batch that selects frames runs in parts, so the frame path follows
+    // the selections that ran (frame-selection.ts).
+    const selectsFrames = commandArgs[0].toLowerCase() === 'batch' && commands.some(command => frameTargetOf(command) !== null);
+    const startedAt = await downloadsWatched();
+    const framed = selectsFrames ? await runFrameBatch(s.framePath, commandArgs, (args) => execBrowser(args, s)) : null;
+    const result = framed ? framed.result : await execBrowser(commandArgs, s);
     await tabOpened?.();
     if (result.exitCode === 0 && closes?.closesOwnTabAt != null) await moveOffClosedTab(s, closes.closesOwnTabAt);
     const verb = commandArgs[0].toLowerCase();
     const joined = commandArgs.join(' ').toLowerCase();
-    // A bare `tab` / `tab list` only lists: the page in front is the same.
-    const listsTabs = verb.startsWith('tab') && (commandArgs.length === 1 || commandArgs[1]?.toLowerCase() === 'list');
-    const navigates = (verb.startsWith('tab') && !listsTabs) || ['back', 'forward', 'reload', 'open', 'goto', 'navigate'].includes(verb);
+    // A bare `tab` / `tab list` only lists, and `tab keep live|throttled|frozen`
+    // only changes how a tab runs in the background: the page in front is the same.
+    const tabVerb = verb.startsWith('tab') ? commandArgs[1]?.toLowerCase() : undefined;
+    const listsTabs = verb.startsWith('tab') && (commandArgs.length === 1 || tabVerb === 'list');
+    const keepsTab = tabVerb === 'keep';
+    const navigates = (verb.startsWith('tab') && !listsTabs && !keepsTab) || ['back', 'forward', 'reload', 'open', 'goto', 'navigate'].includes(verb);
+    // A `frame` command selects a frame from the one selected before it; a
+    // navigation or a tab change leaves the CLI on the top frame.
+    const pathBefore = s.framePath;
+    const frameTarget = frameTargetOf(commandArgs);
+    if (framed) s.framePath = framed.path;
+    else if (frameTarget !== null) {
+      if (result.exitCode === 0) s.framePath = nextFramePath(s.framePath, frameTarget);
+    } else if (result.exitCode === 0 && navigates) s.framePath = [];
+    // Another frame's tree: the baseline was the frame (or page) left.
+    if (!sameFramePath(pathBefore, s.framePath)) s.trees.reset();
     // A navigation Chrome answered with its own error page still happened:
     // `tab new <dead url>` leaves a new tab in front. The error stands, and
     // the bookkeeping below runs as for a success, so the tab is reported now
@@ -2884,9 +3337,11 @@ app.post('/browser/run', async (c) => {
       // The CLI's tab_locked names this instance's peer and says to close it:
       // what it means here is that another session is on the tab.
       const locked = /tab_locked: tab (\S+) is pinned/.exec(result.stdout);
-      const error = locked
-        ? `Not switched: another session is on tab ${commandArgs[1] ?? locked[1]} now. This session is still on its own tab.`
-        : result.stdout;
+      const error = !locked
+        ? result.stdout
+        : keepsTab
+          ? `Not changed: tab ${locked[1]} is another session's tab now. This session's tabs are as they were.`
+          : `Not switched: another session is on tab ${commandArgs[1] ?? locked[1]} now. This session is still on its own tab.`;
       return c.json({ error, success: false }, 500);
     }
 
@@ -2902,8 +3357,8 @@ app.post('/browser/run', async (c) => {
       // close), so the refs the agent holds for the tab now in front all read
       // "Unknown ref" until a snapshot. Refs persist per document, so one read
       // brings them back unchanged.
-      if (verb.startsWith('tab') && commandArgs[1]?.toLowerCase() !== 'list' && commandArgs.length > 1) {
-        const restore = await execBrowser(['snapshot', '-i', '-c'], s, { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
+      if (verb.startsWith('tab') && !listsTabs && !keepsTab) {
+        const restore = await readSnapshot(s, ['snapshot', '-i', '-c'], { timeoutMs: TREE_READ_TIMEOUT_MS, outputCap: MAX_SNAPSHOT_RAW_CHARS });
         if (restore.exitCode === 0 && front.url) s.trees.set(front.url, restore.stdout, 'action', Date.now(), front.docStart);
       }
     }
@@ -2918,14 +3373,20 @@ app.post('/browser/run', async (c) => {
 
     // `get url` on Chrome's error page reads chrome-error://; report the
     // address that failed instead, as every other URL the agent sees does.
-    const output = verb === 'get' && commandArgs[1]?.toLowerCase() === 'url' && commandArgs.length === 2
+    const answer = verb === 'get' && commandArgs[1]?.toLowerCase() === 'url' && commandArgs.length === 2
       ? await addressBarUrl(s, result.stdout)
       : listsTabs && !commandArgs.includes('--json')
         ? labelTabList(result.stdout, await tabsAsSeen(s))
         : result.stdout;
+    // The CLI's own warnings about what it did (a value truncated or snapped,
+    // a page that navigated before the state could be checked). The action
+    // tools read the outcome back themselves; a raw command has only these.
+    const warnings = result.warnings?.length ? result.warnings.map(w => `⚠ ${w}`).join('\n') : '';
+    const output = warnings ? `${answer}\n${warnings}` : answer;
 
+    const downloads = await downloadsSince(s, startedAt);
     notifyBrowserAction();
-    return c.json({ success: true, output, ...(tabInfo && { tabInfo }) });
+    return c.json({ success: true, output, ...(tabInfo && { tabInfo }), ...(downloads && { downloads }) });
   } catch (error: any) {
     console.error('[Browser] Error running command:', error);
     return c.json({ error: error.message || 'Failed to run browser command' }, 500);
@@ -3713,8 +4174,9 @@ function loginFillDeps(sessionId: string): LoginFillDeps {
  * with no submit ref, press Enter — only while focus is still in the last
  * field written, so Enter cannot land in another document or field.
  * Right before each try, the page is checked once more: one that moved on by
- * itself gets nothing (the CLI resolves a stale ref by role and name, on
- * whatever page is there by then).
+ * itself gets nothing. (Since 0.44 the CLI refuses a ref of a document the
+ * page has replaced rather than resolving it by role and name on whatever
+ * page is there, but Enter has no ref, and the in-page click is our own.)
  */
 async function submitLoginForm(plan: SubmitPlan, sessionId: string): Promise<SubmitOutcome> {
   const s = browserSessionOf(sessionId);
@@ -3759,6 +4221,8 @@ async function submitLoginForm(plan: SubmitPlan, sessionId: string): Promise<Sub
     // A submit that only shows an error message still changed the page:
     // wait for the settle like a click on a button.
     plan.submitRef ? { ...ACTION_POLICIES.click, recheck: () => true } : pressPolicy('Enter'),
+    // The login card names no downloads: the agent's next action does.
+    { reportDownloads: false },
   );
   const observation = { settleMs, ...(digest && { digest }), ...(effect && { effect }), ...(treeDiff && { treeDiff }) };
   if (activity) return { ok: true, submitted: null, activity, observation };
@@ -3962,6 +4426,7 @@ function connectCdpToTarget(s: BrowserSession, targetId: string, wsUrl: string, 
       if (!target) {
         target = await recheckPageTarget(() => findActivePageTarget(s), sleep);
       }
+      if (!target && await viewerFoundBrowserGone(s, clientWs)) return;
       if (target && screencasts.get(s) === state && clientWs.readyState === WebSocket.OPEN) {
         console.log('[CDP] Recovering from closed target, switching to', target.id);
         state.autoFollow = true;
@@ -3972,10 +4437,9 @@ function connectCdpToTarget(s: BrowserSession, targetId: string, wsUrl: string, 
         (await confirmNoPagesLeft(listPageTargetsStrict)) &&
         browserOpenGeneration === generationAtDetection
       ) {
-        // The tab we were streaming was the last one — the user closed the
-        // browser. Same ordering rule as the connect path: state first, so the
-        // viewer's status check on the socket close answers "inactive".
-        const cleanup = handleExternalBrowserClose('streamed page closed with no page left', { stopHostBrowser: true });
+        // The tab we were streaming was the last one: the user closed the
+        // browser's last window. State first, as on the connect path.
+        const cleanup = closeBrowserWithNoPages();
         if (clientWs.readyState === WebSocket.OPEN) {
           clientWs.send(JSON.stringify({ type: 'browser_closed' }));
           clientWs.close();
@@ -4113,6 +4577,24 @@ function notifyBrowserAction() {
   for (const viewer of screencasts.values()) followSession(viewer);
 }
 
+/**
+ * A viewer that found no page to stream while a check of whether the browser
+ * went away is under way: it waits for the answer. True when the session's
+ * browser is gone by then (the viewer was told, browser_closed, and closed),
+ * so the caller stops.
+ */
+async function viewerFoundBrowserGone(s: BrowserSession, clientWs: WebSocket): Promise<boolean> {
+  const check = browserLossCheck();
+  if (!check) return false;
+  await check;
+  if (browserSessionOf(s.sessionId) === s) return false;
+  if (clientWs.readyState === WebSocket.OPEN) {
+    clientWs.send(JSON.stringify({ type: 'browser_closed' }));
+    clientWs.close();
+  }
+  return true;
+}
+
 function followSession(viewer: Screencast) {
   const s = viewer.session;
   const currentClient = viewer.clientWs;
@@ -4158,10 +4640,23 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
   cleanupCdpScreencast(s);
 
   const generationAtDetection = browserOpenGeneration;
-  findActivePageTarget(s).then(async (target) => {
+  // The first open already knows the session's pinned tab. Asking the same
+  // daemon for it again can queue behind the navigation we want to show.
+  async function findStreamTarget() {
+    const id = s.openingTargetId;
+    if (id) return (await getAllPageTargets()).find(target => target.id === id) ?? null;
+    return findActivePageTarget(s);
+  }
+  findStreamTarget().then(async (target) => {
     if (!target) {
-      target = await recheckPageTarget(() => findActivePageTarget(s), sleep);
+      target = await recheckPageTarget(findStreamTarget, sleep);
     }
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (browserSessionOf(s.sessionId) !== s) {
+      ws.close();
+      return;
+    }
+    if (!target && await viewerFoundBrowserGone(s, ws)) return;
     if (!target) {
       if (
         (await confirmNoPagesLeft(listPageTargetsStrict)) &&
@@ -4172,7 +4667,7 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
         // the viewer's post-close status check sees "inactive" and stops
         // reconnecting to a browser that's gone.
         console.error('[CDP] No page target left — treating the browser as closed');
-        const cleanup = handleExternalBrowserClose('no page target left', { stopHostBrowser: true });
+        const cleanup = closeBrowserWithNoPages();
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'browser_closed' }));
           ws.close();
@@ -4297,13 +4792,14 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
             modifiers: data.modifiers || 0,
           }));
         } else if (data.type === 'input_keyboard') {
+          // Omit nativeVirtualKeyCode in both keyboard paths to keep preview input in the page.
+          // A native keydown can open About Chrome on macOS, hiding the tab we are streaming.
           cdpScreencast.cdpWs.send(cdpMsg(cdpScreencast, 'Input.dispatchKeyEvent', {
             type: data.eventType,
             key: data.key,
             code: data.code,
             text: data.text,
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: data.modifiers || 0,
           }));
         } else if (data.type === 'input_press') {
@@ -4320,7 +4816,6 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
             text: isPrintable ? data.key : '',
             unmodifiedText: isPrintable ? data.key : '',
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: mods,
             commands,
           }));
@@ -4328,7 +4823,6 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
           cdpScreencast.cdpWs.send(cdpMsg(cdpScreencast, 'Input.dispatchKeyEvent', {
             type: 'keyUp', key: data.key, code: data.code,
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: mods,
           }));
         } else if (data.type === 'input_paste' && data.text) {

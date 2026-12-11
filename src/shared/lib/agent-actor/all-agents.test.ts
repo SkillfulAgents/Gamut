@@ -1,9 +1,11 @@
 /**
- * The questions asked of every agent at once, answered through the registry
+ * The questions asked of every agent at once, answered through the catalog
  * and each agent's actor: nothing here knows how an agent runs its container.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { _resetAgentRegistryForTest, agentRegistry } from './registry'
+import { agents } from './agent-catalog'
+import { agentFixture } from './testing/agent-fixture'
 import { agentsHoldingDrives, hasRunningAgents, markRunningAgentsStale, runningAgentSlugs, stopAllAgents, wakeAgents } from './all-agents'
 import type { AgentActor } from './types'
 
@@ -24,8 +26,8 @@ function fakeActor(slug: string, status: Status) {
 }
 
 let actors: Map<string, ReturnType<typeof fakeActor>>
-/** Makes the agents the process holds: a slug not listed gets a stopped actor on first use. */
-function hold(...made: Array<ReturnType<typeof fakeActor>>) {
+/** Lists the saved agents and installs a factory without opening any handles. */
+function save(...made: Array<ReturnType<typeof fakeActor>>) {
   actors = new Map(made.map((actor) => [actor.slug, actor]))
   _resetAgentRegistryForTest((slug) => {
     let actor = actors.get(slug)
@@ -35,7 +37,7 @@ function hold(...made: Array<ReturnType<typeof fakeActor>>) {
     }
     return actor as unknown as AgentActor
   })
-  for (const actor of made) agentRegistry.get(actor.slug)
+  vi.spyOn(agents, 'list').mockResolvedValue(made.map((actor) => agentFixture(actor.slug)))
 }
 
 beforeEach(() => {
@@ -49,40 +51,41 @@ afterEach(() => {
 })
 
 describe('which agents run', () => {
-  it('nothing runs when the process holds no agent, or only stopped ones', async () => {
-    hold()
+  it('nothing runs when the catalog has no agents, or only stopped ones', async () => {
+    save()
     expect(await hasRunningAgents()).toBe(false)
     expect(await runningAgentSlugs()).toEqual([])
 
-    hold(fakeActor('agent-1', 'stopped'), fakeActor('agent-2', 'stopped'))
+    save(fakeActor('agent-1', 'stopped'), fakeActor('agent-2', 'stopped'))
     expect(await hasRunningAgents()).toBe(false)
     expect(await runningAgentSlugs()).toEqual([])
   })
 
   it('names the agents whose actors see their container running', async () => {
-    hold(fakeActor('agent-1', 'stopped'), fakeActor('agent-2', 'running'), fakeActor('agent-3', 'running'))
+    save(fakeActor('agent-1', 'stopped'), fakeActor('agent-2', 'running'), fakeActor('agent-3', 'running'))
     expect(await hasRunningAgents()).toBe(true)
     expect((await runningAgentSlugs()).sort()).toEqual(['agent-2', 'agent-3'])
   })
 
   it('follows what each actor sees now', async () => {
     const agent = fakeActor('agent-1', 'running')
-    hold(agent)
+    save(agent)
     expect(await runningAgentSlugs()).toEqual(['agent-1'])
     agent.status = 'stopped'
     expect(await runningAgentSlugs()).toEqual([])
   })
 
-  it('asks only the actors the process holds, and makes none', async () => {
-    hold(fakeActor('agent-1', 'running'))
-    await runningAgentSlugs()
-    expect([...actors.keys()]).toEqual(['agent-1'])
+  it('asks saved agents even when none have been opened in this process', async () => {
+    save(fakeActor('remote', 'running'))
+    expect(agentRegistry.held()).toEqual([])
+    expect(await runningAgentSlugs()).toEqual(['remote'])
   })
 
-  it('forgets an agent once it is evicted', async () => {
-    hold(fakeActor('agent-1', 'running'))
-    await agentRegistry.evict('agent-1')
-    expect(await hasRunningAgents()).toBe(false)
+  it('does not include an actor merely because this process still holds it', async () => {
+    save()
+    agentRegistry.get('unlisted')
+    expect(await runningAgentSlugs()).toEqual([])
+    expect(actors.get('unlisted')!.container.status).not.toHaveBeenCalled()
   })
 })
 
@@ -98,7 +101,7 @@ describe('an agent whose actor cannot be asked', () => {
   it('counts as not running, and the others still answer', async () => {
     const unreachable = fakeActor('research-agent', 'running')
     unreachable.container.status.mockRejectedValue(new Error('The agent could not be reached'))
-    hold(unreachable, fakeActor('writer-agent', 'running'), fakeActor('support-agent', 'stopped'))
+    save(unreachable, fakeActor('writer-agent', 'running'), fakeActor('support-agent', 'stopped'))
 
     expect(await hasRunningAgents()).toBe(true)
     expect(await runningAgentSlugs()).toEqual(['writer-agent'])
@@ -108,7 +111,7 @@ describe('an agent whose actor cannot be asked', () => {
   it('does not fail the question when it is the only agent', async () => {
     const unreachable = fakeActor('research-agent', 'running')
     unreachable.container.status.mockRejectedValue(new Error('The agent could not be reached'))
-    hold(unreachable)
+    save(unreachable)
 
     expect(await hasRunningAgents()).toBe(false)
     expect(await runningAgentSlugs()).toEqual([])
@@ -117,7 +120,7 @@ describe('an agent whose actor cannot be asked', () => {
   it('is left out of the agents holding drives, and the others are still named', async () => {
     const unreachable = fakeActor('research-agent', 'running')
     unreachable.container.holdsDrives.mockRejectedValue(new Error('The agent could not be reached'))
-    hold(unreachable, fakeActor('writer-agent', 'running'))
+    save(unreachable, fakeActor('writer-agent', 'running'))
 
     expect(await agentsHoldingDrives()).toEqual(['writer-agent'])
     expect(logged).toHaveBeenCalledWith(expect.stringContaining('research-agent'), expect.any(Error))
@@ -127,7 +130,7 @@ describe('an agent whose actor cannot be asked', () => {
     const unmarkable = fakeActor('research-agent', 'running')
     unmarkable.container.invalidate.mockRejectedValue(new Error('The agent could not be reached'))
     const writer = fakeActor('writer-agent', 'running')
-    hold(unmarkable, writer)
+    save(unmarkable, writer)
 
     await expect(markRunningAgentsStale()).resolves.toBeUndefined()
 
@@ -141,7 +144,7 @@ describe('agentsHoldingDrives', () => {
     const running = fakeActor('a', 'running')
     const starting = fakeActor('b', 'stopped')
     starting.container.holdsDrives.mockImplementation(async (options) => options?.orStarting === true)
-    hold(running, starting, fakeActor('c', 'stopped'))
+    save(running, starting, fakeActor('c', 'stopped'))
 
     expect(await agentsHoldingDrives()).toEqual(['a'])
     expect((await agentsHoldingDrives({ orStarting: true })).sort()).toEqual(['a', 'b'])
@@ -153,7 +156,7 @@ describe('markRunningAgentsStale', () => {
     const a = fakeActor('a', 'running')
     const b = fakeActor('b', 'running')
     const c = fakeActor('c', 'stopped')
-    hold(a, b, c)
+    save(a, b, c)
 
     await markRunningAgentsStale()
 
@@ -167,7 +170,7 @@ describe('markRunningAgentsStale', () => {
 
 describe('wakeAgents', () => {
   it('makes every agent\'s actor, and waits until each has read its container', async () => {
-    hold()
+    save()
     // The actor `wake-1` gets when it is made: its first read is still out.
     let landRead!: () => void
     const slow = fakeActor('wake-1', 'running')
@@ -175,7 +178,7 @@ describe('wakeAgents', () => {
     actors.set('wake-1', slow)
 
     const done = vi.fn()
-    const waking = wakeAgents(['wake-1', 'wake-2']).then(done)
+    const waking = wakeAgents(['wake-1', 'wake-2'].map(agentFixture)).then(done)
     expect(agentRegistry.held().map((actor) => actor.slug).sort()).toEqual(['wake-1', 'wake-2'])
     await new Promise((resolve) => setImmediate(resolve))
     expect(done).not.toHaveBeenCalled()
@@ -192,7 +195,7 @@ describe('stopAllAgents', () => {
     const a = fakeActor('agent-1', 'running')
     const b = fakeActor('agent-2', 'running')
     const c = fakeActor('agent-3', 'stopped')
-    hold(a, b, c)
+    save(a, b, c)
 
     await stopAllAgents()
 
@@ -202,12 +205,25 @@ describe('stopAllAgents', () => {
     expect(await hasRunningAgents()).toBe(false)
   })
 
+  it('can still stop an open handle when the database cannot list agents at shutdown', async () => {
+    const open = fakeActor('open', 'running')
+    const unopened = fakeActor('unopened', 'running')
+    save(open, unopened)
+    agentRegistry.get(open.slug)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(agents.list).mockRejectedValueOnce(new Error('database unavailable'))
+
+    await stopAllAgents()
+    expect(open.container.stop).toHaveBeenCalledOnce()
+    expect(unopened.container.status).not.toHaveBeenCalled()
+  })
+
   it.each(['status', 'stop'] as const)('still stops the other agents when one %s call fails', async (operation) => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const a = fakeActor('agent-1', 'running')
     const b = fakeActor('agent-2', 'running')
     a.container[operation].mockRejectedValueOnce(new Error('connection refused'))
-    hold(a, b)
+    save(a, b)
 
     await expect(stopAllAgents()).resolves.toBeUndefined()
     expect(b.container.stop).toHaveBeenCalledOnce()
@@ -221,7 +237,7 @@ describe('stopAllAgents', () => {
     slow.container.status.mockImplementationOnce(() => new Promise(resolve => {
       setTimeout(() => resolve({ status: 'running', port: 4000 }), 60_000)
     }))
-    hold(slow, fast)
+    save(slow, fast)
 
     const done = vi.fn()
     const stopping = stopAllAgents().then(done)
@@ -243,7 +259,7 @@ describe('stopAllAgents', () => {
       setTimeout(() => resolve({ status: 'running', port: 4000 }), 10_000)
     }))
     slow.container.stop.mockImplementation(() => new Promise<void>(() => {}))
-    hold(slow)
+    save(slow)
 
     const done = vi.fn()
     const stopping = stopAllAgents().then(done)

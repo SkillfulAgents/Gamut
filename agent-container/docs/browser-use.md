@@ -9,8 +9,13 @@ Call `browser_open` before interaction.
 
 - Omit `location` to preserve the live browser's current location, or to use
   the configured provider when no browser is active.
-- Use `location="container"` for dashboards, development servers, and private
-  ports inside the agent container.
+- Preview a static HTML file directly with
+  `browser_open(url="file:///workspace/site/index.html", location="container")`,
+  substituting its actual path. Bundled Chromium can read the file and its
+  relative stylesheets, scripts, and images from the workspace.
+- Use `location="container"` for dashboards, development servers, and other
+  private ports. If a page needs HTTP (for example, to fetch local JSON),
+  serve its project inside the container and open its localhost URL there.
 - Use `location="configured"` only when intentionally switching back to the
   user's configured external-site provider.
 
@@ -87,7 +92,8 @@ Use the most specific tool:
 - `browser_type` for real keystrokes, append-only entry, payment iframes, OTP
   boxes, and controls that ignore `fill`;
 - `browser_press` for one key or key combination, not for typing prose;
-- `browser_select` for native `<select>` controls;
+- `browser_select` for `<select>` controls and custom dropdowns with
+  role=combobox or role=listbox;
 - `browser_hover` for hover menus and tooltips;
 - `browser_scroll` for page or container scrolling.
 
@@ -114,9 +120,11 @@ result reports navigation, when it says more changed than it shows, or when
 fresh refs are otherwise needed. Do not re-snapshot merely to confirm a
 successful action whose result already contains the confirmation.
 
-For custom comboboxes, click the trigger — its result lists the options that
-appeared, with refs — interact with the filter if present, and click the
-option's ref.
+`browser_select` also picks an option in a custom combobox or listbox (by its
+trigger's ref): it opens the widget and clicks the matching option, and the
+result says what the control shows afterwards. For a dropdown built without
+those roles, click the trigger — its result lists the options that appeared,
+with refs — interact with the filter if present, and click the option's ref.
 
 ## Tabs
 
@@ -226,10 +234,16 @@ Do not ask the user to paste credentials into chat. The browser profile retains
 successful sessions. Follow the system prompt's confirmation rules for
 submissions with financial, legal, destructive, or externally visible impact.
 
-Cross-origin iframe content is unavailable to `browser_eval`, but the snapshot
-normally merges frames — payment frames included — with working refs. Use those
-refs; for keystroke-driven fields, click the ref and use `browser_type`. A frame
-the tree could not read is listed under the snapshot.
+The snapshot normally merges frames — payment frames included — with working
+refs, and a ref works without selecting its frame. Use those refs; for
+keystroke-driven fields, click the ref and use `browser_type`. A frame
+the tree could not read is listed under the snapshot. For what refs do not
+reach inside a frame — a script, a wait for a selector, the frame's text —
+`browser_frame` selects it by its `Iframe` ref or a CSS selector (cross-origin
+frames included): `browser_snapshot`, `browser_read`, `browser_eval` and
+`browser_wait` then act inside it, and their results start with a `[frame]`
+line. `browser_frame("main")` returns to the page; `browser_frame()` lists the
+page's frames.
 
 ## Uploads and Downloads
 
@@ -238,8 +252,13 @@ upload button that opens an operating-system picker. If the needed file is not
 in the workspace, request it first with `mcp__user-input__request_file`.
 
 Use `browser_download` for an actual file or image asset; do not substitute a
-screenshot. Browser downloads are stored under `/workspace/downloads/`.
-Report or deliver the saved path when the user needs the file.
+screenshot. Browser downloads are stored under `/workspace/downloads/`, and so
+is a file a click starts (an Export button, a generated key). The result of
+the action that started a download names the saved file, or says why it was
+not saved. The exceptions: Chrome on the user's computer (its downloads land
+there without a word) and a Tab Tender browser (which keeps them on its own
+machine). Report or deliver the saved path
+when the user needs the file.
 
 ## Finding a Site's API
 
@@ -262,7 +281,8 @@ never copy secret values into source.
 
 ## JavaScript and Advanced Commands
 
-`browser_eval` runs in the top frame. Return `JSON.stringify(...)` for
+`browser_eval` runs in the page, or inside the frame selected with
+`browser_frame`. Return `JSON.stringify(...)` for
 structured output when needed. Prefer normal browser tools for interaction;
 evaluation is useful for page-owned data or state that is difficult to access
 semantically.

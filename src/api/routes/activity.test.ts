@@ -1,3 +1,5 @@
+import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
+import '@shared/lib/agent-actor/local-agent-registry'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 
@@ -23,7 +25,7 @@ vi.mock('../middleware/auth', () => ({
     return next()
   },
   AgentRead: () => async (_c: unknown, next: () => Promise<void>) => next(),
-  getAgentId: (c: any) => c.get('agentId'),
+  getResolvedAgent: (c: any) => agentFixture(c.get('agentId')),
 }))
 
 vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: () => true }))
@@ -54,7 +56,7 @@ describe('activity API', () => {
     const response = await createApp().request('http://localhost/api/activity/agents/display-agent')
 
     expect(response.status).toBe(200)
-    expect(mockGetAgentActivityStats).toHaveBeenCalledWith('canonical-agent-id', {
+    expect(mockGetAgentActivityStats).toHaveBeenCalledWith(expect.objectContaining({ slug: 'canonical-agent-id' }), {
       days: 14,
       tzOffsetMinutes: 0,
       isSessionLive: expect.any(Function),
@@ -83,7 +85,7 @@ describe('activity API', () => {
     ['?days=nope', 14],
   ])('normalizes the requested window %s to %i days', async (query, days) => {
     await createApp().request(`http://localhost/api/activity/agents/agent-a${query}`)
-    expect(mockGetAgentActivityStats).toHaveBeenCalledWith('agent-a', expect.objectContaining({ days }))
+    expect(mockGetAgentActivityStats).toHaveBeenCalledWith(expect.objectContaining({ slug: 'agent-a' }), expect.objectContaining({ days }))
   })
 
   it.each([
@@ -94,7 +96,7 @@ describe('activity API', () => {
     ['?tz=abc', 0],
   ])('normalizes the requested tz offset %s to %i minutes', async (query, tzOffsetMinutes) => {
     await createApp().request(`http://localhost/api/activity/agents/agent-a${query}`)
-    expect(mockGetAgentActivityStats).toHaveBeenCalledWith('agent-a', expect.objectContaining({ tzOffsetMinutes }))
+    expect(mockGetAgentActivityStats).toHaveBeenCalledWith(expect.objectContaining({ slug: 'agent-a' }), expect.objectContaining({ tzOffsetMinutes }))
   })
 
   it('scopes global connection stats to the authenticated owner', async () => {

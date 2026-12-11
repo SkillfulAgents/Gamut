@@ -1,5 +1,5 @@
 import { PNG } from 'pngjs/browser'
-import { agentRegistry } from '../agent-actor'
+import { agents } from '../agent-actor'
 import type { FileOps } from '../agent-actor/types'
 import { background } from '../background'
 import { captureException } from '../error-reporting'
@@ -81,7 +81,7 @@ interface Room {
 export class MeetingScreenshotStore {
   private rooms = new Map<string, Room>()
   constructor(
-    private readonly filesFor: (agentSlug: string) => FileOps = agentSlug => agentRegistry.get(agentSlug).files,
+    private readonly filesFor: (agentSlug: string) => FileOps | Promise<FileOps> = async agentSlug => (await agents.require(agentSlug)).files,
     private readonly now: () => number = Date.now,
   ) {}
 
@@ -108,7 +108,7 @@ export class MeetingScreenshotStore {
     try {
       const thumbnail = screenThumbnail(frame.png)
       if (room.thumbnail && !screenChanged(room.thumbnail, thumbnail)) return
-      await this.filesFor(room.agentSlug).putDoc(`${meetingScreenshotsDir(room.sessionId)}${screenshotFileName(frame.at)}`, frame.png)
+      await (await this.filesFor(room.agentSlug)).putDoc(`${meetingScreenshotsDir(room.sessionId)}${screenshotFileName(frame.at)}`, frame.png)
       room.thumbnail = thumbnail
       room.saved++
       room.lastSavedAt = this.now()

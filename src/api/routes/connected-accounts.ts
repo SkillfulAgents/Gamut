@@ -144,6 +144,10 @@ async function nameFinishedGrant(
   return { displayName, reconnectAccountId }
 }
 
+function reconnectedName(saved: string, lookedUp: string, serviceName: string): string {
+  return saved === serviceName ? lookedUp : saved
+}
+
 /**
  * Revoke the remote connection a reconnect replaced, through the provider that
  * issued it. Connection ids are only unique per provider, so after a provider
@@ -286,11 +290,11 @@ connectedAccountsRouter.post('/complete', async (c) => {
       return c.json({ error: `Connection status: ${connection.status}` }, 400)
     }
     const serviceProvider = getProvider(toolkitSlug)
-    const fallbackName = serviceProvider?.displayName || toolkit
+    const fallbackName = connection.displayName || serviceProvider?.displayName || toolkit
 
     const named = await nameFinishedGrant(c, accountProvider, connectionId, toolkitSlug, fallbackName, reconnectAccountId)
     if ('error' in named) return c.json({ error: named.error }, 502)
-    const { displayName } = named
+    let { displayName } = named
     reconnectAccountId = named.reconnectAccountId
 
     const now = new Date()
@@ -305,6 +309,7 @@ connectedAccountsRouter.post('/complete', async (c) => {
           providerName: connectedAccounts.providerName,
           toolkitSlug: connectedAccounts.toolkitSlug,
           userId: connectedAccounts.userId,
+          displayName: connectedAccounts.displayName,
         })
         .from(connectedAccounts)
         .where(eq(connectedAccounts.id, reconnectAccountId))
@@ -317,6 +322,7 @@ connectedAccountsRouter.post('/complete', async (c) => {
       }
 
       // Reconnecting: update existing record to preserve agent mappings and scope policies
+      displayName = reconnectedName(oldRecord.displayName, displayName, fallbackName)
       await db.update(connectedAccounts)
         .set({
           providerConnectionId: connectionId,
@@ -424,13 +430,13 @@ connectedAccountsRouter.get('/callback', async (c) => {
       )
     }
     const serviceProvider = getProvider(toolkitSlug)
-    const fallbackName = serviceProvider?.displayName || toolkit
+    const fallbackName = connection.displayName || serviceProvider?.displayName || toolkit
 
     const named = await nameFinishedGrant(c, accountProvider, connectionId, toolkitSlug, fallbackName, reconnectAccountId)
     if ('error' in named) {
       return c.html(generateCallbackHtml({ success: false, error: named.error }))
     }
-    const { displayName } = named
+    let { displayName } = named
     reconnectAccountId = named.reconnectAccountId
 
     const now = new Date()
@@ -443,6 +449,7 @@ connectedAccountsRouter.get('/callback', async (c) => {
           providerName: connectedAccounts.providerName,
           toolkitSlug: connectedAccounts.toolkitSlug,
           userId: connectedAccounts.userId,
+          displayName: connectedAccounts.displayName,
         })
         .from(connectedAccounts)
         .where(eq(connectedAccounts.id, reconnectAccountId))
@@ -456,6 +463,7 @@ connectedAccountsRouter.get('/callback', async (c) => {
         )
       }
 
+      displayName = reconnectedName(oldRecord.displayName, displayName, fallbackName)
       await db.update(connectedAccounts)
         .set({
           providerConnectionId: connectionId,

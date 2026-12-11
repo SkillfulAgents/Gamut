@@ -9,14 +9,16 @@ import * as path from 'path'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { chromium, type BrowserContext, type Dialog, type Page } from 'playwright-core'
 import { CdpConnection } from './login-cdp'
-import { captureSession, restoreSession, SessionRestoreError, type SessionScope, type SettleTiming } from './browser-session'
+import { captureSession, isSessionStubTarget, restoreSession, SessionRestoreError, type SessionScope, type SettleTiming } from './browser-session'
 import type { SessionBundle } from './browser-session-schema'
 import {
   MAX_INDEXEDDB_DATABASE_MS,
   MAX_INDEXEDDB_VALUE_DEPTH,
   MAX_LOCAL_STORAGE_VALUE_CHARS,
+  READ_ORIGIN_STORAGE_FUNCTION,
   WRITE_ORIGIN_STORAGE_FUNCTION,
 } from './browser-session-script'
+import { devtoolsEndpoint } from './testing/devtools-endpoint'
 
 function findChromium(): string | null {
   const candidates = [
@@ -141,10 +143,7 @@ describe.skipIf(!CHROMIUM)('saved sessions in real Chromium', { timeout: 60_000 
       headless: true,
       args: ['--no-sandbox', '--remote-debugging-port=0'],
     })
-    const portFile = path.join(userDataDir, 'DevToolsActivePort')
-    for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await new Promise((resolve) => setTimeout(resolve, 100))
-    const [debugPort, browserPath] = fs.readFileSync(portFile, 'utf8').trim().split('\n')
-    browserWs = `ws://127.0.0.1:${debugPort}${browserPath}`
+    browserWs = (await devtoolsEndpoint(userDataDir)).ws
     cdp = await CdpConnection.openBrowser(browserWs, { callTimeoutMs: 20_000 })
   }, 60_000)
 
@@ -480,9 +479,44 @@ describe.skipIf(!CHROMIUM)('saved sessions in real Chromium', { timeout: 60_000 
 
   it('keeps its reading tab out of the tab list while it reads, and closes it', async () => {
     await signIn('alice')
+    const pageTargets = async () => (await cdp.send<{ targetInfos: Array<{ type: string; targetId: string }> }>('Target.getTargets'))
+      .targetInfos.filter((target) => target.type === 'page').map((target) => target.targetId).sort()
+    const before = await pageTargets()
     const pagesBefore = context.pages().length
-    await capture()
-    expect(context.pages().length).toBe(pagesBefore)
+    let readingTab = ''
+    let listedWhileReading: string[] = []
+    const watched = new Proxy(cdp, {
+      get(target, property, receiver) {
+        if (property !== 'send') return Reflect.get(target, property, receiver)
+        return async (method: string, params: Record<string, unknown> = {}, sessionId?: string) => {
+          if (method === 'Runtime.callFunctionOn' && params.functionDeclaration === READ_ORIGIN_STORAGE_FUNCTION) {
+            // As a tab listing has it. The headless shell lists the hidden tab as a page, Chrome as "other".
+            listedWhileReading = (await pageTargets()).filter((id) => !isSessionStubTarget(id))
+          }
+          const result = await target.send<{ targetId?: string }>(method, params, sessionId)
+          if (method === 'Target.createTarget') readingTab = result.targetId ?? ''
+          return result
+        }
+      },
+    })
+    // Chrome detaches a tab's sessions as it destroys the tab, on this connection ahead of anything it answers after.
+    const destroyed: string[] = []
+    const stop = cdp.onEvent(({ method, params }) => { if (method === 'Target.detachedFromTarget') destroyed.push(params.targetId) })
+    let closedFirst = false
+    try {
+      await captureSession(watched, scope())
+      closedFirst = destroyed.includes(readingTab)
+    } finally {
+      stop()
+    }
+
+    expect(readingTab).not.toBe('')
+    expect(listedWhileReading).toEqual(before)
+    // Gone before the capture returned, not only asked to close: Chrome answers that first and closes the tab a moment later.
+    expect(closedFirst).toBe(true)
+    expect(await pageTargets()).toEqual(before)
+    // Playwright hears of the close on a connection of its own, so its list may follow a moment later.
+    await expect.poll(() => context.pages().length).toBe(pagesBefore)
   })
 
   it('parks the site\'s other tabs too: an app holding the old account in memory cannot write it back', async () => {

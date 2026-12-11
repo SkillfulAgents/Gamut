@@ -14,6 +14,9 @@ import { markerLabel } from './github-merge'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import type { GithubTrees } from './github-client'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('writer', 'other'))
+
 const client = vi.hoisted(() => ({ githubHead: vi.fn(), githubTree: vi.fn(), githubTarball: vi.fn(), githubBlob: vi.fn(), githubRepo: vi.fn(), githubCommit: vi.fn() }))
 vi.mock('./github-client', () => client)
 vi.mock('@shared/lib/db', () => ({ db: {} }))

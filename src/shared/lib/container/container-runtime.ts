@@ -30,15 +30,15 @@ import { getOrCreateProxyToken } from '@shared/lib/proxy/token-store'
 import { getOrCreateHostToken } from '@shared/lib/container/host-token-store'
 import { getSettings } from '@shared/lib/config/settings'
 import { displayNameFromInstructions } from '@shared/lib/utils/agent-display-name'
-import type { RuntimeSessions } from './agent-sessions-access'
+import type { ContainerSessionOwner, RuntimeSessions } from './agent-sessions-access'
 import type { RuntimeFatalKind } from './runtime-death'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { endComputerUseSessions } from '@shared/lib/computer-use/executor'
 import { captureException, captureMessage } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { resolveTimezoneForAgent } from '@shared/lib/services/timezone-resolver'
-import { firstCopies, listVolumes, remounted } from '@shared/lib/services/mount-service'
-import type { ContainerVolume, NotMountedReason, NotMountedVolume } from '@shared/lib/types/mount'
+import { firstCopies, getMounts, listVolumes, remounted, remountedRows } from '@shared/lib/services/mount-service'
+import type { ContainerVolume, MountedVolume, NotMountedReason, NotMountedVolume } from '@shared/lib/types/mount'
 import { isPlatformComposioActiveFrom } from '@shared/lib/composio/client'
 import { getDefaultAccountProvider } from '@shared/lib/account-providers/provider-factory'
 import { getAgentOfferedProviders } from '@shared/lib/account-providers/service-catalog'
@@ -48,7 +48,8 @@ import { runsInAppSandbox } from '@shared/lib/facts/capabilities'
 import { getServerCapabilities, getServerFacts } from '@shared/lib/facts/server-facts'
 import { buildConnectedAccountsProjection, listAgentMcpConnections } from './connection-runtime-projections'
 import { recoverFromUnexpectedDeath } from './runtime-recovery'
-import { prepareVolumeStop } from './volume-stop'
+import { prepareVolumeStop, syncVolumes } from './volume-stop'
+import { requestWasNotDispatched } from './message-dispatch-error'
 
 /**
  * Max age (in ms) of a cached 'running' status before ensureRunning re-verifies
@@ -85,6 +86,7 @@ export interface RuntimeHost {
 
 /** What a runtime needs from its agent, which the agent's actor holds. */
 export interface RuntimeAgent {
+  readonly sessionOwner?: ContainerSessionOwner
   /** The agent's live sessions, as the runtime marks and recovers them. */
   readonly sessions: RuntimeSessions
   /**
@@ -104,6 +106,11 @@ export interface RuntimeAgent {
 
 const healthVolumesSchema = z.object({ status: z.literal('ok'), volumes: z.array(z.string()) })
 
+// What rclone is started with. A change to the name shown, a note or a source label needs no new mount.
+function mountShape({ volumeName: _name, sourceLabel: _source, agentNote: _note, ...mount }: ContainerVolume): string {
+  return JSON.stringify(mount)
+}
+
 function notMountedAll(volumes: ContainerVolume[], reason: NotMountedReason): NotMountedVolume[] {
   return volumes.map(({ name }) => ({ name, reason }))
 }
@@ -116,7 +123,16 @@ async function readUnmounted(client: ContainerClient, volumes: ContainerVolume[]
 }
 
 export class ContainerRuntime {
+  /** The drives last sent to the container, at its start or a sync: a later list is compared with it to spot a remount. */
+  private sentVolumes: ContainerVolume[] = []
+  /** False only when the container holds no drive: its start sent none and no sync has posted one since. */
   private volumesPresent: boolean | undefined
+  /** The attachments at the last sync, so one gone since (a global drive an own attachment replaced) still has its record reset. */
+  private syncedRows: MountedVolume[] = []
+  /** Attachments a change is about to remove, left out of every sync until it has run. */
+  private readonly releasing = new Set<string>()
+  private driveSync: Promise<void> | null = null
+  private driveSyncOwed = false
   private client: ContainerClient | null = null
   /** The runner `client` was built for. */
   private clientRunner: ContainerRunner | null = null
@@ -160,7 +176,7 @@ export class ContainerRuntime {
    * every running runtime when a platform token changes; a stop or the next start clears it.
    */
   private stale = false
-  /** The start that has read this agent's drives. A drive change after it needs a restart. */
+  /** The start that has read this agent's drives. A drive change after it reaches the agent through a drive sync. */
   private drivesReadIn: number | null = null
 
   constructor(
@@ -222,6 +238,7 @@ export class ContainerRuntime {
   private clientConfig(): ContainerConfig {
     return {
       agentId: this.slug,
+      sessionOwner: this.agent.sessionOwner,
       onConnectionError: () => {
         if (this.disposed) return
         if (this.stopping) return
@@ -414,6 +431,11 @@ export class ContainerRuntime {
     } else {
       this.stale = false
       this.missingDrives = []
+      this.sentVolumes = []
+      this.volumesPresent = undefined
+      this.syncedRows = []
+      // A release a change never restored ends with the container it was for, however it stopped.
+      this.releasing.clear()
       this.agent.containerWatch.stopHealth()
     }
   }
@@ -426,9 +448,95 @@ export class ContainerRuntime {
     return this.stale
   }
 
-  /** Running, or starting past its drive read: either way a drive change reaches it only through a restart. */
+  /** Running, or starting past its drive read: either way a drive change reaches it through a drive sync. */
   holdsDrives(): boolean {
     return this.cached?.status === 'running' || (this.starting !== null && this.drivesReadIn === this.lifecycle)
+  }
+
+  /**
+   * Brings the container's drives in line with the agent's, with no restart. A start
+   * past its drive read syncs once it runs; one before it reads the drives itself.
+   * One sync runs at a time, the latest list wins, and a stop or a later start ends it.
+   * `release` names attachments a change is about to remove: every sync leaves them out
+   * until the change's caller `restore`s them, so the drive can upload before it goes.
+   */
+  syncDrives(change: { release?: string[]; restore?: string[] } = {}): Promise<void> {
+    for (const id of change.release ?? []) this.releasing.add(id)
+    for (const id of change.restore ?? []) this.releasing.delete(id)
+    if (!this.holdsDrives()) return Promise.resolve()
+    this.driveSyncOwed = true
+    return this.driveSync ??= (async () => {
+      try {
+        await this.starting?.catch(() => {})
+        while (this.driveSyncOwed && this.cached?.status === 'running' && !this.stopping && !this.disposed) {
+          this.driveSyncOwed = false
+          await this.syncDrivesOnce(this.lifecycle)
+        }
+      } finally {
+        this.driveSync = null
+      }
+    })()
+  }
+
+  private async syncDrivesOnce(lifecycle: number): Promise<void> {
+    const slug = this.slug
+    const listed = await listVolumes(slug)
+    const rows = await getMounts(slug)
+    const client = await this.getClient()
+    if (lifecycle !== this.lifecycle) return
+    const volumes = listed.volumes.filter((v) => !this.releasing.has(v.volumeId))
+    if (client.volumeRunFlags() === null) {
+      this.missingDrives = [...listed.notMounted, ...notMountedAll(volumes, 'not supported here')]
+      globalFeed.publish({ type: 'agent_updated', agentSlug: slug })
+      return
+    }
+    // A drive still attached whose source is unwell stays as it is mounted.
+    const leave = rows.map((row) => row.id).filter((id) => !this.releasing.has(id) && !volumes.some((v) => v.volumeId === id))
+    const sent = new Map(this.sentVolumes.map((v) => [v.volumeId, v]))
+    const replaced = volumes.filter((v) => sent.has(v.volumeId) && mountShape(sent.get(v.volumeId)!) !== mountShape(v))
+    const leaving = replaced.length > 0 || this.sentVolumes.some((v) => !volumes.some((w) => w.volumeId === v.volumeId) && !leave.includes(v.volumeId))
+    const staying = volumes.filter((v) => !replaced.includes(v)).map((v) => v.volumeId)
+    // Drives leaving come out in a post that mounts nothing: a removal's drain and a mount's wait do not both fit one post.
+    // A replaced drive's per-mount state then resets between its old mount and its new one, and sessions hear of it once, after the full list.
+    if (leaving && volumes.length > 0 && !await this.postDrives(client, rows, [], [...leave, ...staying], lifecycle, replaced.length > 0)) return
+    const mounted = await this.postDrives(client, rows, volumes, leave, lifecycle)
+    if (!mounted) return
+    this.sentVolumes = [...volumes, ...this.sentVolumes.filter((v) => leave.includes(v.volumeId))]
+    this.missingDrives = [...listed.notMounted, ...notMountedAll(volumes.filter((v) => !mounted.includes(v.volumeId)), 'failed in the agent')]
+    globalFeed.publish({ type: 'agent_updated', agentSlug: slug })
+    this.readAfterFirstCopy(listed.notMounted)
+  }
+
+  /** A drive still making its first copy is read again once the copy lands, which mounts it. */
+  private readAfterFirstCopy(notMounted: NotMountedVolume[]): void {
+    const slug = this.slug
+    // A retry of a failed first copy still reports the old failure, so any preparing reason counts.
+    if (notMounted.some((volume) => volume.reason.startsWith('preparing'))) background(firstCopies(slug).then(() => listVolumes(slug)), { name: 'container-runtime.read-after-first-copy' })
+  }
+
+  /** The ids mounted after the container took the list, or null when it could not: the agent is then marked for a restart. */
+  private async postDrives(client: ContainerClient, rows: MountedVolume[], volumes: ContainerVolume[], leave: string[], lifecycle: number, quiet = false): Promise<string[] | null> {
+    if (volumes.length > 0) this.volumesPresent = true
+    for (let attempt = 1; ; attempt++) {
+      if (lifecycle !== this.lifecycle) return null
+      try {
+        const mounted = await syncVolumes(client, this.slug, volumes, leave, quiet)
+        if (lifecycle !== this.lifecycle) return null
+        // A drive the reply does not list has no mount: its record is reset, so no later mount reads or keeps an old one's.
+        const seen = new Map([...this.syncedRows, ...rows].map((row) => [row.id, row]))
+        remountedRows(this.slug, [...seen.values()].filter((row) => !mounted.includes(row.id)))
+        this.syncedRows = rows
+        return mounted
+      } catch (error) {
+        if (lifecycle !== this.lifecycle) return null
+        // Only a request that never reached the container is asked again: an answer would be the same, and one cut off or timed out may still be mounting.
+        if (attempt < 2 && requestWasNotDispatched(error)) continue
+        console.warn(`[ContainerRuntime] Could not change ${this.slug}'s drives live; it needs a restart:`, error)
+        this.markStale()
+        globalFeed.publish({ type: 'agent_updated', agentSlug: this.slug })
+        return null
+      }
+    }
   }
 
   /**
@@ -521,15 +629,6 @@ export class ContainerRuntime {
         this.host.afterForceStop(slug)
       }
     }
-  }
-
-  /**
-   * Restart the container by stopping and re-starting it.
-   * Volume attachments are re-loaded from SQLite on start.
-   */
-  async restartContainer(): Promise<ContainerClient> {
-    await this.stopContainer()
-    return this.ensureRunning()
   }
 
   /**
@@ -629,7 +728,7 @@ export class ContainerRuntime {
     return this.missingDrives
   }
 
-  /** A health read of a drive. True when it changed the reason of a drive this start went without. One fine now mounts at the next start. */
+  /** A health read of a drive. True when it changed the reason of a drive this start went without. One fine now mounts at once. */
   noteDriveHealth(driveId: string, reason: NotMountedReason | null): boolean {
     const now = reason ?? 'ready after a restart'
     let changed = false
@@ -638,7 +737,7 @@ export class ContainerRuntime {
       changed = true
       return { ...drive, reason: now }
     })
-    if (changed && reason === null) this.markStale()
+    if (changed && reason === null) background(this.syncDrives(), { name: 'container-runtime.sync-drives' })
     return changed
   }
 
@@ -863,9 +962,11 @@ export class ContainerRuntime {
     // A runtime replaced meanwhile (a runner change) no longer owns the banner.
     if (alreadyRunning || this.disposed) {
       this.missingDrives = []
+      this.sentVolumes = []
       return client
     }
-    await remounted(slug)
+    this.syncedRows = await remounted(slug)
+    this.sentVolumes = volumesDropped ? [] : volumes
     this.volumesPresent = !volumesDropped && volumes.length > 0
     let failed: NotMountedVolume[] = []
     if (volumesDropped) {
@@ -886,8 +987,7 @@ export class ContainerRuntime {
       console.warn(`[ContainerRuntime] ${this.missingDrives.length} volume(s) not mounted for ${slug}:`, this.missingDrives.map((v) => `${v.name} (${v.reason})`))
       globalFeed.publish({ type: 'agent_updated', agentSlug: slug })
     }
-    // A retry of a failed first copy still reports the old failure, so any preparing reason counts.
-    if (notMounted.some((volume) => volume.reason.startsWith('preparing'))) background(firstCopies(slug).then(() => listVolumes(slug)), { name: 'container-runtime.read-after-first-copy' })
+    this.readAfterFirstCopy(notMounted)
 
     return client
   }

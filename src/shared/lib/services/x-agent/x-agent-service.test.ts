@@ -1,4 +1,5 @@
 // @libsql-must-pass
+import { agents } from '@shared/lib/agent-actor'
 /**
  * The x-agent service seen from its callers: the per-call sync wait, and the
  * user caller's authorization (its own agent_acl role, no policy, no review).
@@ -44,6 +45,8 @@ const { mockEvaluatePolicy, mockRequestXAgent } = vi.hoisted(() => ({
 }))
 vi.mock('@shared/lib/services/x-agent-policy-service', () => ({
   evaluate: (...args: unknown[]) => mockEvaluatePolicy(...args),
+  // As a row naming the target: these tests are not about the owners' role on it.
+  evaluateWithScope: async (...args: unknown[]) => ({ decision: await mockEvaluatePolicy(...args), scope: 'agent' }),
 }))
 
 vi.mock('@shared/lib/services/agent-service', () => ({
@@ -88,6 +91,11 @@ const fakeActor = {
     readSized: vi.fn(async () => ({ size: 4, stream: new Blob(['data']).stream() })),
   },
   live: async () => ({ activeSessionIds: [] as string[] }),
+  listing: async () => ({
+    live: { activeSessionIds: [], awaitingSessionIds: [], pendingReviews: [] },
+    sessions: { sessionIds: [], sessionCount: 0, lastActivityAt: null, metadata: {} },
+    artifacts: { dashboards: [], widgets: [] },
+  }),
   inputs: { reviews: { requestXAgent: (...args: unknown[]) => mockRequestXAgent(...args) } },
   sessions: {
     isKnown: vi.fn(async () => true),
@@ -109,14 +117,16 @@ const fakeActor = {
 }
 
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentCatalog: {
-    resolveRecord: async (slug: string) => ([TARGET, OTHER, CALLER_AGENT].includes(slug) ? { slug, name: slug } : null),
+  agents: {
+    resolveRecord: async (slug: string) => ([TARGET, OTHER, CALLER_AGENT].includes(slug) ? { ...fakeActor, slug, name: slug } : null),
+    resolveMany: async (ids: string[]) => new Map(ids.map((slug) => [slug, [TARGET, OTHER, CALLER_AGENT].includes(slug) ? { ...fakeActor, slug, name: slug } : null])),
+    require: () => fakeActor,
+    getMany: async (slugs: string[]) => slugs.filter((slug) => [TARGET, OTHER, CALLER_AGENT].includes(slug)).map((slug) => ({ ...fakeActor, slug, name: slug })),
   },
-  agentRegistry: { get: () => fakeActor },
 }))
 
 import { userXAgentCaller, agentXAgentCaller, type XAgentCaller } from './caller'
-import { getTargetSessions, getTargetTranscript, listVisibleAgents, openDeliveredFile } from './operations'
+import { getTargetSessions, getTargetTranscript, listVisibleAgents, openDeliveredFile, toListedAgent } from './operations'
 import { invokeAgent } from './invoke'
 import { effectiveSyncWaitMs, readLastAssistantMessage, readLastAssistantReply } from './sync-wait'
 
@@ -482,7 +492,7 @@ describe('the last assistant reply after a boundary', () => {
   it('reads up to the given attempts at the given interval while the boundary is still last, then gives up', async () => {
     findLastEntry.mockImplementation(async () => assistant('old', 'previous answer'))
     const started = Date.now()
-    expect(await readLastAssistantReply(TARGET, SESSION_ID, { boundaryUuid: 'old', attempts: 3, intervalMs: 20 })).toBeNull()
+    expect(await readLastAssistantReply(await agents.require(TARGET), SESSION_ID, { boundaryUuid: 'old', attempts: 3, intervalMs: 20 })).toBeNull()
     expect(findLastEntry).toHaveBeenCalledTimes(3)
     expect(Date.now() - started).toBeGreaterThanOrEqual(35)
   })
@@ -491,14 +501,37 @@ describe('the last assistant reply after a boundary', () => {
     findLastEntry
       .mockImplementationOnce(async () => assistant('old', 'previous answer'))
       .mockImplementationOnce(async () => assistant('new', [{ type: 'text', text: 'Overloaded' }, { type: 'tool_use', name: 'Read', id: 't', input: {} }], { isApiErrorMessage: true }))
-    expect(await readLastAssistantReply(TARGET, SESSION_ID, { boundaryUuid: 'old', attempts: 3, intervalMs: 5 })).toEqual({
+    expect(await readLastAssistantReply(await agents.require(TARGET), SESSION_ID, { boundaryUuid: 'old', attempts: 3, intervalMs: 5 })).toEqual({
       uuid: 'new', role: 'assistant', content: 'Overloaded\n[tool_use: Read]', spoken: 'Overloaded', toolName: 'Read', isApiErrorMessage: true,
     })
   })
 
   it('counts a system entry as the reply unless told not to, as the x-agent read always has', async () => {
     findLastEntry.mockImplementation(async () => ({ type: 'system', uuid: 'sys', subtype: 'compact_boundary' }))
-    expect(await readLastAssistantMessage(TARGET, SESSION_ID)).toEqual({ role: 'system', content: '[context compacted]' })
-    expect(await readLastAssistantReply(TARGET, SESSION_ID, { attempts: 1, includeSystem: false })).toBeNull()
+    expect(await readLastAssistantMessage(await agents.require(TARGET), SESSION_ID)).toEqual({ role: 'system', content: '[context compacted]' })
+    expect(await readLastAssistantReply(await agents.require(TARGET), SESSION_ID, { attempts: 1, includeSystem: false })).toBeNull()
+  })
+})
+
+describe('toListedAgent', () => {
+  it('caps the roster at 25 with people first, counts automated sessions, and treats a pending review as needing input', () => {
+    const people = Array.from({ length: 26 }, (_, i) => ({ id: `u${i}`, name: `Person ${i}`, email: `p${i}@test`, image: null, avatarColor: 'tonal-blue' as const, role: 'user' as const, ...(i === 0 && { invited: true as const }) }))
+    const agent = toListedAgent(
+      { slug: TARGET, name: 'Target', avatar: { color: 'tonal-red', shape: 'squircle' }, createdAt: new Date(0), placement: { runtime: 'local', workspaceHandle: null } },
+      {
+        live: { container: { status: 'stopped', port: null, healthWarnings: [], missingDrives: [], stale: false, idleSince: null }, activeSessionIds: [], awaitingSessionIds: [], openRequests: [], pendingReviews: [{ id: 'r1', displayText: 'GET /x' }] },
+        sessions: { sessionIds: ['s1', 's2'], sessionCount: 2, lastActivityAt: new Date(5), metadata: { s2: { isScheduledExecution: true } } },
+        artifacts: { dashboards: [{ slug: 'pipeline', name: '', description: '', status: 'stopped', port: 0 }], widgets: [] },
+        refreshingWidgets: [],
+      },
+      people,
+      [{ slug: OTHER, name: 'Other', avatar: { color: 'tonal-red', shape: 'squircle' }, role: 'user', readDecision: 'allow' }],
+      ['gmail'],
+    )
+    expect(agent.members).toHaveLength(25)
+    expect(agent.members.every((m) => m.kind === 'person')).toBe(true)
+    expect(agent.members[0]).toEqual({ name: 'Person 0', role: 'user', invited: true, kind: 'person' })
+    expect(agent).toMatchObject({ memberCount: 27, needsInput: true, running: false, sessionCount: 2, automatedSessionCount: 1, dashboards: ['pipeline'] })
+    expect(JSON.stringify(agent)).not.toContain('@test')
   })
 })

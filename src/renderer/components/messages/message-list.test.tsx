@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, act, waitFor } from '@testing-library/react'
+import { screen, fireEvent, act, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { buildConnectionReplacementMessage } from '@shared/lib/utils/connection-replacement-message'
 import { buildSignInMethodRequestMessage } from '@shared/lib/utils/sign-in-method-request'
@@ -47,6 +47,7 @@ vi.mock('@renderer/hooks/use-messages', () => ({
   useDeleteMessage: () => ({ mutate: mockDeleteMessage }),
   useDeleteToolCall: () => ({ mutate: mockDeleteToolCall }),
   useCancelQueuedMessage: () => ({ mutateAsync: mockCancelQueued }),
+  useSendMessage: () => ({ mutate: vi.fn(), isPending: false }),
   // Real class so `error instanceof TranscriptNotFoundError` works in the component.
   TranscriptNotFoundError: class TranscriptNotFoundError extends Error {
     constructor() {
@@ -65,7 +66,7 @@ const mockStreamState = {
   isCompacting: false,
   activeSubagents: [] as any[],
   completedSubagents: null as Set<string> | null,
-  typingUser: null as { id: string; name?: string } | null,
+  typingUsers: [] as Array<{ id: string; name?: string }>,
   peerUserMessages: [] as Array<{ uuid: string; receivedAt: number; content: string; sender?: { id: string; name?: string; email?: string }; queued?: boolean; integration?: IntegrationMessageDisplay }>,
   discardedCommandUuids: [] as string[],
   thinkingBlocks: [] as Array<{ id: number; persistedId?: string; text: string; startedAt: number; endedAt: number | null }>,
@@ -97,6 +98,7 @@ vi.mock('@renderer/hooks/use-platform-auth', () => ({
 
 // Mock useUser — default no user, override per test
 let mockCurrentUser: { id: string; name: string; email: string } | null = null
+let mockCanUseAgent = true
 vi.mock('@renderer/context/user-context', () => ({
   useUser: () => ({
     user: mockCurrentUser,
@@ -107,7 +109,7 @@ vi.mock('@renderer/context/user-context', () => ({
     mustChangePassword: false,
     rolesReady: true,
     canAccessAgent: () => true,
-    canUseAgent: () => true,
+    canUseAgent: () => mockCanUseAgent,
     canAdminAgent: () => false,
     agentRole: () => null,
     agentMemberCount: () => 0,
@@ -184,6 +186,7 @@ describe('MessageList', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockFetchOlder.mockReset()
+    mockFetchOlder.mockResolvedValue(true)
     mockMessagesData.data = undefined
     mockMessagesData.isLoading = false
     mockMessagesData.error = null
@@ -191,6 +194,7 @@ describe('MessageList', () => {
     mockMessagesData.isFetchingOlder = false
     mockIsOnline = true
     mockCurrentUser = null
+    mockCanUseAgent = true
     mockCancelResult = { cancelled: true }
     Object.assign(mockStreamState, {
       isActive: false,
@@ -200,7 +204,7 @@ describe('MessageList', () => {
       isCompacting: false,
       activeSubagents: [],
       completedSubagents: null,
-      typingUser: null,
+      typingUsers: [],
       peerUserMessages: [],
       discardedCommandUuids: [],
       thinkingBlocks: [],
@@ -254,6 +258,24 @@ describe('MessageList', () => {
     expect(mockToolRenders).not.toContain('Bash')
   })
 
+  it('shows an html form\'s Send bar only where the person can send: not a viewer, not behind a request card, not a read-only mirror', () => {
+    mockMessagesData.data = [createAssistantMessage({ content: { text: '```html\n<form><input name=a></form>\n```' } })]
+    const barShown = (props: Partial<React.ComponentProps<typeof MessageList>>) => {
+      const view = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" {...props} />)
+      const frame = screen.getByTitle('HTML preview') as HTMLIFrameElement
+      fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, data: { type: 'superagent:html-block-forms', count: 1 } }))
+      const shown = screen.queryByTestId('html-form-bar') !== null
+      view.unmount()
+      return shown
+    }
+    expect(barShown({})).toBe(true)
+    mockCanUseAgent = false
+    expect(barShown({})).toBe(false)
+    mockCanUseAgent = true
+    expect(barShown({ pendingRequestCount: 1 })).toBe(false)
+    expect(barShown({ readOnly: true })).toBe(false)
+  })
+
   it('renders messages', () => {
     mockMessagesData.data = [
       createUserMessage({ content: { text: 'Hi' } }),
@@ -265,6 +287,30 @@ describe('MessageList', () => {
     )
     expect(screen.getByText('Hi')).toBeInTheDocument()
     expect(screen.getByText('Hello!')).toBeInTheDocument()
+  })
+
+  it('shows outbound reports beside the completed conversation, with the time each was sent', () => {
+    const originalTurn = [
+      createUserMessage({ content: { text: 'Check the report' } }),
+      createAssistantMessage({ content: { text: 'Checking' } }),
+      createAssistantMessage({ content: { text: 'Review complete' } }),
+    ]
+    mockMessagesData.data = originalTurn
+    const { rerender } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+    const sentAt = new Date('2026-12-07T14:30:50.814Z')
+    mockMessagesData.data = [
+      ...originalTurn,
+      createUserMessage({ content: { text: '[SYSTEM] Internal bookkeeping' } }),
+      { type: 'outbound_chat_message', id: 'digest', content: { text: '**Weekly digest**\nAll clear.' }, createdAt: sentAt },
+    ]
+    rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+    const sent = screen.getByText('Sent to chat').closest('[data-message-id="digest"]')
+    expect(sent).toHaveTextContent('Weekly digest')
+    expect(sent).toHaveTextContent('All clear.')
+    expect(sent?.querySelector('time')).toHaveAttribute('datetime', sentAt.toISOString())
+    expect(screen.getByText('Review complete')).toBeVisible()
+    expect(screen.queryByText(/Internal bookkeeping/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Checking')).not.toBeInTheDocument()
   })
 
   it.each(['connected-accounts', 'remote-mcps'] as const)('replaces the adjacent interrupt badge with a %s notice when it arrives', (kind) => {
@@ -542,6 +588,93 @@ describe('MessageList', () => {
     expect(screen.queryByTestId('turn-summary')).not.toBeInTheDocument()
     expect(screen.getByText('Response')).toBeInTheDocument()
     expect(screen.getByText('Second response')).toBeInTheDocument()
+  })
+
+  it('folds a turn whose start is in unloaded older history, then shows its full row once the start loads', () => {
+    const cutTurn = [
+      createAssistantMessage({
+        content: { text: 'Checking the branch.' },
+        createdAt: new Date('2025-01-01T00:00:10Z'),
+        toolCalls: [createToolCall({ name: 'Bash' })],
+        usage: { inputTokens: 100, outputTokens: 20, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 },
+      }),
+      createAssistantMessage({
+        content: { text: 'Both PRs are ready.' },
+        createdAt: new Date('2025-01-01T00:00:30Z'),
+        toolCalls: [createToolCall({ name: 'Read' })],
+      }),
+      createUserMessage({
+        content: { text: 'Next question' },
+        createdAt: new Date('2025-01-01T00:01:00Z'),
+      }),
+      createAssistantMessage({
+        content: { text: 'Answer.' },
+        createdAt: new Date('2025-01-01T00:01:10Z'),
+      }),
+    ]
+    mockMessagesData.hasOlder = true
+    mockMessagesData.data = cutTurn
+    const { rerender } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+
+    expect(screen.getByText('Both PRs are ready.')).toBeInTheDocument()
+    expect(screen.queryByText('Checking the branch.')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('tool-call-Bash')).not.toBeInTheDocument()
+    expect(screen.getByText('Worked for 20s+')).toBeInTheDocument()
+    expect(screen.getByText('2+ tool calls')).toBeInTheDocument()
+    expect(screen.getByText('120+ tokens')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('turn-summary'))
+    expect(
+      screen.getByTestId('turn-summary').compareDocumentPosition(screen.getByTestId('tool-call-Bash')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+
+    mockMessagesData.data = [
+      createUserMessage({
+        content: { text: 'Build it' },
+        createdAt: new Date('2025-01-01T00:00:00Z'),
+      }),
+      ...cutTurn,
+    ]
+    rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+
+    expect(screen.getByText('Worked for 30s')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['a single message', [], '1+ tool calls'],
+    ['the sign-in form\'s request', [createUserMessage({
+      content: { text: buildSignInMethodRequestMessage({ username: 'octocat', site: 'github.com', from: 'card' }) },
+    })], '1+ tool calls'],
+    ['a queued message', [createUserMessage({ content: { text: 'Also check CI' }, queued: true })], '1 tool call'],
+  ])('folds a page-cut turn that starts with %s', (_, head, count) => {
+    mockMessagesData.hasOlder = true
+    mockMessagesData.data = [
+      ...head,
+      createAssistantMessage({
+        content: { text: 'Both PRs are ready.' },
+        toolCalls: [createToolCall({ name: 'Bash' })],
+      }),
+    ]
+    renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+
+    expect(screen.getByText('Both PRs are ready.')).toBeInTheDocument()
+    expect(screen.queryByTestId('tool-call-Bash')).not.toBeInTheDocument()
+    expect(screen.getByText(count)).toBeInTheDocument()
+  })
+
+  it('leaves leading work open when there is no older history to hold its start', () => {
+    mockMessagesData.data = [
+      createAssistantMessage({
+        content: { text: 'Checking the branch.' },
+        toolCalls: [createToolCall({ name: 'Bash' })],
+      }),
+      createAssistantMessage({ content: { text: 'Both PRs are ready.' } }),
+    ]
+    renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+
+    expect(screen.getByTestId('tool-call-Bash')).toBeInTheDocument()
+    expect(screen.queryByTestId('turn-summary')).not.toBeInTheDocument()
   })
 
   it('collapses completed turn work and keeps the final text visible', () => {
@@ -1295,6 +1428,36 @@ describe('MessageList', () => {
     expect(onAppeared).not.toHaveBeenCalledWith('uuid-2')
   })
 
+  it('materializes every queued send the runtime merged into one turn', () => {
+    const onAppeared = vi.fn()
+    const sentAt = Date.now()
+
+    mockMessagesData.data = [
+      createUserMessage({
+        id: 'uuid-2',
+        content: { text: 'Try a size gate\nI mean a count gate' },
+        mergedSendUuids: ['uuid-1'],
+      }),
+    ]
+    mockStreamState.isActive = true
+
+    renderWithProviders(
+      <MessageList
+        sessionId="s-1"
+        agentSlug="agent-1"
+        pendingUserMessages={[
+          { localId: 'uuid-1', uuid: 'uuid-1', text: 'Try a size gate', sentAt, queued: true },
+          { localId: 'uuid-2', uuid: 'uuid-2', text: 'I mean a count gate', sentAt, queued: true },
+        ]}
+        onPendingMessageAppeared={onAppeared}
+      />
+    )
+
+    expect(onAppeared).toHaveBeenCalledWith('uuid-1')
+    expect(onAppeared).toHaveBeenCalledWith('uuid-2')
+    expect(screen.queryByTestId('queued-user-message')).not.toBeInTheDocument()
+  })
+
   it('does not text-fallback for non-queued pendings that already have their server uuid', () => {
     // A turn-starting send persists under its server-assigned uuid, so an
     // identical-text OLD message must never clear it (wrong-copy match).
@@ -1725,7 +1888,7 @@ describe('MessageList', () => {
     mockCurrentUser = { id: 'me', name: 'Me', email: 'me@test.com' }
     mockMessagesData.data = []
     Object.assign(mockStreamState, {
-      typingUser: { id: 'other-user', name: 'Alice Baker' },
+      typingUsers: [{ id: 'other-user', name: 'Alice Baker' }],
       peerUserMessages: [
         { uuid: 'own-echo', receivedAt: Date.now(), content: 'my own message', sender: { id: 'me', name: 'Me' } },
       ],
@@ -1736,7 +1899,7 @@ describe('MessageList', () => {
     // Own echo is pruned from stream state without waiting for a persisted match
     expect(mockRemovePeerUserMessage).toHaveBeenCalledWith('s-1', 'own-echo')
     // And it must not suppress other peers' typing indicator
-    expect(screen.getByText('...')).toBeInTheDocument()
+    expect(screen.getByTestId('typing-indicator')).toBeInTheDocument()
   })
 
   // ---- isStreamingMessagePersisted edge cases ----
@@ -2682,48 +2845,79 @@ describe('MessageList', () => {
   })
 
   describe('typing indicator (SSE)', () => {
-    it('renders typing indicator with initials and speech bubble', () => {
+    const alice = { id: 'other-user', name: 'Alice Baker' }
+    const bo = { id: 'third-user', name: 'Bo Chen' }
+    const typingFaces = () => within(screen.getByTestId('typing-indicator'))
+      .getAllByRole('img', { hidden: true }).map((face) => face.getAttribute('aria-label'))
+
+    it('renders the typing bubble with the typist\'s initials', () => {
       mockMessagesData.data = []
-      Object.assign(mockStreamState, {
-        typingUser: { id: 'other-user', name: 'Alice Baker' },
-      })
+      Object.assign(mockStreamState, { typingUsers: [alice] })
 
       renderWithProviders(
         <MessageList sessionId="s-1" agentSlug="agent-1" />
       )
 
-      expect(screen.getByText('AB')).toBeInTheDocument()
-      expect(screen.getByText('...')).toBeInTheDocument()
+      expect(within(screen.getByTestId('typing-indicator')).getByText('AB')).toBeInTheDocument()
     })
 
     it('does not render typing indicator when no one is typing', () => {
       mockMessagesData.data = []
-      Object.assign(mockStreamState, { typingUser: null })
+      Object.assign(mockStreamState, { typingUsers: [] })
 
       renderWithProviders(
         <MessageList sessionId="s-1" agentSlug="agent-1" />
       )
 
-      expect(screen.queryByText('...')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('typing-indicator')).not.toBeInTheDocument()
     })
 
-    it('hides typing indicator when peer message arrives', () => {
+    it('never draws the reader, and the reader\'s own typing hides nobody', () => {
+      mockCurrentUser = { id: 'me', name: 'Me', email: 'me@test.com' }
+      mockMessagesData.data = []
+      Object.assign(mockStreamState, { typingUsers: [{ id: 'me', name: 'Me' }] })
+
+      const { rerender } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+      expect(screen.queryByTestId('typing-indicator')).not.toBeInTheDocument()
+      expect(screen.getByTestId('typing-announcement')).toBeEmptyDOMElement()
+
+      // The reader's entry came last, as it does when they type after Alice and Bo.
+      Object.assign(mockStreamState, { typingUsers: [alice, bo, { id: 'me', name: 'Me' }] })
+      rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+      expect(typingFaces()).toEqual(['Alice Baker', 'Bo Chen'])
+    })
+
+    it('keeps the bubble while another person\'s message is on its way into the transcript', () => {
       mockMessagesData.data = []
       Object.assign(mockStreamState, {
-        typingUser: { id: 'other-user', name: 'Alice Baker' },
-        peerUserMessages: [{ uuid: 'peer-1', receivedAt: Date.now(), content: 'Done typing', sender: { id: 'other-user', name: 'Alice Baker' } }],
+        // Alice sent, so the stream took her out of the list; Bo is still typing.
+        typingUsers: [bo],
+        peerUserMessages: [{ uuid: 'peer-1', receivedAt: Date.now(), content: 'Done typing', sender: alice }],
       })
 
       renderWithProviders(
         <MessageList sessionId="s-1" agentSlug="agent-1" />
       )
 
-      // Peer message shown, typing indicator hidden
       expect(screen.getByText('Done typing')).toBeInTheDocument()
-      // The "..." from typing indicator should not be present
-      // (the "AB" initials will appear on the peer message avatar instead)
-      const dots = screen.queryAllByText('...')
-      expect(dots).toHaveLength(0)
+      expect(typingFaces()).toEqual(['Bo Chen'])
+    })
+
+    it('says who is typing in a status line outside the message log', () => {
+      mockMessagesData.data = []
+      Object.assign(mockStreamState, { typingUsers: [alice, bo] })
+
+      renderWithProviders(
+        <MessageList sessionId="s-1" agentSlug="agent-1" />
+      )
+
+      const status = screen.getByTestId('typing-announcement')
+      expect(status).toHaveAttribute('role', 'status')
+      expect(status).toHaveTextContent('Alice Baker and Bo Chen are typing')
+      expect(status.closest('[role="log"]')).toBeNull()
+      // The bubble is in the log, where the message will land, and silent there.
+      expect(screen.getByTestId('typing-indicator').closest('[role="log"]')).not.toBeNull()
+      expect(screen.getByTestId('typing-indicator')).toHaveAttribute('aria-hidden', 'true')
     })
   })
 
@@ -2899,12 +3093,120 @@ describe('MessageList', () => {
       expect(mockFetchOlder).toHaveBeenCalledOnce()
     })
 
+    // Heights on the prototype so the list has them from its first layout effect.
+    const withListHeight = async (heights: { scrollHeight: () => number; clientHeight: number }, run: () => void | Promise<void>) => {
+      const proto = HTMLElement.prototype
+      const saved = { ch: Object.getOwnPropertyDescriptor(proto, 'clientHeight'), sh: Object.getOwnPropertyDescriptor(proto, 'scrollHeight') }
+      const isList = (el: HTMLElement) => el.dataset?.testid === 'message-list'
+      Object.defineProperty(proto, 'clientHeight', { configurable: true, get(this: HTMLElement) { return isList(this) ? heights.clientHeight : 0 } })
+      Object.defineProperty(proto, 'scrollHeight', { configurable: true, get(this: HTMLElement) { return isList(this) ? heights.scrollHeight() : 0 } })
+      try {
+        await run()
+      } finally {
+        for (const [k, d] of [['clientHeight', saved.ch], ['scrollHeight', saved.sh]] as const) {
+          if (d) Object.defineProperty(proto, k, d); else delete (proto as unknown as Record<string, unknown>)[k]
+        }
+      }
+    }
+
+    const stubResizeObserver = () => {
+      const resized: ResizeObserverCallback[] = []
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(callback: ResizeObserverCallback) { resized.push(callback) }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      })
+      return resized
+    }
+
+    it('keeps fetching while a short page stays short', async () => {
+      mockMessagesData.data = manyMessages(3)
+      mockMessagesData.hasOlder = true
+      await withListHeight({ scrollHeight: () => 500, clientHeight: 500 }, async () => {
+        const { rerender } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+        await act(async () => {})
+        expect(mockFetchOlder).toHaveBeenCalledOnce()
+        mockMessagesData.isFetchingOlder = true
+        rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+        mockMessagesData.isFetchingOlder = false
+        mockMessagesData.data = [...manyMessages(2).map((m, i) => ({ ...m, id: `older${i}` })), ...manyMessages(3)]
+        rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+        expect(mockFetchOlder).toHaveBeenCalledTimes(2)
+      })
+    })
+
+    it('fetches once the content shrinks below the window, then after a failure waits for new messages or real input', async () => {
+      const resized = stubResizeObserver()
+      let scrollHeight = 10000
+      mockFetchOlder.mockResolvedValue(false)
+      mockMessagesData.data = manyMessages(3)
+      mockMessagesData.hasOlder = true
+      try {
+        await withListHeight({ scrollHeight: () => scrollHeight, clientHeight: 500 }, async () => {
+          const { rerender } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+          await act(async () => {})
+          expect(mockFetchOlder).not.toHaveBeenCalled()
+          scrollHeight = 500
+          act(() => resized.forEach((callback) => callback([], {} as ResizeObserver)))
+          expect(mockFetchOlder).toHaveBeenCalledOnce()
+          await act(async () => {})
+          mockMessagesData.isFetchingOlder = true
+          rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+          mockMessagesData.isFetchingOlder = false
+          rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+          act(() => resized.forEach((callback) => callback([], {} as ResizeObserver)))
+          expect(mockFetchOlder).toHaveBeenCalledOnce()
+          const list = screen.getByTestId('message-list')
+          fireEvent.scroll(list)
+          expect(mockFetchOlder).toHaveBeenCalledOnce()
+          fireEvent.wheel(list, { deltaY: -100 })
+          expect(mockFetchOlder).toHaveBeenCalledTimes(2)
+          await act(async () => {})
+          fireEvent.keyDown(list, { key: 'ArrowDown' })
+          expect(mockFetchOlder).toHaveBeenCalledTimes(2)
+          fireEvent.keyDown(list, { key: 'PageUp' })
+          expect(mockFetchOlder).toHaveBeenCalledTimes(3)
+          await act(async () => {})
+          mockMessagesData.data = [...manyMessages(3), createUserMessage({ content: { text: 'new' } })]
+          rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+          await act(async () => {})
+          expect(mockFetchOlder).toHaveBeenCalledTimes(4)
+        })
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it('reveals every hidden row of a short page before fetching', async () => {
+      mockMessagesData.data = manyMessages(520)
+      mockMessagesData.hasOlder = true
+      await withListHeight({ scrollHeight: () => 500, clientHeight: 500 }, () => {
+        renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+        expect(screen.getByText('m0')).toBeInTheDocument()
+        expect(mockFetchOlder).toHaveBeenCalledOnce()
+      })
+    })
+
+    it('leaves paging to a message being located on a short page', async () => {
+      mockMessagesData.data = manyMessages(3)
+      mockMessagesData.hasOlder = true
+      const onSettled = vi.fn()
+      await withListHeight({ scrollHeight: () => 500, clientHeight: 500 }, async () => {
+        renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" messageTarget={{ id: 'old7', onSettled }} />)
+        await act(async () => {})
+        expect(mockFetchOlder).toHaveBeenCalledOnce()
+        expect(onSettled).not.toHaveBeenCalledWith('stopped')
+      })
+    })
+
     it('shows a loading indicator at the top while an older page is in flight', () => {
       mockMessagesData.data = manyMessages(50)
       mockMessagesData.hasOlder = true
       mockMessagesData.isFetchingOlder = true
       renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
-      expect(screen.getByRole('status')).toHaveTextContent('Loading older messages')
+      // Not the only status line: the typing announcement is always mounted.
+      expect(screen.getByText(/Loading older messages/)).toHaveAttribute('role', 'status')
     })
 
     it('hides the loading indicator once the older page has landed', () => {
@@ -2915,7 +3217,7 @@ describe('MessageList', () => {
       expect(screen.queryByText(/Loading older messages/)).not.toBeInTheDocument()
     })
 
-    it('retries fetchOlder after a failed older page instead of wedging scroll-up', () => {
+    it('retries fetchOlder after a failed older page when the reader scrolls again, not on a scroll echo', async () => {
       mockFetchOlder.mockResolvedValue(false)
       mockMessagesData.data = manyMessages(50)
       mockMessagesData.hasOlder = true
@@ -2924,6 +3226,10 @@ describe('MessageList', () => {
       mockScrollGeometry(el, { scrollHeight: 10000, clientHeight: 500, scrollTop: 50 })
       fireEvent.scroll(el)
       expect(mockFetchOlder).toHaveBeenCalledOnce()
+      await act(async () => {})
+      fireEvent.scroll(el)
+      expect(mockFetchOlder).toHaveBeenCalledOnce()
+      fireEvent.wheel(el, { deltaY: -100 })
       fireEvent.scroll(el)
       expect(mockFetchOlder).toHaveBeenCalledTimes(2)
     })

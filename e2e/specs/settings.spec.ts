@@ -40,6 +40,12 @@ async function goToTab(page: Page, tabId: string) {
   await page.locator(`[data-testid="settings-nav-${tabId}"]`).click()
 }
 
+async function skipIfAgentsRunning(page: Page) {
+  const warning = page.getByText('Some settings cannot be changed while agents are running.', { exact: false })
+  await expect(page.locator('#container-runner:enabled').or(warning)).toBeVisible()
+  test.skip(await warning.isVisible(), 'Agents are running')
+}
+
 /** Click a Radix UI Select trigger and pick an option by visible text. */
 async function pickSelectOption(page: Page, triggerId: string, optionText: string) {
   await page.locator(`#${triggerId}`).click()
@@ -566,10 +572,8 @@ test.describe('Settings validation errors', () => {
     await openSettings(page)
     await goToTab(page, 'runtime')
 
-    // Memory dropdown is disabled when agents are running — skip if disabled
     const memoryTrigger = page.locator('#memory-limit')
-    const isDisabled = await memoryTrigger.isDisabled()
-    test.skip(isDisabled, 'Memory dropdown is disabled because agents are running')
+    await skipIfAgentsRunning(page)
 
     await memoryTrigger.click()
 
@@ -601,10 +605,8 @@ test.describe('Settings validation errors', () => {
     await openSettings(page)
     await goToTab(page, 'runtime')
 
-    // CPU dropdown is disabled when agents are running — skip if disabled
     const cpuTrigger = page.locator('#cpu-limit')
-    const isDisabled = await cpuTrigger.isDisabled()
-    test.skip(isDisabled, 'CPU dropdown is disabled because agents are running')
+    await skipIfAgentsRunning(page)
 
     // Initially no save button (no changes)
     await expect(page.getByRole('button', { name: 'Apply' })).not.toBeVisible()
@@ -631,9 +633,8 @@ test.describe('Settings validation errors', () => {
     await openSettings(page)
     await goToTab(page, 'runtime')
 
-    // CPU dropdown is disabled when agents are running — skip if disabled
     const cpuTrigger = page.locator('#cpu-limit')
-    test.skip(await cpuTrigger.isDisabled(), 'CPU dropdown is disabled because agents are running')
+    await skipIfAgentsRunning(page)
 
     // Make a change so Save button appears — pick an option different from the current one
     const originalText = (await cpuTrigger.textContent())?.trim() ?? ''
@@ -643,7 +644,8 @@ test.describe('Settings validation errors', () => {
     await expect(page.getByRole('button', { name: 'Apply' })).toBeVisible()
 
     // Intercept the next PUT request to simulate server error
-    await page.route('**/api/settings', async (route) => {
+    const settingsRoute = (url: URL) => url.pathname === '/api/settings'
+    await page.route(settingsRoute, async (route) => {
       if (route.request().method() === 'PUT') {
         await route.fulfill({
           status: 500,
@@ -662,7 +664,7 @@ test.describe('Settings validation errors', () => {
     await expect(page.getByText('Simulated server error')).toBeVisible()
 
     // Remove the route intercept so subsequent tests work
-    await page.unroute('**/api/settings')
+    await page.unroute(settingsRoute)
   })
 })
 

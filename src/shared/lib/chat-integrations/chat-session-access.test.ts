@@ -56,7 +56,7 @@ vi.mock('@shared/lib/container/container-host', async () => {
 
 vi.mock('@shared/lib/agent-actor', () => {
   const actor = { sessions: { register: vi.fn(), updateMetadata: vi.fn() } }
-  return { agentRegistry: { get: () => actor } }
+  return { agents: { require: () => actor } }
 })
 
 
@@ -69,7 +69,7 @@ import { agentIntegrationManager } from '../agent-integrations/agent-integration
 import { registerTasks } from '@shared/lib/background-work/testing/register-tasks'
 
 beforeEach(() => registerTasks(agentIntegrationManager))
-import { agentRegistry } from '../agent-actor'
+import { agents } from '../agent-actor'
 import { createAgentIntegrationSession, getLastDisplayName } from '../services/agent-integration-session-service'
 
 const INT = 'int-tg'
@@ -168,7 +168,7 @@ describe('AgentIntegrationManager.ensureSession — outbound access gate', () =>
 
     const sessionId = await agentIntegrationManager.ensureSession(INT, 'chat-allowed')
 
-    const actor = agentRegistry.get('test-agent')
+    const actor = (await agents.require('test-agent'))
     expect(actor.sessions.register).toHaveBeenCalledWith(sessionId, expect.stringContaining('Alice'))
     expect(actor.sessions.updateMetadata).toHaveBeenCalledWith(sessionId, {
       isAgentIntegrationSession: true, agentIntegrationId: INT,
@@ -187,7 +187,7 @@ describe('AgentIntegrationManager.ensureSession — outbound access gate', () =>
     await expect(agentIntegrationManager.ensureSession(INT, 'chat-blocked')).rejects.toThrow('not allowed')
     expect(mockResolveActiveSession).not.toHaveBeenCalled()
     expect(createAgentIntegrationSession).not.toHaveBeenCalled()
-    expect(agentRegistry.get('test-agent').sessions.register).not.toHaveBeenCalled()
+    expect((await agents.require('test-agent')).sessions.register).not.toHaveBeenCalled()
   })
 })
 

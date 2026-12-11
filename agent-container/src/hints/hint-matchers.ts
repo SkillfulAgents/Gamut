@@ -1,9 +1,15 @@
-import type { HintToolTrigger, HintTrigger } from './hint-schema'
+import { CONNECTED_MCP_TOOL, type HintToolTrigger, type HintTrigger } from './hint-schema'
 
 /** One hook event, reduced to what triggers match on. */
 export type HintEventInput =
   | { event: 'UserPromptSubmit'; prompt: string }
-  | { event: 'PreToolUse' | 'PostToolUse'; toolName: string; toolInput: unknown }
+  | {
+      event: 'PreToolUse' | 'PostToolUse'
+      toolName: string
+      toolInput: unknown
+      /** The tool belongs to an MCP server connected to the agent, not to one built into the container. */
+      connectedMcp?: boolean
+    }
 
 export type HintMatcher = (input: HintEventInput) => boolean
 
@@ -57,9 +63,15 @@ function candidates(toolName: string, field: string, value: string): string[] {
 }
 
 function compileToolTrigger(trigger: HintToolTrigger): HintMatcher {
-  const fields = Object.entries(trigger.input ?? {}).map(([field, glob]) => [field, compileGlob(glob)] as const)
+  const excluded = trigger.input_not ?? {}
+  const fields = Object.entries(trigger.input ?? {}).map(([field, glob]) => {
+    const matches = compileGlob(glob)
+    const not = excluded[field] === undefined ? undefined : compileGlob(excluded[field])
+    return [field, not ? (part: string) => matches(part) && !not(part) : matches] as const
+  })
   return (input) => {
-    if (!('toolName' in input) || input.toolName !== trigger.tool) return false
+    if (!('toolName' in input)) return false
+    if (trigger.tool === CONNECTED_MCP_TOOL ? !input.connectedMcp : input.toolName !== trigger.tool) return false
     const toolInput = (input.toolInput ?? {}) as Record<string, unknown>
     return fields.every(([field, matches]) => {
       const raw = toolInput[field]

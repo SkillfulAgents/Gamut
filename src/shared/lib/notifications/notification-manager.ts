@@ -4,17 +4,24 @@
  * Coordinates notification triggering:
  * 1. Checks notification settings (skip if disabled; auth mode defers to the
  *    per-user gates in each delivery path)
- * 2. Creates DB notification
- * 3. Builds the canonical NotificationEvent and hands it to every registered
+ * 2. Decides who it is for: a mention's recipient; for a session's completion
+ *    or wait, the members who wrote in it (everyone when nobody has); for
+ *    anything else, everyone on the agent
+ * 3. Creates the DB notification: one row per person it is addressed to, one
+ *    shared row when it is for everyone
+ * 4. Builds the canonical NotificationEvent and hands it to every registered
  *    delivery channel (SSE client broadcast, Web Push, …). Viewed-session
  *    suppression is a per-channel concern: the renderer applies it for the
  *    client broadcast; Web Push currently has no presence signal and always
  *    delivers (deliberate v1 scope).
+ *
+ * Automation runs (scheduled, webhook) notify nobody: they are only a signal,
+ * a silent push for phones.
  */
 
 import { getRequestDefinition } from '@shared/lib/tools/registry'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import {
   createNotification,
   deleteMessageNotifications,
@@ -25,6 +32,7 @@ import { getUserSettings, getUserSettingsForUsers } from '@shared/lib/services/u
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { getAgentRecord } from '@shared/lib/services/agent-service'
 import { isHiddenAutomatedSession } from '@shared/lib/services/session-visibility'
+import { getSessionParticipants } from '@shared/lib/services/session-participants-service'
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { getAgentOwnerUserId } from '@shared/lib/services/agent-owner'
@@ -32,8 +40,15 @@ import { runWithOptionalUser } from '@shared/lib/platform-attribution/request-co
 import { getNotificationChannels } from './channels'
 import { broadcastMentionWithdrawn } from './channels/client-broadcast-channel'
 import { isNotificationTypeEnabled } from './notification-preferences'
-import type { NotificationEvent } from './notification-event'
+import type { NotificationEvent, SessionSignal } from './notification-event'
 import { buildSessionCompleteBody } from './session-complete-summary'
+
+/**
+ * Types that go to the people who wrote in the session, when anyone has.
+ * Mentions are addressed by their message; chat-integration events have no
+ * session to have written in.
+ */
+const PARTICIPANT_TYPES = new Set<NotificationType>(['session_complete', 'session_waiting'])
 
 interface SessionCompleteNotificationOptions {
   /** Final top-level assistant text, already selected by the agent's session. */
@@ -85,20 +100,21 @@ class NotificationManager {
   }
 
   /**
-   * Auth mode creates one shared inbox row, but enrichment is only useful when
-   * at least one ACL recipient has this notification type enabled. Delivery
-   * channels still enforce each user's preference independently.
+   * In auth mode enrichment is only useful when at least one person it goes
+   * to (`audience`, or every member) has this notification type enabled.
+   * Delivery channels still enforce each user's preference independently.
    */
   private async shouldResolveDeferredBody(
     type: NotificationType,
     agentSlug: string,
+    audience: readonly string[] | null,
   ): Promise<boolean> {
     if (!isAuthMode()) return true
 
     try {
       // Two statements however long the access list is: everyone's settings
       // come back together, not one read per member until one says yes.
-      const settingsByUser = await getUserSettingsForUsers(await getAgentAccessUserIds(agentSlug))
+      const settingsByUser = await getUserSettingsForUsers(audience ?? await getAgentAccessUserIds(agentSlug))
       for (const settings of settingsByUser.values()) {
         if (isNotificationTypeEnabled(settings.notifications, type)) return true
       }
@@ -129,11 +145,10 @@ class NotificationManager {
     body: NotificationBody
     actions?: Array<{ text: string }>
     actionContext?: Record<string, unknown>
-    extra?: Omit<Record<string, unknown>, 'type' | 'notificationType' | 'notificationId' | 'sessionId' | 'agentSlug' | 'title' | 'body' | 'actions' | 'actionContext'>
-    /** A targeted notification: only this user gets it. */
+    /** A mention: only this user gets it. */
     recipient?: { userId: string; messageUuid: string }
   }): Promise<void> {
-    const { type, sessionId, agentSlug, title, body, actions, actionContext, extra, recipient } = params
+    const { type, sessionId, agentSlug, title, body, actions, actionContext, recipient } = params
 
     // A blocked automated session must become visible: session lists exclude
     // non-promoted automated sessions, so a session_waiting notification on one
@@ -142,7 +157,7 @@ class NotificationManager {
     // and before the settings check: visibility isn't a notification pref.
     if (type === 'session_waiting') {
       try {
-        await agentRegistry.get(agentSlug).sessions.promoteAutomated(sessionId)
+        await (await agents.require(agentSlug)).sessions.promoteAutomated(sessionId)
       } catch (error) {
         console.error('[NotificationManager] Failed to promote automated session:', error)
       }
@@ -153,23 +168,60 @@ class NotificationManager {
       return
     }
 
+    // Who hears of it: a mention's recipient, the session's participants, or
+    // (null) everyone on the agent.
+    const participants = recipient ? null : await this.participantsToTell(type, agentSlug, sessionId)
+    const audience = recipient ? [recipient.userId] : participants
+
     // Completion bodies can require one summarizer call. Resolve them only
     // after preferences pass so a disabled notification never spends model
     // tokens. Other notification types keep their immediate string bodies.
     const resolvedBody = typeof body === 'string'
       ? body
-      : (await this.shouldResolveDeferredBody(type, agentSlug))
+      : (await this.shouldResolveDeferredBody(type, agentSlug, audience))
           ? await body.resolve()
           : body.fallback
 
-    // Always create DB notification (for badge/dropdown history)
+    // One row each for the people it is addressed to, so each reads it alone;
+    // one shared row when it is for everyone. One failed write costs only its
+    // own person; the first failure is still the caller's.
+    const failures: unknown[] = []
+    for (const recipientUserId of audience ?? [undefined]) {
+      try {
+        await this.notifyOne({
+          type, sessionId, agentSlug, title, body: resolvedBody, actions, actionContext,
+          recipientUserId, messageUuid: recipient?.messageUuid,
+        })
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+    // The other members are not told, but what their phones show still moves.
+    if (participants) this.signal({ type, sessionId, agentSlug, exceptUserIds: participants })
+    if (failures.length > 0) throw failures[0]
+  }
+
+  /** One inbox row (for badge/dropdown history), handed to every channel. */
+  private async notifyOne(params: {
+    type: NotificationType
+    sessionId: string
+    agentSlug: string
+    title: string
+    body: string
+    actions?: Array<{ text: string }>
+    actionContext?: Record<string, unknown>
+    recipientUserId?: string
+    messageUuid?: string
+  }): Promise<void> {
+    const { type, sessionId, agentSlug, title, body, actions, actionContext, recipientUserId, messageUuid } = params
     const notificationId = await createNotification({
       type,
       sessionId,
       agentSlug,
       title,
-      body: resolvedBody,
-      ...(recipient ? { recipientUserId: recipient.userId, messageUuid: recipient.messageUuid } : {}),
+      body,
+      ...(recipientUserId ? { recipientUserId } : {}),
+      ...(messageUuid ? { messageUuid } : {}),
     })
 
     // Stamp the actionContext with notificationId so the renderer dispatcher
@@ -186,12 +238,12 @@ class NotificationManager {
       sessionId,
       agentSlug,
       title,
-      body: resolvedBody,
+      body,
       navigatePath: `/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}`,
       ...(actions ? { actions } : {}),
       ...(stampedActionContext ? { actionContext: stampedActionContext } : {}),
-      ...(extra ? { extra } : {}),
-      ...(recipient ? { recipientUserId: recipient.userId, messageUuid: recipient.messageUuid } : {}),
+      ...(recipientUserId ? { recipientUserId } : {}),
+      ...(messageUuid ? { messageUuid } : {}),
     }
 
     // Fire-and-forget per channel: delivery to one backend (a slow push POST,
@@ -200,6 +252,39 @@ class NotificationManager {
       background(channel.deliver(event).catch((error) => {
         console.error(`[NotificationManager] ${channel.id} delivery failed:`, error)
       }), { name: 'notification-manager.deliver-to-channel' })
+    }
+  }
+
+  /**
+   * The members a session's notification is for, in auth mode: the people who
+   * wrote in the session. Null is everyone on the agent: without sign-in, for
+   * any other type, and for a session no member has written in yet (an
+   * automation run that is waiting on someone).
+   */
+  private async participantsToTell(type: NotificationType, agentSlug: string, sessionId: string): Promise<string[] | null> {
+    if (!isAuthMode() || !PARTICIPANT_TYPES.has(type)) return null
+    try {
+      const wrote = (await getSessionParticipants(agentSlug, [sessionId])).get(sessionId) ?? []
+      const members = await this.membersAmong(agentSlug, wrote.map((person) => person.id))
+      return members.length > 0 ? members : null
+    } catch (error) {
+      // Telling everyone beats telling nobody.
+      captureException(error, {
+        level: 'warning',
+        tags: { area: 'notifications', op: 'session-participants' },
+        extra: { agentSlug, sessionId },
+      })
+      return null
+    }
+  }
+
+  /** Hand a signal to every channel with a silent form. Nobody is notified. */
+  private signal(signal: SessionSignal): void {
+    for (const channel of getNotificationChannels()) {
+      if (!channel.signal) continue
+      background(channel.signal(signal).catch((error) => {
+        console.error(`[NotificationManager] ${channel.id} signal failed:`, error)
+      }), { name: 'notification-manager.signal-channel' })
     }
   }
 
@@ -236,13 +321,14 @@ class NotificationManager {
     agentSlug: string,
     options: SessionCompleteNotificationOptions,
   ): Promise<void> {
-    const meta = await agentRegistry.get(agentSlug).sessions.metadata(sessionId)
+    const { sessions } = await agents.require(agentSlug)
+    const meta = await sessions.metadata(sessionId)
     if (isHiddenAutomatedSession(meta)) {
       // A hidden run that tagged a member is shown, so the tag opens something
       // they can find. Its own completion stays muted.
       try {
         if ((await this.membersAmong(agentSlug, options.taggedUserIds ?? [])).length > 0) {
-          await agentRegistry.get(agentSlug).sessions.promoteAutomated(sessionId, meta)
+          await sessions.promoteAutomated(sessionId, meta)
         }
       } catch (error) {
         console.error('[NotificationManager] Failed to promote a session that tagged a member:', error)
@@ -354,51 +440,19 @@ class NotificationManager {
   }
 
   /**
-   * Trigger notification when a scheduled task starts a session
+   * A scheduled task or webhook trigger started a session, or a scheduled wake
+   * resumed one (`session_scheduled` too: a wake is a scheduled run whose
+   * target is an existing session). Nobody asked for it, so nobody is told:
+   * no inbox row, popup or browser push. Phones get a silent push, so what
+   * they show is current.
    */
-  async triggerScheduledSessionStarted(
-    sessionId: string,
-    agentSlug: string,
-    taskId: string,
-    taskName?: string,
-    agentName?: string
-  ): Promise<void> {
-    const displayName = agentName || await this.getAgentDisplayName(agentSlug)
-    const taskDisplay = taskName || 'Scheduled task'
-
-    await this.triggerNotification({
-      type: 'session_scheduled',
-      sessionId,
-      agentSlug,
-      title: 'Scheduled Task Started',
-      body: `${taskDisplay} started for ${displayName}`,
-      extra: { taskId },
-    })
-  }
-
-  /**
-   * Trigger notification when a scheduled wake resumes an existing session.
-   * Reuses the session_scheduled type — a wake is a scheduled execution whose
-   * target happens to be an existing session.
-   */
-  async triggerScheduledSessionResumed(
-    sessionId: string,
-    agentSlug: string,
-    taskId: string,
-    sessionName?: string,
-    agentName?: string
-  ): Promise<void> {
-    const displayName = agentName || await this.getAgentDisplayName(agentSlug)
-    const sessionDisplay = sessionName || 'Session'
-
-    await this.triggerNotification({
-      type: 'session_scheduled',
-      sessionId,
-      agentSlug,
-      title: 'Session Resumed',
-      body: `${sessionDisplay} resumed as scheduled for ${displayName}`,
-      extra: { taskId },
-    })
+  signalAutomationRun(type: 'session_scheduled' | 'session_webhook', sessionId: string, agentSlug: string): void {
+    background((async () => {
+      // Without sign-in, notifications switched off leave the phones alone too,
+      // as they do for every other notification.
+      if (!isAuthMode() && !(await getUserSettings('local')).notifications.enabled) return
+      this.signal({ type, sessionId, agentSlug })
+    })(), { name: 'notification-manager.signal-automation-run' })
   }
 
   /**
@@ -517,29 +571,6 @@ class NotificationManager {
    */
   async withdrawSessionMentions(messageUuid: string): Promise<void> {
     for (const row of await deleteMessageNotifications(messageUuid)) broadcastMentionWithdrawn(row)
-  }
-
-  /**
-   * Trigger notification when a webhook event starts a session
-   */
-  async triggerWebhookSessionStarted(
-    sessionId: string,
-    agentSlug: string,
-    triggerId: string,
-    triggerName?: string,
-    agentName?: string
-  ): Promise<void> {
-    const displayName = agentName || await this.getAgentDisplayName(agentSlug)
-    const triggerDisplay = triggerName || 'Webhook trigger'
-
-    await this.triggerNotification({
-      type: 'session_webhook',
-      sessionId,
-      agentSlug,
-      title: 'Webhook Trigger Fired',
-      body: `${triggerDisplay} fired for ${displayName}`,
-      extra: { triggerId },
-    })
   }
 }
 

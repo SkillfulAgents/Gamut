@@ -80,6 +80,7 @@ interface ManagerTestSurface {
   messageQueues: Map<string, unknown>
   disconnectedSince: Map<string, number>
   consecutiveFailures: Map<string, number>
+  retryTimers: Map<string, ReturnType<typeof setTimeout>>
   reconcilingIds: Set<string>
   isRunning: boolean
   reconnectAll(): Promise<void>
@@ -145,6 +146,8 @@ function resetManagerState(): void {
   mgr.messageQueues.clear()
   mgr.disconnectedSince.clear()
   mgr.consecutiveFailures.clear()
+  for (const timer of mgr.retryTimers.values()) clearTimeout(timer)
+  mgr.retryTimers.clear()
   mgr.reconcilingIds?.clear()
 }
 
@@ -163,7 +166,7 @@ afterEach(async () => {
 })
 
 describe('resume: reconnectAll', () => {
-  it('REGRESSION: wake-time connect failures do not orphan — the next tick recovers', async () => {
+  it('REGRESSION: wake-time connect failures do not orphan — the retry recovers', async () => {
     vi.useFakeTimers()
     seedRow(integrationRow())
     const stale = fakeConnector()
@@ -181,11 +184,11 @@ describe('resume: reconnectAll', () => {
     expect(createSpy.mock.calls.length).toBeGreaterThanOrEqual(1)
     expect(mgr.connections.has(INT)).toBe(false)
 
-    // Network is back: the next regular health tick recovers it — this is the
+    // Network is back: its retry timer recovers it — this is the
     // exact scenario that used to be a permanent silent death.
     const working = fakeConnector()
     createSpy.mockResolvedValue(working)
-    await mgr.runHealthChecks()
+    await vi.advanceTimersByTimeAsync(15 * 60 * 1000)
     expect(mgr.connections.get(INT)?.connector).toBe(working)
   })
 
@@ -289,6 +292,8 @@ describe('resume: reconnectAll', () => {
     const working = fakeConnector()
     const createSpy = vi.spyOn(mgr, 'createConnector')
     createSpy.mockResolvedValueOnce(failing).mockResolvedValueOnce(working)
+    // Deep into a long outage, so its own retry waits 7.5-15 minutes: the follow-up must not.
+    mgr.consecutiveFailures.set(INT, 10)
 
     const resume = mgr.reconnectAll()
     // Let the force pass fail, then advance into the first follow-up window.

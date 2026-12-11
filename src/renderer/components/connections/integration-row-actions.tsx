@@ -230,6 +230,7 @@ export function IntegrationRowActions({ type, id, name, toolkit, mcpTools, accou
             size="sm"
             variant="outline"
             className="h-8 text-amber-700 dark:text-amber-400"
+            toolkit={toolkit}
             onClick={(e) => { e.stopPropagation(); void runOAuthReconnect() }}
             data-testid={`integration-row-actions-reconnect-${type}-${id}`}
             icon={<RefreshCw className="h-3.5 w-3.5" />}

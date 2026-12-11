@@ -7,13 +7,14 @@ export {
   type StartErrorCode,
   type StartFailure,
 } from './delivery-errors'
-export { agentRegistry, initializeAgentRegistry } from './registry'
+export { initializeAgentActors } from './registry'
 export { createLocalAgentActor } from './local-agent-registry'
 export { agentsHoldingDrives, hasRunningAgents, markRunningAgentsStale, runningAgentSlugs, stopAllAgents, wakeAgents } from './all-agents'
 export { containerHost, type ContainerHost } from './host'
-export { agentCatalog } from './agent-catalog'
+export { agents } from './agent-catalog'
 export { identityFromInstructions } from './agent-directories'
 export { copyHostDirIntoWorkspace } from './copy-into-workspace'
+export { readWorkspaceFile } from './read-sized'
 export { CONFIG_DOCS, ConfigDocError, type ConfigDoc, type ConfigDocErrorCode, type ConfigDocId } from './config-schema'
 export { updateConfigDoc } from './update-config-doc'
 // Pure helpers of the fenced transcript modules that routes still need: how a
@@ -43,7 +44,8 @@ export type {
   AgentLiveSummary,
   AgentPlacement,
   AgentRecord,
-  AgentRegistry,
+  AgentOperations,
+  AgentReference,
   AgentSlug,
   ByteRange,
   ComputerUseOps,
@@ -64,6 +66,7 @@ export type {
   MemoryOps,
   OpenFile,
   SubagentRef,
+  SubagentTranscriptRef,
   OpenWebSocketInit,
   WebSocketTarget,
   ReviewOps,

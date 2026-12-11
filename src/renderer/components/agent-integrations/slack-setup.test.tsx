@@ -70,6 +70,8 @@ describe('SlackSetup', () => {
     expect(screen.getByLabelText('Bot Token')).toBeDisabled()
     goTo('Review settings')
     expect(screen.getByRole('button', { name: 'Connect' })).toBeDisabled()
+    goTo('Paste the secret')
+    expect(step()).not.toHaveTextContent('Create app in Slack again')
     goTo('Create the app')
 
     fireEvent.click(screen.getByTestId('slack-create-app'))
@@ -83,6 +85,8 @@ describe('SlackSetup', () => {
     })
     // Creating the app moves on to its Signing Secret. Back on the first step, the choice is fixed once the installation exists.
     await screen.findByLabelText('Signing Secret')
+    // Where they land: if Slack opened without the settings, the way back is the same button.
+    expect(step()).toHaveTextContent('Create app in Slack again')
     goTo('Create the app')
     expect(screen.getByTestId('slack-webhooks-choice')).toBeDisabled()
 

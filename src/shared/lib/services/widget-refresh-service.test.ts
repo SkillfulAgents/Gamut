@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { ApiAgentWidget } from '@shared/lib/widgets/widget-schema'
 import { underActorTransport } from '@shared/lib/agent-actor/testing/via-test-transport'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-1'))
+
 const mocks = vi.hoisted(() => ({
   listWidgets: vi.fn<() => Promise<ApiAgentWidget[]>>(),
   cachedStatus: 'running' as 'running' | 'stopped',
@@ -35,7 +38,7 @@ vi.mock('@shared/lib/notifications/global-feed', () => ({
 }))
 
 const { widgetRefreshService } = await import('./widget-refresh-service')
-const { agentRegistry } = await import('@shared/lib/agent-actor')
+const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
 
 const AGENT = 'agent-1'
 

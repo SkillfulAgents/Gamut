@@ -15,6 +15,7 @@ export interface ChipPerson {
   name: string
   email?: string
   image?: string | null
+  avatarColor?: string | null
 }
 
 /** Another agent, as the agents tools know it. */

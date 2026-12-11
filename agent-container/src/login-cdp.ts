@@ -39,6 +39,12 @@ export function onCdpConnectionClosed(callback: (() => void) | null): void {
 
 const CALL_TIMEOUT_MS = 5_000
 const OPEN_TIMEOUT_MS = 5_000
+/**
+ * Idle time before the kernel sends a TCP keepalive probe. A NAT on the way
+ * out (the cloud agent VM's, about 350 s) drops a silent flow, and with it
+ * the close of a cloud browser that ended: the socket then never closes.
+ */
+const TCP_KEEPALIVE_MS = 30_000
 /** How long an out-of-process frame's target may take to attach. */
 const CHILD_ATTACH_TIMEOUT_MS = 1_500
 /** Name of the isolated world the login functions run in. */
@@ -58,6 +64,7 @@ export class CdpConnection {
   private readonly children = new Map<string, string>()
   private readonly childWaiters = new Map<string, Array<(sessionId: string) => void>>()
   private readonly listeners = new Set<(event: CdpEvent) => void>()
+  private readonly closeListeners = new Set<() => void>()
   private closed = false
   /** The page's session, or undefined when the socket is the page's own. */
   pageSession: string | undefined
@@ -71,12 +78,17 @@ export class CdpConnection {
     ws.on('message', (raw) => this.onMessage(raw.toString()))
     // Closed from the other end: later calls fail at once instead of each
     // waiting out its timeout on a socket that drops what it is sent.
-    ws.on('close', () => { this.closed = true; this.failAll('CDP connection closed') })
+    ws.on('close', () => {
+      this.closed = true
+      this.failAll('CDP connection closed')
+      this.notifyClosed()
+    })
     ws.on('error', () => this.failAll('CDP connection failed'))
   }
 
   private static async connect(wsUrl: string, failure: string): Promise<WebSocket> {
     const ws = new WebSocket(wsUrl)
+    ws.once('upgrade', (response) => response.socket.setKeepAlive(true, TCP_KEEPALIVE_MS))
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         ws.terminate()
@@ -125,10 +137,27 @@ export class CdpConnection {
     })
   }
 
+  /** Whether the socket is gone, closed by either end. */
+  get isClosed(): boolean {
+    return this.closed
+  }
+
   /** Call `listener` with every event from now on; returns the unsubscribe. */
   onEvent(listener: (event: CdpEvent) => void): () => void {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
+  }
+
+  /** Call `listener` once when the socket goes, closed by either end; returns the unsubscribe. */
+  onClose(listener: () => void): () => void {
+    this.closeListeners.add(listener)
+    return () => { this.closeListeners.delete(listener) }
+  }
+
+  private notifyClosed(): void {
+    const listeners = [...this.closeListeners]
+    this.closeListeners.clear()
+    for (const listener of listeners) listener()
   }
 
   /** The session of an out-of-process frame that has already attached. */
@@ -157,6 +186,7 @@ export class CdpConnection {
     this.closed = true
     this.failAll('CDP connection closed')
     this.ws.close()
+    this.notifyClosed()
     afterClose?.()
   }
 

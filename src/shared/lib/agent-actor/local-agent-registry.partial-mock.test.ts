@@ -14,7 +14,7 @@ describe('the local actor beside a registry module a test replaced', () => {
   it('loads, and the test reaches its own registry', async () => {
     const agents = await import('./index')
 
-    expect(agents.agentRegistry.get('sales-agent')).toEqual({ slug: 'sales-agent', standIn: true })
+    expect((await import('./registry')).agentRegistry.get('sales-agent')).toEqual({ slug: 'sales-agent', standIn: true })
     expect(agents.createLocalAgentActor).toBeTypeOf('function')
   })
 })

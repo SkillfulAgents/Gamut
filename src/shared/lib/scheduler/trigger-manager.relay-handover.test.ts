@@ -8,6 +8,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent'))
+
 const mockCreateSession = vi.fn()
 let mockClient: unknown
 vi.mock('@shared/lib/container/container-host', async () => {
@@ -31,7 +34,7 @@ vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
   LiveSessions: (await import('@shared/lib/agent-actor/testing/live-sessions-double')).liveSessionsDouble(),
 }))
 vi.mock('@shared/lib/notifications/notification-manager', () => ({
-  notificationManager: { triggerWebhookSessionStarted: vi.fn().mockResolvedValue(undefined) },
+  notificationManager: { signalAutomationRun: vi.fn() },
 }))
 const mockGetDistinctMemberIds = vi.fn<() => string[]>()
 vi.mock('@shared/lib/services/webhook-trigger-service', () => ({

@@ -16,7 +16,7 @@ beforeAll(async () => {
   profiles = await import('./user-profile-service')
   const { user } = await import('@shared/lib/db/schema')
   database.db.insert(user).values([
-    { id: 'ada', name: 'Ada Lovelace', email: 'ada@example.test', image: 'https://example.test/ada.png', avatarOverride: override, role: 'admin' },
+    { id: 'ada', name: 'Ada Lovelace', email: 'ada@example.test', image: 'https://example.test/ada.png', avatarOverride: override, avatarColor: 'tonal-pink', role: 'admin' },
     { id: 'maya', name: 'Maya Chen', email: 'maya@example.test', image: 'https://example.test/maya.png' },
     { id: 'percent', name: '100% Person', email: 'percent@example.test', image: 'javascript:invalid' },
     { id: 'underscore', name: 'Under_score', email: 'underscore@example.test' },
@@ -37,7 +37,7 @@ describe('user profile reads', () => {
   it('resolves distinct requested users with effective images and no internal fields', async () => {
     const result = await profiles.getUserSummaries(['ada', 'ada', 'missing', 'maya', 'percent'])
     expect(result.size).toBe(3)
-    expect(result.get('ada')).toEqual({ id: 'ada', name: 'Ada Lovelace', email: 'ada@example.test', image: override })
+    expect(result.get('ada')).toEqual({ id: 'ada', name: 'Ada Lovelace', email: 'ada@example.test', image: override, avatarColor: 'tonal-pink' })
     expect(result.get('maya')?.image).toBe('https://example.test/maya.png')
     expect(result.get('percent')?.image).toBeNull()
     expect((await profiles.getUserSummaries([])).size).toBe(0)
@@ -47,7 +47,10 @@ describe('user profile reads', () => {
 
   it('keeps live sender summaries limited to the existing event fields', async () => {
     const user = { id: 'ada', name: 'Ada Lovelace', email: 'ada@example.test', image: 'https://example.test/ada.png', avatarOverride: override, role: 'admin' }
-    expect(profiles.toUserSender(user)).toEqual({ id: 'ada', name: 'Ada Lovelace', image: override })
+    expect(profiles.toUserSender(user)).toEqual({ id: 'ada', name: 'Ada Lovelace', image: override, avatarColor: 'tonal-grey' })
+    // The stored color travels with them; a value that is not one of the colors is read as the default.
+    expect(profiles.toUserSender({ ...user, avatarColor: 'tonal-pink' }).avatarColor).toBe('tonal-pink')
+    expect(profiles.toUserSender({ ...user, avatarColor: 'mauve' }).avatarColor).toBe('tonal-grey')
   })
 
   it.each([

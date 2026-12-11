@@ -1,5 +1,7 @@
 // @libsql-must-pass
 vi.mock('@shared/lib/services/connection-sync-service', () => ({ syncRemoteMcpAgents: vi.fn(async () => true) }))
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
+import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
@@ -18,6 +20,7 @@ vi.mock('../middleware/auth', () => {
     Authenticated: () => async (_c: any, next: () => Promise<void>) => next(),
     AgentRead: () => role('viewer'), AgentUser: () => role('user'), AgentAdmin: () => role('owner'),
     ResolveAgent: () => async (_c: any, next: () => Promise<void>) => next(), getAgentId: (c: any) => c.req.param('id'),
+  getResolvedAgent: (c: any) => agentFixture(c.req.param('id')),
     EntityAgentRole: (options: any) => (minimum: string) => async (c: any, next: () => Promise<void>) => {
       const row = await options.lookupFn(c.req.param(options.paramName))
       if (!row) return c.json({ error: 'Not found' }, 404)
@@ -38,18 +41,22 @@ vi.mock('@shared/lib/agent-integrations/registry', async importOriginal => {
   actual.agentIntegrationRegistry.cleanup = cleanup
   return actual
 })
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { createFakeAgentActor, createFakeRegistry } from '@shared/lib/agent-actor/testing/fake-agent-actor'
 import { InMemoryFileOps } from '@shared/lib/agent-actor/testing/in-memory-file-ops'
 import { createInMemoryConfigOps } from '@shared/lib/agent-actor/testing/in-memory-config-ops'
 import { backgroundSettled } from '@shared/lib/background'
 import router from './agent-integrations'
+import { agents } from '@shared/lib/agent-actor'
 import { captureException } from '@shared/lib/error-reporting'
 import { createAgentIntegration, getAgentIntegration } from '@shared/lib/services/agent-integration-service'
 import { createAgentIntegrationSession, listAgentIntegrationSessions } from '@shared/lib/services/agent-integration-session-service'
 import { getLinearConfig, updateLinearConfig } from '@shared/lib/task-manager-integrations/linear/store'
 
 const app = new Hono().route('/api/agent-integrations', router)
+function stubLive(activeSessionIds: string[] = [], awaitingSessionIds: string[] = []) {
+  return vi.spyOn(agents, 'require').mockResolvedValue({ live: async () => ({ activeSessionIds, awaitingSessionIds }) } as never)
+}
 let id: string
 let files: InMemoryFileOps
 beforeEach(async () => {
@@ -61,6 +68,7 @@ beforeEach(async () => {
   })])
   vi.spyOn(agentRegistry, 'get').mockImplementation(registry.get)
   handle = await createTestDatabase(); testDb = handle.db
+  await seedAgents(testDb, 'agent', 'other-agent')
   id = (await createAgentIntegration({ agentSlug: 'agent', provider: 'linear', name: 'Helper', config: {
     redirectUri: 'https://gamut.example/callback', clientId: 'client-id', clientSecret: 'client-secret',
     identity: { appUserId: 'app', appName: 'Helper', workspaceId: 'workspace', workspaceName: 'Test' },
@@ -160,6 +168,32 @@ describe('shared integration API', () => {
     expect(await lookup('agent', 'sdk-session')).toEqual({ integrationId: id })
     expect(await lookup('agent', 'user-session')).toEqual({ integrationId: null })
     expect(await lookup('other-agent', 'sdk-session')).toEqual({ integrationId: null })
+  })
+  it('keeps the provider reply address and pending card data out of the session list', async () => {
+    const rowId = await createAgentIntegrationSession({ integrationId: id, externalChatId: 'chat', sessionId: 'test-session' })
+    await testDb.run(sql`UPDATE chat_integration_sessions SET provider_data = ${JSON.stringify({
+      reference: { serviceUrl: 'https://service.test' }, cards: { pending: { path: '/private-file' } },
+    })} WHERE id = ${rowId}`)
+    stubLive()
+    auth.role = 'viewer'
+    const res = await app.request(`/api/agent-integrations/${id}/sessions`)
+    expect(res.status).toBe(200)
+    const [row] = await res.json()
+    expect(row).toMatchObject({ id: rowId, externalChatId: 'chat', sessionId: 'test-session' })
+    expect(row).not.toHaveProperty('providerData')
+  })
+  it('marks each session working or awaiting input from the agent\'s live state', async () => {
+    await createAgentIntegrationSession({ integrationId: id, externalChatId: 'a', sessionId: 'working' })
+    await createAgentIntegrationSession({ integrationId: id, externalChatId: 'b', sessionId: 'awaiting' })
+    await createAgentIntegrationSession({ integrationId: id, externalChatId: 'c', sessionId: 'idle' })
+    const require = stubLive(['working', 'awaiting', 'unrelated'], ['awaiting'])
+    auth.role = 'viewer'
+    const rows: { sessionId: string; isActive: boolean; isAwaitingInput: boolean }[] =
+      await (await app.request(`/api/agent-integrations/${id}/sessions`)).json()
+    expect(Object.fromEntries(rows.map((r) => [r.sessionId, [r.isActive, r.isAwaitingInput]]))).toEqual({
+      working: [true, false], awaiting: [true, true], idle: [false, false],
+    })
+    expect(require).toHaveBeenCalledWith('agent')
   })
   it('lists all providers and serves a credential-free common detail contract', async () => {
     await createAgentIntegration({ agentSlug: 'agent', provider: 'telegram', config: { botToken: 'telegram-secret' } })

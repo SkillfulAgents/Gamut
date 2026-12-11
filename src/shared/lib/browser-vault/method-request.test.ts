@@ -10,8 +10,8 @@ const actor = vi.hoisted(() => ({
 }))
 
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: {
-    get: () => ({
+  agents: {
+    require: () => ({
       sessions: {
         waitForIdle: async (sessionId: string) => {
           actor.order.push(`wait ${sessionId}`)

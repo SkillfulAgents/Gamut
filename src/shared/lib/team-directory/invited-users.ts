@@ -13,6 +13,7 @@ import { db } from '@shared/lib/db'
 import { changesOf } from '@shared/lib/db/batch'
 import { user } from '@shared/lib/db/schema'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
+import { leastUsedPersonColor } from '@shared/lib/auth/person-color-assignment'
 import { normalizeProviderImage } from '@shared/lib/user-profile-schema'
 import { resolvePublicAppBaseUrl } from '@shared/lib/agent-integrations/app-link'
 import { cachedDirectoryUsers } from './cache'
@@ -83,6 +84,8 @@ export async function inviteDirectoryPerson(ref: DirectoryRef, invitedByUserId: 
     image: normalizeProviderImage(person.avatarUrl),
     role: 'user',
     status: 'invited',
+    // Given now, so their color is the same before and after they join.
+    avatarColor: leastUsedPersonColor(),
     invitedByUserId,
     directoryProvider: person.provider,
     directoryTenantId: person.tenantId,

@@ -1,3 +1,4 @@
+import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
 
@@ -6,6 +7,9 @@ import { Hono } from 'hono'
 // ============================================================================
 
 // Auth middleware — passthrough
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('test-agent'))
+
 vi.mock('../middleware/auth', () => ({
   Authenticated: () => async (_c: unknown, next: () => Promise<void>) => next(),
   AgentRead: () => async (_c: unknown, next: () => Promise<void>) => next(),
@@ -14,6 +18,7 @@ vi.mock('../middleware/auth', () => ({
   IsAdmin: () => async (_c: unknown, next: () => Promise<void>) => next(),
   ResolveAgent: () => async (c: any, next: () => Promise<void>) => { c.set('agentId', c.req.param('id')); return next() },
   getAgentId: (c: any) => c.get('agentId') ?? c.req.param('id'),
+  getResolvedAgent: (c: any) => agentFixture(c.get('agentId') ?? c.req.param('id')),
 }))
 
 // Container host

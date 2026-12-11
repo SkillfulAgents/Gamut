@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-x'))
+
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   listDeliverableApnsDevices: vi.fn((): unknown[] => []),
@@ -21,7 +24,6 @@ const mocks = vi.hoisted(() => ({
       enabled: true,
       sessionComplete: true,
       sessionWaiting: true,
-      sessionScheduled: true,
       platformNotification: true,
       notifyWhenUnfocused: false,
     },
@@ -119,7 +121,6 @@ beforeEach(() => {
       enabled: true,
       sessionComplete: true,
       sessionWaiting: true,
-      sessionScheduled: true,
       platformNotification: true,
       notifyWhenUnfocused: false,
     },
@@ -130,7 +131,7 @@ beforeEach(() => {
 })
 
 describe('type gating', () => {
-  it.each(['session_complete', 'session_waiting', 'session_scheduled', 'session_webhook'] as const)(
+  it.each(['session_complete', 'session_waiting', 'session_mention'] as const)(
     'delivers %s (at least silently)',
     async (type) => {
       await channel.deliver(makeEvent({ type }))
@@ -138,7 +139,7 @@ describe('type gating', () => {
     }
   )
 
-  it('never touches the relay for types outside the silent set', async () => {
+  it('never touches the relay for chat-integration events', async () => {
     await channel.deliver(makeEvent({ type: 'session_chat_integration' }))
     expect(mocks.fetch).not.toHaveBeenCalled()
     expect(mocks.listDeliverableApnsDevices).not.toHaveBeenCalled()
@@ -256,14 +257,6 @@ describe('origin-device alert routing', () => {
     expect(sentPushes()[0].kind).toBe('background')
   })
 
-  it('silent-only types are background even on the origin device', async () => {
-    mocks.getSessionMetadata.mockResolvedValue({ createdByDeviceId: 'family-1' })
-
-    await channel.deliver(makeEvent({ type: 'session_scheduled' }))
-
-    expect(sentPushes()[0].kind).toBe('background')
-  })
-
   it('metadata read failure degrades to no-origin (all background), not to no delivery', async () => {
     mocks.getSessionMetadata.mockRejectedValue(new Error('corrupt metadata'))
 
@@ -281,7 +274,6 @@ describe('owner settings gate', () => {
         enabled: true,
         sessionComplete: false,
         sessionWaiting: true,
-        sessionScheduled: true,
         platformNotification: true,
         notifyWhenUnfocused: false,
       },
@@ -371,6 +363,56 @@ describe('auth-mode agent access gate', () => {
     const pushes = sentPushes()
     expect(pushes.every((p) => p.deviceToken === TOKEN_B)).toBe(true)
     expect(pushes.map((p) => p.kind).sort()).toEqual(['alert', 'background'])
+  })
+
+  it("a session notification for one participant alerts only the session's origin device", async () => {
+    mocks.listDeliverableApnsDevicesForAgentMembers.mockReturnValue([
+      makeDevice({ userId: 'user-a' }),
+      makeDevice({ id: 'dev-row-2', token: TOKEN_B, userId: 'user-a', mobileDeviceId: 'family-2' }),
+    ])
+    mocks.getSessionMetadata.mockResolvedValue({ createdByDeviceId: 'family-1' })
+
+    await channel.deliver(makeEvent({ recipientUserId: 'user-a' }))
+
+    expect(mocks.listDeliverableApnsDevicesForAgentMembers).toHaveBeenCalledWith('agent-x', 'user-a')
+    const alerts = sentPushes().filter((p) => p.kind === 'alert')
+    expect(alerts.map((p) => p.deviceToken)).toEqual([TOKEN_A])
+  })
+})
+
+describe('signal', () => {
+  it('sends a background push to every device and alerts nobody', async () => {
+    mocks.listDeliverableApnsDevices.mockReturnValue([
+      makeDevice(),
+      makeDevice({ id: 'dev-row-2', token: TOKEN_B, mobileDeviceId: 'family-2' }),
+    ])
+
+    await channel.signal({ type: 'session_scheduled', sessionId: 'sess-1', agentSlug: 'agent-x' })
+
+    const pushes = sentPushes()
+    expect(pushes.map((p) => p.deviceToken)).toEqual([TOKEN_A, TOKEN_B])
+    expect(pushes.every((p) => p.kind === 'background')).toBe(true)
+    expect(pushes[0]).toMatchObject({ data: { type: 'session_scheduled', sessionId: 'sess-1', agentSlug: 'agent-x' } })
+  })
+
+  it("skips the devices of the people it excepts, and reaches only the agent's members", async () => {
+    mocks.isAuthMode.mockReturnValue(true)
+    mocks.listDeliverableApnsDevicesForAgentMembers.mockReturnValue([
+      makeDevice({ userId: 'user-a' }),
+      makeDevice({ id: 'dev-row-2', token: TOKEN_B, userId: 'user-b', mobileDeviceId: 'family-2' }),
+    ])
+
+    await channel.signal({ type: 'session_complete', sessionId: 'sess-1', agentSlug: 'agent-x', exceptUserIds: ['user-a'] })
+
+    expect(mocks.listDeliverableApnsDevicesForAgentMembers).toHaveBeenCalledWith('agent-x', undefined)
+    expect(sentPushes().map((p) => p.deviceToken)).toEqual([TOKEN_B])
+  })
+
+  it('does nothing when the relay is disabled', async () => {
+    mocks.getApnsRelayConfig.mockReturnValue({ url: null, enabled: false })
+    await channel.signal({ type: 'session_webhook', sessionId: 'sess-1', agentSlug: 'agent-x' })
+    expect(mocks.listDeliverableApnsDevices).not.toHaveBeenCalled()
+    expect(mocks.fetch).not.toHaveBeenCalled()
   })
 })
 

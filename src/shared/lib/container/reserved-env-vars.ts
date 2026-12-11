@@ -19,6 +19,8 @@ export const RESERVED_ENV_VAR_KEYS: ReadonlySet<string> = new Set([
   // Proxy authentication
   'PROXY_BASE_URL',
   'PROXY_TOKEN',
+  // Set by the container itself (agent-container/src/mcp-proxy-env.ts)
+  'MCP_PROXY_BASE_URL',
   // Platform services (independent of the selected LLM provider)
   'PLATFORM_BASE_URL',
   'PLATFORM_AUTH_TOKEN',
@@ -57,6 +59,17 @@ export const RESERVED_ENV_VAR_KEYS: ReadonlySet<string> = new Set([
 /** True when `key` is a reserved runtime env var that custom config must not override. */
 export function isReservedEnvVar(key: string): boolean {
   return RESERVED_ENV_VAR_KEYS.has(key)
+}
+
+/** Why `envVar` cannot be an agent secret, or null. Other characters can break or add `.env` lines. */
+export function secretNameError(envVar: string): string | null {
+  if (!/^[A-Za-z0-9_]+$/.test(envVar)) {
+    return 'Secret names use only letters, numbers and underscores, like GITHUB_TOKEN'
+  }
+  if (isReservedEnvVar(envVar)) {
+    return `"${envVar}" is a reserved runtime variable and cannot be used as a secret`
+  }
+  return null
 }
 
 /**

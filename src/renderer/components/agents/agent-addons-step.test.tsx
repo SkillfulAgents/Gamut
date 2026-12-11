@@ -13,9 +13,10 @@ let availableProviders: string[] | undefined
 const install = vi.fn()
 const toggle = vi.fn()
 const refetchCatalog = vi.fn()
+const refetchSkills = vi.fn()
 vi.mock('@renderer/hooks/use-agents', () => ({ useAgents: () => ({ data: state.brain ? [{ slug: 'brain', teamBrain: { volumeId: 'drive' } }] : [] }) }))
 vi.mock('@renderer/hooks/use-agent-skills', () => ({
-  useAgentSkills: () => ({ data: [], refetch: vi.fn() }),
+  useAgentSkills: () => ({ data: [], refetch: refetchSkills }),
   useDiscoverableSkills: () => ({ data: state.skills, isError: state.catalogError, refetch: refetchCatalog }),
   useInstallSkill: () => ({ mutateAsync: install }),
   useDeleteSkill: () => ({ mutateAsync: vi.fn() }),
@@ -57,6 +58,9 @@ it('installs the public Dream skill and grants Team Brain to the confirmed agent
   show()
   await userEvent.click(screen.getByRole('switch', { name: 'Self-Improvement' }))
   expect(install).toHaveBeenCalledWith({ agentSlug: 'scout', skillsetId: dream.skillsetId, skillPath: dream.path, skillVersion: dream.version, skillName: dream.name })
+  // The install hook reloads both lists; the step joins those reloads instead of cancelling and repeating them.
+  await waitFor(() => expect(refetchSkills).toHaveBeenCalledWith({ cancelRefetch: false }))
+  expect(refetchCatalog).toHaveBeenCalledWith({ cancelRefetch: false })
   await userEvent.click(screen.getByRole('switch', { name: 'Team Brain' }))
   expect(toggle).toHaveBeenCalledWith('scout', true)
 })

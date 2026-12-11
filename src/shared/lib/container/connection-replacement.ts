@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import type { ConnectionRuntimeKind } from './connection-runtime-sync'
 import { buildConnectionReplacementMessage } from '@shared/lib/utils/connection-replacement-message'
 
@@ -19,7 +19,7 @@ export async function finishConnectionReplacement(
   change: ConnectionReplacement,
   releaseRequests: () => Promise<unknown>,
 ): Promise<{ liveRefresh: boolean; sessionNotification: boolean }> {
-  const actor = agentRegistry.get(change.agentSlug)
+  const actor = await agents.require(change.agentSlug)
   let liveRefresh = false
   let sessionNotification = true
   const ready: string[] = []

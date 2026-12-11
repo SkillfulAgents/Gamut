@@ -6,13 +6,13 @@
  */
 
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk'
-import { createApiRuleTool, createMcpRuleTool, deleteProxyRuleTool, listProxyRulesTool } from './tools/rules/proxy-rules'
+import { makeCreateApiRuleTool, makeCreateMcpRuleTool, makeDeleteProxyRuleTool, listProxyRulesTool } from './tools/rules/proxy-rules'
 import { webSearchTool } from './tools/web/web-search'
 import { webFetchTool } from './tools/web/web-fetch'
 import { requestSecretTool } from './tools/request-secret'
 import { requestConnectedAccountTool } from './tools/request-connected-account'
 import { requestIntegrationSetupTool } from './tools/request-integration-setup'
-import { searchConnectionOptionsTool } from './tools/search-connection-options'
+import { registerSearchConnectionOptions } from './tools/search-connection-options'
 import { createRequestRemoteMcpTool, type RemoteMcpInjectionTarget } from './tools/request-remote-mcp'
 import {
   scheduleTaskTool,
@@ -51,13 +51,13 @@ import { getDashboardLogsTool } from './tools/get-dashboard-logs'
 import { createWidgetTool } from './tools/create-widget'
 import { refreshWidgetTool } from './tools/refresh-widget'
 import { listWidgetsTool } from './tools/list-widgets'
-import { listAgentsTool } from './tools/agents/list-agents'
+import { makeListAgentsTool } from './tools/agents/list-agents'
 import { listAgentMembersTool } from './tools/agents/list-agent-members'
-import { createAgentTool } from './tools/agents/create-agent'
+import { makeCreateAgentTool } from './tools/agents/create-agent'
 import { makeInvokeAgentTool } from './tools/agents/invoke-agent'
-import { getSessionsTool } from './tools/agents/get-sessions'
-import { getSessionTranscriptTool } from './tools/agents/get-session-transcript'
-import { downloadAgentFileTool } from './tools/agents/download-agent-file'
+import { makeGetSessionsTool } from './tools/agents/get-sessions'
+import { makeGetSessionTranscriptTool } from './tools/agents/get-session-transcript'
+import { makeDownloadAgentFileTool } from './tools/agents/download-agent-file'
 import { listAvailableIntegrationProvidersTool } from './tools/chat/list-available-integration-providers'
 import { listAgentIntegrationsTool } from './tools/integrations/list-agent-integrations'
 import { listChatUsersTool } from './tools/chat/list-chat-users'
@@ -90,11 +90,11 @@ export function createUserInputMcpServer(
   const includeWebhookEndpoints = webhookRelayAvailable()
   const includeComposioTriggers = includeWebhookEndpoints && process.env.COMPOSIO_PLATFORM_MODE === 'true'
 
-  return createSdkMcpServer({
+  const server = createSdkMcpServer({
     name: 'user-input',
     version: '1.0.0',
     tools: [
-      requestSecretTool, requestConnectedAccountTool, searchConnectionOptionsTool,
+      requestSecretTool, requestConnectedAccountTool,
       requestIntegrationSetupTool,
       createRequestRemoteMcpTool(getProcess),
       scheduleTaskTool, scheduleResumeTool, listScheduledTasksTool, updateScheduledTaskTool,
@@ -113,6 +113,8 @@ export function createUserInputMcpServer(
         : []),
     ],
   })
+  registerSearchConnectionOptions(server.instance)
+  return server
 }
 
 /**
@@ -170,13 +172,13 @@ export function createAgentsMcpServer(getCallerSessionId: () => string) {
     name: 'agents',
     version: '1.0.0',
     tools: [
-      listAgentsTool,
+      makeListAgentsTool(getCallerSessionId),
       listAgentMembersTool,
-      createAgentTool,
+      makeCreateAgentTool(getCallerSessionId),
       makeInvokeAgentTool(getCallerSessionId),
-      getSessionsTool,
-      getSessionTranscriptTool,
-      downloadAgentFileTool,
+      makeGetSessionsTool(getCallerSessionId),
+      makeGetSessionTranscriptTool(getCallerSessionId),
+      makeDownloadAgentFileTool(getCallerSessionId),
     ],
   })
 }
@@ -222,11 +224,16 @@ export function createMeetingsMcpServer() {
  * Proxy rules: propose (with user approval), list and delete the rules that
  * let specific API / MCP requests skip the user's review.
  */
-export function createRulesMcpServer() {
+export function createRulesMcpServer(getCallerSessionId: () => string) {
   return createSdkMcpServer({
     name: 'rules',
     version: '1.0.0',
-    tools: [createApiRuleTool, createMcpRuleTool, listProxyRulesTool, deleteProxyRuleTool],
+    tools: [
+      makeCreateApiRuleTool(getCallerSessionId),
+      makeCreateMcpRuleTool(getCallerSessionId),
+      listProxyRulesTool,
+      makeDeleteProxyRuleTool(getCallerSessionId),
+    ],
   })
 }
 

@@ -100,7 +100,7 @@ describe('searchSettings', () => {
   })
 
   it('keeps nav order among pages that match equally', () => {
-    expect(ids('api keys')).toEqual(['web', 'browser', 'llm', 'voice'])
+    expect(ids('api keys')).toEqual(['web', 'browser', 'llm', 'voice', 'decision'])
   })
 
   it(`lists at most ${SETTINGS_RESULTS_LIMIT} pages, the best ones`, () => {

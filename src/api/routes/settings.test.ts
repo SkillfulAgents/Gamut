@@ -374,8 +374,8 @@ describe('settings route', () => {
     app = createApp()
   })
 
-  async function putSettings(body: Record<string, unknown>): Promise<Response> {
-    return app.request('http://localhost/api/settings', {
+  async function putSettings(body: Record<string, unknown>, path = '/api/settings'): Promise<Response> {
+    return app.request(path, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -932,23 +932,23 @@ describe('settings route', () => {
   // =========================================================================
   describe('cannot change runner while agents running', () => {
     it('returns 409 when changing containerRunner while agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
       mockRunningAgentSlugs.mockResolvedValue(['agent-1', 'agent-2'])
 
       const res = await putSettings({
         container: { containerRunner: 'podman' },
-      })
+      }, '/api/settings?runningAgents=omit')
 
       expect(res.status).toBe(409)
       const body = await res.json()
       expect(body.error).toContain('Cannot change container runner')
       expect(body.runningAgents).toEqual(['agent-1', 'agent-2'])
+      expect(mockRunningAgentSlugs).toHaveBeenCalledOnce()
+      expect(mockHasRunningAgents).not.toHaveBeenCalled()
       // updateSettings should NOT have been called
       expect(mockUpdateSettings).not.toHaveBeenCalled()
     })
 
     it('returns 409 when changing resourceLimits while agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
       mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       const res = await putSettings({
@@ -960,8 +960,6 @@ describe('settings route', () => {
     })
 
     it('allows changing containerRunner when no agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(false)
-
       const res = await putSettings({
         container: { containerRunner: 'podman' },
       })
@@ -971,7 +969,7 @@ describe('settings route', () => {
     })
 
     it('allows changing same containerRunner value while agents running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       // Setting the same value as current should be allowed
       const res = await putSettings({
@@ -983,7 +981,7 @@ describe('settings route', () => {
     })
 
     it('allows a partial resource-limit patch whose merged result is unchanged', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       const res = await putSettings({
         container: { resourceLimits: { cpu: 2 } },
@@ -994,14 +992,34 @@ describe('settings route', () => {
     })
 
     it('allows changing non-restricted settings while agents are running', async () => {
-      mockHasRunningAgents.mockReturnValue(true)
+      mockRunningAgentSlugs.mockResolvedValue(['agent-1'])
 
       const res = await putSettings({
         container: { agentImage: 'new-image:v2' },
-      })
+      }, '/api/settings?runningAgents=omit')
 
       expect(res.status).toBe(200)
-      expect(mockUpdateSettings).toHaveBeenCalledOnce()
+      expect(await res.json()).not.toHaveProperty('hasRunningAgents')
+      expect(mockRunningAgentSlugs).not.toHaveBeenCalled()
+      expect(mockHasRunningAgents).not.toHaveBeenCalled()
+    })
+
+    it('skips the fleet check for the settings poll', async () => {
+      const res = await app.request('/api/settings?runningAgents=omit')
+      expect(res.status).toBe(200)
+      expect(await res.json()).not.toHaveProperty('hasRunningAgents')
+      expect(mockRunningAgentSlugs).not.toHaveBeenCalled()
+      expect(mockHasRunningAgents).not.toHaveBeenCalled()
+    })
+
+    it('asks the actors on each Runtime tab check without reading settings', async () => {
+      for (const running of [true, false]) {
+        mockHasRunningAgents.mockResolvedValueOnce(running)
+        const res = await app.request('/api/settings?runningAgents=only')
+        expect(await res.json()).toEqual({ hasRunningAgents: running })
+      }
+      expect(mockHasRunningAgents).toHaveBeenCalledTimes(2)
+      expect(mockGetSettings).not.toHaveBeenCalled()
     })
   })
 
@@ -2082,6 +2100,38 @@ describe('settings route', () => {
       expect(mockUpdateSettings.mock.calls[0][0].webProvider).toBe('platform')
     })
 
+    it('returns saved web site lists after editing and reopening settings', async () => {
+      const lists = { webAllowedSites: ['example.com'], webBlockedSites: ['*.example.net'] }
+      const saved = await putSettings(lists)
+      expect(saved.status).toBe(200)
+      expect(await saved.json()).toMatchObject(lists)
+
+      const reopened = await app.request('http://localhost/api/settings')
+      expect(await reopened.json()).toMatchObject(lists)
+    })
+
+    it('keeps the fetch preference across search providers and reports the effective mode', async () => {
+      mockGetSettings.mockReturnValue({ ...defaultSettings(), webProvider: 'exa' })
+      expect(await (await putSettings({ webFetchMode: 'native' })).json()).toMatchObject({
+        webProvider: 'exa', webFetchMode: 'native',
+      })
+      expect(await (await putSettings({ webProvider: 'parallel' })).json()).toMatchObject({
+        webProvider: 'parallel', webFetchMode: 'native',
+      })
+      expect(await (await putSettings({ webFetchMode: 'provider', webProvider: 'youcom' })).json()).toMatchObject({
+        webProvider: 'youcom', webFetchMode: 'native',
+      })
+      expect(await (await putSettings({ webProvider: 'exa' })).json()).toMatchObject({
+        webProvider: 'exa', webFetchMode: 'provider',
+      })
+    })
+
+    it('rejects an unknown fetch mode without writing', async () => {
+      const res = await putSettings({ webFetchMode: 'exa' })
+      expect(res.status).toBe(400)
+      expect(mockUpdateSettings).not.toHaveBeenCalled()
+    })
+
     it('clears webProvider to automatic (stored undefined) when sent null', async () => {
       mockGetSettings.mockReturnValue({ ...defaultSettings(), webProvider: 'exa' })
       const res = await putSettings({ webProvider: null })
@@ -2612,6 +2662,7 @@ describe('settings reads per request', () => {
   })
 
   it('answers the model picker from one settings read, which the connection listing reuses', async () => {
+    mockGetSettings.mockReturnValue({ ...defaultSettings(), webProvider: 'exa', webFetchMode: 'native' })
     vi.mocked(listConnectionsWithSelection).mockResolvedValueOnce({
       connections: [], defaultSelection: { llmProviderId: 'legacy-anthropic', model: 'opus' }, summarizerSelection: null,
     })
@@ -2620,8 +2671,20 @@ describe('settings reads per request', () => {
     expect(mockGetSettings).toHaveBeenCalledTimes(1)
     expect(listConnectionsWithSelection).toHaveBeenCalledWith(expect.anything(), mockGetSettings.mock.results[0]?.value)
     const body = await res.json()
+    expect(body).toMatchObject({ webProvider: 'exa', webFetchMode: 'native' })
     expect(body.defaultSelection).toEqual({ llmProviderId: 'legacy-anthropic', model: 'opus' })
     expect(body.models.agentModel).toBe('opus')
+  })
+
+  it('names the model an Auto default falls back to, for clients that know only models, and flags it', async () => {
+    const catalog = ['haiku', 'sonnet', 'opus'].map((family) => ({ id: `${family}-5`, label: family, family, isLatest: true, supportedEfforts: ['low'] }))
+    vi.mocked(listConnectionsWithSelection).mockResolvedValueOnce({
+      connections: [{ id: 'work', provider: 'anthropic', catalog, autoModels: { fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'balanced' } }] as never,
+      defaultSelection: { llmProviderId: 'work', model: 'gamut:auto' }, summarizerSelection: null,
+    })
+    const body = await (await app.request('http://localhost/api/settings/models')).json()
+    expect(body).toMatchObject({ defaultSelection: { llmProviderId: 'work', model: 'sonnet-5' }, defaultSelectionAuto: true, models: { agentModel: 'sonnet-5' } })
+    expect(JSON.stringify(body)).not.toContain('gamut:auto')
   })
 
   it('answers a PUT that syncs providers with the settings the sync left, without reading them again', async () => {

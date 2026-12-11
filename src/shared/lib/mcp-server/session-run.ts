@@ -15,7 +15,7 @@
  * session is started automated, hidden until promoted, with `mcpInvocation`
  * provenance.
  */
-import { agentCatalog, agentRegistry } from '@shared/lib/agent-actor'
+import { agents, type AgentReference } from '@shared/lib/agent-actor'
 import { background } from '@shared/lib/background'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 import { getTeamBrain } from '@shared/lib/config/settings'
@@ -76,12 +76,6 @@ export function clampWaitSeconds(requested: number | undefined): number {
   return Math.min(MAX_WAIT_SECONDS, Math.max(0, requested))
 }
 
-interface Target {
-  slug: string
-  display: string
-  name: string
-}
-
 function failureError(failure: XAgentFailure, minRole: AgentRole): McpToolError {
   if (failure.status === 404 && failure.error === 'Target agent not found') return agentNotFound()
   if (failure.status === 404 && failure.error === 'Session not found') return sessionNotFound()
@@ -104,8 +98,8 @@ function noRole(minRole: AgentRole): McpToolError {
 }
 
 /** The agent, once the person holds `minRole` on it; "not found" for an agent they cannot see at all. */
-export async function resolveTarget(ctx: McpCallContext, ref: string, minRole: AgentRole): Promise<Target> {
-  const record = await agentCatalog.resolveRecord(ref)
+export async function resolveTarget(ctx: McpCallContext, ref: string, minRole: AgentRole): Promise<AgentReference> {
+  const record = await agents.resolveRecord(ref)
   if (!record) throw agentNotFound()
   const caller = userXAgentCaller({ userId: ctx.userId, isAdmin: ctx.isAdmin })
   if (!(await callerHasRoleOnTarget(caller, record.slug, minRole))) {
@@ -113,7 +107,7 @@ export async function resolveTarget(ctx: McpCallContext, ref: string, minRole: A
     if (minRole !== 'viewer' && (await callerHasRoleOnTarget(caller, record.slug, 'viewer'))) throw noRole(minRole)
     throw agentNotFound()
   }
-  return { slug: record.slug, display: displaySlug(record.name, record.slug), name: record.name }
+  return record
 }
 
 /** Where the person opens the session: the desktop app's deep link, else the web app. */
@@ -163,8 +157,8 @@ interface LastAssistant {
  * be flushing, else read once. MCP reads the spoken text (never a
  * placeholder) and does not count a system entry as the reply.
  */
-async function replyAfter(slug: string, sessionId: string, boundaryUuid: string | undefined, settle: boolean): Promise<LastAssistant | null> {
-  const reply = await readLastAssistantReply(slug, sessionId, {
+async function replyAfter(target: AgentReference, sessionId: string, boundaryUuid: string | undefined, settle: boolean): Promise<LastAssistant | null> {
+  const reply = await readLastAssistantReply(target, sessionId, {
     boundaryUuid,
     attempts: settle ? REPLY_FLUSH_ATTEMPTS : 1,
     intervalMs: REPLY_FLUSH_INTERVAL_MS,
@@ -174,8 +168,8 @@ async function replyAfter(slug: string, sessionId: string, boundaryUuid: string 
 }
 
 /** The last assistant entry as it stands, read once. */
-function lastAssistant(slug: string, sessionId: string): Promise<LastAssistant | null> {
-  return replyAfter(slug, sessionId, undefined, false)
+function lastAssistant(target: AgentReference, sessionId: string): Promise<LastAssistant | null> {
+  return replyAfter(target, sessionId, undefined, false)
 }
 
 /** How many view rows a result reads: the current turn's prompt and what followed it. */
@@ -186,8 +180,8 @@ const TURN_VIEW_ROWS = 40
  * text since the last prompt (the spoken view: text only, never a tool-use
  * placeholder), or null when it has written none yet; and its delivered files.
  */
-async function latestTurn(slug: string, sessionId: string): Promise<{ text: string | null; deliveredFiles: RunResult['delivered_files'] }> {
-  const view = await agentRegistry.get(slug).messages.transcriptView(sessionId, { limit: TURN_VIEW_ROWS })
+async function latestTurn(target: AgentReference, sessionId: string): Promise<{ text: string | null; deliveredFiles: RunResult['delivered_files'] }> {
+  const view = await target.messages.transcriptView(sessionId, { limit: TURN_VIEW_ROWS })
   let lastPrompt = -1
   view.messages.forEach((message, index) => { if (message.role === 'user') lastPrompt = index })
   const replies = view.messages.slice(lastPrompt + 1).filter((message) => message.role === 'assistant' && message.content.trim())
@@ -216,13 +210,13 @@ type WaitOutcome = 'settled' | 'awaiting_input' | 'running'
  * a mark something else undid.
  */
 async function waitForSettle(
-  slug: string,
+  target: AgentReference,
   sessionId: string,
   deadline: number,
   call: McpToolCall,
   afterDelivery?: { boundaryUuid: string | undefined },
 ): Promise<WaitOutcome> {
-  const sessions = agentRegistry.get(slug).sessions
+  const sessions = target.sessions
   let onAbort = () => {}
   const abortedNow = new Promise<'aborted'>((resolve) => { onAbort = () => resolve('aborted') })
   if (call.signal.aborted) onAbort()
@@ -236,7 +230,7 @@ async function waitForSettle(
         started = true
       } else {
         if (started) return 'settled'
-        const last = await lastAssistant(slug, sessionId)
+        const last = await lastAssistant(target, sessionId)
         if (last && last.uuid !== afterDelivery?.boundaryUuid) return 'settled'
         // Delivered, and the turn has not begun: keep waiting for it.
       }
@@ -270,23 +264,22 @@ const IN_GAMUT_NOTE = 'The agent is waiting on the person, in Gamut: this cannot
  */
 async function describe(
   ctx: McpCallContext,
-  target: Target,
+  target: AgentReference,
   sessionId: string,
   outcome: WaitOutcome,
   boundaryUuid: string | undefined,
   options: { extraNote?: string; previousReplyCounts?: boolean } = {},
 ): Promise<RunResult> {
-  const actor = agentRegistry.get(target.slug)
 
   if (outcome === 'awaiting_input') {
-    const live = await actor.sessions.live(sessionId)
+    const live = await target.sessions.live(sessionId)
     const open = openBlocking(live.openRequests, sessionId)
     const question = answerableQuestion(open)
     const request = question ?? open.find((candidate) => candidate.kind !== 'question') ?? open[0]
-    const turn = await latestTurn(target.slug, sessionId)
+    const turn = await latestTurn(target, sessionId)
     const note = question ? QUESTION_NOTE : request?.kind === 'question' ? SEVERAL_QUESTIONS_NOTE : IN_GAMUT_NOTE
     return {
-      agent: target.display,
+      agent: displaySlug(target.name, target.slug),
       session_id: sessionId,
       delivered_files: turn.deliveredFiles,
       status: 'awaiting_input',
@@ -301,9 +294,9 @@ async function describe(
   }
 
   if (outcome === 'running') {
-    const turn = await latestTurn(target.slug, sessionId)
+    const turn = await latestTurn(target, sessionId)
     return {
-      agent: target.display,
+      agent: displaySlug(target.name, target.slug),
       session_id: sessionId,
       delivered_files: turn.deliveredFiles,
       status: 'running',
@@ -314,13 +307,13 @@ async function describe(
   }
 
   // Settled: the reply is an entry after the boundary (it may still be flushing).
-  const reply = (await replyAfter(target.slug, sessionId, boundaryUuid, true))
-    ?? (options.previousReplyCounts ? await lastAssistant(target.slug, sessionId) : null)
-  const turn = await latestTurn(target.slug, sessionId)
+  const reply = (await replyAfter(target, sessionId, boundaryUuid, true))
+    ?? (options.previousReplyCounts ? await lastAssistant(target, sessionId) : null)
+  const turn = await latestTurn(target, sessionId)
   const failed = reply?.isError === true
   const text = !reply ? null : failed ? (reply.text || turn.text) : (turn.text ?? (reply.text || null))
   return {
-    agent: target.display,
+    agent: displaySlug(target.name, target.slug),
     session_id: sessionId,
     delivered_files: turn.deliveredFiles,
     status: failed ? 'failed' : 'completed',
@@ -438,12 +431,11 @@ async function runInvoke(ctx: McpCallContext, call: McpToolCall, request: Invoke
   const callDeadline = startedAt + MAX_WAIT_SECONDS * 1000
   const target = await resolveTarget(ctx, request.agent, 'user')
   call.setAuditTarget({ agent: target.slug, ...(request.sessionId ? { sessionId: request.sessionId } : {}) })
-  const actor = agentRegistry.get(target.slug)
   const attachments = request.attachments ?? []
 
   if (request.sessionId) {
-    if (!(await actor.sessions.isKnown(request.sessionId))) throw sessionNotFound()
-    const live = await actor.sessions.live(request.sessionId)
+    if (!(await target.sessions.isKnown(request.sessionId))) throw sessionNotFound()
+    const live = await target.sessions.live(request.sessionId)
     if (live.isAwaitingInput) {
       const open = openBlocking(live.openRequests, request.sessionId)
       const question = answerableQuestion(open)
@@ -456,14 +448,14 @@ async function runInvoke(ctx: McpCallContext, call: McpToolCall, request: Invoke
             : 'Your prompt was NOT delivered.',
         })
       }
-      const boundary = await lastAssistant(target.slug, request.sessionId)
-      const answered = await actor.inputs.answer(question.id, answersFor(question, request.prompt))
+      const boundary = await lastAssistant(target, request.sessionId)
+      const answered = await target.inputs.answer(question.id, answersFor(question, request.prompt))
       if (answered !== 'answered') {
         throw new McpToolError(answered === 'claimed'
           ? 'Someone is answering this question right now (in Gamut, or another call). Call wait_for_session to see where the session stands.'
           : 'The question could not be answered (it may have just been answered or cancelled). Call wait_for_session to see where the session stands.')
       }
-      const outcome = await waitForSettle(target.slug, request.sessionId, waitDeadline, call, { boundaryUuid: boundary?.uuid })
+      const outcome = await waitForSettle(target, request.sessionId, waitDeadline, call, { boundaryUuid: boundary?.uuid })
       return describe(ctx, target, request.sessionId, outcome, boundary?.uuid)
     }
   }
@@ -471,7 +463,7 @@ async function runInvoke(ctx: McpCallContext, call: McpToolCall, request: Invoke
   // A cold agent can take a while to start. Starting it is safe to repeat
   // and sends nothing, so a start that outlasts the call is reported without
   // delivering the prompt: the client retries, nothing runs twice.
-  if (await beforeDeadline(actor.container.start(), callDeadline - 5_000) === DEADLINE) {
+  if (await beforeDeadline(target.container.start(), callDeadline - 5_000) === DEADLINE) {
     throw new McpToolError('The agent is starting up and was not ready in time. Nothing was sent. Call invoke_agent again with the same arguments in a few seconds.')
   }
 
@@ -486,7 +478,7 @@ async function runInvoke(ctx: McpCallContext, call: McpToolCall, request: Invoke
 
   const paths = await takeAttachments(ctx, target.slug, attachments)
   const prompt = appendAttachedFiles(request.prompt, paths)
-  const boundary = request.sessionId ? await lastAssistant(target.slug, request.sessionId) : null
+  const boundary = request.sessionId ? await lastAssistant(target, request.sessionId) : null
   const caller = userXAgentCaller({
     userId: ctx.userId,
     isAdmin: ctx.isAdmin,
@@ -518,7 +510,7 @@ async function runInvoke(ctx: McpCallContext, call: McpToolCall, request: Invoke
       has_attachments: paths.length > 0,
     })
   }
-  const outcome = await waitForSettle(target.slug, sessionId, waitDeadline, call, { boundaryUuid: boundary?.uuid })
+  const outcome = await waitForSettle(target, sessionId, waitDeadline, call, { boundaryUuid: boundary?.uuid })
   return describe(ctx, target, sessionId, outcome, boundary?.uuid)
 }
 
@@ -549,12 +541,11 @@ async function runWait(
   const deadline = startedAt + clampWaitSeconds(request.waitSeconds) * 1000
   const target = await resolveTarget(ctx, request.agent, 'viewer')
   call.setAuditTarget({ agent: target.slug, sessionId: request.sessionId })
-  const actor = agentRegistry.get(target.slug)
-  if (!(await actor.sessions.isKnown(request.sessionId))) throw sessionNotFound()
+  if (!(await target.sessions.isKnown(request.sessionId))) throw sessionNotFound()
   // A turn running now: its reply is whatever lands after the last one seen
   // now or, when none lands, the last one there was.
-  const runningNow = (await actor.sessions.live(request.sessionId)).isActive
-  const boundary = runningNow ? await lastAssistant(target.slug, request.sessionId) : null
-  const outcome = await waitForSettle(target.slug, request.sessionId, deadline, call)
+  const runningNow = (await target.sessions.live(request.sessionId)).isActive
+  const boundary = runningNow ? await lastAssistant(target, request.sessionId) : null
+  const outcome = await waitForSettle(target, request.sessionId, deadline, call)
   return describe(ctx, target, request.sessionId, outcome, boundary?.uuid, { previousReplyCounts: true })
 }

@@ -8,6 +8,7 @@
  * with the message-prefix decision from the same classify signal.
  */
 
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -19,6 +20,7 @@ import * as schema from '../db/schema'
 import { MockChatAgentIntegration } from './mock-connector'
 import { isMultiPartyChatType } from './chat-agent-integration'
 import { NO_REPLY_TOKEN } from './chat-session-context'
+import type { AgentIntegrationRecord } from '../agent-integrations/types'
 
 // ── Test state ─────────────────────────────────────────────────────────
 
@@ -185,6 +187,15 @@ const NORMAL_CAPABILITIES = 'Use tools, skills, and capabilities as you normally
 // ── Pure builders ──────────────────────────────────────────────────────
 
 describe('buildSlackSystemPrompt', () => {
+  it('uses the same rules for a thread started by an outbound send', () => {
+    class SlackPromptConnector extends MockChatAgentIntegration {
+      static generateSystemPrompt = buildSlackSystemPrompt
+    }
+    const chatId = 'C0BBB222|1784571878.344849'
+    expect(new SlackPromptConnector().outboundSessionPrompt({ externalId: chatId, integration: {} as AgentIntegrationRecord }))
+      .toBe(buildSlackSystemPrompt({ chatId }))
+  })
+
   it('describes a direct message conversation when there is no channel name', async () => {
     const prompt = buildSlackSystemPrompt({ chatId: 'D0AAA111', userName: 'Iddo Gino' })
     expect(prompt).toContain('a direct message conversation')
@@ -322,6 +333,7 @@ describe('chat session system prompt wiring', () => {
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
 
+    await seedAgents(testDb, 'test-agent')
     mockConnector = new MockChatAgentIntegration()
 
     mockContainerClient = new PromptTestContainerClient({ agentId: 'test-agent' })

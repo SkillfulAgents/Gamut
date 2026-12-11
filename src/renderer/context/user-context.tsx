@@ -4,6 +4,7 @@ import { useSession, signOut as authSignOut } from '@renderer/lib/auth-client'
 import { forgetLoginValues } from '@shared/lib/tools/request-login/login-request-store'
 import { apiFetch, clearRedirectStash, markDeliberateSignOut, clearDeliberateSignOut } from '@renderer/lib/api'
 import { isAuthMode } from '@renderer/lib/auth-mode'
+import { HttpError, isRetryableRequestError } from '@renderer/lib/http-error'
 import { onCloudSessionRejected } from '@renderer/lib/cloud-session'
 import { targetIsRemote } from '@renderer/lib/api-target'
 import { useAgents, resolveRouteAgentId, type ApiAgent } from '@renderer/hooks/use-agents'
@@ -20,6 +21,8 @@ interface User {
   email: string
   image?: string | null
   avatarOverride?: string | null
+  /** Their stored color, as the session carries it (person-color.ts). */
+  avatarColor?: string | null
   role?: string
   mustChangePassword?: boolean
 }
@@ -74,11 +77,14 @@ function useAgentRoles(enabled: boolean) {
     queryKey: ['my-agent-roles'],
     queryFn: async () => {
       const res = await apiFetch('/api/agents/my-roles')
-      if (!res.ok) return {} as Record<string, AgentRoleInfo>
+      // An empty list here would be cached as "no role on any agent", and every agent would read as view-only.
+      if (!res.ok) throw new HttpError(res.status, 'Failed to fetch agent roles')
       const data = await res.json() as { roles: Record<string, AgentRoleInfo> }
       return data.roles
     },
     enabled,
+    // Retry transport, timeout, rate-limit and server errors, but finish definitive client errors (including 401) now.
+    retry: (failureCount, error) => isRetryableRequestError(error) && failureCount < 3,
     staleTime: 30_000, // Re-fetch roles every 30s
   })
 }

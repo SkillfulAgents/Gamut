@@ -1,3 +1,4 @@
+import { AUTO_MODEL, savedDefaultSelection } from '@shared/lib/llm-provider/auto-model'
 import { apiFetch } from '@renderer/lib/api'
 import { HttpError } from '@renderer/lib/http-error'
 import { useUser } from '@renderer/context/user-context'
@@ -43,11 +44,10 @@ export function useSettings(options?: { enabled?: boolean }) {
   return useQuery<GlobalSettingsResponse>({
     queryKey: ['settings'],
     queryFn: async () => {
-      const res = await apiFetch('/api/settings')
+      const res = await apiFetch('/api/settings?runningAgents=omit')
       if (!res.ok) throw new HttpError(res.status, 'Failed to fetch settings')
       return res.json()
     },
-    // Poll less frequently - container status is cached server-side
     refetchInterval: (query) => (isForbidden(query.state.error) ? false : SETTINGS_POLL_MS),
     // Settings writes invalidate this and readiness arrives on the
     // notifications stream, so a new observer reuses what is cached instead of
@@ -60,6 +60,24 @@ export function useSettings(options?: { enabled?: boolean }) {
     refetchOnReconnect: 'always',
     retry: (failureCount, error) => !isForbidden(error) && failureCount < 3,
     enabled: mayRead && (options?.enabled ?? true),
+  })
+}
+
+/** The Runtime tab asks the actors whether runner and resource changes are allowed. */
+export function useHasRunningAgents() {
+  const { isAuthMode, isAdmin } = useUser()
+  return useQuery({
+    queryKey: ['settings', 'running-agents'],
+    queryFn: async (): Promise<boolean> => {
+      const res = await apiFetch('/api/settings?runningAgents=only')
+      if (!res.ok) throw new HttpError(res.status, 'Failed to check running agents')
+      const status: { hasRunningAgents: boolean } = await res.json()
+      return status.hasRunningAgents
+    },
+    gcTime: 0,
+    refetchInterval: (query) => (isForbidden(query.state.error) ? false : SETTINGS_POLL_MS),
+    retry: (failureCount, error) => !isForbidden(error) && failureCount < 3,
+    enabled: !isAuthMode || isAdmin,
   })
 }
 
@@ -123,7 +141,9 @@ export function useModelSettings(agentSlug?: string, llmProviderId?: string | nu
     queryFn: async () => {
       const res = await apiFetch('/api/settings/models')
       if (!res.ok) throw new Error('Failed to fetch model settings')
-      return res.json()
+      const data: ModelPickerSettingsResponse = await res.json()
+      if (!data.defaultSelectionAuto) return data
+      return { ...data, defaultSelection: savedDefaultSelection(data), models: { ...data.models, agentModel: AUTO_MODEL } }
     },
     staleTime: MODEL_CATALOG_STALE_TIME,
   })
@@ -190,7 +210,7 @@ export function useUpdateSettings() {
 
   return useMutation<GlobalSettingsResponse, UpdateSettingsError, UpdateSettingsParams>({
     mutationFn: async (data) => {
-      const res = await apiFetch('/api/settings', {
+      const res = await apiFetch('/api/settings?runningAgents=omit', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),

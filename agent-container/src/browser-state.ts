@@ -22,6 +22,8 @@ export class BrowserSession {
   readonly trees = new TreeBaselines()
   readonly urls = new UrlTracker()
   capture: CaptureState | null = null
+  /** The tab confirmed at attach, so a viewer can connect while the first navigation occupies the daemon. */
+  openingTargetId?: string
   /** The tabs (CDP target ids) this session opened: its first tab, `tab new`, and the pages its tabs opened. */
   readonly opened = new Set<string>()
   /** The browser's tabs when this session last looked: a tab not among them is new. */
@@ -30,6 +32,15 @@ export class BrowserSession {
   tabCount = 1
   /** The ids the session had before (renameBrowserSession): what was keyed to it then is still its own. */
   readonly formerIds = new Set<string>()
+  /**
+   * The frames the agent selected with `frame <target>` (browser_run), as it
+   * named them, outermost first (frame-selection.ts); empty on the top frame.
+   * Cleared when a probe finds the instance back on the top frame (a
+   * navigation or a tab change resets it).
+   */
+  framePath: string[] = []
+  /** Held while the harness steps out of the agent's frame to read the top page (top-frame-probe.ts). */
+  frameStep: Promise<void> | null = null
 
   /** Every id the session has had, the current one first. */
   ids(): string[] {
@@ -64,8 +75,10 @@ export function setBrowserState(state: BrowserState): void {
   if (!state.active) sessions.clear();
 }
 
+/** No browser, and no check of one under way: the state a container starts with. */
 export function resetBrowserState(): void {
   setBrowserState({ ...initialState });
+  lossCheck = null;
 }
 
 /**
@@ -133,4 +146,23 @@ export function renameBrowserSession(oldId: string, newId: string): boolean {
   session.sessionId = newId;
   sessions.set(newId, session);
   return true;
+}
+
+// ── A browser that goes away by itself ─────────────────────────────────────
+// browser-watch.ts sees its connection go; server.ts checks whether the
+// browser went with it, and closes it if so.
+
+let lossCheck: Promise<void> | null = null;
+
+/** A check under way of whether the browser went away (its watch's connection dropped). */
+export function browserLossCheck(): Promise<void> | null {
+  return lossCheck;
+}
+
+export function setBrowserLossCheck(check: Promise<void>): void {
+  lossCheck = check;
+  const settled = () => {
+    if (lossCheck === check) lossCheck = null;
+  };
+  check.then(settled, settled);
 }

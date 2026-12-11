@@ -1,11 +1,13 @@
 import { getSettings, type AppSettings } from '@shared/lib/config/settings'
 import { resolveConnectionSelection, storedSelection } from '@shared/lib/llm-provider/connections'
-import { agentRegistry, ConfigDocError, updateConfigDoc } from '@shared/lib/agent-actor'
+import { agents, ConfigDocError, updateConfigDoc } from '@shared/lib/agent-actor'
 import { captureException } from '@shared/lib/error-reporting'
 import {
   agentPreferencesSchema,
   type AgentPreferences,
+  type AgentPreferencesResponse,
 } from '@shared/lib/types/agent-preferences'
+import { AUTO_MODEL } from '@shared/lib/llm-provider/auto-model'
 
 /**
  * Strict read: returns `{}` only when the document is absent; a corrupt/torn
@@ -13,7 +15,7 @@ import {
  * overwriting.
  */
 async function readAgentPreferencesStrict(agentSlug: string): Promise<AgentPreferences> {
-  return (await agentRegistry.get(agentSlug).config.get('preferences')) ?? {}
+  return (await (await agents.require(agentSlug)).config.get('preferences')) ?? {}
 }
 
 /**
@@ -34,10 +36,21 @@ export async function readAgentPreferences(
 }
 
 /**
- * Stored preferences in the form clients are given: the default model resolved
- * against the connections, and dropped when it no longer resolves. The GET and
- * the PUT both answer with this, so a client can keep the PUT's response in
- * place of reading again.
+ * Stored preferences in the form clients are given (see {@link AgentPreferencesResponse}).
+ * The GET and the PUT both answer with this, so a client can keep the PUT's
+ * response in place of reading again.
+ */
+export async function agentPreferencesResponse(stored: AgentPreferences): Promise<AgentPreferencesResponse> {
+  const settings = await getSettings()
+  const prefs = await resolveAgentPreferences(stored, settings)
+  if (prefs.defaultModel !== AUTO_MODEL || !prefs.defaultLlmProviderId) return prefs
+  const auto = await resolveConnectionSelection({ llmProviderId: prefs.defaultLlmProviderId, model: AUTO_MODEL }, false, undefined, settings)
+  return { ...prefs, defaultModel: auto?.wireModel, defaultModelAuto: true }
+}
+
+/**
+ * Stored preferences with the default model resolved against the connections,
+ * and dropped when it no longer resolves.
  */
 export async function resolveAgentPreferences(
   prefs: AgentPreferences,
@@ -77,7 +90,7 @@ export async function writeAgentPreferences(
   prefs: AgentPreferences
 ): Promise<void> {
   const validated = agentPreferencesSchema.parse(prefs)
-  await agentRegistry.get(agentSlug).config.put('preferences', validated)
+  await (await agents.require(agentSlug)).config.put('preferences', validated)
 }
 
 export async function updateAgentPreferences(
@@ -91,7 +104,7 @@ export async function updateAgentPreferences(
   const defaultLlmProviderId = bindsToDefault ? (await getSettings()).llmDefault?.llmProviderId : undefined
   // Serialized read-modify-write: fresh STRICT read (a corrupt document aborts
   // the update, never synthesizes {} from a parse error), merge, atomic write.
-  const updated = await updateConfigDoc(agentRegistry.get(agentSlug).config, 'preferences', (current) => {
+  const updated = await updateConfigDoc((await agents.require(agentSlug)).config, 'preferences', (current) => {
     const merged: Record<string, unknown> = { ...(current ?? {}) }
     for (const [key, value] of Object.entries(updates)) {
       if (value === null || value === undefined) {

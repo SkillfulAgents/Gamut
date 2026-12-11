@@ -31,7 +31,8 @@ import {
 } from './chat-delivery'
 import { TelegramConnector } from './telegram-connector'
 import { MockChatAgentIntegration } from './mock-connector'
-import { agentRegistry, type SessionOps } from '@shared/lib/agent-actor'
+import { type SessionOps } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import type { ChatIntegration } from '@shared/lib/db/schema'
 import type { SessionActivity } from '@shared/lib/types/agent'
 
@@ -39,6 +40,9 @@ import type { SessionActivity } from '@shared/lib/types/agent'
  * Stand in for the session's live activity, which every tick reads through its
  * actor (`sessions.live`): set what it answers with `mockReturnValue`.
  */
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('repro-agent'))
+
 const spyActivity = () => {
   const activity = vi.fn<() => SessionActivity>()
   vi.spyOn(agentRegistry.get('repro-agent').sessions, 'live').mockImplementation(async () =>

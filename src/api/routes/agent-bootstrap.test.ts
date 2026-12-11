@@ -16,7 +16,7 @@ const getActor = vi.fn((_slug: string) => ({
   },
 }))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: { get: (slug: string) => getActor(slug) },
+  agents: { require: (slug: string) => getActor(slug) },
 }))
 const captureException = vi.fn()
 vi.mock('@shared/lib/error-reporting', () => ({

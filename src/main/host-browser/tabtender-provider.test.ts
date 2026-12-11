@@ -7,6 +7,7 @@
  * - deleting an ended session answers 404.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { appState } from '@shared/lib/app-state'
 
 const h = vi.hoisted(() => ({
   watch: vi.fn(),
@@ -149,7 +150,7 @@ describe('TabtenderProvider', () => {
     ])
     expect(server.authHeaders.every((v) => v === 'Bearer tt_key')).toBe(true)
     expect(h.watch).toHaveBeenLastCalledWith('agent1', urlOf('sess_1'))
-    expect(provider.isRunning('agent1')).toBe(true)
+    expect(await provider.isRunning('agent1')).toBe(true)
   })
 
   it('asks for its TTL first and takes the server cap when refused', async () => {
@@ -165,9 +166,21 @@ describe('TabtenderProvider', () => {
     expect(server.sessions.size).toBe(1)
   })
 
-  it('keeps the session when the server does not answer', async () => {
+  it('finds the session again on the agent profile when a read of it fails', async () => {
     const first = await provider.launch('agent1', {}, 'agent1')
     server.failingReads = 1
+    expect((await provider.launch('agent1', {}, 'agent1')).cdpUrl).toBe(first.cdpUrl)
+    expect(server.sessions.size).toBe(1)
+    expect(server.deletes).toEqual([])
+  })
+
+  it('fails the launch and keeps the session when the server does not answer at all', async () => {
+    const first = await provider.launch('agent1', {}, 'agent1')
+    // The read of the session and the create that follows it both get no answer.
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError('fetch failed')).mockRejectedValueOnce(new TypeError('fetch failed'))
+    await expect(provider.launch('agent1', {}, 'agent1')).rejects.toThrow('fetch failed')
+    // Nothing was ended: the next launch uses the session.
+    expect(server.deletes).toEqual([])
     expect((await provider.launch('agent1', {}, 'agent1')).cdpUrl).toBe(first.cdpUrl)
     expect(server.sessions.size).toBe(1)
   })
@@ -201,11 +214,24 @@ describe('TabtenderProvider', () => {
     expect(server.sessions.size).toBe(1)
   })
 
+  it('leaves the live session holding the agent profile running when it cannot be recorded', async () => {
+    const before = server.start('superagent-agent1')
+    const compareAndSet = appState().compareAndSet.bind(appState())
+    vi.spyOn(appState(), 'compareAndSet').mockImplementation(async (key, ...rest) => {
+      if (key.namespace.name.endsWith(':live-session')) throw new Error('AppState is unreachable')
+      return compareAndSet(key, ...rest)
+    })
+
+    await expect(provider.launch('agent1', {}, 'agent1')).rejects.toThrow('AppState is unreachable')
+    expect(server.deletes).toEqual([])
+    expect(server.sessions.get(before.id)!.status).toBe('running')
+  })
+
   it('stops a session: ends it on the server', async () => {
     await provider.launch('agent1', {}, 'agent1')
     await provider.stop('agent1')
     expect(server.deletes).toEqual(['sess_1'])
-    expect(provider.isRunning('agent1')).toBe(false)
+    expect(await provider.isRunning('agent1')).toBe(false)
     expect(h.stopWatch).toHaveBeenCalledWith('agent1')
   })
 
@@ -221,7 +247,7 @@ describe('TabtenderProvider', () => {
     await provider.stop('agent1')
     await launch
     expect(server.deletes).toEqual(['sess_1'])
-    expect(provider.isRunning('agent1')).toBe(false)
+    expect(await provider.isRunning('agent1')).toBe(false)
   })
 
   it('stops every session at shutdown', async () => {
@@ -229,7 +255,7 @@ describe('TabtenderProvider', () => {
     await provider.launch('agent2', {}, 'agent2')
     await provider.stopAll()
     expect(server.deletes.sort()).toEqual(['sess_1', 'sess_2'])
-    expect(provider.isRunning()).toBe(false)
+    expect(await provider.isRunning()).toBe(false)
   })
 
   it('refuses to launch without credentials', async () => {

@@ -1,4 +1,5 @@
 // @libsql-must-pass
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppDatabase } from '@shared/lib/db'
 import { scheduledTasks } from '@shared/lib/db/schema'
@@ -46,7 +47,7 @@ vi.mock('@shared/lib/services/agent-preferences-service', () => ({
   readAgentPreferences: vi.fn(async () => ({})),
 }))
 vi.mock('@shared/lib/notifications/notification-manager', () => ({
-  notificationManager: { triggerScheduledSessionStarted: vi.fn(async () => {}) },
+  notificationManager: { signalAutomationRun: vi.fn() },
 }))
 const mockRegisterSession = vi.fn()
 vi.mock('@shared/lib/services/session-service', () => ({
@@ -104,6 +105,7 @@ describe('stored cron expressions across a parser upgrade', () => {
   ])('executes $expression twice without losing its recurring schedule', async ({ expression, timezone, slots }) => {
     const taskId = crypto.randomUUID()
     const agentSlug = `legacy-schedule-${taskId}`
+    await seedAgents(testDb, agentSlug)
     // Simulate a row persisted before the upgrade, bypassing current creation
     // validation. Reading a legacy task must preserve its existing planned slot.
     await testDb.insert(scheduledTasks).values({

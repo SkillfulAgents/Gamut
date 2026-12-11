@@ -16,7 +16,7 @@ import {
 } from '../browser-location'
 import { hostAuthHeaders } from '../host-auth'
 import { tabManager } from '../tab-manager'
-import { browserSessionOf } from '../browser-state'
+import { browserLossCheck, browserSessionOf } from '../browser-state'
 import { formatUrlDigest, formatUrlDigestBrief, formatFillReadback, formatScrollDigest, type UrlDigest, type ScrollInfo } from '../browser-digest'
 import { parseObservation, EMPTY_OBSERVATION } from '../page-observer'
 import { landedElsewhere, pageWarnings } from '../page-status'
@@ -24,13 +24,19 @@ import { formatActionEffect, type ActionEffect, type ActionVerb, type EffectTree
 import { classifyWaitTarget, formatWaitResult } from '../wait-target'
 import { stripAnsi, extractScreenshotPath } from '../browser-output'
 import { redactToolResult } from '../injected-secrets'
+import { formatDownloadReports, type DownloadReport } from '../download-watcher'
 
-/** The effect line for a mutating action's result, from the server's settle-and-diff (and tree diff, when one was read). */
+/** The effect line for a mutating action's result, from the server's settle-and-diff (and tree diff, when one was read), and the downloads it saw. */
 function effectText(data: Record<string, unknown> | undefined, verb: ActionVerb, fallbackSettleMs: number, opts: { valueReadBack?: boolean } = {}): string {
   const effect = (data?.effect as ActionEffect | undefined) ?? null
   const settleMs = typeof data?.settleMs === 'number' ? data.settleMs : fallbackSettleMs
   const treeDiff = (data?.treeDiff as EffectTreeDiff | undefined) ?? null
-  return formatActionEffect(effect, { settleMs, verb, treeDiff, valueReadBack: opts.valueReadBack })
+  return formatActionEffect(effect, { settleMs, verb, treeDiff, valueReadBack: opts.valueReadBack }) + downloadsText(data)
+}
+
+/** The downloads a cloud browser made during the action (download-watcher.ts). */
+function downloadsText(data: Record<string, unknown> | undefined): string {
+  return formatDownloadReports(data?.downloads as DownloadReport[] | undefined)
 }
 
 function ageText(ms: number): string {
@@ -87,7 +93,25 @@ export function createBrowserTools(getSessionId: () => string | null) {
     return session ? tabManager.formatTabWarning(session.tabCount) : ''
   }
 
+  /**
+   * One browser call. After a call that failed, whether the browser went away
+   * under it is settled before the call answers (/browser/call-failed). A
+   * browser that went has been closed by then, and this session has been told
+   * in its transcript (browser-loss.ts), which the agent reads with the result.
+   */
   async function browserFetch(
+    endpoint: string,
+    body: Record<string, unknown>
+  ): Promise<{ success: boolean; data?: unknown; error?: string }> {
+    const result = await post(endpoint, body)
+    const sessionId = getSessionId()
+    if (!result.success && endpoint !== 'close' && sessionId !== null && (browserSessionOf(sessionId) !== null || browserLossCheck() !== null)) {
+      await post('call-failed', {})
+    }
+    return result
+  }
+
+  async function post(
     endpoint: string,
     body: Record<string, unknown>
   ): Promise<{ success: boolean; data?: unknown; error?: string }> {
@@ -115,13 +139,15 @@ export function createBrowserTools(getSessionId: () => string | null) {
 
 Use this to start browsing a website. The browser preserves cookies/sessions via a persistent profile, so the user only needs to log in once.
 
-Omit location to keep using the current browser where it is; when no browser is live, the user's configured provider is used. Set location="container" for dashboards, development servers, and other URLs served inside the agent container. Set location="configured" to intentionally switch back to the user's configured provider. Changing location closes the current browser before opening the requested one.`,
+To preview a static HTML file you wrote, open its file URL directly with location="container" (for example, file:///workspace/site/index.html). Use the same location for dashboards and development servers inside the agent container.
+
+Omit location to keep using the current browser, or to use the configured provider when none is live. Set location="configured" to switch back to the user's configured provider. Changing location closes the current browser before opening the requested one.`,
   {
     url: z.string().describe('The URL to navigate to'),
     location: z
       .enum(BROWSER_OPEN_LOCATIONS)
       .optional()
-      .describe('Where to run the browser. Omit to keep the current location (or use settings when no browser is live); "configured" explicitly selects the provider in settings; "container" forces bundled Chromium for private container ports.'),
+      .describe('Use "container" for workspace files and private container ports. Use "configured" for the provider in settings. Omit to keep the current browser or use settings when none is live.'),
   },
   async (args) => {
     const result = await browserFetch('open', { url: args.url, location: args.location })
@@ -163,12 +189,19 @@ Omit location to keep using the current browser where it is; when no browser is 
     const page = (data?.page ? parseObservation(JSON.stringify(data.page)) : null) ?? EMPTY_OBSERVATION
     if (page.url) {
       const title = page.title ? JSON.stringify(page.title.slice(0, 120)) : 'an untitled page'
-      const redirect = landedElsewhere(args.url, page.url) ? ` (redirected from ${args.url})` : ''
+      const loadTimeoutMs = data?.loadTimeoutMs
+      const timedOut = typeof loadTimeoutMs === 'number'
+      const redirect = landedElsewhere(args.url, page.url) ? ` (${timedOut ? 'requested' : 'redirected from'} ${args.url})` : ''
       const http = page.httpStatus > 0 ? ` · HTTP ${page.httpStatus}` : ''
       const warns = pageWarnings(page, null)
       const unreachable = Boolean(page.netError)
+      const landing = timedOut ? `The wait for the load event timed out after ${loadTimeoutMs / 1000}s. The tab now shows` : 'Loaded'
+      const evidence = timedOut && !unreachable
+        ? ` The page check found ${page.interactive} visible control${page.interactive === 1 ? '' : 's'} and ${page.textChars} characters of visible text.` +
+          (page.readyState === 'complete' ? ' The document is now complete.' : '')
+        : ''
       const text =
-        `Loaded ${title} at ${page.url}${redirect}${http} in ${locationText}.${switchText}` +
+        `${landing} ${title} at ${page.url}${redirect}${http} in ${locationText}.${switchText}${evidence}` +
         warns.map(w => `\n⚠ ${w}`).join('') +
         (warns.length > 0 && page.preview ? `\nPage text: ${JSON.stringify(page.preview.slice(0, 400))}` : '') +
         ` The user can see the browser live. Use browser_snapshot to see the page content.${localhostWarning}${guide}`
@@ -196,7 +229,7 @@ const browserCloseTool = tool(
     const othersStay = (result.data as Record<string, unknown> | undefined)?.othersStay === true
     return {
       content: [
-        { type: 'text' as const, text: othersStay ? 'Closed the tabs this session opened, except any another session is on. The browser stays open: other sessions of this agent are using it.' : 'Browser closed.' },
+        { type: 'text' as const, text: (othersStay ? 'Closed the tabs this session opened, except any another session is on. The browser stays open: other sessions of this agent are using it.' : 'Browser closed.') + downloadsText(result.data as Record<string, unknown> | undefined) },
       ],
     }
   }
@@ -292,7 +325,7 @@ The result reports what the click changed: navigation, dialogs, announcements, a
     const human = data?.humanInput === true ? ' (human-like mouse path: this site served a challenge page)' : ''
     // A new tab in front: its notice says where the agent is; the URL digest
     // compared two different tabs.
-    let text = `Clicked ${args.ref}.${human}${tabInfo ? '' : formatUrlDigest(digest)}${tabInfo ? '' : effectText(data, 'click', 300)}`
+    let text = `Clicked ${args.ref}.${human}${tabInfo ? '' : formatUrlDigest(digest)}${tabInfo ? downloadsText(data) : effectText(data, 'click', 300)}`
     if (tabInfo) {
       text += tabManager.formatTabNotification(tabInfo)
     } else {
@@ -307,7 +340,9 @@ The result reports what the click changed: navigation, dialogs, announcements, a
 
 const browserFillTool = tool(
   'browser_fill',
-  `Fill an input field by its ref (e.g., @e2) with a value. Get refs from browser_snapshot.`,
+  `Fill an input field by its ref (e.g., @e2) with a value. Get refs from browser_snapshot.
+
+Date, time, color and range inputs are set directly from a value in the input's own format (2026-12-25, 14:30, #ff8800, 7); for a date or time input, the ref of any of its parts (the "Month" spinbutton) fills the whole input.`,
   {
     ref: z.string().describe('Input element ref from snapshot (e.g., "@e2")'),
     value: z.string().describe('The text to fill into the input'),
@@ -408,7 +443,7 @@ This cannot type text — multi-character strings are rejected. To type into the
     const tabInfo = data?.tabInfo as { activeId: string; activeUrl: string; tabCount: number } | undefined
     const digest = (data?.digest as UrlDigest | undefined) ?? null
 
-    let text = `Pressed "${args.key}".${tabInfo ? '' : formatUrlDigestBrief(digest)}${tabInfo ? '' : effectText(data, 'press', 50)}`
+    let text = `Pressed "${args.key}".${tabInfo ? '' : formatUrlDigestBrief(digest)}${tabInfo ? downloadsText(data) : effectText(data, 'press', 50)}`
     if (tabInfo) {
       text += tabManager.formatTabNotification(tabInfo)
     } else {
@@ -483,17 +518,40 @@ When no pixel has changed since the last screenshot of this tab (same full/viewp
 
 const browserSelectTool = tool(
   'browser_select',
-  `Select an option in a NATIVE <select> element by its ref, using the option's value or visible label. The committed value is verified by read-back and returned — if nothing committed, this errors instead of pretending.
+  `Select an option by the dropdown's ref, using the option's value or visible label. Works on a native <select> and on a custom dropdown with role=combobox or role=listbox (the trigger's ref): for a custom one the option is picked by opening it and clicking the matching role=option.
 
-Custom dropdowns (divs with role=combobox/listbox) will NOT work with this tool. For those: browser_click the trigger (its result lists the options that appeared, with refs), type into the popup's filter input if it has one, click the option's ref, and check the click's result for the committed state.`,
+A native <select>'s committed value is verified by read-back and returned — if nothing committed, this errors instead of pretending. A custom dropdown has no value to read: the result says what it shows afterwards. A dropdown without those roles is refused; for one, browser_click the trigger (its result lists the options that appeared, with refs), type into the popup's filter input if it has one, click the option's ref, and check the click's result for the committed state.`,
   {
-    ref: z.string().describe('Select element ref from snapshot (e.g., "@e3")'),
+    ref: z.string().describe('Ref of the <select>, or of the combobox/listbox, from the snapshot (e.g., "@e3")'),
     value: z.string().describe('The option value or visible label to select'),
+    by: z
+      .enum(['value', 'label'])
+      .optional()
+      .describe('Match only option values, or only visible labels. Needed when the text is one option\'s value and another\'s label (refused as ambiguous otherwise).'),
   },
   async (args) => {
-    const result = await browserFetch('select', { ref: args.ref, value: args.value })
+    const result = await browserFetch('select', { ref: args.ref, value: args.value, ...(args.by && { by: args.by }) })
     if (!result.success) return errorResult(result.error!)
     const data = result.data as Record<string, unknown> | undefined
+    if (data?.navigated === true) {
+      const digest = (data.digest as UrlDigest | undefined) ?? null
+      return {
+        content: [
+          { type: 'text' as const, text: `Selected "${args.value}" in ${args.ref}; the page then loaded a new document, so the element's value was not read back.${formatUrlDigest(digest)}` },
+        ],
+      }
+    }
+    if (data?.widget === true) {
+      const shows = typeof data.shows === 'string' ? ` It now shows "${data.shows}".` : ''
+      const selected = Array.isArray(data.selected) && data.selected.length > 0
+        ? ` Its selected options are now: ${data.selected.map(o => JSON.stringify(String(o))).join(', ')}.`
+        : ''
+      return {
+        content: [
+          { type: 'text' as const, text: `Selected "${args.value}" in ${args.ref}. It is not a native <select>, so it has no value to read back.${shows}${selected}${effectText(data, 'select', 300)}` },
+        ],
+      }
+    }
     const committed = data?.committedValue
     return {
       content: [
@@ -565,7 +623,7 @@ Files are saved under /workspace/downloads/ and the saved path is returned.
 
 - Get the asset URL from the page first: browser_snapshot with includeUrls, browser_run("get attr @eN src"), or browser_eval (e.g. document.querySelector('img.profile-photo').src).
 - Supports http(s) URLs, blob: URLs (files the page generated — fetched from the current page), and data: URLs.
-- Links/buttons that trigger a browser download can also just be clicked — those files land in /workspace/downloads/ too.`,
+- Links/buttons that trigger a browser download can also just be clicked — those files land in /workspace/downloads/ too. The result of the action that started a download (a click, press, browser_eval, browser_run…) names the saved file or says why it was not saved — except with Chrome on the user's computer (its downloads land there without a word) and a Tab Tender browser (which keeps them on its own machine).`,
   {
     url: z.string().describe('URL of the file to download — an <img> src, <a> href, blob: or data: URL'),
     filename: z
@@ -630,7 +688,7 @@ const browserEvalTool = tool(
 
 - A single expression returns its value (e.g. document.title). A multi-line/statement body runs in a fresh scope — use \`return\` to produce a value (top-level return and await are supported; const/let won't collide across calls). Bare function expressions are auto-invoked.
 - Return JSON-serializable data — for structured results, end with JSON.stringify(...).
-- TOP FRAME ONLY: elements inside cross-origin iframes (e.g. Stripe payment frames) are unreachable from JavaScript. Use their refs from browser_snapshot (browser_click / browser_fill / browser_type) instead.
+- Runs in the page, or inside the frame selected with browser_frame (cross-origin frames included); browser_frame("main") returns to the page. Fields inside payment iframes (e.g. Stripe) normally have refs in browser_snapshot: use those (browser_click / browser_fill / browser_type).
 - Output is capped at ~8000 chars — query only the fields you need instead of dumping HTML.`,
   {
     script: z.string().describe('JavaScript to evaluate. An expression (document.title) returns its value; a statement body should use return, e.g. "const n = document.querySelectorAll(\'a\').length; return n;"'),
@@ -649,10 +707,40 @@ const browserEvalTool = tool(
     if (data.wrapped && (output === '' || output === 'undefined')) {
       text += '\n(note: a statement body that does not `return` yields undefined — add `return` if you expected a value back)'
     }
+    text += downloadsText(data)
     text += getTabWarning()
     return {
       content: [{ type: 'text' as const, text }],
     }
+  }
+)
+
+const browserFrameTool = tool(
+  'browser_frame',
+  `Select an iframe of the page — cross-origin ones included (payment forms, embedded widgets, editors) — so that browser_snapshot, browser_read, browser_eval, browser_wait and browser_run's selector commands act inside it. Snapshots and reads then start with a [frame] line naming it. target "main" returns to the page. Without a target, lists the page's frames with their refs and origins.
+
+Refs from browser_snapshot work in any frame without selecting it: browser_click, browser_fill and browser_type on a payment field's ref need no browser_frame. Select a frame for what refs do not reach: a script, a wait for a selector, the frame's text.`,
+  {
+    target: z
+      .string()
+      .optional()
+      .describe('The frame: the ref of its Iframe line in browser_snapshot (e.g. "@e12") or a CSS selector for the <iframe> (e.g. \'iframe[title="Secure card payment input frame"]\'); "main" returns to the page; omit to list the frames. A selector is looked up inside the frame selected now, a ref anywhere on the page'),
+  },
+  async (args) => {
+    const result = await browserFetch('frame', args.target === undefined ? {} : { target: args.target })
+    if (!result.success) return errorResult(result.error!)
+    const data = result.data as Record<string, unknown>
+    let text: string
+    if (typeof data.frames === 'string') {
+      text = data.frames
+    } else if (data.main === true) {
+      text = `Back on the page${typeof data.url === 'string' && data.url ? `: ${data.url}` : ''}. browser_snapshot, browser_read, browser_eval and browser_wait act on the page again.`
+    } else {
+      const where = typeof data.url === 'string' ? ` — ${data.url}${typeof data.title === 'string' && data.title ? ` · ${JSON.stringify(data.title)}` : ''}` : ''
+      const selected = typeof data.path === 'string' ? data.path : args.target
+      text = `Selected frame ${selected}${where}. browser_snapshot, browser_read, browser_eval and browser_wait now act inside it; browser_frame("main") returns to the page.`
+    }
+    return { content: [{ type: 'text' as const, text }] }
   }
 )
 
@@ -663,6 +751,8 @@ const browserRunTool = tool(
 Provide EXACTLY ONE of (never include the "agent-browser" prefix):
 - args (PREFERRED whenever any argument contains spaces or quotes): pre-tokenized argv array. Each element reaches the CLI verbatim — no quoting or escaping rules to get wrong. Examples: {"args": ["type", "@e1", "chat isn't enough"]} · {"args": ["frame", "iframe[title=\\"Payment frame\\"]"]} · {"args": ["find", "role", "button", "click", "--name", "View demo"]}
 - command: a single command-line string, fine for simple commands like {"command": "get url"}. Shell-style quoting; when in doubt, use args.
+
+An argument that starts with "-" and is not an option of the command (a value such as "-5" or "--") goes after a "--" argument: {"args": ["fill", "@e1", "--", "-v"]}. Before it, the CLI reads it as an option.
 
 Available commands:
 - dblclick <ref> — Double-click element
@@ -678,7 +768,7 @@ Available commands:
 - find role/text/label/placeholder/alt/title/testid <query> <action> — Semantic locators
 - back / forward / reload — Navigation
 - tab / tab new [--label <name>] [url] / tab <id|label> / tab close [<id|label>] — Tab management. Tabs have STABLE string ids like t1, t2 (shown by "tab"); bare integers are rejected
-- frame <sel> / frame main — Switch frames
+- frame <selector|@ref> / frame main — Select an iframe / return to the page (the browser_frame tool does the same and says what it selected)
 - dialog accept/dismiss — Handle dialogs
 - set viewport/device/geo/offline/headers/media — Browser settings
 - cookies / cookies set/clear — Cookie management
@@ -704,6 +794,7 @@ Available commands:
     // result — three mined sessions laundered it into "no console errors"
     // verdicts. Say what came back: nothing.
     let text = data.output ? String(data.output) : '(no output)'
+    text += downloadsText(data)
     const tabInfo = data.tabInfo as { activeId: string; activeUrl: string; tabCount: number } | undefined
     if (tabInfo) {
       text += tabManager.formatTabNotification(tabInfo)
@@ -839,7 +930,7 @@ const browserReadTool = tool(
 - No refs: to act on something you read, take browser_snapshot (scope it to the region). For text next to controls — form validation errors, table rows with buttons — browser_snapshot(fullText) is the better fit.
 - To count, total or group many items (labels across 100 rows, prices across a grid), compute it with browser_eval over the DOM rather than tallying the read by hand.
 - A dialog or banner open on top of the page is named under the status line; iframes the read did not enter are listed at the end with how much of the viewport each covers.
-- The top document only: text inside iframes (embedded widgets, payment frames) is not included. Link targets are not included — use browser_snapshot(includeUrls) for those.`,
+- The page's own document: text inside iframes (embedded widgets, payment frames) is not included — browser_frame selects a frame, and browser_read then reads that frame's text. Link targets are not included — use browser_snapshot(includeUrls) for those.`,
   {
     outline: z
       .boolean()
@@ -902,6 +993,7 @@ The recording has no Cookie or Set-Cookie headers and none of the headers the br
     browserDownloadTool,
     browserTypeTool,
     browserEvalTool,
+    browserFrameTool,
     browserRunTool,
     browserGetStateTool,
     browserCaptureTrafficTool,

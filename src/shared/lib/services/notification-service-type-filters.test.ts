@@ -24,6 +24,8 @@ import {
   getNotificationCounts,
   markAllAsRead,
   markAsRead,
+  markSessionNotificationsRead,
+  getNotification,
   type NotificationType,
 } from './notification-service'
 import { agentAcl, user } from '../db/schema'
@@ -65,13 +67,13 @@ describe('notification type filters', () => {
   it('lists and counts only the requested types', async () => {
     await notify('session_waiting')
     await notify('session_complete')
-    await notify('session_scheduled')
-    await notify('session_webhook')
+    await notify('session_chat_integration', { id: 'x' })
+    await notify('session_chat_integration', { id: 'y' })
 
-    const automations: NotificationType[] = ['session_scheduled', 'session_webhook', 'session_chat_integration']
-    expect((await listNotifications(50, undefined, 0, automations)).map(n => n.type).sort())
-      .toEqual(['session_scheduled', 'session_webhook'])
-    expect(await countNotifications(undefined, automations)).toBe(2)
+    const integrations: NotificationType[] = ['session_chat_integration', 'session_mention']
+    expect((await listNotifications(50, undefined, 0, integrations)).map(n => n.type))
+      .toEqual(['session_chat_integration', 'session_chat_integration'])
+    expect(await countNotifications(undefined, integrations)).toBe(2)
     expect(await countNotifications(undefined, ['session_waiting'])).toBe(1)
   })
 
@@ -104,12 +106,26 @@ describe('notification type filters', () => {
     expect(new Set([...firstPage, ...secondPage].map(n => n.id)).size).toBe(3)
   })
 
+  it.each([undefined, MIKE])('leaves out rows of a type no longer written (viewer %s)', async (viewer) => {
+    // Scheduled and webhook runs used to store these; older rows stay in the table.
+    for (const type of ['session_scheduled', 'session_webhook']) {
+      await notify(type as NotificationType, { id: type })
+    }
+    await notify('session_waiting')
+
+    expect((await listNotifications(50, viewer)).map(n => n.type)).toEqual(['session_waiting'])
+    expect(await countNotifications(viewer)).toBe(1)
+    const counts = await getNotificationCounts(viewer)
+    expect(counts.types).toMatchObject({ session_scheduled: { total: 0, unread: 0 }, session_webhook: { total: 0, unread: 0 } })
+    expect(counts.count).toBe(1)
+    // Inert: read-all does not touch them either.
+    expect(await markAllAsRead(viewer)).toBe(1)
+  })
+
   describe('getNotificationCounts', () => {
     it.each([[undefined, 5, 0], [MIKE, 4, 1], [SARA, 3, 1]] as const)('preserves badge and mention semantics for viewer %s', async (viewer, count, mentions) => {
       await notify('session_complete')
       await notify('session_complete', { agentSlug: OTHER_AGENT })
-      await notify('session_scheduled')
-      await notify('session_webhook')
       await notify('session_chat_integration')
       await notify('session_mention', { recipientUserId: MIKE })
       await notify('session_mention', { recipientUserId: SARA })
@@ -120,21 +136,22 @@ describe('notification type filters', () => {
       const counts = await getNotificationCounts(viewer)
       expect(counts.count).toBe(count)
       expect(counts.mentions).toBe(mentions)
-      expect(counts.types.session_scheduled).toEqual({ total: 1, unread: 1 })
+      expect(counts.types.session_chat_integration).toEqual({ total: 1, unread: 1 })
       expect(counts.types.session_waiting).toEqual({ total: 1, unread: 0 })
     })
 
     it('returns every type, zero-filled, with totals and unread', async () => {
       const read = await notify('session_waiting', { id: 'a' })
       await notify('session_waiting', { id: 'b' })
-      await notify('session_scheduled')
+      await notify('session_chat_integration')
       await markAsRead(read)
 
       const { types: counts } = await getNotificationCounts()
       expect(counts.session_waiting).toEqual({ total: 2, unread: 1 })
       // Non-actionable types still count unread: the tab shows them unread.
-      expect(counts.session_scheduled).toEqual({ total: 1, unread: 1 })
+      expect(counts.session_chat_integration).toEqual({ total: 1, unread: 1 })
       expect(counts.session_complete).toEqual({ total: 0, unread: 0 })
+      // Retired types go out zeroed, for a desktop that still expects them.
       expect(Object.keys(counts).sort()).toEqual([
         'session_chat_integration',
         'session_complete',
@@ -161,13 +178,13 @@ describe('notification type filters', () => {
     it('reads only the requested types', async () => {
       await notify('session_waiting')
       await notify('session_complete')
-      await notify('session_scheduled')
+      await notify('session_chat_integration')
 
       expect(await markAllAsRead(undefined, ['session_complete'])).toBe(1)
       const { types: counts } = await getNotificationCounts()
       expect(counts.session_complete.unread).toBe(0)
       expect(counts.session_waiting.unread).toBe(1)
-      expect(counts.session_scheduled.unread).toBe(1)
+      expect(counts.session_chat_integration.unread).toBe(1)
     })
 
     it('stays within the viewer’s rows', async () => {
@@ -179,8 +196,45 @@ describe('notification type filters', () => {
 
     it('reads everything without types', async () => {
       await notify('session_waiting')
-      await notify('session_scheduled')
+      await notify('session_chat_integration')
       expect(await markAllAsRead()).toBe(2)
+    })
+  })
+
+  // Each participant of a session gets their own wait, but it is one wait.
+  describe("a session's waits", () => {
+    const SESSION = 'session-session_waiting-1'
+    const isRead = async (id: string) => (await getNotification(id))?.isRead
+    const done = (recipientUserId: string) =>
+      createNotification({ type: 'session_complete', sessionId: SESSION, agentSlug: AGENT, title: 't', body: 'b', recipientUserId })
+
+    it("are read together when one participant opens the session; a completion stays each person's", async () => {
+      await notify('session_waiting', { recipientUserId: MIKE })
+      const saraWait = await notify('session_waiting', { recipientUserId: SARA })
+      const saraDone = await done(SARA)
+
+      expect(await markSessionNotificationsRead(SESSION, MIKE)).toBe(2)
+      expect(await isRead(saraWait)).toBe(true)
+      expect(await isRead(saraDone)).toBe(false)
+    })
+
+    it("are read together when one participant reads theirs, and only that session's", async () => {
+      const mikeWait = await notify('session_waiting', { recipientUserId: MIKE })
+      const saraWait = await notify('session_waiting', { recipientUserId: SARA })
+      const elsewhere = await notify('session_waiting', { recipientUserId: SARA, id: '2' })
+      const saraDone = await done(SARA)
+
+      expect(await markAsRead(mikeWait)).toBe(AGENT)
+      expect(await isRead(saraWait)).toBe(true)
+      expect(await isRead(elsewhere)).toBe(false)
+      expect(await isRead(saraDone)).toBe(false)
+    })
+
+    it('stay unread when a completion is read', async () => {
+      const mikeDone = await done(MIKE)
+      const saraWait = await notify('session_waiting', { recipientUserId: SARA })
+      await markAsRead(mikeDone)
+      expect(await isRead(saraWait)).toBe(false)
     })
   })
 })

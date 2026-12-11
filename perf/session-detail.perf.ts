@@ -71,8 +71,9 @@ describe('single-session read — small profile', () => {
     // streamed for a count no client read, plus a second metadata read. The
     // metadata is read from the session index now, not from a file.
     expectWithinBudget('small: GET session (10MB transcript)', measurement, {
-      totalOps: 3,
-      ops: { realpath: 2, stat: 1, readFile: 0 },
+      // Was 3: the second realpath was the workspace root's, which is held open now.
+      totalOps: 2,
+      ops: { realpath: 1, stat: 1, readFile: 0 },
       bytesRead: 0,
       wallMs: 100,
     })
@@ -80,14 +81,15 @@ describe('single-session read — small profile', () => {
 
   it('GET /api/agents/:id/sessions/:sid reads the session\'s own index entry, not the agent\'s every session', async () => {
     const { db } = await import('@shared/lib/db')
-    const { agentRegistry } = await import('@shared/lib/agent-actor')
+    const { agents } = await import('@shared/lib/agent-actor')
+    const agent = await agents.require(slug)
     const listed = await (await perf.request(`/api/agents/${slug}/sessions`)).json()
     const other = listed.find((s: { id: string }) => s.id !== sessionId)
     // A write to any session of the agent (a running turn's activity, a
     // rename) makes the index forget what it listed, so a read of every entry
     // would be a statement here. Was 5 statements, the first of them every
     // row of the agent, each one awaited before the next.
-    await agentRegistry.get(slug).sessions.updateMetadata(other.id, { starred: true })
+    await agent.sessions.updateMetadata(other.id, { starred: true })
     const prepare = vi.spyOn((db as unknown as { session: { prepareQuery(query: { sql: string }): unknown } }).session, 'prepareQuery')
     let statements: string[]
     try {

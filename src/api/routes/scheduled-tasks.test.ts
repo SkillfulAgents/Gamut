@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { Hono } from 'hono'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-one', 'claude-agent'))
+
 const mockGetScheduledTask = vi.fn()
 const mockCancelScheduledTask = vi.fn()
 const mockResetScheduledTask = vi.fn()
@@ -49,7 +52,7 @@ const mockTriggerScheduledSessionResumed = vi.fn((..._args: unknown[]) => Promis
 
 vi.mock('@shared/lib/notifications/notification-manager', () => ({
   notificationManager: {
-    triggerScheduledSessionResumed: (...args: unknown[]) =>
+    signalAutomationRun: (...args: unknown[]) =>
       mockTriggerScheduledSessionResumed(...args),
   },
 }))

@@ -1,4 +1,5 @@
 // @libsql-must-pass
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
@@ -105,6 +106,7 @@ const sourceMeta = {
 describe('forkSession', () => {
   beforeEach(async () => {
     handle = await createTestDatabase()
+    await seedAgents(handle.db, 'research-agent', 'test-agent')
     vi.clearAllMocks()
     isSessionActive.mockReturnValue(false)
     sessionIsKnown.mockResolvedValue(true)
@@ -184,17 +186,22 @@ describe('forkSession', () => {
 
   it('copies re-keyed integration cards and leaves queued delivery IDs with the source', async () => {
     const card = { sessionId: 'src-1', agentSlug: 'test-agent', integrationId: 'integration-1', display: '{"version":1}' }
-    await handle.db.insert(messageAuthor).values([{ ...card, id: 'old-user' }, { ...card, id: 'queued-delivery' }]).run()
+    await handle.db.insert(messageAuthor).values([{ ...card, id: 'old-user' }, { ...card, id: 'old-receipt' }, { ...card, id: 'queued-delivery' }]).run()
     streamJsonlFile.mockImplementation(async function* () {
       yield { type: 'user', uuid: 'new-user', forkedFrom: { sessionId: 'src-1', messageUuid: 'old-user' } }
       yield { type: 'assistant', uuid: 'new-assistant', forkedFrom: { sessionId: 'src-1', messageUuid: 'old-assistant' } }
+      yield {
+        type: 'assistant', uuid: 'new-receipt', forkedFrom: { sessionId: 'src-1', messageUuid: 'old-receipt' },
+        message: { content: [{ type: 'text', text: '[SYSTEM] A message was sent to the user on your behalf via chat integration.\n\nDaily report' }] },
+      }
       yield {
         type: 'attachment', uuid: 'new-attachment', forkedFrom: { sessionId: 'src-1', messageUuid: 'old-attachment' },
         attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'delivery', source_uuid: 'queued-delivery' },
       }
     })
     const fork = await forkSession('test-agent', 'src-1')
-    expect(await handle.db.select().from(messageAuthor).where(eq(messageAuthor.sessionId, fork.id)).all()).toMatchObject([
+    expect(await handle.db.select().from(messageAuthor).where(eq(messageAuthor.sessionId, fork.id)).orderBy(messageAuthor.id).all()).toMatchObject([
+      { id: 'new-receipt', agentSlug: 'test-agent', userId: null, integrationId: 'integration-1', display: '{"version":1}' },
       { id: 'new-user', agentSlug: 'test-agent', userId: null, integrationId: 'integration-1', display: '{"version":1}' },
     ])
     expect(await handle.db.select().from(messageAuthor).where(eq(messageAuthor.id, 'queued-delivery')).all()).toMatchObject([

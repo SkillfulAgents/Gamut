@@ -4,6 +4,7 @@ import type { SessionMetadata } from '@shared/lib/types/agent'
 import type { ObserveUnexpectedDeathInput, RuntimeFatalKind, UnexpectedDeathPlan } from './runtime-death'
 import type { RuntimeContext } from './context-breakdown-schema'
 import type { AppSettings } from '@shared/lib/config/settings'
+import type { ContainerSessionOwner } from './agent-sessions-access'
 
 /** The container has the route but the session is gone (HTTP 404 + JSON). */
 export class ContainerNotFoundError extends Error {
@@ -82,6 +83,7 @@ export interface ContainerInfo {
 
 export interface ContainerConfig {
   agentId: string
+  sessionOwner?: ContainerSessionOwner
   envVars?: Record<string, string>
   /** Called when a connection error is detected (ECONNREFUSED, etc.) */
   onConnectionError?: () => void
@@ -141,6 +143,7 @@ export interface CreateSessionOptions extends RuntimeOptions {
   availableEnvVars?: string[]
   initialMessage: string // Required: first message to send (triggers session ID generation)
   initialMessageUuid?: string // Optional UUID for message author attribution
+  initialShouldQuery?: false // Persist the first message without starting a model turn
   browserModel?: string // Model for browser subagent
   dashboardBuilderModel?: string // Model for the dashboard-builder subagent
   maxOutputTokens?: number // Max tokens per response (CLAUDE_CODE_MAX_OUTPUT_TOKENS)
@@ -189,9 +192,9 @@ export interface StartOptions {
    * the start when absent. Host-side only: never part of the container's env.
    */
   settings?: AppSettings
-  /** Sent as SUPERAGENT_VOLUMES with `volumeRunFlags()`, and dropped with them when the runtime refuses the flags. */
+  /** Sent as SUPERAGENT_VOLUMES. Every run carries `volumeRunFlags()`, and the list is dropped with them when the runtime refuses the flags. */
   volumes?: ContainerVolume[]
-  /** The runtime refused the volume flags, so the container started without its volumes. */
+  /** The runtime refused the volume flags, so the container started without its volumes and can mount none until a restart. */
   onVolumesDropped?: () => void
   /** The container was already running, so this start sent it nothing. */
   onAlreadyRunning?: () => void
@@ -309,7 +312,7 @@ export interface ContainerClient {
   // reads it on its first request and keeps it.
   getHostAuthHeaders(): Promise<Record<string, string>>
 
-  getWebSocketBaseUrl(port: number): string
+  getWebSocketBaseUrl(port: number, path?: string): string
   getHostApiBaseUrl(): string | Promise<string>
 
   // Health checks

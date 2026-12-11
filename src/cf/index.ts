@@ -26,9 +26,9 @@ export { AgentDurableObject } from './objects/cloudflare-agent'
  * AgentDurableObject routes here (ctx.exports, by this name). The work they leave running keeps
  * the invocation alive.
  */
-export class AgentContainerOutbound extends WorkerEntrypoint<Env, { containerId: string; agentName?: string }> {
+export class AgentContainerOutbound extends WorkerEntrypoint<Env, { containerId: string }> {
   fetch(request: Request): Promise<Response> {
-    return runWithBackground(this.ctx, () => serveContainerCall(withoutClientAddress(request), nearStorage(this.env), this.ctx.props.containerId, this.ctx.props.agentName))
+    return runWithBackground(this.ctx, () => serveContainerCall(withoutClientAddress(request), nearStorage(this.env), this.ctx.props.containerId))
   }
 }
 
@@ -47,7 +47,7 @@ export interface Env {
   RULE_LOADER: RuleWorkerLoader
   /** One per agent: its container and, while it sleeps, its saved workspace (cloudflare-agent.ts). */
   AGENT: DurableObjectNamespace<AgentDurableObject>
-  /** Agent workspace files, one object per content hash. */
+  /** Agent workspace files, one object per file at its path (lib/saved-workspace.ts). */
   WORKSPACES: R2Bucket
   /** The built UI. */
   ASSETS: Fetcher
@@ -61,6 +61,8 @@ export interface Env {
   CONTAINER_SNAPSHOT?: string
   /** The instance type of each agent's container; unset: the one cloudflare-agent.ts names. */
   AGENT_INSTANCE_TYPE?: string
+  /** How long, in ms, a start may spend copying an agent's files to its disk (at most 3000); unset: 2000 (cloudflare-agent.ts coldFiles). */
+  RESTORE_BUDGET_MS?: string
   /** The settings a new org starts from, as JSON: its deployment's choice (seed-settings.ts). */
   SEED_SETTINGS?: string
   /** The secret the deploy step sends: a Worker secret. Without it the deploy step is refused, and the first API request of each isolate runs the step. */
@@ -109,7 +111,7 @@ export default {
     if (!servedByApi(pathname)) return serveAppShell(request, env.ASSETS)
     try {
       // Before this isolate boots: the task manager object serves the request whole.
-      if (needsLiveConnections(pathname)) {
+      if (needsLiveConnections(pathname, request.method)) {
         // The deploy's steps first, with this origin: they trust it for sign-in, and the object knows no origin.
         await prepareDeployOnce(env, ctx, origin)
         return await serveInTaskManager(withClientAddress(request), env)

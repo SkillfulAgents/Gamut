@@ -24,7 +24,7 @@ import { getSettings, mutateSettings } from '@shared/lib/config/settings'
 import { initializeServices, prepareDeployment, prepareProcess, registerBackgroundWork, shutdownServices } from '@shared/lib/startup'
 import { initializeBackgroundWork, isBackgroundWorkInitialized, taskManager } from '@shared/lib/background-work'
 import { getErrorReporter, initErrorReporting } from '@shared/lib/error-reporting'
-import { containerHost, initializeAgentRegistry } from '@shared/lib/agent-actor'
+import { containerHost, initializeAgentActors } from '@shared/lib/agent-actor'
 import { createLocalHostPort, type HostPort } from '@shared/lib/agent-actor/host-port'
 import { localHostCalls, localHostEvents } from '@shared/lib/host/local-host-port'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
@@ -39,7 +39,7 @@ import { createCloudflareRuleRunner } from './lib/cloudflare-rule-runner'
 import { withoutDefaultCache } from './lib/request-cache'
 import { createCloudflareErrorReporter } from './lib/cloudflare-error-reporting'
 import { CloudflareKeyManager } from './cloudflare-key-manager'
-import { CloudflareTaskManager, announceSessionStart, runHostToolInTaskManager } from './objects/cloudflare-task-manager'
+import { CloudflareTaskManager, announceSessionStart, decideLoginRequestInTaskManager, runHostToolInTaskManager } from './objects/cloudflare-task-manager'
 import { agentContainers, withAgentObject } from './cloudflare-container-control'
 import { installCloudflareContainers } from '@shared/lib/container/cloudflare-container-runtime'
 import { CloudflareAgentActor, servingAgentObject } from './objects/cloudflare-agent-actor'
@@ -137,8 +137,8 @@ let servicesShutDown = false
 
 export async function stopBackgroundServices(): Promise<void> {
   servicesShutDown = true
-  // The services are this isolate's. The agents whose objects share it are not: each object keeps
-  // its actor, with its live sessions, parked reviews and idle alarm, and its container runs on.
+  // The shutdown stops every agent of the org (startup.ts), as on desktop, so no agent runs on with
+  // the previous deploy's code.
   await shutdownServices()
 }
 
@@ -225,16 +225,21 @@ let wired: { env: Env; host: HostPort } | undefined
 /** Where each agent runs: in its own object, which every isolate reaches as a `CloudflareAgentActor`. */
 function wireAgents(env: Env): void {
   wired ??= { env, host: cloudflareHostPort(env) }
-  initializeAgentRegistry((slug) => new CloudflareAgentActor(slug, env))
+  initializeAgentActors((slug) => new CloudflareAgentActor(slug, env))
 }
 
 /**
  * The host as an agent's actor reaches it here: a session runs in its agent's object, while the
- * chat connections, the webhook relay and the trigger manager are in the task manager object.
+ * chat connections, the webhook relay, the trigger manager and the sign-in watches are in the task
+ * manager object.
  */
 function cloudflareHostPort(env: Env): HostPort {
   return createLocalHostPort({
-    calls: { ...localHostCalls, hostTool: (request) => runHostToolInTaskManager(env, request) },
+    calls: {
+      ...localHostCalls,
+      hostTool: (request) => runHostToolInTaskManager(env, request),
+      loginRequest: (request) => decideLoginRequestInTaskManager(env, request),
+    },
     events: {
       ...localHostEvents,
       global: (event) => {

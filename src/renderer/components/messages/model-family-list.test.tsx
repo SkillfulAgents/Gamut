@@ -50,7 +50,6 @@ describe('familyDisplayName', () => {
     expect(familyDisplayName('glm')).toBe('GLM')
     expect(familyDisplayName('muse-wonder')).toBe('Muse Wonder')
     expect(familyDisplayName('gemini-carbon')).toBe('Gemini Carbon')
-    expect(familyDisplayName('gemini-argon')).toBe('Gemini Argon')
     expect(familyDisplayName('gemini-hydrogen')).toBe('Gemini Hydrogen')
     expect(familyDisplayName('gemini-neon')).toBe('Gemini Neon')
     expect(familyDisplayName('muse-ember')).toBe('Muse Ember')
@@ -84,9 +83,16 @@ describe('longContextWarningText', () => {
 })
 
 describe('webToolsWarning', () => {
-  it('warns for both when supportsWebSearch is false and no vendor is set', () => {
-    const w = webToolsWarning(CATALOG.find((m) => m.id === 'gpt-5.5'), false)!
-    expect(w).toMatch(/Web search and fetch aren.t available on this model/)
+  it.each([undefined, true])('warns only about search when native search is unavailable and supportsWebFetch is %s', (supportsWebFetch) => {
+    const model = { id: 'qwen4', label: 'Qwen4', supportedEfforts: STD, supportsWebSearch: false, supportsWebFetch }
+    expect(webToolsWarning(model, false)).toBe(
+      'Native web search isn’t available on this model. Choose a search provider in Settings → Web Search.',
+    )
+  })
+
+  it('warns about both tools when the catalog explicitly disables both', () => {
+    const w = webToolsWarning(getProviderCatalog('platform').find((m) => m.id === 'gemini-4-carbon'), false)!
+    expect(w).toMatch(/Native web search and fetch aren.t available on this model/)
     expect(w).toMatch(/Set a provider under Settings . Web Search to use them on any model/)
   })
 
@@ -102,7 +108,7 @@ describe('webToolsWarning', () => {
       false,
     )!
     expect(w).toMatch(/Native web fetch isn.t available/)
-    expect(w).toMatch(/Set a provider under Settings . Web Search to use fetch/)
+    expect(w).toMatch(/Choose a provider for page reading in Settings . Web Search/)
     expect(w).toMatch(/search still works/)
   })
 
@@ -372,14 +378,12 @@ describe('ModelFamilyList', () => {
   })
 
   it('ranks the Platform Google rows in Google\'s own order, not by price', () => {
-    // Neon's output rate ($15) is above Carbon's intro rate ($10), so price alone would put Neon first.
     const { container } = render(
       <ModelFamilyList catalog={getProviderCatalog('platform')} value="gemini-4-carbon" onPick={vi.fn()} />,
     )
     expect(testIds(container).filter((id) => /^model-family-gemini-[a-z]+$/.test(id))).toEqual([
       'model-family-gemini-carbon',
       'model-family-gemini-neon',
-      'model-family-gemini-argon',
       'model-family-gemini-hydrogen',
     ])
   })
@@ -407,7 +411,7 @@ describe('ModelFamilyList', () => {
   const EIGHT_LABS: ModelDefinition[] = [
     ...CATALOG,
     { id: 'grok-4.7', label: 'Grok 4.7', family: 'grok', isDefault: true, icon: 'xai', supportedEfforts: STD },
-    { id: 'gemini-4-argon', label: 'Gemini 4 Argon', family: 'gemini-argon', isDefault: true, icon: 'gemini', supportedEfforts: STD },
+    { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', family: 'gemini-carbon', isDefault: true, icon: 'gemini', supportedEfforts: STD },
     { id: 'kimi-k3', label: 'Kimi K3', family: 'kimi', isDefault: true, icon: 'kimi', supportedEfforts: STD },
     { id: 'muse-wonder-1.0', label: 'Muse Wonder 1.0', family: 'muse-wonder', isDefault: true, icon: 'meta', supportedEfforts: STD },
     { id: 'glm-5.3-flash', label: 'GLM-5.3 Flash', family: 'glm', isDefault: true, icon: 'zai', supportedEfforts: STD },
@@ -574,11 +578,19 @@ describe('ModelFamilyList', () => {
     expect(onPick).not.toHaveBeenCalled()
   })
 
-  it('warns when a non-Claude model lacks web tools and no vendor is set, and not for Claude', () => {
-    const { rerender } = render(<ModelFamilyList catalog={CATALOG} value="gpt-5.5" onPick={vi.fn()} />)
-    expect(screen.getByTestId('model-no-websearch-warning')).toHaveTextContent(/search and fetch/)
+  it('warns only about native search for Qwen and clears the warning for Claude', () => {
+    const catalog = [...CATALOG, ...new QwenSubscriptionLlmProvider().getBuiltinCatalog()]
+    const { rerender } = render(
+      <ModelFamilyList catalog={catalog} value="qwen4-max-preview" onPick={vi.fn()} webProvider="native" />,
+    )
+    const warning = screen.getByTestId('model-no-websearch-warning')
+    expect(warning).toHaveTextContent(/Native web search/)
+    expect(warning).not.toHaveTextContent(/fetch/i)
 
-    rerender(<ModelFamilyList catalog={CATALOG} value="claude-opus-4-8" onPick={vi.fn()} />)
+    rerender(<ModelFamilyList catalog={catalog} value="qwen4-max-preview" onPick={vi.fn()} webProvider="exa" webFetchMode="native" />)
+    expect(screen.queryByTestId('model-no-websearch-warning')).not.toBeInTheDocument()
+
+    rerender(<ModelFamilyList catalog={catalog} value="claude-opus-4-8" onPick={vi.fn()} webProvider="native" />)
     expect(screen.queryByTestId('model-no-websearch-warning')).not.toBeInTheDocument()
   })
 

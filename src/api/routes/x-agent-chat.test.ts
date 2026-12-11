@@ -4,6 +4,7 @@ vi.mock('@shared/lib/services/session-activity', () => ({
   revertSessionActivity: vi.fn(),
 }))
 vi.mock('@shared/lib/agent-integrations/mcp', () => ({ integrationMcpProjection: vi.fn(async () => []) }))
+import { seedAgents } from '@shared/lib/db/testing/seed-agents'
 import { mockChatIntegration } from '@shared/lib/chat-integrations/test-helpers'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
@@ -12,6 +13,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import * as path from 'path'
 import * as schema from '@shared/lib/db/schema'
+import { backgroundSettled } from '@shared/lib/background'
 
 let testDb: ReturnType<typeof drizzle>
 let testSqlite: InstanceType<typeof Database>
@@ -70,7 +72,7 @@ vi.mock('@shared/lib/services/agent-integration-session-service', () => ({
 const mockAddIntegration = vi.fn()
 const mockGetConnector = vi.fn()
 const mockGetActiveIntegrationIds = vi.fn()
-const mockEnsureSession = vi.fn()
+const mockRecordOutboundMessage = vi.fn()
 const mockGetConnectorClass = vi.fn()
 
 const mockPauseIntegration = vi.fn()
@@ -86,7 +88,7 @@ vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({
       return transport ? mockChatIntegration(transport) : undefined
     },
     getActiveIntegrationIds: (...args: unknown[]) => mockGetActiveIntegrationIds(...args),
-    ensureSession: (...args: unknown[]) => mockEnsureSession(...args),
+    recordOutboundMessage: (...args: unknown[]) => mockRecordOutboundMessage(...args),
     getDefinition: (...args: unknown[]) => mockGetConnectorClass(...args),
     integrationCreated: vi.fn(),
   },
@@ -99,12 +101,6 @@ vi.mock('@shared/lib/chat-integrations/config-schema', async importOriginal => (
   validateChatIntegrationConfig: (...args: unknown[]) => mockValidateChatIntegrationConfig(...args),
   CHAT_PROVIDERS: ['slack', 'telegram', 'imessage'],
   IMESSAGE_GATEWAY_URL: 'https://imessage-gateway.example.com',
-}))
-
-// The agent's workspace on this machine; the transcript append lands below it.
-vi.mock('@shared/lib/utils/file-storage', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@shared/lib/utils/file-storage')>()),
-  getAgentWorkspaceDir: () => '/tmp/superagent/agent-one',
 }))
 
 const mockCaptureException = vi.fn()
@@ -124,28 +120,17 @@ vi.mock('@shared/lib/error-reporting', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
 }))
 
-const mockExistsSync = vi.fn()
-const mockAppendFile = vi.fn()
-
-vi.mock('fs', () => ({
-  existsSync: (...args: unknown[]) => mockExistsSync(...args),
-  promises: {
-    appendFile: (...args: unknown[]) => mockAppendFile(...args),
-    mkdir: vi.fn(),
-    // No session metadata yet: the delivery reads none.
-    readFile: vi.fn(async () => {
-      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
-    }),
-  },
-}))
-
 import xAgentChat from './x-agent-chat'
 import { chatDefinitions } from '@shared/lib/chat-integrations/definitions'
 import { agentIntegrationRegistry } from '@shared/lib/agent-integrations/registry'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { answerSetupRequests } from '@shared/lib/agent-integrations/setup-request'
 import type { AgentIntegrationRecord } from '@shared/lib/agent-integrations/types'
 import { z } from 'zod'
+import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+
+// This file replaces Node's `fs`, which the native workspace calls do not go through.
+workspaceFilesGoByPath()
 
 const FIXED_TIME = new Date('2026-11-03T12:00:00Z')
 
@@ -167,7 +152,7 @@ function createIntegration(overrides: Record<string, unknown> = {}) {
 }
 
 function immediateTimeout() {
-  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: Parameters<typeof setTimeout>[0]) => {
+  return vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: Parameters<typeof setTimeout>[0]) => {
     if (typeof handler === 'function') handler()
     return 0 as unknown as ReturnType<typeof setTimeout>
   }) as typeof setTimeout)
@@ -180,15 +165,14 @@ describe('x-agent chat route', () => {
     stopWorking: ReturnType<typeof vi.fn>
     sendMessage: ReturnType<typeof vi.fn>
   }
-  let containerSendMessage: ReturnType<typeof vi.fn>
-
-  beforeEach(() => {
+  beforeEach(async () => {
     // Set up real in-memory DB so isChatAllowed exercises genuine SQL.
     // Seed 'integration-1' as slack (requireApproval=false) → isChatAllowed returns
     // true for all default-path tests without any access row needed.
     testSqlite = new Database(':memory:')
     testDb = drizzle(testSqlite, { schema })
     migrate(testDb, { migrationsFolder: path.join(process.cwd(), 'src/shared/lib/db/migrations') })
+    await seedAgents(testDb, 'agent-one', 'agent-two')
     const now = Date.now()
     testSqlite
       .prepare(
@@ -204,8 +188,6 @@ describe('x-agent chat route', () => {
       stopWorking: vi.fn().mockResolvedValue(undefined),
       sendMessage: vi.fn().mockResolvedValue(undefined),
     }
-    containerSendMessage = vi.fn().mockResolvedValue(undefined)
-
     mockValidateProxyToken.mockResolvedValue('agent-one')
     mockGetChatIntegration.mockReturnValue(createIntegration())
     mockListChatIntegrations.mockReturnValue([createIntegration()])
@@ -216,13 +198,7 @@ describe('x-agent chat route', () => {
     mockGetConnector.mockReturnValue(connector)
     mockGetConnectorClass.mockResolvedValue(undefined)
     mockGetActiveIntegrationIds.mockReturnValue(['integration-1'])
-    mockEnsureSession.mockResolvedValue('session-1')
-    mockEnsureRunning.mockResolvedValue({
-      sendMessage: containerSendMessage,
-      subscribeToStream: vi.fn(() => ({ unsubscribe: vi.fn(), ready: Promise.resolve() })),
-    })
-    mockAppendFile.mockResolvedValue(undefined)
-    mockExistsSync.mockReturnValue(false)
+    mockRecordOutboundMessage.mockResolvedValue(undefined)
     vi.spyOn(Math, 'random').mockReturnValue(0)
   })
 
@@ -509,9 +485,30 @@ describe('x-agent chat route', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(connector.sendMessage).toHaveBeenCalledWith('C0DEALS', { text: 'Weekly digest' })
-    // The channel has no session of its own, so none is opened just to hold the note.
-    expect(mockEnsureSession).not.toHaveBeenCalled()
+    expect(connector.sendMessage).toHaveBeenCalledWith('C0DEALS', { text: 'Weekly digest', proactive: true })
+    // The provider resolved the channel itself even though the inventory only listed its threads.
+    await backgroundSettled()
+    expect(mockRecordOutboundMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'integration-1' }), 'C0DEALS',
+      expect.objectContaining({ message: 'Weekly digest' }))
+  })
+
+  it('sends to the provider setup destination before there are any active chats', async () => {
+    mockListActiveAgentIntegrationSessions.mockResolvedValueOnce([])
+    mockGetChatIntegration.mockReturnValue(createIntegration({ provider: 'imessage' }))
+    const send = vi.fn(async () => 'message-1')
+    mockGetConnector.mockReturnValue({
+      getTools: ({ externalId }: { externalId: string }) => externalId
+        ? [{ name: 'send_message', execute: send }]
+        : [{ name: 'default_destination', execute: async () => 'setup-chat' }],
+    })
+
+    const res = await sendRequest({ message: 'Hello' })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ chatId: 'setup-chat', provider: 'imessage' })
+    expect(send).toHaveBeenCalledWith({ text: 'Hello', alsoSendToChannel: false })
+    await backgroundSettled()
+    expect(mockRecordOutboundMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'integration-1' }), 'setup-chat', expect.objectContaining({ message: 'Hello' }))
   })
 
   it('does not send through integrations owned by another agent', async () => {
@@ -552,15 +549,11 @@ describe('x-agent chat route', () => {
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('getConnector returned undefined'))
     expect(mockAddIntegration).toHaveBeenCalledWith('integration-1')
     expect(connector.startWorking).toHaveBeenCalledWith('chat-1', 'working')
-    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Ship the update' })
-    expect(mockEnsureSession).toHaveBeenCalledWith('integration-1', 'chat-1')
-    expect(mockEnsureRunning).toHaveBeenCalledWith('agent-one')
-    expect(containerSendMessage).toHaveBeenCalledWith(
-      'session-1',
-      '[SYSTEM] A message was sent to the user on your behalf via chat integration:\n[Internal context: Asked from a scheduled task]\n\nShip the update',
-      undefined,
-      { shouldQuery: false, preserveRuntime: true },
-    )
+    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Ship the update', proactive: true })
+    await backgroundSettled()
+    expect(mockRecordOutboundMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'integration-1' }), 'chat-1', {
+      message: 'Ship the update', context: 'Asked from a scheduled task', title: 'General',
+    })
   })
 
   it('reports why a send failed without the message, and tells the agent why and what was not sent', async () => {
@@ -576,6 +569,7 @@ describe('x-agent chat route', () => {
     expect(res.status).toBe(500)
     expect(await res.json()).toEqual({ error: 'Not sent (An API error occurred: not_in_channel): Ship the update' })
     expect(mockCaptureException).toHaveBeenCalledWith(notInChannel, expect.anything())
+    expect(await testDb.select().from(schema.messageAuthor).all()).toHaveLength(0)
   })
 
   it('answers the agent when the send runs out of time while a post is still in flight', async () => {
@@ -589,12 +583,13 @@ describe('x-agent chat route', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Ship the update' })
+    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Ship the update', proactive: true })
   })
 
-  it('falls back to appending JSONL when the live container cannot be notified', async () => {
-    immediateTimeout()
-    mockEnsureRunning.mockRejectedValue(new Error('container down'))
+  it('returns success when provider delivery succeeds but recording the receipt fails', async () => {
+    const timeout = immediateTimeout()
+    const error = new Error('container down')
+    mockRecordOutboundMessage.mockRejectedValueOnce(error)
 
     const res = await app.request('http://localhost/api/x-agent/chat/send', {
       method: 'POST',
@@ -607,19 +602,9 @@ describe('x-agent chat route', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(mockAppendFile).toHaveBeenCalledWith(
-      '/tmp/superagent/agent-one/.claude/projects/-workspace/session-1.jsonl',
-      expect.any(Buffer),
-    )
-
-    const entry = JSON.parse((mockAppendFile.mock.calls[0][1] as Buffer).toString('utf-8').trim())
-    expect(entry.type).toBe('assistant')
-    expect(entry.sessionId).toBe('session-1')
-    expect(entry.parentUuid).toBeNull()
-    expect(entry.message.content).toEqual([{
-      type: 'text',
-      text: '[SYSTEM] A message was sent to the user on your behalf via chat integration:\nDaily summary is ready',
-    }])
+    expect(connector.sendMessage).toHaveBeenCalledTimes(1)
+    timeout.mockRestore()
+    await vi.waitFor(() => expect(mockCaptureException).toHaveBeenCalledWith(error, expect.objectContaining({ level: 'warning' })))
   })
 
   it('returns 403 when the chat is not approved for the integration', async () => {
@@ -693,7 +678,7 @@ describe('x-agent chat route', () => {
   })
 
   it('lets a thread session also send a takeaway to its own thread or another thread', async () => {
-    immediateTimeout()
+    const timeout = immediateTimeout()
     mockGetConnectorClass.mockResolvedValue(chatDefinitions.slack)
     mockGetAgentIntegrationSessionBySessionId.mockReturnValue({
       integrationId: 'integration-1', externalChatId: 'C1|100.1', displayName: null, archivedAt: null,
@@ -705,11 +690,12 @@ describe('x-agent chat route', () => {
     }
 
     expect(connector.sendMessage.mock.calls).toEqual([
-      ['C1|100.1', { text: 'Decision: we pass on Acme.', alsoSendToChannel: true }],
-      ['C1|100.1', { text: 'Decision: we pass on Acme.', alsoSendToChannel: true }],
-      ['C1|200.2', { text: 'Decision: we pass on Acme.', alsoSendToChannel: true }],
+      ['C1|100.1', { text: 'Decision: we pass on Acme.', alsoSendToChannel: true, proactive: true }],
+      ['C1|100.1', { text: 'Decision: we pass on Acme.', alsoSendToChannel: true, proactive: true }],
+      ['C1|200.2', { text: 'Decision: we pass on Acme.', alsoSendToChannel: true, proactive: true }],
     ])
-    expect(mockEnsureSession.mock.calls.map(([, chatId]) => chatId)).toEqual(['C1|200.2'])
+    timeout.mockRestore()
+    await vi.waitFor(() => expect(mockRecordOutboundMessage.mock.calls.map(([, chatId]) => chatId)).toEqual(['C1|200.2']))
   })
 
   it('refuses also_send_to_channel outside a thread', async () => {
@@ -755,7 +741,7 @@ describe('x-agent chat route', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(connector.sendMessage).toHaveBeenCalledWith('dm-other-user', { text: 'Heads up — your order arrived.' })
+    expect(connector.sendMessage).toHaveBeenCalledWith('dm-other-user', { text: 'Heads up — your order arrived.', proactive: true })
   })
 
   it('does not guard sends from an archived chat session (streaming is torn down)', async () => {
@@ -776,7 +762,7 @@ describe('x-agent chat route', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Follow-up after rotation' })
+    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Follow-up after rotation', proactive: true })
   })
 
   it('does not guard sends whose calling session serves a different integration', async () => {
@@ -797,7 +783,7 @@ describe('x-agent chat route', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Cross-integration notify' })
+    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Cross-integration notify', proactive: true })
   })
 
   it('sends message when the integration has no access restriction (real DB allows it)', async () => {
@@ -816,7 +802,7 @@ describe('x-agent chat route', () => {
     })
 
     expect(res.status).toBe(200)
-    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Hello' })
+    expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Hello', proactive: true })
   })
 
   // ── Discovery: send by user_id ─────────────────────────────────────
@@ -840,7 +826,7 @@ describe('x-agent chat route', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ chatId: 'D0NEWCHAT', provider: 'slack' })
     expect(resolveDirectChat).toHaveBeenCalledWith('U0MIKE')
-    expect(connector.sendMessage).toHaveBeenCalledWith('D0NEWCHAT', { text: 'DM for Mike' })
+    expect(connector.sendMessage).toHaveBeenCalledWith('D0NEWCHAT', { text: 'DM for Mike', proactive: true })
   })
 
   it('rejects passing both chat_id and user_id', async () => {

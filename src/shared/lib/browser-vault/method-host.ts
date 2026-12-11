@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
 import type { HostToolRequest, HostToolResult } from '@shared/lib/agent-actor/host-port'
 import { isOwnOrigin } from '@shared/lib/auth/own-origin'
 import { fieldsWentIn, fillLoginInContainer, noteUsername } from './login-host'
@@ -72,7 +72,7 @@ export async function addSignInMethod(request: HostToolRequest): Promise<HostToo
   // The container's tool checks these first; a call that got past it ends here.
   if (input.method === 'authenticator_app' && !input.code_field) return refused('map the field for the code that confirms the app (code_field: its ref)')
   if (input.method === 'none' && !input.reason) return refused('say why no method can be added (reason)')
-  const container = agentRegistry.get(agentSlug).container
+  const container = (await agents.require(agentSlug)).container
   const post = (path: string, body: Record<string, unknown>) => container.fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

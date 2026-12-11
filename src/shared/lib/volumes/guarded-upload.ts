@@ -13,8 +13,8 @@ import { throwIfUploadAborted } from './remote-transfer'
  * would close that cycle while the volume modules load.
  */
 async function uploadsOf(agentSlug: string): Promise<VolumeUploadOps> {
-  const { agentRegistry } = await import('@shared/lib/agent-actor')
-  return agentRegistry.get(agentSlug).volumeUploads
+  const { agents } = await import('@shared/lib/agent-actor')
+  return (await agents.require(agentSlug)).volumeUploads
 }
 
 /** Write `body` with `operation`, recording how the upload ended for the delete that may follow it. */

@@ -7,10 +7,6 @@ const { file } = vi.hoisted(() => ({
   file: { text: 'first line\nsecond line', comments: [] as { anchor: unknown }[] },
 }))
 
-vi.mock('./use-file-content', () => ({
-  useFileContent: () => ({ data: { text: file.text, truncated: false }, isLoading: false, error: null }),
-}))
-
 vi.mock('@renderer/context/file-preview-context', () => ({
   useFilePreview: () => ({ commentsFor: () => file.comments, addComment: vi.fn(), commentsEnabled: true }),
 }))
@@ -22,14 +18,14 @@ vi.mock('@renderer/components/ui/voice-input-button', () => ({ VoiceInputButton:
 
 describe('TextRenderer', () => {
   it('makes file contents selectable without including line numbers', () => {
-    render(<TextRenderer url="/file.txt" filePath="/file.txt" agentSlug="test-agent" />)
+    render(<TextRenderer data={{ text: file.text, truncated: false }} filePath="/file.txt" agentSlug="test-agent" />)
 
     expect(screen.getByText('first line')).toHaveClass('select-text')
     expect(screen.getByText('1')).toHaveClass('select-none')
   })
 
   it('comments on the line under the mouse when C is pressed', () => {
-    render(<TextRenderer url="/file.txt" filePath="/file.txt" agentSlug="test-agent" />)
+    render(<TextRenderer data={{ text: file.text, truncated: false }} filePath="/file.txt" agentSlug="test-agent" />)
 
     fireEvent.pointerMove(screen.getByText('second line'))
     fireEvent.keyDown(window, { key: 'c' })
@@ -41,7 +37,7 @@ describe('TextRenderer', () => {
   it('offers the chip for a selection made in the file, and not after a press elsewhere', async () => {
     // jsdom has no layout for ranges.
     Object.defineProperty(Range.prototype, 'getClientRects', { value: () => [], configurable: true })
-    render(<TextRenderer url="/file.txt" filePath="/file.txt" agentSlug="test-agent" />)
+    render(<TextRenderer data={{ text: file.text, truncated: false }} filePath="/file.txt" agentSlug="test-agent" />)
     const selectFrom = (pressed: Element, node: Node) => {
       fireEvent.mouseDown(pressed)
       const range = document.createRange()
@@ -86,15 +82,15 @@ describe('TextRenderer', () => {
 
   it('keeps the pin on a line when the file refreshes, and removes it cleanly', () => {
     file.comments = [{ anchor: { kind: 'text', quote: 'second line', lines: { start: 2, end: 2 } } }]
-    const view = render(<TextRenderer url="/file.txt" filePath="/file.txt" agentSlug="test-agent" />)
+    const view = render(<TextRenderer data={{ text: file.text, truncated: false }} filePath="/file.txt" agentSlug="test-agent" />)
     expect(screen.getByText('second line').closest('td')).toHaveTextContent('1')
 
     file.text = 'first line\nsecond line, edited'
-    view.rerender(<TextRenderer url="/file.txt" filePath="/file.txt" agentSlug="test-agent" />)
+    view.rerender(<TextRenderer data={{ text: file.text, truncated: false }} filePath="/file.txt" agentSlug="test-agent" />)
     expect(screen.getByText('second line, edited').closest('td')).toHaveTextContent('1')
 
     file.comments = []
-    expect(() => view.rerender(<TextRenderer url="/file.txt" filePath="/file.txt" agentSlug="test-agent" />)).not.toThrow()
+    expect(() => view.rerender(<TextRenderer data={{ text: file.text, truncated: false }} filePath="/file.txt" agentSlug="test-agent" />)).not.toThrow()
     expect(screen.getByText('second line, edited').closest('td')).not.toHaveTextContent('1')
     file.text = 'first line\nsecond line'
   })

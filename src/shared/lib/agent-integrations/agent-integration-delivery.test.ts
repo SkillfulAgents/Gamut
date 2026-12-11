@@ -33,7 +33,8 @@ const runtime = vi.hoisted(() => ({ create: vi.fn(), send: vi.fn(), start: vi.fn
 // Through the serializing transport in the transport suite, as callers reach a real actor.
 vi.mock('../agent-actor', async () => {
   const { viaTestTransport } = await import('../agent-actor/testing/via-test-transport')
-  return { agentRegistry: { get: () => viaTestTransport({
+  return { agents: {
+    require: () => viaTestTransport({
   live: async () => ({ activeSessionIds: runtime.running, awaitingSessionIds: [] }),
   container: { start: runtime.start }, inputs: { cancelAwaiting: async () => {} },
   sessions: { create: runtime.create, register: runtime.register, updateMetadata: async () => {}, markActive: () => {},
@@ -47,7 +48,8 @@ vi.mock('../agent-actor', async () => {
       await runtime.send(request.sessionId, request.content, request.uuid)
       return { status: 'sent', queued: true }
     } },
-  }) } }
+  }),
+  } }
 })
 vi.mock('../services/agent-service', () => ({ agentExists: async () => true }))
 vi.mock('../config/settings', () => ({ getSettings: () => ({}), getEffectiveModels: () => ({ agentModel: 'test' }), effectiveModelsFrom: () => ({ agentModel: 'test' }) }))
@@ -184,6 +186,17 @@ describe('input handoff results', () => {
     expect(await adapter.input('second')).toBe('rejected')
     expect(await rows()).toHaveLength(1)
   })
+  it('finishes and deduplicates an authorized provider operation without starting an agent or creating a session', async () => {
+    await start()
+    const complete = vi.fn().mockResolvedValue(true)
+    adapter.handleProviderInput = complete
+    expect(await adapter.input('file-consent')).toBe('accepted')
+    await vi.waitFor(async () => expect((await rows())[0]?.state).toBe('delivered'))
+    expect(await adapter.input('file-consent')).toBe('duplicate')
+    expect(complete).toHaveBeenCalledTimes(1)
+    expect(runtime.start).not.toHaveBeenCalled()
+    expect(runtime.create).not.toHaveBeenCalled()
+  })
   it('asks for a retry once the manager no longer listens to the connection', async () => {
     await start()
     manager.stop()
@@ -203,6 +216,18 @@ describe('input handoff results', () => {
 })
 
 describe('shared manager durability with real integration storage', () => {
+  it('copies the provider reply address from the durable delivery into the first session mapping', async () => {
+    await start()
+    const chat = adapter as Chat
+    const resolve = chat.resolveRoute.bind(chat)
+    const reference = { conversationId: 'wire-id', serviceUrl: 'https://provider.example' }
+    vi.spyOn(chat, 'resolveRoute').mockImplementation(event => ({ ...resolve(event), sessionReference: reference }))
+    await chat.input('first')
+    await vi.waitFor(async () => expect((await rows())[0]?.state).toBe('delivered'))
+    const mapping = await getAgentIntegrationSession('integration', 'conversation')
+    expect(JSON.parse(mapping!.providerData!)).toEqual({ reference })
+  })
+
   it.each(['slack', 'linear'] as const)('keys each %s card by its delivery, for the first input and a follow-up', async provider => {
     await start(provider)
     await adapter.input('first')

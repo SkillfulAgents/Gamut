@@ -1,5 +1,20 @@
+import type { SessionOps } from '@shared/lib/agent-actor/types'
+import type { AgentPreferences } from '@shared/lib/types/agent-preferences'
 import type { CoalescedUserMessage } from './runtime-death'
-import type { ContainerClient } from './types'
+import type { ContainerClient, ContainerConfig } from './types'
+
+/** The session and preference operations a client uses to bind a turn to its provider. */
+export interface ContainerSessionOwner {
+  readonly sessions: Pick<SessionOps, 'metadata' | 'updateMetadata' | 'recordRuntime'>
+  readonly config: { get(id: 'preferences'): Promise<AgentPreferences | null> }
+}
+
+/** Runtime clients receive their owner directly. A standalone client resolves it by slug. */
+export async function containerSessionOwner(config: ContainerConfig): Promise<ContainerSessionOwner> {
+  if (config.sessionOwner) return config.sessionOwner
+  const { agents } = await import('@shared/lib/agent-actor')
+  return agents.require(config.agentId)
+}
 
 /**
  * What a container runtime needs from its agent's live sessions. The sessions

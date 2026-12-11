@@ -63,8 +63,8 @@ vi.mock('@shared/lib/db/schema', () => ({
 // The session owner the tools attribute to: the agent's session metadata.
 const mockSessionMetadata = vi.fn<MockFn>(() => Promise.resolve(null))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: {
-    get: (agentSlug: string) => ({
+  agents: {
+    require: (agentSlug: string) => ({
       sessions: { metadata: (sessionId: string) => mockSessionMetadata(agentSlug, sessionId) },
     }),
   },
@@ -418,6 +418,21 @@ describe('list_triggers', () => {
     expect(value).toContain('(custom endpoint)')
     expect(value).toContain('URL: https://proxy.test/v1/hooks/whep_1')
     expect(value).not.toContain('Account:')
+  })
+
+  it('returns the whole prompt', async () => {
+    const prompt = `Summarize each new email, ${'x'.repeat(120)}, and reply to anything urgent.`
+    mockListActiveWebhookTriggers.mockResolvedValue([
+      {
+        id: 't4', name: 'Inbox', triggerType: 'GMAIL_NEW_EMAIL',
+        connectedAccountId: 'ca_1', fireCount: 2, prompt,
+      },
+    ])
+
+    const { value } = resolvedOf(await listTriggers(request('list_triggers', 'tool-list-long', {})))
+
+    expect(value).toContain(`Prompt: ${prompt}`)
+    expect(value).not.toContain('...')
   })
 
   it('resolves with empty message when no triggers', async () => {

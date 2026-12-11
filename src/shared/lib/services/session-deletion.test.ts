@@ -8,8 +8,8 @@ vi.mock('@shared/lib/db', () => ({ get db() { return database.db } }))
 // Which sessions each agent's actor has: its delete answers whether one was there.
 const actors = vi.hoisted(() => ({ sessions: {} as Record<string, Set<string>> }))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: {
-    get: (slug: string) => ({
+  agents: {
+    require: (slug: string) => ({
       sessions: { delete: async (id: string) => actors.sessions[slug]?.delete(id) ?? false },
     }),
   },

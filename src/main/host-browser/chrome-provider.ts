@@ -6,8 +6,9 @@ import os from 'os'
 import { getDataDir } from '@shared/lib/config/data-dir'
 import { runsInAppSandbox } from '@shared/lib/facts/capabilities'
 import { getServerCapabilities, getServerFacts } from '@shared/lib/facts/server-facts'
-import { agentRegistry, containerHost } from '@shared/lib/agent-actor'
-import type { HostBrowserProvider, HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
+import { agents, containerHost } from '@shared/lib/agent-actor'
+import type { HostBrowserProviderStatus, BrowserConnectionInfo, HostBrowserSessionState } from './types'
+import { HostBrowserProvider } from './host-browser-provider'
 import { captureException, addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { readJsonFileStrictSync, writeFileAtomicSync, CorruptFileError } from '@shared/lib/utils/file-storage'
 import { waitForBrowserProfileCleanup, markProfileInUse, unmarkProfileInUse } from './profile-maintenance'
@@ -86,7 +87,6 @@ interface BrowserInstance {
   proxyPort: number | null
   proxyServer: net.Server | null
   userDataDir: string
-  stoppingIntentionally: boolean
   externalCloseWatcher: NodeJS.Timeout | null
 }
 
@@ -220,15 +220,13 @@ function collectChromeDiagnostics(chromePath: string | null, port: number, userD
   return diag
 }
 
-export class ChromeProvider implements HostBrowserProvider {
+export class ChromeProvider extends HostBrowserProvider {
   readonly id = 'chrome' as const
   readonly name = 'Google Chrome'
 
   private instances: Map<string, BrowserInstance> = new Map()
   private detectedPath: string | null = null
   private passkeyRecovery = new GooglePasskeyRecovery()
-
-  onExternalClose: ((instanceId: string) => void) | null = null
 
   async detect(): Promise<HostBrowserProviderStatus> {
     // Unavailable rather than absent, so Settings says why.
@@ -326,7 +324,10 @@ export class ChromeProvider implements HostBrowserProvider {
     // Set Chrome download preferences so files go to the agent's workspace
     // instead of the user's ~/Downloads folder. The host browser runs on this
     // machine, so this is a host-only feature: it takes the workspace's host
-    // path from the container host rather than asking the actor.
+    // path from the container host rather than asking the actor. These
+    // preferences are all that puts a download there, under the page's name:
+    // nothing sets a download behaviour over CDP for this browser (one set
+    // over CDP lapses when the connection that set it closes).
     const downloadDir = path.join(containerHost.workspaceHostPath(instanceId), 'downloads')
     fs.mkdirSync(downloadDir, { recursive: true })
     const prefsDir = path.join(userDataDir, 'Default')
@@ -362,6 +363,14 @@ export class ChromeProvider implements HostBrowserProvider {
       prefs.profile = {
         ...(prefs.profile as Record<string, unknown> | undefined),
         password_manager_leak_detection: false,
+        // A site's second download a script starts (no click: a page's own
+        // "export", an agent's browser_eval) is blocked by default, with no
+        // prompt a headless or unattended browser could answer (measured,
+        // Chrome on macOS): the file never comes. Cloud browsers allow them.
+        default_content_setting_values: {
+          ...((prefs.profile as Record<string, unknown> | undefined)?.default_content_setting_values as Record<string, unknown> | undefined),
+          automatic_downloads: 1,
+        },
       }
       // Safe Browsing's password-reuse warning (a password typed on a site it
       // rates phishing) is the same kind of dialog, modal to the whole window.
@@ -593,17 +602,17 @@ export class ChromeProvider implements HostBrowserProvider {
       proxyPort,
       proxyServer,
       userDataDir,
-      stoppingIntentionally: false,
       externalCloseWatcher: null,
     }
     this.instances.set(instanceId, instance)
 
-    // Wire up external-close detection. On linux/win32 we have a real ChildProcess
-    // and can use its 'exit' event. On darwin Chrome was launched via `open` and
-    // is reparented to launchd, so we poll the PID instead.
+    // Release what this instance holds once Chrome exits, however it exits.
+    // The agent's container notices on its own: its connection to Chrome drops,
+    // and it asks sessionState. On linux/win32 we have a real ChildProcess and
+    // can use its 'exit' event. On darwin Chrome was launched via `open` and is
+    // reparented to launchd, so we poll the PID instead.
     const handleExit = (reason: string) => {
       console.log(`[ChromeProvider] Browser for instance ${instanceId} exited (${reason})`)
-      const wasIntentional = instance.stoppingIntentionally
       this.passkeyRecovery.stop(instanceId)
       instance.proxyServer?.close()
       if (instance.externalCloseWatcher) {
@@ -612,12 +621,6 @@ export class ChromeProvider implements HostBrowserProvider {
       }
       this.instances.delete(instanceId)
       unmarkProfileInUse(instanceId)
-      if (!wasIntentional) {
-        console.log(`[ChromeProvider] Browser for instance ${instanceId} closed externally, notifying listeners`)
-        Promise.resolve(this.onExternalClose?.(instanceId)).catch((err) => {
-          console.error('[ChromeProvider] Error in onExternalClose callback:', err)
-        })
-      }
     }
 
     if (browserProcess) {
@@ -708,7 +711,7 @@ export class ChromeProvider implements HostBrowserProvider {
     await this.watchPasskeyRecovery(instanceId, port)
 
     console.log(`[ChromeProvider] Chrome CDP on ${CDP_LOOPBACK_ADDRESS}:${port}${proxyPort ? `, proxy on ${proxyHost}:${proxyPort}` : ''} for instance ${instanceId} (pid ${chromePid})`)
-    return { port: exposedPort, downloadDir }
+    return { port: exposedPort }
   }
 
   // Google's passkey prompt opens a native WebAuthn dialog that swallows the viewer's CDP clicks.
@@ -732,7 +735,6 @@ export class ChromeProvider implements HostBrowserProvider {
     this.passkeyRecovery.stop(instanceId)
     const instance = this.instances.get(instanceId)
     if (instance) {
-      instance.stoppingIntentionally = true
       instance.proxyServer?.close()
       if (instance.externalCloseWatcher) {
         clearInterval(instance.externalCloseWatcher)
@@ -785,7 +787,19 @@ export class ChromeProvider implements HostBrowserProvider {
     }
   }
 
-  isRunning(instanceId?: string): boolean {
+  /**
+   * Whether the instance's Chrome still runs, checked on its process: the
+   * agent's container asks when its connection to Chrome dropped. A Chrome
+   * that exited reads `ended` at once, before the darwin poll above notices.
+   */
+  override async sessionState(instanceId: string): Promise<HostBrowserSessionState> {
+    const instance = this.instances.get(instanceId)
+    if (!instance) return 'ended'
+    if (instance.process) return this.hasExited(instance.process) ? 'ended' : 'running'
+    return (await this.pidAlive(instance.pid)) ? 'running' : 'ended'
+  }
+
+  async isRunning(instanceId?: string): Promise<boolean> {
     if (instanceId) {
       const instance = this.instances.get(instanceId)
       if (!instance) return false
@@ -906,7 +920,7 @@ export class ChromeProvider implements HostBrowserProvider {
     port: number,
   ): Promise<'reachable' | 'unreachable' | 'unknown'> {
     try {
-      return await agentRegistry.get(instanceId).container.probeHostPort(host, port)
+      return await (await agents.require(instanceId)).container.probeHostPort(host, port)
     } catch (error) {
       console.warn('[ChromeProvider] CDP proxy reachability probe failed to run:', error)
       return 'unknown'
@@ -916,7 +930,7 @@ export class ChromeProvider implements HostBrowserProvider {
   private async getHostBridgeIp(instanceId: string): Promise<string | null> {
     let ip: string | null = null
     try {
-      ip = await agentRegistry.get(instanceId).container.hostBridgeIp()
+      ip = await (await agents.require(instanceId)).container.hostBridgeIp()
     } catch (error) {
       console.warn('[ChromeProvider] Could not resolve host bridge IP for CDP proxy:', error)
       return null

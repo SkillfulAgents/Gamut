@@ -16,7 +16,7 @@ const { mockActor } = vi.hoisted(() => ({
     live: vi.fn(),
   },
 }))
-vi.mock('@shared/lib/agent-actor', () => ({ agentRegistry: { get: () => mockActor } }))
+vi.mock('@shared/lib/agent-actor', () => ({ agents: { require: () => mockActor } }))
 
 vi.mock('@shared/lib/services/webhook-trigger-service', () => ({
   getWebhookTrigger: (...args: unknown[]) => mockGetWebhookTrigger(...args),

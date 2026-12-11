@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import {
   attachBrowserSession,
+  browserLossCheck,
   browserSessionOf,
   browserSessions,
   detachBrowserSession,
@@ -9,6 +10,7 @@ import {
   releaseBrowserSession,
   renameBrowserSession,
   resetBrowserState,
+  setBrowserLossCheck,
   setBrowserState,
 } from './browser-state'
 
@@ -143,6 +145,37 @@ describe('browser-state', () => {
       expect(attachBrowserSession('cron-session-2')).toBe(browserSessionOf('cron-session-2'))
       releaseBrowserSession('cron-session-1')
       expect(browserSessions().map(s => s.sessionId)).toEqual(['cron-session-2'])
+    })
+  })
+
+  describe('a check of whether the browser went away', () => {
+    it('is there while it runs, and gone once it settles, either way', async () => {
+      let finish!: () => void
+      const check = new Promise<void>((resolve) => { finish = resolve })
+      setBrowserLossCheck(check)
+      expect(browserLossCheck()).toBe(check)
+      finish()
+      await check
+      await Promise.resolve()
+      expect(browserLossCheck()).toBeNull()
+
+      const failing = Promise.reject(new Error('host unreachable'))
+      setBrowserLossCheck(failing)
+      await failing.catch(() => {})
+      await Promise.resolve()
+      expect(browserLossCheck()).toBeNull()
+    })
+
+    it('leaves a newer check in place when an older one settles', async () => {
+      let finishOld!: () => void
+      const old = new Promise<void>((resolve) => { finishOld = resolve })
+      setBrowserLossCheck(old)
+      const newer = new Promise<void>(() => {})
+      setBrowserLossCheck(newer)
+      finishOld()
+      await old
+      await Promise.resolve()
+      expect(browserLossCheck()).toBe(newer)
     })
   })
 })

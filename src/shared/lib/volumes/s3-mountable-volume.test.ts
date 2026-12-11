@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { s3Fixture } from './testing/s3-fixture'
 import { S3_PART_BYTES } from './s3-mountable-volume'
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent'))
+
 vi.mock('@shared/lib/proxy/audit', () => ({ writeProxyAuditEntry: async () => {} }))
 afterEach(() => vi.restoreAllMocks())
 const bytes = (text: string) => Buffer.from(text)

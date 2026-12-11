@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-1'))
+
 const mocks = vi.hoisted(() => ({
   currentMcp: null as Record<string, unknown> | null,
   safeFetch: vi.fn(),
@@ -57,7 +60,7 @@ vi.mock('drizzle-orm', () => ({
 
 import mcpProxy from './mcp-proxy'
 import { mcpReauthManager } from '@shared/lib/agent-actor/testing/routers/mcp-reauth-manager'
-import { agentRegistry } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
 
 function mcp(status: 'active' | 'auth_required', accessToken: string) {

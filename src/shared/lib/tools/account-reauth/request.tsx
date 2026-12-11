@@ -128,6 +128,7 @@ export function AccountReauthRequestItem({
           </Button>
           {canReconnect && (
             <LoginButton
+              toolkit={toolkit}
               type="button"
               size="xs"
               icon={<RefreshCw />}

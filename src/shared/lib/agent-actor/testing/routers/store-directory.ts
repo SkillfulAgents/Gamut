@@ -56,9 +56,7 @@ export class AgentStores<T> implements AgentStoreDirectory<T> {
 
   peek(slug: AgentSlug): T | undefined {
     if (this.replaced) return this.replaced.peek(slug)
-    // Before any agent was used there is nothing to find.
-    if (!isAgentRegistryInitialized()) return undefined
-    const actor = agentRegistry.held().find((held) => held.slug === slug)
+    const actor = agentRegistry.peek(slug)
     const state = actor && stateOf(actor)
     return state ? this.pick(state) : undefined
   }

@@ -16,9 +16,14 @@
  * it. So the first `ensureEvery` an instance gets for a job replaces a stored one whose task,
  * payload or interval differs; after that the job is left as it is, as on LocalTaskManager.
  *
- * A deploy replaces the object, but the replaced instance keeps the sockets and timers its services
- * hold (SUP-1284). From then on its storage refuses writes, so a small write on a timer tells an
- * instance it was replaced, and it stops its services.
+ * A deploy shuts the app down here, as an update does on desktop: the instance on the previous code
+ * stops its services and every agent, then restarts on the new code (runsDeployOf), so no agent
+ * runs on with the code of a host that is gone. An instance that is only evicted runs nothing, and
+ * stops nothing.
+ *
+ * When Cloudflare replaces the object itself, the replaced instance keeps the sockets and timers
+ * its services hold (SUP-1284). From then on its storage refuses writes, so a small write on a timer
+ * tells an instance it was replaced, and it shuts down the same way.
  *
  * The deploy steps live here too, because this is the one object of the org that every deploy
  * starts: it migrates the database and runs the org's setup once per deploy (prepareDeploy, migrate,
@@ -29,10 +34,10 @@ import { DurableObject } from 'cloudflare:workers'
 import type { DurableObjectNamespace, DurableObjectState } from 'cloudflare:workers'
 import type { Env } from '../index'
 import { nearStorage } from '../lib/object-location'
-import { reachCurrentCode, restartIfOlder, type VersionMetadata } from '../lib/object-version'
+import { isOlder, reachCurrentCode, restartIfOlder, type VersionMetadata } from '../lib/object-version'
 import { Task, TaskManager, type PeriodicOptions, type RetryPolicy, type TaskContext, type TaskSpec } from '@shared/lib/background-work'
 import { captureException } from '@shared/lib/error-reporting'
-import type { HostToolRequest, HostToolResult } from '@shared/lib/agent-actor/host-port'
+import type { HostToolRequest, HostToolResult, LoginDecision, LoginRequestCall } from '@shared/lib/agent-actor/host-port'
 
 /** The name of the org's one task manager object. */
 const OBJECT_NAME = 'org'
@@ -111,21 +116,30 @@ const LIVE_CONNECTION_ROUTES = [
   // the agent's tab recording the passkey a page creates, which goes on for up to 30 minutes.
   /^\/api\/agents\/[^/]+\/sessions\/[^/]+\/(login-request\/method|login-way)$/,
   // A sign-in the user makes from a login card: its session is then watched for minutes, on
-  // timers that a request's isolate does not keep after the answer.
-  /^\/api\/agents\/[^/]+\/sessions\/[^/]+\/(fill-login|login-via)$/,
-  // A platform sign-in or sign-out: it tells the relay, the notifications and the triggers that
-  // the account changed, and only the copies in this object are running.
-  /^\/api\/platform-auth\/(complete|revoke)$/,
+  // timers that a request's isolate does not keep after the answer. And what ends a watch: a
+  // sign-in or hand-over the user finished or declined, and an admin's fill. The check that
+  // nothing is saved to another person's account reads the watches, so it runs where they are.
+  /^\/api\/agents\/[^/]+\/sessions\/[^/]+\/(fill-login|login-via|complete-login|complete-browser-input|autofill-browser-credential|fill-login-credential)$/,
   // An agent's proxy rule request waits in memory for its review card, so the calls that make it,
   // wait for it and cancel it must reach one copy.
   /^\/api\/x-agent\/rules(\/|$)/,
   // A Live voice session's start and release: the session is kept where its hangup wakeup runs
   // (live-session-registry.ts), so a retry or the deadline hangup finds it.
   /^\/api\/(voice|stt)\/live\/(session|agents\/[^/]+\/session)(\/|$)/,
+  // A factory reset stops every integration before it clears their rows.
+  /^\/api\/settings\/factory-reset$/,
 ]
 
-export function needsLiveConnections(pathname: string): boolean {
-  return LIVE_CONNECTION_ROUTES.some((route) => route.test(pathname))
+/** Paths of which only the delete changes what lives here: their other requests stay where they arrive. */
+const LIVE_CONNECTION_DELETES = [
+  // Deleting an agent pauses its integrations and cancels its webhook triggers before it removes their rows.
+  /^\/api\/agents\/[^/]+$/,
+  // Deleting a saved account, forgetting its sessions or revoking it from an agent ends the watches that save to it.
+  /^\/api\/browser-accounts\/[^/]+(\/sessions|\/agents\/[^/]+)?$/,
+]
+
+export function needsLiveConnections(pathname: string, method: string): boolean {
+  return LIVE_CONNECTION_ROUTES.some((route) => route.test(pathname)) || (method === 'DELETE' && LIVE_CONNECTION_DELETES.some((route) => route.test(pathname)))
 }
 
 /** One API request served in the org's task manager object (needsLiveConnections). */
@@ -165,6 +179,20 @@ export async function runHostToolInTaskManager(env: Pick<Env, 'TASK_MANAGER' | '
   if (own) return own.runHostTool(request)
   await reachCurrentCode(env.TASK_MANAGER, OBJECT_NAME, env.VERSION?.timestamp)
   return env.TASK_MANAGER.getByName(OBJECT_NAME).runHostTool(request)
+}
+
+/**
+ * Decides an agent's request_login call in the task manager object. A sign-in the vault fills is
+ * then watched for minutes, and the watches are kept in the memory of the place that started them.
+ * The user's own sign-ins start theirs there (needsLiveConnections), and so do the requests that
+ * end one: started in the agent's object, a watch would be one that none of them could see. A
+ * failure rejects; the session then leaves the sign-in to the user.
+ */
+export async function decideLoginRequestInTaskManager(env: Pick<Env, 'TASK_MANAGER' | 'VERSION'>, request: LoginRequestCall): Promise<LoginDecision> {
+  const own = servingTaskManager()
+  if (own) return own.decideLoginRequest(request)
+  await reachCurrentCode(env.TASK_MANAGER, OBJECT_NAME, env.VERSION?.timestamp)
+  return env.TASK_MANAGER.getByName(OBJECT_NAME).decideLoginRequest(request)
 }
 
 /**
@@ -225,6 +253,8 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
   private started: Promise<void> | undefined
   private stopped = false
   private liveCheck: ReturnType<typeof setInterval> | undefined
+  /** Set once a newer deploy is here: the shutdown this instance restarts after. */
+  private leaving: Promise<void> | undefined
   /** The origin a caller reached this deploy at, for a deployment that names none (APP_ORIGIN). */
   private origin: string | undefined
 
@@ -237,7 +267,7 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
   }
 
   // The org's services and the scheduling calls run here: a caller's restart would end them, so the
-  // object moves to new code by Cloudflare's deferred update. The deploy step still restarts it (runsDeployOf).
+  // object moves to new code by Cloudflare's deferred update. The deploy step shuts it down and restarts it (runsDeployOf).
   checkVersion(callerVersion: string): boolean {
     return restartIfOlder(this.ctx, this.env.VERSION, callerVersion, () => false)
   }
@@ -272,14 +302,34 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
   /**
    * Whether this object's code is the caller's deploy. A step is recorded under the deploy of the
    * code that ran it, so an object on the previous code must not run it for a newer caller: it
-   * would find its own deploy's step recorded and do nothing. It restarts instead, as for
-   * checkVersion, so a later call reaches the new code.
+   * would find its own deploy's step recorded and do nothing. For a newer deploy it shuts down
+   * and restarts instead, so a later call reaches the new code.
    */
   private runsDeployOf(caller: VersionMetadata | undefined): boolean {
     const own = this.env.VERSION
     if (!caller || !own || caller.id === own.id) return true
-    restartIfOlder(this.ctx, own, caller.timestamp)
+    if (isOlder(own, caller.timestamp)) this.leaving ??= this.shutDownThenRestart(own)
     return false
+  }
+
+  /**
+   * What an update does on desktop: the app shuts down, which stops its services and every
+   * agent, and the new code starts. The restart waits for the shutdown, and follows a failed one too.
+   */
+  private async shutDownThenRestart(own: VersionMetadata): Promise<void> {
+    console.warn(`[${this.ctx.id.name ?? this.ctx.id.toString()}] running code from ${own.timestamp}, a newer deploy is here: shutting down, then restarting`)
+    try {
+      const app = await import('../boot')
+      // The shutdown reads the org's agents, and an instance that only ran deploy steps has not booted.
+      await app.boot(this.env)
+      this.stopDispatch()
+      await serving.run(this, app.stopBackgroundServices)
+    } catch (error) {
+      console.error('[task-manager] shutting down for a newer deploy failed:', error)
+      captureException(error, { tags: { component: 'task-manager', operation: 'shut-down-for-deploy' } })
+    } finally {
+      this.ctx.abort('newer code deployed')
+    }
   }
 
   private oncePerDeploy(step: string, run: () => Promise<void>): Promise<void> {
@@ -320,6 +370,12 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
   async runHostTool(request: HostToolRequest): Promise<HostToolResult> {
     await this.start()
     return serving.run(this, async () => (await import('@shared/lib/host/tools')).runHostTool(request))
+  }
+
+  /** An agent's request_login call (decideLoginRequestInTaskManager): the sign-in it fills is watched from here. */
+  async decideLoginRequest(request: LoginRequestCall): Promise<LoginDecision> {
+    await this.start()
+    return serving.run(this, async () => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request))
   }
 
   /** An API request that needs the services running here (serveInTaskManager). */

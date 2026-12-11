@@ -19,7 +19,7 @@ vi.mock('@shared/lib/proxy/token-store', () => ({ validateProxyToken: vi.fn(asyn
 vi.mock('@shared/lib/services/connection-sync-service', () => ({ syncRemoteMcpAgents: vi.fn(async () => true) }))
 const policy = vi.hoisted(() => ({ resolve: vi.fn(() => ({ action: 'block' })), review: vi.fn(), reauth: vi.fn() }))
 vi.mock('@shared/lib/proxy/policy-resolver', () => ({ resolveMcpPolicy: policy.resolve }))
-vi.mock('@shared/lib/agent-actor', () => ({ agentRegistry: { get: () => ({ inputs: { reviews: { request: policy.review }, mcpReauth: { request: policy.reauth } } }) } }))
+vi.mock('@shared/lib/agent-actor', () => ({ agents: { require: () => ({ inputs: { reviews: { request: policy.review }, mcpReauth: { request: policy.reauth } } }) } }))
 const fetchMock = vi.fn<typeof fetch>()
 let id: string
 let app: Hono

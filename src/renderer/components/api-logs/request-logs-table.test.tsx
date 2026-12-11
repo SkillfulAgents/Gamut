@@ -63,4 +63,47 @@ describe('RequestLogsTable', () => {
     expect(screen.getByText('API Proxy')).toBeInTheDocument()
     expect(screen.getByText('repo.read')).toBeInTheDocument()
   })
+
+  it('names who approved a request, in its row and its details', async () => {
+    render(
+      <RequestLogsTable
+        entries={[
+          { ...entry, policyDecision: 'approved_by_user', decidedBy: { id: 'user-9', name: 'Dana Reviewer', email: 'dana@example.com' } },
+          { ...entry, id: 'request-2', targetUrl: '/user', policyDecision: 'denied_by_user', decidedBy: { id: 'user-gone' } },
+        ]}
+        total={2}
+        page={0}
+        onPageChange={vi.fn()}
+        isLoading={false}
+        columns={{}}
+      />,
+    )
+
+    expect(screen.getAllByTestId('request-log-decider').map((el) => el.textContent)).toEqual(['by Dana Reviewer', 'by Removed user'])
+
+    await userEvent.click(screen.getByText('/repos/openai/codex'))
+    expect(screen.getByTestId('request-log-decided-by')).toHaveTextContent('Dana Reviewer (dana@example.com)')
+  })
+
+  it('says what made an MCP call in its details, when that was recorded', async () => {
+    render(
+      <RequestLogsTable
+        entries={[
+          { ...entry, source: 'mcp', targetUrl: 'tools/call: list_issues', calledFrom: 'artifact' },
+          { ...entry, id: 'request-2', source: 'mcp', targetUrl: 'tools/call: old_call' },
+        ]}
+        total={2}
+        page={0}
+        onPageChange={vi.fn()}
+        isLoading={false}
+        columns={{}}
+      />,
+    )
+
+    await userEvent.click(screen.getByText('tools/call: old_call'))
+    expect(screen.queryByText('Called from')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByText('tools/call: list_issues'))
+    expect(screen.getByText('Called from')).toBeInTheDocument()
+    expect(screen.getByText('Dashboard or widget')).toBeInTheDocument()
+  })
 })

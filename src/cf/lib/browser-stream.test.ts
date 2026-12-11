@@ -9,8 +9,12 @@ const deps = vi.hoisted(() => ({
   roles: new Set<string>(),
 }))
 vi.mock('@shared/lib/agent-actor', () => ({
-  agentCatalog: { resolve: deps.resolve },
-  agentRegistry: { get: () => ({ container: { webSocketTarget: deps.webSocketTarget, status: async () => ({ status: 'running' }) } }) },
+  agents: {
+    resolveRecord: async (input: string) => {
+      const slug = await deps.resolve(input)
+      return slug ? { slug, container: { webSocketTarget: deps.webSocketTarget, status: async () => ({ status: 'running' }) } } : null
+    },
+  },
 }))
 // The installed containers' reach, made through the Worker build's ws (the shim), as in the Worker.
 vi.mock('@shared/lib/container/cloudflare-container-runtime', async () => {

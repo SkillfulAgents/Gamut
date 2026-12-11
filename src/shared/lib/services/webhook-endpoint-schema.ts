@@ -17,7 +17,7 @@ export const CUSTOM_WEBHOOK_TRIGGER_TYPE = 'CUSTOM_WEBHOOK'
  * knobs are a bug, not forward compatibility. Mirrors the platform engine
  * (apps/proxy/src/webhooks/verification.ts).
  */
-export const verificationProfileSchema = z
+const hmacVerificationSchema = z
   .object({
     algorithm: z.enum(['hmac-sha256', 'hmac-sha1']),
     encoding: z.enum(['hex', 'base64']),
@@ -49,6 +49,10 @@ export const verificationProfileSchema = z
     { message: 'secret is not valid base64 for secret_encoding=base64' }
   )
 
+export const verificationProfileSchema = z.union([
+  hmacVerificationSchema,
+  z.strictObject({ algorithm: z.literal('microsoft-teams'), app_id: z.uuid(), tenant_id: z.uuid() }),
+])
 export type VerificationProfile = z.infer<typeof verificationProfileSchema>
 
 /**
@@ -67,7 +71,7 @@ export const filterExpressionSchema = z.string().trim().min(1).max(2048)
 export const createWebhookEndpointInputSchema = z.object({
   name: z.string().trim().min(1),
   prompt: z.string().trim().min(1),
-  verification: verificationProfileSchema.nullish(),
+  verification: hmacVerificationSchema.nullish(),
   filter_exp: filterExpressionSchema.nullish(),
   model: RuntimeOptionsSchema.shape.model,
   effort: RuntimeOptionsSchema.shape.effort,
@@ -78,7 +82,7 @@ export const updateWebhookEndpointInputSchema = z.object({
   trigger_id: z.string().trim().min(1),
   name: z.string().trim().min(1).optional(),
   // null explicitly clears the profile; absent leaves it untouched.
-  verification: verificationProfileSchema.nullable().optional(),
+  verification: hmacVerificationSchema.nullable().optional(),
   // null explicitly clears the filter; absent leaves it untouched.
   filter_exp: filterExpressionSchema.nullable().optional(),
 })
@@ -133,6 +137,7 @@ export const webhookEnvelopeSchema = z
     kind: z.string(), // 'event' | 'handshake'
     handshake_type: z.string().optional(),
     verified: z.boolean(),
+    verification_algorithm: z.string().optional(),
     // Filter verdict stamped by ingest when the endpoint has a filter_exp
     // ('passed' | 'filtered' | 'error'; filtered rows never reach dispatch).
     filter: z.object({ outcome: z.string(), error: z.string().optional() }).loose().optional(),

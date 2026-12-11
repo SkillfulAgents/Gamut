@@ -14,7 +14,7 @@ import {
   _resetAgentRegistryForTest,
   agentRegistry,
   createAgentRegistry as createRegistryOver,
-  initializeAgentRegistry,
+  initializeAgentActors,
   isAgentRegistryInitialized,
   reinstallAgentRegistry,
   type CreateAgentActor,
@@ -123,7 +123,6 @@ function fakeDeps() {
     holdsDrives: vi.fn().mockReturnValue(true),
     isStarting: vi.fn().mockReturnValue(false),
     markStale: vi.fn(),
-    restartContainer: vi.fn().mockResolvedValue(undefined),
     runHealthCheck: vi.fn().mockResolvedValue(undefined),
     syncAgentStatus: vi.fn().mockResolvedValue({ status: 'running', port: 4321 }),
     isStopping: vi.fn().mockReturnValue(false),
@@ -491,7 +490,7 @@ describe('createAgentRegistry', () => {
         headers: { 'x-forwarded': 'yes', 'x-host': '1' },
       })
       expect(fake.runtimes.get('a')?.getCachedInfo).toHaveBeenCalledTimes(1)
-      expect(fake.client.getWebSocketBaseUrl).toHaveBeenCalledWith(4321)
+      expect(fake.client.getWebSocketBaseUrl).toHaveBeenCalledWith(4321, '/browser/stream')
     })
 
     it('container.webSocketTarget has none while the container is not running', async () => {
@@ -584,6 +583,8 @@ describe('createAgentRegistry', () => {
       const store = expect.objectContaining({ slug: 'a', files: actor.files })
       await actor.messages.appendAssistant('s1', 'delivered elsewhere')
       expect(fake.appendAssistantEntry).toHaveBeenCalledWith(store, 's1', 'delivered elsewhere')
+      await actor.messages.appendAssistant('s1', 'sent to chat', 'message-1')
+      expect(fake.appendAssistantEntry).toHaveBeenCalledWith(store, 's1', 'sent to chat', 'message-1')
       await actor.sessions.recordActivity('s1')
       expect(fake.recordSessionActivity).toHaveBeenCalledWith(store, 's1')
       await actor.sessions.recordActivity('s1', 1234)
@@ -737,7 +738,7 @@ describe('createAgentRegistry', () => {
       // As the dev server boots: the registry over the code that makes the actors.
       const before: CreateAgentActor = (slug) => new LocalAgentActor(slug, fake.deps, states)
       _resetAgentRegistryForTest()
-      initializeAgentRegistry(before)
+      initializeAgentActors(before)
       const actor = agentRegistry.get('a') as LocalAgentActor
       await actor.inputs.register({ id: 'q1', kind: 'question', scope: { sessionId: 's' }, blocking: true, payload: {} } as never)
 
@@ -747,7 +748,7 @@ describe('createAgentRegistry', () => {
       expect(isAgentRegistryInitialized(before)).toBe(true)
       expect(isAgentRegistryInitialized(edited)).toBe(false)
       // The entry point's call is not what swaps it: a repeat call does nothing.
-      initializeAgentRegistry(edited)
+      initializeAgentActors(edited)
       expect(isAgentRegistryInitialized(edited)).toBe(false)
 
       reinstallAgentRegistry(edited)
@@ -893,20 +894,14 @@ describe('createAgentRegistry', () => {
   })
 
   describe('a read → decide → write is one op', () => {
-    it('container.invalidate marks a container holding its drives stale, restarts a running one when asked, and leaves the rest', async () => {
+    it('container.invalidate marks a container holding its drives stale and leaves the rest', async () => {
       const actor = createAgentRegistry(fake.deps).get('a')
       const runtime = fake.containerHost.runtime('a')
       expect(await actor.container.invalidate()).toBe('marked-stale')
       expect(runtime.markStale).toHaveBeenCalledOnce()
-      expect(await actor.container.invalidate({ restart: true })).toBe('restarted')
-      expect(runtime.restartContainer).toHaveBeenCalledOnce()
-      // A start past its drive read comes up stale rather than being torn down.
-      runtime.isStarting.mockReturnValue(true)
-      expect(await actor.container.invalidate({ restart: true })).toBe('marked-stale')
-      expect(runtime.restartContainer).toHaveBeenCalledOnce()
       runtime.holdsDrives.mockReturnValue(false)
-      expect(await actor.container.invalidate({ restart: true })).toBe('not-running')
-      expect(runtime.restartContainer).toHaveBeenCalledOnce()
+      expect(await actor.container.invalidate()).toBe('not-running')
+      expect(runtime.markStale).toHaveBeenCalledOnce()
     })
 
     it('inputs.register unlessRecentlyResolved does not park again a request just decided', async () => {

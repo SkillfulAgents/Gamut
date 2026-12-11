@@ -1,4 +1,7 @@
-import type { AgentIntegrationSession, ChatIntegrationAccess } from '@shared/lib/db/schema'
+import type { ChatIntegrationAccess } from '@shared/lib/db/schema'
+import type { PublicIntegrationSession as AgentIntegrationSession } from '@shared/lib/agent-integrations/public'
+
+import { TEAMS_SCOPE_LABEL, teamsChatScope } from '@shared/lib/chat-integrations/teams-chat-scope'
 
 export type ChatAccessStatus = 'allowed' | 'pending' | 'denied'
 
@@ -28,7 +31,10 @@ export interface ChatRow {
   lastActivityAt: number
 }
 
-export const chatFallbackTitle = (externalChatId: string) => `Chat ${externalChatId.slice(-6)}`
+export function chatFallbackTitle(externalChatId: string): string {
+  const scope = teamsChatScope(externalChatId)
+  return scope ? TEAMS_SCOPE_LABEL[scope] : `Chat ${externalChatId.slice(-6)}`
+}
 
 /**
  * Merge conversation windows (sessions) and access entries into one chat-keyed
@@ -109,4 +115,11 @@ export function isBrowsable(row: ChatRow): boolean {
  */
 export function activeWindow(row: ChatRow): AgentIntegrationSession | null {
   return row.windows.find((w) => w.archivedAt == null) ?? null
+}
+
+/** Live state across the chat's windows; needing input wins over working. */
+export function chatActivity(row: ChatRow): 'awaiting' | 'working' | null {
+  if (row.windows.some((w) => w.isAwaitingInput)) return 'awaiting'
+  if (row.windows.some((w) => w.isActive)) return 'working'
+  return null
 }

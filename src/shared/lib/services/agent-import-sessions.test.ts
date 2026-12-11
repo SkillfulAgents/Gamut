@@ -24,6 +24,9 @@ import * as os from 'os'
 import crypto from 'crypto'
 import { createZipBuffer } from '@shared/lib/utils/zip'
 
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('imported-agent', 'known-agent', 'pre-existing-agent', 'first-import', 'second-import', 'clone-one', 'clone-two', 'bystander-import'))
+
 vi.mock('@shared/lib/services/agent-service', () => ({
   adoptAgentIdentityFromWorkspace: vi.fn(),
   createAgentFromExistingWorkspace: vi.fn(),
@@ -50,7 +53,10 @@ vi.mock('@shared/lib/config/settings', () => ({
   getEffectiveAnthropicApiKey: vi.fn(() => undefined),
   getEffectiveModels: vi.fn(() => ({ summarizerModel: 'claude-haiku-4-5-20251001' })),
 }))
-vi.mock('@shared/lib/utils/retry', () => ({ withRetry: async (fn: () => Promise<unknown>) => fn() }))
+vi.mock('@shared/lib/utils/retry', async (orig) => ({
+  ...(await orig<typeof import('@shared/lib/utils/retry')>()),
+  withRetry: async (fn: () => Promise<unknown>) => fn(),
+}))
 vi.mock('@shared/lib/services/platform-auth-service', () => ({
   getPlatformAuthStatus: () => ({ orgId: undefined }),
   getPlatformAccessToken: vi.fn(() => undefined),

@@ -11,6 +11,7 @@
  * Deliberately imports container code into a host test (the dependency rule
  * only forbids agent-container importing @shared, not the reverse).
  */
+import { vi } from 'vitest'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -21,6 +22,9 @@ import { updateEnvFileEntry } from '../../../../agent-container/src/env-file-sto
 // counted against that test's timeout. The data dir is read per call, so the
 // per-test SUPERAGENT_DATA_DIR still applies.
 import { setSecret, listSecrets } from './secrets-service'
+
+vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
+  (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent'))
 
 let tmpDir: string
 

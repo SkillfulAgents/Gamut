@@ -25,10 +25,12 @@ const integrations = vi.hoisted(() => ({ sessionStarted: vi.fn(async (_agentSlug
 vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({ agentIntegrationManager: integrations }))
 const hostTools = vi.hoisted(() => ({ runHostTool: vi.fn() }))
 vi.mock('@shared/lib/host/tools', () => ({ runHostTool: hostTools.runHostTool }))
+const loginHost = vi.hoisted(() => ({ decideLoginRequest: vi.fn() }))
+vi.mock('@shared/lib/browser-vault/login-host', () => ({ decideLoginRequest: loginHost.decideLoginRequest }))
 const relay = vi.hoisted(() => ({ available: false }))
 vi.mock('@shared/lib/webhook-relay', () => ({ getWebhookRelay: () => ({ snapshot: () => ({ available: relay.available }) }) }))
 
-import { CloudflareTaskManager, DeployStepNotReady, TaskManagerDurableObject, announceSessionStart, runHostToolInTaskManager, servingTaskManager, ensureMigrated, ensureOrgPrepared, needsLiveConnections, prepareDeploy, serveInTaskManager } from './cloudflare-task-manager'
+import { CloudflareTaskManager, DeployStepNotReady, TaskManagerDurableObject, announceSessionStart, decideLoginRequestInTaskManager, runHostToolInTaskManager, servingTaskManager, ensureMigrated, ensureOrgPrepared, needsLiveConnections, prepareDeploy, serveInTaskManager } from './cloudflare-task-manager'
 import type { Env } from '../index'
 import { captureException } from '@shared/lib/error-reporting'
 
@@ -550,6 +552,36 @@ describe("an agent session's host tools", () => {
   })
 })
 
+describe("an agent session's sign-in request", () => {
+  const request = { agentSlug: 'sales', sessionId: 'session-1', toolUseId: 'tool-1', input: '{"username":"ada@example.com"}' }
+
+  it('is decided in the task manager object, where the sign-in is then watched', async () => {
+    app.startBackgroundServices.mockClear()
+    loginHost.decideLoginRequest.mockReset()
+    const { object } = testObject()
+    managerFor(object)
+    const objects = { getByName: () => object } as unknown as DurableObjectNamespace<TaskManagerDurableObject>
+    let servedBy: unknown
+    loginHost.decideLoginRequest.mockImplementationOnce(async () => {
+      servedBy = servingTaskManager()
+      return { action: 'settled' }
+    })
+
+    expect(await decideLoginRequestInTaskManager({ TASK_MANAGER: objects }, request)).toEqual({ action: 'settled' })
+
+    expect(loginHost.decideLoginRequest).toHaveBeenCalledExactlyOnceWith(request)
+    expect(servedBy).toBe(object)
+    expect(app.startBackgroundServices.mock.invocationCallOrder[0]).toBeLessThan(loginHost.decideLoginRequest.mock.invocationCallOrder[0])
+    object.stopDispatch()
+  })
+
+  it('rejects when the task manager object cannot be reached, so the session leaves the sign-in to the user', async () => {
+    const unreachable = { getByName: () => ({ decideLoginRequest: async () => { throw new Error('Network connection lost.') } }) } as unknown as DurableObjectNamespace<TaskManagerDurableObject>
+
+    await expect(decideLoginRequestInTaskManager({ TASK_MANAGER: unreachable }, request)).rejects.toThrow('Network connection lost.')
+  })
+})
+
 describe('requests that need the live chat connections', () => {
   it('names the routes that read or change a connection, and no other', () => {
     for (const path of [
@@ -564,22 +596,29 @@ describe('requests that need the live chat connections', () => {
       '/api/x-agent/meetings/join',
       '/api/agents/support-desk/sessions/session-1/fill-login',
       '/api/agents/support-desk/sessions/session-1/login-via',
+      '/api/agents/support-desk/sessions/session-1/complete-login',
+      '/api/agents/support-desk/sessions/session-1/complete-browser-input',
+      '/api/agents/support-desk/sessions/session-1/autofill-browser-credential',
+      '/api/agents/support-desk/sessions/session-1/fill-login-credential',
       '/api/agents/support-desk/sessions/session-1/login-request/method',
       '/api/agents/support-desk/sessions/session-1/login-way',
-      '/api/platform-auth/complete',
-      '/api/platform-auth/revoke',
       '/api/voice/live/session',
       '/api/voice/live/session/live_1',
       '/api/voice/live/agents/support-desk/session',
       '/api/stt/live/session/live_1',
-    ]) expect(needsLiveConnections(path), path).toBe(true)
+      '/api/settings/factory-reset',
+    ]) expect(needsLiveConnections(path, 'POST'), path).toBe(true)
     for (const path of [
       '/api/agents',
       '/api/agents/support-desk/sessions',
       '/api/agents/support-desk/sessions/session-1/login-request',
       '/api/agents/support-desk/sessions/session-1/login-request/vault',
       '/api/agents/support-desk/sessions/session-1/fill-login/extra',
+      '/api/browser-accounts',
+      '/api/browser-accounts/account-1',
       '/api/platform-auth',
+      '/api/platform-auth/complete',
+      '/api/platform-auth/revoke',
       '/api/platform-auth/download-nonce/redeem',
       '/api/agent-integrations-export',
       '/api/x-agent/chatter',
@@ -587,7 +626,35 @@ describe('requests that need the live chat connections', () => {
       '/api/x-agent/sessions',
       '/api/voice/live/map',
       '/api/voice/tts',
-    ]) expect(needsLiveConnections(path), path).toBe(false)
+      '/api/settings',
+      '/api/settings/factory-reset/extra',
+    ]) expect(needsLiveConnections(path, 'POST'), path).toBe(false)
+  })
+
+  it('names the delete of an agent, which stops its connections, and none of its other requests', () => {
+    expect(needsLiveConnections('/api/agents/support-desk', 'DELETE')).toBe(true)
+    for (const method of ['GET', 'PUT', 'PATCH']) expect(needsLiveConnections('/api/agents/support-desk', method), method).toBe(false)
+    for (const path of [
+      '/api/agents',
+      '/api/agents/support-desk/sessions/session-1',
+      '/api/agents/support-desk/scheduled-tasks/task-1',
+    ]) expect(needsLiveConnections(path, 'DELETE'), path).toBe(false)
+  })
+
+  it('names the deletes that end the watches saving to an account, and none of its other requests', () => {
+    for (const path of [
+      '/api/browser-accounts/account-1',
+      '/api/browser-accounts/account-1/sessions',
+      '/api/browser-accounts/account-1/agents/support-desk',
+    ]) expect(needsLiveConnections(path, 'DELETE'), path).toBe(true)
+    for (const path of [
+      '/api/browser-accounts',
+      '/api/browser-accounts/account-1/authenticator',
+      '/api/browser-accounts/account-1/passkeys',
+      '/api/browser-accounts/account-1/agents',
+    ]) expect(needsLiveConnections(path, 'DELETE'), path).toBe(false)
+    for (const method of ['GET', 'PATCH']) expect(needsLiveConnections('/api/browser-accounts/account-1', method), method).toBe(false)
+    expect(needsLiveConnections('/api/browser-accounts/account-1/agents', 'GET')).toBe(false)
   })
 
   it('serves the request in the task manager object, with its services started first', async () => {
@@ -684,14 +751,17 @@ describe('migrating the database', () => {
 
     // After the upload the Worker runs the new code, and the object still the previous one.
     const old = testObject(sql, { VERSION: previous } as unknown as Env)
+    app.stopBackgroundServices.mockClear()
     const restart = vi.fn()
     Object.assign((old.object as unknown as { ctx: object }).ctx, { abort: restart })
     const stale = { getByName: () => old.object } as unknown as DurableObjectNamespace<TaskManagerDurableObject>
     await expect(prepareDeploy({ TASK_MANAGER: stale, VERSION: uploaded })).rejects.toBeInstanceOf(DeployStepNotReady)
     expect(app.migrateDatabase).not.toHaveBeenCalled()
     expect(app.prepareOrg).not.toHaveBeenCalled()
-    // It restarts, so a later call reaches the uploaded code.
+    // It shuts the app down, which stops every agent, and only then restarts, so a later call reaches the uploaded code.
     await vi.waitFor(() => expect(restart).toHaveBeenCalled())
+    expect(app.stopBackgroundServices).toHaveBeenCalledTimes(1)
+    expect(app.stopBackgroundServices.mock.invocationCallOrder[0]).toBeLessThan(restart.mock.invocationCallOrder[0])
 
     // Once the object runs the uploaded code, the same call runs both steps.
     const current = testObject(sql, { VERSION: uploaded } as unknown as Env)
@@ -699,6 +769,26 @@ describe('migrating the database', () => {
     await prepareDeploy({ TASK_MANAGER: fresh, VERSION: uploaded })
     expect(app.migrateDatabase).toHaveBeenCalledTimes(1)
     expect(app.prepareOrg).toHaveBeenCalledTimes(1)
+  })
+
+  it('shuts the app down once for a newer deploy, and neither shuts down nor restarts for an older one', async () => {
+    const { object } = testObject(memorySql(), { VERSION: { id: 'deploy-2', timestamp: '2026-11-06T12:05:00.000Z' } } as unknown as Env)
+    const restart = vi.fn()
+    Object.assign((object as unknown as { ctx: object }).ctx, { abort: restart })
+    app.stopBackgroundServices.mockClear()
+
+    // During a rollout, a Worker still on the previous deploy reaches the object.
+    expect(await object.migrate({ id: 'deploy-1', timestamp: '2026-11-06T12:00:00.000Z' })).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(app.stopBackgroundServices).not.toHaveBeenCalled()
+    expect(restart).not.toHaveBeenCalled()
+
+    // Two calls of the next deploy arrive while the shutdown runs.
+    const newer = { id: 'deploy-3', timestamp: '2026-11-06T12:10:00.000Z' }
+    expect(await object.migrate(newer)).toBe(false)
+    expect(await object.prepareOrg(newer)).toBe(false)
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledTimes(1))
+    expect(app.stopBackgroundServices).toHaveBeenCalledTimes(1)
   })
 
   it('leaves nothing for a boot to run once the deploy step ran', async () => {

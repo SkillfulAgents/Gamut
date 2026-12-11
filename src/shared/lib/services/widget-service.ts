@@ -1,4 +1,4 @@
-import { agentRegistry, joinWorkspacePath } from '@shared/lib/agent-actor'
+import { agents, joinWorkspacePath } from '@shared/lib/agent-actor'
 import {
   WIDGET_HTML_FILENAME,
   snapshotFileName,
@@ -43,8 +43,8 @@ export function widgetSnapshotPngPath(
  * dashboard screenshot read as named, as they always did; extending the
  * check to them is part of the containment work tracked separately.
  */
-export function containedArtifactPath(agentSlug: string, workspacePath: string | null): Promise<string | null> {
-  return containedPathIn(agentRegistry.get(agentSlug).files, workspacePath)
+export async function containedArtifactPath(agentSlug: string, workspacePath: string | null): Promise<string | null> {
+  return containedPathIn((await agents.require(agentSlug)).files, workspacePath)
 }
 
 /**
@@ -52,12 +52,12 @@ export function containedArtifactPath(agentSlug: string, workspacePath: string |
  * that leads out of the workspace, or a directory where a file should be,
  * reads as absent too, as it always has on these read paths.
  */
-export function readArtifactDoc(agentSlug: string, workspacePath: string | null): Promise<Uint8Array | null> {
-  return readDocIn(agentRegistry.get(agentSlug).files, workspacePath)
+export async function readArtifactDoc(agentSlug: string, workspacePath: string | null): Promise<Uint8Array | null> {
+  return readDocIn((await agents.require(agentSlug)).files, workspacePath)
 }
 
-export function readWidgetSnapshot(agentSlug: string, artifactSlug: string): Promise<WidgetSnapshot | null> {
-  return readWidgetSnapshotIn(agentRegistry.get(agentSlug).files, artifactSlug)
+export async function readWidgetSnapshot(agentSlug: string, artifactSlug: string): Promise<WidgetSnapshot | null> {
+  return readWidgetSnapshotIn((await agents.require(agentSlug)).files, artifactSlug)
 }
 
 /**
@@ -72,7 +72,7 @@ export async function readWidgetFromFilesystem(
 ): Promise<ApiAgentWidget | null> {
   const dir = widgetPath(artifactSlug)
   if (!dir) return null
-  const files = agentRegistry.get(agentSlug).files
+  const files = (await agents.require(agentSlug)).files
   const manifest = await readTextIn(files, joinWorkspacePath(dir, ARTIFACT_MANIFEST_FILENAME))
   if (manifest === null) return null
   let manifestJson: unknown
@@ -93,7 +93,7 @@ export async function readWidgetFromFilesystem(
  * makes (`scanArtifactsIn`), so the two never disagree about which widgets exist.
  */
 export async function listWidgetsFromFilesystem(agentSlug: string): Promise<ApiAgentWidget[]> {
-  return (await scanArtifactsIn(agentRegistry.get(agentSlug).files, { includeWidgets: true, agentSlug })).widgets
+  return (await scanArtifactsIn((await agents.require(agentSlug)).files, { includeWidgets: true, agentSlug })).widgets
 }
 
 /**
@@ -105,7 +105,7 @@ export async function readWidgetLogTail(
   artifactSlug: string,
   maxChars = 2000,
 ): Promise<string | null> {
-  const content = await readTextIn(agentRegistry.get(agentSlug).files, widgetPath(artifactSlug, WIDGET_LOG_FILENAME))
+  const content = await readTextIn((await agents.require(agentSlug)).files, widgetPath(artifactSlug, WIDGET_LOG_FILENAME))
   if (content === null) return null
   const trimmed = content.trimEnd()
   if (!trimmed) return null
@@ -113,7 +113,7 @@ export async function readWidgetLogTail(
 }
 
 export async function readWidgetHtml(agentSlug: string, artifactSlug: string): Promise<string | null> {
-  return readTextIn(agentRegistry.get(agentSlug).files, widgetPath(artifactSlug, WIDGET_HTML_FILENAME))
+  return readTextIn((await agents.require(agentSlug)).files, widgetPath(artifactSlug, WIDGET_HTML_FILENAME))
 }
 
 /**

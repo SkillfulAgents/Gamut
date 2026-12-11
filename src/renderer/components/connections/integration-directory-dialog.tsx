@@ -342,6 +342,7 @@ function ApisPanel({ filter, onConnected, fallbackClose, embedded = false, onSee
                       size="icon"
                       variant="outline"
                       className="h-7 w-7"
+                      toolkit={provider.slug}
                       onClick={() => { void connect(provider.slug) }}
                       disabled={connecting !== null}
                       aria-label={`Connect ${provider.displayName}`}

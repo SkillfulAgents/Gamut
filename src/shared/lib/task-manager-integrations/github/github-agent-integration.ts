@@ -1,4 +1,5 @@
 import { TaskManagerAgentIntegration } from '../task-manager-agent-integration'
+import { IntegrationNeedsAttentionError } from '../../agent-integrations/agent-integration'
 import type { AgentIntegrationRecord } from '../../agent-integrations/types'
 import type { IntegrationRelayAttachment } from '../../agent-integrations/transport'
 import { integrationMcpName } from '../../agent-integrations/mcp'
@@ -30,7 +31,7 @@ export class GitHubAgentIntegration extends TaskManagerAgentIntegration {
   async connect(): Promise<void> {
     const generation = ++this.generation
     const { config } = await readGitHubIntegration(this.installation.id)
-    if (!config.app || !config.installation || config.pending || config.authorizationError) throw new Error('Finish setting up this GitHub App')
+    if (!config.app || !config.installation || config.pending || config.authorizationError) throw new IntegrationNeedsAttentionError('Finish setting up this GitHub App')
     if (!config.relay || !this.host.relay) throw new Error('GitHub integration requires the webhook relay')
     // A token round trip is bounded, but neither discovery nor history blocks boot.
     await this.client.authorization()

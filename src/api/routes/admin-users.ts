@@ -5,6 +5,7 @@ import { db } from '@shared/lib/db'
 import { user, authAccount } from '@shared/lib/db/schema'
 import { hashPassword } from 'better-auth/crypto'
 import { getCurrentUserId } from '@shared/lib/auth/config'
+import { leastUsedPersonColor } from '@shared/lib/auth/person-color-assignment'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
 import { addTeamBrainUser } from '@shared/lib/services/agent-members-service'
 
@@ -41,6 +42,8 @@ adminUsersRouter.post('/invite', async (c) => {
       email: trimmedEmail,
       role: role || 'user',
       mustChangePassword: true,
+      // Made here rather than through sign-up, so the hook that gives a new account its color does not run.
+      avatarColor: leastUsedPersonColor(),
       createdAt: now,
       updatedAt: now,
     }).run()

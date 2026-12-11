@@ -3,17 +3,18 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createTestDatabase, type TestDatabase } from '../db/testing/create-test-database'
 import * as records from '../app-records/records'
 import type { AppSettings } from '../config/settings'
+import type { SessionMetadata } from '../types/agent'
 
 const state = vi.hoisted(() => ({
   db: null as TestDatabase['db'] | null,
   settings: {} as AppSettings,
-  metadata: {} as { llmProviderId?: string; model?: string; effort?: string },
+  metadata: {} as SessionMetadata,
   preferences: {} as { defaultModel?: string; defaultLlmProviderId?: string },
   signedOutConnection: null as string | null,
   settingsReads: 0,
   runtimesBuilt: [] as string[],
   reads: [] as string[],
-  writes: [] as Record<string, unknown>[],
+  writes: [] as Partial<SessionMetadata>[],
 }))
 vi.mock('@shared/lib/llm-provider/connection-runtime', async original => {
   const actual = await original<typeof import('@shared/lib/llm-provider/connection-runtime')>()
@@ -40,18 +41,19 @@ vi.mock('../config/settings', async original => ({
 // platform token); the settings reads counted below are the session's own.
 vi.mock('@shared/lib/agent-integrations/registry', () => ({ agentIntegrationRegistry: { listAvailableDefinitions: async () => [] } }))
 vi.mock('./host-token-store', () => ({ getOrCreateHostToken: async () => 'host-test-token' }))
-vi.mock('@shared/lib/agent-actor', () => ({
-  agentRegistry: { get: () => ({
-    sessions: {
-      metadata: async () => { state.reads.push('metadata'); return state.metadata },
-      updateMetadata: async (_id: string, patch: typeof state.metadata) => {
-        state.writes.push(patch)
-        Object.assign(state.metadata, patch)
-      },
+const owner = vi.hoisted(() => ({
+  sessions: {
+    metadata: async () => { state.reads.push('metadata'); return state.metadata },
+    updateMetadata: async (_id: string, patch: typeof state.metadata) => {
+      state.writes.push(patch)
+      return Object.assign(state.metadata, patch)
     },
-    config: { get: async () => { state.reads.push('preferences'); return state.preferences } },
-  }) },
+    recordRuntime: vi.fn(async () => {}),
+  },
+  config: { get: async () => { state.reads.push('preferences'); return state.preferences } },
 }))
+const requireAgent = vi.hoisted(() => vi.fn(() => owner))
+vi.mock('@shared/lib/agent-actor', () => ({ agents: { require: requireAgent } }))
 import { BaseContainerClient } from './base-container-client'
 import { findAgentRuntimeError } from '../agent-runtime-errors/agent-runtime-error'
 import { ProviderReconnectRequiredError } from '../agent-runtime-errors/provider-reconnect-required/provider-reconnect-required-error'
@@ -70,6 +72,8 @@ beforeEach(async () => {
   handle = await createTestDatabase()
   state.db = handle.db
   state.settings = {} as AppSettings
+  requireAgent.mockClear()
+  owner.sessions.recordRuntime.mockClear()
   state.metadata = {}
   state.preferences = {}
   state.signedOutConnection = null
@@ -222,9 +226,49 @@ it('resolves a new session and each message, provider chain included, from one r
   expect(requests.at(-1)).toMatchObject({ llmRuntime: { llmProviderId: second, model: 'model-a' } })
 })
 
+it('records and sends through the client’s owner without a catalog lookup', async () => {
+  const client = new Client({ agentId: 'agent', sessionOwner: owner })
+  await client.createSession({ initialMessage: 'hello' })
+  await client.sendMessage('created-session', 'continue')
+  expect(owner.sessions.recordRuntime).toHaveBeenCalledTimes(2)
+  expect(requireAgent).not.toHaveBeenCalled()
+})
+
 it('reads the metadata itself when the caller passes none', async () => {
   state.metadata = { llmProviderId: first, model: 'model-b' }
   await new Client({ agentId: 'agent' }).sendMessage('session', 'continue')
   expect(state.reads).toEqual(['metadata'])
   expect(state.writes).toEqual([])
+  expect(requireAgent).toHaveBeenCalledOnce()
+})
+
+it.each([
+  ['parallel', { webSearchProvider: 'parallel', webFetchProvider: 'parallel' }],
+  ['exa', { webSearchProvider: 'exa', webFetchProvider: 'exa' }], // no key in these settings
+  ['tavily', { webSearchProvider: 'tavily', webFetchProvider: 'tavily' }],
+  ['youcom', { webSearchProvider: 'youcom' }],
+  ['native', {}],
+] as const)('tells a new session which web tools the host serves: %s', async (webProvider, expected) => {
+  state.settings = { ...state.settings, webProvider }
+  await new Client({ agentId: 'agent' }).createSession({ initialMessage: 'hello' })
+  const { webSearchProvider, webFetchProvider } = requests[0]
+  expect({ webSearchProvider, webFetchProvider }).toEqual(expected)
+})
+
+it('keeps vendor search with native fetch and refreshes the tools on the next normal turn', async () => {
+  state.settings = { ...state.settings, webProvider: 'exa', webFetchMode: 'native' }
+  const client = new Client({ agentId: 'agent' })
+  await client.createSession({ initialMessage: 'hello' })
+  expect(requests[0].webSearchProvider).toBe('exa')
+  expect(requests[0]).not.toHaveProperty('webFetchProvider')
+
+  state.settings.webFetchMode = 'provider'
+  await client.sendMessage('created-session', 'queue this', undefined, { preserveRuntime: true })
+  expect(requests[1]).not.toHaveProperty('webProviders')
+  await client.sendMessage('created-session', 'continue')
+  expect(requests[2].webProviders).toEqual({ webSearchProvider: 'exa', webFetchProvider: 'exa' })
+
+  state.settings.webFetchMode = 'native'
+  await client.sendMessage('created-session', 'continue with native fetch')
+  expect(requests[3].webProviders).toEqual({ webSearchProvider: 'exa' })
 })

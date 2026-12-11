@@ -78,7 +78,8 @@ import {
   syncAgentIdentityFromWorkspace,
   writeAgentIdentityProjection,
 } from './agent-service'
-import { agentCatalog, agentRegistry } from '@shared/lib/agent-actor'
+import { agents } from '@shared/lib/agent-actor'
+import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { importAgentDirectories } from '@shared/lib/db/data-migrations/0001-import-agents-from-directories'
 
 describe('agent-service', () => {
@@ -667,6 +668,35 @@ Instructions`
     const frontmatterName = async (slug: string) =>
       (await getAgentInstructionsContent(slug))?.match(/^name: (.*)$/m)?.[1]
 
+    it('keeps the actor released when its agent is deleted during a rename', async () => {
+      const slug = 'test-agent'
+      await createTestAgent(slug, SAMPLE_INSTRUCTIONS)
+      const locked = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      const locks = agentRegistry.get(slug).locks
+      const acquire = locks.acquire.bind(locks)
+      const release = vi.spyOn(locks, 'release')
+      vi.spyOn(locks, 'acquire').mockImplementationOnce(async (key) => {
+        const token = await acquire(key)
+        locked.resolve()
+        await resume.promise
+        return token
+      })
+
+      const rename = updateAgent(slug, { name: 'Renamed' })
+      await locked.promise
+      try {
+        expect(await deleteAgent(slug)).toBe(true)
+        expect(agentRegistry.peek(slug)).toBeUndefined()
+      } finally {
+        resume.resolve()
+      }
+      expect(await rename).toBeNull()
+      expect(await agents.get(slug)).toBeNull()
+      expect(release).toHaveBeenCalledWith('identity', expect.any(String))
+      expect(agentRegistry.peek(slug)).toBeUndefined()
+    })
+
     it('leaves the old identity in the row and the document when the projection write fails', async () => {
       await createTestAgent('test-agent', SAMPLE_INSTRUCTIONS)
       const before = await getAgentInstructionsContent('test-agent')
@@ -684,7 +714,7 @@ Instructions`
     it('puts the old document back when the row update fails after the projection was written', async () => {
       await createTestAgent('test-agent', SAMPLE_INSTRUCTIONS)
       const before = await getAgentInstructionsContent('test-agent')
-      vi.spyOn(agentCatalog, 'update').mockRejectedValueOnce(new Error('row update failed'))
+      vi.spyOn(agents, 'update').mockRejectedValueOnce(new Error('row update failed'))
 
       await expect(updateAgent('test-agent', { name: 'Half Renamed' })).rejects.toThrow('row update failed')
 
@@ -695,7 +725,7 @@ Instructions`
     it('leaves no document behind when the row update fails for an agent that had none', async () => {
       const created = await createAgent({ name: 'Bare' })
       await fs.promises.rm(path.join(testDir, 'agents', created.slug, 'workspace', 'AGENTS.md'))
-      vi.spyOn(agentCatalog, 'update').mockRejectedValueOnce(new Error('database is locked'))
+      vi.spyOn(agents, 'update').mockRejectedValueOnce(new Error('database is locked'))
 
       await expect(updateAgent(created.slug, { name: 'Half Renamed' })).rejects.toThrow('database is locked')
 

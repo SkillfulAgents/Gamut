@@ -52,8 +52,9 @@ describe('session create + send — small profile', () => {
     expect(turn).toBeDefined()
     turn!.end()
     turns.delete(sessionId)
-    const { agentRegistry } = await import('@shared/lib/agent-actor')
-    await expect.poll(async () => (await agentRegistry.get(slug).sessions.live(sessionId)).isActive).toBe(false)
+    const { agents } = await import('@shared/lib/agent-actor')
+    const agent = await agents.require(slug)
+    await expect.poll(async () => (await agent.sessions.live(sessionId)).isActive).toBe(false)
     // Whatever settling writes (activity, usage) lands before the next measurement.
     await new Promise((resolve) => setTimeout(resolve, 200))
   }
@@ -99,8 +100,9 @@ describe('session create + send — small profile', () => {
       },
     })
 
-    const { agentRegistry } = await import('@shared/lib/agent-actor')
-    await agentRegistry.get(slug).container.start()
+    const { agents } = await import('@shared/lib/agent-actor')
+    const agent = await agents.require(slug)
+    await agent.container.start()
   })
 
   afterAll(async () => {
@@ -147,10 +149,12 @@ describe('session create + send — small profile', () => {
     )
     expect(result.status).toBe(201)
     expect(delivered).not.toBeNull()
-    // One realpath for "is this the agent's session" (and one more for the
-    // workspace root, the first time this actor resolves a path), and no
-    // read or write of a file: the session's metadata is in its index.
-    const unchanged = { totalOps: 5, ops: { readFile: 0, rename: 0, 'handle.sync': 0 }, wallMs: 80 }
+    // One realpath for "is this the agent's session", and no read or write
+    // of a file: the session's metadata is in its index. (Was 5: one more
+    // realpath for the workspace root, the first time an actor resolved a
+    // path. The root is held open now, and where it is comes from the kernel
+    // without a visit to the storage.)
+    const unchanged = { totalOps: 4, ops: { realpath: 1, readFile: 0, rename: 0, 'handle.sync': 0 }, wallMs: 80 }
     expectWithinBudget('small: send, unchanged session (delivered)', delivered!, unchanged)
     expectWithinBudget('small: send, unchanged session (response)', measurement, unchanged)
     await endTurn()
@@ -163,8 +167,9 @@ describe('session create + send — small profile', () => {
     expect(result.status).toBe(201)
     expect(delivered).not.toBeNull()
 
-    const { agentRegistry } = await import('@shared/lib/agent-actor')
-    expect(await agentRegistry.get(slug).sessions.metadata(sessionId)).toMatchObject({ model: 'model-b', effort: 'high' })
+    const { agents } = await import('@shared/lib/agent-actor')
+    const agent = await agents.require(slug)
+    expect(await agent.sessions.metadata(sessionId)).toMatchObject({ model: 'model-b', effort: 'high' })
 
     // The new binding AND the effort are one row of the session index. It
     // has to land before the container has the message (the container's

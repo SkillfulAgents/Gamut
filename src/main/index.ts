@@ -139,7 +139,7 @@ import { serve } from '@hono/node-server'
 import api from '../api'
 import { openDatabase } from '@shared/lib/db'
 import { initializeLocalAppState } from '@shared/lib/app-state'
-import { containerHost as containers, initializeAgentRegistry } from '@shared/lib/agent-actor'
+import { containerHost as containers, initializeAgentActors } from '@shared/lib/agent-actor'
 import { LocalAgentActor } from '@shared/lib/agent-actor/local-agent-actor'
 import { localHostPort as host } from '@shared/lib/host/local-host-port'
 import { installDesktopKeyManager } from './keys/install-desktop-key-manager'
@@ -166,6 +166,7 @@ import { registerComputerUseScreenshotDecoder } from './computer-use-screenshots
 import { isAllowedRendererPermission } from './renderer-permissions'
 import { agentIntegrationManager } from '@shared/lib/agent-integrations/agent-integration-manager'
 import { getUserSettings } from '@shared/lib/services/user-settings-service'
+import { isNotificationTypeEnabled } from '@shared/lib/notifications/notification-preferences'
 
 // Set the app name (shows in macOS menu bar instead of "Electron" during dev)
 app.name = 'SuperAgent'
@@ -269,21 +270,7 @@ function dismissReviewNotification(reviewId: string): void {
  */
 async function isNotificationTypeAllowedLocally(notificationType: string | undefined): Promise<boolean> {
   try {
-    const settings = await getUserSettings('local')
-    const n = settings.notifications
-    if (!n.enabled) return false
-    switch (notificationType) {
-      case 'session_complete':
-        return n.sessionComplete !== false
-      case 'session_waiting':
-        return n.sessionWaiting !== false
-      case 'session_scheduled':
-        return n.sessionScheduled !== false
-      case 'platform_notification':
-        return n.platformNotification !== false
-      default:
-        return true
-    }
+    return isNotificationTypeEnabled((await getUserSettings('local')).notifications, notificationType ?? '')
   } catch {
     // If settings can't be loaded, default to showing the notification —
     // failing closed would silently drop notifications on a misconfigured
@@ -1529,7 +1516,7 @@ function startNotificationListener(): void {
         dismissReviewNotification(data.requestId)
       }
 
-      // A session finished, is waiting or was scheduled: its name and recency
+      // A session finished or is waiting: its name and recency
       // may have moved. Only this computer's stream, so the cloud workspace
       // relies on Spotlight's own poll.
       if (data.type === 'os_notification') requestSpotlightSync()
@@ -1658,7 +1645,7 @@ async function startApp() {
   // Then the state the API shares across requests, in this process's memory.
   await initializeLocalAppState()
   // Then the agents: each one's actor runs in this process.
-  initializeAgentRegistry((slug) => new LocalAgentActor(slug, { containers, host }))
+  initializeAgentActors((slug) => new LocalAgentActor(slug, { containers, host }))
 
   // Key custody next, before the API serves anything: the vault seals through
   // it, and it checks a key against the sealed data (so after the database).

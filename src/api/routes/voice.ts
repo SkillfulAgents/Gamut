@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { limitJsonBody, type LimitedJsonBodyEnv } from '../middleware/limit-json-body'
 import { Authenticated, ResolveAgent, AgentUser, getAgentId } from '../middleware/auth'
 import { getSettings, type AppSettings, type VoiceProvider } from '@shared/lib/config/settings'
-import { DEFAULT_AGENT_CAPABILITIES } from '@shared/lib/config/capability-policy-schema'
+import { resolveAgentCapabilities } from '@shared/lib/config/capability-policy-schema'
 import { getVoiceProvider } from '@shared/lib/voice'
 import { liveMappingSchema, voiceHistorySchema, type LiveAgentContext } from '@shared/lib/voice/live-types'
 import { resolveLiveConversationSetting } from '@shared/lib/agent-integrations/live-setting'
@@ -106,7 +106,7 @@ async function createLiveSession(c: Context<LimitedJsonBodyEnv>) {
         name: agent.frontmatter.name,
         description: agent.frontmatter.description,
         instructions: agent.instructions,
-        capabilityPolicies: settings.agentCapabilities ?? DEFAULT_AGENT_CAPABILITIES,
+        capabilityPolicies: resolveAgentCapabilities(settings, getAgentId(c)),
         // A session an integration owns (a meeting) changes when the model may speak.
         setting: parsed.data.sessionId ? await resolveLiveConversationSetting(getAgentId(c), parsed.data.sessionId) : undefined,
       }

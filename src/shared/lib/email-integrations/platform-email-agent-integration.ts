@@ -12,6 +12,7 @@ import { emailMailboxWake, type EmailMailboxWake } from './wake'
 import { appState } from '../app-state'
 import { z } from 'zod'
 import { EmailAgentIntegration, emailDefinition } from './email-agent-integration'
+import { IntegrationNeedsAttentionError } from '../agent-integrations/agent-integration'
 import { parseEmailConfig, emailConfigSchema, emailMessageSchema, type EmailSend } from './config-schema'
 import { clientFor, emailEventsSchema, mailboxSchema } from './gateway-client'
 import { emailThreadRoute } from './routing'
@@ -56,7 +57,7 @@ export class PlatformEmailAgentIntegration extends EmailAgentIntegration {
     const identity = await this.client.json('/me', z.object({ orgId: z.string(), memberId: z.string() }))
     if (identity.orgId !== this.config.platformOrgId || identity.memberId !== this.config.platformMemberId) throw new Error('Reconnect the Platform account that owns this inbox')
     const mailbox = await this.client.json(this.base, mailboxSchema)
-    if (mailbox.status === 'disabled') throw new Error('This inbox has been disabled')
+    if (mailbox.status === 'disabled') throw new IntegrationNeedsAttentionError('This inbox has been disabled')
     if (mailbox.domain?.status === 'failed') throw new Error(`Email domain setup failed${mailbox.domain.error ? ` (${mailbox.domain.error})` : ''}. Contact support.`)
     // Webhooks whenever the host has a relay as this connection starts; the
     // stream otherwise, or if webhooks can't be set up right now.

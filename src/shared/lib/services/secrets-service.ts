@@ -8,9 +8,9 @@
  * container can read.
  */
 
-import { agentRegistry, WorkspaceFileError, updateConfigDoc } from '@shared/lib/agent-actor'
+import { agents, WorkspaceFileError, updateConfigDoc } from '@shared/lib/agent-actor'
 import { AgentSecret } from '@shared/lib/types/agent'
-import { isReservedEnvVar } from '@shared/lib/container/reserved-env-vars'
+import { isReservedEnvVar, secretNameError } from '@shared/lib/container/reserved-env-vars'
 import { keyToEnvVar } from '@shared/lib/utils/secrets'
 
 // ============================================================================
@@ -112,7 +112,7 @@ export function serializeEnvFile(secrets: AgentSecret[]): string {
 
     // Add inline comment with display name if different from env var
     if (secret.key !== secret.envVar) {
-      lines.push(`${secret.envVar}=${value}  # ${secret.key}`)
+      lines.push(`${secret.envVar}=${value}  # ${secret.key.replace(/[\r\n]+/g, ' ')}`)
     } else {
       lines.push(`${secret.envVar}=${value}`)
     }
@@ -145,7 +145,7 @@ function secretsFromEnv(content: string): AgentSecret[] {
  * List all secrets for an agent
  */
 export async function listSecrets(agentSlug: string): Promise<AgentSecret[]> {
-  const content = await agentRegistry.get(agentSlug).config.get('secrets')
+  const content = await (await agents.require(agentSlug)).config.get('secrets')
 
   if (!content) {
     return []
@@ -183,17 +183,18 @@ export async function getSecret(
   return secrets.find((s) => s.envVar === envVar) || null
 }
 
-/**
- * Add or update a secret
- */
-export async function setSecret(agentSlug: string, secret: AgentSecret): Promise<void> {
+/** Add or update a secret. Returns why the name was refused, or undefined once saved. */
+export async function setSecret(agentSlug: string, secret: AgentSecret): Promise<string | undefined> {
+  const refused = secretNameError(secret.envVar)
+  if (refused) return refused
+
   // The agent .env is written by BOTH this app AND the container's POST /env
   // handler (reserved runtime vars). The update is a compare-and-set whose
   // compare runs under the on-disk lock the container honors too, writing
   // atomically at the mode the container can read, so an interleaved or
   // interrupted write can't drop other secrets or truncate the file (which
   // doubles as the container runtime env).
-  await updateConfigDoc(agentRegistry.get(agentSlug).config, 'secrets', (current) => {
+  await updateConfigDoc((await agents.require(agentSlug)).config, 'secrets', (current) => {
     const secrets = secretsFromEnv(current ?? '')
 
     const existingIndex = secrets.findIndex((s) => s.envVar === secret.envVar)
@@ -209,7 +210,9 @@ export async function setSecret(agentSlug: string, secret: AgentSecret): Promise
 
 /** Missing secrets are empty; an existing directory is malformed configuration. */
 async function secretsFileExists(agentSlug: string): Promise<boolean> {
-  const stat = await agentRegistry.get(agentSlug).files.stat('.env')
+  const agent = await agents.get(agentSlug)
+  if (!agent) return false
+  const stat = await agent.files.stat('.env')
   if (stat === null) return false
   if (stat.kind !== 'file') throw new WorkspaceFileError('not-a-file')
   return true
@@ -234,7 +237,7 @@ async function updateSecrets<T>(
   mutate: (secrets: AgentSecret[], current: string) => { next: string; result: T },
 ): Promise<T> {
   let outcome: { result: T } | undefined
-  await updateConfigDoc(agentRegistry.get(agentSlug).config, 'secrets', (current) => {
+  await updateConfigDoc((await agents.require(agentSlug)).config, 'secrets', (current) => {
     const text = current ?? ''
     const step = mutate(secretsFromEnv(text), text)
     outcome = { result: step.result }

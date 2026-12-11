@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react'
 import {
-  Activity, ArrowLeft, BadgeCheck, BarChart3, Bell, Blocks, Bolt, BookUser, Brain,
+  Activity, ArrowLeft, BadgeCheck, BarChart3, Bell, Blocks, Bolt, Bot, BookUser, Brain,
   createLucideIcon, Cuboid, FlaskConical, KeyRound, Layers,
   LayoutGrid, ListTodo, LogOut, Logs, Mic, Mouse, MousePointer2, Plug, Plus,
-  Route, ScrollText, Search, Settings, Shield, Smartphone, Sparkle,
+  Route, Scale, ScrollText, Search, Settings, Shield, Smartphone, Sparkle,
   Users, Workflow, type LucideIcon, type LucideProps,
 } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
@@ -113,6 +113,10 @@ const icons = {
     icon: Users,
     motion: [move(['translateY(0)', 'translateY(-2px)', 'translateY(0)'], ':scope > *', 'center', 65)],
   },
+  agents: {
+    icon: Bot,
+    motion: [move(['translateY(0)', 'translateY(-2px)', 'translateY(0)'])],
+  },
   directory: {
     icon: BookUser,
     motion: [turn([0, -6, 4, 0], undefined, '20% 100%')],
@@ -175,6 +179,10 @@ const icons = {
   mic: {
     icon: Mic,
     motion: [move(['scaleY(1)', 'scaleY(.8)', 'scaleY(1.08)', 'scaleY(.9)', 'scaleY(1)'], 'rect', 'bottom')],
+  },
+  scale: {
+    icon: Scale,
+    motion: [turn([0, -10, 8, 0])],
   },
   route: {
     icon: Route,

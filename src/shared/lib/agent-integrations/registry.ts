@@ -11,6 +11,10 @@ import { taskManagerProviders } from '../task-manager-integrations/providers'
 import { meetingProviders } from '../meeting-integrations/providers'
 import { chatProviders } from '../chat-integrations/providers'
 import { formatProviderName } from './presentation'
+import {
+  INTEGRATION_MESSAGE_DISPLAY_VERSION, INTEGRATION_MESSAGE_LIMITS, clampIntegrationText,
+  type IntegrationMessageDisplay, type IntegrationMessagePresentation,
+} from './message-display-schema'
 
 export interface IntegrationProvider {
   /** Delegate to the integration class without constructing a live connection. */
@@ -126,6 +130,17 @@ export class AgentIntegrationRegistry {
 
   async describeTarget(provider: string, externalId: string): Promise<{ type?: string }> {
     return this.providers.get(provider)?.describeTarget?.(externalId) ?? {}
+  }
+
+  messageDisplay(record: AgentIntegrationRecord, presentation: IntegrationMessagePresentation, family: string): IntegrationMessageDisplay {
+    return {
+      ...presentation,
+      version: INTEGRATION_MESSAGE_DISPLAY_VERSION,
+      integration: {
+        id: record.id, provider: record.provider, family,
+        name: clampIntegrationText(this.displayName(record), INTEGRATION_MESSAGE_LIMITS.name),
+      },
+    }
   }
 
   /**

@@ -12,7 +12,7 @@ import { onlineManager, QueryClientProvider, type QueryClient } from '@tanstack/
 import { createAppQueryClient } from '@renderer/lib/query-client'
 import { updateAgentRuntimeCache } from '@renderer/lib/agent-cache'
 import { useAgents, useResolvedAgentId } from './use-agents'
-import { useSettings } from './use-settings'
+import { useHasRunningAgents, useSettings } from './use-settings'
 import { useUserSettings } from './use-user-settings'
 import { useRuntimeStatus } from './use-runtime-status'
 
@@ -33,8 +33,8 @@ const QUERIES: Array<{
   useAgain: () => unknown
 }> = [
   { name: 'useAgents', url: '/api/agents', key: ['agents'], windowMs: 60_000, body: [], useIt: () => useAgents(), useAgain: () => useResolvedAgentId('some-agent') },
-  { name: 'useSettings', url: '/api/settings', key: ['settings'], windowMs: 60_000, body: {}, useIt: () => useSettings(), useAgain: () => useSettings() },
-  { name: 'useRuntimeStatus', url: '/api/runtime-status', key: ['runtime-status'], windowMs: 30_000, body: {}, useIt: () => useRuntimeStatus(), useAgain: () => useRuntimeStatus() },
+  { name: 'useSettings', url: '/api/settings?runningAgents=omit', key: ['settings'], windowMs: 60_000, body: {}, useIt: () => useSettings(), useAgain: () => useSettings() },
+  { name: 'useRuntimeStatus', url: '/api/runtime-status?runningAgents=omit', key: ['runtime-status'], windowMs: 30_000, body: {}, useIt: () => useRuntimeStatus(), useAgain: () => useRuntimeStatus() },
   { name: 'useUserSettings', url: '/api/user-settings', key: ['user-settings'], windowMs: 5 * 60_000, body: {}, useIt: () => useUserSettings(), useAgain: () => useUserSettings() },
 ]
 
@@ -99,18 +99,29 @@ describe.each(QUERIES)('$name staleTime', ({ url, key, windowMs, body, useIt, us
 })
 
 describe('settings after an agent starts or stops', () => {
-  it('are read again by the next observer, without a request until then', async () => {
-    // `hasRunningAgents` in the global settings locks Settings → Runtime and no
-    // event carries it: the status change marks the cached settings stale.
-    apiFetchMock.mockImplementation(async () => ({ ok: true, json: async () => ({}) }))
-    const first = renderHook(() => useSettings(), { wrapper })
-    await waitFor(() => expect(first.result.current.isSuccess).toBe(true))
-
+  it('checks the fleet only while Runtime settings are open', async () => {
+    const statusUrl = '/api/settings?runningAgents=only'
+    let running = false
+    apiFetchMock.mockImplementation(async (url: string) => ({
+      ok: true, json: async () => url === statusUrl ? { hasRunningAgents: running } : {},
+    }))
+    const general = renderHook(() => useSettings(), { wrapper })
+    await waitFor(() => expect(general.result.current.isSuccess).toBe(true))
     updateAgentRuntimeCache(client, 'some-agent', 'stopped')
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(fetches('/api/settings')).toBe(1)
+    expect(fetches(statusUrl)).toBe(0)
 
-    renderHook(() => useSettings(), { wrapper })
-    await waitFor(() => expect(fetches('/api/settings')).toBe(2))
+    const tab = renderHook(() => useHasRunningAgents(), { wrapper })
+    await waitFor(() => expect(tab.result.current.data).toBe(false))
+    running = true
+    updateAgentRuntimeCache(client, 'some-agent', 'running')
+    await waitFor(() => expect(tab.result.current.data).toBe(true))
+    tab.unmount()
+
+    running = false
+    updateAgentRuntimeCache(client, 'some-agent', 'stopped')
+    expect(fetches(statusUrl)).toBe(2)
+    const reopened = renderHook(() => useHasRunningAgents(), { wrapper })
+    await waitFor(() => expect(reopened.result.current.data).toBe(false))
+    expect(fetches('/api/settings?runningAgents=omit')).toBe(1)
   })
 })

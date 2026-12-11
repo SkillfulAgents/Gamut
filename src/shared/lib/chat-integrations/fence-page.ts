@@ -1,4 +1,4 @@
-import { htmlPreviewBodyStyle, htmlPreviewDocument } from '../html-preview'
+import { htmlPreviewBodyStyle, htmlPreviewControlStyle, htmlPreviewDocument } from '../html-preview'
 
 export type FenceKind = 'mermaid' | 'math' | 'html'
 
@@ -24,7 +24,8 @@ export const MERMAID_THEME = { bg: 'hsl(0 0% 100%)', fg: 'hsl(0 0% 3.9%)', muted
 export const HTML_THEME_TOKENS =
   '--background:0 0% 100%;--foreground:0 0% 3.9%;--card:0 0% 100%;--card-foreground:0 0% 3.9%;--primary:0 0% 9%;' +
   '--primary-foreground:0 0% 98%;--muted:0 0% 96.1%;--muted-foreground:0 0% 45.1%;--accent:0 0% 96.1%;' +
-  '--destructive:0 84.2% 60.2%;--border:0 0% 89.8%;--ring:0 0% 63.9%;--radius:0.5rem;--chart-1:12 76% 61%;' +
+  '--destructive:0 84.2% 60.2%;--border:0 0% 89.8%;--input:0 0% 89.8%;--ring:0 0% 63.9%;--radius:0.5rem;' +
+  '--brand:204 100% 50%;--control-radius-ratio:0.2;--chart-1:12 76% 61%;' +
   '--chart-2:173 58% 39%;--chart-3:197 37% 24%;--chart-4:43 74% 66%;--chart-5:27 87% 67%'
 
 /** A page whose body shrinks to the converter's output. */
@@ -35,6 +36,7 @@ function htmlPage(source: string): string {
   const style =
     `:root{${HTML_THEME_TOKENS}}` +
     htmlPreviewBodyStyle('-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif') +
+    htmlPreviewControlStyle() +
     'body{padding:16px}'
   return htmlPreviewDocument(source, 'light', `<style>${style}</style>`)
 }

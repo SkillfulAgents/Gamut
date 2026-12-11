@@ -65,7 +65,8 @@ export function AgentAddonsStep({ header, agentSlug, onBusyChange, onDreamChange
         await remove.mutateAsync({ agentSlug, skillDir: installed.path })
       }
       onDreamChange(on)
-      await Promise.all([skills.refetch(), discoverable.refetch()])
+      // The install and delete hooks have started both reloads; wait for those rather than cancel and repeat them.
+      await Promise.all([skills.refetch({ cancelRefetch: false }), discoverable.refetch({ cancelRefetch: false })])
     } catch (error) {
       toast.error('Could not change Self-Improvement', { description: error instanceof Error ? error.message : undefined })
     } finally {

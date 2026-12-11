@@ -20,8 +20,8 @@ describe('get_agent_session_transcript limit rendering', () => {
     limit?: number
     full_transcript?: boolean
   }) {
-    const { getSessionTranscriptTool } = await import('./get-session-transcript')
-    return (getSessionTranscriptTool as { handler: (a: unknown) => Promise<{ content: Array<{ text: string }> }> }).handler(args)
+    const { makeGetSessionTranscriptTool } = await import('./get-session-transcript')
+    return (makeGetSessionTranscriptTool(() => 'session-a') as { handler: (a: unknown) => Promise<{ content: Array<{ text: string }> }> }).handler(args)
   }
 
   it('forwards limit and numbers from the host total', async () => {
@@ -46,6 +46,7 @@ describe('get_agent_session_transcript limit rendering', () => {
         limit: 2,
       },
       expect.anything(),
+      { callerSessionId: 'session-a' },
     )
     const text = result.content[0].text
     expect(text).toContain('showing last 2 of 5')
@@ -74,6 +75,7 @@ describe('get_agent_session_transcript limit rendering', () => {
         fullTranscript: true,
       },
       expect.anything(),
+      { callerSessionId: 'session-a' },
     )
   })
 

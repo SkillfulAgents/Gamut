@@ -908,5 +908,55 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1795470844856,
     "hash": "02692a940bfefc5984bde41b3ba5bf785a74621e622fbbbb6b492b4661ab140c"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `chat_integration_sessions` ADD `provider_data` text;\n",
+      "\nALTER TABLE `chat_integrations` ADD `provider_data` text;\n"
+    ],
+    "bps": true,
+    "folderMillis": 1795633500529,
+    "hash": "e0213cd5f822f5ac3e2b49040000252c96f93fd5c5b565d2f153c9c6fc3acbff"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `mcp_audit_log` ADD `decided_by_user_id` text;",
+      "\nALTER TABLE `proxy_audit_log` ADD `decided_by_user_id` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1796236426869,
+    "hash": "59412ff69a01f325761b417bc6dd098bbe5eb2fa410156f86fae6d00fb635a4c"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `user` ADD `avatar_color` text DEFAULT 'tonal-grey' NOT NULL;"
+    ],
+    "bps": true,
+    "folderMillis": 1796692725558,
+    "hash": "21b2e93a692db9fd5bbf9e8869f2f6843dcecad891f5f80c5064e9828617b9dc"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `llm_connections` ADD `auto_models` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1796771357607,
+    "hash": "f90ec325e6da1c7a4bbbf6f9e3585fff6abf7f8e911853de217200dc912cd442"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `proxy_rule_versions` ADD `prompt` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1796907003137,
+    "hash": "740fa5c5dc870f41ada2d1573bcc973b50e2e2cba226a48fab726772a097af76"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `mcp_audit_log` ADD `called_from` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1796931450686,
+    "hash": "4e80ec344e9dd0a0d1b0a111b3a53982a200b5f4e86df179ae175a4e3b6d21b8"
   }
 ]

@@ -53,6 +53,7 @@ export function ConnectionRow({
           <McpStatusPill status={row.mcpStatus} errorMessage={row.mcpErrorMessage} />
           <AccountStatusBadge
             status={row.accountStatus}
+            toolkit={row.toolkit}
             onReconnect={onReconnect}
             onCancelReconnect={onCancelReconnect}
             loading={reconnecting}

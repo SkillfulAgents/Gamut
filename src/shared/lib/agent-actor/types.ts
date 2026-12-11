@@ -3,7 +3,7 @@ export type { SubagentRef } from './subagent-metadata'
 /**
  * Agent actor — the single entry point for everything that acts on one agent.
  *
- * `agentRegistry.get(slug)` returns an `AgentActor`: a handle with typed method
+ * A catalog reference reaches an `AgentActor`: a handle with typed method
  * groups (`container`, `sessions`, `messages`, `inputs`, `files`, `memories`). Consumers
  * outside `src/shared/lib/container/**` and this package talk to an agent only
  * through this handle; the container manager, the live sessions, and the
@@ -21,7 +21,7 @@ export type { SubagentRef } from './subagent-metadata'
  *
  * Every op returns a Promise and takes and returns data, so the same callers
  * work whether the actor is an object in this process or one behind a
- * transport; only `agentRegistry.get()` and `actor.slug` are synchronous. What
+ * transport. What
  * the agent and one of its sessions are doing is read as one snapshot
  * (`live()`, `sessions.live()`): reads consumed together are taken together,
  * and a read → decide → write is one op, so no state changes between them.
@@ -81,23 +81,10 @@ import type { WidgetRefreshOutcome, WidgetRefreshRequest } from '@shared/lib/wid
 import type { McpProxySession } from '@shared/lib/mcp/agent-mcp-sessions'
 import type { SessionContext } from '@shared/lib/container/context-breakdown-schema'
 import type { VolumeUploadOutcome } from '@shared/lib/volumes/volume-upload-guard'
+import type { PersonColor } from '@shared/lib/person-color'
 
 /** The agent's directory-name slug. Not the URL `displaySlug`. */
 export type AgentSlug = string
-
-export interface AgentRegistry {
-  /** Never fails and never does I/O; makes the agent's actor on first use. */
-  get(slug: AgentSlug): AgentActor
-  /** The actors made so far and not evicted: what this process knows of its agents. */
-  held(): AgentActor[]
-  /**
-   * Drop the actor, which releases everything it holds here
-   * (`AgentActor.dispose`). Does not stop the container.
-   */
-  evict(slug: AgentSlug): Promise<void>
-  /** `evict` for every actor, at shutdown: parked callers are let go. Does not stop containers. */
-  evictAll(): Promise<void>
-}
 
 /**
  * The keys of `AgentActor` that hold op groups, for a transport that wraps
@@ -203,6 +190,8 @@ export interface WidgetOps {
 export interface McpSessionOps {
   /** Open a session for `mcpId`: the id the client sends back. */
   open(mcpId: string, protocolVersion: string): Promise<string>
+  /** The session every plain HTTP call to `mcpId` shares, opened on first use. */
+  shared(mcpId: string, protocolVersion: string): Promise<string>
   /** The session `id` if it is this MCP's and still in use; reading it counts as use. */
   get(mcpId: string, id: string): Promise<McpProxySession | null>
   /** The upstream session `id` now speaks for (null: the upstream is stateless). */
@@ -250,6 +239,12 @@ export interface AgentRecord {
   placement: AgentPlacement
 }
 
+/** Operations on one agent. Releasing a process's handles belongs to its runtime. */
+export type AgentOperations = Omit<AgentActor, 'dispose'>
+
+/** A snapshot of the saved identity with operations that reach its actor on first call. */
+export type AgentReference = AgentRecord & AgentOperations
+
 export interface AgentIdentityChanges {
   name?: string
   avatar?: AgentAvatar
@@ -268,14 +263,14 @@ export interface AgentIdentityChanges {
  * the host, so the agent still sees who it is and exports still carry it.
  */
 export interface AgentCatalog {
-  /** Every agent slug on this host, newest first. */
-  list(): Promise<AgentSlug[]>
-  /** Every agent, newest first. */
-  records(): Promise<AgentRecord[]>
+  /** Every saved agent, newest first. Reading its identity does not materialize an actor. */
+  list(): Promise<AgentReference[]>
   /** The agent for a slug, or null when there is no such agent. */
-  get(slug: AgentSlug): Promise<AgentRecord | null>
+  get(slug: AgentSlug): Promise<AgentReference | null>
+  /** The saved agent for a required slug. Throws if the agent no longer exists. */
+  require(slug: AgentSlug): Promise<AgentReference>
   /** The agents for these slugs, newest first; unknown slugs are skipped. */
-  getMany(slugs: AgentSlug[]): Promise<AgentRecord[]>
+  getMany(slugs: AgentSlug[]): Promise<AgentReference[]>
   exists(slug: AgentSlug): Promise<boolean>
   /** A fresh, unused agent slug. Nothing exists until `insert` records it. */
   mint(): Promise<AgentSlug>
@@ -283,13 +278,15 @@ export interface AgentCatalog {
    * Record a new local agent. The caller has written its workspace already.
    * Without an avatar it is given a random one.
    */
-  insert(record: { slug: AgentSlug; name: string; description?: string; avatar?: AgentAvatar; createdAt: Date }, request?: { receiptKey: string; ownerId?: string }): Promise<AgentRecord>
+  insert(record: { slug: AgentSlug; name: string; description?: string; avatar?: AgentAvatar; createdAt: Date }, request?: { receiptKey: string; ownerId?: string }): Promise<AgentReference>
   /** Change an agent's identity or appearance; null when there is no such agent. */
-  update(slug: AgentSlug, changes: AgentIdentityChanges): Promise<AgentRecord | null>
+  update(slug: AgentSlug, changes: AgentIdentityChanges): Promise<AgentReference | null>
   /** The agent slug for a display slug or a slug, or null when there is no such agent. */
   resolve(input: string): Promise<AgentSlug | null>
   /** The agent for a display slug or a slug, or null when there is no such agent. */
-  resolveRecord(input: string): Promise<AgentRecord | null>
+  resolveRecord(input: string): Promise<AgentReference | null>
+  /** Resolve several externally supplied identifiers in one database read. */
+  resolveMany(inputs: readonly string[]): Promise<Map<string, AgentReference | null>>
   /**
    * Remove an agent from the catalog. What the agent stored is deleted
    * first, by its actor (`AgentActor.delete`).
@@ -307,13 +304,19 @@ export interface ContainerOps {
   /** `containerManager.getCachedInfo` — the cached status; no runtime is queried. */
   status(): Promise<ContainerInfo>
   /**
-   * The container's environment or drives changed: a running container keeps
-   * the old ones until it restarts. `restart` restarts it now; otherwise it is
-   * marked stale (`AgentLiveSummary.container.stale`) for the user to restart.
+   * The container's environment changed: a running container keeps the old
+   * one until it restarts, so it is marked stale (`AgentLiveSummary.container.stale`) for the user to restart.
    */
-  invalidate(options?: { restart?: boolean }): Promise<'not-running' | 'marked-stale' | 'restarted'>
+  invalidate(): Promise<'not-running' | 'marked-stale'>
   /**
-   * Whether a change to the agent's drives reaches it only through a restart:
+   * The agent's drives changed: a running container mounts and unmounts to match,
+   * a start in flight does so once it runs, and a stopped one reads them at its next start.
+   * `release` names attachments a change is about to remove: they unmount and upload first,
+   * and stay out of every sync until the change's caller `restore`s them.
+   */
+  syncDrives(change?: { release?: string[]; restore?: string[] }): Promise<void>
+  /**
+   * Whether a change to the agent's drives reaches it only through a drive sync:
    * its container runs, or a start is past reading the drives. With
    * `orStarting`, any start in flight counts too.
    */
@@ -632,13 +635,13 @@ export interface MessageOps {
   transcriptView(sessionId: string, opts: { fullTranscript?: boolean; limit?: number }): Promise<TranscriptView>
   /** `findDeliveredFile`: one delivered file of the transcript, found in one streaming pass. */
   findDeliveredFile(sessionId: string, deliveryId: string): Promise<ResolvedDeliveredAgentFile | undefined>
-  /** `getSessionMessagesPage` */
+  /** `getSessionMessagesPage`; with `subagent`, the page of that subagent's transcript. */
   page(
     sessionId: string,
-    opts: { limit: number; cursor?: string; signal?: AbortSignal; byteBudget?: number; media?: 'ref' },
+    opts: { limit: number; cursor?: string; signal?: AbortSignal; byteBudget?: number; media?: 'ref'; subagent?: SubagentTranscriptRef },
   ): Promise<SessionMessagesPage>
-  /** `getSessionMessagesDelta` */
-  delta(sessionId: string, opts: { after: string; signal?: AbortSignal; media?: 'ref' }): Promise<SessionMessagesDelta>
+  /** `getSessionMessagesDelta`; with `subagent`, the delta of that subagent's transcript. */
+  delta(sessionId: string, opts: { after: string; signal?: AbortSignal; media?: 'ref'; subagent?: SubagentTranscriptRef }): Promise<SessionMessagesDelta>
   /**
    * `findLastSessionEntry`: the last transcript entry `query` names, read
    * from the tail. `endOffset` stops the search at that byte of the transcript.
@@ -653,13 +656,13 @@ export interface MessageOps {
   /** `removeToolCall` */
   removeToolCall(sessionId: string, toolCallId: string): Promise<boolean>
   /** `appendAssistantEntry` (session-transcript-append) — an assistant message delivered out of band, recorded so the transcript shows it. */
-  appendAssistant(sessionId: string, text: string): Promise<void>
-  /** Each user message of a forked transcript: its uuid in the fork and the one it had in the source. */
+  appendAssistant(sessionId: string, text: string, uuid?: string): Promise<void>
+  /** Entries with authorship (user messages and outbound receipts): their fork and source uuids. */
   forkedUserUuids(sessionId: string): Promise<Array<{ newUuid: string; oldUuid: string }>>
   /** The transcript file's bytes for the debug view, or null when there is no transcript. */
   rawLog(sessionId: string): Promise<{ size: number; stream: ReadableStream<Uint8Array> } | null>
   /** `openMediaBlob` (session-media) — one media item referenced from the transcript, or undefined when it is gone. */
-  media(sessionId: string, ref: MediaRef, signal?: AbortSignal): Promise<MediaBlob | undefined>
+  media(sessionId: string, ref: MediaRef, signal?: AbortSignal, subagent?: SubagentTranscriptRef): Promise<MediaBlob | undefined>
 
   // Fan-out and recovery — the agent's `LiveSessions`.
 
@@ -735,7 +738,7 @@ export type DeliverResult = (
 export interface UserMessageEcho {
   content: string
   /** Who sent it, where several people share the agent. */
-  sender?: { id: string; name: string; image?: string | null }
+  sender?: { id: string; name: string; image?: string | null; avatarColor?: PersonColor }
   /** The integration card the message arrived with. */
   integration?: unknown
 }
@@ -855,14 +858,14 @@ export interface ReviewOps {
   get(id: string): Promise<({ id: string; displayText: string } & ReviewDetails) | null>
   /** `AgentReviews.submit` — only a review this agent holds can be found. */
   submit(id: string, decision: 'allow' | 'deny', detail?: ReviewDecisionDetail): Promise<boolean>
-  /** `AgentReviews.allowForSession`: "Allow for this session" on a review this agent holds. */
-  allowForSession(id: string): Promise<SessionGrantResult>
+  /** `AgentReviews.allowForSession`: "Allow for this session" on a review this agent holds; `decidedBy` is the user (auth mode). */
+  allowForSession(id: string, decidedBy?: string): Promise<SessionGrantResult>
   /** `AgentReviews.sessionAllows`: whether the calling session's grants cover a request. */
   sessionAllows(check: SessionGrantCheck): Promise<boolean>
   /** `AgentReviews.resolveMatching` */
-  resolveMatching(scope: string, decision: 'allow' | 'deny'): Promise<void>
+  resolveMatching(scope: string, decision: 'allow' | 'deny', decidedBy?: string): Promise<void>
   /** `AgentReviews.resolveMatchingByLabel` */
-  resolveMatchingByLabel(label: ScopeLabel, decision: 'allow' | 'deny'): Promise<void>
+  resolveMatchingByLabel(label: ScopeLabel, decision: 'allow' | 'deny', decidedBy?: string): Promise<void>
   /** `AgentReviews.resolveMatchingXAgent` */
   resolveMatchingXAgent(operation: 'list' | 'read' | 'invoke' | 'create', decision: 'allow' | 'deny'): Promise<void>
   /**
@@ -965,6 +968,12 @@ export interface AccountReauthOps {
 export interface UsageOps {
   /** `loadDailyUsageData` over every transcript the CLI wrote for this agent. */
   daily(options?: CommonLoadOptions): Promise<DailyUsageData[]>
+}
+
+/** A transcript inside a session: a subagent's, or, with `workflowRunId`, one agent's of that workflow run. */
+export interface SubagentTranscriptRef {
+  subagentId: string
+  workflowRunId?: string
 }
 
 /** One media item from a transcript, ready to serve. */

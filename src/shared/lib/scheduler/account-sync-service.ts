@@ -1,5 +1,5 @@
 import { db } from '@shared/lib/db'
-import { connectedAccounts } from '@shared/lib/db/schema'
+import { authAccount, connectedAccounts } from '@shared/lib/db/schema'
 import { and, eq } from 'drizzle-orm'
 import { getRegisteredProviders } from '@shared/lib/account-providers'
 import type { ProviderConnectionListItem } from '@shared/lib/account-providers'
@@ -7,7 +7,7 @@ import type { BaseAccountProvider } from '@shared/lib/account-providers'
 import { getProvider } from '@shared/lib/account-providers/service-catalog'
 import { getServerAdapter } from '@shared/lib/account-providers/server-adapters'
 import { getAccountProviderUserId } from '@shared/lib/config/settings'
-import { attribution, runWithRequestUser } from '@shared/lib/platform-attribution'
+import { PLATFORM_PROVIDER_ID, attribution, runWithRequestUser } from '@shared/lib/platform-attribution'
 import { syncAgentsAssignedConnectedAccount } from '@shared/lib/services/connection-sync-service'
 import { background } from '@shared/lib/background'
 import { PassTask, taskManager, type Service } from '@shared/lib/background-work'
@@ -18,10 +18,10 @@ function mapRemoteStatusToLocal(remoteStatus: ProviderConnectionListItem['status
   switch (remoteStatus) {
     case 'ACTIVE': return 'active'
     case 'EXPIRED': return 'expired'
-    case 'FAILED':
-    case 'INACTIVE': return 'revoked'
     case 'INITIATED':
     case 'INITIALIZING': return null
+    // Any other status counts as unusable.
+    default: return 'revoked'
   }
 }
 
@@ -88,7 +88,7 @@ class AccountSyncService implements Service {
       return
     }
 
-    for (const ownerUserId of await this.distinctOwnerUserIds(provider.name)) {
+    for (const ownerUserId of await this.memberUserIds(provider)) {
       try {
         await runWithRequestUser(ownerUserId, () => this.syncProviderForOwner(provider, ownerUserId))
       } catch (error) {
@@ -97,13 +97,21 @@ class AccountSyncService implements Service {
     }
   }
 
-  private async distinctOwnerUserIds(providerName: string): Promise<string[]> {
-    const rows = await db
-      .select({ userId: connectedAccounts.userId })
+  // Owners of accounts here, plus users with a platform sign-in when the provider
+  // lists per member, so logins made on another host import before the member
+  // owns an account here. Other users are not added: acting as them falls back to
+  // the stored member's logins, and a shared listing would hand them everyone's.
+  private async memberUserIds(provider: BaseAccountProvider): Promise<string[]> {
+    const owners = await db.select({ userId: connectedAccounts.userId })
       .from(connectedAccounts)
-      .where(eq(connectedAccounts.providerName, providerName))
+      .where(eq(connectedAccounts.providerName, provider.name))
+    const members = await provider.listsPerMember()
+      ? await db.select({ userId: authAccount.userId })
+        .from(authAccount)
+        .where(eq(authAccount.providerId, PLATFORM_PROVIDER_ID))
+      : []
     const ids = new Set<string>()
-    for (const row of rows) {
+    for (const row of [...owners, ...members]) {
       if (row.userId) ids.add(row.userId)
     }
     return [...ids]
@@ -190,7 +198,7 @@ class AccountSyncService implements Service {
 
       try {
         const serviceProvider = getProvider(remote.toolkitSlug)
-        const fallbackName = serviceProvider?.displayName || remote.toolkitSlug
+        const fallbackName = remote.displayName || serviceProvider?.displayName || remote.toolkitSlug
 
         let displayName = fallbackName
         try {

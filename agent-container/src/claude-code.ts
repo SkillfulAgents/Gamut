@@ -20,7 +20,7 @@ import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import type { EffortLevel, SpeedLevel } from './types';
+import type { EffortLevel, SendOptions, SpeedLevel } from './types';
 import { gamutPluginDir } from './gamut-plugin';
 import { createUserInputMcpServer, createBrowserMcpServer, createComputerUseMcpServer, createDashboardsMcpServer, createWidgetsMcpServer, createAgentsMcpServer, createChatMcpServer, createMeetingsMcpServer, createRulesMcpServer, createWebMcpServer } from './mcp-server';
 import { createBrowserTools } from './tools/browser';
@@ -91,10 +91,7 @@ import {
   unsupportedBuiltinCommands,
   withPushedCommandNames,
 } from './slash-commands';
-
-// Prefix for system-injected user messages that should be hidden in the UI.
-// Keep in sync with SYSTEM_MESSAGE_PREFIX in src/shared/lib/utils/system-message.ts
-const SYSTEM_MESSAGE_PREFIX = '[SYSTEM] ';
+import { SYSTEM_MESSAGE_PREFIX } from './system-message';
 
 // Upper bound on how long a message waits for freshly (re)connected remote MCP
 // servers to finish their handshake. Comfortably inside the 5-minute interactive
@@ -115,6 +112,8 @@ function loadPrompt(filename: string): string {
 }
 
 const SYSTEM_PROMPT = loadPrompt('system-prompt.md');
+const DRIVE_PARTIALS = { driveList: loadPrompt('drive-list.md'), driveIndexes: loadPrompt('drive-indexes.md') };
+const DRIVES_CHANGED = '<drives-changed>\n<%#hasMounts%>\n<%> driveList%>\n<%/hasMounts%>\n<%^hasMounts%>\nNo drives are mounted besides `/workspace`.\n<%/hasMounts%>\n<%> driveIndexes%>\n</drives-changed>';
 const WEB_BROWSER_AGENT_PROMPT = loadPrompt('web-browser-agent-prompt.md');
 const COMPUTER_USE_AGENT_PROMPT = loadPrompt('computer-use-agent-prompt.md');
 const DASHBOARD_BUILDER_AGENT_PROMPT = loadPrompt('dashboard-builder-agent-prompt.md');
@@ -228,55 +227,55 @@ function parseConnectedAccounts(): Map<string, ConnectedAccountView[]> {
 
 /** One toolkit's connected accounts, as the template's `connectedAccounts` list. */
 interface ConnectedAccountGroup {
-  displayName: string;
-  entries: ConnectedAccountView[];
+  displayNameJson: string;
+  entries: { nameJson: string; id: string; status: ConnectedAccountStatus }[];
 }
 
 /** One remote MCP server, as the template's `remoteMcps` list. */
 interface RemoteMcpView {
-  name: string;
+  nameJson: string;
   tools: string;
   sanitizedName: string;
   hasTools: boolean;
   needsReauth: boolean;
   agentOwned: boolean;
-  identityName: string;
+  identityNameJson: string;
   identityProvider: string;
-  identityWorkspace: string;
+  identityWorkspaceJson: string;
 }
 
 function connectedAccountGroups(): ConnectedAccountGroup[] {
   return [...parseConnectedAccounts()].map(([toolkit, entries]) => ({
-    displayName: toolkit.charAt(0).toUpperCase() + toolkit.slice(1),
-    entries,
+    displayNameJson: JSON.stringify(toolkit.charAt(0).toUpperCase() + toolkit.slice(1)),
+    entries: entries.map(({ name, id, status }) => ({ nameJson: JSON.stringify(name), id, status })),
   }));
 }
 
 function remoteMcpViews(): RemoteMcpView[] {
   return parseRemoteMcps().map(mcp => ({
-    name: mcp.name,
-    tools: mcp.tools.map(t => t.name).join(', '),
+    nameJson: JSON.stringify(mcp.name),
+    tools: mcp.tools.map(t => JSON.stringify(t.name)).join(', '),
     sanitizedName: sanitizeMcpName(mcp.name, !!mcp.integration),
     hasTools: mcp.tools.length > 0,
     needsReauth: mcp.status === 'auth_required',
     agentOwned: !!mcp.integration,
-    identityName: mcp.integration?.name ?? '',
+    identityNameJson: JSON.stringify(mcp.integration?.name ?? ''),
     identityProvider: mcp.integration?.provider ?? '',
-    identityWorkspace: mcp.integration?.workspace ?? '',
+    identityWorkspaceJson: JSON.stringify(mcp.integration?.workspace ?? ''),
   }));
 }
 
 /** Read by the host's MCP proxy to show a card in the calling session only. */
 const CALLER_SESSION_HEADER = 'x-superagent-session-id';
 
-/** The host's account proxy accepts `<agent base>/s/<session>/<account>/...`. */
+/** The host's account and MCP proxies accept `<agent base>/s/<session>/...`. */
 export function sessionProxyBaseUrl(agentBaseUrl: string, sessionId: string): string {
   return `${agentBaseUrl.replace(/\/+$/, '')}/s/${encodeURIComponent(sessionId)}`;
 }
 
 /** Env vars the agent may read directly — the proxy's own vars are documented separately. */
 function agentEnvVars(availableEnvVars?: string[]): string[] {
-  const proxyEnvVars = new Set(['PROXY_BASE_URL', 'PROXY_TOKEN', 'CONNECTED_ACCOUNTS']);
+  const proxyEnvVars = new Set(['PROXY_BASE_URL', 'MCP_PROXY_BASE_URL', 'PROXY_TOKEN', 'CONNECTED_ACCOUNTS']);
   return (availableEnvVars || []).filter(
     name => !name.startsWith('CONNECTED_ACCOUNT_') && !proxyEnvVars.has(name)
   );
@@ -422,7 +421,6 @@ export function buildSystemPromptVars(
   const remoteMcps = remoteMcpViews();
   const envVars = agentEnvVars(availableEnvVars);
   const userInstructions = userSystemPrompt?.trim() || '';
-  const drives = mountedDrives();
   const today = promptDate();
   return {
     CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR || PROMPT_ENV_DEFAULTS.CLAUDE_CONFIG_DIR,
@@ -456,15 +454,34 @@ export function buildSystemPromptVars(
     remoteMcps,
     hasEnvVars: envVars.length > 0,
     envVars,
+    ...driveVars(),
+    globalInstructions: globalInstructions?.trim() || '',
+    userInstructions,
+  };
+}
+
+function driveVars(): Pick<SystemPromptVars, 'hasMounts' | 'drives' | 'driveNotes' | 'mountIndexes'> {
+  const drives = mountedDrives();
+  return {
     hasMounts: drives.length > 0,
     // Names, paths and sources render as JSON string literals. All are user bytes, and
     // a raw newline or `#` in them would read as prompt structure.
     drives: drives.map((d) => ({ nameJson: JSON.stringify(d.name), pathJson: JSON.stringify(d.path), readOnly: d.readOnly, sourceJson: d.sourceLabel && JSON.stringify(d.sourceLabel) })),
     driveNotes: [...new Set(drives.flatMap((d) => d.agentNote ?? []))],
     mountIndexes: mountedVolumeIndexes().map(({ path: mountPath, index }) => ({ pathJson: JSON.stringify(mountPath), ...index })),
-    globalInstructions: globalInstructions?.trim() || '',
-    userInstructions,
   };
+}
+
+/** The drive rows a session's prompt or last note gave it. */
+export function drivesSeen(): string {
+  return renderPrompt(DRIVE_PARTIALS.driveList, driveVars());
+}
+
+/** The drives now, for a session told of others: the same rows as the prompt, and the index of each drive not in the rows it saw. */
+export function drivesChangedNote(seen: string): string | undefined {
+  const vars = driveVars();
+  if (renderPrompt(DRIVE_PARTIALS.driveList, vars) === seen) return undefined;
+  return renderPrompt(DRIVES_CHANGED, { ...vars, mountIndexes: vars.mountIndexes.filter((m) => !seen.includes(m.pathJson)) }, DRIVE_PARTIALS);
 }
 
 /**
@@ -496,7 +513,7 @@ export function generateSystemPrompt(
     availableIntegrationFamilies,
     autoMemoryEnabled,
   );
-  return renderPrompt(SYSTEM_PROMPT, vars);
+  return renderPrompt(SYSTEM_PROMPT, vars, DRIVE_PARTIALS);
 }
 
 /**
@@ -596,16 +613,6 @@ export interface ClaudeCodeProcessOptions {
   globalInstructions?: string;
 }
 
-type SendOptions = {
-  llmRuntime?: ConnectionRuntime;
-  effort?: EffortLevel;
-  speed?: SpeedLevel;
-  model?: string;
-  shouldQuery?: boolean;
-  capabilityPolicies?: AgentCapabilityPolicies;
-  globalInstructions?: string;
-};
-
 export class ClaudeCodeProcess extends EventEmitter {
   private queryInstance: Query | null = null;
   private messageQueue: MessageQueue | null = null;
@@ -644,6 +651,9 @@ export class ClaudeCodeProcess extends EventEmitter {
   // refresh a stale query before the next message is delivered; a remote-MCP
   // change is pushed into the live query instead (see applyRemoteMcpServers).
   private connectedAccountsSnapshot = '';
+  // Drives change in a running container. A query keeps the drive list its prompt had, and a note carries the change.
+  // Taken when the query is built: the prompt is also rendered without a new query (a runtime adopted on every send).
+  private drivesSeen = '';
   private remoteMcpsSnapshot = '';
   // The in-process (SDK) MCP servers handed to the live query. Kept so a
   // dynamic setMcpServers() call can name the same instances: the SDK leaves
@@ -787,6 +797,26 @@ export class ClaudeCodeProcess extends EventEmitter {
   }
 
   /**
+   * Appends a note, with no turn, when the drives differ from the ones this query was told of. Pushed onto the
+   * queue directly: a send could rebuild the query and end the running turn. A cold process gets the current
+   * list when its query is rebuilt.
+   */
+  tellDriveChange(): void {
+    if (this.isCold()) return;
+    const note = drivesChangedNote(this.drivesSeen);
+    if (!note) return;
+    this.drivesSeen = drivesSeen();
+    this.messageQueue!.push({
+      type: 'user',
+      session_id: this.claudeSessionId || this.sessionId,
+      message: { role: 'user', content: [{ type: 'text', text: `${SYSTEM_MESSAGE_PREFIX}${note}` }] },
+      parent_tool_use_id: null,
+      shouldQuery: false,
+    });
+    this.emit('outbound-message', { expectsResponse: false });
+  }
+
+  /**
    * Regenerate the system prompt from the current runtime env. The live query
    * keeps the prompt it was created with; every query creation re-renders so
    * the date line reads the day the subprocess starts.
@@ -903,7 +933,7 @@ export class ClaudeCodeProcess extends EventEmitter {
         await this.interrupt();
         console.log(`[ClaudeCodeProcess] Interrupt complete, sending MCP continuation for: ${sanitizedName}`);
         await this.sendMessage(
-          `${SYSTEM_MESSAGE_PREFIX}The remote MCP server "${name}" has been fully registered and its tools are now available. Please proceed to use them to fulfill the original request. Do not request the MCP server again.`
+          `${SYSTEM_MESSAGE_PREFIX}The remote MCP server ${JSON.stringify(name)} has been fully registered and its tools are now available. Please proceed to use them to fulfill the original request. Do not request the MCP server again.`
         );
       } catch (err) {
         console.error(`[ClaudeCodeProcess] MCP injection via interrupt failed:`, err);
@@ -1081,7 +1111,7 @@ export class ClaudeCodeProcess extends EventEmitter {
       'agents': createAgentsMcpServer(() => this.sessionId),
       'chat': createChatMcpServer(() => this.sessionId),
       ...(meetingsAvailable(this.availableIntegrationFamilies) ? { 'meetings': createMeetingsMcpServer() } : {}),
-      'rules': createRulesMcpServer(),
+      'rules': createRulesMcpServer(() => this.sessionId),
       ...((this.webSearchProvider || this.webFetchProvider)
         ? { 'web': createWebMcpServer({ search: !!this.webSearchProvider, fetch: !!this.webFetchProvider }) }
         : {}),
@@ -1130,6 +1160,7 @@ export class ClaudeCodeProcess extends EventEmitter {
     if (this.requiresConnectionRuntime && !this.llmRuntime) throw new Error('LLM provider runtime is required');
     const remoteMcpConfigs = this.buildRemoteMcpServers();
     const remoteMcpToolPatterns = Object.keys(remoteMcpConfigs).map(name => `mcp__${name}__*`);
+    this.drivesSeen = drivesSeen();
     this.connectedAccountsSnapshot = connectedAccountsSnapshot();
     this.remoteMcpsSnapshot = remoteMcpsSnapshot();
 
@@ -1320,6 +1351,9 @@ export class ClaudeCodeProcess extends EventEmitter {
         // same reason as GAMUT_SESSION_ID.
         ...(process.env.PROXY_BASE_URL && {
           PROXY_BASE_URL: sessionProxyBaseUrl(process.env.PROXY_BASE_URL, this.claudeSessionId || this.sessionId),
+        }),
+        ...(process.env.MCP_PROXY_BASE_URL && {
+          MCP_PROXY_BASE_URL: sessionProxyBaseUrl(process.env.MCP_PROXY_BASE_URL, this.claudeSessionId || this.sessionId),
         }),
         // CLI 2.1.212+ moves MCP tool calls that run >2min to a background
         // task. Our blocking user-input tools (request_user_input et al.)
@@ -1835,6 +1869,8 @@ export class ClaudeCodeProcess extends EventEmitter {
     // would stay "working" forever. Keying on the last result's error-ness (not
     // "any result seen") also resets per turn: a success clears it.
     let lastResultWasError = false;
+    // The first init of this query: a drive sync between building it and now found no session to tell.
+    let initSeen = false;
 
     try {
       for await (const message of this.queryInstance) {
@@ -1866,6 +1902,10 @@ export class ClaudeCodeProcess extends EventEmitter {
           await this.loadCliCommands();
           // The host rebuilds a live session's menu from this frame's list.
           message.slash_commands = this.rebuildSlashCommands();
+          if (!initSeen) {
+            initSeen = true;
+            this.tellDriveChange();
+          }
           this.emit('init-complete');
         }
 
@@ -2026,7 +2066,18 @@ export class ClaudeCodeProcess extends EventEmitter {
     const globalInstructionsChanged = nextGlobalInstructions !== undefined &&
       nextGlobalInstructions.trim() !== (this.globalInstructions ?? '').trim();
     if (nextGlobalInstructions !== undefined) this.globalInstructions = nextGlobalInstructions;
-    if (connectedAccountsChanged || remoteMcpsChanged || globalInstructionsChanged) {
+    // The vendor endpoint resolves its current provider on each call. Only swapping
+    // a native tool for a host tool (or back) changes the SDK query and its prompt.
+    const webProviders = options?.webProviders;
+    const webToolsChanged = webProviders !== undefined && (
+      Boolean(webProviders.webSearchProvider) !== Boolean(this.webSearchProvider) ||
+      Boolean(webProviders.webFetchProvider) !== Boolean(this.webFetchProvider)
+    );
+    if (webProviders) {
+      this.webSearchProvider = webProviders.webSearchProvider;
+      this.webFetchProvider = webProviders.webFetchProvider;
+    }
+    if (connectedAccountsChanged || remoteMcpsChanged || globalInstructionsChanged || webToolsChanged) {
       // The prompt's connected-account and remote-MCP sections are generated
       // from runtime env metadata, so refresh them alongside the query config.
       this.refreshSystemPrompt();
@@ -2109,6 +2160,7 @@ export class ClaudeCodeProcess extends EventEmitter {
       capabilityBlockChanged ||
       connectedAccountsChanged ||
       globalInstructionsChanged ||
+      webToolsChanged ||
       contextWindowChanged
     ) {
       // Effort can only be set at query creation time — the SDK has no setEffort
@@ -2126,6 +2178,7 @@ export class ClaudeCodeProcess extends EventEmitter {
       if (capabilityBlockChanged) reasons.push('capability block boundary changed');
       if (connectedAccountsChanged) reasons.push('connected accounts changed');
       if (globalInstructionsChanged) reasons.push('global instructions changed');
+      if (webToolsChanged) reasons.push('web tools changed');
       if (remoteMcpsChanged) reasons.push('remote MCP servers changed');
       if (contextWindowChanged) reasons.push('model context window changed');
       if (modelChanged) reasons.push(`model -> ${this.model}`);

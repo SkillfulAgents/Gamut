@@ -22,6 +22,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import {
   useSettings,
+  useHasRunningAgents,
   useUpdateSettings,
   useStartRunner,
   useRestartRunner,
@@ -104,6 +105,7 @@ const RUNTIME_SETTINGS: Record<string, RuntimeSettingField[]> = {
 
 export function RuntimeTab() {
   const { data: settings, isLoading } = useSettings()
+  const { data: hasRunningAgents, isError: runningAgentsCheckFailed } = useHasRunningAgents()
   const updateSettings = useUpdateSettings()
   const startRunner = useStartRunner()
   const restartRunner = useRestartRunner()
@@ -377,8 +379,6 @@ export function RuntimeTab() {
     setRuntimeSettingsForm(form)
   }
 
-  const hasRunningAgents = settings?.hasRunningAgents ?? false
-
   // Check if restricted fields have changed
   const restrictedFieldsChanged =
     settings &&
@@ -386,8 +386,8 @@ export function RuntimeTab() {
      cpuLimit !== settings.container.resourceLimits.cpu.toString() ||
      memoryLimit !== settings.container.resourceLimits.memory)
 
-  const saveBlocked = hasRunningAgents && restrictedFieldsChanged
-  const runtimeSaveBlocked = hasRunningAgents
+  const runtimeSaveBlocked = hasRunningAgents !== false
+  const saveBlocked = runtimeSaveBlocked && restrictedFieldsChanged
   const isRestarting = restartRunner.isPending || updateSettings.isPending
 
   return (
@@ -482,6 +482,12 @@ export function RuntimeTab() {
         </Alert>
       )}
 
+      {runningAgentsCheckFailed && hasRunningAgents === undefined && (
+        <Alert variant="destructive">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>Couldn’t check whether agents are running. Runtime and resource controls are temporarily locked.</AlertDescription>
+        </Alert>
+      )}
       {hasRunningAgents && (
         <div className="flex items-start gap-2 p-3 text-sm bg-yellow-500/10 border border-yellow-500/20 rounded-card">
           <AlertCircle className="h-4 w-4 text-yellow-500 mt-0.5 shrink-0" />
@@ -502,7 +508,7 @@ export function RuntimeTab() {
                   variant="row"
                   value={containerRunner}
                   onValueChange={setContainerRunner}
-                  disabled={isLoading || hasRunningAgents}
+                  disabled={isLoading || runtimeSaveBlocked}
                 >
                   <SelectTrigger id="container-runner">
                     <SelectValue placeholder="Select a container runtime" />
@@ -633,7 +639,7 @@ export function RuntimeTab() {
                 variant="row"
                 value={cpuLimit}
                 onValueChange={setCpuLimit}
-                disabled={isLoading || hasRunningAgents}
+                disabled={isLoading || runtimeSaveBlocked}
               >
                 <SelectTrigger id="cpu-limit">
                   <SelectValue placeholder="Select CPU cores" />
@@ -662,7 +668,7 @@ export function RuntimeTab() {
                 variant="row"
                 value={memoryLimit}
                 onValueChange={setMemoryLimit}
-                disabled={isLoading || hasRunningAgents}
+                disabled={isLoading || runtimeSaveBlocked}
               >
                 <SelectTrigger id="memory-limit">
                   <SelectValue placeholder="Select memory limit" />

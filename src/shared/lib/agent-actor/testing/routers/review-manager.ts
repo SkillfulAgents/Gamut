@@ -57,8 +57,8 @@ export class ReviewManager {
     return this.agents.peek(agentSlug)?.takeDecisionDetail(id) ?? Promise.resolve({})
   }
 
-  resolveMatchingPending(agentSlug: string, scope: string, decision: ReviewDecision): void {
-    this.agents.peek(agentSlug)?.resolveMatching(scope, decision)
+  resolveMatchingPending(agentSlug: string, scope: string, decision: ReviewDecision, decidedBy?: string): void {
+    this.agents.peek(agentSlug)?.resolveMatching(scope, decision, decidedBy)
   }
 
   resolveMatchingPendingByLabel(agentSlug: string, label: ScopeLabel, decision: ReviewDecision): void {
