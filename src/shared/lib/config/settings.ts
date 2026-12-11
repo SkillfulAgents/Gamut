@@ -89,6 +89,7 @@ export interface ApiKeySettings {
   tabtenderUrl?: string
   tabtenderApiKey?: string
   deepgramApiKey?: string
+  tavusApiKey?: string
   openaiApiKey?: string
   nangoSecretKey?: string
   accountProviderUserId?: string

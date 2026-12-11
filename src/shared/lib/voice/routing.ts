@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { STT_PROVIDERS, TTS_PROVIDERS, LIVE_PROVIDERS, VOICE_PROVIDERS, type VoiceProvider } from './provider-types'
+import { STT_PROVIDERS, TTS_PROVIDERS, LIVE_PROVIDERS, type VoiceProvider } from './provider-types'
+import { tavusConnectionSchema } from './tavus-types'
 
 // Connection ids are the existing provider ids. Each has one credential source.
 // Chained is an engine in the app, composing the two selected speech services.
@@ -35,7 +36,13 @@ export type VoiceConnectionSettings = z.infer<typeof voiceConnectionSettingsSche
 
 export const voiceSettingsSchema = z.object({
   routing: voiceRoutingSchema,
-  connections: z.partialRecord(z.enum(VOICE_PROVIDERS), voiceConnectionSettingsSchema),
+  connections: z.object({
+    deepgram: voiceConnectionSettingsSchema,
+    openai: voiceConnectionSettingsSchema,
+    platform: voiceConnectionSettingsSchema,
+    local: voiceConnectionSettingsSchema,
+    tavus: tavusConnectionSchema,
+  } satisfies Record<VoiceProvider, z.ZodType>).partial(),
 }).partial()
 export type VoiceSettings = z.infer<typeof voiceSettingsSchema>
 

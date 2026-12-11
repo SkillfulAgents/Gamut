@@ -1,11 +1,13 @@
 import type { VoiceConversationAdapter, VoiceConversationContext, VoiceConversationEngine, VoiceConversationEvents } from '../contracts/conversation'
 import { ChainedConversationAdapter } from '../conversation/chained'
+import { TavusConversationAdapter } from '../providers/tavus/conversation'
 import { OpenAILiveConversationAdapter } from '../providers/openai/conversation'
 
 type Factory = (context: VoiceConversationContext, events: VoiceConversationEvents) => VoiceConversationAdapter
 
 // Exhaustive by type: every engine the host can report has an adapter here.
 const engines = {
+  tavus: (context, events) => new TavusConversationAdapter(context, events),
   chained: (context, events) => new ChainedConversationAdapter(context, events),
   'openai-live': (context, events) => new OpenAILiveConversationAdapter(context, events),
 } satisfies Record<VoiceConversationEngine, Factory>
