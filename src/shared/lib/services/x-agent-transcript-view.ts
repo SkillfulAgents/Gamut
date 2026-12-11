@@ -12,34 +12,10 @@ import { isSystemMessageText } from '@shared/lib/utils/system-message'
 import { isSyntheticPlaceholderMessage } from '@shared/lib/utils/synthetic-message'
 import { parseSignInMethodRequestMessage } from '@shared/lib/utils/sign-in-method-request'
 import { integrationTimestamp } from '@shared/lib/agent-integrations/message-display-schema'
+import type { TranscriptLineKind, TranscriptMessage } from './x-agent-transcript-schema'
 
 // The CLI's stop marker; the renderer draws it bare, as no one's message.
 const INTERRUPT_PREFIX = '[Request interrupted by user'
-
-/** A user-role line no person wrote; a person's message has no kind. `injected`: text the runtime adds (skill instructions, image notes). */
-export type TranscriptLineKind =
-  | 'tool_result'
-  | 'task_notification'
-  | 'compact_summary'
-  | 'injected'
-  | 'interrupt'
-  | 'system'
-  | 'command_output'
-
-export type TranscriptSender =
-  | { kind: 'person'; id: string; name: string }
-  | { kind: 'agent'; slug: string }
-  | { kind: 'integration'; provider: string }
-
-export type TranscriptMessage = {
-  role: string
-  content: string
-  toolName?: string
-  at?: string
-  kind?: TranscriptLineKind
-  forked?: true
-  sender?: TranscriptSender
-}
 
 /** A view line with its transcript uuid, which senders join on. */
 export type TranscriptViewLine = TranscriptMessage & { id?: string }

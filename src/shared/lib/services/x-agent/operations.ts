@@ -24,7 +24,8 @@ import {
   transferError,
   XAgentAttachmentError,
 } from '@shared/lib/services/x-agent-attachment-service'
-import type { TranscriptMessage, TranscriptView } from '@shared/lib/services/x-agent-transcript-view'
+import type { TranscriptMessage } from '@shared/lib/services/x-agent-transcript-schema'
+import type { TranscriptView } from '@shared/lib/services/x-agent-transcript-view'
 import { transcriptSenders } from '@shared/lib/services/message-author-annotation-service'
 import type { SessionMetadata, SessionOrigin } from '@shared/lib/types/agent'
 import { captureException } from '@shared/lib/error-reporting'
