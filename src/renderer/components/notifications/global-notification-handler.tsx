@@ -673,6 +673,10 @@ export function GlobalNotificationHandler() {
             queryClient.invalidateQueries({ queryKey: ['agents'] })
             break
 
+          case 'agent_budget_changed':
+            if (typeof data.agentSlug === 'string') queryClient.invalidateQueries({ queryKey: ['agent-budget', data.agentSlug] })
+            break
+
           case 'agent_updated':
             queryClient.invalidateQueries({ queryKey: ['agents'] })
             // Member stacks draw other agents' names and faces from their own entry.

@@ -42,6 +42,8 @@ import { stripMarkdownPreview } from '@shared/lib/markdown-preview'
 import type { SubagentCapture } from '@shared/lib/container/subagent-capture'
 import { appendInformationalEntry } from '@shared/lib/services/session-transcript-append'
 import { finalizeAutomationStatus, recordErrorProvider } from '@shared/lib/services/session-service'
+import { recordSessionSpend } from '@shared/lib/services/agent-spend-service'
+import { loadSessionUsageTotals } from '@shared/lib/services/usage-service'
 import {
   recordProvisionalSessionActivity,
   recordSessionActivity,
@@ -464,6 +466,8 @@ export class LiveSession {
    */
   markActive(options: { keepOpenRequests?: boolean } = {}): void {
     const wasActive = this.isActive
+    // A new turn, or one after a foreground result while background work kept the session active.
+    if (!wasActive || this.foregroundTurnEnded) this.recordSpend()
     this.activityGeneration += 1
     this.isActive = true
     this.quietTurn = false
@@ -1434,6 +1438,7 @@ export class LiveSession {
   private announceTurn(): void {
     this.quietTurn = false
     this.isActive = true
+    this.recordSpend()
     this.response.newTurn()
     this.response.beginStreamedText()
     this.settleTurnBoundaryRequests('started')
@@ -1445,6 +1450,7 @@ export class LiveSession {
 
   private resultFrame(content: FrameContent): void {
     this.resultGeneration += 1
+    if (!content.parent_tool_use_id && content.subtype !== 'resume') this.recordSpend()
     // Classification catches both error shapes: the legacy error subtypes
     // and a success subtype with is_error (terminal_reason api_error, …).
     const classification = classifyResult(content)
@@ -1615,6 +1621,13 @@ export class LiveSession {
   }
 
   private contextWrite: Promise<void> = Promise.resolve()
+  /** At a turn's start and end: the spend ledger charges what the session's cost rose by in between. */
+  private recordSpend(): void {
+    const { store, sessionId } = this.ctx
+    background(recordSessionSpend(store, sessionId, () => loadSessionUsageTotals({ files: store.files, transcript: transcriptPath(store, sessionId) })).catch((error) => {
+      console.error('[LiveSession] Failed to record spend:', error)
+    }), { name: 'live-session.record-spend' })
+  }
 
   /**
    * The container measured the context: the CLI's own count, against the
