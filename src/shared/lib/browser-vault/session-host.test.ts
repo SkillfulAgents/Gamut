@@ -54,7 +54,7 @@ vi.mock('./session-service', () => ({
   markSessionHeld: vi.fn(),
   readAccountSession: vi.fn(),
 }))
-vi.mock('./vault-service', () => ({ recordAccountUse: vi.fn() }))
+vi.mock('./vault-service', () => ({ recordAccountUse: vi.fn(), isAccountGranted: vi.fn() }))
 
 const sessions = await import('./session-service')
 const vault = await import('./vault-service')
@@ -102,6 +102,7 @@ beforeEach(() => {
   vi.mocked(sessions.heldSessionVersion).mockReset()
   vi.mocked(sessions.markSessionHeld).mockReset()
   vi.mocked(vault.recordAccountUse).mockReset()
+  vi.mocked(vault.isAccountGranted).mockReset().mockResolvedValue(true)
 })
 
 afterEach(() => {
@@ -350,6 +351,15 @@ describe('the sign-in watch', () => {
     await watchAfterHandOver({ agentSlug: 'agent-a', sessionId: 's-2', viewer: null, site: 'github.com' })
     await advance(0)
     expect(captureCalls()).toEqual([])
+  })
+
+  it('saves nothing to an account no longer granted to the agent, when its watch was not stopped', async () => {
+    await step(ACCOUNT, 'signed-out')
+    vi.mocked(vault.isAccountGranted).mockResolvedValue(false)
+    container.states = ['signed-in']
+    await advance(2_000 + 15_000)
+    expect(saved).toEqual([])
+    expect(vault.isAccountGranted).toHaveBeenCalledWith('agent-a', 'acc-1')
   })
 
   it('stops for an account deleted or forgotten, or revoked from one agent', async () => {

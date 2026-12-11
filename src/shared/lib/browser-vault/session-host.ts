@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { agents } from '@shared/lib/agent-actor'
-import { appState, defineNamespace, reduceRecord } from '@shared/lib/app-state'
+import { appState, defineNamespace, reduceRecord, type RecordChange } from '@shared/lib/app-state'
 import { Task, taskManager, type TaskContext, type TaskResult } from '@shared/lib/background-work'
 import { getSettings } from '@shared/lib/config/settings'
 import { rememberSignInIdentity } from './held-values'
 import { heldSessionVersion, markSessionHeld, readAccountSession, saveAccountSession } from './session-service'
 import { registrableDomain, usernameKey } from './site'
 import { BROWSER_TYPES, sessionBundleSchema, type BrowserType } from './vault-schemas'
-import { recordAccountUse, type VaultAccount } from './vault-service'
+import { isAccountGranted, recordAccountUse, type VaultAccount } from './vault-service'
 
 /**
  * The host's side of saved sessions (the container's browser-session.ts
@@ -279,24 +279,31 @@ export async function sessionBaseline(input: { agentSlug: string; sessionId: str
   }
 }
 
-/** Watch the sign-in from its first look, in place of a watch on the same session and site. `remember`: it is the session's last sign-in step. */
-async function startWatch(agentSlug: string, signIn: SignIn, firstLookMs: number, remember: boolean): Promise<void> {
-  const id = randomUUID()
+/** The sign-ins with a watch `id` on the sign-in, in place of a watch on the same session and site. `remember`: it is the session's last sign-in step. */
+function withWatch(current: SignIns, signIn: SignIn, id: string, remember: boolean): SignIns {
+  const now = Date.now()
   const { sessionId, scope } = signIn
-  await changeSignIns(agentSlug, (current) => {
-    const now = Date.now()
-    const watch: Watch = { ...signIn, id, until: now + WATCH_MS, savedAt: null, lastLook: { hash: signIn.hash, changed: false } }
-    return {
-      watches: [...current.watches.filter((other) => other.sessionId !== sessionId || other.scope.site !== scope.site), watch],
-      last: remember
-        ? [...current.last.filter((other) => other.sessionId !== sessionId && now - other.at <= SIGN_IN_MEMORY_MS), { ...signIn, at: now }]
-        : current.last,
-    }
-  })
-  await taskManager().at(Date.now() + firstLookMs, `${SESSION_WATCH_TASK}:${agentSlug}:${sessionId}:${scope.site}`, {
+  const watch: Watch = { ...signIn, id, until: now + WATCH_MS, savedAt: null, lastLook: { hash: signIn.hash, changed: false } }
+  return {
+    watches: [...current.watches.filter((other) => other.sessionId !== sessionId || other.scope.site !== scope.site), watch],
+    last: remember
+      ? [...current.last.filter((other) => other.sessionId !== sessionId && now - other.at <= SIGN_IN_MEMORY_MS), { ...signIn, at: now }]
+      : current.last,
+  }
+}
+
+function scheduleLook(agentSlug: string, signIn: SignIn, id: string, firstLookMs: number): Promise<void> {
+  return taskManager().at(Date.now() + firstLookMs, `${SESSION_WATCH_TASK}:${agentSlug}:${signIn.sessionId}:${signIn.scope.site}`, {
     taskType: SESSION_WATCH_TASK,
     payload: { agentSlug, id },
   })
+}
+
+/** Watch the sign-in from its first look, in place of a watch on the same session and site. `remember`: it is the session's last sign-in step. */
+async function startWatch(agentSlug: string, signIn: SignIn, firstLookMs: number, remember: boolean): Promise<void> {
+  const id = randomUUID()
+  await changeSignIns(agentSlug, (current) => withWatch(current, signIn, id, remember))
+  await scheduleLook(agentSlug, signIn, id, firstLookMs)
 }
 
 /**
@@ -433,6 +440,8 @@ async function captureOnce(agentSlug: string, watch: Watch): Promise<boolean> {
   const now = Date.now()
   // Still changing: a later look saves it (once it holds still, or a minute on), and the last one in any case.
   if (churning && now < watch.until && watch.savedAt !== null && now - watch.savedAt < SAVE_EVERY_MS) return true
+  // Revoked, forgotten or deleted while the watch ran, and its stop failed: the account is no longer the agent's to save to.
+  if (!await isAccountGranted(agentSlug, watch.account.id)) return false
   await saveAccountSession({ agentSlug, account: watch.account, browserType: watch.browserType, bundle: result.bundle })
   return noteLook(agentSlug, watch.id, { lastLook, hash: result.hash, savedAt: now })
 }
@@ -449,18 +458,25 @@ async function captureOnce(agentSlug: string, watch: Watch): Promise<boolean> {
  */
 export async function watchAfterHandOver(input: { agentSlug: string; sessionId: string; viewer: string | null; site: string | null }): Promise<void> {
   const { agentSlug, sessionId } = input
-  const current = (await appState().get(signIns.key(agentSlug)))?.value
-  const last = current?.last.find((signIn) => signIn.sessionId === sessionId)
-  const ofSession: SignIn[] = [...(current?.watches.filter((watch) => watch.sessionId === sessionId) ?? []), ...(last ? [last] : [])]
-  if (ofSession.some((signIn) => (signIn.account.ownerId ?? null) !== (input.viewer ?? null))) {
-    await endSignIns(agentSlug, (signIn) => signIn.sessionId === sessionId)
-    return
-  }
-  if (!last || Date.now() - last.at > SIGN_IN_MEMORY_MS) return
-  // Elsewhere (a CAPTCHA on another site), it finished nothing of the sign-in: a watch still running goes on.
-  if (!input.site || registrableDomain(input.site) !== registrableDomain(last.scope.site)) return
-  const { account, browserType, generation, scope, hash } = last
-  await startWatch(agentSlug, { sessionId, account, browserType, generation, scope, hash }, 0, false)
+  const id = randomUUID()
+  // One change of the record: a step or a stop that lands meanwhile makes it decide again from what it left.
+  const watched = await reduceRecord(signIns.key(agentSlug), (stored): RecordChange<SignIns, SignIn | null> => {
+    const current = stored ?? { watches: [], last: [] }
+    const last = current.last.find((signIn) => signIn.sessionId === sessionId)
+    const ofSession: SignIn[] = [...current.watches.filter((watch) => watch.sessionId === sessionId), ...(last ? [last] : [])]
+    if (ofSession.some((signIn) => (signIn.account.ownerId ?? null) !== (input.viewer ?? null))) {
+      const watches = current.watches.filter((watch) => watch.sessionId !== sessionId)
+      const lastOfOthers = current.last.filter((signIn) => signIn.sessionId !== sessionId)
+      return { result: null, value: watches.length > 0 || lastOfOthers.length > 0 ? { watches, last: lastOfOthers } : null }
+    }
+    if (!last || Date.now() - last.at > SIGN_IN_MEMORY_MS) return { result: null }
+    // Elsewhere (a CAPTCHA on another site), it finished nothing of the sign-in: a watch still running goes on.
+    if (!input.site || registrableDomain(input.site) !== registrableDomain(last.scope.site)) return { result: null }
+    const { account, browserType, generation, scope, hash } = last
+    const signIn: SignIn = { sessionId, account, browserType, generation, scope, hash }
+    return { result: signIn, value: withWatch(current, signIn, id, false) }
+  })
+  if (watched) await scheduleLook(agentSlug, watched, id, 0)
 }
 
 /** Stop saving the account's sessions from these agents' browsers: deleted, forgotten, or revoked. */

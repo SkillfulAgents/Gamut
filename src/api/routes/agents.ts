@@ -4937,11 +4937,12 @@ agents.post('/:id/sessions/:sessionId/complete-login', AgentUser(), zValidator('
       return c.json({ error: 'Failed to answer the sign-in request' }, 500)
     }
 
-    await actor.inputs.complete(sessionId, body.toolUseId, body.action === 'manual' ? 'answered' : 'declined')
-    claimed = null
     // The user had the browser while the card was open (session-host): signed
     // in by hand, it is as a hand-over done there; declined, done nowhere.
+    // Before the request closes, so a failure leaves it open to try again.
     await watchAfterHandOver({ agentSlug, sessionId, viewer: getViewerUserId(c), site: body.action === 'manual' ? site : null })
+    await actor.inputs.complete(sessionId, body.toolUseId, body.action === 'manual' ? 'answered' : 'declined')
+    claimed = null
     if (body.action === 'decline') {
       // As with a browser hand-off: stop the turn so the user can talk to the agent.
       await actor.messages.stop(sessionId, { scope: 'turn' })
@@ -5003,8 +5004,8 @@ agents.post('/:id/sessions/:sessionId/complete-browser-input', AgentUser(), asyn
       }
 
       const sessionId = c.req.param('sessionId')
-      await getResolvedAgent(c).inputs.complete(sessionId, toolUseId, 'declined')
       await watchAfterHandOver({ agentSlug, sessionId, viewer: getViewerUserId(c), site: null })
+      await getResolvedAgent(c).inputs.complete(sessionId, toolUseId, 'declined')
 
       // Stop the turn so the user can chat directly with the agent.
       // Background tasks are not the user's target here, so they stay.
@@ -5036,10 +5037,10 @@ agents.post('/:id/sessions/:sessionId/complete-browser-input', AgentUser(), asyn
       return c.json({ error: 'Failed to complete browser input request' }, 500)
     }
 
-    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
     // A step the user did by hand may have finished a sign-in (a passkey, a phone prompt): on the page it was asked on.
     const handedOver = claim.request.kind === 'browser_input' ? claim.request.payload.browserContext?.url : undefined
     await watchAfterHandOver({ agentSlug, sessionId: c.req.param('sessionId'), viewer: getViewerUserId(c), site: handedOver ? siteOfOrigin(handedOver) : null })
+    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
     return c.json({ success: true })
   } catch (error) {
     console.error('Failed to complete browser input:', error)
