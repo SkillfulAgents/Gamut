@@ -195,7 +195,7 @@ test('the header shows who has the session open now, and moves them to took part
     const outsider = await browser.newContext({ baseURL })
     try {
       expect((await outsider.request.post('/api/auth/sign-up/email', { data: { name: 'Otto Outsider', email: `presence-outsider-${Date.now()}@example.test`, password: 'CollaborationTesting123!' } })).ok()).toBeTruthy()
-      const report = await outsider.request.post(`${endpoint}/presence`, { data: { state: 'here', tabId: 'outsider-tab-0001', place: { kind: 'session', sessionId: sessionUrl.split('/').pop() } } })
+      const report = await outsider.request.post('/api/presence', { data: { state: 'here', tabId: 'outsider-tab-0001', location: { kind: 'session', agentSlug: slug, sessionId: sessionUrl.split('/').pop() } } })
       expect(report.status()).toBe(403)
       const read = await (await outsider.request.post('/api/agents/presence/batch', { data: { agentSlugs: [slug] } })).json() as Record<string, { status: number }>
       expect(read[slug]).toEqual({ status: 403 })
