@@ -47,12 +47,16 @@ import { InMemoryFileOps } from '@shared/lib/agent-actor/testing/in-memory-file-
 import { createInMemoryConfigOps } from '@shared/lib/agent-actor/testing/in-memory-config-ops'
 import { backgroundSettled } from '@shared/lib/background'
 import router from './agent-integrations'
+import { agents } from '@shared/lib/agent-actor'
 import { captureException } from '@shared/lib/error-reporting'
 import { createAgentIntegration, getAgentIntegration } from '@shared/lib/services/agent-integration-service'
 import { createAgentIntegrationSession, listAgentIntegrationSessions } from '@shared/lib/services/agent-integration-session-service'
 import { getLinearConfig, updateLinearConfig } from '@shared/lib/task-manager-integrations/linear/store'
 
 const app = new Hono().route('/api/agent-integrations', router)
+function stubLive(activeSessionIds: string[] = [], awaitingSessionIds: string[] = []) {
+  return vi.spyOn(agents, 'require').mockResolvedValue({ live: async () => ({ activeSessionIds, awaitingSessionIds }) } as never)
+}
 let id: string
 let files: InMemoryFileOps
 beforeEach(async () => {
@@ -170,12 +174,26 @@ describe('shared integration API', () => {
     await testDb.run(sql`UPDATE chat_integration_sessions SET provider_data = ${JSON.stringify({
       reference: { serviceUrl: 'https://service.test' }, cards: { pending: { path: '/private-file' } },
     })} WHERE id = ${rowId}`)
+    stubLive()
     auth.role = 'viewer'
     const res = await app.request(`/api/agent-integrations/${id}/sessions`)
     expect(res.status).toBe(200)
     const [row] = await res.json()
     expect(row).toMatchObject({ id: rowId, externalChatId: 'chat', sessionId: 'test-session' })
     expect(row).not.toHaveProperty('providerData')
+  })
+  it('marks each session working or awaiting input from the agent\'s live state', async () => {
+    await createAgentIntegrationSession({ integrationId: id, externalChatId: 'a', sessionId: 'working' })
+    await createAgentIntegrationSession({ integrationId: id, externalChatId: 'b', sessionId: 'awaiting' })
+    await createAgentIntegrationSession({ integrationId: id, externalChatId: 'c', sessionId: 'idle' })
+    const require = stubLive(['working', 'awaiting', 'unrelated'], ['awaiting'])
+    auth.role = 'viewer'
+    const rows: { sessionId: string; isActive: boolean; isAwaitingInput: boolean }[] =
+      await (await app.request(`/api/agent-integrations/${id}/sessions`)).json()
+    expect(Object.fromEntries(rows.map((r) => [r.sessionId, [r.isActive, r.isAwaitingInput]]))).toEqual({
+      working: [true, false], awaiting: [true, true], idle: [false, false],
+    })
+    expect(require).toHaveBeenCalledWith('agent')
   })
   it('lists all providers and serves a credential-free common detail contract', async () => {
     await createAgentIntegration({ agentSlug: 'agent', provider: 'telegram', config: { botToken: 'telegram-secret' } })
