@@ -56,7 +56,7 @@ test.describe('voice mode', () => {
     let listen!: WebSocketRoute
     await page.routeWebSocket(/api\.openai\.com\/v1\/realtime/, ws => {
       ws.onMessage(message => {
-        if (!listen && JSON.parse(String(message)).type === 'session.update') listen = ws
+        if (!listen && String(message).includes('"session.update"')) listen = ws
       })
     })
     await appPage.goto()
