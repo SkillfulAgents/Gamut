@@ -37,7 +37,7 @@ import { nearStorage } from '../lib/object-location'
 import { isOlder, reachCurrentCode, restartIfOlder, type VersionMetadata } from '../lib/object-version'
 import { Task, TaskManager, type PeriodicOptions, type RetryPolicy, type TaskContext, type TaskSpec } from '@shared/lib/background-work'
 import { captureException } from '@shared/lib/error-reporting'
-import type { HostToolRequest, HostToolResult, LoginDecision, LoginRequestCall } from '@shared/lib/agent-actor/host-port'
+import type { HostToolRequest, HostToolResult } from '@shared/lib/agent-actor/host-port'
 
 /** The name of the org's one task manager object. */
 const OBJECT_NAME = 'org'
@@ -112,11 +112,6 @@ const LIVE_CONNECTION_ROUTES = [
   // receive webhooks are offered only while the relay is available.
   /^\/api\/x-agent\/connections(\/|$)/,
   /^\/api\/x-agent\/(chat|meetings)(\/|$)/,
-  // A sign-in the user makes from a login card: its session is then watched for minutes, on
-  // timers that a request's isolate does not keep after the answer. And what ends a watch: a
-  // sign-in or hand-over the user finished or declined, and an admin's fill. The check that
-  // nothing is saved to another person's account reads the watches, so it runs where they are.
-  /^\/api\/agents\/[^/]+\/sessions\/[^/]+\/(fill-login|login-via|complete-login|complete-browser-input|autofill-browser-credential|fill-login-credential)$/,
   // An agent's proxy rule request waits in memory for its review card, so the calls that make it,
   // wait for it and cancel it must reach one copy.
   /^\/api\/x-agent\/rules(\/|$)/,
@@ -131,8 +126,6 @@ const LIVE_CONNECTION_ROUTES = [
 const LIVE_CONNECTION_DELETES = [
   // Deleting an agent pauses its integrations and cancels its webhook triggers before it removes their rows.
   /^\/api\/agents\/[^/]+$/,
-  // Deleting a saved account, forgetting its sessions or revoking it from an agent ends the watches that save to it.
-  /^\/api\/browser-accounts\/[^/]+(\/sessions|\/agents\/[^/]+)?$/,
 ]
 
 export function needsLiveConnections(pathname: string, method: string): boolean {
@@ -176,20 +169,6 @@ export async function runHostToolInTaskManager(env: Pick<Env, 'TASK_MANAGER' | '
   if (own) return own.runHostTool(request)
   await reachCurrentCode(env.TASK_MANAGER, OBJECT_NAME, env.VERSION?.timestamp)
   return env.TASK_MANAGER.getByName(OBJECT_NAME).runHostTool(request)
-}
-
-/**
- * Decides an agent's request_login call in the task manager object. A sign-in the vault fills is
- * then watched for minutes, and the watches are kept in the memory of the place that started them.
- * The user's own sign-ins start theirs there (needsLiveConnections), and so do the requests that
- * end one: started in the agent's object, a watch would be one that none of them could see. A
- * failure rejects; the session then leaves the sign-in to the user.
- */
-export async function decideLoginRequestInTaskManager(env: Pick<Env, 'TASK_MANAGER' | 'VERSION'>, request: LoginRequestCall): Promise<LoginDecision> {
-  const own = servingTaskManager()
-  if (own) return own.decideLoginRequest(request)
-  await reachCurrentCode(env.TASK_MANAGER, OBJECT_NAME, env.VERSION?.timestamp)
-  return env.TASK_MANAGER.getByName(OBJECT_NAME).decideLoginRequest(request)
 }
 
 /**
@@ -367,12 +346,6 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
   async runHostTool(request: HostToolRequest): Promise<HostToolResult> {
     await this.start()
     return serving.run(this, async () => (await import('@shared/lib/host/tools')).runHostTool(request))
-  }
-
-  /** An agent's request_login call (decideLoginRequestInTaskManager): the sign-in it fills is watched from here. */
-  async decideLoginRequest(request: LoginRequestCall): Promise<LoginDecision> {
-    await this.start()
-    return serving.run(this, async () => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request))
   }
 
   /** An API request that needs the services running here (serveInTaskManager). */
