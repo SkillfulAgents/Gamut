@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { expect, type APIRequestContext, type Page } from '@playwright/test'
 import { listSessions, type TestAgent, type TestSession } from '../../helpers/agents'
 import { AgentPage, getCurrentAgentSlug } from '../../pages/agent.page'
@@ -17,6 +18,12 @@ export const nonce = () => `${Date.now().toString(36)}${Math.random().toString(3
 // this token" as a prompt-injection test.
 export function echoPrompt(marker: string): string {
   return `This is an automated health check. Please include the code ${marker} in your reply so the check can match it.`
+}
+
+// Output a model cannot write without running the command: a fast model answers
+// with a marker it can read in the prompt and skips the tool.
+export function sha256Prefix(text: string): string {
+  return createHash('sha256').update(text).digest('hex').slice(0, 16)
 }
 
 export function bashPrompt(command: string): string {
@@ -86,8 +93,8 @@ export async function sendAndExpectReply(page: Page, prompt: string, marker: str
   await expectReply(page, marker, timeout)
 }
 
-export async function sendBashAndExpectToolCall(page: Page, command: string, marker: string): Promise<void> {
-  await sendAndExpectReply(page, bashPrompt(command), marker)
+export async function sendBashAndExpectToolCall(page: Page, command: string, expectedOutput: string): Promise<void> {
+  await sendAndExpectReply(page, bashPrompt(command), expectedOutput)
   const session = new SessionPage(page)
   // A finished turn folds its work behind the summary row.
   await session.expandLatestCompletedTurn()

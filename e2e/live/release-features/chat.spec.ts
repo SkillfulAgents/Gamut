@@ -15,6 +15,7 @@ import {
   readWorkspaceFile,
   sendAndExpectReply,
   sendBashAndExpectToolCall,
+  sha256Prefix,
   sendWhileBusy,
 } from './helpers'
 
@@ -48,11 +49,11 @@ test.describe('release features: chat', () => {
 
     await test.step('a follow-up turn runs Bash in the workspace', async () => {
       const marker = `bash-${nonce()}`
-      await sendBashAndExpectToolCall(page, `echo ${marker} > .release-probe && cat .release-probe && rm .release-probe`, marker)
+      await sendBashAndExpectToolCall(page, `printf '%s' ${marker} | sha256sum | cut -c1-16`, sha256Prefix(marker))
     })
 
     await test.step('a file the agent writes is readable through the files API', async () => {
-      await sendBashAndExpectToolCall(page, `printf '%s' ${persistMarker} > ${persistFile} && cat ${persistFile}`, persistMarker)
+      await sendBashAndExpectToolCall(page, `printf '%s' ${persistMarker} > ${persistFile} && sha256sum ${persistFile} | cut -c1-16`, sha256Prefix(persistMarker))
       await expect
         .poll(() => readWorkspaceFile(page.request, created.slug, persistFile), { timeout: 30_000 })
         .toBe(persistMarker)
