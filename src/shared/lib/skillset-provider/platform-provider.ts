@@ -1,7 +1,5 @@
 import path from 'path'
 import fs from 'fs'
-import { Readable } from 'stream'
-import { pipeline } from 'stream/promises'
 import { execFileSync } from 'child_process'
 import * as tar from 'tar'
 import { getPlatformProxyBaseUrl } from '@shared/lib/platform-auth/config'
@@ -229,29 +227,24 @@ export class PlatformSkillsetProvider extends BaseSkillsetProvider {
           `Failed to download platform skillset: ${response.status} ${response.statusText}`,
         )
       }
-      return Buffer.from(await response.arrayBuffer())
+      return response.arrayBuffer()
     }, 3, 1000)
 
     await ensureDirectory(cacheDir)
 
-    // tar.x with strict + filter rejects entries containing `..` and absolute
-    // paths so an attacker-controlled archive can't escape cacheDir.
-    await pipeline(
-      Readable.from(archiveBuffer),
-      tar.x({
-        cwd: cacheDir,
-        strict: true,
-        filter: (entryPath) => {
-          if (!entryPath) return false
-          if (entryPath.includes('..')) return false
-          if (path.isAbsolute(entryPath)) return false
-          // Strip macOS resource-fork noise if it ever shows up upstream;
-          // matches the public-provider behavior for symmetry.
-          if (entryPath.startsWith('__MACOSX/')) return false
-          return true
-        },
-      }),
-    )
+    await tar.extract({
+      input: archiveBuffer,
+      cwd: cacheDir,
+      strict: true,
+      filter: (entryPath) => {
+        if (!entryPath) return false
+        if (entryPath.includes('..')) return false
+        if (path.isAbsolute(entryPath)) return false
+        // Strip macOS resource-fork noise if it ever shows up upstream.
+        if (entryPath.startsWith('__MACOSX/')) return false
+        return true
+      },
+    })
 
     await fs.promises.writeFile(
       path.join(cacheDir, '.skillset-cache-meta.json'),

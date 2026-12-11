@@ -59,7 +59,7 @@ beforeEach(async () => {
       await fs.mkdir(path.dirname(target), { recursive: true })
       await fs.writeFile(target, bytes, { mode: parseInt(modes.get(name) ?? '100644', 8) })
     }
-    return new Response(new Uint8Array(await tar.c({ cwd: fixture, gzip: true }, ['team-project-abcdef']).concat()))
+    return new Response(tar.create({ cwd: fixture, gzip: true }, ['team-project-abcdef']))
   })
 })
 afterEach(async () => {
@@ -92,6 +92,7 @@ it('copies the selected folder byte-exactly', async () => {
   for (const name of ['binary', 'nested/json']) expect(await read(name)).toEqual(remote[`selected/${name}`])
   expect((await fs.readdir(copy())).sort()).toEqual(['binary', 'nested'])
   expect(client.githubTarball).toHaveBeenCalledExactlyOnceWith(row.config, head)
+  expect(client.githubBlob).not.toHaveBeenCalled()
 })
 
 it('names both first-copy clashes, clears on a clean snapshot, and keeps serving through a pull clash', async () => {
@@ -466,6 +467,25 @@ it('pulls a small change file by file, and many files or large ones from the arc
   await sync.run()
   expect(client.githubTarball).toHaveBeenLastCalledWith(config, head)
   expect(await read('big')).toEqual(remote.big)
+})
+
+it('keeps the last copy when the archive download is interrupted and retries the same head', async () => {
+  const { sync, read, state } = await setup()
+  const previous = head
+  teammate({ 'notes.txt': 'updated' })
+  client.githubTarball.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(Uint8Array.of(0x1f, 0x8b)) },
+    pull(controller) { controller.error(new Error('download interrupted')) },
+  })))
+
+  await sync.run()
+  expect(await read()).toEqual(Buffer.from('kept'))
+  expect((await state()).base).toBe(previous)
+  await expect(fs.stat(path.join(sync.folder, 'pull'))).rejects.toMatchObject({ code: 'ENOENT' })
+
+  await sync.run()
+  expect(await read()).toEqual(Buffer.from('updated'))
+  expect((await state()).base).toBe(head)
 })
 
 it('lets every blob fetch of a failed pull end before the next pull stages', async () => {
