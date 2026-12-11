@@ -20,6 +20,7 @@ import type { IntegrationRelayHost, IntegrationTransport } from './transport'
 import { type AgentReference, agents, type AgentOperations, type SessionEvent } from '@shared/lib/agent-actor'
 import { answeredWayLabel, pickLoginWay } from '@shared/lib/browser-vault/login-host'
 import { deliveryFailure } from '@shared/lib/agent-actor/delivery-errors'
+import type { CreateSessionOptions, MessageOrigin } from '@shared/lib/container/types'
 import {
   listStartupIntegrations,
   getIntegration,
@@ -44,9 +45,9 @@ import { recordIntegrationMessage } from '@shared/lib/services/agent-integration
 import type { IntegrationMessageDisplay, IntegrationMessagePresentation } from './message-display-schema'
 import { sentMessageDisplay } from './sent-message-display'
 import { buildOutboundChatNotice } from '@shared/lib/utils/outbound-chat-message'
-import type { CreateSessionOptions } from '@shared/lib/container/types'
 import { continuationPrompt } from './continuation-prompt'
 import { answerSetupRequests } from './setup-request'
+import { setupProviderSchema } from './finished-setup-schema'
 // ── Sentry helpers ─────────────────────────────────────────────────────
 
 const COMPONENT = 'agent-integration'
@@ -62,6 +63,13 @@ function reportError(
     extra,
     level,
   })
+}
+
+/** Who sent an integration's message and where, as its session's context holds it. */
+export function integrationContext(integration: AgentIntegrationRecord, input: PreparedIntegrationInput): MessageOrigin {
+  const name = input.display?.request?.author?.name
+  const provider = setupProviderSchema.safeParse(integration.provider)
+  return { sender: { type: 'human', ...(name ? { name } : {}) }, ...(provider.success ? { channel: provider.data } : {}) }
 }
 
 function breadcrumb(message: string, data?: Record<string, unknown>): void {
@@ -680,6 +688,7 @@ export class AgentIntegrationManager implements Service {
     const actor = await agents.require(integration.agentSlug)
     const uuid = crypto.randomUUID()
     const content = buildOutboundChatNotice(receipt.message, receipt.context)
+    const messageOrigin: MessageOrigin = { sender: { type: 'agent', id: integration.agentSlug } }
     const recordCard = async (sessionId: string) => {
       try {
         const display = await sentMessageDisplay(integration, {
@@ -695,7 +704,7 @@ export class AgentIntegrationManager implements Service {
       if (!await this.receiptInstallation(sentBy, externalId, receipt.replyTarget) || this.clearedSessionRows.has(existing.id)) return
       await recordCard(existing.sessionId)
       try {
-        await actor.messages.deliver({ sessionId: existing.sessionId, uuid, content, options: { shouldQuery: false } })
+        await actor.messages.deliver({ sessionId: existing.sessionId, uuid, content, options: { shouldQuery: false }, context: messageOrigin })
       } catch (error) {
         if (deliveryFailure(error)?.accepted !== false) throw error
         await actor.messages.appendAssistant(existing.sessionId, content, uuid)
@@ -717,6 +726,7 @@ export class AgentIntegrationManager implements Service {
         initialMessage: content,
         initialMessageUuid: uuid,
         initialShouldQuery: false,
+        messageContext: { ...messageOrigin, session_trigger: 'integration' },
       }).catch((error: unknown) => {
         // Older containers can refuse creation, and newer ones can confirm
         // they discarded an incomplete transcript. An uncertain receipt
@@ -1581,6 +1591,7 @@ export class AgentIntegrationManager implements Service {
         content: input.text,
         uuid: attempt.id,
         ...(display ? { echo: { content: input.text, integration: display } } : {}),
+        context: integrationContext(integration, input),
       }), check)
     }
     try { await send(sessionId) }
@@ -1648,6 +1659,7 @@ export class AgentIntegrationManager implements Service {
       ...options,
       initialMessage: input.text,
       initialMessageUuid: attempt.id,
+      messageContext: { ...integrationContext(integration, input), session_trigger: 'integration' },
     }), check)
 
     // Retain the returned ID before any fallible registration/stream work, so
