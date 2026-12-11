@@ -146,7 +146,7 @@ export async function sendWhileBusy(page: Page, slug: string, sessionId: string)
   const session = new SessionPage(page)
   const first = `busy-a-${nonce()}`
   const second = `busy-b-${nonce()}`
-  await session.sendMessage(`Count from 1 to 30, one number per line, then on the last line write exactly: ${first}`)
+  await session.sendMessage(`Count from 1 to 200, one number per line, then on the last line write exactly: ${first}`)
   await expect(session.getStopButton()).toBeVisible({ timeout: 60_000 })
 
   const response = await page.request.post(`/api/agents/${slug}/sessions/${sessionId}/messages`, {
