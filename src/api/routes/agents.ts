@@ -20,7 +20,7 @@ import { getUserSummaries, toUserSender, userExists, type UserSenderSource } fro
 import { searchInviteCandidates } from '@shared/lib/team-directory/invite-candidates'
 import { DirectoryInviteError, inviteDirectoryPerson, notifyInvitedUser } from '@shared/lib/team-directory/invited-users'
 import { directoryRefSchema } from '@shared/lib/team-directory/candidate-schema'
-import { getSessionParticipants, getSessionRoster } from '@shared/lib/services/session-participants-service'
+import { getSessionRosters } from '@shared/lib/services/session-participants-service'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
@@ -2188,13 +2188,13 @@ agents.get('/:id/sessions', AgentRead(), async (c) => {
     ])
     const sessionList = withTotal && resultLimit !== undefined ? listedSessions.slice(0, resultLimit) : listedSessions
     const wakesBySession = new Map(pendingWakes.map((w) => [w.resumeSessionId!, w]))
-    const [live, participants] = await Promise.all([
+    const [live, rosters] = await Promise.all([
       actor.live(),
-      isAuthMode() ? sessionParticipantsBestEffort(slug, sessionList.map((s) => s.id)) : undefined,
+      isAuthMode() ? sessionRostersBestEffort(slug, sessionList.map((s) => s.id)) : undefined,
     ])
     const sessionsWithStatus = withSessionStatus(sessionList, live).map((session) => {
       const wake = wakesBySession.get(session.id)
-      const people = participants?.get(session.id)
+      const people = rosters?.get(session.id)?.people
       return {
         ...session,
         hasUnreadNotifications:
@@ -2467,22 +2467,13 @@ async function attachProviderErrorPresentations(transformed: TransformedItem[], 
 }
 
 /** Rows authored by a person; an integration's rows carry its card instead (see annotateIntegrationMessages). */
-// The faces on a session row are decoration: a lookup failure leaves the list without them.
-async function sessionParticipantsBestEffort(agentSlug: string, sessionIds: string[]) {
+// Who took part is decoration on a session row and in the session header: a
+// lookup failure leaves the list, or the session, without it.
+async function sessionRostersBestEffort(agentSlug: string, sessionIds: string[]) {
   try {
-    return await getSessionParticipants(agentSlug, sessionIds)
+    return await getSessionRosters(agentSlug, sessionIds)
   } catch (error) {
-    captureException(error, { tags: { component: 'agents', operation: 'session-participants' }, level: 'warning' })
-    return undefined
-  }
-}
-
-// The session header's row of who took part is decoration too: the session opens without it.
-async function sessionRosterBestEffort(agentSlug: string, sessionId: string) {
-  try {
-    return await getSessionRoster(agentSlug, sessionId)
-  } catch (error) {
-    captureException(error, { tags: { component: 'agents', operation: 'session-roster' }, level: 'warning' })
+    captureException(error, { tags: { component: 'agents', operation: 'session-rosters' }, level: 'warning' })
     return undefined
   }
 }
@@ -3042,7 +3033,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       }
     }
     // None of these reads needs another's answer, so none waits for another.
-    const [live, effective, pendingWake, invokingAgent, forkSource, roster] = await Promise.all([
+    const [live, effective, pendingWake, invokingAgent, forkSource, rosters] = await Promise.all([
       actor.sessions.live(sessionId),
       displayDefaults(),
       getPendingWakeForSession(agentSlug, sessionId),
@@ -3050,7 +3041,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       metadata?.invokedByAgentSlug ? getAgentRecord(metadata.invokedByAgentSlug) : null,
       metadata?.forkedFromSessionId ? actor.sessions.metadata(metadata.forkedFromSessionId) : null,
       // Authors are recorded in auth mode only.
-      isAuthMode() ? sessionRosterBestEffort(agentSlug, sessionId) : undefined,
+      isAuthMode() ? sessionRostersBestEffort(agentSlug, [sessionId]) : undefined,
     ])
 
     return c.json({
@@ -3083,7 +3074,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       speed: metadata?.speed,
       model: effective?.model ?? metadata?.model,
       llmProviderId: effective?.llmProviderId ?? metadata?.llmProviderId,
-      ...(roster ? { participants: roster.people, agentParticipants: roster.agents } : {}),
+      ...(rosters ? { participants: rosters.get(sessionId)?.people ?? [], agentParticipants: rosters.get(sessionId)?.agents ?? [] } : {}),
       ...(pendingWake
         ? {
             pendingWakeAt: pendingWake.nextExecutionAt.toISOString(),

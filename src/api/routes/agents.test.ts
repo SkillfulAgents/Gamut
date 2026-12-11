@@ -684,11 +684,9 @@ vi.mock('@shared/lib/services/webhook-trigger-service', () => ({
   listCancelledWebhookTriggers: vi.fn(() => Promise.resolve([])),
 }))
 
-const mockGetSessionParticipants = vi.hoisted(() => vi.fn(async (_agentSlug: string, _sessionIds: string[]) => new Map()))
-const mockGetSessionRoster = vi.hoisted(() => vi.fn(async (_agentSlug: string, _sessionId: string): Promise<{ people: unknown[]; agents: unknown[] }> => ({ people: [], agents: [] })))
+const mockGetSessionRosters = vi.hoisted(() => vi.fn(async (_agentSlug: string, _sessionIds: string[]): Promise<Map<string, { people: unknown[]; agents: unknown[] }>> => new Map()))
 vi.mock('@shared/lib/services/session-participants-service', () => ({
-  getSessionParticipants: mockGetSessionParticipants,
-  getSessionRoster: mockGetSessionRoster,
+  getSessionRosters: mockGetSessionRosters,
 }))
 
 vi.mock('@shared/lib/services/notification-service', () => ({
@@ -11313,7 +11311,7 @@ describe('sessions list query contract — GET /:id/sessions', () => {
     expect(listSessions).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), {
       excludeAutomated: true,
     })
-    expect(mockGetSessionParticipants).toHaveBeenCalledWith('test-agent', ['newest', 'middle'])
+    expect(mockGetSessionRosters).toHaveBeenCalledWith('test-agent', ['newest', 'middle'])
   })
 
   it('accepts notable=false as the ordinary visible-list path', async () => {
@@ -12022,29 +12020,29 @@ describe('session existence guards read metadata, not the transcript', () => {
     mockIsAuthMode.mockReturnValue(true)
     const sam = { id: 'sam', name: 'Sam', email: 'sam@co.com', image: null, lastWroteAt: '2026-12-07T10:00:00.000Z', lastMessageId: 'm-sam' }
     const triage = { slug: 'triage', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' }, lastWroteAt: '2026-12-07T11:00:00.000Z', lastMessageId: 'm-triage' }
-    mockGetSessionRoster.mockResolvedValueOnce({ people: [sam], agents: [triage] })
+    mockGetSessionRosters.mockResolvedValueOnce(new Map([['sess-1', { people: [sam], agents: [triage] }]]))
 
     const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
 
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({ participants: [sam], agentParticipants: [triage] })
-    expect(mockGetSessionRoster).toHaveBeenCalledWith('test-agent', 'sess-1')
+    expect(mockGetSessionRosters).toHaveBeenCalledWith('test-agent', ['sess-1'])
   })
 
   it('does not look up who took part outside auth mode', async () => {
     mockIsAuthMode.mockReturnValue(false)
-    mockGetSessionRoster.mockClear()
+    mockGetSessionRosters.mockClear()
 
     const body = await (await getReq(app, '/api/agents/test-agent/sessions/sess-1')).json()
 
-    expect(mockGetSessionRoster).not.toHaveBeenCalled()
+    expect(mockGetSessionRosters).not.toHaveBeenCalled()
     expect(body).not.toHaveProperty('participants')
     expect(body).not.toHaveProperty('agentParticipants')
   })
 
   it('still answers the session when the lookup of who took part fails', async () => {
     mockIsAuthMode.mockReturnValue(true)
-    mockGetSessionRoster.mockRejectedValueOnce(new Error('db down'))
+    mockGetSessionRosters.mockRejectedValueOnce(new Error('db down'))
 
     const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
 

@@ -206,7 +206,7 @@ export interface ApiSession extends RuntimeOptions {
 
 /**
  * When someone last wrote in a session and which message it was, so the
- * thread can land on it. Single read only: the session list leaves both out.
+ * thread can land on it.
  */
 export interface ApiLastWrote {
   lastWroteAt?: string
