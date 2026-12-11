@@ -205,6 +205,13 @@ What the user typed for a later sign-in step, and the username the last step wen
 - The identity is a plain `set` with `reset`: 30 minutes from the latest remember, and the latest remember wins.
 
 Who may use what (the agent's grants, the page's origin, whether a saved account is still theirs) is decided by the callers at the host boundary, in `login-host.ts` and the sign-in routes. AppState only scopes the records; a read for a named account returns nothing held for another.
+
+## Passkey recordings
+
+Which account an agent's tab records a passkey for (`src/shared/lib/browser-vault/passkey-capture.ts`). The strong namespace `vault:passkey-recording` has key parts agent slug and session id: one recording per session, holding its id, the account and how the user asked. Each arming writes it for 30 minutes (`reset`), so it is gone when the recording's time is up.
+
+- Arming for the account already recorded keeps the recording and its id. Arming for another account writes a new id.
+- The watch is the `browser-vault.record-passkey` task ([background-work.md](background-work.md#sign-in-method-requests)). Each run reads the record first and stops when the id is no longer its own. A run that keeps a passkey, or finds the tab no longer recording, removes the record while it still holds that id.
 ## Proxy session grants
 
 "Allow for this session" on an API or MCP review card (`src/shared/lib/proxy/session-grants.ts`). The strong namespace `proxy:session-grants` has key parts agent slug and session id: one record per session, listing what it was granted, each grant a scope (API) or a tool (MCP) on one connected account or MCP server. A record holds at most 200 grants, expires 24 hours after its latest one (`reset`), and is deleted with its session (`session-deletion.ts`).
