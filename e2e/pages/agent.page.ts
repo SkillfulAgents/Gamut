@@ -22,11 +22,17 @@ export class AgentPage {
 
   /**
    * On the create page's name step: name the teammate (keeping the drawn
-   * avatar) and continue to its job composer.
+   * avatar) and continue to its add-ons.
    */
   async nameNewAgent(name: string) {
     await this.page.locator('[data-testid="agent-identity-name"]').fill(name)
     await this.page.locator('[data-testid="agent-identity-continue"]').click()
+    await expect(this.page.locator('[data-testid="agent-addons-step"]')).toBeVisible()
+  }
+
+  /** From the add-ons, on to the job composer. */
+  async toJobStep() {
+    await this.page.locator('[data-testid="create-agent-continue"]').click()
     await expect(this.page.locator('[data-testid="create-agent-prompt"]')).toBeVisible()
   }
 
@@ -39,10 +45,9 @@ export class AgentPage {
 
     await this.clickCreateAgent()
     await this.nameNewAgent(prompt)
+    await this.toJobStep()
 
     await this.page.locator('[data-testid="create-agent-prompt"]').fill(prompt)
-    await this.page.locator('[data-testid="create-agent-continue"]').click()
-    await expect(this.page.locator('[data-testid="agent-addons-step"]')).toBeVisible()
     await this.page.locator('[data-testid="create-agent-finish"]').click()
 
     // Wait for the session before following its breadcrumb back home.

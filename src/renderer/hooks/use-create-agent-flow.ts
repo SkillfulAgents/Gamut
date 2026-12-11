@@ -31,8 +31,11 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
   })
   const [draft] = useState(() => readCreationDraft(key) ?? onboardingDraft)
   const { signupHandoff } = useNavTransient()
-  const [stage, setStage] = useState<CreationDraft['stage']>(() =>
-    draft?.stage ?? (signupHandoff?.template_slug && !signupHandoff.prompt ? 'describe' : 'name'))
+  // A create requested but not answered replays on its saved request, from the name step it holds.
+  const resumeCreation = useRef(!!draft?.requestId && !draft.agent)
+  const [stage, setStage] = useState<CreationDraft['stage']>(() => resumeCreation.current
+    ? 'name'
+    : draft?.stage ?? (signupHandoff?.template_slug && !signupHandoff.prompt ? 'describe' : 'name'))
   const [identity, setIdentity] = useState<ChosenAgentIdentity>(() => draft?.identity ?? { name: '', avatar: randomAgentAvatar() })
   const initialIdentity = useRef(identity)
   const [agent, setAgent] = useState(draft?.agent)
@@ -43,7 +46,6 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
   const [runtimeOptions, setRuntimeOptions] = useState(draft?.runtimeOptions)
   const [sessionRequestId] = useState(() => draft?.sessionRequestId ?? uuid())
   const requestId = useRef(draft?.requestId)
-  const resumeCreation = useRef(!!draft?.requestId && !draft.agent && draft.stage === 'describe')
   const [saving, setSaving] = useState(resumeCreation.current)
   const [dreamSelected, setDreamSelected] = useState(draft?.dreamSelected ?? false)
   const [addonBusy, setAddonBusy] = useState(false)
@@ -52,7 +54,6 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
   const skippedFirstJob = useRef(false)
   const confirmed = useRef(draft?.agent ? draft.identity : undefined)
   const submitRef = useRef<(() => Promise<void>) | null>(null)
-  const continueRef = useRef<(() => Promise<void>) | null>(null)
   const createAgent = useCreateAgent()
   const rename = useUpdateAgent()
   const updateAvatar = useUpdateAgentAvatar()
@@ -67,6 +68,14 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
       saveCreationDraft(key, { agent, sessionRequestId, requestId: agent ? undefined : requestId.current, identity: confirmed.current ?? identity, stage, prompt, runtimeOptions, dreamSelected })
     }
   }, [key, agent, identity, sessionRequestId, saving, stage, prompt, runtimeOptions, dreamSelected])
+
+  // Add-ons are chosen once the job step is reached, so the container starts with them and
+  // is warm by the first message, which joins the start. A draft restored here starts it too.
+  const warmSlug = stage === 'describe' && warmStartEnabled ? agent?.slug : undefined
+  const startWarm = startAgent.mutate
+  useEffect(() => {
+    if (warmSlug) startWarm({ slug: warmSlug, source: 'warm-start' })
+  }, [warmSlug, startWarm])
 
   useEffect(() => {
     if (resumeCreation.current) {
@@ -94,14 +103,13 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
     setSaving(true)
     const chosen = { ...identity, name: identity.name.trim() }
     setIdentity(chosen)
-    // A resumed creation is already on the job step: nothing to move.
-    if (stage !== 'describe') moveTo('describe')
+    // The name step holds (its Next reads Creating) until the agent exists: the add-ons act on it.
     let target = agent
     try {
       if (!target) {
         requestId.current ??= uuid()
         // Store the request before dispatch. A refresh can replay this exact create.
-        const checkpoint: CreationDraft = { requestId: requestId.current, sessionRequestId, identity: chosen, stage: 'describe', prompt, runtimeOptions, dreamSelected }
+        const checkpoint: CreationDraft = { requestId: requestId.current, sessionRequestId, identity: chosen, stage: 'name', prompt, runtimeOptions, dreamSelected }
         saveCreationDraft(key, checkpoint)
         await saveOnboardingDraft?.(checkpoint)
         const created = await createAgent.mutateAsync({ ...chosen, requestId: requestId.current })
@@ -109,7 +117,6 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
         confirmed.current = { name: created.name, avatar: created.avatar ?? chosen.avatar }
         setAgent(target)
         if (!created.replayed) track('agent_created', { source: 'new', ...(surface && { surface }), num_skills_added_at_creation: 0 })
-        if (warmStartEnabled) startAgent.mutate({ slug: created.slug, source: 'warm-start' })
         await onIdentityCreated?.(created)
       }
       if (confirmed.current?.name !== chosen.name) {
@@ -122,12 +129,13 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
         await updateAvatar.mutateAsync({ slug: target.slug, avatar: chosen.avatar })
       }
       confirmed.current = chosen
-      await saveOnboardingDraft?.({ agent: target, identity: chosen, sessionRequestId, stage: 'describe', prompt, runtimeOptions, dreamSelected })
+      await saveOnboardingDraft?.({ agent: target, identity: chosen, sessionRequestId, stage: 'addons', prompt, runtimeOptions, dreamSelected })
+      // The agent has the identity it was created with, not an edit made while it was.
+      moveTo('addons', () => setIdentity(chosen))
     } catch (error) {
       // The failure twin of `agent_created`, in the iOS app's terms: only while no agent exists yet, not a failed rename or orb.
       if (!target) track('agent_creation_failed', { creation_method: 'new', reason_code: 'request_failed', ...(surface && { surface }) })
       toast.error('Could not save your agent', { description: error instanceof Error ? error.message : undefined })
-      moveTo('name')
     } finally {
       busy.current = false
       setSaving(false)
@@ -168,18 +176,15 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
     }
   }
 
-  async function continueToAddons(job: string, options: NonNullable<CreationDraft['runtimeOptions']>) {
-    if (busy.current || !agent) return
+  async function continueToJob() {
+    if (busy.current || !agent || addonBusy) return
     busy.current = true
     setSaving(true)
     try {
-      await saveOnboardingDraft?.({ agent, identity, sessionRequestId, stage: 'addons', prompt: job, runtimeOptions: options, dreamSelected })
-      moveTo('addons', () => {
-        setPrompt(job)
-        setRuntimeOptions(options)
-      })
+      await saveOnboardingDraft?.({ agent, identity, sessionRequestId, stage: 'describe', prompt, runtimeOptions, dreamSelected })
+      moveTo('describe')
     } catch (error) {
-      toast.error('Could not save your first job', { description: error instanceof Error ? error.message : undefined })
+      toast.error('Could not save your add-ons', { description: error instanceof Error ? error.message : undefined })
     } finally {
       busy.current = false
       setSaving(false)
@@ -209,16 +214,35 @@ export function useCreateAgentFlow({ onIdentityCreated, onAgentCreated, surface,
   function back() {
     if (busy.current || addonBusy) return true
     if (stage === 'name') return false
-    moveTo(stage === 'addons' ? 'describe' : 'name')
+    // The job step goes back to the add-ons only once there is an agent: a template handoff opens it unnamed.
+    void leave(stage === 'describe' && agent ? 'addons' : 'name')
     return true
+  }
+
+  /**
+   * Off the named job step, what was typed is saved for a fresh window first, as Next saves the add-ons.
+   * The step's own draft holds it too, so a failed save still moves.
+   */
+  async function leave(next: CreationDraft['stage']) {
+    if (stage === 'describe' && agent) {
+      busy.current = true
+      try {
+        await saveOnboardingDraft?.({ agent, identity, sessionRequestId, stage: next, prompt, runtimeOptions, dreamSelected })
+      } catch (error) {
+        toast.error('Could not save your job', { description: error instanceof Error ? error.message : undefined })
+      } finally {
+        busy.current = false
+      }
+    }
+    moveTo(next)
   }
   return {
     stage, identity, setIdentity, agent, sessionRequestId, prompt, setPrompt, named: !!agent || saving,
     initialRuntimeOptions: runtimeOptions, setRuntimeOptions,
     saving, addonBusy, setAddonBusy, dreamSelected, setDreamSelected, confirmIdentity, complete, finish, back, replaceWithImported,
-    backToName: () => { if (!busy.current && !addonBusy) moveTo('name') },
-    continueToAddons,
-    submitRef, continueRef,
+    backToName: () => { if (!busy.current && !addonBusy) void leave('name') },
+    continueToJob,
+    submitRef,
   }
 }
 

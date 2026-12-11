@@ -340,6 +340,7 @@ test.describe('agent folders in the left nav', () => {
     } finally {
       release()
     }
+    await page.getByTestId('create-agent-continue').click()
     await page.getByTestId('create-agent-skip').click()
     await expect(page).toHaveURL(/\/agents\//)
     await expect(body.getByTestId(`agent-item-${agent.slug}`)).toBeVisible()
@@ -362,6 +363,7 @@ test.describe('agent folders in the left nav', () => {
       await page.getByTestId('agent-identity-name').fill(name)
       await page.getByTestId('agent-identity-continue').click()
       const named = await (await created).json() as { slug: string }
+      await page.getByTestId('create-agent-continue').click()
 
       const imported = page.waitForResponse(r => r.url().endsWith('/api/agents/import-template') && r.status() === 201)
       await page.getByRole('button', { name: 'Import an agent' }).click()

@@ -17,6 +17,7 @@ test('refresh and Skip keep one named agent with no sessions', async ({ page, re
   const created = page.waitForResponse(r => r.url().endsWith('/api/agents') && r.request().method() === 'POST' && r.status() === 201)
   await agentPage.nameNewAgent(name)
   const agent = await (await created).json()
+  await agentPage.toJobStep()
   await expect(page.getByTestId('create-agent-skip')).toBeEnabled()
   await page.reload()
   await expect(page.getByTestId('agent-identity-name-label')).toHaveText(name)
@@ -28,7 +29,7 @@ test('refresh and Skip keep one named agent with no sessions', async ({ page, re
   expect(agents.filter((other: { name: string }) => other.name === name)).toHaveLength(1)
 })
 
-test('refresh while the creation response is in flight resumes the same agent and job', async ({ page, request }) => {
+test('refresh while the creation response is in flight resumes the same agent', async ({ page, request }) => {
   const agentPage = new AgentPage(page)
   await agentPage.clickCreateAgent()
   let held = false
@@ -39,34 +40,30 @@ test('refresh while the creation response is in flight resumes the same agent an
     await route.fetch()
   })
   const name = `Planner ${randomUUID()}`
-  await agentPage.nameNewAgent(name)
-  const prompt = page.getByTestId('create-agent-prompt')
-  await prompt.fill('Write a weekly brief')
-  await expect(page.getByTestId('create-agent-skip')).toBeDisabled()
+  await page.getByTestId('agent-identity-name').fill(name)
+  await page.getByTestId('agent-identity-continue').click()
+  // The name step holds until the agent exists.
+  await expect(page.getByTestId('agent-identity-continue')).toHaveText('Creating…')
+  await expect(page.getByTestId('agent-identity-continue')).toBeDisabled()
   const matches = async () => {
     const agents = await (await request.get('/api/agents')).json()
     return agents.filter((a: { name: string }) => a.name === name)
   }
   await expect.poll(async () => (await matches()).length).toBe(1)
   await page.reload()
-  await expect(prompt).toHaveText('Write a weekly brief')
+  await expect(page.getByTestId('agent-addons-step')).toBeVisible()
+  await agentPage.toJobStep()
   await page.getByTestId('create-agent-skip').click()
   await expect(page.getByTestId('agent-breadcrumb')).toHaveText(name)
   expect(await matches()).toHaveLength(1)
 })
 
-test('a refreshed add-ons step sends the saved job to the same agent', async ({ page, request }) => {
+test('a refreshed wizard keeps its add-ons and sends the saved job to the same agent', async ({ page, request }) => {
   const agentPage = new AgentPage(page)
   await agentPage.clickCreateAgent()
   const created = page.waitForResponse(r => r.url().endsWith('/api/agents') && r.request().method() === 'POST' && r.status() === 201)
   await agentPage.nameNewAgent(`Planner ${Date.now()}`)
   const agent = await (await created).json()
-  const job = 'Prepare a weekly research brief.'
-  await page.getByTestId('create-agent-prompt').fill(job)
-  await page.getByTestId('composer-options-trigger').click()
-  await page.getByTestId('model-pinned-claude-sonnet-4-6').click()
-  await page.keyboard.press('Escape')
-  await page.getByTestId('create-agent-continue').click()
   const memory = page.getByRole('switch', { name: 'Memories', exact: true })
   await expect(memory).toBeChecked()
   await memory.click()
@@ -75,6 +72,14 @@ test('a refreshed add-ons step sends the saved job to the same agent', async ({ 
   await page.reload()
   await expect(page.getByTestId('agent-addons-step')).toBeVisible()
   await expect(memory).not.toBeChecked()
+  await agentPage.toJobStep()
+  const job = 'Prepare a weekly research brief.'
+  await page.getByTestId('create-agent-prompt').fill(job)
+  await page.getByTestId('composer-options-trigger').click()
+  await page.getByTestId('model-pinned-claude-sonnet-4-6').click()
+  await page.keyboard.press('Escape')
+  await page.reload()
+  await expect(page.getByTestId('create-agent-prompt')).toHaveText(job)
   const session = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith(`/api/agents/${agent.slug}/sessions`))
   await page.getByTestId('create-agent-finish').click()
   expect((await session).postDataJSON()).toMatchObject({ model: 'claude-sonnet-4-6' })
@@ -88,10 +93,12 @@ async function reachAddons(page: Page) {
   const created = page.waitForResponse(r => r.url().endsWith('/api/agents') && r.request().method() === 'POST' && r.status() === 201)
   await wizard.nameNewAgent(`Setup review ${Date.now()}`)
   const agent = await (await created).json() as { slug: string }
-  await page.getByTestId('create-agent-prompt').fill('Prepare a weekly research brief.')
-  await page.getByTestId('create-agent-continue').click()
-  await expect(page.getByTestId('agent-addons-step')).toBeVisible()
   return `/api/agents/${agent.slug}/sessions`
+}
+
+async function writeJob(page: Page) {
+  await new AgentPage(page).toJobStep()
+  await page.getByTestId('create-agent-prompt').fill('Prepare a weekly research brief.')
 }
 
 test('a partial Team Brain setup survives refresh and retries the missing permission', async ({ page, request }) => {
@@ -169,6 +176,7 @@ test('replaying Create after a lost response opens the one accepted job', async 
     accepted = (await response.json()).id
     // Withhold the response to the original document.
   })
+  await writeJob(page)
   await page.getByTestId('create-agent-finish').click()
   await expect.poll(() => accepted).toBeTruthy()
   await page.reload()
@@ -182,6 +190,7 @@ test('an unavailable skill catalog does not prevent starting the requested job',
   await page.route('**/api/agents/*/skills', route => route.fulfill({ status: 503, json: { error: 'Inventory unavailable' } }))
   await page.route('**/api/agents/*/skills/refresh*', route => route.fulfill({ status: 503 }))
   await reachAddons(page)
+  await writeJob(page)
   await page.getByTestId('create-agent-finish').click()
   await expect(page.getByTestId('message-list')).toContainText('Prepare a weekly research brief.')
 })
@@ -191,7 +200,7 @@ test('Skip keeps Dream installed and sends the first Home job verbatim', async (
   const toggle = page.getByRole('switch', { name: 'Self-Improvement' })
   await toggle.click()
   await expect(toggle).toBeChecked()
-  await page.getByTestId('new-agent-back').click()
+  await page.getByTestId('create-agent-continue').click()
   await page.getByTestId('create-agent-skip').click()
   await expect(page.getByTestId('home-message-input')).toBeVisible()
   expect(await (await request.get(sessions)).json()).toEqual([])
@@ -212,6 +221,7 @@ test('Create appends the Dream instruction once to the saved wizard job', async 
   const toggle = page.getByRole('switch', { name: 'Self-Improvement' })
   await toggle.click()
   await expect(toggle).toBeChecked()
+  await writeJob(page)
   await page.reload()
   const sent = page.waitForRequest(r => r.url().endsWith(sessions) && r.method() === 'POST')
   await page.getByTestId('create-agent-finish').click()
@@ -227,6 +237,7 @@ test('a restored mention can cancel the access dialog, then grant access and sta
   const dream = page.getByRole('switch', { name: 'Self-Improvement' })
   await dream.click()
   await expect(dream).toBeChecked()
+  await writeJob(page)
   // Restore the same marker format that the composer stores for a selected agent chip.
   await page.evaluate(({ slug }) => {
     const key = 'gamut:new-agent:' + history.state.__TSR_key
@@ -262,6 +273,7 @@ test('removing Dream before leaving the wizard clears its first-job instruction'
   await expect(toggle).toBeChecked()
   await toggle.click()
   await expect(toggle).not.toBeChecked()
+  await writeJob(page)
   const started = page.waitForResponse(r => r.url().endsWith(sessions) && r.request().method() === 'POST')
   await page.getByTestId('create-agent-finish').click()
   const response = await started
@@ -325,7 +337,7 @@ test('Telegram setup returns to the wizard after connecting', async ({ page }) =
   await dialog.getByRole('button', { name: 'Done' }).click()
   await expect(dialog).toBeHidden()
   await expect(page.getByRole('button', { name: 'Configured Telegram' })).toBeDisabled()
-  await expect(page.getByTestId('create-agent-finish')).toBeEnabled()
+  await expect(page.getByTestId('create-agent-continue')).toBeEnabled()
 })
 
 test('deferred channels survive reload, reopen from Agent Home, and dismiss independently', async ({ page, request }) => {
@@ -340,7 +352,7 @@ test('deferred channels survive reload, reopen from Agent Home, and dismiss inde
   await page.getByRole('button', { name: 'Set up Telegram' }).click()
   await dialog.getByRole('button', { name: 'Set this up later' }).click()
   await expect(dialog).toBeHidden()
-  await page.getByTestId('new-agent-back').click()
+  await page.getByTestId('create-agent-continue').click()
   await page.getByTestId('create-agent-skip').click()
   const panel = page.getByRole('region', { name: 'Finish setting up this agent' })
   await expect(panel).toBeVisible()
@@ -445,7 +457,7 @@ for (const surface of ['the wizard', 'Agent Home']) {
     if (surface === 'Agent Home') {
       await dialog.getByRole('button', { name: 'Set this up later' }).click()
       await expect(dialog).toBeHidden()
-      await page.getByTestId('new-agent-back').click()
+      await page.getByTestId('create-agent-continue').click()
       await page.getByTestId('create-agent-skip').click()
       await expect(page.getByRole('region', { name: 'Finish setting up this agent' })).toBeVisible()
       await page.reload()
@@ -460,7 +472,7 @@ for (const surface of ['the wizard', 'Agent Home']) {
       await expect(page.getByRole('region', { name: 'Finish setting up this agent' })).toBeHidden()
     } else {
       await expect(page.getByRole('button', { name: 'Configured Slack' })).toBeDisabled()
-      await expect(page.getByTestId('create-agent-finish')).toBeEnabled()
+      await expect(page.getByTestId('create-agent-continue')).toBeEnabled()
     }
   })
 }
