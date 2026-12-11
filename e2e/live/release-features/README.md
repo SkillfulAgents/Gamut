@@ -7,7 +7,28 @@ Feature checks for a running host with a real agent runtime and a real model. A 
 
 Gamut CI does not run these checks: they need a running host and a real model, and each run takes several minutes of model usage.
 
-## Run
+## Run against a local server
+
+You need what the root README's local development needs: Node.js 22.12 or later, Docker or Podman for the agent containers, and an Anthropic API key.
+
+```bash
+npm ci
+npx playwright install chromium
+echo 'ANTHROPIC_API_KEY=sk-ant-...' >> .env.local
+npm run dev   # web app and API on http://localhost:47891
+```
+
+In a second terminal:
+
+```bash
+E2E_BASE_URL=http://localhost:47891 \
+E2E_ALLOW_LEGACY_BOOTSTRAP=1 \
+npm run test:live:release-features
+```
+
+A local server has no sign-in, so `E2E_STORAGE_STATE` stays unset. The first run creates the fixture agent and only seeds its snapshot; the upgrade check runs from the second run on.
+
+## Run against a hosted org
 
 ```bash
 E2E_BASE_URL=https://<host> \
