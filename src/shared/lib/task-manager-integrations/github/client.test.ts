@@ -9,7 +9,7 @@ vi.mock('../../db', () => ({ get db() { return testDb } }))
 vi.mock('../../error-reporting', () => ({ captureException: vi.fn() }))
 import { appState, closeAppState, createLocalAppState, defineLease, initializeAppState, LocalAppStateBackend } from '../../app-state'
 import { createAgentIntegration, deleteAgentIntegration, updateAgentIntegration } from '../../services/agent-integration-service'
-import { GitHubClient, githubAppJwt } from './client'
+import { GitHubClient, githubAppJwt, mintInstallationToken } from './client'
 import { configured, appIdentity, privateKey } from './test-fixtures'
 import { readGitHubIntegration, updateGitHubConfig } from './store'
 let id: string
@@ -78,6 +78,19 @@ it('mints again within 60 seconds of expiry, and not before', async () => {
   fetchMock.mockClear(); fetchMock.mockResolvedValueOnce(expiringIn(59000))
   await soon.authorization(); await soon.authorization()
   expect(fetchMock).toHaveBeenCalledTimes(2)
+})
+it('mints a token for an app outside any integration', async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ token: 'drive-token', expires_at: '2026-12-08T01:00:00Z' }))
+  await expect(mintInstallationToken({ id: '789', privateKey }, 321)).resolves.toEqual({ value: 'drive-token', expiresAt: Date.parse('2026-12-08T01:00:00Z') })
+  const [url, init] = fetchMock.mock.calls[0]
+  expect(url).toBe('https://api.github.com/app/installations/321/access_tokens')
+  const jwt = (init?.headers as Record<string, string>).Authorization.replace('Bearer ', '')
+  expect(JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString())).toMatchObject({ iss: '789' })
+})
+it('leaves integrations alone when a standalone mint fails', async () => {
+  fetchMock.mockResolvedValueOnce(new Response('', { status: 401 }))
+  await expect(mintInstallationToken({ id: '789', privateKey }, 321)).rejects.toMatchObject({ status: 401 })
+  expect((await readGitHubIntegration(id)).row.status).toBe('active')
 })
 
 describe('installation token minting across processes', () => {
