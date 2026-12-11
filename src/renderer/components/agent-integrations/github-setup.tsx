@@ -65,7 +65,7 @@ export function GitHubSetupForm({ agentSlug, onClose, initial, integration: resu
   const failure = error ?? setup.error?.message ?? refreshError?.message ?? integration?.healthMessage
   const waiting = login.waiting && !failure
   const requested = !!integration && isPublicGitHubIntegration(integration) && !!integration.settings.installRequested
-  const connectLabel = requested ? 'Check again' : id ? 'Finish setup' : 'Connect GitHub'
+  const connectLabel = id ? 'Finish setup' : 'Connect GitHub'
   return <IntegrationSetupWizard provider="github" label="GitHub"
     description="Give this agent access to your selected GitHub repositories."
     step={step} onStepChange={setStep} complete={connected}
@@ -129,7 +129,7 @@ export function GitHubConnectionSettings({ integration }: { integration: PublicA
       {integration.settings.botLogin && <p>{integration.settings.botLogin}{integration.settings.account ? ` · ${integration.settings.account}` : ''}</p>}
       {integration.settings.appUrl && <a className="text-primary underline" href={integration.settings.appUrl} target="_blank" rel="noreferrer">View GitHub App</a>}
       <p className="text-xs text-muted-foreground">The app receives issue and pull request events through webhooks. Manage its repository access in GitHub.</p>
-      <Button size="sm" variant="outline" disabled={authorize.isPending} onClick={() => void connect()}>{integration.settings.installRequested ? 'Check again' : 'Reconnect GitHub'}</Button>
+      <Button size="sm" variant="outline" disabled={authorize.isPending} onClick={() => void connect()}>Reconnect GitHub</Button>
       {pending && <IntegrationSetupFeedback state="pending">Finish installation in GitHub.</IntegrationSetupFeedback>}
       {!pending && integration.settings.installRequested && <IntegrationSetupFeedback state="pending">Waiting for an owner to approve the install on GitHub.</IntegrationSetupFeedback>}
       {(error || integration.healthMessage) && <IntegrationSetupFeedback state="error">{error ?? integration.healthMessage}</IntegrationSetupFeedback>}

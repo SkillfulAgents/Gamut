@@ -24,7 +24,9 @@ export const githubProvider: IntegrationProvider = {
       healthMessage: config.authorizationError ?? (config.mcp?.available === false ? 'GitHub tools are temporarily unavailable. Incoming work will retry.' : undefined),
       settings: { organization: config.organization, account: config.installation?.account, botLogin: config.app ? `${config.app.slug}[bot]` : undefined,
         appName: config.app?.name, appUrl: config.app ? `https://github.com/apps/${config.app.slug}` : undefined,
-        installRequested: config.installationRequested } }
+        installRequested: config.installationRequested },
+      // The health check connects it once an owner approves; an open setup dialog sees it.
+      refreshIntervalMs: config.installationRequested ? 30000 : undefined }
   },
   async create(record) { const { GitHubAgentIntegration } = await import('./github-agent-integration'); return new GitHubAgentIntegration(record) },
   async mcp(record) { const { githubMcpConnection } = await import('./mcp'); return githubMcpConnection(record) },

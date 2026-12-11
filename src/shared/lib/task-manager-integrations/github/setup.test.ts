@@ -10,7 +10,7 @@ const relay = vi.hoisted(() => ({ updateEndpoint: vi.fn(async () => ({})), disab
 const audit = vi.hoisted(() => vi.fn())
 vi.mock('../../services/audit-log-service', () => ({ logAuditEvent: audit }))
 vi.mock('../../webhook-relay', () => ({ getWebhookRelay: () => relay }))
-import { createAgentIntegration, getAgentIntegration, listAgentIntegrations } from '../../services/agent-integration-service'
+import { createAgentIntegration, getAgentIntegration, listAgentIntegrations, updateAgentIntegrationStatus } from '../../services/agent-integration-service'
 import { githubSetup } from './setup'
 import { readGitHubIntegration, updateGitHubConfig } from './store'
 import { githubProvider } from './provider'
@@ -38,6 +38,7 @@ async function start() {
   const { url } = await githubSetup.authorize!.run(row, {}, context)
   return { id, state: new URL(url).searchParams.get('state')! }
 }
+async function finish(id: string) { return githubSetup.finish!((await getAgentIntegration(id))!) }
 async function manifest(state: string) { return githubSetup.callback!({ state, code: 'valid-code' }) }
 async function install(state: string, id = '456') { return githubSetup.callback!({ state, parameters: { installation_id: id, setup_action: 'install' } }) }
 
@@ -77,21 +78,50 @@ it('requires write permissions', async () => {
   fetchMock.mockResolvedValueOnce(Response.json({ ...installed, permissions: { contents: 'read' } }))
   await expect(install(state)).rejects.toThrow('write permissions')
 })
-it('keeps the app while an install request waits for an owner, and Check again finishes once approved', async () => {
+it('an install request waits for an owner, and the health check finishes it once approved', async () => {
   const { id, state } = await start(); await manifest(state)
   expect(await githubSetup.callback!({ state, parameters: { setup_action: 'request' } })).toEqual({ waiting: true })
   const waiting = (await readGitHubIntegration(id)).config
   expect(waiting).toMatchObject({ app: appIdentity, installationRequested: true })
   expect([waiting.pending, waiting.authorizationError]).toEqual([undefined, undefined])
-  const check = async () => new URL((await githubSetup.authorize!.run((await getAgentIntegration(id))!, {}, context)).url).searchParams.get('state')!
-  const early = await check()
+  expect(githubProvider.serialize!((await getAgentIntegration(id))!).refreshIntervalMs).toBe(30000)
   fetchMock.mockResolvedValueOnce(Response.json([]))
-  expect(await githubSetup.callback!({ state: early, parameters: {} })).toEqual({ redirectUrl: `https://github.com/apps/release-helper/installations/new?state=${encodeURIComponent(early)}` })
+  expect(await finish(id)).toBe('waiting')
+  // A Finish setup press that fails keeps waiting on the owner.
+  const press = new URL((await githubSetup.authorize!.run((await getAgentIntegration(id))!, {}, context)).url).searchParams.get('state')!
+  fetchMock.mockResolvedValueOnce(Response.json([{ ...installed, permissions: { contents: 'read' } }]))
+  await expect(githubSetup.callback!({ state: press, parameters: {} })).rejects.toThrow('write permissions')
+  expect((await readGitHubIntegration(id)).config.installationRequested).toBe(true)
+  // A bot lookup GitHub cannot answer is not the app's key being rejected.
+  fetchMock.mockResolvedValueOnce(Response.json([installed])).mockResolvedValueOnce(new Response(null, { status: 404 }))
+  await expect(finish(id)).rejects.toThrow('404')
+  // A person resumed it meanwhile: the row is in error, and still finishes, but never from a stale read.
+  await updateAgentIntegrationStatus(id, 'active')
+  await updateAgentIntegrationStatus(id, 'error', 'waiting on an owner')
+  expect((await getAgentIntegration(id))!.status).toBe('error')
+  const read = (await getAgentIntegration(id))!
+  await updateGitHubConfig(id, config => ({ ...config, authorizationError: 'changed' }))
   fetchMock.mockResolvedValueOnce(Response.json([installed]))
-  expect(await githubSetup.callback!({ state: await check(), parameters: {} })).toEqual({ integrationId: id })
+  expect(await githubSetup.finish!(read)).toBe('waiting')
+  fetchMock.mockResolvedValueOnce(Response.json([installed]))
+  expect(await finish(id)).toBe('finished')
+  expect(githubProvider.serialize!((await getAgentIntegration(id))!).refreshIntervalMs).toBeUndefined()
   const done = (await readGitHubIntegration(id)).config
   expect(done.installation).toEqual(configured.installation)
-  expect(done.installationRequested).toBeUndefined()
+  expect([done.installationRequested, done.authorizationError, done.pending]).toEqual([undefined, undefined, undefined])
+})
+it('a paused wait asks GitHub nothing, and a deleted app ends the wait with the setup error', async () => {
+  const { id, state } = await start(); await manifest(state)
+  await githubSetup.callback!({ state, parameters: { setup_action: 'request' } })
+  const calls = fetchMock.mock.calls.length
+  await updateAgentIntegrationStatus(id, 'paused')
+  expect(await finish(id)).toBe('waiting')
+  expect(fetchMock).toHaveBeenCalledTimes(calls)
+  await updateAgentIntegrationStatus(id, 'disconnected')
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }))
+  expect(await finish(id)).toBe('waiting')
+  const ended = (await readGitHubIntegration(id)).config
+  expect([ended.installationRequested, ended.authorizationError]).toEqual([undefined, 'GitHub setup could not finish. Start again to retry app installation.'])
 })
 it('an install request after GitHub removed the installation never reads as connected', async () => {
   const { id, state } = await start(); await manifest(state); await install(state)

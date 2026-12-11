@@ -70,7 +70,7 @@ async function completeAuthorization(c: Context) {
       ?? (callback ? await callback({ state, code: c.req.query('code'), error: c.req.query('error'), parameters: c.req.query() }) : null)
     if (!result) return c.html('<h1>Authorization expired</h1><p>Return to Gamut to try again.</p>', 400)
     if (result.redirectUrl) return c.redirect(result.redirectUrl)
-    if ('waiting' in result && result.waiting) return c.html('<h1>Install requested</h1><p>Once an owner approves it, return to Gamut to finish setup.</p>')
+    if ('waiting' in result && result.waiting) return c.html('<h1>Install requested</h1><p>Gamut connects it on its own once an owner approves it. You can close this window.</p>')
     if (result.cancelled || !result.integrationId) return c.html('<h1>Authorization cancelled</h1><p>Return to Gamut to try again.</p>', 400)
     const installed = await getAgentIntegration(result.integrationId)
     if (installed?.provider !== c.req.param('provider')) throw new Error('Authorization belongs to another provider')

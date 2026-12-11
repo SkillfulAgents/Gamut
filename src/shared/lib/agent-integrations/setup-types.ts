@@ -45,6 +45,8 @@ export interface IntegrationProviderSetup {
   launch?(state: string): Promise<{ url: string; fields: Record<string, string> }>
   /** Validate and consume expiring state, then persist credentials. The host resumes the returned installation. `waiting`: someone else must approve before it can finish. */
   callback?(input: { state: string; code?: string; error?: string; parameters?: Record<string, string> }): Promise<{ integrationId?: string; cancelled?: boolean; redirectUrl?: string; waiting?: boolean }>
+  /** The health check asks a setup waiting on someone outside Gamut whether they acted; the host resumes a `finished` one. */
+  finish?(record: AgentIntegrationRecord): Promise<'finished' | 'waiting'>
 }
 /** Provider credential errors are not app-session 401s. 403 is for setup access policy. */
 export class IntegrationSetupError extends Error {
