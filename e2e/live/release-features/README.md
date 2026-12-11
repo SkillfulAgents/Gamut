@@ -5,7 +5,7 @@ Feature checks for a running host with a real agent runtime and a real model. A 
 - `chat.spec.ts`: create an agent and chat; run Bash; read a file the agent wrote through the files API; queue a message while a turn runs; interrupt a turn; put the agent to sleep, then resume the same session.
 - `upgrade.spec.ts`: sessions created under the previous version on this host stay indexed and resume on this version. It uses one long-lived agent on the host (the fixture agent).
 
-Gamut CI does not run these checks: they need a running host and a real model, and each run takes several minutes of model usage.
+The `release-features` job in `test.yml` runs `chat.spec.ts` on every pull request, against a dev server with a real model. The upgrade check needs a host that ran an older version, so only the release canary runs it.
 
 ## Run against a local server
 
@@ -14,8 +14,7 @@ You need what the root README's local development needs: Node.js 22.12 or later,
 ```bash
 npm ci
 npx playwright install chromium
-echo 'ANTHROPIC_API_KEY=sk-ant-...' >> .env.local
-npm run dev   # web app and API on http://localhost:47891
+ANTHROPIC_API_KEY=sk-ant-... npm run dev   # web app and API on http://localhost:47891
 ```
 
 In a second terminal:
@@ -26,7 +25,7 @@ E2E_ALLOW_LEGACY_BOOTSTRAP=1 \
 npm run test:live:release-features
 ```
 
-A local server has no sign-in, so `E2E_STORAGE_STATE` stays unset. The first run creates the fixture agent and only seeds its snapshot; the upgrade check runs from the second run on.
+The dev server reads the key from its environment, not from `.env.local`. A local server has no sign-in, so `E2E_STORAGE_STATE` stays unset. The first run creates the fixture agent and only seeds its snapshot; the upgrade check runs from the second run on.
 
 ## Run against a hosted org
 

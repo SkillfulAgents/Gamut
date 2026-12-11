@@ -313,6 +313,67 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The release feature checks (e2e/live/release-features) on a dev server with
+  # a real agent container and a real model. The upgrade check needs a host
+  # that ran an older version, so only the release canary runs it.
+  release-features:
+    # Pull requests from forks get no secrets, so they cannot reach the model.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # ubuntu-latest is 26.04, where Playwright has no Chromium build yet.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        uses: ./.github/actions/install-deps
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Start the dev server
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          nohup npm run dev > dev-server.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:47891/api/runtime-status > /dev/null && exit 0
+            sleep 3
+          done
+          echo "dev server did not answer within 3 min"; exit 1
+
+      # The first agent start pulls the agent image.
+      - name: Wait for the agent runtime
+        run: |
+          for i in $(seq 1 60); do
+            status=$(curl -sf http://localhost:47891/api/runtime-status | jq -r .runtimeReadiness.status)
+            [ "$status" = READY ] && exit 0
+            sleep 5
+          done
+          echo "agent runtime not READY within 5 min (last: $status)"; exit 1
+
+      - name: Run the release feature checks
+        env:
+          E2E_BASE_URL: http://localhost:47891
+          PLAYWRIGHT_OUTPUT_DIR: test-results/release-features
+          PLAYWRIGHT_HTML_REPORT: playwright-report/release-features
+        run: npm run test:live:release-features -- chat.spec.ts
+
+      - name: Upload Playwright artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-features-artifacts
+          path: |
+            test-results/
+            playwright-report/
+            dev-server.log
+          if-no-files-found: ignore
+          retention-days: 7
+
   # Suites that need a server and data dir of their own, in three groups that
   # run side by side, one job each; within a group the suites run back to back
   # on one port. All in one job they took ~7 min, the second-slowest job.
