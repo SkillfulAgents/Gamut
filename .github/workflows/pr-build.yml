@@ -28,7 +28,7 @@ jobs:
     steps:
       - name: Resolve PR commit
         id: pr
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
         with:
@@ -243,7 +243,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Post PR comment with download links
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           PR_NUMBER: ${{ needs.resolve-pr.outputs.pr-number }}
           PR_HEAD_SHA: ${{ needs.resolve-pr.outputs.head-sha }}
