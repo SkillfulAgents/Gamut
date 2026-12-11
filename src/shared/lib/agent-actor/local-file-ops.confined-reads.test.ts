@@ -514,6 +514,39 @@ describe.skipIf(!supported)('LocalFileOps reads of a tampered workspace', () => 
           expect(decode(await files.getDoc('real/a.txt'))).toBe('inside')
         })
 
+        it('a stale handle on network storage is looked up once more, and the read answers', async () => {
+          // What Node gives for ESTALE: it has no name for the errno, so only the number says what it is.
+          const errno = -os.constants.errno.ESTALE
+          const stale = Object.assign(new Error(`Unknown system error ${errno}, fstat`), { code: `Unknown system error ${errno}`, errno })
+          await files.getDoc('real/a.txt')
+          const { calls } = await workspaceConfinement()
+          // Only the first open fails, whichever call the tier uses for it, as when the VM has just replaced the file.
+          const staleOnce = (): (() => void) => {
+            let failed = false
+            const spies = (['openBeneathKernel', 'openAt'] as const).map((name) => {
+              const real = calls![name].bind(calls)
+              return vi.spyOn(calls!, name).mockImplementation(((...args: Parameters<typeof real>) => {
+                if (failed) return real(...args)
+                failed = true
+                return Promise.reject(stale)
+              }) as typeof real)
+            })
+            return () => spies.forEach((spy) => spy.mockRestore())
+          }
+          const reads: Array<[() => Promise<unknown>, unknown]> = [
+            [async () => decode(await files.getDoc('real/a.txt')), 'inside'],
+            [async () => (await files.stat('real/a.txt'))?.size, 6],
+          ]
+          for (const [read, expected] of reads) {
+            const restore = staleOnce()
+            try {
+              expect(await read()).toBe(expected)
+            } finally {
+              restore()
+            }
+          }
+        })
+
         it('permission denied is not-accessible, and a name too long is invalid-path', async () => {
           await files.getDoc('real/a.txt')
           const restore = await failing('EACCES')
