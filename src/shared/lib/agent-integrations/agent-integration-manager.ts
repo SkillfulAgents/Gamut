@@ -84,7 +84,10 @@ export function integrationRetryDelayMs(failures: number): number {
 
 // ── Types ───────────────────────────────────────────────────────────────
 
-interface OutboundReceipt {
+/** The fields of the integration row that sent a message which its receipt checks again. */
+export type OutboundSender = Pick<AgentIntegrationRecord, 'id' | 'agentSlug' | 'provider' | 'config' | 'createdByUserId'>
+
+export interface OutboundReceipt {
   message: string
   context?: string
   title?: string | null
@@ -632,7 +635,7 @@ export class AgentIntegrationManager implements Service {
   }
 
   /** Record a provider-accepted message without starting an assistant turn. */
-  async recordOutboundMessage(sentBy: AgentIntegrationRecord, externalId: string, receipt: OutboundReceipt): Promise<void> {
+  async recordOutboundMessage(sentBy: OutboundSender, externalId: string, receipt: OutboundReceipt): Promise<void> {
     const key = this.getChatSessionKey(sentBy.id, externalId)
     const work = this.enqueueChatWork(sentBy.id, externalId, async () => {
       await runWithOptionalUser(sentBy.createdByUserId, () => this.recordOutboundReceipt(sentBy, externalId, receipt))
@@ -646,7 +649,7 @@ export class AgentIntegrationManager implements Service {
   }
 
   /** Recheck access to the installation that actually sent the provider message. */
-  private async receiptInstallation(sentBy: AgentIntegrationRecord, externalId: string, replyTarget: OutboundReceipt['replyTarget']): Promise<AgentIntegrationRecord | null> {
+  private async receiptInstallation(sentBy: OutboundSender, externalId: string, replyTarget: OutboundReceipt['replyTarget']): Promise<AgentIntegrationRecord | null> {
     const current = await getIntegration(sentBy.id)
     if (!current || current.status === 'paused' || current.status === 'disconnected') return null
     if (current.provider !== sentBy.provider || current.agentSlug !== sentBy.agentSlug || current.createdByUserId !== sentBy.createdByUserId) return null
@@ -665,7 +668,7 @@ export class AgentIntegrationManager implements Service {
     return allowed && this.isRunning && !this.pausedIds.has(sentBy.id) ? current : null
   }
 
-  private async recordOutboundReceipt(sentBy: AgentIntegrationRecord, externalId: string, receipt: OutboundReceipt): Promise<void> {
+  private async recordOutboundReceipt(sentBy: OutboundSender, externalId: string, receipt: OutboundReceipt): Promise<void> {
     const integration = await this.receiptInstallation(sentBy, externalId, receipt.replyTarget)
     if (!integration) return
     const integrationId = integration.id

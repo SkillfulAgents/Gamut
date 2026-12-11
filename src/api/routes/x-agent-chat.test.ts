@@ -506,7 +506,7 @@ describe('x-agent chat route', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ chatId: 'setup-chat', provider: 'imessage' })
-    expect(send).toHaveBeenCalledWith({ text: 'Hello', alsoSendToChannel: false })
+    expect(send).toHaveBeenCalledWith({ text: 'Hello', alsoSendToChannel: false }, { source: 'agent' })
     await backgroundSettled()
     expect(mockRecordOutboundMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'integration-1' }), 'setup-chat', expect.objectContaining({ message: 'Hello' }))
   })
@@ -546,7 +546,7 @@ describe('x-agent chat route', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ chatId: 'chat-1', provider: 'slack' })
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('getConnector returned undefined'))
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('No live connection for integration-1'))
     expect(mockAddIntegration).toHaveBeenCalledWith('integration-1')
     expect(connector.startWorking).toHaveBeenCalledWith('chat-1', 'working')
     expect(connector.sendMessage).toHaveBeenCalledWith('chat-1', { text: 'Ship the update', proactive: true })
