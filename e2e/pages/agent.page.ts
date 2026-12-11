@@ -64,7 +64,7 @@ export class AgentPage {
    * the creation aids (voice card, import) and the home composer. Made through
    * the API for callers that exercise the home page independently of creation.
    */
-  async openEmptyAgent(name = 'Untitled'): Promise<TestAgent> {
+  async openEmptyAgent(name = 'Gamut Agent'): Promise<TestAgent> {
     const agent = await createAgentViaApi(this.page.request, name)
     await gotoAgentHome(this.page, agent)
     return agent
@@ -114,7 +114,7 @@ export class AgentPage {
    * Get the SidebarMenuItem `<li>` that contains the agent row — useful for
    * scoping subsequent locators (chevron, session sub-items) to that agent.
    * Resolves via the row's testid first, falling back to text match because
-   * agents are created as "Untitled" + random slug; the display name is
+   * agents are created as "Gamut Agent" + random slug; the display name is
    * renamed asynchronously but the slug never changes.
    */
   getAgentLi(name: string) {

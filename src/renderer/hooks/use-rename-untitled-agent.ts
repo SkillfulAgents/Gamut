@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { apiFetch } from '@renderer/lib/api'
 import { deriveAgentName } from '@renderer/lib/derive-agent-name'
+import { UNTITLED_AGENT_NAME } from '@renderer/lib/untitled-agent'
 import type { ApiAgent } from '@shared/lib/types/api'
 
 /**
@@ -34,7 +35,7 @@ export function useRenameUntitledAgent() {
     onError: (error) => {
       console.error('Failed to rename untitled agent:', error)
       toast.error('Could not auto-name agent', {
-        description: error instanceof Error ? error.message : 'The agent will stay as "Untitled" — you can rename it from the agent home page.',
+        description: error instanceof Error ? error.message : `The agent will stay as "${UNTITLED_AGENT_NAME}" — you can rename it from the agent home page.`,
       })
     },
   })
