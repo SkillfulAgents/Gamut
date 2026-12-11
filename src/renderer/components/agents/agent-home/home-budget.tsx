@@ -17,8 +17,11 @@ const WINDOWS: Record<SpendWindow, { spendLabel: string; option: string; suffix:
   '30d': { spendLabel: 'last 30 days', option: 'Per 30 days', suffix: '/30d' },
 }
 
+/** "of $300/30d": the limit a meter's spend is read against. */
+export const limitCaption = (window: SpendWindow, limitUsd: number) => `of ${formatLimitUsd(limitUsd)}${WINDOWS[window].suffix}`
+
 /** The platform's meterTone: amber from 80% of the limit, red from 95%. */
-function meterFill(pctUsed: number): string {
+export function meterFill(pctUsed: number): string {
   if (pctUsed >= 95) return 'bg-red-500'
   if (pctUsed >= 80) return 'bg-amber-500'
   return 'bg-brand'
@@ -62,7 +65,7 @@ export function HomeBudget({ agentSlug, className }: { agentSlug: string; classN
             )
           }
           const pct = (spend[window] / limit) * 100
-          const caption = `of ${formatLimitUsd(limit)}${WINDOWS[window].suffix}`
+          const caption = limitCaption(window, limit)
           return (
             <button
               key={window}
