@@ -195,10 +195,10 @@ describe('annotateMessageAuthors', () => {
     await annotateMessageAuthors(AGENT, SESSION, items, { senders: true })
 
     const annotated = Object.fromEntries(items.filter(item => item.type === 'user').map(item => [item.id, item]))
-    expect(annotated['by-ada'].sender).toEqual({ id: 'ada', name: 'Ada', email: 'ada@example.test', image: 'https://example.test/ada.png' })
+    expect(annotated['by-ada'].sender).toEqual({ id: 'ada', name: 'Ada', email: 'ada@example.test', image: 'https://example.test/ada.png', avatarColor: 'tonal-grey' })
     expect(annotated['by-ada-again'].sender).toEqual(annotated['by-ada'].sender)
-    expect(annotated['by-maya'].sender).toEqual({ id: 'maya', name: 'Maya', email: 'maya@example.test', image: null, invited: true })
-    expect(annotated['by-grace'].sender).toEqual({ id: 'grace', name: 'Grace', email: 'grace@example.test', image: AVATAR })
+    expect(annotated['by-maya'].sender).toEqual({ id: 'maya', name: 'Maya', email: 'maya@example.test', image: null, avatarColor: 'tonal-grey', invited: true })
+    expect(annotated['by-grace'].sender).toEqual({ id: 'grace', name: 'Grace', email: 'grace@example.test', image: AVATAR, avatarColor: 'tonal-grey' })
     expect(annotated['by-slack'].integration).toEqual(display('card of by-slack'))
     expect(annotated['by-slack'].sender).toBeUndefined()
     expect(annotated['by-ada'].integration).toBeUndefined()

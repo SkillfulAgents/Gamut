@@ -72,6 +72,9 @@ test.describe('composer secret detection', () => {
     )
     expect(record.initialMessage).not.toContain(rawKey)
     expect(record.availableEnvVars ?? []).toContain(envVar)
+    const sentMessage = page.getByTestId('message-user').filter({ hasText: 'Use this credential:' })
+    await expect(sentMessage.getByTestId('secured-secret')).toHaveText(`[${keyName} | *********]`)
+    await expect(sentMessage).not.toContainText(rawKey)
   })
 
   test('draws a wrapped dotted highlight and dismisses it without editing the key', async ({ page }) => {

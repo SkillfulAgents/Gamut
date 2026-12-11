@@ -60,7 +60,7 @@ describe('searchInviteCandidates', () => {
     ])
 
     expect(await searchInviteCandidates('dan', [])).toEqual([
-      { kind: 'user', id: 'u-dana', name: 'Dana Whitfield', email: 'dana@acme.test', image: null, notOnGamut: false },
+      { kind: 'user', id: 'u-dana', name: 'Dana Whitfield', email: 'dana@acme.test', image: null, avatarColor: 'tonal-grey', notOnGamut: false },
       { kind: 'directory', directoryRef: { directoryId: expect.any(String), remoteId: 'f2' }, name: 'Dan Ortiz', email: 'dan@acme.test', image: 'https://avatars.test/dan.png', notOnGamut: true, source: 'Fake Directory · Acme' },
     ])
   })

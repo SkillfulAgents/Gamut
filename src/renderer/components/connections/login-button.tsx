@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, type ButtonHTMLAttributes, type ReactNo
 import type { VariantProps } from 'class-variance-authority'
 import { RefreshCw } from 'lucide-react'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
+import { useConnectNotice } from './connect-notice-dialog'
 import { LoginWindowCancel } from './login-window-cancel'
 
 export type LoginButtonProps = ButtonHTMLAttributes<HTMLButtonElement> &
@@ -19,6 +20,13 @@ export type LoginButtonProps = ButtonHTMLAttributes<HTMLButtonElement> &
      */
     cancelSide: 'left' | 'right' | 'none'
     cancelTestId?: string
+    /**
+     * The catalog service a click logs into; leave out for any other login (an
+     * MCP server, the platform). When its catalog entry has a connect notice
+     * (Google's), a click opens the notice and `onClick` runs from its Agree.
+     * A button for such a service must pass it: without it, no notice shows.
+     */
+    toolkit?: string
   }
 
 /**
@@ -44,6 +52,7 @@ export function useFocusAfterCancel<T extends HTMLElement>(busy: boolean) {
  * window (`useLoginWindow` or a hook built on it) and passes its state here.
  * While pending the icon becomes the spinner, the label becomes `pendingLabel`,
  * and the button is disabled. Cancel appears beside it once `canCancel` is true.
+ * The one thing it owns is the connect notice in front of a `toolkit`'s login.
  */
 export function LoginButton({
   icon,
@@ -54,9 +63,12 @@ export function LoginButton({
   onCancel,
   cancelSide,
   cancelTestId,
+  toolkit,
   disabled,
+  onClick,
   ...props
 }: LoginButtonProps) {
+  const connectNotice = useConnectNotice()
   // Back to the button once it is enabled again.
   const { targetRef: buttonRef, arm: focusAfterCancel } = useFocusAfterCancel<HTMLButtonElement>(pending || !!disabled)
 
@@ -67,6 +79,10 @@ export function LoginButton({
       loading={pending}
       disabled={disabled}
       {...props}
+      onClick={onClick && ((event) => {
+        // A click that opened the notice did nothing else, whatever the button sits in.
+        if (connectNotice.beforeLogin(toolkit, () => onClick(event))) event.stopPropagation()
+      })}
     >
       {pending ? (pendingLabel ?? label) : label}
     </Button>
@@ -83,6 +99,7 @@ export function LoginButton({
       <>
         {button}
         {status}
+        {connectNotice.dialog}
       </>
     )
   }
@@ -103,12 +120,13 @@ export function LoginButton({
       {button}
       {cancelSide === 'right' && cancel}
       {status}
+      {connectNotice.dialog}
     </span>
   )
 }
 
 /** A list row's reconnect: its launch plus the login window's state. */
-export type RowReconnect = Pick<LoginButtonProps, 'pending' | 'canCancel' | 'onCancel'> & { start: () => void }
+export type RowReconnect = Pick<LoginButtonProps, 'pending' | 'canCancel' | 'onCancel' | 'toolkit'> & { start: () => void }
 
 /** The small Reconnect a list row shows for an account or server that must sign in again. */
 export function RowReconnectButton({ reconnect, disabled }: { reconnect: RowReconnect; disabled?: boolean }) {
@@ -124,6 +142,7 @@ export function RowReconnectButton({ reconnect, disabled }: { reconnect: RowReco
       canCancel={reconnect.canCancel}
       onCancel={reconnect.onCancel}
       cancelSide="right"
+      toolkit={reconnect.toolkit}
       disabled={disabled}
       onClick={(e) => {
         // The row itself toggles selection on click.

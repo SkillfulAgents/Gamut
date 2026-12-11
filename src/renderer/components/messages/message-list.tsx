@@ -1,4 +1,4 @@
-import { UserAvatar } from '@renderer/components/ui/user-avatar'
+import { TypingAnnouncement, TypingBubble } from './typing-bubble'
 
 import { useMessages, useDeleteMessage, useDeleteToolCall, useCancelQueuedMessage, TranscriptNotFoundError } from '@renderer/hooks/use-messages'
 import { useIsVoiceReading } from '@renderer/hooks/use-read-aloud'
@@ -23,6 +23,7 @@ import { CompactBoundaryItem } from './compact-boundary-item'
 import { MemoryRecallItem } from './memory-recall-item'
 import { MonitorEventItem } from './monitor-event-item'
 import { InformationalItem } from './informational-item'
+import { OutboundChatMessage } from './outbound-chat-message'
 import { ForkBoundaryItem, forkBoundaryIndex } from './fork-boundary'
 import { MessageErrorBoundary } from './message-error-boundary'
 import { ChevronRight, FileX2, Loader2, WifiOff } from 'lucide-react'
@@ -266,13 +267,16 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     error: streamError,
     apiErrorCode,
     errorPresentation,
-    typingUser,
+    typingUsers,
     peerUserMessages,
     discardedCommandUuids,
     workflows,
     thinkingBlocks,
   } = useMessageStream(sessionId, agentSlug)
   const isOnline = useIsOnline()
+  // The server sends user_typing to its sender too: leave the reader out here,
+  // once, so their own typing neither shows nor hides anyone else's.
+  const otherTypingUsers = useMemo(() => typingUsers.filter((typist) => typist.id !== user?.id), [typingUsers, user?.id])
 
   // Auto-open the drawer to a workflow the moment it launches (once per run, only while
   // still active). On reload there's no workflow_started replay, so completed runs won't
@@ -934,7 +938,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     text: string
     sentAt: number
     queued?: boolean
-    sender?: { id: string; name: string; email: string; image?: string | null }
+    sender?: { id: string; name: string; email: string; image?: string | null; avatarColor?: string | null }
     integration?: ApiMessage['integration']
     testId?: string
     /** Set for own queued ghosts once the server uuid is known — enables Cancel. */
@@ -1127,6 +1131,12 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
               renderedItem = <InformationalItem item={item as ApiInformational} agentSlug={agentSlug} />
             } else if (item.type === 'monitor_event') {
               renderedItem = <MonitorEventItem item={item as ApiMonitorEvent} />
+            } else if (item.type === 'outbound_chat_message') {
+              renderedItem = (
+                <MessageErrorBoundary kind="message" raw={item} itemId={item.id}>
+                  <OutboundChatMessage item={item} agentSlug={agentSlug} />
+                </MessageErrorBoundary>
+              )
             } else {
               const message = item as ApiMessage
               // Collapsed answer shapes are memoized with the turn grouping so
@@ -1230,18 +1240,10 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
           </Fragment>
         ))}
 
-        {/* Typing indicator - shown when ANOTHER user is typing. The server echoes
-            user_typing back to the sender too, so exclude our own id (mirrors the
-            peer-message self-filter); the peer-list gate keeps our own echoed
-            message from suppressing a real peer's indicator. */}
-        {typingUser && typingUser.id !== user?.id && visiblePeerMessages.length === 0 && (
-          <div data-testid="typing-indicator" className="flex gap-3 flex-row-reverse">
-            <UserAvatar user={typingUser} size={32} className="hidden md:inline-flex" />
-            <div className="rounded-card px-4 py-2 bg-primary text-primary-foreground">
-              <span className="animate-pulse tracking-widest">...</span>
-            </div>
-          </div>
-        )}
+        {/* Who else is typing, where their message will land. A message on
+            its way into the transcript does not hide it: that message's sender
+            has left the list, and whoever is still typing stays. */}
+        <TypingBubble typingUsers={otherTypingUsers} />
 
         {/* Thinking episodes for the current turn — tool-call-style cards, expanded
             and scrollable while streaming, collapsed to a "Thought for Ns" header
@@ -1386,6 +1388,8 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
           style={{ height: bottomInset > 0 ? bottomInset + 16 : 16 }}
         />
         </div>
+        {/* Outside the log, which would read it a second time. */}
+        <TypingAnnouncement typingUsers={otherTypingUsers} />
       </div>
       {/* eslint-enable jsx-a11y/no-noninteractive-tabindex */}
       {!isAtBottom && !suppressScrollToBottom && (

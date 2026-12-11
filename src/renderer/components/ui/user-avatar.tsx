@@ -3,18 +3,16 @@ import { cn } from '@shared/lib/utils'
 import { getUserImage, type UserSummary } from '@shared/lib/user-profile-schema'
 import { getApiBaseUrl } from '@renderer/lib/env'
 import { DEFAULT_ORBS, hexMix } from '@shared/lib/types/agent-avatar-orbs'
+import { PERSON_COLORS, personColorOf } from '@shared/lib/person-color'
 
 // People without a photo take the agent palette's hues, so faces and orbs
 // read as one set: each colourway's rim, lifted 20% toward its core at the
-// top-left. Amber and Blush are too light for white initials, and White and
-// Black would read as an empty or missing avatar, so they are left out.
-const PERSON_COLOURWAYS: ReadonlySet<string> = new Set([
-  'tonal-red', 'tonal-orange', 'tonal-green', 'tonal-forest', 'tonal-teal', 'tonal-blue',
-  'tonal-cobalt', 'tonal-purple', 'tonal-pink', 'tonal-brown', 'tonal-chocolate', 'tonal-grey',
-])
-const gradients = DEFAULT_ORBS
-  .filter(orb => PERSON_COLOURWAYS.has(orb.name))
-  .map(orb => [hexMix(orb.rim, orb.core, 0.2), orb.rim])
+// top-left. Which hues a person can have is PERSON_COLORS (Amber and Blush
+// are too light for white initials, and White and Black would read as an
+// empty or missing avatar).
+const fills = new Map(DEFAULT_ORBS
+  .filter(orb => (PERSON_COLORS as readonly string[]).includes(orb.name))
+  .map(orb => [orb.name, [hexMix(orb.rim, orb.core, 0.2), orb.rim] as const]))
 
 export function userInitials(user: Pick<UserSummary, 'name' | 'email'>): string {
   const words = (user.name?.trim() || user.email?.split('@')[0] || '').split(/\s+/).filter(Boolean)
@@ -33,8 +31,9 @@ export function UserAvatar({ user, size = 28, className, style }: {
   const image = getUserImage(user)
   const src = image?.startsWith('/api/') ? `${getApiBaseUrl()}${image}` : image
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
-  const hash = Array.from(user.id).reduce((value, char) => (Math.imul(value, 31) + char.codePointAt(0)!) >>> 0, 0)
-  const [from, to] = gradients[hash % gradients.length]
+  // The color is stored with the account and arrives with the person; it is
+  // never worked out here. Without one (no account) it is the default.
+  const [from, to] = fills.get(personColorOf(user.avatarColor))!
   return (
     <span
       role="img"

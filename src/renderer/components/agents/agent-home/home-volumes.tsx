@@ -156,7 +156,7 @@ export function HomeVolumes({ agentSlug, hiddenVolumeId, className }: HomeVolume
           <AlertDialogHeader>
             <AlertDialogTitle>Remove from Agent</AlertDialogTitle>
             <AlertDialogDescription>
-              Remove &quot;{removeTarget?.volumeName}&quot; from this agent? The saved drive and its files will remain available. Restart the agent to remove the drive from its filesystem.
+              Remove &quot;{removeTarget?.volumeName}&quot; from this agent? The saved drive and its files will remain available.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

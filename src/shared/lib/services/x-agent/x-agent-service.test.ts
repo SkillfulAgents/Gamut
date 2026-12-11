@@ -45,6 +45,8 @@ const { mockEvaluatePolicy, mockRequestXAgent } = vi.hoisted(() => ({
 }))
 vi.mock('@shared/lib/services/x-agent-policy-service', () => ({
   evaluate: (...args: unknown[]) => mockEvaluatePolicy(...args),
+  // As a row naming the target: these tests are not about the owners' role on it.
+  evaluateWithScope: async (...args: unknown[]) => ({ decision: await mockEvaluatePolicy(...args), scope: 'agent' }),
 }))
 
 vi.mock('@shared/lib/services/agent-service', () => ({
@@ -513,7 +515,7 @@ describe('the last assistant reply after a boundary', () => {
 
 describe('toListedAgent', () => {
   it('caps the roster at 25 with people first, counts automated sessions, and treats a pending review as needing input', () => {
-    const people = Array.from({ length: 26 }, (_, i) => ({ id: `u${i}`, name: `Person ${i}`, email: `p${i}@test`, image: null, role: 'user' as const, ...(i === 0 && { invited: true as const }) }))
+    const people = Array.from({ length: 26 }, (_, i) => ({ id: `u${i}`, name: `Person ${i}`, email: `p${i}@test`, image: null, avatarColor: 'tonal-blue' as const, role: 'user' as const, ...(i === 0 && { invited: true as const }) }))
     const agent = toListedAgent(
       { slug: TARGET, name: 'Target', avatar: { color: 'tonal-red', shape: 'squircle' }, createdAt: new Date(0), placement: { runtime: 'local', workspaceHandle: null } },
       {
@@ -523,7 +525,7 @@ describe('toListedAgent', () => {
         refreshingWidgets: [],
       },
       people,
-      [{ slug: OTHER, name: 'Other', avatar: { color: 'tonal-red', shape: 'squircle' }, role: 'user', canMessage: true, readDecision: 'allow' }],
+      [{ slug: OTHER, name: 'Other', avatar: { color: 'tonal-red', shape: 'squircle' }, role: 'user', readDecision: 'allow' }],
       ['gmail'],
     )
     expect(agent.members).toHaveLength(25)

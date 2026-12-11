@@ -7,6 +7,7 @@ import {
   TransformedMessage,
 } from './message-transform'
 import { JsonlMessageEntry, JsonlSystemEntry, ContentBlock } from '@shared/lib/types/agent'
+import { buildOutboundChatNotice } from './outbound-chat-message'
 
 /** Helper to narrow TransformedItem to TransformedMessage in tests */
 function asMessage(item: unknown): TransformedMessage {
@@ -181,6 +182,39 @@ describe('isTaskNotificationMessage', () => {
 // ============================================================================
 
 describe('transformMessages', () => {
+  describe('outbound chat messages', () => {
+    const legacyHeader = '[SYSTEM] A message was sent to the user on your behalf via chat integration:\n'
+    const time = '2026-12-07T14:30:50.814Z'
+
+    it.each([
+      [`${legacyHeader}Weekly digest\nAll clear.`, 'Weekly digest\nAll clear.'],
+      [`${legacyHeader}[Internal context: Scheduled\nreport]\n\nDaily summary`, 'Daily summary'],
+      [`${legacyHeader}[Internal context: Scheduled]\n\nPrivate follow-up]\n\nDaily summary`, 'Daily summary'],
+      [buildOutboundChatNotice('[Internal context: quoted text]\n\nWeekly digest'), '[Internal context: quoted text]\n\nWeekly digest'],
+      [buildOutboundChatNotice('Daily summary\n\nDetails', 'Notes]\n\nPrivate follow-up'), 'Daily summary\n\nDetails'],
+    ])('preserves the delivered body from both transcript formats', (notice, body) => {
+      const entry = createUserMessage('delivery', [{ type: 'text', text: notice }], time, { queueTranscriptOnly: true })
+      const fallback: JsonlMessageEntry = {
+        ...entry, type: 'assistant', queueTranscriptOnly: undefined, message: { content: [{ type: 'text', text: notice }] },
+      }
+      for (const row of [entry, fallback]) {
+        expect(transformMessages([row])).toEqual([{
+          type: 'outbound_chat_message', id: 'delivery', content: { text: body }, createdAt: new Date(time),
+        }])
+      }
+    })
+
+    it('leaves ordinary turns quoting the notice and unrelated transcript-only messages alone', () => {
+      const text = `${legacyHeader}Example`
+      const entries = [
+        createUserMessage('user', text),
+        createAssistantMessage('assistant', 'sdk-message', [{ type: 'text', text }]),
+        createUserMessage('system', '[SYSTEM] A scheduled task woke up', time, { queueTranscriptOnly: true }),
+      ]
+      expect(transformMessages(entries).map((item) => item.type)).toEqual(['user', 'assistant', 'user'])
+    })
+  })
+
   describe('basic transformation', () => {
     it('transforms a simple user message with string content', () => {
       const entries: JsonlMessageEntry[] = [createUserMessage('uuid-1', 'Hello world')]

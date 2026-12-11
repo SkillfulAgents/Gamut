@@ -36,7 +36,9 @@ const rel = (filePath: string) => path.relative(testDir, filePath)
 
 beforeEach(() => {
   testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tail-lines-'))
-  files = new LocalFileOps(() => testDir)
+  // By path: these tests count and interrupt reads by wrapping Node's own `fs.promises.open`, which the
+  // confined opens do not go through. What they pin is the line reader above `OpenFile`, the same on both.
+  files = new LocalFileOps(() => testDir, { confinement: 'path' })
 })
 
 afterEach(() => {
@@ -264,6 +266,35 @@ describe('readTailLines — differential against a full read', () => {
       // and the count is knowable exactly.
       expect(result.lines).toHaveLength(Math.min(maxLines, rowCount))
     }
+  })
+})
+
+describe('readTailLines — maxBytes', () => {
+  it('stops at maxBytes before maxLines on rows of inline images', async () => {
+    // 40 rows of ~100 KB: a 128-row tail would read all 4 MB.
+    const rows = Array.from({ length: 40 }, (_, i) => row(i, 100 * 1024))
+    const filePath = writeFixture('image-rows.jsonl', `${rows.join('\n')}\n`)
+    const maxBytes = 256 * 1024
+
+    const realOpen = fs.promises.open.bind(fs.promises)
+    let bytesRead = 0
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await realOpen(...(args as Parameters<typeof realOpen>))
+      const realRead = handle.read.bind(handle)
+      handle.read = (async (...readArgs: unknown[]) => {
+        const result = await realRead(...(readArgs as Parameters<typeof realRead>))
+        bytesRead += result.bytesRead
+        return result
+      }) as typeof handle.read
+      return handle
+    })
+
+    const result = await readTailLines(files, rel(filePath), 128, undefined, maxBytes)
+
+    expect(bytesRead).toBeLessThanOrEqual(maxBytes)
+    expect(result.reachedStart).toBe(false)
+    expect(result.lines.map((l) => JSON.parse(l.toString('utf-8')).i)).toEqual([38, 39])
+    expectOffsetsAddressTheirLines(filePath, result)
   })
 })
 

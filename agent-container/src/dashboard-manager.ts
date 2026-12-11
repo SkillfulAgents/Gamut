@@ -229,6 +229,8 @@ interface DashboardInfo {
   process: ChildProcess | null
   restartCount: number
   restartTimestamps: number[]
+  /** The restart waiting after a crash, until it runs or a start or stop replaces it. */
+  restartTimer: NodeJS.Timeout | null
   logStream: fs.WriteStream | null
   /** `bun run build` refreshing dist/ while the server keeps serving the old one. */
   rebuild: ChildProcess | null
@@ -366,6 +368,7 @@ class DashboardManager {
       )
     }
     const existing = this.dashboards.get(slug)
+    this.cancelRestart(existing)
     this.stopRebuild(existing)
 
     // If already running, kill and restart
@@ -414,6 +417,7 @@ class DashboardManager {
       process: null,
       restartCount: existing?.restartCount ?? 0,
       restartTimestamps: existing?.restartTimestamps ?? [],
+      restartTimer: null,
       logStream: null,
       rebuild: null,
     }
@@ -745,6 +749,12 @@ class DashboardManager {
     }
   }
 
+  private cancelRestart(info: DashboardInfo | undefined): void {
+    if (!info?.restartTimer) return
+    clearTimeout(info.restartTimer)
+    info.restartTimer = null
+  }
+
   private handleCrash(slug: string): void {
     const info = this.dashboards.get(slug)
     if (!info) return
@@ -768,7 +778,8 @@ class DashboardManager {
 
     // Delay restart slightly. Deps can't have changed across a crash — skip
     // the forced install.
-    setTimeout(() => {
+    info.restartTimer = setTimeout(() => {
+      info.restartTimer = null
       this.startDashboard(slug, { forceInstall: false }).catch((err) => {
         console.error(`[DashboardManager] Failed to restart dashboard ${slug}:`, err)
       })
@@ -841,6 +852,7 @@ class DashboardManager {
   async stopDashboard(slug: string): Promise<boolean> {
     const info = this.dashboards.get(slug)
     if (!info) return false
+    this.cancelRestart(info)
     this.stopRebuild(info)
 
     if (info.process) {
@@ -1025,6 +1037,7 @@ console.log(\`Dashboard server running on http://localhost:\${port}\`);
 
   async stopAll(): Promise<void> {
     for (const info of this.dashboards.values()) {
+      this.cancelRestart(info)
       if (info.process) {
         info.process.kill('SIGTERM')
       }

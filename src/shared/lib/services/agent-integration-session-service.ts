@@ -53,14 +53,18 @@ export async function getAgentIntegrationSessionBySessionId(
   agentSlug: string,
   sessionId: string,
 ): Promise<AgentIntegrationSession | null> {
-  const results = await db.select().from(chatIntegrationSessions)
+  return (await getSessionWithIntegration(agentSlug, sessionId))?.session ?? null
+}
+
+export async function getSessionWithIntegration(agentSlug: string, sessionId: string) {
+  return db.select({ session: chatIntegrationSessions, integration: chatIntegrations }).from(chatIntegrationSessions)
     .innerJoin(chatIntegrations, eq(chatIntegrationSessions.integrationId, chatIntegrations.id))
     .where(and(
       eq(chatIntegrationSessions.sessionId, sessionId),
       eq(chatIntegrations.agentSlug, agentSlug),
     ))
-    .all()
-  return results[0]?.chat_integration_sessions ?? null
+    .limit(1)
+    .get()
 }
 
 export async function listAgentIntegrationSessions(integrationId: string): Promise<AgentIntegrationSession[]> {

@@ -18,6 +18,7 @@ import {
   READ_ORIGIN_STORAGE_FUNCTION,
   WRITE_ORIGIN_STORAGE_FUNCTION,
 } from './browser-session-script'
+import { devtoolsEndpoint } from './testing/devtools-endpoint'
 
 function findChromium(): string | null {
   const candidates = [
@@ -142,10 +143,7 @@ describe.skipIf(!CHROMIUM)('saved sessions in real Chromium', { timeout: 60_000 
       headless: true,
       args: ['--no-sandbox', '--remote-debugging-port=0'],
     })
-    const portFile = path.join(userDataDir, 'DevToolsActivePort')
-    for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await new Promise((resolve) => setTimeout(resolve, 100))
-    const [debugPort, browserPath] = fs.readFileSync(portFile, 'utf8').trim().split('\n')
-    browserWs = `ws://127.0.0.1:${debugPort}${browserPath}`
+    browserWs = (await devtoolsEndpoint(userDataDir)).ws
     cdp = await CdpConnection.openBrowser(browserWs, { callTimeoutMs: 20_000 })
   }, 60_000)
 

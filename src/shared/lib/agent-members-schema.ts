@@ -1,11 +1,13 @@
 import { z } from 'zod'
 import { avatarOverrideSchema, providerImageSchema } from './user-profile-schema'
+import { DEFAULT_PERSON_COLOR, personColorSchema } from './person-color'
 
 export const agentMemberSchema = z.object({
   id: z.string(),
   name: z.string(),
   email: z.string(),
   image: z.union([avatarOverrideSchema, providerImageSchema]).nullable(),
+  avatarColor: personColorSchema.default(DEFAULT_PERSON_COLOR),
   role: z.enum(['owner', 'user', 'viewer']),
   /** Invited from a team directory and not joined yet. */
   invited: z.literal(true).optional(),

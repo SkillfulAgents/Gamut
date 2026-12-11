@@ -3,7 +3,7 @@ import { IntegrationEventLine, IntegrationMessageFooter, PersonAvatar, formatSen
 import type { IntegrationMessageProps } from './types'
 
 /** A mail reading pane. External content is always text; no tracking images or HTML. */
-export function EmailIntegrationMessage({ display, message, iconClassName }: IntegrationMessageProps) {
+export function EmailIntegrationMessage({ display, message, mode, iconClassName }: IntegrationMessageProps) {
   const { request, source, email } = display
   const author = request?.author ?? { name: email?.from || 'Unknown sender' }
   const sentAt = sentAtOf(display, message.createdAt)
@@ -12,7 +12,7 @@ export function EmailIntegrationMessage({ display, message, iconClassName }: Int
       <article className="w-full min-w-0 overflow-hidden rounded-card border border-border bg-background text-left shadow-sm" aria-label="Email message">
         <header className="border-b border-border bg-muted/20 px-4 py-3">
           <IntegrationEventLine display={display} iconClassName={iconClassName} />
-          <h3 className="mt-2 break-words text-base font-semibold leading-snug text-foreground" data-testid="email-subject">{source.title || '(No subject)'}</h3>
+          {(source.title || email || mode === 'received') && <h3 className="mt-2 break-words text-base font-semibold leading-snug text-foreground" data-testid="email-subject">{source.title || '(No subject)'}</h3>}
         </header>
         <div className="px-4 py-3">
           <div className="flex items-start gap-2.5">
@@ -34,7 +34,7 @@ export function EmailIntegrationMessage({ display, message, iconClassName }: Int
                     {!!email.cc.length && <><dt>Cc</dt><dd className="break-words">{email.cc.join(', ')}</dd></>}
                     {!!email.replyTo.length && <><dt>Reply to</dt><dd className="break-words">{email.replyTo.join(', ')}</dd></>}
                   </dl>
-                  {email.recipientsTruncated && <p className="mt-1">Recipient list shortened. See Agent input for the original To/Cc headers.</p>}
+                  {email.recipientsTruncated && <p className="mt-1">Recipient list shortened.{mode === 'received' && ' See Agent input for the original To/Cc headers.'}</p>}
                 </details>
               )}
             </div>

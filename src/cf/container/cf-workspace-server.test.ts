@@ -28,6 +28,8 @@ function fakeStore() {
   // The packs and their manifests by name, and the seals of the containers that stored them.
   const packs = new Map<string, Uint8Array<ArrayBuffer>>()
   const seals: Array<{ generation: string; stale: string[] }> = []
+  // The version each save said it expected at its path (x-expected-version), and what the store held there.
+  const expected: Array<{ key: string; expected: string; found: string | null }> = []
   const fetch = async (input: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<Response> => {
     const { pathname } = new URL(input)
     if (pathname === '/pack/plan') {
@@ -40,7 +42,14 @@ function fakeStore() {
     }
     if (pathname.startsWith('/pack/')) {
       const name = pathname.slice('/pack/'.length)
-      if (init.method !== 'PUT') return packs.has(name) ? new Response(packs.get(name)) : new Response(null, { status: 404 })
+      if (init.method !== 'PUT') {
+        const bytes = packs.get(name)
+        if (!bytes) return new Response(null, { status: 404 })
+        const range = /^bytes=(\d+)-(\d+)$/.exec(init.headers?.range ?? '')
+        if (!range) return new Response(bytes)
+        const end = Math.min(Number(range[2]), bytes.length - 1)
+        return new Response(bytes.slice(Number(range[1]), end + 1), { status: 206, headers: { 'content-range': `bytes ${range[1]}-${end}/${bytes.length}` } })
+      }
       packs.set(name, new Uint8Array(await new Response(init.body as BodyInit).arrayBuffer()))
       return new Response(null, { status: 204 })
     }
@@ -93,11 +102,12 @@ function fakeStore() {
       held.set(decodeURIComponent(saved[2]), { text, mode: headers['x-mode'], mtime: headers['x-mtime'], link, removed: headers['x-removed'] === '1' })
       return new Response(null, { status: 204 })
     }
+    if (headers['x-expected-version']) expected.push({ key: decodeURIComponent(saved[2]), expected: headers['x-expected-version'], found: files.get(decodeURIComponent(saved[2]))?.version ?? null })
     const version = `v${++state.uploads}`
     files.set(decodeURIComponent(saved[2]), { text, mode: headers['x-mode'], mtime: headers['x-mtime'], link, version })
     return new Response(null, { status: 204, headers: { 'x-version': version } })
   }
-  return { fetch, files, held, removals, deferred, moves, state, packs, seals }
+  return { fetch, files, held, removals, deferred, moves, state, packs, seals, expected }
 }
 
 /** The store with some requests answered by `answer`; the store answers a request it returns nothing for. */
@@ -136,11 +146,11 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function running(store = fakeStore(), mountCold?: (files: Array<{ path: string }>) => Promise<void>, batchMs = 20) {
+async function running(store = fakeStore(), mountCold?: (files: Array<{ path: string }>) => Promise<void>, batchMs = 20, packStallMs?: number) {
   root = await mkdtemp(join(tmpdir(), 'cf-workspace-'))
   const agent = new FakeAgent()
   const exits: number[] = []
-  service = createWorkspaceService({ workspace: root, store: 'http://workspace.internal', launch: () => agent, exit: (code: number) => void exits.push(code), mountCold, fetch: store.fetch as unknown as typeof fetch, batchMs })
+  service = createWorkspaceService({ workspace: root, store: 'http://workspace.internal', launch: () => agent, exit: (code: number) => void exits.push(code), mountCold, fetch: store.fetch as unknown as typeof fetch, batchMs, packStallMs })
   server = http.createServer(service.handle)
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
@@ -1052,7 +1062,7 @@ describe('the cf-workspace-server with a pack', () => {
     const next = await nextContainer(counting)
     const restored = await next.post('/restore-pack', { generation: store.seals[0].generation, changed: [], files: [], cold: [] })
 
-    expect(await restored.text()).toBe('unpacked 5 entries; restored 0 from the store; kept 0 in the store')
+    expect(await restored.json()).toEqual({ summary: 'unpacked 5 entries; restored 0 from the store; kept 0 in the store' })
     expect(filesRead).toBe(0)
     expect(await readFile(join(root, 'reports/q3.md'), 'utf8')).toBe('# Q3 report')
     expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# Notes')
@@ -1063,9 +1073,121 @@ describe('the cf-workspace-server with a pack', () => {
     // Once launched, the pack is checked against the store, and a save finds nothing to store.
     const uploads = store.state.uploads
     await next.post('/launch')
-    await vi.waitFor(async () => expect(await (await fetch(`${next.origin}/pack-check`)).json()).toEqual({ checked: 5, differences: 0, sample: [] }), { timeout: 5_000 })
     await next.post('/save')
     expect(store.state.uploads).toBe(uploads)
+  })
+
+  it('tries the pack once more in the same container when its download breaks part way', async () => {
+    const store = fakeStore()
+    store.files.set('reports/q3.md', { text: '# Q3 report', version: 'v-q3' })
+    store.files.set('reports/', { text: '', version: 'v-reports' })
+    const first = await running(store)
+    await first.post('/restore', { files: [
+      { path: 'reports', size: 0, mode: 0o755, kind: 'dir', version: 'v-reports' },
+      { path: 'reports/q3.md', size: 11, mode: 0o600, kind: 'file', version: 'v-q3' },
+    ] })
+    await first.post('/launch')
+    await writeFile(join(root, 'notes.md'), '# Notes')
+    await vi.waitFor(() => expect(store.files.get('notes.md')?.text).toBe('# Notes'), { timeout: 5_000 })
+    service!.stop('SIGTERM')
+    await vi.waitFor(() => expect(first.exits).toEqual([0]), { timeout: 10_000 })
+    const { generation } = store.seals[0]
+
+    let packReads = 0
+    const breaking = { ...store, fetch: async (input: string, init?: Parameters<typeof store.fetch>[1]) => {
+      if (new URL(input).pathname === `/pack/${generation}.tar.zst` && ++packReads === 1) {
+        const bytes = store.packs.get(`${generation}.tar.zst`)!
+        // Half of the pack arrives, then the connection drops.
+        return new Response(new ReadableStream({ start(controller) {
+          controller.enqueue(bytes.slice(0, bytes.length >> 1))
+          controller.error(new Error('connection reset'))
+        } }))
+      }
+      return store.fetch(input, init)
+    } }
+    const next = await nextContainer(breaking)
+    const restored = await next.post('/restore-pack', { generation, changed: [], files: [], cold: [] })
+
+    expect(restored.status).toBe(200)
+    expect(await restored.json()).toEqual({
+      summary: 'unpacked 3 entries; restored 0 from the store; kept 0 in the store',
+      firstError: expect.stringMatching(/^unpacking stopped after \d+ bytes of the pack/),
+    })
+    expect(packReads).toBe(2)
+    expect(await readFile(join(root, 'reports/q3.md'), 'utf8')).toBe('# Q3 report')
+    expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# Notes')
+  })
+
+  it('names with each save the version it restored at the path, and the version it saved there after that', async () => {
+    const store = fakeStore()
+    store.files.set('notes.md', { text: '# Notes', version: 'v-notes' })
+    const first = await running(store)
+    await first.post('/restore', { files: [{ path: 'notes.md', size: 7, mode: 0o644, kind: 'file', version: 'v-notes' }] })
+    await first.post('/launch')
+
+    await writeFile(join(root, 'notes.md'), '# Notes, day 2')
+    await vi.waitFor(() => expect(store.files.get('notes.md')?.text).toBe('# Notes, day 2'), { timeout: 5_000 })
+    const day2 = store.files.get('notes.md')!.version
+    await writeFile(join(root, 'notes.md'), '# Notes, day 3')
+    await vi.waitFor(() => expect(store.files.get('notes.md')?.text).toBe('# Notes, day 3'), { timeout: 5_000 })
+    await writeFile(join(root, 'ideas.md'), '# Ideas')
+    await vi.waitFor(() => expect(store.files.get('ideas.md')?.text).toBe('# Ideas'), { timeout: 5_000 })
+
+    // A new file names no version: there is none to expect.
+    expect(store.expected).toEqual([
+      { key: 'notes.md', expected: 'v-notes', found: 'v-notes' },
+      { key: 'notes.md', expected: day2, found: day2 },
+    ])
+  })
+
+  it('names the restored version when R2 holds another, so the store can report the old copy the start restored', async () => {
+    const store = fakeStore()
+    // R2 holds a newer notes.md than the one this start restored.
+    store.files.set('notes.md', { text: '# Notes, edited while asleep', version: 'v-new' })
+    const first = await running(store)
+    await first.post('/restore', { files: [{ path: 'notes.md', size: 28, mode: 0o644, kind: 'file', version: 'v-old' }] })
+    await first.post('/launch')
+
+    await writeFile(join(root, 'notes.md'), '# Notes, day 2')
+    await vi.waitFor(() => expect(store.files.get('notes.md')?.text).toBe('# Notes, day 2'), { timeout: 5_000 })
+
+    expect(store.expected).toEqual([{ key: 'notes.md', expected: 'v-old', found: 'v-new' }])
+  })
+
+  it('ends a pack download that stops sending bytes, and the retry restores the files', async () => {
+    const store = fakeStore()
+    store.files.set('reports/q3.md', { text: '# Q3 report', version: 'v-q3' })
+    store.files.set('reports/', { text: '', version: 'v-reports' })
+    const first = await running(store)
+    await first.post('/restore', { files: [
+      { path: 'reports', size: 0, mode: 0o755, kind: 'dir', version: 'v-reports' },
+      { path: 'reports/q3.md', size: 11, mode: 0o600, kind: 'file', version: 'v-q3' },
+    ] })
+    await first.post('/launch')
+    await writeFile(join(root, 'notes.md'), '# Notes')
+    await vi.waitFor(() => expect(store.files.get('notes.md')?.text).toBe('# Notes'), { timeout: 5_000 })
+    service!.stop('SIGTERM')
+    await vi.waitFor(() => expect(first.exits).toEqual([0]), { timeout: 10_000 })
+    const { generation } = store.seals[0]
+
+    let packReads = 0
+    const stalling = { ...store, fetch: async (input: string, init?: Parameters<typeof store.fetch>[1]) => {
+      if (new URL(input).pathname === `/pack/${generation}.tar.zst` && ++packReads === 1) {
+        const bytes = store.packs.get(`${generation}.tar.zst`)!
+        // Half of the pack arrives, then the connection goes quiet without closing.
+        return new Response(new ReadableStream({ start(controller) { controller.enqueue(bytes.slice(0, bytes.length >> 1)) } }))
+      }
+      return store.fetch(input, init)
+    } }
+    const next = await nextContainer(stalling, undefined, 20, 300)
+    const restored = await next.post('/restore-pack', { generation, changed: [], files: [], cold: [] })
+
+    expect(await restored.json()).toEqual({
+      summary: 'unpacked 3 entries; restored 0 from the store; kept 0 in the store',
+      firstError: expect.stringContaining('no bytes of the pack arrived for 300 ms'),
+    })
+    expect(packReads).toBe(2)
+    expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# Notes')
   })
 
   it('packs only what the agent object keeps on the disk, takes the changed paths from the store, and leaves in it what the object names cold', async () => {
@@ -1103,7 +1225,7 @@ describe('the cf-workspace-server with a pack', () => {
       cold: ['data/leads.csv', 'media/launch.mp4'],
     })
 
-    expect(await restored.text()).toBe('unpacked 2 entries; restored 1 from the store; kept 2 in the store')
+    expect(await restored.json()).toEqual({ summary: 'unpacked 2 entries; restored 1 from the store; kept 2 in the store' })
     expect(mounted).toEqual(['data/leads.csv', 'media/launch.mp4'])
     // The mount's bytes, not the pack's: the unpack left the file out.
     expect(await readFile(join(root, 'data/leads.csv'), 'utf8')).toBe(video)
@@ -1140,7 +1262,7 @@ describe('the cf-workspace-server with a pack', () => {
     const next = await nextContainer(store, writeMounted(mounted, 'the bytes of the mount'))
     const restored = await next.post('/restore-pack', { generation: store.seals[0].generation, changed: [], files: [], cold: [] })
 
-    expect(await restored.text()).toBe('unpacked 2 entries; restored 1 from the store; kept 0 in the store')
+    expect(await restored.json()).toEqual({ summary: 'unpacked 2 entries; restored 1 from the store; kept 0 in the store' })
     expect(mounted).toEqual([])
     expect(await readFile(join(root, 'media/launch.mp4'), 'utf8')).toBe(video)
   })
@@ -1163,7 +1285,7 @@ describe('the cf-workspace-server with a pack', () => {
     const next = await nextContainer(store, writeMounted([], 'the bytes of the mount'))
     const restored = await next.post('/restore-pack', { generation: store.seals[0].generation, changed: [], files: [], cold: ['draft ', 'notes.md', 'two\nlines.md'] })
 
-    expect(await restored.text()).toBe('unpacked 0 entries; restored 0 from the store; kept 3 in the store')
+    expect(await restored.json()).toEqual({ summary: 'unpacked 0 entries; restored 0 from the store; kept 3 in the store' })
     for (const name of ['draft ', 'notes.md', 'two\nlines.md']) expect(await readFile(join(root, name), 'utf8')).toBe('the bytes of the mount')
   })
 

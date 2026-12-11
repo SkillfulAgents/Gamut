@@ -1,15 +1,18 @@
 import { connectionRuntimeSchema } from './connection-runtime';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { serve } from '@hono/node-server';
 // Captures SUPERAGENT_HOST_TOKEN and strips it from process.env — import early
 // so no later module can snapshot an environment that still contains it.
 import { HOST_TOKEN_HEADER, hostAuthEnabled, isValidHostToken } from './host-auth';
+// Sets MCP_PROXY_BASE_URL for the processes this server starts.
+import './mcp-proxy-env';
 import { SessionManager, isSdkSessionNotFound, type UndeliveredTurnReport } from './session-manager';
 import { notifyUndeliveredTurn } from './host-events';
 import { sessionCreationFailure } from './session-creation-error';
 import { CreateSessionRequest, SendMessageRequest } from './types';
 import { agentCapabilityPoliciesSchema, speedLevelSchema } from './capability-policies';
 import { globalInstructionsSchema } from './global-instructions';
+import { sessionWebProvidersSchema } from './session-persistence-schema';
 import type { UUID } from 'crypto';
 import * as http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -33,8 +36,8 @@ import {
   parseDashboardProxyRoute,
   requestedWebSocketProtocols,
 } from './dashboard-proxy';
-import { tabManager, type NewTabResult } from './tab-manager';
-import { closesTabs, labelTabList, ownTabCount, popupsOf, tabAfterClose, tabCloses, type TabsAsSeen } from './session-tabs';
+import { tabManager, type NewTabResult, type TabInfo } from './tab-manager';
+import { closesTabs, labelTabList, ownTabCount, popupsOf, reusableTab, tabAfterClose, tabCloses, type TabsAsSeen } from './session-tabs';
 import { startTabPolling, stopTabPolling } from './tab-poll';
 import { runBrowserUpload } from './browser-upload';
 import { runBrowserDownload } from './browser-download';
@@ -69,7 +72,7 @@ import { browserCommand } from './browser-gate';
 import { forgetInjectedSecrets, redactInjectedSecrets, redactInjectedSecretsDeep, rememberInjectedSecret } from './injected-secrets';
 import { selectActivePageTarget } from './active-page-target';
 import { decodeChromeTargetTitle } from './chrome-target-title';
-import { drainVolumeUploads, finishVolumeStop, mountVolumes, mountedVolumeIds, parseVolumes, unmountVolumes } from './volume-mounts';
+import { drainVolumeUploads, finishVolumeStop, mountVolumes, mountedVolumeIds, parseVolumes, syncVolumes, unmountVolumes } from './volume-mounts';
 import { installVolumeStop } from './volume-stop';
 
 // Global error handlers to prevent crashes from AbortError during interrupts
@@ -142,9 +145,17 @@ installVolumeStop(app, {
   stopWriters: async () => { await Promise.all([dashboardManager.stopAll(), sessionManager.stopAll()]); },
   drain: drainVolumeUploads,
   finish: finishVolumeStop,
+  // New sessions render the new drive list, so a process warmed with the old one goes.
+  sync: async (volumes, leave) => {
+    const { changed, ...recovery } = await syncVolumes(volumes, leave);
+    if (changed) await sessionManager.discardPrewarmed('drives changed');
+    return recovery;
+  },
+  announce: () => sessionManager.announceDriveChange(),
+  mountedIds: mountedVolumeIds,
 });
 
-app.post('/sessions', async (c) => {
+const createSession = (initialShouldQuery?: false) => async (c: Context) => {
   try {
     const body = await c.req.json<CreateSessionRequest>();
 
@@ -155,7 +166,7 @@ app.post('/sessions', async (c) => {
     if (body.maxBrowserTabs) {
       tabManager.setMaxTabs(body.maxBrowserTabs);
     }
-    const session = await sessionManager.createSession(body);
+    const session = await sessionManager.createSession({ ...body, initialShouldQuery });
     return c.json(session, 201);
   } catch (error: any) {
     console.error('Error creating session:', error);
@@ -165,7 +176,9 @@ app.post('/sessions', async (c) => {
     // libc-mismatch guess, and the host keys auto-recovery off errorClass.
     return c.json(sessionCreationFailure(error), 500);
   }
-});
+};
+app.post('/sessions', createSession());
+app.post('/sessions/transcript-only', createSession(false));
 
 app.get('/sessions/:id', async (c) => {
   const sessionId = c.req.param('id');
@@ -321,6 +334,7 @@ app.post('/sessions/:id/messages', async (c) => {
       isAutomated: body.isAutomated,
       capabilityPolicies: agentCapabilityPoliciesSchema.parse(body.capabilityPolicies),
       globalInstructions: globalInstructionsSchema.parse(body.globalInstructions),
+      webProviders: sessionWebProvidersSchema.optional().parse(body.webProviders),
     });
 
     return c.json({ success: true }, 201);
@@ -1678,6 +1692,27 @@ async function noteOpenedTab(s: BrowserSession): Promise<string | undefined> {
   return current;
 }
 
+/**
+ * Move the session onto a tab already at the URL it opens. A session that
+ * just attached takes the tab as one it opened, and the blank tab it attached
+ * on closes. False when the switch failed: the session is still on its tab.
+ */
+async function moveToTab(s: BrowserSession, tab: TabInfo, attaching: boolean): Promise<boolean> {
+  const switched = await execBrowser(['tab', tab.tabId], s);
+  if (switched.exitCode !== 0) return false;
+  const attachTab = s.openingTargetId;
+  if (attaching && tab.targetId && attachTab) {
+    s.openingTargetId = undefined;
+    s.opened.add(tab.targetId);
+    s.opened.delete(attachTab);
+    await closeTargets([attachTab]);
+  }
+  await syncTabCount(s);
+  // The tree baseline is the session's tab's; the same tab keeps its own.
+  s.trees.reset();
+  return true;
+}
+
 /** Count the session's tabs as its instance lists them now. */
 async function syncTabCount(s: BrowserSession): Promise<void> {
   const tabs = await tabManager.queryTabs(s.key).catch(() => null);
@@ -2038,6 +2073,8 @@ app.post('/browser/open', async (c) => {
         }
         const existing = browserSessionOf(body.sessionId);
         if (existing) return existing;
+        // A cloud session can end without the watch's socket closing: ask the browser before attaching to it.
+        if (browserState.active && !(await browserWatch?.answers())) await browserLossCheck();
         let closeLaunchTabs: (() => Promise<void>) | null = null;
         if (!browserState.active) ({ closeLaunchTabs } = await launchBrowser(location));
         try {
@@ -2053,34 +2090,26 @@ app.post('/browser/open', async (c) => {
       });
     }
     if (!s) throw new Error('The browser session is missing');
-    if (!attaching) {
-      // A viewer that lost its stream can reconnect on the next open, too.
-      broadcastBrowserEvent(true, s);
-      // A tab already at this URL, unless another session is on it now (its
-      // instance holds that tab: the switch would fail).
-      const inUse = await currentTabs(browserSessions().filter(other => other !== s));
-      const matchingTab = await tabManager.findMatchingTab(s.key, body.url, (tab) => !inUse.has(tab.targetId ?? ''));
-      if (matchingTab) {
-        if (!matchingTab.active) {
-          await execBrowser(['tab', matchingTab.tabId], s);
-          await syncTabCount(s);
-          // The tree baseline is the session's tab's; the same tab keeps its own.
-          s.trees.reset();
-        }
-        s.urls.observe(matchingTab.url); // seed URL baseline for post-action digests
-        // An anchor the tab is not at (#section-b on a tab at #section-a):
-        // the tab is now active, and the open below takes it there.
-        const wantHash = urlHash(body.url);
-        if (!wantHash || wantHash === urlHash(matchingTab.url)) {
-          notifyBrowserAction();
-          return c.json({
-            success: true,
-            switchedToExisting: true,
-            tabId: matchingTab.tabId,
-            url: matchingTab.url,
-            location,
-          });
-        }
+    // A viewer that lost its stream can reconnect on the next open, too.
+    if (!attaching) broadcastBrowserEvent(true, s);
+    // A tab already at this URL that the session may take (reusableTab).
+    const seen = await tabsAsSeen(s);
+    const matchingTab = await tabManager.findMatchingTab(s.key, body.url, (tab) => reusableTab(tab.targetId, seen, attaching));
+    const onMatchingTab = matchingTab !== null && (matchingTab.active || await moveToTab(s, matchingTab, attaching));
+    if (matchingTab && onMatchingTab) {
+      s.urls.observe(matchingTab.url); // seed URL baseline for post-action digests
+      // An anchor the tab is not at (#section-b on a tab at #section-a):
+      // the tab is now active, and the open below takes it there.
+      const wantHash = urlHash(body.url);
+      if (!wantHash || wantHash === urlHash(matchingTab.url)) {
+        notifyBrowserAction();
+        return c.json({
+          success: true,
+          switchedToExisting: true,
+          tabId: matchingTab.tabId,
+          url: matchingTab.url,
+          location,
+        });
       }
     }
     // A timed-out navigation can leave the old page in place. Compare browser document
@@ -4763,13 +4792,14 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
             modifiers: data.modifiers || 0,
           }));
         } else if (data.type === 'input_keyboard') {
+          // Omit nativeVirtualKeyCode in both keyboard paths to keep preview input in the page.
+          // A native keydown can open About Chrome on macOS, hiding the tab we are streaming.
           cdpScreencast.cdpWs.send(cdpMsg(cdpScreencast, 'Input.dispatchKeyEvent', {
             type: data.eventType,
             key: data.key,
             code: data.code,
             text: data.text,
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: data.modifiers || 0,
           }));
         } else if (data.type === 'input_press') {
@@ -4786,7 +4816,6 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
             text: isPrintable ? data.key : '',
             unmodifiedText: isPrintable ? data.key : '',
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: mods,
             commands,
           }));
@@ -4794,7 +4823,6 @@ function handleBrowserStreamConnection(ws: WebSocket, s: BrowserSession) {
           cdpScreencast.cdpWs.send(cdpMsg(cdpScreencast, 'Input.dispatchKeyEvent', {
             type: 'keyUp', key: data.key, code: data.code,
             windowsVirtualKeyCode: data.keyCode || 0,
-            nativeVirtualKeyCode: data.keyCode || 0,
             modifiers: mods,
           }));
         } else if (data.type === 'input_paste' && data.text) {

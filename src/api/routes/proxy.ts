@@ -141,8 +141,7 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
     return result?.account ?? null
   }
 
-  let account = await loadMappedAccount()
-  if (!account) {
+  const notMapped = async () => {
     await logAuditEntry({
       agentSlug,
       accountId,
@@ -154,6 +153,9 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
     })
     return c.json({ error: 'Account not found or not mapped to this agent' }, 404)
   }
+
+  let account = await loadMappedAccount()
+  if (!account) return notMapped()
 
   type ReauthResult =
     | { ok: true }
@@ -281,7 +283,7 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
   }
   const policyResult = await resolvePolicy()
 
-  if (policyResult.decision === 'block') {
+  const blockedByPolicy = async (policy: typeof policyResult) => {
     await logAuditEntry({
       agentSlug,
       accountId,
@@ -290,16 +292,17 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
       targetPath,
       method,
       policyDecision: 'block',
-      matchedScopes: JSON.stringify(policyResult.matchedScopes),
+      matchedScopes: JSON.stringify(policy.matchedScopes),
     })
     return c.json({
       error: 'blocked_by_policy',
       message: 'This request was blocked by your API access policy.',
-      scopes: policyResult.matchedScopes,
+      scopes: policy.matchedScopes,
       toolkit: account.toolkitSlug,
       settingsHint: `You can change this on the agent's Connections page: open ${getProviderDisplayName(account.toolkitSlug)} and edit its Permissions.`,
     }, 403)
   }
+  if (policyResult.decision === 'block') return blockedByPolicy(policyResult)
 
   // 3.55 "Allow for this session": a grant of the calling session stands in
   // for the review the policy asks for. It is read as the policy's own answer,
@@ -431,6 +434,12 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
       })
       return c.json({ error: 'review_timeout', message: 'Request required user approval but timed out.', rules }, 408)
     }
+    // While the card waited, the account may have left the agent or its owner saved a Block.
+    const current = await loadMappedAccount()
+    if (!current) return notMapped()
+    account = current
+    const policyNow = await resolvePolicy()
+    if (policyNow.decision === 'block') return blockedByPolicy(policyNow)
   }
 
   // resolvedPolicyDecision is now 'allow' (auto), 'allowed_for_session',

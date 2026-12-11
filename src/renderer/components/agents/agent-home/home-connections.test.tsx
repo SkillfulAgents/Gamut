@@ -172,6 +172,20 @@ describe('HomeConnections — row navigation', () => {
     expect(mockNavigate).not.toHaveBeenCalled()
   })
 
+  it('reconnects an expired Google account only from its connect notice', async () => {
+    accountResponse = [{ ...ACCOUNT, toolkitSlug: 'gmail', provider: { slug: 'gmail', displayName: 'Gmail' }, status: 'expired' }]
+    const user = userEvent.setup()
+    renderWithProviders(<HomeConnections agentSlug="test-agent" />)
+
+    await user.click(await screen.findByRole('button', { name: /Expired/i }))
+    await screen.findByRole('dialog', { name: 'Connect Gmail' })
+    expect(oauthReconnectMocks.reconnect).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Agree and continue to Google' }))
+
+    expect(oauthReconnectMocks.reconnect).toHaveBeenCalledWith('acc-1', 'gmail')
+    expect(mockNavigate).not.toHaveBeenCalled()
+  })
+
   it('shows foreign links as non-navigable shared capabilities', async () => {
     mockApiFetch.mockImplementation((path: string, init?: { method?: string }) => {
       const method = init?.method ?? 'GET'

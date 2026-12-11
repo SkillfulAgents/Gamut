@@ -17,8 +17,9 @@ fi
 if [ "$(id -u)" = 0 ]; then
   if [ -e /dev/fuse ]; then chmod 666 /dev/fuse; fi
   # No-new-privs (Lambda MicroVM) disables the setuid fusermount3, so a root helper mounts instead.
+  # Started with or without volumes: a drive added to a running agent mounts through it too.
   # A helper that fails to start leaves volumes unmounted, not the agent down.
-  if [ -n "$SUPERAGENT_VOLUMES" ] && grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status; then
+  if grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status; then
     env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /usr/local/lib/gamut/fusermount-helper serve && mount --bind /usr/local/lib/gamut/fusermount-helper /usr/local/bin/fusermount3 ||
       echo "fusermount helper unavailable, volumes will not mount" >&2
   fi

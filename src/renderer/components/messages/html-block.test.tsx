@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, act } from '@testing-library/react'
 import { DraftsProvider, sessionDraftKey, useDraftsStore, type DraftsStore } from '@renderer/context/drafts-context'
+import { AnalyticsContext } from '@renderer/context/analytics-context'
 import { HtmlBlock, HtmlFormTargetProvider, formText } from './html-block'
 
 const mutate = vi.fn()
@@ -29,6 +30,43 @@ describe('HtmlBlock', () => {
 
     expect(screen.getByTitle('HTML preview')).toBeInTheDocument()
     expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('coalesces a growing fence on its own document’s port and cancels pending work on unmount', () => {
+    vi.useFakeTimers()
+    try {
+      const block = (source: string) => <HtmlBlock source={source} fallback={<pre>source</pre>} streaming />
+      const { rerender, unmount } = render(block('<p>A'))
+      const frame = screen.getByTitle('HTML preview') as HTMLIFrameElement
+      const nonce = new DOMParser().parseFromString(frame.srcdoc, 'text/html').querySelector('script')!.nonce
+      const port = { postMessage: vi.fn(), close: vi.fn() }
+      const ready = (source: MessageEventSource | null, token: string) => fireEvent(window, new MessageEvent('message', {
+        source, data: { type: 'superagent:html-block-stream-ready', nonce: token }, ports: [port as unknown as MessagePort],
+      }))
+      rerender(block('<p>AB'))
+      ready(window, nonce)
+      ready(frame.contentWindow, 'other document')
+      expect(port.postMessage).not.toHaveBeenCalled()
+      ready(frame.contentWindow, nonce)
+      expect(port.postMessage.mock.calls).toEqual([['<p>AB']])
+
+      for (const letter of 'CDE') {
+        rerender(block(`<p>${letter}`))
+        vi.advanceTimersByTime(80)
+      }
+      expect(port.postMessage).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(10)
+      expect(port.postMessage.mock.calls).toEqual([['<p>AB'], ['<p>E']])
+      vi.advanceTimersByTime(1000)
+      expect(port.postMessage).toHaveBeenCalledTimes(2)
+      rerender(block('<p>Done'))
+      unmount()
+      vi.advanceTimersByTime(250)
+      expect(port.postMessage).toHaveBeenCalledTimes(2)
+      expect(port.close).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -99,8 +137,39 @@ describe('HtmlBlock form bar', () => {
   it('sends the form as the person\'s message only after a click on the app\'s own Send', () => {
     const frame = renderIn(target)
     answerReads(frame, forms)
-    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
     expect(mutate).toHaveBeenCalledWith({ sessionId: 's1', agentSlug: 'a1', content: 'From preview: Lead triage\n- keep: Acme' }, expect.anything())
+  })
+
+  it('counts a sent form as a message_sent with input_mode form, once the send succeeds', () => {
+    const track = vi.fn()
+    const block = <HtmlBlock source="<form aria-label='Lead triage'><input name=keep value=Acme></form>" fallback={<pre>source</pre>} />
+    render(
+      <AnalyticsContext.Provider value={{ track, identify: vi.fn() }}>
+        <DraftsProvider>
+          <HtmlFormTargetProvider value={target}>{block}</HtmlFormTargetProvider>
+        </DraftsProvider>
+      </AnalyticsContext.Provider>,
+    )
+    const frame = screen.getByTitle('HTML preview') as HTMLIFrameElement
+    fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, data: { type: FORMS, count: 1 } }))
+    answerReads(frame, forms)
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(track).not.toHaveBeenCalled()
+    const options = mutate.mock.calls[0][1] as { onSuccess: (result: { credentialSource?: string }) => void }
+    act(() => options.onSuccess({ credentialSource: 'platform' }))
+    expect(track).toHaveBeenCalledTimes(1)
+    expect(track).toHaveBeenCalledWith('message_sent', {
+      origin: 'user', input_mode: 'form', session_id: 's1', credential_source: 'platform', notify_only: false,
+    })
+  })
+
+  it('sends a form and counts nothing where there is no analytics provider', () => {
+    const frame = renderIn(target)
+    answerReads(frame, forms)
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+    const options = mutate.mock.calls[0][1] as { onSuccess: (result: { credentialSource?: string }) => void }
+    expect(() => act(() => options.onSuccess({}))).not.toThrow()
   })
 
   it('puts the form in the draft with Add to reply, unsent', () => {
@@ -117,17 +186,17 @@ describe('HtmlBlock form bar', () => {
     vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {
       fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, data: { type: VALUES, nonce: 'guessed', forms } }))
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
     expect(mutate).not.toHaveBeenCalled()
   })
 
   it('sends nothing when the preview reports an invalid form or answers after the timeout', () => {
     const frame = renderIn(target)
     const spy = answerReads(frame, forms, { invalid: true })
-    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
     spy.mockRestore()
     answerReads(frame, forms, { lateBy: 3001 })
-    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
     vi.restoreAllMocks()
     expect(mutate).not.toHaveBeenCalled()
   })
@@ -136,24 +205,24 @@ describe('HtmlBlock form bar', () => {
     mutate.mockImplementation((_input: unknown, options: { onSuccess: () => void }) => options.onSuccess())
     const frame = renderIn(target)
     answerReads(frame, forms)
-    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
     expect(screen.getByRole('button', { name: 'Sent' })).toBeDisabled()
     cleanup()
     agentActive = true
     renderIn(target)
-    expect(screen.getByRole('button', { name: 'Send to agent' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled()
     cleanup()
     agentActive = false
     sendPending = true
     renderIn(target)
-    expect(screen.getByRole('button', { name: 'Send to agent' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled()
   })
 
   it('drops an answer that lands after the agent got busy', () => {
     const frame = renderIn(target)
     let nonce = ''
     vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation((message: unknown) => { nonce = (message as { nonce: string }).nonce })
-    fireEvent.click(screen.getByRole('button', { name: 'Send to agent' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
     agentActive = true
     rerenderBlock()
     fireEvent(window, new MessageEvent('message', { source: frame.contentWindow, data: { type: VALUES, nonce, invalid: false, forms } }))

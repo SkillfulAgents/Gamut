@@ -12,6 +12,7 @@ import type {
 import { todoPrompt, type TodoAttachment } from '@shared/lib/todos/todo-schema'
 import { fromStoredRuntimeOptions } from '@shared/lib/container/runtime-options'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
+import { useAgentSuggestion, type AgentSuggestion } from './use-agent-suggestion'
 import { useCreateAgentForPrompt } from './use-create-agent-for-prompt'
 import { appendAttachedFiles, appendMountedFolders } from '@shared/lib/utils/attached-files'
 import { mountPathOf } from '@shared/lib/volumes/base-mountable-volume'
@@ -73,6 +74,11 @@ export function useTodos() {
     enabled,
     refetchOnWindowFocus: true,
   })
+}
+
+/** An agent for the todo being written: see {@link useAgentSuggestion}. */
+export function useTodoAgentSuggestion(todo: { title: string; description: string }, enabled: boolean): AgentSuggestion {
+  return useAgentSuggestion('/api/todos/suggest-agent', { title: todo.title.trim(), description: todo.description.trim() }, enabled)
 }
 
 export function useCreateTodo() {
@@ -249,7 +255,7 @@ export function useStartTodo() {
       try {
         for (const att of list) {
           if (att.kind !== 'mount') continue
-          const result = await addMount.mutateAsync({ agentSlug: slug, hostPath: att.hostPath, restart: true })
+          const result = await addMount.mutateAsync({ agentSlug: slug, hostPath: att.hostPath })
           bound.push({ mountId: result.id, containerPath: mountPathOf(result.name), hostPath: att.hostPath, unchanged: result.unchanged })
         }
         try {
@@ -266,7 +272,7 @@ export function useStartTodo() {
         }
       } catch (error) {
         // A drive the agent already had stays.
-        await Promise.all(bound.filter((mount) => !mount.unchanged).map((mount) => removeMount.mutateAsync({ agentSlug: slug, mountId: mount.mountId, restart: true }).catch(() => {})))
+        await Promise.all(bound.filter((mount) => !mount.unchanged).map((mount) => removeMount.mutateAsync({ agentSlug: slug, mountId: mount.mountId }).catch(() => {})))
         void apiFetch(`/api/todos/${todo.id}/release`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

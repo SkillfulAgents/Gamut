@@ -141,6 +141,45 @@ describe('oauth', () => {
       expect(cancel).toHaveBeenCalledOnce()
     })
 
+    it('asks a server that refuses initialize itself in the 2026-07-28 form', async () => {
+      // A 2026-07-28-only server: 400 for a request without that era's headers.
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+        jsonrpc: '2.0', id: 1, error: { code: -32020, message: 'missing required Mcp-Method header' },
+      }), { status: 400, headers: { 'Content-Type': 'application/json' } }))
+      mockFetch.mockResolvedValueOnce(new Response(null, {
+        status: 401,
+        headers: {
+          'WWW-Authenticate': 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"',
+        },
+      }))
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+        resource: 'https://mcp.example.com',
+        authorization_servers: ['https://auth.example.com'],
+      }), { status: 200 }))
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+        authorization_endpoint: 'https://auth.example.com/authorize',
+        token_endpoint: 'https://auth.example.com/token',
+      }), { status: 200 }))
+
+      const result = await discoverOAuthMetadata('https://mcp.example.com/mcp')
+
+      expect(result?.metadata.token_endpoint).toBe('https://auth.example.com/token')
+      const [, init] = mockFetch.mock.calls[1]
+      const headers = new Headers(init.headers)
+      expect(headers.get('Mcp-Method')).toBe('tools/list')
+      expect(headers.get('MCP-Protocol-Version')).toBe('2026-07-28')
+      expect(headers.get('Authorization')).toBeNull()
+      expect(JSON.parse(init.body).method).toBe('tools/list')
+    })
+
+    it('finds no OAuth when a server refuses both forms without asking for credentials', async () => {
+      mockFetch.mockResolvedValueOnce(new Response('Bad Request', { status: 400 }))
+      mockFetch.mockResolvedValueOnce(new Response('Bad Request', { status: 400 }))
+
+      expect(await discoverOAuthMetadata('https://mcp.example.com/mcp')).toBeNull()
+      expect(mockFetch).toHaveBeenCalledTimes(2)
+    })
+
     it('discovers metadata via 401 with WWW-Authenticate header', async () => {
       // Probe: 401 with resource_metadata
       mockFetch.mockResolvedValueOnce(
@@ -287,7 +326,7 @@ describe('oauth', () => {
       }
       const initialize = JSON.parse(mockFetch.mock.calls[0][1].body as string)
       expect(initialize.params.clientInfo.name).toBe('Gamut')
-      expect(mockFetch.mock.calls[0][1].headers.Accept).toBe('application/json, text/event-stream')
+      expect(new Headers(mockFetch.mock.calls[0][1].headers).get('Accept')).toBe('application/json, text/event-stream')
     })
 
     it('does not mistake a public server HTML page or invalid metadata for OAuth', async () => {
@@ -1449,7 +1488,7 @@ describe('oauth', () => {
       const tokenCall = mockFetch.mock.calls[mockFetch.mock.calls.length - 1]
       expect(tokenCall[0]).toBe('https://auth.example.com/token')
       expect(tokenCall[1].method).toBe('POST')
-      expect(tokenCall[1].headers['Content-Type']).toBe(
+      expect(new Headers(tokenCall[1].headers).get('Content-Type')).toBe(
         'application/x-www-form-urlencoded'
       )
       const body = new URLSearchParams(tokenCall[1].body.toString())

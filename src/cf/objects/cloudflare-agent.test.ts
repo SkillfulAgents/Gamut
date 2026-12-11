@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, coldFiles, serveWorkspaceRequest } from './cloudflare-agent'
+import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, coldFiles, restoreBudgetMs, serveWorkspaceRequest } from './cloudflare-agent'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { heldObjectActor, objectActor } from './object-actors'
 import { SavedWorkspace, linkTarget, type ListedObject } from '../lib/saved-workspace'
@@ -153,6 +153,33 @@ describe('serveWorkspaceRequest', () => {
     expect(r2.saved()).toEqual(['research/lead notes.md'])
     expect(r2.text('research/lead notes.md')).toBe('Find the decision maker.')
     expect(r2.metadata('research/lead notes.md')).toEqual({ mode: '600', mtime: '1792670400000' })
+  })
+
+  it('reports a save over a version the container did not restore or save, and still stores it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(captureException).mockClear()
+    const { r2, serve } = serving()
+    r2.seed('notes.md', '# Notes, edited while asleep', undefined, { version: 'v-asleep' })
+
+    const response = await serve(upload('/files/notes.md', '# Notes', { 'x-mode': '644', 'x-expected-version': 'v-restored' }))
+
+    expect(response.status).toBe(204)
+    expect(r2.text('notes.md')).toBe('# Notes')
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      tags: { component: 'agent-object', operation: 'stale-save' },
+      extra: expect.objectContaining({ key: 'notes.md', expected: 'v-restored', found: 'v-asleep' }),
+    }))
+  })
+
+  it('reports nothing for a save over the version the container had, or for a new file', async () => {
+    vi.mocked(captureException).mockClear()
+    const { r2, serve } = serving()
+    r2.seed('notes.md', '# Notes', undefined, { version: 'v-had' })
+
+    await serve(upload('/files/notes.md', '# Notes, day 2', { 'x-mode': '644', 'x-expected-version': 'v-had' }))
+    await serve(upload('/files/ideas.md', '# Ideas', { 'x-mode': '644' }))
+
+    expect(captureException).not.toHaveBeenCalled()
   })
 
   it('refuses an upload that is not as long as it says, and keeps the stored copy', async () => {
@@ -830,26 +857,42 @@ describe('AgentDurableObject with pending jobs on its saved files', () => {
 })
 
 describe('coldFiles', () => {
+  const MiB = 1024 ** 2
   const sized = (path: string, size: number) => ({ path, size, mode: 0o644, kind: 'file' as const })
   const paths = (files: Array<{ path: string }>) => files.map((entry) => entry.path)
 
-  it('leaves in R2 the largest files, which do not fit the budget', () => {
-    const files = [sized('media/launch.mp4', 70), sized('notes.md', 10), sized('reports/q3.pdf', 30), { path: 'drafts', size: 0, mode: 0o755, kind: 'dir' as const }]
+  it('leaves in R2 the files whose copy does not fit the time budget, at 100 MiB a second', () => {
+    const files = [sized('media/launch.mp4', 230 * MiB), sized('notes.md', 1024), sized('reports/q3.pdf', 100 * MiB), { path: 'drafts', size: 0, mode: 0o755, kind: 'dir' as const }]
 
-    expect(paths(coldFiles(files, 50))).toEqual(['media/launch.mp4'])
+    // About 1 s for the report and next to nothing for the notes; the video's 2.3 s would pass the 2 s.
+    expect(paths(coldFiles(files, 2_000))).toEqual(['media/launch.mp4'])
+  })
+
+  it('counts each file, so many small files fill the budget too: about 7,500 a second', () => {
+    const files = Array.from({ length: 10_000 }, (_, i) => sized(`cache/f${i}`, 1))
+
+    expect(coldFiles(files, 1_000).length).toBeGreaterThan(2_400)
+    expect(coldFiles(files, 1_000).length).toBeLessThan(2_600)
   })
 
   it('copies the files the agent reads at its start before smaller files', () => {
-    const files = [sized('.claude/skills/lead-research/SKILL.md', 40), sized('artifacts/pipeline/index.js', 30), sized('AGENTS.md', 20), sized('data/leads.csv', 10), sized('docs/AGENTS.md', 10)]
+    const files = [sized('.claude/skills/lead-research/SKILL.md', 133 * MiB), sized('artifacts/pipeline/index.js', 100 * MiB), sized('AGENTS.md', 1024), sized('data/leads.csv', 10 * MiB), sized('docs/AGENTS.md', 10 * MiB)]
 
-    // The 90 bytes the agent reads at its start fit, and no other file does after them.
-    expect(paths(coldFiles(files, 95))).toEqual(['data/leads.csv', 'docs/AGENTS.md'])
+    // The files the agent reads at its start take about 2.33 s of the 2.4 s, and no other file fits after them.
+    expect(paths(coldFiles(files, 2_400))).toEqual(['data/leads.csv', 'docs/AGENTS.md'])
   })
 
   it('leaves in R2 a file the agent reads at its start when it does not fit the budget', () => {
-    const files = [sized('.claude/skills/lead-research/assets/model.bin', 80), sized('AGENTS.md', 20), sized('notes.md', 5)]
+    const files = [sized('.claude/skills/lead-research/assets/model.bin', 270 * MiB), sized('AGENTS.md', 1024), sized('notes.md', 1024)]
 
-    expect(paths(coldFiles(files, 30))).toEqual(['.claude/skills/lead-research/assets/model.bin'])
+    expect(paths(coldFiles(files, 1_000))).toEqual(['.claude/skills/lead-research/assets/model.bin'])
+  })
+})
+
+describe('restoreBudgetMs', () => {
+  it('reads a deployment\'s budget, at most 3 s, and is 2 s when unset or not a number', () => {
+    expect([undefined, '', 'fast', '-5'].map(restoreBudgetMs)).toEqual([2_000, 2_000, 2_000, 2_000])
+    expect(['1500', ' 2500 ', '3000', '10000'].map(restoreBudgetMs)).toEqual([1_500, 2_500, 3_000, 3_000])
   })
 })
 
@@ -1486,6 +1529,19 @@ describe('AgentDurableObject and the pack of its workspace', () => {
     expect(r2.bucket.keys()).toEqual([`${PACKS}${GENERATION}.tar.zst`])
   })
 
+  it('serves a range of a pack with the whole pack\'s size, so the container can download it in parts', async () => {
+    const { r2 } = runningAgent(false)
+    const serve = (req: Request) => serveWorkspaceRequest(req, { WORKSPACES: r2.bucket } as unknown as Env, OBJECT)
+    await serve(request(`/pack/${GENERATION}.tar.zst`, { method: 'PUT', body: 'the bytes of a pack' }))
+
+    const part = await serve(request(`/pack/${GENERATION}.tar.zst`, { headers: { range: 'bytes=4-8' } }))
+    // A range past the end is cut at the end, as a file read is.
+    const last = await serve(request(`/pack/${GENERATION}.tar.zst`, { headers: { range: 'bytes=13-99' } }))
+
+    expect([part.status, part.headers.get('content-range'), await part.text()]).toEqual([206, 'bytes 4-8/19', 'bytes'])
+    expect([last.status, last.headers.get('content-range'), await last.text()]).toEqual([206, 'bytes 13-18/19', 'a pack'])
+  })
+
   it("makes a sealed pack the next start's once the container has exited cleanly", async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const agent = stopping()
@@ -1554,15 +1610,20 @@ describe('AgentDurableObject and the pack of its workspace', () => {
     await expect(agent.object.sealPack(GENERATION, [])).rejects.toThrow('is not running')
   })
 
-  it('names each path changed while the agent sleeps, so the next start reads it from the store', async () => {
+  it('names each path every write while the agent sleeps changes, so the next start reads it from the store', async () => {
+    // Nothing else compares a restored pack with R2: a write that skips this leaves the next start an old copy.
     const agent = runningAgent(false)
     kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: [] })
+    const encode = (text: string) => new TextEncoder().encode(text)
 
-    await agent.object.storedWrite('notes.md', new TextEncoder().encode('# Notes v2'))
+    await agent.object.storedWrite('notes.md', encode('# Notes v2'))
     await agent.object.storedRemove('reports')
-    await agent.object.storedWrite('notes.md', new TextEncoder().encode('# Notes v3'))
+    await agent.object.storedWriteStream('data/export.csv', new Response('name,email').body!)
+    expect(await agent.object.appendToFile('logs/run.log', encode('started'))).toBe('done')
+    await agent.object.storedMkdir('drafts')
+    await agent.object.storedWrite('notes.md', encode('# Notes v3'))
 
-    expect(kvOf(agent.ctx).get('workspace-pack')).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports'] })
+    expect(kvOf(agent.ctx).get('workspace-pack')).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports', 'data/export.csv', 'logs/run.log', 'drafts'] })
   })
 
   it('picks what a pack plans to hold as a start does: what does not fit the disk is left out', async () => {
@@ -1594,7 +1655,7 @@ describe('AgentDurableObject and the pack of its workspace', () => {
       containerFetch: listingContainer(agent.object, async (req: Request) => {
         asked.push(new URL(req.url).pathname)
         if (new URL(req.url).pathname === '/restore-pack') sent = await req.json()
-        return new Response('restored')
+        return Response.json({ summary: 'unpacked 2 entries' })
       }),
     })
 
@@ -1608,6 +1669,21 @@ describe('AgentDurableObject and the pack of its workspace', () => {
     // The next start has no pack: it copies the files one by one.
     expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
     expect(asked).toEqual(['/restore-pack', '/restore'])
+  })
+
+  it('reports the first failure when the restore from the pack worked only on a retry', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = runningAgent(false)
+    agent.r2.seed(`${GENERATION}.json`, JSON.stringify({ entries: [{ path: 'AGENTS.md', kind: 'file', mode: 420, size: 23, packed: true }] }), undefined, { prefix: PACKS })
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: [] })
+    Object.assign(agent.object, { containerFetch: async () => Response.json({ summary: 'unpacked 2 entries', firstError: 'unpacking stopped after 512 bytes of the pack' }) })
+
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+
+    expect(captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('unpacking stopped after 512 bytes of the pack') }),
+      expect.objectContaining({ tags: { component: 'agent-object', operation: 'restore-pack-retry' }, level: 'warning' }),
+    )
   })
 
   it('answers false and reports it when the restore from the pack fails, so the start goes on with a fresh container', async () => {

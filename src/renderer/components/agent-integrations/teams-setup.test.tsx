@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
+import { DEFAULT_SESSION_TIMEOUT_HOURS } from '@shared/lib/agent-integrations/public'
 import { TeamsConnectionSettings, TeamsSetup } from './teams-setup'
 import { makeChatIntegration } from './test-factories'
 
@@ -34,10 +35,15 @@ function wizard(onIntegrationCreated?: (id: string) => void) {
 }
 const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
-function enterCredentials(tenantId = TENANT_ID) {
+/** From the first step to Review settings, one field a step. */
+function pasteCredentials({ tenantId = TENANT_ID, appId = APP_ID } = {}) {
   click('Next')
-  fill('Directory (tenant) ID', tenantId)
-  fill('Client secret value', 'secret-value')
+  fill('Bot ID', appId)
+  click('Next')
+  fill('Client secret', 'secret-value')
+  click('Next')
+  fill('Tenant ID', tenantId)
+  click('Next')
 }
 
 beforeEach(() => {
@@ -48,150 +54,184 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-it('downloads a per-agent package before saving and guides a directory-free installation through a relay', async () => {
+it('takes one thing a step, connects through webhooks, then points the bot at the endpoint and adds the app', async () => {
   const done = vi.fn()
   const refresh = wizard(done)
-  expect(screen.getByRole('link', { name: 'Tools → Bot management' })).toHaveAttribute('href', 'https://dev.teams.microsoft.com/tools/bots')
-  expect(screen.queryByRole('button', { name: 'Download app package' })).toBeNull()
-  expect(screen.getByLabelText('App name in Teams')).toHaveValue(agent.name)
-  fill('Bot ID', APP_ID)
-  click('Download app package')
-  await waitFor(() => expect(state.save).toHaveBeenCalledWith(expect.any(Blob), 'design-teams.zip'))
-  expect(state.pack).toHaveBeenCalledWith(agent, APP_ID, agent.name, '1.0.0')
-  expect(state.create).not.toHaveBeenCalled()
-  enterCredentials()
-  const entra = screen.getByRole('link', { name: 'Microsoft Entra admin center' })
-  const tenant = screen.getByLabelText('Directory (tenant) ID')
-  const portal = screen.getByRole('link', { name: 'Teams Developer Portal' })
-  expect(entra).toHaveAttribute('href', 'https://entra.microsoft.com/')
-  expect(portal).toHaveAttribute('href', `https://dev.teams.microsoft.com/tools/bots/${APP_ID}`)
-  expect(entra).toAppearBefore(tenant)
-  expect(tenant).toAppearBefore(portal)
-  expect(portal).toAppearBefore(screen.getByLabelText('Client secret value'))
-  click('Next')
-  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeEnabled()
-  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeChecked()
-  expect(screen.getByText(/generate this bot’s public messaging endpoint/i)).toBeVisible()
-  click('Save and continue')
-  await screen.findByText('Credentials saved for Design Agent.')
   expect(screen.getByRole('link', { name: 'Bot management' })).toHaveAttribute('href', 'https://dev.teams.microsoft.com/tools/bots')
-  expect(state.create).toHaveBeenCalledWith({ provider: 'teams', agentSlug: 'design', name: undefined, config: {
+  expect(screen.getByLabelText('App name')).toHaveValue(agent.name)
+  expect(screen.getByRole('switch', { name: 'Use webhooks (recommended)' })).toBeChecked()
+  pasteCredentials()
+  click('Paste the tenant ID')
+  expect(screen.getByRole('link', { name: 'Microsoft Entra admin center' })).toHaveAttribute('href', 'https://entra.microsoft.com/')
+  click('Next')
+  expect(screen.getByRole('button', { name: /Set the endpoint/ })).toBeDisabled()
+  click('Connect')
+  await screen.findByRole('heading', { name: 'Set the endpoint' })
+  expect(state.create).toHaveBeenCalledWith({ provider: 'teams', agentSlug: 'design', name: undefined, showToolCalls: false, sessionTimeout: DEFAULT_SESSION_TIMEOUT_HOURS, config: {
     appId: APP_ID, tenantId: TENANT_ID, clientSecret: 'secret-value', deliveryMode: 'https',
   } })
-  expect(screen.getByTestId('teams-messaging-endpoint')).toHaveTextContent(ENDPOINT)
+  expect(screen.getByTestId('teams-messaging-endpoint')).toHaveValue(ENDPOINT)
   state.relay.data = { available: false }
   refresh()
-  click('Choose delivery')
-  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeChecked()
-  expect(screen.getByRole('radio', { name: /Socket mode/ })).toBeDisabled()
+  expect(screen.getByRole('heading', { name: 'Set the endpoint' })).toBeVisible()
+  expect(screen.getByRole('link', { name: 'Bot management' })).toHaveAttribute('href', `https://dev.teams.microsoft.com/tools/bots/${APP_ID}`)
+  click('Create the bot')
+  expect(screen.getByRole('switch', { name: /Use webhooks/ })).toBeChecked()
+  expect(screen.getByRole('switch', { name: /Use webhooks/ })).toBeDisabled()
+  click('Review settings')
+  expect(screen.getByRole('switch', { name: 'Show tool calls in chat' })).toBeDisabled()
   click('Next')
   click('Next')
-  const uploadStep = screen.getByText('Upload a custom app').closest('li')
-  expect(uploadStep?.nextElementSibling).toHaveTextContent(/click Add below your agent’s name/)
+  click('Download app')
+  await waitFor(() => expect(state.save).toHaveBeenCalledWith(expect.any(Blob), 'design-teams.zip'))
+  expect(state.pack).toHaveBeenCalledWith(agent, APP_ID, agent.name, '1.0.0')
+  expect(screen.getByRole('link', { name: 'Teams' })).toHaveAttribute('href', 'https://teams.microsoft.com/')
   fireEvent.click(screen.getByText('Installing through a Teams admin'))
   expect(screen.getByRole('link', { name: 'Teams admin center' })).toBeVisible()
-  expect(screen.getByText('Apps → Built for your org')).toBeVisible()
+  expect(screen.getByText('Built for your org', { selector: 'strong' })).toBeVisible()
   expect(screen.queryByDisplayValue('secret-value')).toBeNull()
-  expect(done).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  click('Done')
   expect(done).toHaveBeenCalledWith('i1')
 })
 
-it('requires the shared relay for HTTPS and offers native socket setup when it is unavailable', async () => {
+it('downloads an app before connecting and links to its bot’s Client secrets', async () => {
+  wizard()
+  fill('App name', 'Design helper')
+  click('Next')
+  fill('Bot ID', 'not-an-id')
+  expect(screen.queryByRole('button', { name: 'Download app' })).toBeNull()
+  fill('Bot ID', ` ${APP_ID.toUpperCase()} `)
+  click('Download app')
+  await waitFor(() => expect(state.save).toHaveBeenCalledWith(expect.any(Blob), 'design-teams.zip'))
+  expect(state.pack).toHaveBeenCalledWith(agent, APP_ID, 'Design helper', '1.0.0')
+  expect(state.create).not.toHaveBeenCalled()
+  click('Next')
+  expect(screen.getByRole('link', { name: 'Teams Developer Portal' })).toHaveAttribute('href', `https://dev.teams.microsoft.com/tools/bots/${APP_ID}`)
+})
+
+it('uses Socket mode without a relay, and hides the webhooks choice', async () => {
   state.relay.data = { available: false }
   wizard()
-  fill('Bot ID', APP_ID)
-  enterCredentials()
-  click('Next')
-  const https = screen.getByRole('radio', { name: 'HTTPS endpoint' })
-  expect(https).toBeDisabled()
-  expect(https).toHaveAccessibleDescription(/webhook relay/i)
-  fireEvent.click(https)
-  expect(screen.getByRole('radio', { name: /Socket mode/ })).toBeChecked()
-  expect(screen.getByRole('button', { name: 'Save and continue' })).toBeEnabled()
+  expect(screen.queryByRole('switch', { name: /webhooks/ })).toBeNull()
+  pasteCredentials()
   state.create.mockResolvedValue(row('socket'))
-  expect(screen.queryByTestId('teams-messaging-endpoint')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }))
-  await screen.findByRole('heading', { name: 'Configure the bot' })
+  click('Connect')
+  await screen.findByRole('heading', { name: 'Turn on Socket mode' })
   expect(state.create.mock.calls[0][0].config.deliveryMode).toBe('socket')
   expect(screen.queryByTestId('teams-messaging-endpoint')).toBeNull()
-  expect(screen.getByText('Socket mode', { selector: 'strong' })).toBeVisible()
   click('Next')
-  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  click('Done')
   expect(state.navigate).toHaveBeenCalledWith({ to: '/agents/$slug/chat/$integrationId', params: { slug: 'design', integrationId: 'i1' } })
+})
+
+it('rechecks relay availability at connect and saves the selected behavior', async () => {
+  // Radix scrolls the selected option into view when the menu opens.
+  Element.prototype.scrollIntoView = vi.fn()
+  const refresh = wizard()
+  pasteCredentials()
+  fireEvent.click(screen.getByRole('switch', { name: 'Show tool calls in chat' }))
+  fireEvent.keyDown(screen.getByRole('combobox', { name: 'Start new conversation after inactivity' }), { key: 'ArrowDown' })
+  fireEvent.click(await screen.findByRole('option', { name: 'Never' }))
+  state.relay.data = { available: false }
+  refresh()
+  expect(screen.getByText(/without a connected webhook relay/i)).toBeVisible()
+  state.create.mockResolvedValue(row('socket'))
+  click('Connect')
+  await screen.findByRole('heading', { name: 'Turn on Socket mode' })
+  expect(state.create).toHaveBeenCalledWith(expect.objectContaining({
+    config: expect.objectContaining({ deliveryMode: 'socket' }), showToolCalls: true, sessionTimeout: null,
+  }))
+  state.relay.data = { available: true }
+  refresh()
+  click('Create the bot')
+  expect(screen.getByRole('switch', { name: /Use webhooks/ })).not.toBeChecked()
+  expect(screen.getByRole('switch', { name: /Use webhooks/ })).toBeDisabled()
+})
+
+it('returns to each missing credential even when Review settings was opened directly', async () => {
+  wizard()
+  click('Review settings')
+  click('Connect')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Bot ID')
+  expect(screen.getByLabelText('Bot ID')).toBeVisible()
+  fill('Bot ID', APP_ID)
+  click('Review settings')
+  click('Connect')
+  expect(await screen.findByRole('alert')).toHaveTextContent('client secret')
+  expect(screen.getByLabelText('Client secret')).toBeVisible()
+  fill('Client secret', 'secret-value')
+  click('Review settings')
+  click('Connect')
+  expect(await screen.findByRole('alert')).toHaveTextContent('tenant ID')
+  expect(screen.getByLabelText('Tenant ID')).toBeVisible()
+  expect(state.create).not.toHaveBeenCalled()
 })
 
 it.each([
   { status: 'loading', data: undefined, isPending: true, isError: false },
   { status: 'failed', data: undefined, isPending: false, isError: true },
   { status: 'failed with a previously available relay', data: { available: true }, isPending: false, isError: true },
-])('offers socket mode until the relay lookup succeeds when its status is $status', ({ data, isPending, isError }) => {
+])('uses Socket mode until the relay lookup succeeds when its status is $status', async ({ data, isPending, isError }) => {
   state.relay = { data, isPending, isError }
-  const refresh = wizard()
-  click('Choose delivery')
-  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeDisabled()
-  expect(screen.getByRole('radio', { name: /Socket mode/ })).toBeChecked()
-  expect(screen.getByRole('button', { name: 'Save and continue' })).toBeEnabled()
-
-  state.relay = { data: { available: true }, isPending: false, isError: false }
-  refresh()
-  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeEnabled()
-  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeChecked()
-})
-
-it('switches an unsaved HTTPS choice to socket mode when the relay disconnects', async () => {
-  const refresh = wizard()
-  fill('Bot ID', APP_ID)
-  enterCredentials()
-  click('Next')
-  fireEvent.click(screen.getByRole('radio', { name: /Socket mode/ }))
-  fireEvent.click(screen.getByRole('radio', { name: 'HTTPS endpoint' }))
-  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeChecked()
-
-  state.relay.data = { available: false }
-  refresh()
-  expect(screen.getByRole('radio', { name: 'HTTPS endpoint' })).toBeDisabled()
-  expect(screen.getByRole('radio', { name: /Socket mode/ })).toBeChecked()
+  wizard()
+  expect(screen.queryByRole('switch', { name: /webhooks/ })).toBeNull()
+  pasteCredentials()
   state.create.mockResolvedValue(row('socket'))
-  click('Save and continue')
-  await screen.findByRole('heading', { name: 'Configure the bot' })
+  click('Connect')
+  await screen.findByRole('heading', { name: 'Turn on Socket mode' })
   expect(state.create.mock.calls[0][0].config.deliveryMode).toBe('socket')
 })
 
-it('keeps invalid or rejected credentials editable', async () => {
+it('uses Socket mode when webhooks are turned off', async () => {
   wizard()
-  click('Enter credentials')
-  expect(screen.getByRole('link', { name: 'Teams Developer Portal' })).toHaveAttribute('href', 'https://dev.teams.microsoft.com/tools/bots')
-  click('Create the bot')
-  fill('Bot ID', APP_ID)
-  enterCredentials('not-an-id')
-  click('Choose delivery')
-  click('Save and continue')
-  expect(await screen.findByRole('alert')).toHaveTextContent('UUIDs')
-  expect(state.create).not.toHaveBeenCalled()
-  fill('Directory (tenant) ID', TENANT_ID)
-  click('Next')
-  state.create.mockRejectedValueOnce(new Error('Could not verify the client secret'))
-  fireEvent.click(screen.getByRole('button', { name: 'Save and continue' }))
-  expect(await screen.findByRole('alert')).toHaveTextContent('Could not verify the client secret')
-  click('Enter credentials')
-  expect(screen.getByLabelText('Client secret value')).toHaveValue('secret-value')
+  fireEvent.click(screen.getByRole('switch', { name: 'Use webhooks (recommended)' }))
+  pasteCredentials()
+  state.create.mockResolvedValue(row('socket'))
+  click('Connect')
+  await screen.findByRole('heading', { name: 'Turn on Socket mode' })
+  expect(state.create.mock.calls[0][0].config.deliveryMode).toBe('socket')
 })
 
-it('can resume installation, update a ZIP version and rotate a secret from connection settings', async () => {
+it('sends invalid IDs back to their step and keeps rejected credentials editable', async () => {
+  wizard()
+  pasteCredentials({ tenantId: 'not-an-id' })
+  click('Connect')
+  expect(await screen.findByRole('alert')).toHaveTextContent('tenant ID')
+  expect(screen.getByLabelText('Tenant ID')).toBeVisible()
+  expect(state.create).not.toHaveBeenCalled()
+  fill('Tenant ID', TENANT_ID)
+  click('Next')
+  state.create.mockRejectedValueOnce(new Error('Could not verify the client secret'))
+  click('Connect')
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not verify the client secret')
+  click('Paste the secret')
+  expect(screen.getByLabelText('Client secret')).toHaveValue('secret-value')
+})
+
+it('updates the app version and rotates a secret from connection settings', async () => {
   render(<TeamsConnectionSettings integration={row()} />)
-  expect(screen.getByTestId('teams-messaging-endpoint')).toHaveTextContent(ENDPOINT)
-  fill('Package version', '1.2')
-  const download = screen.getByRole('button', { name: 'Download app package' })
+  expect(screen.getByTestId('teams-messaging-endpoint')).toHaveValue(ENDPOINT)
+  fill('App version', '1.2')
+  const download = screen.getByRole('button', { name: 'Download app' })
   expect(download).toBeDisabled()
-  expect(screen.getByLabelText('Package version')).toHaveAccessibleDescription('Use a version such as 1.0.0')
-  fill('Package version', '1.2.0')
+  expect(screen.getByLabelText('App version')).toHaveAccessibleDescription('Use a version such as 1.0.0')
+  fill('App version', '1.2.0')
   expect(download).toBeEnabled()
   fireEvent.click(download)
   await waitFor(() => expect(state.pack).toHaveBeenCalledWith(agent, APP_ID, agent.name, '1.2.0'))
   fireEvent.click(screen.getByText('Replace client secret'))
-  fill('New client secret value', 'new-value')
+  fill('New client secret', 'new-value')
   fireEvent.click(screen.getByRole('button', { name: 'Save new secret' }))
-  await waitFor(() => expect(screen.getByLabelText('New client secret value')).toHaveValue(''))
+  await waitFor(() => expect(screen.getByLabelText('New client secret')).toHaveValue(''))
   expect(state.update).toHaveBeenCalledWith({ id: 'i1', config: { clientSecret: 'new-value' } })
+})
+
+it.each(['https', 'socket'] as const)('resumes %s bot configuration and app installation from connection settings', async delivery => {
+  render(<TeamsConnectionSettings integration={row(delivery)} />)
+  fireEvent.click(screen.getByText('Installation instructions'))
+  expect(await screen.findByRole('link', { name: 'Bot management' })).toHaveAttribute('href', `https://dev.teams.microsoft.com/tools/bots/${APP_ID}`)
+  expect(screen.getByRole('link', { name: 'Teams' })).toHaveAttribute('href', 'https://teams.microsoft.com/')
+  fireEvent.click(screen.getByText('Chats, channels, and files'))
+  expect(screen.getByText(/@mention the agent in each shared message or reply/i)).toBeVisible()
+  expect(state.create).not.toHaveBeenCalled()
 })
