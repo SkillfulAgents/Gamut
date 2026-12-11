@@ -44,7 +44,7 @@ browser host).
 | `web` | Web Search | Admins | "Web provider" (Gamut / Native / Exa / Parallel / You.com / Tavily / Firecrawl / Keenable), "Exa API Key (optional)", "You.com API Key (optional)", "Tavily API Key (optional)", "Firecrawl API Key (optional)", "Keenable API Key (optional)", "Allowed sites", "Blocked sites" |
 | `browser` | Browser Use | Admins | "Browser Agent Model", "Max Browser Tabs", Password Managers, "Browser host" (Container (built-in) / Google Chrome / Browserbase / Platform); under Google Chrome: "Headless Mode"; under Browserbase or Platform: "Advanced Stealth Mode", "Enable Proxies", "Operating System" |
 | `computer-use` | Computer Use | Admins, local app only | "Persistent Permissions" |
-| `capabilities` | Subagents | Admins | "Launch policies" for Task-tool subagents and Workflow multi-agent runs |
+| `capabilities` | Subagents | Admins | "Launch policies" for Task-tool subagents and Workflow multi-agent runs, the global default; an agent's owners can override it on the agent home |
 | `account-provider` | Account Provider | Admins | "Provider" (Composio / Nango), "Nango Secret Key" |
 | `runtime` | Container Runtime | Admins | "Container Runtime" (runner), "VM Memory", "Memory Limit", "CPU Limit", "Idle Timeout", "Warm start on typing", "Auto-resume mid-turn sessions", "Agent Limits" ("Max Turns", "Max Budget (USD)", "Max Output Tokens", "Max Thinking Tokens"), "Custom Environment Variables", "Agent Image", "Data Location" |
 | `audit-log` | Audit Log | Admins | Activity list filtered by user, action, and object |
@@ -69,7 +69,7 @@ page: "If you don't see it, scroll down."
 
 | Path | Page | Main controls |
 |---|---|---|
-| `/agents/<slug>` | Agent home | "Recent Sessions", "Bookmarks", "Triggers", "Connections", "Skills", "External Integrations", "Volumes" ("New Volume", "Saved volumes", "Mounted"), "Agent Default Model", "Session Auto-Delete", "API Log Auto-Delete", "System Prompt", "Agent Directory", "Hooks" |
+| `/agents/<slug>` | Agent home | "Recent Sessions", "Bookmarks", "Triggers", "Connections", "Skills", "External Integrations", "Volumes" ("New Volume", "Saved volumes", "Mounted"), "Agent Default Model", "Session Auto-Delete", "API Log Auto-Delete", "Subagents" and "Workflows" launch policies (owners only), "System Prompt", "Agent Directory", "Hooks" |
 | `/agents/<slug>/secrets` | Agent Secrets | Add or edit the API keys and tokens this agent reads as env vars (agent owner only) |
 | `/agents/<slug>/connections` | Agent Connections | Connected accounts and remote MCP servers for this agent |
 | `/agents/<slug>/memories` | Memories | "Search memories…", view and edit memory files |
