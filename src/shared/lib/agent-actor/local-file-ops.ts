@@ -38,6 +38,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { Readable } from 'stream'
+import pLimit from 'p-limit'
 import { isPathWithinDir } from '@shared/lib/utils/path-safety'
 import { writeFileAtomicStream } from '@shared/lib/utils/file-storage'
 import type { ByteRange, FileEntry, FileStat, OpenFile, StoreFileOps, WriteOptions } from './types'
@@ -280,22 +281,6 @@ function fromConfinedWriteError(error: unknown): never {
   // A named pipe with no reader: not a file to write to.
   if (code === 'ENXIO') throw new WorkspaceFileError('not-a-file')
   return fromConfinedError(error)
-}
-
-/** Run at most `limit` of the given jobs at a time, the rest in the order they were given. */
-function limitConcurrency(limit: number): <T>(job: () => Promise<T>) => Promise<T> {
-  let running = 0
-  const waiting: Array<() => void> = []
-  return async (job) => {
-    if (running >= limit) await new Promise<void>((resolve) => waiting.push(resolve))
-    running++
-    try {
-      return await job()
-    } finally {
-      running--
-      waiting.shift()?.()
-    }
-  }
 }
 
 function fstatOf(fd: number): Promise<fs.Stats> {
@@ -620,7 +605,7 @@ export class LocalFileOps implements StoreFileOps {
       if (name === '' || name === '.' || name === '..' || name.includes('/')) throw new WorkspaceFileError('invalid-path')
     }
     const { rel, root } = this.absolute(workspaceDir)
-    const inTurn = limitConcurrency(options.concurrency ?? 8)
+    const inTurn = pLimit(options.concurrency ?? 8)
     const beneath = await this.beneath()
     if (!beneath) {
       await this.mkdir(workspaceDir)
