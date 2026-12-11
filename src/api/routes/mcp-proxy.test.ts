@@ -767,6 +767,21 @@ describe('mcp-proxy route', () => {
       )
     })
 
+    it('fails only this call, without a reconnect, when the token endpoint does not answer', async () => {
+      mockValidateProxyToken.mockResolvedValue('my-agent')
+      setupDbMocks(buildMcp({ tokenExpiresAt: new Date(Date.now() - 60_000) }))
+      mockFetch.mockRejectedValueOnce(new TypeError('fetch failed'))
+
+      const res = await makeRequest('/api/mcp-proxy/my-agent/mcp-1/path', {
+        headers: { Authorization: 'Bearer synth_valid' },
+      })
+      expect(res.status).toBe(503)
+      expect((await res.json()).error).toBe('mcp_token_refresh_unavailable')
+      expect(mockFetch).toHaveBeenCalledOnce()
+      expect(mockRequestMcpReauth).not.toHaveBeenCalled()
+      expect(mockUpdateSet).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'auth_required' }))
+    })
+
     it('returns a timeout when an expired token has no refresh path and re-auth is abandoned', async () => {
       mockValidateProxyToken.mockResolvedValue('my-agent')
       const mcp = buildMcp({

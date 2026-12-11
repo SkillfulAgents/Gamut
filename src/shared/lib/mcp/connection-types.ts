@@ -37,6 +37,8 @@ export type McpAuthorization =
   | { ok: true; accessToken: string | null }
   // Credentials could not be refreshed; the connection now requires recovery.
   | { ok: false }
+  // The token endpoint did not answer; the connection stays active and the next request refreshes again.
+  | { ok: false; reason: 'refresh_unavailable' }
 
 export type McpRecoveryResult =
   | { ok: true }
