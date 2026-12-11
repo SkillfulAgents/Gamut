@@ -107,6 +107,11 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     ],
   },
   {
+    id: 'agents', label: 'Agents', icon: 'agents', group: 'App Settings',
+    shownTo: authAdmins,
+    keywords: ['Agent members', 'Agent access', 'Owners', 'All agents'],
+  },
+  {
     id: 'auth', label: 'Auth', icon: 'shield', group: 'App Settings',
     shownTo: authAdmins,
     keywords: [

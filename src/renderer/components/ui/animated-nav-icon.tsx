@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import {
-  Activity, ArrowLeft, BadgeCheck, BarChart3, Bell, Blocks, Bolt, BookUser, Brain,
+  Activity, ArrowLeft, BadgeCheck, BarChart3, Bell, Blocks, Bolt, Bot, BookUser, Brain,
   createLucideIcon, Cuboid, FlaskConical, KeyRound, Layers,
   LayoutGrid, ListTodo, LogOut, Logs, Mic, Mouse, MousePointer2, Plug, Plus,
   Route, Scale, ScrollText, Search, Settings, Shield, Smartphone, Sparkle,
@@ -112,6 +112,10 @@ const icons = {
   users: {
     icon: Users,
     motion: [move(['translateY(0)', 'translateY(-2px)', 'translateY(0)'], ':scope > *', 'center', 65)],
+  },
+  agents: {
+    icon: Bot,
+    motion: [move(['translateY(0)', 'translateY(-2px)', 'translateY(0)'])],
   },
   directory: {
     icon: BookUser,
