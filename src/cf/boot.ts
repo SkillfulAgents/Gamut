@@ -16,6 +16,8 @@ import { initializeAppState, isAppStateInitialized } from '@shared/lib/app-state
 import { setBlobStore } from '@shared/lib/blob-store/blob-store'
 import { setImageService } from '@shared/lib/images/image-service'
 import { setRuleRunner } from '@shared/lib/proxy/rules/sandbox'
+import { setIntegrationConnections } from '@shared/lib/agent-integrations/integration-connections'
+import { setWebhookRelayAccess } from '@shared/lib/webhook-relay/relay-access'
 import { setUploadByteStore } from '@shared/lib/utils/chunked-upload-bytes'
 import { ensureKeyManager } from '@shared/lib/keys/key-manager'
 import { appKeyProbes } from '@shared/lib/keys/app-key-probes'
@@ -36,6 +38,7 @@ import { CloudflareAppState } from './objects/cloudflare-app-state'
 import { CloudflareBlobStore, CloudflareUploadByteStore } from './cloudflare-host-files'
 import { CloudflareImageService } from './cloudflare-image-service'
 import { createCloudflareRuleRunner } from './lib/cloudflare-rule-runner'
+import { cloudflareIntegrationConnections, cloudflareWebhookRelayAccess } from './lib/task-manager-services'
 import { withoutDefaultCache } from './lib/request-cache'
 import { createCloudflareErrorReporter } from './lib/cloudflare-error-reporting'
 import { CloudflareKeyManager } from './cloudflare-key-manager'
@@ -174,6 +177,9 @@ async function start(env: Env): Promise<void> {
   setImageService(new CloudflareImageService(env.IMAGES))
   // A Worker starts no child processes: proxy rules run as Dynamic Workers.
   setRuleRunner(createCloudflareRuleRunner(env.RULE_LOADER))
+  // The chat connections and the webhook relay run in the task manager object: a call for either goes there.
+  setIntegrationConnections(cloudflareIntegrationConnections(env))
+  setWebhookRelayAccess(cloudflareWebhookRelayAccess(env))
   // The deploy step migrated the database (prepareDeploy); a boot neither migrates nor checks it.
   await openDatabase({ driver: d1(env.DB), migrate: false })
   // A boot retried after a later step failed finds AppState installed.
