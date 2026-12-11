@@ -8,11 +8,16 @@ import { findAgentRuntimeError } from '@shared/lib/agent-runtime-errors/agent-ru
  */
 
 import { Hono } from 'hono'
+import { z } from 'zod'
 import {
   getWebhookTrigger,
+  deleteTriggerSkip,
+  getTriggerSkip,
+  listTriggerSkips,
   cancelWebhookTriggerWithCleanup,
   pauseWebhookTrigger,
   resumeWebhookTrigger,
+  updateWebhookTriggerDecisionCheck,
   updateWebhookTriggerPrompt,
   updateWebhookTriggerRuntimeOptions,
 } from '@shared/lib/services/webhook-trigger-service'
@@ -23,6 +28,9 @@ import { withSessionStatus } from '@shared/lib/session-status'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
 import { toPublicWebhookTrigger } from '@shared/lib/webhook-triggers/public'
+import { readableEventBodiesText } from '@shared/lib/services/webhook-endpoint-schema'
+import { triggerManager } from '@shared/lib/scheduler/trigger-manager'
+import type { RelayEvent } from '@shared/lib/webhook-relay'
 import { Authenticated, EntityAgentRole, getAuthorizedAgentRole } from '../middleware/auth'
 
 const webhookTriggersRouter = new Hono()
@@ -57,6 +65,47 @@ webhookTriggersRouter.get('/:triggerId/sessions', TriggerAgentRole('viewer'), as
   } catch (error) {
     console.error('Failed to fetch sessions for webhook trigger:', error)
     return c.json({ error: 'Failed to fetch sessions' }, 500)
+  }
+})
+
+// GET /api/webhook-triggers/:triggerId/skips - Runs the decision check skipped
+webhookTriggersRouter.get('/:triggerId/skips', TriggerAgentRole('viewer'), async (c) => {
+  try {
+    const trigger = c.get('webhookTrigger' as never) as Awaited<ReturnType<typeof getWebhookTrigger>>
+    const skips = await listTriggerSkips(trigger!.id)
+    return c.json(skips.map((skip) => ({
+      id: skip.id,
+      skippedAt: skip.skippedAt,
+      body: readableEventBodiesText(JSON.parse(skip.events) as RelayEvent[]),
+    })))
+  } catch (error) {
+    console.error('Failed to fetch skipped runs for webhook trigger:', error)
+    return c.json({ error: 'Failed to fetch skipped runs' }, 500)
+  }
+})
+
+// POST /api/webhook-triggers/:triggerId/skips/:skipId/rerun - Run a skipped run after all
+webhookTriggersRouter.post('/:triggerId/skips/:skipId/rerun', TriggerAgentRole('user'), async (c) => {
+  try {
+    const trigger = c.get('webhookTrigger' as never) as Awaited<ReturnType<typeof getWebhookTrigger>>
+    const skip = await getTriggerSkip(c.req.param('skipId'))
+    if (!skip || skip.triggerId !== trigger!.id) {
+      return c.json({ error: 'Skipped run not found' }, 404)
+    }
+    if (trigger!.status === 'cancelled' || trigger!.status === 'failed') {
+      return c.json({ error: `Trigger is ${trigger!.status}` }, 409)
+    }
+
+    const sessionId = await triggerManager.rerunSkipped(trigger!, JSON.parse(skip.events) as RelayEvent[])
+    if (!sessionId) {
+      return c.json({ error: 'The agent no longer exists' }, 409)
+    }
+    await deleteTriggerSkip(skip.id)
+    await logAuditEvent({ userId: getCurrentUserId(c), object: 'trigger', objectId: trigger!.id, action: 'updated', details: { field: 'rerun-skipped' } })
+    return c.json({ sessionId })
+  } catch (error) {
+    console.error('Failed to rerun skipped webhook run:', error)
+    return c.json({ error: 'Failed to rerun' }, 500)
   }
 })
 
@@ -147,6 +196,33 @@ webhookTriggersRouter.patch('/:triggerId/runtime-options', TriggerAgentRole('use
     if (runtimeError) return runtimeError.toHttpResponse()
     console.error('Failed to update webhook trigger runtime options:', error)
     return c.json({ error: 'Failed to update runtime options' }, 500)
+  }
+})
+
+const decisionCheckUpdateSchema = z.object({ decisionCheck: z.boolean() })
+
+// PATCH /api/webhook-triggers/:triggerId/decision-check - Turn the pre-run decision check on or off
+webhookTriggersRouter.patch('/:triggerId/decision-check', TriggerAgentRole('user'), async (c) => {
+  try {
+    const trigger = c.get('webhookTrigger' as never) as Awaited<ReturnType<typeof getWebhookTrigger>>
+    const body = await c.req.json().catch(() => ({}))
+    const parsed = decisionCheckUpdateSchema.safeParse(body)
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid decision check setting' }, 400)
+    }
+
+    const updated = await updateWebhookTriggerDecisionCheck(trigger!.id, parsed.data.decisionCheck)
+    if (!updated) {
+      return c.json({ error: 'Trigger not found or cancelled' }, 404)
+    }
+
+    const refreshed = await getWebhookTrigger(trigger!.id)
+    if (!refreshed) throw new Error('Webhook trigger disappeared after decision check update')
+    await logAuditEvent({ userId: getCurrentUserId(c), object: 'trigger', objectId: trigger!.id, action: 'updated', details: { field: 'decision-check' } })
+    return c.json(toPublicWebhookTrigger(refreshed, getAuthorizedAgentRole(c)))
+  } catch (error) {
+    console.error('Failed to update webhook trigger decision check:', error)
+    return c.json({ error: 'Failed to update decision check' }, 500)
   }
 })
 
