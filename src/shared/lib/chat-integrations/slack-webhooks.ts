@@ -19,7 +19,8 @@ import { db } from '../db'
 import { changesOf } from '../db/batch'
 import { chatIntegrations } from '../db/schema'
 import { webhookEnvelopeSchema } from '../services/webhook-endpoint-schema'
-import { WebhookRelayUnavailableError, getWebhookRelay, type RelayEvent } from '../webhook-relay'
+import { WebhookRelayUnavailableError, type RelayEvent } from '../webhook-relay'
+import { webhookRelayAccess } from '../webhook-relay/relay-access'
 import { removeIntegrationWebhooks, setUpIntegrationWebhooks } from '../agent-integrations/relay-transport'
 import { IntegrationSetupError } from '../agent-integrations/setup-types'
 import { integrationRelayBindingSchema, type IntegrationRelayBinding } from '../agent-integrations/transport'
@@ -33,7 +34,7 @@ export { slackVerificationProfile }
 /** The endpoint checks posts against this signing secret from now on. */
 export async function updateSlackWebhookSecret(relay: IntegrationRelayBinding, signingSecret: string): Promise<void> {
   try {
-    await getWebhookRelay().updateEndpoint(relay.scope, relay.endpointId, { verification: slackVerificationProfile(signingSecret) })
+    await webhookRelayAccess().updateEndpoint(relay.scope, relay.endpointId, { verification: slackVerificationProfile(signingSecret) })
   } catch (error) {
     if (error instanceof WebhookRelayUnavailableError) {
       throw new IntegrationSetupError('The webhook relay is unavailable, so the webhook URL can’t take the new signing secret yet. Try again when it’s back.')
