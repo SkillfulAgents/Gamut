@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
 import { acquireMicStream, startAudioCapture, type AudioCaptureHandle, type CaptureKind } from '@renderer/lib/voice/shared/audio-capture'
+import { isMicrophonePermissionRefusal, microphonePermissionDenied, type MicrophonePermissionIssue } from '@renderer/lib/voice/shared/microphone-permission'
 import { createSttAdapter } from '@renderer/lib/voice/registry/stt'
 import { type SttAdapter, type VoiceProvider } from '@renderer/lib/voice/contracts/stt'
 import { resolveSttProtocol, type SttProtocol, type VoiceTokenResponse } from '@shared/lib/voice/stt-protocol'
@@ -80,11 +81,6 @@ interface SttTarget {
   protocol: SttProtocol
 }
 
-/** Denied or missing mic permission is the person's choice, not a defect. */
-function isMicPermissionRefusal(err: unknown): boolean {
-  return err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError' || err.name === 'SecurityError')
-}
-
 function describeTrack(stream: MediaStream): Record<string, unknown> {
   const track = stream.getAudioTracks()[0]
   if (!track) return { present: false }
@@ -115,7 +111,7 @@ function describeSession(session: DictationSession): Record<string, unknown> {
 
 function reportSessionFailure(session: DictationSession | null, provider: VoiceProvider | undefined, stage: string, err: unknown): void {
   if (session) session.failed = true
-  if (isMicPermissionRefusal(err)) {
+  if (stage === 'capture' && isMicrophonePermissionRefusal(err)) {
     addRendererBreadcrumb('dictation', 'microphone permission refused', { stage })
     return
   }
@@ -261,7 +257,7 @@ export function useVoiceConversationProblem(): string | null {
 
 export function useVoiceInput({ onTranscriptUpdate, onDictated }: UseVoiceInputOptions) {
   const [state, setState] = useState<VoiceInputState>('idle')
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | MicrophonePermissionIssue | null>(null)
   const { track } = useAnalyticsTracking()
 
   const adapterRef = useRef<SttAdapter | null>(null)
@@ -424,7 +420,7 @@ export function useVoiceInput({ onTranscriptUpdate, onDictated }: UseVoiceInputO
       const message = err instanceof Error ? err.message : 'Failed to start recording'
       console.error('Voice input error:', err)
       reportSessionFailure(session, provider, stage, err)
-      setError(message)
+      setError(stage === 'capture' && isMicrophonePermissionRefusal(err) ? microphonePermissionDenied : message)
       // A stop already under way owns the text and the state; it is waiting on
       // this session's adapter, which closing releases.
       const stopping = stoppingRef.current
