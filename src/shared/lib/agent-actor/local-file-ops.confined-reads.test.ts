@@ -523,14 +523,16 @@ describe.skipIf(!supported)('LocalFileOps reads of a tampered workspace', () => 
           // Only the first open fails, whichever call the tier uses for it, as when the VM has just replaced the file.
           const staleOnce = (): (() => void) => {
             let failed = false
-            const spies = (['openBeneathKernel', 'openAt'] as const).map((name) => {
-              const real = calls![name].bind(calls)
-              return vi.spyOn(calls!, name).mockImplementation(((...args: Parameters<typeof real>) => {
-                if (failed) return real(...args)
-                failed = true
-                return Promise.reject(stale)
-              }) as typeof real)
-            })
+            type Open = NonNullable<typeof calls>['openAt']
+            const failFirst = (real: Open): Open => (...args) => {
+              if (failed) return real(...args)
+              failed = true
+              return Promise.reject(stale)
+            }
+            const spies = [
+              vi.spyOn(calls!, 'openBeneathKernel').mockImplementation(failFirst(calls!.openBeneathKernel.bind(calls))),
+              vi.spyOn(calls!, 'openAt').mockImplementation(failFirst(calls!.openAt.bind(calls))),
+            ]
             return () => spies.forEach((spy) => spy.mockRestore())
           }
           const reads: Array<[() => Promise<unknown>, unknown]> = [
