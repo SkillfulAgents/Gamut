@@ -23,12 +23,14 @@ import { useReadAloud } from '@renderer/hooks/use-read-aloud'
 import { VoiceInputButton, VoiceInputError } from '@renderer/components/ui/voice-input-button'
 import { usePlatformAuthStatus } from '@renderer/hooks/use-platform-auth'
 import type { ApiKeyStatus, VoiceProvider } from '@shared/lib/config/settings'
+import { STT_PROVIDERS, TTS_PROVIDERS, LIVE_PROVIDERS } from '@shared/lib/voice/provider-types'
+import { supportsLegacyChainedCall, voiceRouting, type VoiceRouting } from '@shared/lib/voice/routing'
 import { TTS_SPEEDS, resolveHoldSound, resolveTtsSpeed, resolveUserMusic, type TtsVoiceInfo } from '@shared/lib/voice/tts-preferences'
 import { userMusicSupported } from '@renderer/hooks/use-user-music'
 import { MicrophoneSettings } from './microphone-settings'
 import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 
-function SttApiKeyInput({ provider, disabled }: { provider: ApiKeyProvider; disabled: boolean }) {
+function VoiceApiKeyInput({ provider, disabled }: { provider: ApiKeyProvider; disabled: boolean }) {
   const { data: settings } = useSettings()
   const updateSettings = useUpdateSettings()
   const config = PROVIDER_CONFIG[provider]
@@ -60,6 +62,7 @@ function SttApiKeyInput({ provider, disabled }: { provider: ApiKeyProvider; disa
         await updateSettings.mutateAsync({
           apiKeys: { [config.apiKeyField]: apiKeyInput.trim() },
         })
+        if (voiceRouting(settings?.voice).tts === provider) readAloud.resetConnection()
         setApiKeyInput('')
         setShowApiKey(false)
       }
@@ -76,6 +79,7 @@ function SttApiKeyInput({ provider, disabled }: { provider: ApiKeyProvider; disa
       await updateSettings.mutateAsync({
         apiKeys: { [config.apiKeyField]: '' },
       })
+      if (voiceRouting(settings?.voice).tts === provider) readAloud.resetConnection()
       setValidationResult(null)
     } catch (error) {
       console.error('Failed to remove API key:', error)
@@ -233,8 +237,6 @@ function VoiceTest() {
   )
 }
 
-const VALID_PROVIDERS = new Set(VOICE_PROVIDER_OPTIONS.map(p => p.value))
-
 const VOICE_PREVIEW_ID = 'settings-voice-preview'
 const VOICE_PREVIEW_TEXT = 'Hi! This is how your agent will sound when it reads a reply out loud.'
 
@@ -345,44 +347,48 @@ function PersonalVoiceSection({ heading, offerWorkspaceDefault }: { heading: str
   return (
     <SettingsSection title={heading} data-testid="personal-voice-section">
       <SettingsCard>
-        <SettingRow
-          name="Voice"
-          help="Used when an agent's reply is read aloud. Only you hear your choice."
-          htmlFor="tts-voice"
-          right={
-            <VoicePicker
-              id="tts-voice"
-              voices={voices}
-              value={offerWorkspaceDefault ? ownVoice : (ownVoice ?? workspaceDefault ?? null)}
-              disabled={isLoading}
-              workspaceDefault={offerWorkspaceDefault ? workspaceDefault : undefined}
-              onChange={(ttsVoice) => updateUserSettings.mutate({ voice: { ttsVoice } }, { onSuccess: () => readAloud.restart() })}
+        {voices.length > 0 && (
+          <>
+            <SettingRow
+              name="Voice"
+              help="Used when an agent's reply is read aloud. Only you hear your choice."
+              htmlFor="tts-voice"
+              right={
+                <VoicePicker
+                  id="tts-voice"
+                  voices={voices}
+                  value={offerWorkspaceDefault ? ownVoice : (ownVoice ?? workspaceDefault ?? null)}
+                  disabled={isLoading}
+                  workspaceDefault={offerWorkspaceDefault ? workspaceDefault : undefined}
+                  onChange={(ttsVoice) => updateUserSettings.mutate({ voice: { ttsVoice } }, { onSuccess: () => readAloud.restart() })}
+                />
+              }
             />
-          }
-        />
-        <SettingRow
-          name="Speed"
-          htmlFor="tts-speed"
-          right={
-            <Select
-              variant="row"
-              value={String(speed)}
-              onValueChange={(v) => updateUserSettings.mutate({ voice: { ttsSpeed: Number(v) } }, { onSuccess: () => readAloud.restart() })}
-              disabled={isLoading}
-            >
-              <SelectTrigger id="tts-speed">
-                {/* A stored speed off the preset list still needs a readable trigger. */}
-                <SelectValue>{speedOption?.label ?? `${speed}×`}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {TTS_SPEEDS.map((s) => (
-                  <SelectItem key={s.value} value={String(s.value)}>{s.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          }
-        />
-        <VoicePreviewRow />
+            <SettingRow
+              name="Speed"
+              htmlFor="tts-speed"
+              right={
+                <Select
+                  variant="row"
+                  value={String(speed)}
+                  onValueChange={(v) => updateUserSettings.mutate({ voice: { ttsSpeed: Number(v) } }, { onSuccess: () => readAloud.restart() })}
+                  disabled={isLoading}
+                >
+                  <SelectTrigger id="tts-speed">
+                    {/* A stored speed off the preset list still needs a readable trigger. */}
+                    <SelectValue>{speedOption?.label ?? `${speed}×`}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {TTS_SPEEDS.map((s) => (
+                      <SelectItem key={s.value} value={String(s.value)}>{s.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              }
+            />
+            <VoicePreviewRow />
+          </>
+        )}
         <SettingRow
           name="Hold sound in voice mode"
           help="A soft loop while the agent works, so silence never reads as a dropped call."
@@ -438,12 +444,92 @@ function DefaultVoiceSection({ disabled }: { disabled: boolean }) {
               voices={voices}
               value={defaultVoice ?? null}
               disabled={disabled}
-              onChange={(ttsVoice) => { if (ttsVoice) updateSettings.mutate({ voice: { ttsVoice } }) }}
+              onChange={(ttsVoice) => { if (ttsVoice) updateSettings.mutate({ voice: { ttsVoice } }, { onSuccess: () => readAloud.restart() }) }}
             />
           }
         />
       </SettingsCard>
     </SettingsSection>
+  )
+}
+
+const routes = {
+  stt: { label: 'Speech-to-text', providers: STT_PROVIDERS, help: 'Dictation and transcription of audio messages.' },
+  tts: { label: 'Text-to-speech', providers: TTS_PROVIDERS, help: 'Read agent replies aloud.' },
+  conversation: { label: 'Voice mode', providers: LIVE_PROVIDERS, help: 'Talk in real time, or use the speech-to-text and text-to-speech providers selected above.' },
+} satisfies Record<keyof VoiceRouting, { label: string; providers: readonly VoiceProvider[]; help: string }>
+
+function ProviderRow({ role, routing, platformConnected, disabled, legacy }: {
+  role: keyof VoiceRouting
+  routing: VoiceRouting
+  platformConnected: boolean
+  disabled: boolean
+  legacy: boolean
+}) {
+  const update = useUpdateSettings()
+  const { label, providers, help } = routes[role]
+  const value = routing[role]
+  const options = VOICE_PROVIDER_OPTIONS.filter(p => providers.some(id => id === p.value))
+  const selected = options.find(p => p.value === value)
+  const id = `${role}-provider`
+  const chained = value === 'chained'
+  let status
+  if (chained) {
+    if (!routing.stt || !routing.tts) status = 'Choose both speech providers to use this mode.'
+    else if (!supportsLegacyChainedCall(routing)) status = 'Chained calls on iOS require Deepgram for both speech providers.'
+  } else if (selected?.platformOnly && !platformConnected) {
+    status = 'Sign in to Platform to use this provider.'
+  }
+  const docsUrl = role === 'stt' && selected?.docsUrl
+  return (
+    <SettingRow
+      name={legacy ? 'Provider' : label}
+      htmlFor={id}
+      help={legacy ? undefined : help}
+      status={docsUrl ? (
+        <>
+          {legacy && selected?.note}{' '}
+          <a href={docsUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">Supported languages ↗</a>
+        </>
+      ) : legacy ? selected?.note : status}
+      right={
+        <Select
+          variant="row"
+          value={value ?? 'off'}
+          disabled={disabled || update.isPending}
+          onValueChange={(choice) => {
+            const provider = options.find(p => p.value === choice)
+            if (provider?.platformOnly && !platformConnected) return
+            if (legacy) {
+              if (provider) update.mutate({ voice: { sttProvider: provider.value } }, { onSuccess: () => readAloud.resetConnection() })
+              return
+            }
+            const voice = { routing: { [role]: choice === 'off' ? null : choice } }
+            if (role === 'tts') update.mutate({ voice }, { onSuccess: () => readAloud.resetConnection() })
+            else update.mutate({ voice })
+          }}
+        >
+          <SelectTrigger id={id}>
+            <SelectValue>{chained ? 'Chained' : selected?.label ?? (legacy ? 'Select a provider' : 'Off')}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {!legacy && <SelectItem value="off">Off</SelectItem>}
+            {options.map(p => (
+              <SelectItem key={p.value} value={p.value} disabled={p.platformOnly && !platformConnected}>
+                {p.label}
+                <span className="text-muted-foreground ml-2">
+                  {p.platformOnly && !platformConnected ? 'Sign in required'
+                    : legacy ? [p.models.stt, p.models.conversation].filter(Boolean).join(' · ') : p.models[role]}
+                </span>
+              </SelectItem>
+            ))}
+            {role === 'conversation' && (
+              <SelectItem value="chained">Chained<span className="text-muted-foreground ml-2">Use both speech providers</span></SelectItem>
+            )}
+          </SelectContent>
+        </Select>
+      }
+    />
   )
 }
 
@@ -454,29 +540,35 @@ export function VoiceTab() {
   // endpoint is admin-only too, so members must not even ask for it.
   const showAdminFeatures = !isAuthMode || isAdmin
   const { data: settings, isLoading } = useSettings({ enabled: showAdminFeatures })
-  const updateSettings = useUpdateSettings()
   const { data: platformAuth } = usePlatformAuthStatus()
   const ttsAvailable = useIsTtsConfigured()
   const conversationEngine = useVoiceConversationEngine()
   const conversationNotice = getConversationNotice(conversationEngine)
   const isPlatformConnected = platformAuth?.connected ?? false
-  const rawProvider = settings?.voice?.sttProvider
-  const selectedProvider = rawProvider && VALID_PROVIDERS.has(rawProvider) ? rawProvider : undefined
-
-  const hasKeyConfigured = selectedProvider && (
-    selectedProvider === 'platform'
-      ? isPlatformConnected
-      : isApiKeyProvider(selectedProvider) && settings?.apiKeyStatus?.[PROVIDER_CONFIG[selectedProvider].statusField]?.isConfigured
-  )
-
-  const providerInfo = selectedProvider ? VOICE_PROVIDER_OPTIONS.find(p => p.value === selectedProvider) : undefined
+  const routing = voiceRouting(settings?.voice)
+  const legacy = !settings?.voice?.routing
+  const keys = VOICE_PROVIDER_OPTIONS.map(p => p.value).filter(isApiKeyProvider)
+    .filter(p => Object.values(routing).includes(p) || settings?.apiKeyStatus?.[PROVIDER_CONFIG[p].statusField]?.isConfigured)
+  const canTest = routing.stt && (isApiKeyProvider(routing.stt)
+    ? settings?.apiKeyStatus?.[PROVIDER_CONFIG[routing.stt].statusField]?.isConfigured
+    : isPlatformConnected)
 
   return (
     <div className="space-y-6">
       <MicrophoneSettings />
 
-      {ttsAvailable && (
-        <PersonalVoiceSection heading={isAuthMode ? 'Your voice' : 'Text-to-speech'} offerWorkspaceDefault={isAuthMode} />
+      {showAdminFeatures && (
+        <SettingsSection title={legacy ? 'Voice provider' : 'Providers'}>
+          <SettingsCard>
+            {(['stt', 'tts', 'conversation'] as const).map(role => (!legacy || role === 'stt') && (
+              <ProviderRow key={role} role={role} routing={routing} platformConnected={isPlatformConnected} disabled={isLoading} legacy={legacy} />
+            ))}
+          </SettingsCard>
+        </SettingsSection>
+      )}
+
+      {(ttsAvailable || conversationEngine) && (
+        <PersonalVoiceSection heading={isAuthMode ? 'Your voice' : 'Playback'} offerWorkspaceDefault={isAuthMode} />
       )}
 
       {conversationNotice && (
@@ -492,77 +584,21 @@ export function VoiceTab() {
 
       {showAdminFeatures && (
         <>
-          <SettingsSection title="Voice provider">
-            <SettingsCard>
-              <SettingRow
-                name="Provider"
-                htmlFor="stt-provider"
-                // What the selected provider needs and costs: it changes with the pick.
-                status={providerInfo && (
-                  <>
-                    {providerInfo.note}
-                    {providerInfo.docsUrl && (
-                      <>
-                        {' '}
-                        <a
-                          href={providerInfo.docsUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-primary hover:underline inline-flex items-center gap-0.5"
-                        >
-                          View details
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      </>
-                    )}
-                  </>
-                )}
-                right={
-                  <Select
-                    variant="row"
-                    value={selectedProvider ?? ''}
-                    onValueChange={(value) => {
-                      if (value === 'platform' && !isPlatformConnected) return
-                      updateSettings.mutate({ voice: { sttProvider: value as VoiceProvider } })
-                    }}
-                    disabled={isLoading}
-                  >
-                    <SelectTrigger id="stt-provider">
-                      {/* The list names each provider's models; the row shows only the provider. */}
-                      <SelectValue placeholder="Select a provider">{providerInfo?.label}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {VOICE_PROVIDER_OPTIONS.map((provider) => (
-                        <SelectItem
-                          key={provider.value}
-                          value={provider.value}
-                          disabled={'platformOnly' in provider && provider.platformOnly && !isPlatformConnected}
-                        >
-                          {provider.label}
-                          {'platformOnly' in provider && provider.platformOnly && !isPlatformConnected
-                            ? <span className="text-muted-foreground ml-2">(requires platform login)</span>
-                            : <span className="text-muted-foreground ml-2">({provider.model})</span>
-                          }
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                }
-              />
-            </SettingsCard>
-          </SettingsSection>
-
-          {selectedProvider && isApiKeyProvider(selectedProvider) && (
-            <SettingsSection title="API key">
-              <SettingsCard className="py-3 px-4">
-                <SttApiKeyInput key={selectedProvider} provider={selectedProvider} disabled={isLoading} />
+          {keys.length > 0 && (
+            <SettingsSection title="Connections">
+              <SettingsCard>
+                {keys.map(provider => (
+                  <div className="py-3 px-4" key={provider}>
+                    <VoiceApiKeyInput provider={provider} disabled={isLoading} />
+                  </div>
+                ))}
               </SettingsCard>
             </SettingsSection>
           )}
 
           {ttsAvailable && isAuthMode && <DefaultVoiceSection disabled={isLoading} />}
 
-          {hasKeyConfigured && selectedProvider && (
+          {canTest && (
             <SettingsSection title="Test">
               <SettingsCard className="py-3 px-4">
                 <VoiceTest />

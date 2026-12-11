@@ -230,6 +230,8 @@ export function useUpdateSettings() {
       // Voice provider / key / default voice live in these settings, and the
       // speaker buttons and Voice tab gate on the derived status.
       queryClient.invalidateQueries({ queryKey: ['voice-configured'] })
+      // The personal settings response projects the active connection's voice.
+      if (patch.voice) queryClient.invalidateQueries({ queryKey: ['user-settings'] })
     },
   })
 }

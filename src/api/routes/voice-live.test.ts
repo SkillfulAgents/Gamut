@@ -31,7 +31,7 @@ vi.mock('@shared/lib/voice', () => ({
   getVoiceProvider: (id: string) => ({
     id,
     name:{ openai: 'OpenAI', deepgram: 'Deepgram', platform: 'Platform' }[id],
-    getLiveConversation: () => (id === 'openai' || id === 'platform')
+    getLiveConversation: () => (id === 'openai' || (id === 'platform' && !mocks.alternateEnabled))
       ? { createLiveSession: mocks.create, mapLiveConversation: mocks.map, closeLiveSession: mocks.close, getLiveVoices: () => LIVE_VOICES, resolveLiveVoice: () => 'marin' }
       : mocks.alternateEnabled
         ? { createLiveSession: mocks.alternateCreate, mapLiveConversation: mocks.alternateMap, closeLiveSession: mocks.alternateClose, getLiveVoices: () => [], resolveLiveVoice: () => 'other' }
@@ -180,14 +180,14 @@ describe('Live voice routes', () => {
     expect(mocks.create).not.toHaveBeenCalled()
     expect(mocks.map).not.toHaveBeenCalled()
   })
-  it.each([['deepgram', 'Deepgram']])('reports unsupported operations for %s', async (id, name) => {
-    mocks.providerName = id
+  it('reports unsupported Live operations for chained voice', async () => {
+    mocks.providerName = 'deepgram'
     const creation = await request('/live/session', { sdp: 'offer', history: [] })
     expect(creation.status).toBe(400)
-    expect(await creation.json()).toEqual({ error: `Live session creation not supported with current configured voice provider: ${name}` })
+    expect(await creation.json()).toEqual({ error: `Live session creation is unavailable in chained voice mode.` })
     const mapping = await request('/live/map', { kind: 'reply', text: 'Working...' })
     expect(mapping.status).toBe(400)
-    expect(await mapping.json()).toEqual({ error: `Live conversation mapping not supported with current configured voice provider: ${name}` })
+    expect(await mapping.json()).toEqual({ error: `Live conversation mapping is unavailable in chained voice mode.` })
     expect(mocks.create).not.toHaveBeenCalled()
     expect(mocks.map).not.toHaveBeenCalled()
   })
@@ -205,8 +205,8 @@ describe('Live voice routes', () => {
     expect(mocks.map).not.toHaveBeenCalled()
   })
   it('dispatches by capability and keeps cleanup bound to the creating provider', async () => {
-    // A future provider can implement this capability without changing routes.
-    mocks.providerName = 'deepgram'
+    // Dictation and live sessions can use different connections.
+    getSettings.mockResolvedValue({ voice: { routing: { stt: 'deepgram', tts: 'openai', conversation: 'platform' } } })
     mocks.alternateEnabled = true
     mocks.alternateCreate.mockResolvedValue({ session: { id: 'other_session' }, transport: { type: 'webrtc', sdp: 'other-answer' } })
     mocks.alternateMap.mockResolvedValue({ text: 'Other provider reply' })
@@ -218,7 +218,7 @@ describe('Live voice routes', () => {
     const mapping = await request('/live/map', { kind: 'reply', text: 'Working...' })
     expect(await mapping.json()).toEqual({ text: 'Other provider reply' })
     expect(mocks.alternateMap).toHaveBeenCalledExactlyOnceWith({ kind: 'reply', text: 'Working...' }, expect.any(AbortSignal), expect.anything())
-    mocks.providerName = 'openai'
+    getSettings.mockResolvedValue({ voice: { sttProvider: 'openai' } })
     expect((await voice.request(`/live/session/${handle}`, { method: 'DELETE' })).status).toBe(200)
     expect(mocks.alternateClose).toHaveBeenCalledExactlyOnceWith('other_session', 'session-token')
     expect(mocks.create).not.toHaveBeenCalled()

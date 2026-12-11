@@ -19,6 +19,7 @@ interface GlobalSettingsSnapshot {
   shareAnalytics: boolean
   voice?: {
     sttProvider?: VoiceProvider
+    routing?: { stt: VoiceProvider | null; tts: VoiceProvider | null; conversation: VoiceProvider | 'chained' | null }
   }
 }
 
@@ -324,7 +325,7 @@ test.describe('Settings persistence', () => {
     }
   })
 
-  test('Voice tab: STT provider selection persists', async ({ page, request }) => {
+  test('Voice tab: the three provider selections persist independently', async ({ page, request }) => {
     await saveSettings(request, { voice: { sttProvider: 'openai' } })
     await appPage.reload()
 
@@ -340,6 +341,11 @@ test.describe('Settings persistence', () => {
 
       await expect(page.locator('#stt-provider')).toContainText('Deepgram')
       await expect(page.locator('#deepgram-api-key')).toBeVisible()
+      await expect(page.locator('#tts-provider')).toContainText('OpenAI')
+      await expect(page.locator('#conversation-provider')).toContainText('OpenAI')
+      const modeSave = waitForSettingsSave(page)
+      await pickSelectOption(page, 'conversation-provider', 'Chained')
+      await modeSave
 
       await closeSettings(page)
       await openSettings(page)
@@ -349,6 +355,14 @@ test.describe('Settings persistence', () => {
 
       const persisted = await settings(request)
       expect(persisted.voice?.sttProvider).toBe('deepgram')
+      expect(persisted.voice?.routing).toEqual({ stt: 'deepgram', tts: 'openai', conversation: 'chained' })
+      await expect(page.locator('#conversation-provider')).toContainText('Chained')
+      await expect(page.locator('#tts-provider')).toContainText('OpenAI')
+      const ttsSave = waitForSettingsSave(page)
+      await pickSelectOption(page, 'tts-provider', 'Off')
+      await ttsSave
+      expect((await settings(request)).voice?.routing).toEqual({ stt: 'deepgram', tts: null, conversation: 'chained' })
+      await expect(page.getByText('Choose both speech providers to use this mode.')).toBeVisible()
     } finally {
       await saveSettings(request, { voice: { sttProvider: 'openai' } })
     }

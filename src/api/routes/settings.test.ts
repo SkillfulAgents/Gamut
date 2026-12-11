@@ -173,6 +173,7 @@ vi.mock('@shared/lib/voice', () => ({
     getApiKeyStatus: () => mockVoiceGetApiKeyStatus(id),
     apiKeyStatusFrom: () => mockVoiceGetApiKeyStatus(id),
     validateKey: (...args: unknown[]) => mockVoiceValidateKey(id, ...args),
+    hasTtsVoice: (voice: string) => voice === (id === 'deepgram' ? 'luna' : 'marin'),
   }),
 }))
 
@@ -1292,7 +1293,25 @@ describe('settings route', () => {
 
       expect(res.status).toBe(200)
       const saved = mockUpdateSettings.mock.calls[0][0]
-      expect(saved.voice.sttProvider).toBe('openai')
+      expect(saved.voice.routing).toEqual({ stt: 'openai', tts: 'openai', conversation: 'openai' })
+      expect((await res.json()).voice.sttProvider).toBe('openai')
+    })
+
+    it('validates the workspace voice against the resulting TTS connection, including in the same write', async () => {
+      mockGetSettings.mockReturnValue({ ...defaultSettings(), voice: { sttProvider: 'deepgram', ttsVoice: 'luna' } })
+      const routing = { tts: 'openai' }
+      expect((await putSettings({ voice: { routing, ttsVoice: 'luna' } })).status).toBe(400)
+      expect((await putSettings({ voice: { routing: { conversation: 'deepgram' } } })).status).toBe(400)
+      expect(mockUpdateSettings).not.toHaveBeenCalled()
+      const res = await putSettings({ voice: { routing, ttsVoice: 'marin' } })
+      expect(res.status).toBe(200)
+      expect((await res.json()).voice).toEqual({
+        routing: { stt: 'deepgram', tts: 'openai', conversation: 'chained' },
+        sttProvider: 'deepgram', ttsVoice: 'marin',
+      })
+      expect(mockUpdateSettings.mock.calls[0][0].voice.connections).toEqual({
+        deepgram: { ttsVoice: 'luna' }, openai: { ttsVoice: 'marin' },
+      })
     })
 
     it('preserves voice settings when not provided', async () => {

@@ -1,6 +1,6 @@
 import { modelSelectionSchema } from '../llm-provider/connection-schema'
 import { parseStoredGlobalPricing, type GlobalModelPricing } from '../llm-provider/global-pricing-schema'
-import type { VoiceProvider } from '../voice/provider-types'
+import { voiceSettingsSchema, type VoiceSettings } from '../voice/routing'
 import { decisionSettingsSchema, type DecisionSettings } from '../decision/types'
 import os from 'os'
 import { createHash } from 'crypto'
@@ -107,11 +107,7 @@ export interface ApiKeySettings {
 
 export type { VoiceProvider } from '../voice/provider-types'
 
-export interface VoiceSettings {
-  sttProvider?: VoiceProvider
-  /** Text-to-speech voice for reading agent replies aloud: an id from the provider's own catalogue. */
-  ttsVoice?: string
-}
+export type { VoiceSettings } from '../voice/routing'
 
 export interface NotificationSettings {
   enabled: boolean
@@ -730,8 +726,8 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
       ...DEFAULT_AUTH_SETTINGS,
       ...loaded.auth,
     },
-    voice: loaded.voice,
     // An unknown provider (hand-edited file, a newer version's provider) reads as unset.
+    voice: voiceSettingsSchema.safeParse(loaded.voice).data,
     decision: decisionSettingsSchema.safeParse(loaded.decision).data,
     computerUse: loaded.computerUse,
     shareAnalytics: loaded.shareAnalytics ?? true,

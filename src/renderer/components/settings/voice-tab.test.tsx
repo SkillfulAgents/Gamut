@@ -3,9 +3,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@renderer/test/test-utils'
 import { OPENAI_TTS_VOICES } from '@shared/lib/voice/openai-voices'
+import type { VoiceRouting } from '@shared/lib/voice/routing'
 import { VoiceTab } from './voice-tab'
 
 const state = {
+  routing: undefined as VoiceRouting | undefined,
   isAuthMode: false,
   isAdmin: true,
   ttsConfigured: true,
@@ -34,7 +36,7 @@ vi.mock('@renderer/hooks/use-settings', () => ({
     if (options?.enabled === false) return { data: undefined, isLoading: false }
     return {
       data: {
-        voice: { sttProvider: state.sttProvider, ttsVoice: state.defaultVoice },
+        voice: { routing: state.routing, sttProvider: state.sttProvider, ttsVoice: state.defaultVoice },
         apiKeyStatus: { deepgram: { isConfigured: true, source: 'settings' }, openai: { isConfigured: false, source: 'none' } },
       },
       isLoading: false,
@@ -55,7 +57,10 @@ vi.mock('@renderer/hooks/use-voice-input', () => ({
   useVoiceInput: () => ({ state: 'idle', isRecording: false, isConnecting: false, isFinalizing: false, error: null, clearError: vi.fn(), isSupported: false, analyserRef: { current: null }, startRecording: vi.fn(), stopRecording: vi.fn() }),
 }))
 const readAloudRestart = vi.fn()
-vi.mock('@renderer/lib/voice/services/read-aloud', () => ({ readAloud: { restart: () => readAloudRestart() } }))
+const resetConnection = vi.fn()
+vi.mock('@renderer/lib/voice/services/read-aloud', () => ({
+  readAloud: { restart: () => readAloudRestart(), resetConnection: () => resetConnection() },
+}))
 vi.mock('@renderer/hooks/use-read-aloud', () => ({
   useReadAloud: () => ({ status: 'idle', isActive: false, toggle: vi.fn(), error: null }),
 }))
@@ -72,6 +77,7 @@ vi.mock('@renderer/components/ui/voice-input-button', () => ({
 
 describe('VoiceTab', () => {
   beforeEach(() => {
+    state.routing = undefined
     state.isAuthMode = false
     state.isAdmin = true
     state.ttsConfigured = true
@@ -82,6 +88,37 @@ describe('VoiceTab', () => {
     updateSettings.mockReset()
     updateUserSettings.mockReset()
     useSettingsCalls.length = 0
+  })
+
+  it('edits one route at a time, shares keys and only offers native Live providers or chained', () => {
+    state.routing = { stt: 'deepgram', tts: 'openai', conversation: 'openai' }
+    renderWithProviders(<VoiceTab />)
+    expect(screen.getByLabelText('Speech-to-text')).toHaveTextContent('Deepgram')
+    expect(screen.getByLabelText('Text-to-speech')).toHaveTextContent('OpenAI')
+    expect(screen.getByLabelText('OpenAI API Key')).toBeInTheDocument()
+    expect(screen.getByLabelText('Deepgram API Key')).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('Voice mode'))
+    expect(screen.queryByRole('option', { name: /Deepgram/ })).toBeNull()
+    fireEvent.click(screen.getByRole('option', { name: /Chained/ }))
+    expect(updateSettings).toHaveBeenCalledWith({ voice: { routing: { conversation: 'chained' } } })
+  })
+
+  it('still sends the single selection to older hosts', () => {
+    renderWithProviders(<VoiceTab />)
+    fireEvent.click(screen.getByLabelText('Provider'))
+    fireEvent.click(screen.getByRole('option', { name: /OpenAI/ }))
+    expect(updateSettings).toHaveBeenCalledWith({ voice: { sttProvider: 'openai' } }, expect.anything())
+  })
+
+  it('drops cached speech credentials when the TTS connection changes', () => {
+    state.routing = { stt: 'deepgram', tts: 'openai', conversation: 'chained' }
+    renderWithProviders(<VoiceTab />)
+    expect(screen.getByText(/Chained calls on iOS require Deepgram/)).toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('Text-to-speech'))
+    fireEvent.click(screen.getByRole('option', { name: /Deepgram/ }))
+    expect(updateSettings).toHaveBeenCalledWith({ voice: { routing: { tts: 'deepgram' } } }, expect.anything())
+    updateSettings.mock.calls[0][1].onSuccess()
+    expect(resetConnection).toHaveBeenCalledOnce()
   })
 
   it('a member of a shared deployment sees only their own voice and speed', () => {
@@ -119,7 +156,7 @@ describe('VoiceTab', () => {
 
   it('a local install has one person, so there is no separate default voice', () => {
     renderWithProviders(<VoiceTab />)
-    expect(screen.getByText('Text-to-speech')).toBeInTheDocument()
+    expect(screen.getByText('Playback')).toBeInTheDocument()
     expect(screen.getByLabelText('Provider')).toBeInTheDocument()
     expect(screen.queryByTestId('default-voice-section')).toBeNull()
   })

@@ -8,6 +8,8 @@ import { Authenticated, ResolveAgent, AgentUser, getAgentId } from '../middlewar
 import { getSettings, type AppSettings, type VoiceProvider } from '@shared/lib/config/settings'
 import { resolveAgentCapabilities } from '@shared/lib/config/capability-policy-schema'
 import { getVoiceProvider } from '@shared/lib/voice'
+import { STT_PROVIDERS } from '@shared/lib/voice/provider-types'
+import { defaultTtsVoice, personalTtsVoice, supportsLegacyChainedCall, voiceRouting } from '@shared/lib/voice/routing'
 import { liveMappingSchema, voiceHistorySchema, type LiveAgentContext } from '@shared/lib/voice/live-types'
 import { resolveLiveConversationSetting } from '@shared/lib/agent-integrations/live-setting'
 import { VOICE_LIVE_BODY_MAX_BYTES } from '@shared/lib/voice/conversation-types'
@@ -21,53 +23,53 @@ const voice = new Hono<LimitedJsonBodyEnv>()
 
 voice.use('*', Authenticated())
 
-// GET /api/voice/configured - Check if voice input is configured (available to all authenticated users).
-// Also carries the provider's read-aloud voices and the deployment's default
-// among them: the settings endpoint is admin-only, and members need both to
-// fill their voice picker and label "Workspace Default".
-// Every handler below reads the settings once and answers from that read.
+function configuredProvider<T extends VoiceProvider>(id: T | null, settings: AppSettings) {
+  const provider = id && getVoiceProvider(id)
+  return provider?.apiKeyStatusFrom(settings).isConfigured ? provider : null
+}
+
+// Readable by all members. Never include credentials or admin-only settings.
 voice.get('/configured', async (c) => {
   const settings = await getSettings()
-  const voiceSettings = settings.voice ?? {}
-  const provider = voiceSettings.sttProvider
-  if (!provider) return c.json({ configured: false, supportsTts: false, voices: [] })
-  const sttProvider = getVoiceProvider(provider)
-  const configured = sttProvider.apiKeyStatusFrom(settings).isConfigured
-  const supportsTts = configured && sttProvider.supportsTts()
-  // Live sessions (meetings) speak with the provider's Live voices, a different list from read-aloud.
-  const live = configured ? sttProvider.getLiveConversation() : null
+  const routing = voiceRouting(settings.voice)
+  const stt = configuredProvider(routing.stt, settings)
+  const tts = configuredProvider(routing.tts, settings)
+  const chained = routing.conversation === 'chained'
+  const realtime = routing.conversation && routing.conversation !== 'chained'
+    ? configuredProvider(routing.conversation, settings) : null
+  const live = realtime?.getLiveConversation()
+  const engine = chained && stt && tts ? 'chained' : realtime?.getConversationEngine() ?? null
+
+  // Older iOS builds infer a chained call from configured + supportsTts even
+  // with a null engine. They can only chain Deepgram's two sockets. Keep
+  // dictation available, but never invite them to dial an incompatible call.
+  const legacyEngine = engine === 'chained' && !supportsLegacyChainedCall(routing) ? null : engine
+  const configured = !!stt || (!!live && !c.req.path.endsWith('/stt/configured'))
   return c.json({
+    capabilities: { stt: !!stt, tts: !!tts, conversation: engine },
     configured,
-    // What a dictation will connect with, known before its token is minted:
-    // the renderer opens the microphone at this protocol's rate on the click.
-    sttProvider: configured ? provider : undefined,
-    sttProtocol: configured ? sttProvider.getSttProtocol() : undefined,
-    conversationEngine: configured ? sttProvider.getConversationEngine() : null,
-    supportsTts,
-    voices: supportsTts ? sttProvider.getTtsVoices() : [],
-    defaultVoice: supportsTts ? sttProvider.resolveTtsVoice(voiceSettings.ttsVoice) : undefined,
+    sttProvider: stt?.id,
+    sttProtocol: stt?.getSttProtocol(),
+    conversationEngine: legacyEngine,
+    supportsTts: !!tts && (!configured || !!legacyEngine),
+    voices: tts?.getTtsVoices() ?? [],
+    defaultVoice: tts?.resolveTtsVoice(defaultTtsVoice(settings.voice)),
     liveVoices: live?.getLiveVoices() ?? [],
-    liveDefaultVoice: live?.resolveLiveVoice() ?? undefined,
+    liveDefaultVoice: live?.resolveLiveVoice(),
   })
 })
 
-// Resolve capability through the configured provider; transport and mapping
-// behavior stay in its implementation.
 voice.use('/live/*', limitJsonBody(VOICE_LIVE_BODY_MAX_BYTES))
-function requireConfiguredProvider(c: Context<LimitedJsonBodyEnv>, settings: AppSettings, provider?: VoiceProvider) {
-  const selected = provider ?? settings.voice?.sttProvider
-  if (!selected) return c.json({ error: 'No voice provider configured. Set one in Settings > Voice.' }, 400)
-  return getVoiceProvider(selected)
+function missingProvider(c: Context<LimitedJsonBodyEnv>) {
+  return c.json({ error: 'No voice provider configured. Set one in Settings > Voice.' }, 400)
 }
 
 function requireLiveConversation(c: Context<LimitedJsonBodyEnv>, settings: AppSettings, operation: string) {
-  const provider = requireConfiguredProvider(c, settings)
-  if (provider instanceof Response) return provider
-  const conversation = provider.getLiveConversation()
-  if (!conversation) return c.json({
-    error: `${operation} not supported with current configured voice provider: ${provider.name}`,
-  }, 400)
-  return { provider, conversation }
+  const { conversation: selected } = voiceRouting(settings.voice)
+  if (!selected) return missingProvider(c)
+  if (selected === 'chained') return c.json({ error: `${operation} is unavailable in chained voice mode.` }, 400)
+  const provider = getVoiceProvider(selected)
+  return { provider, conversation: provider.getLiveConversation() }
 }
 
 function ttsError(c: Context<LimitedJsonBodyEnv>, error: unknown, fallback: string) {
@@ -157,19 +159,21 @@ voice.post('/live/map', async (c) => {
   }
 })
 
+const sttProviderSchema = z.enum(STT_PROVIDERS)
 voice.get('/token', async (c) => {
   let provider: VoiceProvider | undefined
   try {
     const providerParam = c.req.query('provider')
-    if (providerParam && providerParam !== 'deepgram' && providerParam !== 'openai' && providerParam !== 'platform') {
-      return c.json({ error: `Invalid voice provider: ${providerParam}` }, 400)
-    }
-
     const settings = await getSettings()
-    provider = (providerParam as VoiceProvider) || settings.voice?.sttProvider
-
-    const configured = requireConfiguredProvider(c, settings, provider)
-    if (configured instanceof Response) return configured
+    if (providerParam) {
+      const parsed = sttProviderSchema.safeParse(providerParam)
+      if (!parsed.success) return c.json({ error: `Invalid voice provider: ${providerParam}` }, 400)
+      provider = parsed.data
+    } else {
+      provider = voiceRouting(settings.voice).stt ?? undefined
+    }
+    if (!provider) return missingProvider(c)
+    const configured = getVoiceProvider(provider)
     const result = await configured.getEphemeralToken(settings)
     return c.json(result)
   } catch (error: unknown) {
@@ -187,13 +191,14 @@ voice.get('/token', async (c) => {
 // Keep the old response shape for cached/remote renderers, using the same setup path.
 async function initializeTts(c: Context<LimitedJsonBodyEnv>, legacy = false) {
   const settings = await getSettings()
-  const provider = requireConfiguredProvider(c, settings)
-  if (provider instanceof Response) return provider
+  const { tts } = voiceRouting(settings.voice)
+  if (!tts) return missingProvider(c)
+  const provider = getVoiceProvider(tts)
   try {
     const connection = await provider.getTtsConnection(settings)
     const own = (await getUserSettings(getCurrentUserId(c))).voice
     const preferences = { provider: provider.id,
-      voice: provider.resolveTtsVoice(own?.ttsVoice, settings.voice?.ttsVoice),
+      voice: provider.resolveTtsVoice(personalTtsVoice(settings.voice, own), defaultTtsVoice(settings.voice)),
       speed: resolveTtsSpeed(own?.ttsSpeed),
     }
     if (!legacy) return c.json({ ...preferences, connection })
@@ -212,8 +217,9 @@ voice.post('/tts', limitJsonBody(32 * 1024), async (c) => {
   const parsed = ttsSynthesisSchema.safeParse(c.get('limitedJsonBody'))
   if (!parsed.success) return c.json({ error: 'Invalid speech synthesis request.' }, 400)
   const settings = await getSettings()
-  const provider = requireConfiguredProvider(c, settings)
-  if (provider instanceof Response) return provider
+  const { tts } = voiceRouting(settings.voice)
+  if (!tts) return missingProvider(c)
+  const provider = getVoiceProvider(tts)
   // An already-open reader must not silently synthesize against a different account/provider.
   if (parsed.data.provider !== provider.id) return c.json({ error: 'Voice provider changed. Restart read-aloud.' }, 409)
   const synthesis = provider.getTtsSynthesis()

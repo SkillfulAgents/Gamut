@@ -160,6 +160,8 @@ interface UseVoiceInputOptions {
 type SttCredentials = VoiceTokenResponse
 
 interface VoiceConfiguredStatus {
+  /** New hosts report each capability independently. The flat fields serve older clients. */
+  capabilities?: { stt: boolean; tts: boolean; conversation: VoiceConversationEngine | null }
   /** The dictation provider and its wire protocol. Absent on an older host. */
   sttProvider?: VoiceProvider
   sttProtocol?: SttProtocol
@@ -196,12 +198,14 @@ function useVoiceConfiguredStatus(): VoiceConfiguredStatus {
 }
 
 function conversationEngineOf(status: VoiceConfiguredStatus): VoiceConversationEngine | null {
+  if (status.capabilities) return status.capabilities.conversation
   return status.conversationEngine ?? (status.configured && status.supportsTts ? 'chained' : null)
 }
 
 /** Hook to check whether voice input is fully configured (provider + API key). */
 export function useIsVoiceConfigured(): boolean {
-  return useVoiceConfiguredStatus().configured
+  const status = useVoiceConfiguredStatus()
+  return status.capabilities?.stt ?? status.configured
 }
 
 /**
@@ -209,7 +213,8 @@ export function useIsVoiceConfigured(): boolean {
  * Returns false if voice is not configured at all.
  */
 export function useIsTtsConfigured(): boolean {
-  return useVoiceConfiguredStatus().supportsTts
+  const status = useVoiceConfiguredStatus()
+  return status.capabilities?.tts ?? status.supportsTts
 }
 
 /**
@@ -234,9 +239,9 @@ export function useLiveVoices(): { voices: TtsVoiceInfo[]; defaultVoice: string 
  * browser has a microphone API.
  */
 export function useCanUseVoiceMode(): boolean {
-  const { configured, supportsTts, conversationEngine } = useVoiceConfiguredStatus()
+  const status = useVoiceConfiguredStatus()
   const hasMic = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
-  return configured && (supportsTts || !!conversationEngine) && hasMic
+  return hasMic && !!conversationEngineOf(status)
 }
 
 /** The transport for in-session voice, separate from dictation and read-aloud. */

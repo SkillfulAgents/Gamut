@@ -1,6 +1,6 @@
 import { globalModelPricingPatchSchema } from '../llm-provider/global-pricing-schema'
 import { extractCatalogPricing, patchGlobalModelPricing } from '../llm-provider/global-pricing'
-import { VOICE_PROVIDERS } from '../voice/provider-types'
+import { patchVoiceSettings, voiceSettingsPatchSchema } from '../voice/routing'
 import { decisionSettingsSchema } from '../decision/types'
 import { COMPUTER_USE_INPUT_MODES } from '../computer-use/types'
 import { z } from 'zod'
@@ -211,12 +211,6 @@ const authSettingsPatchSchema = z.object({
   passwordMaxLength: z.number(),
   passwordRequireComplexity: z.boolean(),
   ...authNumberSettingsSchema.shape,
-}).partial().strict()
-
-const voiceSettingsPatchSchema = z.object({
-  sttProvider: z.enum(VOICE_PROVIDERS),
-  // An id from the provider's catalogue; the route checks it against the provider.
-  ttsVoice: z.string().min(1),
 }).partial().strict()
 
 const decisionSettingsPatchSchema = decisionSettingsSchema.strict()
@@ -519,7 +513,7 @@ export const generalSettingsComponent = {
       customEnvVars:
         patch.customEnvVars !== undefined ? patch.customEnvVars : before.customEnvVars,
       auth: patch.auth !== undefined ? { ...before.auth, ...patch.auth } : before.auth,
-      voice: patch.voice !== undefined ? { ...before.voice, ...patch.voice } : before.voice,
+      voice: patch.voice !== undefined ? patchVoiceSettings(before.voice, patch.voice) : before.voice,
       decision: patch.decision !== undefined ? { ...before.decision, ...patch.decision } : before.decision,
       computerUse:
         patch.computerUse !== undefined
@@ -601,9 +595,16 @@ export function applySettingsPatch(
     patch: pickProviderPatch(patch),
     context,
   })
+  const general = pickGeneralPatch(patch)
+  // Platform sign-in (including reconnects from older clients) sets both
+  // defaults together. Keep explicit routes, including a deliberate "Off".
+  if (before.voice?.routing && patch.llmProvider === 'platform' && general.voice?.sttProvider === 'platform'
+    && !general.voice.routing && !general.voice.ttsVoice) {
+    delete general.voice
+  }
   after = generalSettingsComponent.apply({
     before: after,
-    patch: pickGeneralPatch(patch),
+    patch: general,
     context,
   })
   return after

@@ -53,6 +53,7 @@ import { getTenantId } from '@shared/lib/analytics/tenant-id'
 import { deleteRecord } from '@shared/lib/app-records/records'
 import { PLATFORM_CLIENT_INSTANCE_ID_RECORD_KEY, SETTINGS_RECORD_KEY } from '@shared/lib/app-records/record-schemas'
 import { getVoiceProvider } from '@shared/lib/voice'
+import { publicVoiceSettings, voiceRouting } from '@shared/lib/voice/routing'
 import { DECISION_PROVIDER_IDS, configuredDecisionProviderFrom, getDecisionProvider } from '@shared/lib/decision'
 import { cloudflareAccountIdFrom } from '@shared/lib/decision/cloudflare-provider'
 import {
@@ -390,7 +391,7 @@ async function buildSettingsResponse(
     hostBrowserStatus: { providers: await detectAllProviders() },
     runtimeReadiness: containerHost.getReadiness(),
     auth: appSettings.auth,
-    voice: appSettings.voice ?? {},
+    voice: publicVoiceSettings(appSettings.voice),
     decision: appSettings.decision,
     cloudflareAccountId: cloudflareAccountIdFrom(appSettings),
     tenantId: await getTenantId(),
@@ -452,22 +453,22 @@ settings.put(
       const { before: currentSettings, after: newSettings } = await updateSettings((draft, before) => {
         problem = undefined
 
-        // A default read-aloud voice must be one the (possibly just-picked)
-        // provider offers; the patch schema only knows it is a string.
-        const ttsVoice = body.voice?.ttsVoice
-        if (ttsVoice !== undefined) {
-          const providerId = body.voice?.sttProvider ?? before.voice?.sttProvider
-          if (!providerId || !getVoiceProvider(providerId).hasTtsVoice(ttsVoice)) {
-            problem = { status: 400, message: 'Unknown text-to-speech voice for the selected voice provider' }
-            return false
-          }
-        }
-
         const after = applySettingsPatch(draft, body, {
           now,
           getProviderDefaultModels: (provider) =>
             getLlmProvider(provider).getDefaultModels(before.modelCatalog),
         })
+
+        // A default read-aloud voice must be one the (possibly just-picked)
+        // provider offers; the patch schema only knows it is a string.
+        const ttsVoice = body.voice?.ttsVoice
+        if (ttsVoice !== undefined) {
+          const providerId = voiceRouting(after.voice).tts
+          if (!providerId || !getVoiceProvider(providerId).hasTtsVoice(ttsVoice)) {
+            problem = { status: 400, message: 'Unknown text-to-speech voice for the selected voice provider' }
+            return false
+          }
+        }
 
         problem = validateSettingsTransition({
           before,
