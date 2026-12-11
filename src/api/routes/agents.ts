@@ -6789,6 +6789,12 @@ async function respondUploadFile(c: Context) {
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
     }
+    // The workspace refused the destination: a link that leads out of it, a file where a folder should
+    // be. That is the state of the agent's own folder, answered as such, not a failure of this server
+    // to report.
+    if (error instanceof WorkspaceFileError) {
+      return c.json({ error: error.message }, error.status)
+    }
     console.error('Failed to upload file:', error)
     captureException(error, { tags: { component: 'agents', operation: 'upload-file' }, extra: { agentSlug: getAgentId(c) } })
     return c.json({ error: 'Failed to upload file' }, 500)

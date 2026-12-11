@@ -1,9 +1,9 @@
 import { SessionInputNotAcceptedError } from './session-creation-error';
-import { connectionRuntimeSchema, rememberConnectionRuntime, cachedConnectionRuntime, runtimeFingerprint, resolvePrewarmRuntime, type ConnectionRuntime } from './connection-runtime';
+import { connectionRuntimeSchema, rememberConnectionRuntime, cachedConnectionRuntime, runtimeFingerprint, resolvePrewarmRuntime } from './connection-runtime';
 import { v4 as uuidv4 } from 'uuid';
 import { randomUUID, type UUID } from 'crypto';
 import { forkSession as sdkForkSession, deleteSession as sdkDeleteSession, getSessionMessages as sdkGetSessionMessages } from '@anthropic-ai/claude-agent-sdk';
-import { Session, SDKMessage, CreateSessionRequest, EffortLevel, SpeedLevel, AgentCapabilityPolicies } from './types';
+import { Session, SDKMessage, CreateSessionRequest, SendOptions } from './types';
 import { agentCapabilityPoliciesSchema, speedLevelSchema } from './capability-policies';
 import { globalInstructionsSchema } from './global-instructions';
 import { ClaudeCodeProcess, type InterruptScope } from './claude-code';
@@ -1049,7 +1049,7 @@ export class SessionManager extends EventEmitter {
     sessionId: string,
     content: string,
     uuid?: UUID,
-    options?: { llmRuntime?: ConnectionRuntime; effort?: EffortLevel; speed?: SpeedLevel; model?: string; shouldQuery?: boolean; isAutomated?: boolean; capabilityPolicies?: AgentCapabilityPolicies; globalInstructions?: string }
+    options?: SendOptions
   ): Promise<void> {
     const releasing = this.releasing.get(sessionId);
     if (releasing) await releasing;
@@ -1100,6 +1100,10 @@ export class SessionManager extends EventEmitter {
     if (options?.model !== undefined) persisted.model = options.model;
     if (options?.capabilityPolicies !== undefined) persisted.capabilityPolicies = options.capabilityPolicies;
     if (options?.globalInstructions !== undefined) persisted.globalInstructions = options.globalInstructions;
+    if (options?.webProviders) {
+      persisted.webSearchProvider = options.webProviders.webSearchProvider;
+      persisted.webFetchProvider = options.webProviders.webFetchProvider;
+    }
     this.persistence.updateSession(sessionId, persisted);
 
     // Send to Claude Code process (messages are stored via handleMessage)

@@ -2,6 +2,7 @@ import voiceTranscripts from './routes/voice-transcripts'
 import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import agents from './routes/agents'
+import agentCapabilities from './routes/agent-capabilities'
 import xAgent from './routes/x-agent'
 import xAgentChat from './routes/x-agent-chat'
 import xAgentRules from './routes/x-agent-rules'
@@ -56,6 +57,7 @@ import serverFactsRouter from './routes/server-facts'
 import { getPolyfillJs } from './speech-recognition-polyfill'
 import { getLlmPolyfillJs } from './llm-polyfill'
 import adminUsersRouter from './routes/admin-users'
+import adminAgentsRouter from './routes/admin-agents'
 import teamDirectoriesRouter from './routes/team-directories'
 import auditLogRouter from './routes/audit-log'
 import connectionLogsRouter from './routes/connection-logs'
@@ -242,6 +244,7 @@ app.get('/api/llm/anthropic-sdk.js', async (c) => {
 
 // Mount route handlers
 app.route('/api/agents', agents)
+app.route('/api/agents/:id/capabilities', agentCapabilities)
 // Signed, user-bound file URLs: the token in the path is the credential, so the
 // router has no Authenticated(); it re-checks the bound user's access itself.
 app.route('/api/signed-files', signedFiles)
@@ -296,6 +299,7 @@ app.route('/api/runtime-status', runtimeStatusRouter)
 app.route('/api/webhook-relay', webhookRelayRouter)
 app.route('/api/firewall', firewallRouter)
 app.route('/api/admin/users', adminUsersRouter)
+app.route('/api/admin/agents', adminAgentsRouter)
 app.route('/api/team-directories', teamDirectoriesRouter)
 app.route('/api/audit-log', auditLogRouter)
 app.route('/api/connection-logs', connectionLogsRouter)

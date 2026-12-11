@@ -63,3 +63,11 @@ export function activeWebProviderFrom(settings: Pick<AppSettings, 'webProvider' 
   const id = resolveEffectiveWebVendorFrom(settings)
   return isVendorId(id) ? WEB_PROVIDERS[id] : null
 }
+
+/** Null leaves page reading to the agent's built-in WebFetch. */
+export function activeWebFetchProviderFrom(
+  settings: Pick<AppSettings, 'webProvider' | 'webFetchMode' | 'apiKeys' | 'platformAuth'>,
+  provider = activeWebProviderFrom(settings),
+): BaseWebProvider | null {
+  return settings.webFetchMode !== 'native' && provider?.fetch ? provider : null
+}

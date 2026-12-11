@@ -117,14 +117,12 @@ export function ModelEffortMenu({ state, maxHeight }: { state: ComposerOptionsSt
     // the pinned effort section; `min-h-0` lets the list actually shrink to scroll.
     <div className="flex flex-col" style={{ maxHeight }}>
       <div className="min-h-0 flex-1 overflow-y-auto px-1 pt-2">
-        {/* webProvider silences the web-tools warning when a configured host
-            vendor already makes web tools work on any model — without it this
-            picker contradicted the composer's. */}
         <ModelFamilyList
           catalog={catalog}
           value={model}
           onPick={setModel}
           webProvider={webProvider}
+          webFetchMode={state.webFetchMode}
           modelLock={state.modelLock}
           auto={auto?.offered ? { selected: auto.selected, ready: auto.ready, onPick: () => setModel(AUTO_MODEL) } : undefined}
         />

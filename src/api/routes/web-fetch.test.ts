@@ -9,7 +9,7 @@ vi.mock('@shared/lib/proxy/token-store', () => ({
   validateProxyToken: (...a: unknown[]) => mockValidateProxyToken(...a),
 }))
 vi.mock('@shared/lib/web-provider', () => ({
-  activeWebProviderFrom: () => mockGetActiveWebProvider(),
+  activeWebFetchProviderFrom: () => mockGetActiveWebProvider(),
 }))
 vi.mock('@shared/lib/config/settings', () => ({
   getSettings: () => mockGetSettings(),
