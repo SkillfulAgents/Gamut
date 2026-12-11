@@ -73,6 +73,7 @@ import { stopAgentsAndRemoveWorkspaces } from '@shared/lib/services/agent-servic
 import fs from 'fs'
 import { credentialBroker } from '../credentials/credential-broker'
 import { CredentialBrokerError } from '../credentials/types'
+import { releaseAllHeldRoots } from '@shared/lib/workspace-confinement'
 
 const settings = new Hono()
 
@@ -1022,6 +1023,8 @@ settings.post('/factory-reset', async (c) => {
     await stopAllAgents()
     containerHost.clearRuntimes()
     await removeIfPresent(getAgentsDataDir())
+    // Every workspace folder is gone; the ones held open for file operations are let go.
+    releaseAllHeldRoots()
 
     // Clear every agent/app-owned relational table (children before parents).
     // Better Auth tables (user/session/account/verification) are preserved.
