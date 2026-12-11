@@ -9,7 +9,7 @@ import { useAgentMembers } from './use-agent-members'
 
 vi.mock('@renderer/lib/api', () => ({ apiFetch: vi.fn() }))
 vi.mock('@renderer/context/user-context', () => ({ useUser: () => ({ isAuthMode: true }) }))
-const member = { id: 'person', name: 'Ada', email: 'ada@example.test', image: null, role: 'owner' }
+const member = { id: 'person', name: 'Ada', email: 'ada@example.test', image: null, avatarColor: 'tonal-blue', role: 'owner' }
 const clients: QueryClient[] = []
 const response = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
 

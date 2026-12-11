@@ -28,7 +28,7 @@ jobs:
     steps:
       - name: Resolve PR commit
         id: pr
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
         with:
@@ -70,7 +70,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -134,14 +134,14 @@ jobs:
           [ "$bad" -eq 0 ] || exit 1
 
       - name: Upload macOS DMG
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Superagent-macOS-DMG
           path: release/*.dmg
           retention-days: 14
 
       - name: Upload macOS ZIP
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Superagent-macOS-ZIP
           path: release/*.zip
@@ -174,7 +174,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -222,14 +222,14 @@ jobs:
           [ "$bad" -eq 0 ] || exit 1
 
       - name: Upload Windows Installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Superagent-Windows-Setup
           path: release/*.exe
           retention-days: 14
 
       - name: Upload Windows ZIP
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Superagent-Windows-ZIP
           path: release/*.zip
@@ -243,7 +243,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Post PR comment with download links
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           PR_NUMBER: ${{ needs.resolve-pr.outputs.pr-number }}
           PR_HEAD_SHA: ${{ needs.resolve-pr.outputs.head-sha }}

@@ -26,4 +26,6 @@ export interface UserSummary extends UserImageFields {
   id: string
   name?: string
   email?: string
+  /** The person's stored color (person-color.ts). Absent for someone with no account, who is drawn in the default. */
+  avatarColor?: string | null
 }

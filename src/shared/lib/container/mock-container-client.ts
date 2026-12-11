@@ -2970,12 +2970,14 @@ West</textarea></label>
     speed?: string
     model?: string
     initialMessage?: string
+    initialShouldQuery?: false
   } | null = null
   static createSessionCalls: Array<{
     effort?: string
     speed?: string
     model?: string
     initialMessage?: string
+    initialShouldQuery?: false
   }> = []
 
   static resetCallRecords(): void {
@@ -3797,31 +3799,25 @@ West</textarea></label>
 
   async createSession(options: CreateSessionOptions): Promise<ContainerSession> {
     // Match POST /sessions and SessionManager: the first message creates the
-    // runtime's canonical session ID. An empty idle session is not supported.
+    // runtime's canonical session ID, including for a transcript-only start.
     if (!options.initialMessage) throw new Error('initialMessage is required')
     // Resolve the selection exactly as the real container client does, so E2E
     // assertions see the concrete wire id the SDK would receive.
     const model = await resolveContainerModel(options.model, 'agent')
     // Record for E2E test assertions
-    MockContainerClient.lastCreateSessionCall = {
+    const call = {
       effort: options.effort,
       speed: options.speed,
       model,
       initialMessage: options.initialMessage,
+      ...(options.initialShouldQuery === false ? { initialShouldQuery: false as const } : {}),
     }
-    MockContainerClient.createSessionCalls.push({
-      effort: options.effort,
-      speed: options.speed,
-      model,
-      initialMessage: options.initialMessage,
-    })
+    MockContainerClient.lastCreateSessionCall = call
+    MockContainerClient.createSessionCalls.push(call)
     this.writeMockRecord({
       type: 'createSession',
       agentSlug: this.config.agentId,
-      effort: options.effort,
-      speed: options.speed,
-      model,
-      initialMessage: options.initialMessage,
+      ...call,
       // Secret env var NAMES the host resolved from the agent .env and passed to
       // the container — lets E2E assert a UI-added secret reaches the container
       // through the full setSecret → .env → listSecrets path.
@@ -3831,7 +3827,7 @@ West</textarea></label>
 
     // Simulate container startup latency for onboarding sessions so the
     // "Setting up your agent…" modal is visible long enough for E2E assertions.
-    if (options.initialMessage?.includes('agent-onboarding')) {
+    if (options.initialShouldQuery !== false && options.initialMessage.includes('agent-onboarding')) {
       await new Promise((r) => setTimeout(r, 2000))
     }
 
@@ -3850,6 +3846,17 @@ West</textarea></label>
     this.streamCallbacks.set(sessionId, new Set())
 
     console.log(`[MockContainerClient] Created session ${sessionId}`)
+
+    if (options.initialShouldQuery === false) {
+      this.writeJsonlEntry(sessionId, {
+        type: 'user',
+        queueTranscriptOnly: true,
+        uuid: options.initialMessageUuid,
+        message: { role: 'user', content: options.initialMessage },
+        timestamp: now,
+      })
+      return session
+    }
 
     // If there's an initial message, process it after a longer delay
     // to ensure the caller has time to subscribe to the stream
@@ -4042,6 +4049,7 @@ West</textarea></label>
     if (options?.shouldQuery === false) {
       this.writeJsonlEntry(sessionId, {
         type: 'user',
+        queueTranscriptOnly: true,
         ...(uuid ? { uuid } : {}),
         message: { role: 'user', content },
         timestamp: new Date().toISOString(),

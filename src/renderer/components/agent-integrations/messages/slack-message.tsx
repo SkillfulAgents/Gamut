@@ -2,8 +2,8 @@ import { Hash, Lock, MessagesSquare } from 'lucide-react'
 import { IntegrationEventLine, IntegrationMessageFooter, PersonAvatar, formatSentAt, sentAtOf } from './message-parts'
 import type { IntegrationMessageProps } from './types'
 
-function ChannelLabel({ kind, title }: { kind: string; title?: string }) {
-  if (kind === 'direct') return <span>Direct message</span>
+function ChannelLabel({ kind, title, sent }: { kind: string; title?: string; sent: boolean }) {
+  if (kind === 'direct') return <span>{sent && title ? `To ${title}` : 'Direct message'}</span>
   const name = title?.replace(/^#/, '')
   const Icon = kind === 'thread' ? MessagesSquare : kind === 'group' ? Lock : Hash
   return (
@@ -15,7 +15,7 @@ function ChannelLabel({ kind, title }: { kind: string; title?: string }) {
 }
 
 /** A Slack message as Slack draws it: square avatar, bold name, time, then the text. */
-export function SlackIntegrationMessage({ display, message, renderMarkdown, iconClassName }: IntegrationMessageProps) {
+export function SlackIntegrationMessage({ display, message, mode, renderMarkdown, iconClassName }: IntegrationMessageProps) {
   const { request, source } = display
   const author = request?.author ?? { name: 'Slack user' }
   const sentAt = formatSentAt(sentAtOf(display, message.createdAt))
@@ -24,7 +24,7 @@ export function SlackIntegrationMessage({ display, message, renderMarkdown, icon
       <div className="w-full overflow-hidden rounded-card border border-border bg-background text-left shadow-sm">
         <IntegrationEventLine display={display} iconClassName={iconClassName} className="border-b border-border bg-muted/30 px-3 py-2">
           <span className="ml-auto flex min-w-0 shrink items-center gap-1 pl-2 text-xs text-muted-foreground" data-testid="slack-message-channel">
-            <ChannelLabel kind={source.kind} title={source.title} />
+            <ChannelLabel kind={source.kind} title={source.title} sent={mode === 'sent'} />
             {source.workspace && <span className="hidden shrink-0 sm:inline">· {source.workspace}</span>}
           </span>
         </IntegrationEventLine>
@@ -36,7 +36,7 @@ export function SlackIntegrationMessage({ display, message, renderMarkdown, icon
               {sentAt && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{sentAt}</span>}
             </div>
             {request?.text ? (
-              <div className="text-[15px] leading-[1.46] [&_p]:my-0" data-testid="integration-message-request">{renderMarkdown(request.text)}</div>
+              <div className="break-words text-[15px] leading-[1.46] [&_p]:my-0" data-testid="integration-message-request">{renderMarkdown(request.text)}</div>
             ) : (
               <p className="text-sm italic text-muted-foreground">Shared files</p>
             )}

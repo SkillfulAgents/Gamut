@@ -1,147 +1,59 @@
-import { memo, useMemo, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Loader2, ChevronRight, ChevronDown } from 'lucide-react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ScrollArea } from '@renderer/components/ui/scroll-area'
-import { useMessages } from '@renderer/hooks/use-messages'
-import { useMessageStream } from '@renderer/hooks/use-message-stream'
-import { useQueries, type UseQueryResult } from '@tanstack/react-query'
-import { apiFetch } from '@renderer/lib/api'
+import { useMessageStream, type SubagentInfo } from '@renderer/hooks/use-message-stream'
 import { getToolRenderer } from '@shared/lib/tools/renderers'
-import { parseToolResult } from '@renderer/lib/parse-tool-result'
-import { cn } from '@shared/lib/utils/cn'
-import type { ApiMessage, ApiMessageOrBoundary, ApiToolCall } from '@shared/lib/types/api'
 
 const BROWSER_TOOL_PREFIX = 'mcp__browser__'
 const MAX_ENTRIES = 80
 
-interface FlatItem {
-  kind: 'tool'
+/** One browser tool call seen in the session stream. */
+interface BrowserCall {
   key: string
-  toolCall: ApiToolCall
+  name: string
+  /** The call's input as streamed JSON text; empty when the stream names only the tool. */
+  input: string
 }
 
-interface StreamingTool {
+interface StreamedTool {
   id: string
   name: string
   partialInput: string
 }
-
-const NO_STREAMING_TOOLS: StreamingTool[] = []
 
 interface BrowserActivityLogProps {
   sessionId: string
   agentSlug: string
 }
 
-// Only each transcript's data, so the result keeps its identity until a
-// transcript's content changes: without `combine`, useQueries returns a new
-// array on every render and a fetch starting or ending re-renders the log.
-function subagentTranscripts(results: UseQueryResult<ApiMessageOrBoundary[]>[]) {
-  return results.map((result) => result.data)
-}
-
+/**
+ * The browser tool calls the session stream shows while this log is mounted.
+ * It reads nothing back, so after a reload it starts empty.
+ */
 export function BrowserActivityLog({ sessionId, agentSlug }: BrowserActivityLogProps) {
-  const { data: messages } = useMessages(sessionId, agentSlug)
-  // Reported by StreamingBrowserToolsWatcher, which takes the stream's
-  // per-token re-renders in this component's place.
-  const [streamingBrowserTools, setStreamingBrowserTools] = useState(NO_STREAMING_TOOLS)
+  const [calls, setCalls] = useState<BrowserCall[]>([])
   const bottomSentinelRef = useRef<HTMLDivElement>(null)
+  const addCalls = useCallback((seen: BrowserCall[]) => setCalls((current) => mergeCalls(current, seen)), [])
 
-  // Collect ALL subagent IDs from the session messages
-  const subagentIds = useMemo(() => {
-    if (!messages) return []
-    const ids: string[] = []
-    for (const msg of messages) {
-      if (msg.type !== 'assistant') continue
-      const apiMsg = msg as ApiMessage
-      if (!apiMsg.toolCalls) continue
-      for (const tc of apiMsg.toolCalls) {
-        if ((tc.name === 'Task' || tc.name === 'Agent') && tc.subagent?.agentId) {
-          ids.push(tc.subagent.agentId)
-        }
-      }
-    }
-    return ids
-  }, [messages])
-
-  // Fetch messages for ALL subagents in parallel
-  const transcripts = useQueries({
-    queries: subagentIds.map((subId) => ({
-      queryKey: ['subagent-messages', sessionId, agentSlug, subId],
-      queryFn: async () => {
-        const res = await apiFetch(
-          `/api/agents/${agentSlug}/sessions/${sessionId}/subagent/${subId}/messages`
-        )
-        if (!res.ok) throw new Error('Failed to fetch subagent messages')
-        return res.json() as Promise<ApiMessageOrBoundary[]>
-      },
-      refetchInterval: false as const,
-    })),
-    combine: subagentTranscripts,
-  })
-
-  // Extract browser tool calls from all sources, deduplicated and in message order
-  const flatItems = useMemo(() => {
-    const seen = new Set<string>()
-    const items: FlatItem[] = []
-
-    const extractBrowserTools = (msgs: ApiMessageOrBoundary[] | undefined) => {
-      if (!msgs) return
-      for (const msg of msgs) {
-        if (msg.type !== 'assistant') continue
-        const apiMsg = msg as ApiMessage
-        for (const tc of apiMsg.toolCalls ?? []) {
-          if (tc.name.startsWith(BROWSER_TOOL_PREFIX) && !seen.has(tc.id)) {
-            seen.add(tc.id)
-            items.push({ kind: 'tool', key: `tool-${tc.id}`, toolCall: tc })
-          }
-        }
-      }
-    }
-
-    // Process main messages first (they're in chronological order)
-    extractBrowserTools(messages)
-
-    // Then add any browser tools from subagents that aren't already included
-    for (const transcript of transcripts) {
-      extractBrowserTools(transcript)
-    }
-
-    return items.slice(-MAX_ENTRIES)
-  }, [messages, transcripts])
-
-  // Streaming browser tool (from active subagent or main agent)
-  const streamingBrowserTool = useMemo(() => {
-    for (const tool of streamingBrowserTools) {
-      const persisted = flatItems.some(i => i.toolCall.id === tool.id)
-      if (!persisted) return tool
-    }
-    return null
-  }, [streamingBrowserTools, flatItems])
-
-  // By id: the tool's object is replaced with every delta of its input, and
-  // each replacement would start another smooth scroll.
-  const streamingBrowserToolId = streamingBrowserTool?.id
+  const newestKey = calls[calls.length - 1]?.key
   useEffect(() => {
     bottomSentinelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [flatItems.length, streamingBrowserToolId])
+  }, [newestKey])
 
-  // One position for the watcher in both states below: remounting it would drop what it last reported.
   return (
     <>
-      <StreamingBrowserToolsWatcher sessionId={sessionId} agentSlug={agentSlug} onChange={setStreamingBrowserTools} />
-      {flatItems.length === 0 && !streamingBrowserTool ? (
+      <BrowserCallWatcher sessionId={sessionId} agentSlug={agentSlug} onCalls={addCalls} />
+      {calls.length === 0 ? (
         <div className="flex-1 min-h-0 flex items-center justify-center px-4 py-4">
           <span className="text-xs text-muted-foreground">No browser activity yet</span>
         </div>
       ) : (
         <ScrollArea className="flex-1 min-h-0">
-          <div className="px-4 py-2 space-y-2.5">
-            {flatItems.map((item) => (
-              <CompactToolCall key={item.key} toolCall={item.toolCall} />
-            ))}
-            {streamingBrowserTool && (
-              <CompactStreamingTool name={streamingBrowserTool.name} partialInput={streamingBrowserTool.partialInput} />
-            )}
+          <div className="px-4 py-2">
+            <ol className="space-y-2.5">
+              {calls.map((call) => (
+                <BrowserCallRow key={call.key} name={call.name} input={call.input} />
+              ))}
+            </ol>
             <div ref={bottomSentinelRef} />
           </div>
         </ScrollArea>
@@ -150,114 +62,69 @@ export function BrowserActivityLog({ sessionId, agentSlug }: BrowserActivityLogP
   )
 }
 
-const STREAMING_TOOL_FIELDS = ['streamingToolUses', 'activeSubagents'] as const
-
-function sameStreamingTools(a: StreamingTool[], b: StreamingTool[]): boolean {
-  return a.length === b.length && a.every((tool, i) =>
-    tool.id === b[i].id && tool.name === b[i].name && tool.partialInput === b[i].partialInput)
+/** Adds the calls not in the log yet, updates the input of the others, and keeps the newest MAX_ENTRIES. */
+function mergeCalls(current: BrowserCall[], seen: BrowserCall[]): BrowserCall[] {
+  const next = [...current]
+  for (const call of seen) {
+    const index = next.findIndex((logged) => logged.key === call.key)
+    if (index >= 0) next[index] = call
+    else next.push(call)
+  }
+  return next.slice(-MAX_ENTRIES)
 }
 
-/**
- * Renders nothing. The stream replaces `activeSubagents` on every token a
- * subagent streams, which is most of the time a browser is open, so whoever
- * subscribes to it re-renders per token. This component is that subscriber;
- * the log hears from it only when the browser tools being streamed (the main
- * agent's first, then each subagent's) actually change.
- */
-function StreamingBrowserToolsWatcher({ sessionId, agentSlug, onChange }: BrowserActivityLogProps & {
-  onChange: (tools: StreamingTool[]) => void
-}) {
-  const { streamingToolUses, activeSubagents } = useMessageStream(sessionId, agentSlug, STREAMING_TOOL_FIELDS)
-  const reported = useRef(NO_STREAMING_TOOLS)
+function browserCallsInStream(tools: readonly StreamedTool[], subagents: readonly SubagentInfo[]): BrowserCall[] {
+  const calls: BrowserCall[] = []
+  for (const tool of tools) {
+    if (tool.name.startsWith(BROWSER_TOOL_PREFIX)) calls.push({ key: tool.id, name: tool.name, input: tool.partialInput })
+  }
+  // A subagent's calls reach the stream only as progress: the tool it last
+  // called and how many calls it has made, without their input.
+  for (const sub of subagents) {
+    if (!sub.parentToolId || !sub.lastToolName?.startsWith(BROWSER_TOOL_PREFIX)) continue
+    // By run, not agent: a run resumed by SendMessage keeps the agent id and can count from 1 again.
+    calls.push({ key: `${sub.parentToolId}:${sub.usage?.tool_uses ?? 0}`, name: sub.lastToolName, input: '' })
+  }
+  return calls
+}
 
-  // Before paint, so the log never shows a frame without a tool that has started.
+const STREAM_FIELDS = ['streamingToolUses', 'activeSubagents'] as const
+
+/**
+ * Renders nothing. The stream changes on every token a subagent streams, so
+ * this component subscribes to it in the log's place, and reports only the
+ * browser calls that are new or whose input changed.
+ */
+function BrowserCallWatcher({ sessionId, agentSlug, onCalls }: BrowserActivityLogProps & {
+  onCalls: (calls: BrowserCall[]) => void
+}) {
+  const { streamingToolUses, activeSubagents } = useMessageStream(sessionId, agentSlug, STREAM_FIELDS)
+  // The browser calls in the stream at the last check: key to input.
+  const lastSeen = useRef<ReadonlyMap<string, string>>(new Map())
+
+  // Before paint, so the log never shows a frame without a call that has started.
   useLayoutEffect(() => {
-    const tools: StreamingTool[] = []
-    for (const tool of streamingToolUses) {
-      if (tool.name.startsWith(BROWSER_TOOL_PREFIX)) tools.push(tool)
-    }
-    for (const sub of activeSubagents ?? []) {
-      if (sub.streamingToolUse?.name.startsWith(BROWSER_TOOL_PREFIX)) tools.push(sub.streamingToolUse)
-    }
-    if (sameStreamingTools(reported.current, tools)) return
-    reported.current = tools
-    onChange(tools.length > 0 ? tools : NO_STREAMING_TOOLS)
-  }, [streamingToolUses, activeSubagents, onChange])
+    const calls = browserCallsInStream(streamingToolUses, activeSubagents ?? [])
+    const changed = calls.filter((call) => lastSeen.current.get(call.key) !== call.input)
+    lastSeen.current = new Map(calls.map((call) => [call.key, call.input]))
+    if (changed.length > 0) onCalls(changed)
+  }, [streamingToolUses, activeSubagents, onCalls])
 
   return null
 }
 
-// Memoized on the tool call's identity, which the query layer's structural
-// sharing keeps across refetches until that call's own data changes.
-const CompactToolCall = memo(function CompactToolCall({ toolCall }: { toolCall: ApiToolCall }) {
-  const [expanded, setExpanded] = useState(false)
-  const renderer = getToolRenderer(toolCall.name)
-  const Icon = renderer?.icon
-  const summary = renderer?.getSummary?.(toolCall.input)
-  // Parsing tries JSON.parse on the whole result, and a page snapshot is
-  // large. A closed row needs it only to learn whether it has anything to open.
-  const needsResult = expanded || !toolCall.input
-  const resultText = useMemo(
-    () => (needsResult ? parseToolResult(toolCall.result).text : null),
-    [needsResult, toolCall.result],
-  )
-  const hasDetail = !!(resultText || toolCall.input)
-
-  const isError = toolCall.isError
-
-  return (
-    <div className="text-xs rounded-item border border-border/30 px-2 py-1">
-      <button
-        className={cn(
-          'w-full flex items-center gap-1 rounded-sm',
-          hasDetail && 'hover:bg-muted/50'
-        )}
-        onClick={() => hasDetail && setExpanded(!expanded)}
-      >
-        {Icon && <Icon className="h-2.5 w-2.5 shrink-0 text-muted-foreground/70" />}
-        <span className="font-medium text-foreground/80 shrink-0">
-          {renderer?.displayName ?? toolCall.name.replace(BROWSER_TOOL_PREFIX, '')}
-        </span>
-        {summary && (
-          <span className="text-foreground/70 truncate min-w-0">{summary}</span>
-        )}
-        {hasDetail && (
-          <span className="ml-auto shrink-0">
-            {expanded ? (
-              <ChevronDown className="h-2.5 w-2.5 text-muted-foreground/40" />
-            ) : (
-              <ChevronRight className="h-2.5 w-2.5 text-muted-foreground/40" />
-            )}
-          </span>
-        )}
-      </button>
-      {expanded && resultText && (
-        <pre className={cn(
-          'ml-5 mt-0.5 mb-1 text-2xs leading-snug whitespace-pre-wrap break-words rounded p-1.5 max-h-32 overflow-y-auto',
-          isError
-            ? 'bg-red-50/50 text-red-700 dark:bg-red-950/30 dark:text-red-300'
-            : 'bg-muted/30 text-foreground/70'
-        )}>
-          {resultText}
-        </pre>
-      )}
-    </div>
-  )
-})
-
-function CompactStreamingTool({ name, partialInput }: { name: string; partialInput: string }) {
+const BrowserCallRow = memo(function BrowserCallRow({ name, input }: { name: string; input: string }) {
   const renderer = getToolRenderer(name)
   const Icon = renderer?.icon
   let summary: string | null = null
-  if (renderer?.getSummary) {
+  if (renderer?.getSummary && input) {
     try {
-      summary = renderer.getSummary(JSON.parse(partialInput))
-    } catch { /* partial json */ }
+      summary = renderer.getSummary(JSON.parse(input))
+    } catch { /* partial JSON */ }
   }
 
   return (
-    <div className="flex items-center gap-1 py-0.5 text-xs">
-      <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin text-muted-foreground" />
+    <li className="flex items-center gap-1 text-xs rounded-item border border-border/30 px-2 py-1">
       {Icon && <Icon className="h-2.5 w-2.5 shrink-0 text-muted-foreground/70" />}
       <span className="font-medium text-foreground/80 shrink-0">
         {renderer?.displayName ?? name.replace(BROWSER_TOOL_PREFIX, '')}
@@ -265,6 +132,6 @@ function CompactStreamingTool({ name, partialInput }: { name: string; partialInp
       {summary && (
         <span className="text-foreground/70 truncate min-w-0">{summary}</span>
       )}
-    </div>
+    </li>
   )
-}
+})

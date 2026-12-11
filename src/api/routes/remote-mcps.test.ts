@@ -145,6 +145,7 @@ describe('parseMcpResponse (via discoverTools through POST /)', () => {
   it('parses JSON response from MCP server', async () => {
     // discoverTools makes 3 fetches: initialize, notifications/initialized, tools/list
     // Initialize response — plain JSON
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response(
         JSON.stringify({ jsonrpc: '2.0', result: { protocolVersion: '2025-03-26' }, id: 1 }),
@@ -219,6 +220,7 @@ describe('parseMcpResponse (via discoverTools through POST /)', () => {
     ].join('\n')
 
     // Initialize response — SSE format
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response(sseBody, {
         status: 200,
@@ -281,6 +283,7 @@ describe('parseMcpResponse (via discoverTools through POST /)', () => {
       '',
     ].join('\n')
 
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response(sseBody, {
         status: 200,
@@ -334,6 +337,7 @@ describe('parseMcpResponse (via discoverTools through POST /)', () => {
       '',
     ].join('\n')
 
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response(sseBody, {
         status: 200,
@@ -354,6 +358,7 @@ describe('parseMcpResponse (via discoverTools through POST /)', () => {
   })
 
   it('returns 502 when SSE response is empty', async () => {
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response('', {
         status: 200,
@@ -384,6 +389,7 @@ describe('discoverTools (via POST /)', () => {
 
   it('performs full MCP handshake: initialize → notification → tools/list', async () => {
     // Initialize
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response(
         JSON.stringify({ jsonrpc: '2.0', result: { protocolVersion: '2025-03-26' }, id: 1 }),
@@ -435,30 +441,34 @@ describe('discoverTools (via POST /)', () => {
 
     expect(res.status).toBe(201)
 
-    // Verify the 3 fetch calls
-    expect(mockFetch).toHaveBeenCalledTimes(3)
+    // Verify the 4 fetch calls
+    expect(mockFetch).toHaveBeenCalledTimes(4)
 
-    // Call 1: initialize
-    const initCall = mockFetch.mock.calls[0]
+    // Call 1: server/discover, rejected, so the classic handshake follows
+    expect(new Headers(mockFetch.mock.calls[0][1].headers).get('Mcp-Method')).toBe('server/discover')
+
+    // Call 2: initialize
+    const initCall = mockFetch.mock.calls[1]
     expect(initCall[0]).toBe('https://mcp.example.com')
     const initBody = JSON.parse(initCall[1].body)
     expect(initBody.method).toBe('initialize')
     expect(initBody.params.clientInfo.name).toBe('Gamut')
 
-    // Call 2: notifications/initialized — includes session ID
-    const notifCall = mockFetch.mock.calls[1]
+    // Call 3: notifications/initialized — includes session ID
+    const notifCall = mockFetch.mock.calls[2]
     const notifBody = JSON.parse(notifCall[1].body)
     expect(notifBody.method).toBe('notifications/initialized')
     expect(new Headers(notifCall[1].headers).get('Mcp-Session-Id')).toBe('sess-abc')
 
-    // Call 3: tools/list
-    const toolsCall = mockFetch.mock.calls[2]
+    // Call 4: tools/list
+    const toolsCall = mockFetch.mock.calls[3]
     const toolsBody = JSON.parse(toolsCall[1].body)
     expect(toolsBody.method).toBe('tools/list')
     expect(new Headers(toolsCall[1].headers).get('Mcp-Session-Id')).toBe('sess-abc')
   })
 
   it('sends bearer token in Authorization header when provided', async () => {
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response(
         JSON.stringify({ jsonrpc: '2.0', result: {}, id: 1 }),
@@ -500,11 +510,13 @@ describe('discoverTools (via POST /)', () => {
     })
 
     // Verify bearer token was sent
-    const initHeaders = new Headers(mockFetch.mock.calls[0][1].headers)
-    expect(initHeaders.get('Authorization')).toBe('Bearer my-secret-bearer-token')
+    for (const [, init] of mockFetch.mock.calls.slice(0, 2)) {
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer my-secret-bearer-token')
+    }
   })
 
   it('returns 502 when initialize call fails', async () => {
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response('Internal Server Error', { status: 500 })
     )
@@ -522,6 +534,7 @@ describe('discoverTools (via POST /)', () => {
 
   it('returns 502 when tools/list call fails', async () => {
     // Initialize succeeds
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response(
         JSON.stringify({ jsonrpc: '2.0', result: {}, id: 1 }),
@@ -546,6 +559,7 @@ describe('discoverTools (via POST /)', () => {
 
   it('detects 401 and checks for OAuth requirements', async () => {
     // Initialize returns 401
+    mockFetch.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
     mockFetch.mockResolvedValueOnce(
       new Response('Unauthorized', { status: 401 })
     )
@@ -571,6 +585,7 @@ describe('discoverTools (via POST /)', () => {
   })
 
   it('returns empty tools array when server returns no tools', async () => {
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response(
         JSON.stringify({ jsonrpc: '2.0', result: {}, id: 1 }),
@@ -610,7 +625,207 @@ describe('discoverTools (via POST /)', () => {
     const body = await res.json()
     expect(body.server.tools).toEqual([])
   })
+
+  it('lists tools in the 2026-07-28 form when server/discover lists it, without initialize', async () => {
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2026-07-28'], capabilities: { tools: {} } },
+    }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 2, result: { tools: [{ name: 'search_products', description: 'Search products' }] },
+    }))
+    mockInsertValues.mockResolvedValue(undefined)
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([{ id: 'mcp-shop', name: 'Shop', url: 'https://mcp.example.com', toolsJson: '[]' }])
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Shop', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(201)
+    expect(mockFetch).toHaveBeenCalledTimes(2)
+    const [probeCall, toolsCall] = mockFetch.mock.calls
+    expect(new Headers(probeCall[1].headers).get('Mcp-Method')).toBe('server/discover')
+    expect(new Headers(toolsCall[1].headers).get('Mcp-Method')).toBe('tools/list')
+    expect(new Headers(toolsCall[1].headers).get('MCP-Protocol-Version')).toBe('2026-07-28')
+    const toolsBody = JSON.parse(toolsCall[1].body)
+    expect(toolsBody.method).toBe('tools/list')
+    expect(toolsBody.params._meta['io.modelcontextprotocol/protocolVersion']).toBe('2026-07-28')
+    expect(JSON.parse(mockInsertValues.mock.calls[0][0].toolsJson)).toEqual([
+      { name: 'search_products', description: 'Search products' },
+    ])
+  })
+
+  it('uses initialize when server/discover answers without 2026-07-28', async () => {
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'Method not found' },
+    }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 1, result: {} }))
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 200 }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 2, result: { tools: [{ name: 'search' }] } }))
+    mockInsertValues.mockResolvedValue(undefined)
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([{ id: 'mcp-legacy', name: 'Legacy', url: 'https://mcp.example.com', toolsJson: '[]' }])
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Legacy', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(201)
+    expect(JSON.parse(mockFetch.mock.calls[1][1].body).method).toBe('initialize')
+    expect(JSON.parse(mockInsertValues.mock.calls[0][0].toolsJson)).toEqual([{ name: 'search' }])
+  })
+
+  it('returns 502 with the initialize error when initialize answers with a JSON-RPC error', async () => {
+    mockFetch.mockResolvedValueOnce(legacyProbe())
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 1, error: { code: -32022, message: 'Unsupported protocol version' },
+    }))
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Broken MCP', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(502)
+    expect((await res.json()).error).toContain('Unsupported protocol version')
+    expect(mockInsertValues).not.toHaveBeenCalled()
+  })
+
+  it('reads a 401 from the status, not from an error message that happens to hold one', async () => {
+    mockFetch.mockResolvedValueOnce(legacyProbe())
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'Workspace 401 is not enabled for MCP' },
+    }))
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Broken MCP', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(502)
+    expect((await res.json()).error).toContain('Workspace 401 is not enabled')
+    expect(mockDiscoverOAuthMetadata).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an UnsupportedProtocolVersionError', () => new Response(JSON.stringify({
+      jsonrpc: '2.0', id: 1,
+      error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2027-03-01'], requested: '2026-07-28' } },
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } })],
+    ['its server/discover result', () => rpcResponse({ jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2027-03-01', '2027-09-15'] } })],
+  ])('says so, without initialize, when a server names only later revisions in %s', async (_where, probe) => {
+    mockFetch.mockResolvedValueOnce(probe())
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Future MCP', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(502)
+    const { error } = await res.json()
+    expect(error).toContain('2027-03-01')
+    expect(error).toContain('newer than this app supports (2026-07-28)')
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(mockInsertValues).not.toHaveBeenCalled()
+  })
+
+  it('uses initialize when an UnsupportedProtocolVersionError names an older revision', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      jsonrpc: '2.0', id: 1,
+      error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2025-11-25', '2027-03-01'] } },
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 1, result: {} }))
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 200 }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 2, result: { tools: [{ name: 'search' }] } }))
+    mockInsertValues.mockResolvedValue(undefined)
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([{ id: 'mcp-both', name: 'Both', url: 'https://mcp.example.com', toolsJson: '[]' }])
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Both', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(201)
+    expect(JSON.parse(mockFetch.mock.calls[1][1].body).method).toBe('initialize')
+  })
+
+  it('returns 502 when tools/list answers with a JSON-RPC error', async () => {
+    mockFetch.mockResolvedValueOnce(legacyProbe())
+    mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 1, result: {} }))
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 200 }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 2, error: { code: -32020, message: 'missing required Mcp-Method header' },
+    }))
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Broken MCP', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(502)
+    expect((await res.json()).error).toContain('missing required Mcp-Method header')
+    expect(mockInsertValues).not.toHaveBeenCalled()
+  })
 })
+
+describe('POST /:id/test-connection', () => {
+  let app: ReturnType<typeof createApp>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    app = createApp()
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([{ id: 'mcp-1', url: 'https://mcp.example.com', accessToken: null }])
+    mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) })
+  })
+
+  it('fails when tools/list answers with a JSON-RPC error', async () => {
+    mockFetch.mockResolvedValueOnce(legacyProbe())
+    mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 1, result: {} }))
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 200 }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 2, error: { code: -32020, message: 'missing required Mcp-Method header' },
+    }))
+
+    const res = await app.request('http://localhost/api/remote-mcps/mcp-1/test-connection', { method: 'POST' })
+
+    expect(await res.json()).toMatchObject({ success: false, error: expect.stringContaining('Mcp-Method') })
+    expect(mockSet).toHaveBeenCalledWith(expect.objectContaining({ status: 'error' }))
+  })
+
+  it('marks the server auth_required on 401', async () => {
+    mockFetch.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+    mockFetch.mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
+
+    const res = await app.request('http://localhost/api/remote-mcps/mcp-1/test-connection', { method: 'POST' })
+
+    expect(await res.json()).toMatchObject({ success: false, needsAuth: true })
+    expect(mockSet).toHaveBeenCalledWith(expect.objectContaining({ status: 'auth_required' }))
+  })
+})
+
+function rpcResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+}
+
+/** How a server without the 2026-07-28 protocol answers server/discover (Exa, GitMCP). */
+function legacyProbe(): Response {
+  return new Response('Bad Request', { status: 400 })
+}
 
 // ---------------------------------------------------------------------------
 // Token stripping from GET responses
@@ -844,6 +1059,7 @@ describe('SSRF protection', () => {
 
     it('allows public HTTPS URLs', async () => {
       // Initialize
+      mockFetch.mockResolvedValueOnce(legacyProbe())
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({ jsonrpc: '2.0', result: {}, id: 1 }),
@@ -895,6 +1111,7 @@ describe('SSRF protection', () => {
     })
 
     function mockSuccessfulDiscoverTools() {
+      mockFetch.mockResolvedValueOnce(legacyProbe())
       mockFetch.mockResolvedValueOnce(
         new Response(
           JSON.stringify({ jsonrpc: '2.0', result: {}, id: 1 }),
@@ -1389,6 +1606,7 @@ describe('OAuth callback — postMessage origin', () => {
     ])
 
     // discoverTools fetches
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response(
         JSON.stringify({ jsonrpc: '2.0', result: {}, id: 1 }),
@@ -1425,6 +1643,7 @@ describe('OAuth callback — postMessage origin', () => {
     mockLimit.mockResolvedValue([
       { id: 'mcp-new', url: 'https://mcp.example.com', accessToken: 'tok' },
     ])
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response(
         JSON.stringify({ jsonrpc: '2.0', result: {}, id: 1 }),
@@ -1468,6 +1687,7 @@ describe('OAuth callback — postMessage origin', () => {
     mockLimit.mockResolvedValue([
       { id: 'mcp-new', url: 'https://mcp.example.com', accessToken: 'tok' },
     ])
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response(
         JSON.stringify({ jsonrpc: '2.0', result: {}, id: 1 }),
@@ -1510,6 +1730,7 @@ describe('OAuth callback — postMessage origin', () => {
     mockLimit.mockResolvedValue([
       { id: 'mcp-new', url: 'https://mcp.example.com', accessToken: 'tok' },
     ])
+    mockFetch.mockResolvedValueOnce(legacyProbe())
     mockFetch.mockResolvedValueOnce(
       new Response(
         JSON.stringify({ jsonrpc: '2.0', result: {}, id: 1 }),

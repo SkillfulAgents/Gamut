@@ -1,9 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { Readable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
-import { ReadableStream } from 'node:stream/web'
 import * as tar from 'tar'
 import pLimit from 'p-limit'
 import ignore from 'ignore'
@@ -771,17 +768,21 @@ export class GithubSync {
     if (names.length > BLOB_FILES || names.reduce((bytes, name) => bytes + (files[name].size ?? Infinity), 0) > BLOB_BYTES) {
       const response = await githubTarball(this.volume.config, oid)
       this.checkRemoved()
-      if (!(response.body instanceof ReadableStream)) throw new VolumeError('GitHub returned an empty archive.', 503)
+      if (!response.body) throw new VolumeError('GitHub returned an empty archive.', 503)
       const root = this.volume.config.path
       const strip = 1 + (root ? root.split('/').length : 0)
-      const extractor = tar.x({ cwd: destination, strip, strict: true, filter: (name, entry) => {
-        if (this.removed) return false
-        const repositoryPath = name.split('/').slice(1).join('/').replace(/\/$/, '')
-        if (root && !repositoryPath.startsWith(`${root}/`)) return false
-        const relative = this.relative(repositoryPath)
-        return Object.hasOwn(files, relative) && 'type' in entry && entry.type === 'File'
-      } })
-      await pipeline(Readable.fromWeb(response.body), extractor)
+      await tar.extract({
+        input: response.body,
+        cwd: destination,
+        strip,
+        strict: true,
+        filter: (name, entry) => {
+          if (this.removed) return false
+          const repositoryPath = name.split('/').slice(1).join('/').replace(/\/$/, '')
+          if (root && !repositoryPath.startsWith(`${root}/`)) return false
+          return Object.hasOwn(files, this.relative(repositoryPath)) && entry.type === 'File'
+        },
+      })
     }
     // What the archive left out or rewrote (export-ignore, export-subst), or every file of a small change, comes by blob SHA.
     // Every fetch that started ends before this returns, so none writes into a folder a later attempt has staged.

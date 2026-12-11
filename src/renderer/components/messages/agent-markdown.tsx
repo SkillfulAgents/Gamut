@@ -198,6 +198,8 @@ export type AgentMarkdownProps = {
   mentions?: readonly Mention[]
   /** Only the agent's own replies preview HTML. The temporary row can show static markup. */
   htmlPreview?: FenceOptions['htmlPreview']
+  /** The agent's own replies draw their pictures with loading and failure states, and open their files. */
+  imageFrame?: boolean
 } & (
   // A `link` rebuilds the components on every render, so streaming text cannot take one.
   | {
@@ -208,7 +210,7 @@ export type AgentMarkdownProps = {
 )
 
 // Memoized so a settled block parses once while later text streams in.
-export const AgentMarkdown = memo(function AgentMarkdown({ text, mode, agentSlug, folder, imageAliases, link, rehypePlugins, htmlPreview, mentions }: AgentMarkdownProps) {
+export const AgentMarkdown = memo(function AgentMarkdown({ text, mode, agentSlug, folder, imageAliases, link, rehypePlugins, htmlPreview, imageFrame, mentions }: AgentMarkdownProps) {
   // A tag draws as a person's chip. Text still streaming in holds back a tag it has not finished.
   const tagged = mentions ? { text, mentions } : mode === 'streaming' ? { text: plainUserTags(text, { streaming: true }), mentions: [] } : parseUserTags(text)
   const plugins: MarkdownProps['rehypePlugins'] = tagged.mentions.length === 0 ? rehypePlugins : [[rehypeMentions, { mentions: tagged.mentions, agentSlug }], ...(rehypePlugins ?? [])]
@@ -218,7 +220,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, mode, agentSlug
     : COMPONENTS
   return (
     <FenceContext.Provider value={fenceOptions}>
-      <Markdown components={components} rehypePlugins={plugins} imageAliases={imageAliases} agentSlug={agentSlug} folder={folder}>
+      <Markdown components={components} rehypePlugins={plugins} imageAliases={imageAliases} agentSlug={agentSlug} folder={folder} imageFrame={imageFrame}>
         {tagged.text}
       </Markdown>
     </FenceContext.Provider>

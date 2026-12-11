@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, fireEvent, act, waitFor } from '@testing-library/react'
+import { screen, fireEvent, act, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { buildConnectionReplacementMessage } from '@shared/lib/utils/connection-replacement-message'
 import { buildSignInMethodRequestMessage } from '@shared/lib/utils/sign-in-method-request'
@@ -66,7 +66,7 @@ const mockStreamState = {
   isCompacting: false,
   activeSubagents: [] as any[],
   completedSubagents: null as Set<string> | null,
-  typingUser: null as { id: string; name?: string } | null,
+  typingUsers: [] as Array<{ id: string; name?: string }>,
   peerUserMessages: [] as Array<{ uuid: string; receivedAt: number; content: string; sender?: { id: string; name?: string; email?: string }; queued?: boolean; integration?: IntegrationMessageDisplay }>,
   discardedCommandUuids: [] as string[],
   thinkingBlocks: [] as Array<{ id: number; persistedId?: string; text: string; startedAt: number; endedAt: number | null }>,
@@ -204,7 +204,7 @@ describe('MessageList', () => {
       isCompacting: false,
       activeSubagents: [],
       completedSubagents: null,
-      typingUser: null,
+      typingUsers: [],
       peerUserMessages: [],
       discardedCommandUuids: [],
       thinkingBlocks: [],
@@ -287,6 +287,30 @@ describe('MessageList', () => {
     )
     expect(screen.getByText('Hi')).toBeInTheDocument()
     expect(screen.getByText('Hello!')).toBeInTheDocument()
+  })
+
+  it('shows outbound reports beside the completed conversation, with the time each was sent', () => {
+    const originalTurn = [
+      createUserMessage({ content: { text: 'Check the report' } }),
+      createAssistantMessage({ content: { text: 'Checking' } }),
+      createAssistantMessage({ content: { text: 'Review complete' } }),
+    ]
+    mockMessagesData.data = originalTurn
+    const { rerender } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+    const sentAt = new Date('2026-12-07T14:30:50.814Z')
+    mockMessagesData.data = [
+      ...originalTurn,
+      createUserMessage({ content: { text: '[SYSTEM] Internal bookkeeping' } }),
+      { type: 'outbound_chat_message', id: 'digest', content: { text: '**Weekly digest**\nAll clear.' }, createdAt: sentAt },
+    ]
+    rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+    const sent = screen.getByText('Sent to chat').closest('[data-message-id="digest"]')
+    expect(sent).toHaveTextContent('Weekly digest')
+    expect(sent).toHaveTextContent('All clear.')
+    expect(sent?.querySelector('time')).toHaveAttribute('datetime', sentAt.toISOString())
+    expect(screen.getByText('Review complete')).toBeVisible()
+    expect(screen.queryByText(/Internal bookkeeping/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Checking')).not.toBeInTheDocument()
   })
 
   it.each(['connected-accounts', 'remote-mcps'] as const)('replaces the adjacent interrupt badge with a %s notice when it arrives', (kind) => {
@@ -1864,7 +1888,7 @@ describe('MessageList', () => {
     mockCurrentUser = { id: 'me', name: 'Me', email: 'me@test.com' }
     mockMessagesData.data = []
     Object.assign(mockStreamState, {
-      typingUser: { id: 'other-user', name: 'Alice Baker' },
+      typingUsers: [{ id: 'other-user', name: 'Alice Baker' }],
       peerUserMessages: [
         { uuid: 'own-echo', receivedAt: Date.now(), content: 'my own message', sender: { id: 'me', name: 'Me' } },
       ],
@@ -1875,7 +1899,7 @@ describe('MessageList', () => {
     // Own echo is pruned from stream state without waiting for a persisted match
     expect(mockRemovePeerUserMessage).toHaveBeenCalledWith('s-1', 'own-echo')
     // And it must not suppress other peers' typing indicator
-    expect(screen.getByText('...')).toBeInTheDocument()
+    expect(screen.getByTestId('typing-indicator')).toBeInTheDocument()
   })
 
   // ---- isStreamingMessagePersisted edge cases ----
@@ -2821,48 +2845,79 @@ describe('MessageList', () => {
   })
 
   describe('typing indicator (SSE)', () => {
-    it('renders typing indicator with initials and speech bubble', () => {
+    const alice = { id: 'other-user', name: 'Alice Baker' }
+    const bo = { id: 'third-user', name: 'Bo Chen' }
+    const typingFaces = () => within(screen.getByTestId('typing-indicator'))
+      .getAllByRole('img', { hidden: true }).map((face) => face.getAttribute('aria-label'))
+
+    it('renders the typing bubble with the typist\'s initials', () => {
       mockMessagesData.data = []
-      Object.assign(mockStreamState, {
-        typingUser: { id: 'other-user', name: 'Alice Baker' },
-      })
+      Object.assign(mockStreamState, { typingUsers: [alice] })
 
       renderWithProviders(
         <MessageList sessionId="s-1" agentSlug="agent-1" />
       )
 
-      expect(screen.getByText('AB')).toBeInTheDocument()
-      expect(screen.getByText('...')).toBeInTheDocument()
+      expect(within(screen.getByTestId('typing-indicator')).getByText('AB')).toBeInTheDocument()
     })
 
     it('does not render typing indicator when no one is typing', () => {
       mockMessagesData.data = []
-      Object.assign(mockStreamState, { typingUser: null })
+      Object.assign(mockStreamState, { typingUsers: [] })
 
       renderWithProviders(
         <MessageList sessionId="s-1" agentSlug="agent-1" />
       )
 
-      expect(screen.queryByText('...')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('typing-indicator')).not.toBeInTheDocument()
     })
 
-    it('hides typing indicator when peer message arrives', () => {
+    it('never draws the reader, and the reader\'s own typing hides nobody', () => {
+      mockCurrentUser = { id: 'me', name: 'Me', email: 'me@test.com' }
+      mockMessagesData.data = []
+      Object.assign(mockStreamState, { typingUsers: [{ id: 'me', name: 'Me' }] })
+
+      const { rerender } = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+      expect(screen.queryByTestId('typing-indicator')).not.toBeInTheDocument()
+      expect(screen.getByTestId('typing-announcement')).toBeEmptyDOMElement()
+
+      // The reader's entry came last, as it does when they type after Alice and Bo.
+      Object.assign(mockStreamState, { typingUsers: [alice, bo, { id: 'me', name: 'Me' }] })
+      rerender(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+      expect(typingFaces()).toEqual(['Alice Baker', 'Bo Chen'])
+    })
+
+    it('keeps the bubble while another person\'s message is on its way into the transcript', () => {
       mockMessagesData.data = []
       Object.assign(mockStreamState, {
-        typingUser: { id: 'other-user', name: 'Alice Baker' },
-        peerUserMessages: [{ uuid: 'peer-1', receivedAt: Date.now(), content: 'Done typing', sender: { id: 'other-user', name: 'Alice Baker' } }],
+        // Alice sent, so the stream took her out of the list; Bo is still typing.
+        typingUsers: [bo],
+        peerUserMessages: [{ uuid: 'peer-1', receivedAt: Date.now(), content: 'Done typing', sender: alice }],
       })
 
       renderWithProviders(
         <MessageList sessionId="s-1" agentSlug="agent-1" />
       )
 
-      // Peer message shown, typing indicator hidden
       expect(screen.getByText('Done typing')).toBeInTheDocument()
-      // The "..." from typing indicator should not be present
-      // (the "AB" initials will appear on the peer message avatar instead)
-      const dots = screen.queryAllByText('...')
-      expect(dots).toHaveLength(0)
+      expect(typingFaces()).toEqual(['Bo Chen'])
+    })
+
+    it('says who is typing in a status line outside the message log', () => {
+      mockMessagesData.data = []
+      Object.assign(mockStreamState, { typingUsers: [alice, bo] })
+
+      renderWithProviders(
+        <MessageList sessionId="s-1" agentSlug="agent-1" />
+      )
+
+      const status = screen.getByTestId('typing-announcement')
+      expect(status).toHaveAttribute('role', 'status')
+      expect(status).toHaveTextContent('Alice Baker and Bo Chen are typing')
+      expect(status.closest('[role="log"]')).toBeNull()
+      // The bubble is in the log, where the message will land, and silent there.
+      expect(screen.getByTestId('typing-indicator').closest('[role="log"]')).not.toBeNull()
+      expect(screen.getByTestId('typing-indicator')).toHaveAttribute('aria-hidden', 'true')
     })
   })
 
@@ -3150,7 +3205,8 @@ describe('MessageList', () => {
       mockMessagesData.hasOlder = true
       mockMessagesData.isFetchingOlder = true
       renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
-      expect(screen.getByRole('status')).toHaveTextContent('Loading older messages')
+      // Not the only status line: the typing announcement is always mounted.
+      expect(screen.getByText(/Loading older messages/)).toHaveAttribute('role', 'status')
     })
 
     it('hides the loading indicator once the older page has landed', () => {

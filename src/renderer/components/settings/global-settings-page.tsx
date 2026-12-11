@@ -26,11 +26,13 @@ const NewIntegrationButton = lazyRouteComponent(
 )
 const LlmTab = lazyRouteComponent(() => import('./llm-tab'), 'LlmTab')
 const UsersTab = lazyRouteComponent(() => import('./users-tab'), 'UsersTab')
+const AgentsTab = lazyRouteComponent(() => import('./agents-tab'), 'AgentsTab')
 const TeamDirectoryTab = lazyRouteComponent(() => import('./team-directory-tab'), 'TeamDirectoryTab')
 const AuthTab = lazyRouteComponent(() => import('./auth-tab'), 'AuthTab')
 const AdminTab = lazyRouteComponent(() => import('./admin-tab'), 'AdminTab')
 const VoiceTab = lazyRouteComponent(() => import('./voice-tab'), 'VoiceTab')
 const WebTab = lazyRouteComponent(() => import('./web-tab'), 'WebTab')
+const DecisionTab = lazyRouteComponent(() => import('./decision-tab'), 'DecisionTab')
 const AnalyticsTab = lazyRouteComponent(() => import('./analytics-tab'), 'AnalyticsTab')
 const PlatformTab = lazyRouteComponent(() => import('./platform-tab'), 'PlatformTab')
 const ComputerUseTab = lazyRouteComponent(() => import('./computer-use-tab'), 'ComputerUseTab')
@@ -105,6 +107,7 @@ export function GlobalSettingsPage({ onClose, onOpenWizard, initialSection, onSe
         />
       ),
     },
+    agents: { render: () => deferredTab(<AgentsTab />) },
     auth: { render: () => deferredTab(<AuthTab hideLocalAuthSections={hideLocalAuthSections} />) },
     admin: { render: () => deferredTab(<AdminTab />) },
     mobile: { render: () => deferredTab(<MobileTab />) },
@@ -123,6 +126,7 @@ export function GlobalSettingsPage({ onClose, onOpenWizard, initialSection, onSe
     'global-guidance': { render: () => deferredTab(<GlobalInstructionsTab />) },
     llm: { render: () => deferredTab(<LlmTab />) },
     voice: { render: () => deferredTab(<VoiceTab />) },
+    decision: { render: () => deferredTab(<DecisionTab />) },
     'account-provider': { render: () => deferredTab(<AccountProviderTab />) },
     runtime: { render: () => deferredTab(<RuntimeTab />) },
     usage: { render: () => deferredTab(<UsageTab />) },

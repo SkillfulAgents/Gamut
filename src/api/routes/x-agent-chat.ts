@@ -3,9 +3,9 @@ import { emailConfigSchema } from '@shared/lib/email-integrations/config-schema'
 import { clientFor } from '@shared/lib/email-integrations/gateway-client'
 import { emailToolSchema, sendToolEmail } from '@shared/lib/email-integrations/outbound'
 import { emailThreadRoute } from '@shared/lib/email-integrations/routing'
+import { describeEmailMessage } from '@shared/lib/email-integrations/message-display'
 import { agentIntegrationRegistry } from '@shared/lib/agent-integrations/registry'
 import { Hono } from 'hono'
-import { agents } from '@shared/lib/agent-actor'
 import { requireAgentCaller } from '../middleware/agent-caller'
 import {
   getAgentIntegration,
@@ -25,7 +25,6 @@ import type { AgentIntegrationRecord, IntegrationTool } from '@shared/lib/agent-
 import { z } from 'zod'
 import { assertIntegrationAvailable, getIntegrationSetup, integrationSetupContext, prepareIntegrationSetup, setupError } from '@shared/lib/agent-integrations/setup'
 import { listAgentIntegrationProviders } from '@shared/lib/agent-integrations/agent-provider-listing'
-import { SYSTEM_MESSAGE_PREFIX } from '@shared/lib/utils/system-message'
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { isChatAllowed } from '@shared/lib/services/chat-integration-access-service'
@@ -260,7 +259,12 @@ xAgentChat.post('/send', async (c) => {
       const tool = connector?.getTools({ integration, externalId: '' }).find(tool => tool.name === 'send_email')
       if (!tool) return c.json({ error: 'Email integration is not connected' }, 409)
       const sent = await sendToolEmail(integration, email, message, tool)
-      await notifySessionOfOutboundMessage(integration.id, callerSlug, sent.threadId, message, context).catch(() => {})
+      background((async () => {
+        const externalId = await emailThreadRoute(integration, sent)
+        await agentIntegrationManager.recordOutboundMessage(integration, externalId, {
+          message, context, title: sent.subject, presentation: describeEmailMessage(sent, ''), replyTarget: { messageId: sent.id },
+        })
+      })().catch(error => reportOutboundReceiptFailure(error, integration.id, sent.threadId)), { name: 'x-agent-chat.email-receipt' })
       return c.json({ chatId: sent.threadId, messageId: sent.id, provider: integration.provider, status: sent.status })
     }
 
@@ -305,8 +309,7 @@ xAgentChat.post('/send', async (c) => {
         const msg = err instanceof Error ? err.message : String(err)
         return c.json({ error: `Could not open a direct chat with user ${user_id}: ${msg}` }, 400)
       }
-      // Audit trail for proactive first contact: the send itself is also logged
-      // into the chat's session transcript via notifySessionOfOutboundMessage.
+      // Log how the provider resolved the recipient for this first contact.
       console.log(`[x-agent-chat] Resolved user ${user_id} to direct chat ${resolvedChatId} on integration ${integration_id}`)
     }
 
@@ -344,19 +347,24 @@ xAgentChat.post('/send', async (c) => {
     // No explicit target: fall back to the integration's single active chat
     if (!resolvedChatId) {
       if (activeChats.length === 0) {
-        return c.json({
-          error: 'No active chats found for this integration. Someone needs to message the bot first, or specify a chat_id directly.',
-        }, 400)
-      }
-      if (activeChats.length > 1) {
+        const defaultDestination = connector.getTools({ integration, externalId: '' }).find(tool => tool.name === 'default_destination')
+        const destination = await defaultDestination?.execute({})
+        if (typeof destination !== 'string' || !destination) {
+          return c.json({
+            error: 'No active chats found for this integration. Specify a chat_id directly, or a user_id if the integration supports it.',
+          }, 400)
+        }
+        resolvedChatId = destination
+      } else if (activeChats.length > 1) {
         const chatList = activeChats.map((s) =>
           `  - chatId: ${s.externalId}${s.displayName ? ` (${s.displayName})` : ''}`,
         ).join('\n')
         return c.json({
           error: `Multiple active chats — specify chat_id. Available:\n${chatList}`,
         }, 400)
+      } else {
+        resolvedChatId = activeChats[0].externalId
       }
-      resolvedChatId = activeChats[0].externalId
     }
 
     if (alsoSendToChannel && (await agentIntegrationRegistry.describeTarget(integration.provider, resolvedChatId)).type !== 'thread') {
@@ -369,24 +377,18 @@ xAgentChat.post('/send', async (c) => {
 
     const send = connector.getTools({ integration, externalId: resolvedChatId }).find(tool => tool.name === 'send_message')
     if (!send) return c.json({ error: 'Integration does not support sending messages.' }, 400)
-    await send.execute({ text: message, alsoSendToChannel })
+    const messageId = await send.execute({ text: message, alsoSendToChannel })
 
-    // Notify the chat session's agent so it knows a message was sent on its behalf.
-    // Uses shouldQuery: false so the message enters the agent's context without
-    // triggering a new assistant turn. A channel known only through its threads
-    // already has its conversations there, so none is opened for the channel
-    // itself; a target with no conversation at all still gets one, as before.
-    try {
-      const onlyThroughThreads = !active.some((s) => s.externalChatId === resolvedChatId)
-        && activeChats.some((c) => c.externalId === resolvedChatId)
-      if (!onlyThroughThreads && !sendsToOwnChat) await notifySessionOfOutboundMessage(integration_id, integration.agentSlug, resolvedChatId, message, context)
-    } catch (err) {
-      // Best-effort — don't fail the send if notification fails
-      captureException(err, {
-        tags: { component: 'x-agent-chat', operation: 'send-notify' },
-        extra: { integrationId: integration_id, chatId: resolvedChatId },
-        level: 'warning',
-      })
+    if (!sendsToOwnChat) {
+      const chatId = resolvedChatId
+      background((async () => {
+        const externalId = await connector.outboundSessionDestination(
+          { integration, externalId: chatId }, typeof messageId === 'string' ? messageId : undefined,
+        )
+        const title = active.find(s => s.externalChatId === externalId)?.displayName
+          ?? activeChats.find(chat => chat.externalId === chatId)?.displayName
+        await agentIntegrationManager.recordOutboundMessage(integration, externalId, { message, context, title })
+      })().catch(error => reportOutboundReceiptFailure(error, integration_id, chatId)), { name: 'x-agent-chat.receipt' })
     }
 
     return c.json({ chatId: resolvedChatId, provider: integration.provider })
@@ -520,32 +522,12 @@ async function resolveDirectoryConnector(
   return { tool, provider: integration.provider }
 }
 
-async function notifySessionOfOutboundMessage(
-  integrationId: string,
-  agentSlug: string,
-  chatId: string,
-  message: string,
-  context?: string,
-): Promise<void> {
-  const sessionId = await agentIntegrationManager.ensureSession(integrationId, chatId)
-
-  const notificationText = context
-    ? `${SYSTEM_MESSAGE_PREFIX}A message was sent to the user on your behalf via chat integration:\n[Internal context: ${context}]\n\n${message}`
-    : `${SYSTEM_MESSAGE_PREFIX}A message was sent to the user on your behalf via chat integration:\n${message}`
-
-  // Try the SDK-aware path: an append, which starts no turn. Falls back to a
-  // direct transcript append if the container isn't running or the session
-  // doesn't exist on the container yet (e.g. ensureSession just created a
-  // lightweight session).
-  const actor = await agents.require(agentSlug)
-  try {
-    await actor.messages.deliver({ sessionId, content: notificationText, options: { shouldQuery: false } })
-  } catch {
-    await actor.messages.appendAssistant(sessionId, notificationText)
-    // The direct append emits no stream frame the agent's live sessions
-    // watch, so the warm summary must be told directly.
-    await actor.sessions.recordActivity(sessionId)
-  }
+function reportOutboundReceiptFailure(error: unknown, integrationId: string, chatId: string): void {
+  captureException(error, {
+    tags: { component: 'x-agent-chat', operation: 'send-notify' },
+    extra: { integrationId, chatId },
+    level: 'warning',
+  })
 }
 
 export default xAgentChat

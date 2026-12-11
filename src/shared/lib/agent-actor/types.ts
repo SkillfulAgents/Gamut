@@ -81,6 +81,7 @@ import type { WidgetRefreshOutcome, WidgetRefreshRequest } from '@shared/lib/wid
 import type { McpProxySession } from '@shared/lib/mcp/agent-mcp-sessions'
 import type { SessionContext } from '@shared/lib/container/context-breakdown-schema'
 import type { VolumeUploadOutcome } from '@shared/lib/volumes/volume-upload-guard'
+import type { PersonColor } from '@shared/lib/person-color'
 
 /** The agent's directory-name slug. Not the URL `displaySlug`. */
 export type AgentSlug = string
@@ -189,6 +190,8 @@ export interface WidgetOps {
 export interface McpSessionOps {
   /** Open a session for `mcpId`: the id the client sends back. */
   open(mcpId: string, protocolVersion: string): Promise<string>
+  /** The session every plain HTTP call to `mcpId` shares, opened on first use. */
+  shared(mcpId: string, protocolVersion: string): Promise<string>
   /** The session `id` if it is this MCP's and still in use; reading it counts as use. */
   get(mcpId: string, id: string): Promise<McpProxySession | null>
   /** The upstream session `id` now speaks for (null: the upstream is stateless). */
@@ -301,13 +304,19 @@ export interface ContainerOps {
   /** `containerManager.getCachedInfo` — the cached status; no runtime is queried. */
   status(): Promise<ContainerInfo>
   /**
-   * The container's environment or drives changed: a running container keeps
-   * the old ones until it restarts. `restart` restarts it now; otherwise it is
-   * marked stale (`AgentLiveSummary.container.stale`) for the user to restart.
+   * The container's environment changed: a running container keeps the old
+   * one until it restarts, so it is marked stale (`AgentLiveSummary.container.stale`) for the user to restart.
    */
-  invalidate(options?: { restart?: boolean }): Promise<'not-running' | 'marked-stale' | 'restarted'>
+  invalidate(): Promise<'not-running' | 'marked-stale'>
   /**
-   * Whether a change to the agent's drives reaches it only through a restart:
+   * The agent's drives changed: a running container mounts and unmounts to match,
+   * a start in flight does so once it runs, and a stopped one reads them at its next start.
+   * `release` names attachments a change is about to remove: they unmount and upload first,
+   * and stay out of every sync until the change's caller `restore`s them.
+   */
+  syncDrives(change?: { release?: string[]; restore?: string[] }): Promise<void>
+  /**
+   * Whether a change to the agent's drives reaches it only through a drive sync:
    * its container runs, or a start is past reading the drives. With
    * `orStarting`, any start in flight counts too.
    */
@@ -626,13 +635,13 @@ export interface MessageOps {
   transcriptView(sessionId: string, opts: { fullTranscript?: boolean; limit?: number }): Promise<TranscriptView>
   /** `findDeliveredFile`: one delivered file of the transcript, found in one streaming pass. */
   findDeliveredFile(sessionId: string, deliveryId: string): Promise<ResolvedDeliveredAgentFile | undefined>
-  /** `getSessionMessagesPage` */
+  /** `getSessionMessagesPage`; with `subagent`, the page of that subagent's transcript. */
   page(
     sessionId: string,
-    opts: { limit: number; cursor?: string; signal?: AbortSignal; byteBudget?: number; media?: 'ref' },
+    opts: { limit: number; cursor?: string; signal?: AbortSignal; byteBudget?: number; media?: 'ref'; subagent?: SubagentTranscriptRef },
   ): Promise<SessionMessagesPage>
-  /** `getSessionMessagesDelta` */
-  delta(sessionId: string, opts: { after: string; signal?: AbortSignal; media?: 'ref' }): Promise<SessionMessagesDelta>
+  /** `getSessionMessagesDelta`; with `subagent`, the delta of that subagent's transcript. */
+  delta(sessionId: string, opts: { after: string; signal?: AbortSignal; media?: 'ref'; subagent?: SubagentTranscriptRef }): Promise<SessionMessagesDelta>
   /**
    * `findLastSessionEntry`: the last transcript entry `query` names, read
    * from the tail. `endOffset` stops the search at that byte of the transcript.
@@ -647,13 +656,13 @@ export interface MessageOps {
   /** `removeToolCall` */
   removeToolCall(sessionId: string, toolCallId: string): Promise<boolean>
   /** `appendAssistantEntry` (session-transcript-append) — an assistant message delivered out of band, recorded so the transcript shows it. */
-  appendAssistant(sessionId: string, text: string): Promise<void>
-  /** Each user message of a forked transcript: its uuid in the fork and the one it had in the source. */
+  appendAssistant(sessionId: string, text: string, uuid?: string): Promise<void>
+  /** Entries with authorship (user messages and outbound receipts): their fork and source uuids. */
   forkedUserUuids(sessionId: string): Promise<Array<{ newUuid: string; oldUuid: string }>>
   /** The transcript file's bytes for the debug view, or null when there is no transcript. */
   rawLog(sessionId: string): Promise<{ size: number; stream: ReadableStream<Uint8Array> } | null>
   /** `openMediaBlob` (session-media) — one media item referenced from the transcript, or undefined when it is gone. */
-  media(sessionId: string, ref: MediaRef, signal?: AbortSignal): Promise<MediaBlob | undefined>
+  media(sessionId: string, ref: MediaRef, signal?: AbortSignal, subagent?: SubagentTranscriptRef): Promise<MediaBlob | undefined>
 
   // Fan-out and recovery — the agent's `LiveSessions`.
 
@@ -729,7 +738,7 @@ export type DeliverResult = (
 export interface UserMessageEcho {
   content: string
   /** Who sent it, where several people share the agent. */
-  sender?: { id: string; name: string; image?: string | null }
+  sender?: { id: string; name: string; image?: string | null; avatarColor?: PersonColor }
   /** The integration card the message arrived with. */
   integration?: unknown
 }
@@ -959,6 +968,12 @@ export interface AccountReauthOps {
 export interface UsageOps {
   /** `loadDailyUsageData` over every transcript the CLI wrote for this agent. */
   daily(options?: CommonLoadOptions): Promise<DailyUsageData[]>
+}
+
+/** A transcript inside a session: a subagent's, or, with `workflowRunId`, one agent's of that workflow run. */
+export interface SubagentTranscriptRef {
+  subagentId: string
+  workflowRunId?: string
 }
 
 /** One media item from a transcript, ready to serve. */

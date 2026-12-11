@@ -26,6 +26,7 @@ import {
   type WrittenField,
 } from './login-fill'
 import { LOGIN_FIELD_INPUT_TYPES, WRITE_FIELD_FUNCTION, type WriteFieldResult } from './login-form-script'
+import { devtoolsEndpoint } from './testing/devtools-endpoint'
 
 function findChromium(): string | null {
   const candidates = [
@@ -225,9 +226,7 @@ describe.skipIf(!CHROMIUM)('request_login in real Chromium', { timeout: 30_000 }
       headless: true,
       args: ['--no-sandbox', '--site-per-process', '--remote-debugging-port=0'],
     })
-    const portFile = path.join(userDataDir, 'DevToolsActivePort')
-    for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await new Promise((resolve) => setTimeout(resolve, 100))
-    devtools = `http://127.0.0.1:${fs.readFileSync(portFile, 'utf8').split('\n')[0]}`
+    devtools = (await devtoolsEndpoint(userDataDir)).http
     page = context.pages()[0] ?? await context.newPage()
   }, 60_000)
 

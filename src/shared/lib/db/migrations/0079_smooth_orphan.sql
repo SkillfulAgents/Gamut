@@ -1,0 +1,1 @@
+ALTER TABLE `user` ADD `avatar_color` text DEFAULT 'tonal-grey' NOT NULL;

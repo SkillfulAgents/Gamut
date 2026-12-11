@@ -107,6 +107,11 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     ],
   },
   {
+    id: 'agents', label: 'Agents', icon: 'agents', group: 'App Settings',
+    shownTo: authAdmins,
+    keywords: ['Agent members', 'Agent access', 'Owners', 'All agents'],
+  },
+  {
     id: 'auth', label: 'Auth', icon: 'shield', group: 'App Settings',
     shownTo: authAdmins,
     keywords: [
@@ -172,7 +177,7 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
   {
     id: 'web', label: 'Web Search', icon: 'search', group: 'Agent Capabilities',
     shownTo: admins,
-    keywords: ['Search provider', 'Web provider', 'Exa', 'You.com', 'Parallel', 'API keys'],
+    keywords: ['Search provider', 'Web provider', 'Read pages with', 'Native WebFetch', 'Exa', 'You.com', 'Parallel', 'Tavily', 'Firecrawl', 'Keenable', 'API keys', 'Allowed sites', 'Blocked sites', 'Site rules'],
   },
   {
     id: 'browser', label: 'Browser Use', icon: 'pointer', group: 'Agent Capabilities',
@@ -230,6 +235,14 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
       'Voice mode', 'Speech-to-text', 'Text-to-speech', 'Dictation', 'Read aloud',
       'Voice provider', 'Default voice', 'Microphone', 'Hold sound', 'Use my music as the hold sound',
       'Deepgram', 'OpenAI', 'API keys',
+    ],
+  },
+  {
+    id: 'decision', label: 'Decision Model', icon: 'scale', group: 'Agent Capabilities',
+    shownTo: admins,
+    keywords: [
+      'Decisions', 'Yes or no questions', 'Probabilities', 'OpenAI', 'TypeSafe', 'Jev',
+      'Cloudflare', 'Clef', 'API keys',
     ],
   },
 

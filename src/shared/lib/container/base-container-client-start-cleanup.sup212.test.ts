@@ -202,7 +202,7 @@ describe('start() run flags for volumes', () => {
 
   beforeEach(reset)
 
-  it("sends the volume list with the client's volume flags, and neither without volumes", async () => {
+  it("sends the client's volume flags on every run, and the volume list only with volumes", async () => {
     await expect(client().start({ volumes })).rejects.toThrow()
     expect(runs()[0]).toContain('--test-volume-flags')
     expect(envOf(runs()[0])).toContain('SUPERAGENT_VOLUMES=[{"volumeId":"v1","name":"notes"}]')
@@ -210,8 +210,24 @@ describe('start() run flags for volumes', () => {
     for (const start of [() => client().start(), () => client().start({ volumes: [] })]) {
       reset()
       await expect(start()).rejects.toThrow()
-      expect(runs()[0]).not.toContain('--test-volume-flags')
+      expect(runs()[0]).toContain('--test-volume-flags')
       expect(envOf(runs()[0])).not.toContain('SUPERAGENT_VOLUMES')
+    }
+  })
+
+  it('starts an agent without volumes once more without the flags when the runtime refuses them', async () => {
+    refused.flag = '--test-volume-flags'
+    try {
+      const onVolumesDropped = vi.fn()
+      const c = client()
+      await expect(c.start({ onVolumesDropped })).rejects.toThrow(/healthy/i)
+      expect(c.recoveries).toBe(0)
+      expect(runs()).toHaveLength(2)
+      expect(runs()[1]).not.toContain('--test-volume-flags')
+      // Without the rights no drive can mount later either.
+      expect(onVolumesDropped).toHaveBeenCalledTimes(1)
+    } finally {
+      refused.flag = ''
     }
   })
 

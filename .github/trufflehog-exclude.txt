@@ -1,0 +1,8 @@
+# Reviewed TruffleHog false positives / accepted history. One path regex per line.
+# PR preview builds: UnifyID detector matches random strings in built HTML (all unverified).
+^pr/[0-9]+/index\.html$
+# Test fixtures with user:pass@example-style URIs (unverified).
+^src/shared/lib/services/platform-auth-service\.test\.ts$
+^src/shared/lib/account-deletion/account-deletion-service\.test\.ts$
+# Historical usage-data fixture: X key revoked (returns 401); history kept by decision (INC-2026-006).
+^src/shared/lib/services/__fixtures__/usage-data/

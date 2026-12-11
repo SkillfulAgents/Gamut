@@ -80,11 +80,11 @@ export async function appendInformationalEntry(
  * line to a dropped promise. Does not record activity; the caller does, since
  * it also has a path that goes through the container.
  */
-export async function appendAssistantEntry(store: SessionStore, sessionId: string, text: string): Promise<void> {
+export async function appendAssistantEntry(store: SessionStore, sessionId: string, text: string, uuid: string = randomUUID()): Promise<void> {
   const entry = {
     type: 'assistant',
     message: { content: [{ type: 'text', text }] },
-    uuid: randomUUID(),
+    uuid,
     parentUuid: null,
     sessionId,
     timestamp: new Date().toISOString(),
