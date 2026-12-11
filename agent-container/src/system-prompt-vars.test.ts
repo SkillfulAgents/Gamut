@@ -336,7 +336,8 @@ describe('generateSystemPrompt rendering', () => {
     const guide = readFileSync(join(__dirname, '..', 'docs', 'decisions.md'), 'utf8')
     expect(guide).toContain('/opt/gamut/bin/decide.py')
     expect(guide).toContain('from gamut_host import HostError, decide')
-    for (const type of ['`yesno`', '`choice`', '`score`', '`refused`']) expect(guide).toContain(type)
+    for (const type of ['`yesno`', '`choice`', '`score`']) expect(guide).toContain(type)
+    expect(guide).toContain('`{"type": "refused"}`')
     // Limits mirror src/api/routes/x-agent-decide.ts.
     expect(guide).toContain('20,000')
     expect(guide).toContain('1 to 5 questions')
