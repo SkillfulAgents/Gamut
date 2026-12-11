@@ -36,7 +36,6 @@
  * thousand-file import slow.
  */
 import * as fs from 'fs'
-import * as os from 'os'
 import * as path from 'path'
 import { Readable } from 'stream'
 import pLimit from 'p-limit'
@@ -49,6 +48,7 @@ import {
   copyFileIntoFolder,
   FdFile,
   NativeCallError,
+  onceMoreIfStale,
   openBeneath,
   openFolder,
   removeTree,
@@ -274,25 +274,6 @@ function isNativeAbsence(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP'
 }
 
-/**
- * A file handle network storage (NFS, S3 Files) no longer knows: the VM replaced the file after the host
- * looked its name up. Node has no name for this errno: its errors say "Unknown system error -116".
- */
-function isStaleHandle(error: unknown): boolean {
-  if (nativeCode(error) === 'ESTALE') return true
-  return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).errno === -os.constants.errno.ESTALE
-}
-
-/** Run a read once more after a stale handle: the kernel drops the stale lookup, so the next one finds the new file. */
-async function onceMoreIfStale<T>(read: () => Promise<T>): Promise<T> {
-  try {
-    return await read()
-  } catch (error) {
-    if (!isStaleHandle(error)) throw error
-    return read()
-  }
-}
-
 /** A confined write's failure: a file where a folder should be is `not-a-directory`, a pipe is `not-a-file`; the rest as for reads. */
 function fromConfinedWriteError(error: unknown): never {
   if (error instanceof WorkspaceFileError) throw error
@@ -361,15 +342,21 @@ export class LocalFileOps implements StoreFileOps {
    * Run a confined call under the held workspace root. A workspace with no
    * folder yet has nothing in it: that is the same `ENOENT` as a missing file,
    * so each caller treats the two alike.
+   *
+   * `run` is made once more when network storage calls what it opened stale
+   * (see `onceMoreIfStale`), so it must be safe to make twice and must do
+   * every look at what it opens inside itself, not after it returns.
    */
   private inRoot<T>(root: string, run: (held: RootInUse) => Promise<T>): Promise<T> {
-    return withHeldRoot(
-      root,
-      run,
-      () => {
-        throw new NativeCallError('open', 'ENOENT', 0)
-      },
-      isNativeAbsence,
+    return onceMoreIfStale(() =>
+      withHeldRoot(
+        root,
+        run,
+        () => {
+          throw new NativeCallError('open', 'ENOENT', 0)
+        },
+        isNativeAbsence,
+      ),
     )
   }
 
@@ -377,25 +364,30 @@ export class LocalFileOps implements StoreFileOps {
    * `inRoot` for a write: a workspace with no folder yet gets one. The root is
    * this app's own to make, and it does not exist until the first write.
    * `retryable` says whether a miss may be run again against a root made
-   * anew; false once a write has started consuming its source.
+   * anew, or a run that storage called stale made once more; false once a
+   * write has started consuming its source.
    */
   private inRootForWrite<T>(root: string, run: (held: RootInUse) => Promise<T>, retryable: () => boolean = () => true): Promise<T> {
     const isAbsence = (error: unknown): boolean => retryable() && isNativeAbsence(error)
-    return withHeldRoot(
-      root,
-      run,
-      async () => {
-        await ensureDirectory(root)
-        return withHeldRoot(
+    return onceMoreIfStale(
+      () =>
+        withHeldRoot(
           root,
           run,
-          () => {
-            throw new NativeCallError('open', 'ENOENT', 0)
+          async () => {
+            await ensureDirectory(root)
+            return withHeldRoot(
+              root,
+              run,
+              () => {
+                throw new NativeCallError('open', 'ENOENT', 0)
+              },
+              isAbsence,
+            )
           },
           isAbsence,
-        )
-      },
-      isAbsence,
+        ),
+      retryable,
     )
   }
 
@@ -455,18 +447,20 @@ export class LocalFileOps implements StoreFileOps {
   private async openToRead(beneath: Beneath, workspacePath: string, countAs?: 'readFile'): Promise<FdFile> {
     const { rel, root } = this.absolute(workspacePath)
     if (rel === '') throw new WorkspaceFileError('not-a-file')
-    // Only a file or a directory is handed on. The agent can leave other things at a path: a named pipe,
-    // a socket, and, where its container may make them, a device node that stands for a disk of this
-    // machine. Nothing is ever read from one of those. (The look costs nothing: the open brought it.)
-    const { fd, stat } = await onceMoreIfStale(async () => {
-      const opened = await this.inRoot(root, (held) => openBeneath(beneath, held.fd, rel, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK, undefined, countAs))
+    // The look is made under the root with the open, so both are made again together if storage calls
+    // the file stale: a look at a handle is where that shows.
+    const { fd, stat } = await this.inRoot(root, async (held) => {
+      const fd = await openBeneath(beneath, held.fd, rel, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK, undefined, countAs)
       try {
-        return { fd: opened, stat: await fstatOf(opened) }
+        return { fd, stat: await fstatOf(fd) }
       } catch (error) {
-        await beneath.calls.close(opened).catch(() => {})
+        await beneath.calls.close(fd).catch(() => {})
         throw error
       }
     })
+    // Only a file or a directory is handed on. The agent can leave other things at a path: a named pipe,
+    // a socket, and, where its container may make them, a device node that stands for a disk of this
+    // machine. Nothing is ever read from one of those. (The look costs nothing: the open brought it.)
     if (!stat.isFile() && !stat.isDirectory()) {
       await beneath.calls.close(fd).catch(() => {})
       throw new WorkspaceFileError('not-a-file')
@@ -760,7 +754,7 @@ export class LocalFileOps implements StoreFileOps {
     const { rel, root } = this.absolute(workspacePath)
     let facts
     try {
-      facts = await onceMoreIfStale(() => this.inRoot(root, (held) => statBeneath(beneath, held.fd, rel)))
+      facts = await this.inRoot(root, (held) => statBeneath(beneath, held.fd, rel))
     } catch (error) {
       // Absent, or leading out of the workspace: nothing here for the caller either way.
       if (!isNativeAbsence(error) && nativeCode(error) !== 'EXDEV') return fromFsError(error)
@@ -1043,6 +1037,8 @@ export class LocalFileOps implements StoreFileOps {
       const { calls } = beneath
       // Non-blocking, so a named pipe at the name with nobody reading it is refused instead of waited on.
       const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NONBLOCK
+      // False once bytes are on their way: an append made again would be there twice.
+      let appending = false
       await appendSerialized(abs, () =>
         this.inRootForWrite(root, async (held) => {
           let fd: number
@@ -1057,11 +1053,12 @@ export class LocalFileOps implements StoreFileOps {
           try {
             // Appended to a file only: never to a pipe or a device node the agent left at the name.
             if (!(await fstatOf(fd)).isFile()) throw new WorkspaceFileError('not-a-file')
+            appending = true
             await writeBuffer(fd, data)
           } finally {
             await calls.close(fd)
           }
-        }),
+        }, () => !appending),
       ).catch(fromConfinedWriteError)
       return
     }
