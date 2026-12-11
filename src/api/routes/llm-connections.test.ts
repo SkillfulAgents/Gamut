@@ -263,10 +263,8 @@ describe('connection environment permissions', () => {
     expect(updated.status).toBe(200)
     const selection = await resolveConnectionSelection({ llmProviderId: id, model: 'model' })
     const runtime = await connectionRuntime(selection!, 'restricted-agent')
-    const expectedEnv: Record<string, string> = { ...runtimeEnv, ANTHROPIC_AUTH_TOKEN: 'updated-bearer' }
-    delete expectedEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL
-    expect(runtime.env).toMatchObject(expectedEnv)
-    expect(runtime.env).not.toHaveProperty('ANTHROPIC_DEFAULT_HAIKU_MODEL')
+    expect(connectionConfigSchema.parse(JSON.parse(selection!.connection.config)).runtimeEnv).not.toHaveProperty('ANTHROPIC_DEFAULT_HAIKU_MODEL')
+    expect(runtime.env).toMatchObject({ ...runtimeEnv, ANTHROPIC_AUTH_TOKEN: 'updated-bearer', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'model' })
     const listed = await (await request('', 'GET', undefined, 'alice')).json()
     expect(JSON.stringify(listed)).not.toContain('updated-bearer')
     expect(JSON.stringify(listed)).not.toContain('personal-secret')
@@ -500,6 +498,38 @@ it('binds Codex grants to their provider and keeps dashboard helpers on the API 
   const publicData = JSON.stringify(await (await request('', 'GET')).json())
   expect(publicData).toContain('Alice Codex')
   expect(publicData).not.toContain('private-codex')
+})
+
+it('lets a Codex member choose a background model while keeping subscription routing managed', async () => {
+  const login = await (await request('/oauth/codex/start', 'POST', { userId: 'alice' }, 'alice')).json()
+  expect((await request(`/oauth/${login.id}/poll`, 'POST', {}, 'alice')).status).toBe(200)
+  const connection = { name: 'Codex', provider: 'codex-subscription', userId: 'alice' }
+  const saved = await request('', 'POST', {
+    ...connection, oauthLoginId: login.id, config: { runtimeEnv: { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gpt-5.6-luna' } },
+  }, 'alice')
+  expect(saved.status).toBe(201)
+  const { id } = await saved.json()
+  for (const key of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_MODEL', 'CLAUDE_CONFIG_DIR']) {
+    const rejected = await request(`/${id}`, 'PUT', { ...connection, config: { runtimeEnv: { [key]: 'conflicting' } } }, 'alice')
+    expect(rejected.status).toBe(400)
+  }
+  const chat = { llmProviderId: id, model: 'gpt-6.2-astra' }
+  const selected = await resolveConnectionSelection(chat)
+  expect(await connectionRuntime(selected!, 'agent')).toMatchObject({
+    model: 'gpt-6.2-astra',
+    env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gpt-5.6-luna' },
+    proxy: { adapter: 'codex', credential: { accountId: 'account' } },
+  })
+  const reset = await request(`/${id}`, 'PUT', {
+    ...connection, config: { runtimeEnv: { ANTHROPIC_DEFAULT_HAIKU_MODEL: null } },
+  }, 'alice')
+  expect(reset.status).toBe(200)
+  const automatic = await resolveConnectionSelection(chat)
+  expect(await connectionRuntime(automatic!, 'agent')).toMatchObject({
+    model: 'gpt-6.2-astra',
+    env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gpt-6-luna' },
+    proxy: { adapter: 'codex', credential: { accountId: 'account' } },
+  })
 })
 
 describe('connection allowance access', () => {

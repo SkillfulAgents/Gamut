@@ -265,8 +265,12 @@ export async function prepareConnection(raw: unknown, viewer: ConnectionViewer, 
   }
   if (isOAuthProvider(input.provider)) {
     if (!config.oauth) throw new Error('Sign in before saving this subscription connection')
-    const conflicting = Object.keys(config.runtimeEnv).filter(key => isProviderEnvVar(key) || key === 'CLAUDE_CONFIG_DIR')
-    if (conflicting.length) throw new Error('This subscription manages its own authentication. Remove provider authentication environment variables.')
+    const conflicting = Object.keys(config.runtimeEnv).some(key => {
+      // The Codex proxy serves SDK background requests using the same signed-in account.
+      if (input.provider === 'codex-subscription' && key === 'ANTHROPIC_DEFAULT_HAIKU_MODEL') return false
+      return isProviderEnvVar(key) || key === 'CLAUDE_CONFIG_DIR'
+    })
+    if (conflicting) throw new Error('This subscription manages its own authentication. Remove provider authentication environment variables.')
   }
   if (!viewer.admin) {
     // Check the merged config for saves and validation alike. Omitted saved

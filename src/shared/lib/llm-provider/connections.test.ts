@@ -1036,6 +1036,27 @@ describe('a model the provider says cannot run counts as unset (SUP-1124)', () =
     expect(await resolveHelperSelection()).toMatchObject({ wireModel: 'model-b' })
   })
 
+  it('uses the active provider’s summarizer for SDK background calls independently of the global selection', async () => {
+    const id = await saveConnection({ name: 'Claude', provider: 'anthropic', config: { apiKeys: { anthropicApiKey: 'claude-key' } } }, admin)
+    const other = await add('Other')
+    const chat = await resolveExecutionSelection({ llmProviderId: id, model: 'opus' })
+    const haiku = await resolveExecutionSelection({ llmProviderId: id, model: 'haiku' })
+
+    for (const global of [{ llmProviderId: id, model: 'sonnet' }, { llmProviderId: other, model: 'a' }]) {
+      await setGlobalSelection('summarizer', global)
+      expect(await connectionRuntime(chat, 'agent')).toMatchObject({
+        llmProviderId: id, model: chat.wireModel,
+        env: { ANTHROPIC_API_KEY: 'claude-key', ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku.wireModel },
+      })
+    }
+
+    locked.add(haiku.wireModel)
+    expect(await connectionRuntime(chat, 'agent')).toMatchObject({
+      llmProviderId: id, model: chat.wireModel,
+      env: { ANTHROPIC_API_KEY: 'claude-key', ANTHROPIC_DEFAULT_HAIKU_MODEL: chat.wireModel },
+    })
+  })
+
   it('gives the container a runnable browser model and offers subagents only runnable models', async () => {
     const id = await addThree()
     await setGlobalSelection('default', { llmProviderId: id, model: 'a' })
