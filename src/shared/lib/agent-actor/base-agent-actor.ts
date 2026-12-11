@@ -1,4 +1,5 @@
 import pLimit from 'p-limit'
+import { withProviderDataRead } from '@shared/lib/provider-data-retention/rules'
 import { readSessionToolHistory } from '@shared/lib/services/session-tool-history'
 import type { ContainerHost } from '@shared/lib/container/container-host'
 import { autoSleepTimeoutMsFrom } from '@shared/lib/container/idle-alarm'
@@ -434,6 +435,11 @@ function createSessionOps(
         ...previous.filter(call => call.sessionId !== invocation.sessionId || call.agentSlug !== invocation.agentSlug),
         invocation,
       ] }
+    }),
+    recordProviderData: (sessionId, toolkitSlug, accountId) => store.index.update(sessionId, current => {
+      if (!current) return null
+      const providerData = withProviderDataRead(current.meta?.providerData, toolkitSlug, accountId)
+      return providerData ? { ...current.meta, providerData } : null
     }),
     updateMetadata: (sessionId, updates) => sessionService.updateSessionMetadata(store, sessionId, updates),
     fileRealPathWithinAgent: (sessionId) => sessionService.sessionFileRealPathWithinAgent(store, sessionId),

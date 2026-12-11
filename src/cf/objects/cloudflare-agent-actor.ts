@@ -183,6 +183,7 @@ export class CloudflareAgentActor implements AgentActor {
     exportMetadata: this.rpc('sessions.exportMetadata'),
     ingestMetadataFile: this.rpc('sessions.ingestMetadataFile'),
     recordInvocation: this.rpc('sessions.recordInvocation'),
+    recordProviderData: this.rpc('sessions.recordProviderData'),
     updateMetadata: this.rpc('sessions.updateMetadata'),
     fileRealPathWithinAgent: this.rpc('sessions.fileRealPathWithinAgent'),
     usage: this.rpc('sessions.usage'),

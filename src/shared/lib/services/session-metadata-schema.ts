@@ -120,6 +120,9 @@ export const sessionMetadataSchema = z
     // Fork lineage: the session this one was copied from. Provenance only —
     // a fork is a normal user session, never hidden as automated.
     forkedFromSessionId: z.string().optional(),
+    // Accounts of rule-bound toolkits (YouTube) the session read data from,
+    // by toolkit: what the auto-delete sweep holds it to (SUP-1877).
+    providerData: z.record(z.string(), z.object({ accountIds: z.array(z.string()) }).loose()).optional(),
   })
   .loose()
 
