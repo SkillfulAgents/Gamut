@@ -2,19 +2,20 @@
  * The browser half of presence (docs/presence.md).
  *
  * `usePresenceHeartbeat` tells the server where this tab is while the page is
- * visible: any route.
+ * visible: any route, with what the page added through `usePresenceDetails`.
  * `useAgentPresence` reads who is on an agent.
  */
 import { useEffect, useRef } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useUser } from '@renderer/context/user-context'
 import { useResolvedAgentId } from '@renderer/hooks/use-agents'
+import { usePresenceDetailsStore } from '@renderer/hooks/use-presence-details'
 import { apiFetch } from '@renderer/lib/api'
 import { loadAgentPresence } from '@renderer/lib/presence-loader'
 import { useRouteLocation } from '@renderer/router/use-route-location'
 import {
-  PRESENCE_HEARTBEAT_MS, presenceLocationKey,
-  type PresenceLocation, type PresenceReport, type PresentPerson,
+  PRESENCE_HEARTBEAT_MS, presenceDetailsKey, presenceLocationKey,
+  type PresenceDetails, type PresenceLocation, type PresenceReport, type PresentPerson,
 } from '@shared/lib/presence/presence-schema'
 
 export const agentPresenceQueryKey = (agentSlug: string) => ['agent-presence', agentSlug] as const
@@ -73,13 +74,13 @@ export function presenceLocationOf(
   return { kind: 'agent', agentSlug, page: view.kind }
 }
 
-function hereReport(location: PresenceLocation): PresenceReport {
-  return { state: 'here', tabId: TAB_ID, location }
+function hereReport(location: PresenceLocation, details: PresenceDetails | undefined): PresenceReport {
+  return { state: 'here', tabId: TAB_ID, location, ...(details ? { details } : {}) }
 }
 
 /**
  * Reports where this tab is: on arrival, every 30 s while the page stays
- * visible, at once when the route changes, and "left"
+ * visible, at once when the route or the page's details change, and "left"
  * when the page is hidden or goes away. The router is the one place that
  * says where a tab is: this is mounted once, at the root, and follows it. A
  * move is one report, the new location: the server moves the tab in the
@@ -95,6 +96,7 @@ export function usePresenceHeartbeat(): void {
   const route = useRouteLocation()
   const { isAuthMode } = useUser()
   const agentSlug = useResolvedAgentId(route.selectedAgentSlug ?? undefined)
+  const details = usePresenceDetailsStore()
   const location = isAuthMode ? presenceLocationOf(route, agentSlug) : null
   const locationKey = location ? presenceLocationKey(location) : null
 
@@ -114,9 +116,13 @@ export function usePresenceHeartbeat(): void {
     /** What this tab last said it was at; null when it has said nothing since it last left. */
     let said: string | null = null
     let timer: ReturnType<typeof setInterval> | undefined
+    // The page's details are read when a report goes, not when this renders:
+    // a page sets them in its own effect, after this one in the same commit.
     const now = () => {
       const at = latest.current
-      return at && { report: hereReport(at), key: presenceLocationKey(at) }
+      if (!at) return null
+      const added = details?.get()
+      return { report: hereReport(at, added), key: `${presenceLocationKey(at)}\n${presenceDetailsKey(added)}` }
     }
     const renew = () => {
       const next = now()
@@ -130,7 +136,7 @@ export function usePresenceHeartbeat(): void {
       said = next.key
       send(next.report)
     }
-    // After the commit's other effects, so a route change in the same commit is one report.
+    // After the commit's other effects, so a page's details go with the first report.
     // A route that names an agent not resolved yet has no location: nothing
     // goes until it has one.
     const changedSoon = () => queueMicrotask(changed)
@@ -151,16 +157,18 @@ export function usePresenceHeartbeat(): void {
     const onVisibility = () => (document.hidden ? stop() : start())
     const onPageHide = () => stop(true)
     reportIfChanged.current = changedSoon
+    const unsubscribe = details?.subscribe(changedSoon)
     start()
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('pagehide', onPageHide)
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', onPageHide)
+      unsubscribe?.()
       reportIfChanged.current = () => {}
       stop()
     }
-  }, [isAuthMode])
+  }, [isAuthMode, details])
 
   // A new route goes out at once, not at the next heartbeat. Nothing while
   // the page is hidden: it says where it is when it shows again.

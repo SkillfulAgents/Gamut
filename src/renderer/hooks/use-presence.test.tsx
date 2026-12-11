@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ReactNode } from 'react'
 import { cleanup, render } from '@testing-library/react'
 import { PRESENCE_HEARTBEAT_MS } from '@shared/lib/presence/presence-schema'
 import { PresenceHeartbeat, presenceLocationOf } from './use-presence'
+import { PresenceDetailsProvider, usePresenceDetails } from './use-presence-details'
 
 const state = vi.hoisted(() => ({
   location: { selectedAgentSlug: 'revenue' as string | null, view: { kind: 'session', id: 's1' } as { kind: string; id?: string; slug?: string } },
@@ -216,5 +218,54 @@ describe('usePresenceHeartbeat', () => {
     await vi.advanceTimersByTimeAsync(PRESENCE_HEARTBEAT_MS)
     // The failure does not stop the reports after it.
     expect(reports()).toEqual(['here revenue/s1', 'here revenue/s1'])
+  })
+})
+
+describe('usePresenceDetails', () => {
+  function Page({ details }: { details: Record<string, string | number | boolean | null> | null }) {
+    usePresenceDetails(details)
+    return null
+  }
+  const app = (page: ReactNode) => (
+    <PresenceDetailsProvider>
+      <PresenceHeartbeat />
+      {page}
+    </PresenceDetailsProvider>
+  )
+
+  it('sends what the page adds with the report, at once when it changes, and with every renewal', async () => {
+    const view = render(app(<Page details={{ typing: false }} />))
+    await sent()
+    expect(reports()).toEqual(['here revenue/s1 {"typing":false}'])
+    view.rerender(app(<Page details={{ typing: true }} />))
+    await sent()
+    expect(reports()).toEqual(['here revenue/s1 {"typing":false}', 'here revenue/s1 {"typing":true}'])
+    await vi.advanceTimersByTimeAsync(PRESENCE_HEARTBEAT_MS)
+    expect(reports().at(-1)).toBe('here revenue/s1 {"typing":true}')
+  })
+
+  it('sends nothing new for the same details in a new object', async () => {
+    const view = render(app(<Page details={{ typing: true, mode: 'edit' }} />))
+    await sent()
+    view.rerender(app(<Page details={{ mode: 'edit', typing: true }} />))
+    await sent()
+    expect(reports()).toHaveLength(1)
+  })
+
+  it('drops the details when the page that added them goes, and reports that at once', async () => {
+    const view = render(app(<Page details={{ typing: true }} />))
+    await sent()
+    view.rerender(app(null))
+    await sent()
+    expect(reports()).toEqual(['here revenue/s1 {"typing":true}', 'here revenue/s1'])
+  })
+
+  it('leaves out details the server would refuse, so the person still shows', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    render(app(<Page details={{ note: 'x'.repeat(2000) }} />))
+    await sent()
+    expect(reports()).toEqual(['here revenue/s1'])
+    expect(warn).toHaveBeenCalledOnce()
+    warn.mockRestore()
   })
 })
