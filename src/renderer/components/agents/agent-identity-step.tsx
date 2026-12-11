@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Input } from '@renderer/components/ui/input'
 import { AvatarView, orbRestingPhi } from '@renderer/components/agents/agent-avatar/agent-avatar'
 import { AvatarChoices } from '@renderer/components/agents/agent-avatar/avatar-choices'
@@ -21,7 +21,7 @@ interface AgentIdentityStepProps {
   title: string
   value: ChosenAgentIdentity
   onChange: (value: ChosenAgentIdentity) => void
-  /** Continue (or Enter): only acted on once the name has something in it. */
+  /** Continue (or Enter): an empty name continues too, as the untitled agent. */
   onContinue: () => void
   /**
    * Come back to from a later step: shown as it is, with no intro. The step
@@ -29,13 +29,15 @@ interface AgentIdentityStepProps {
    * that transition to land on.
    */
   returning?: boolean
+  /** Right-aligned beside the orb: the step's other way to start. */
+  aside?: ReactNode
 }
 
 /**
- * The create screen's first step: the new teammate's name and orb. The name
- * is required; the orb starts as a random pick. Confirming the identity creates the agent.
+ * The create screen's first step: the new teammate's name and orb. An empty
+ * name saves as the untitled agent; the orb starts as a random pick. Confirming the identity creates the agent.
  */
-export function AgentIdentityStep({ title, value, onChange, onContinue, returning = false }: AgentIdentityStepProps) {
+export function AgentIdentityStep({ title, value, onChange, onContinue, returning = false, aside }: AgentIdentityStepProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   // Same staggered reveal as the describe step's items (.create-agent-item).
   const [revealed, setRevealed] = useState(returning)
@@ -49,8 +51,6 @@ export function AgentIdentityStep({ title, value, onChange, onContinue, returnin
     style: { transitionDelay: `${delayMs}ms` },
   })
 
-  const canContinue = value.name.trim().length > 0
-
   return (
     // Same vertical rhythm as the job step without its roster: centred.
     // A scroller clips sideways too, and the form fills the column, so the
@@ -62,11 +62,10 @@ export function AgentIdentityStep({ title, value, onChange, onContinue, returnin
         className="w-full shrink-0 space-y-8"
         onSubmit={(e) => {
           e.preventDefault()
-          if (canContinue) onContinue()
-          else inputRef.current?.focus()
+          onContinue()
         }}
       >
-        <div {...item(0)}>
+        <div {...item(0)} className="create-agent-item flex items-start justify-between gap-4">
           <span className="inline-block align-top" style={CREATE_AGENT_ORB_TRANSITION}>
             <AvatarView
               source={avatarSource(value.avatar)}
@@ -76,6 +75,7 @@ export function AgentIdentityStep({ title, value, onChange, onContinue, returnin
               followPointer
             />
           </span>
+          {aside}
         </div>
 
         <div {...item(60)}>

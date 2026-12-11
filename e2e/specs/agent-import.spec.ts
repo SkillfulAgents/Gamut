@@ -13,10 +13,10 @@ import {
 } from '../helpers/onboarding-session'
 
 /**
- * Covers importing on the create page's job step, and the onboarding session
+ * Covers importing on the create page's name step, and the onboarding session
  * `useStartOnboardingSession` starts for a package that carries the skill.
  * The teammate is named first, so the import takes that name (not the
- * package's) and replaces the empty agent the name step made.
+ * package's), and no empty agent is made.
  */
 const PACKAGE_NAME = 'Name inside the package'
 test.describe('Agent Import Onboarding', () => {
@@ -42,10 +42,10 @@ test.describe('Agent Import Onboarding', () => {
     }
   })
 
-  /** Name a new teammate, then import one in place of describing its job. */
+  /** Name a new teammate, then import one under that name instead of creating it. */
   async function openImportDialog(page: Page, agentName: string) {
     await agentPage.clickCreateAgent()
-    await agentPage.nameNewAgent(agentName)
+    await page.getByTestId('agent-identity-name').fill(agentName)
     await page.getByRole('button', { name: 'Import an agent' }).click()
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
@@ -124,8 +124,8 @@ test.describe('Agent Import Onboarding', () => {
     await expect(sessionPage.getMessageList()).not.toBeVisible()
     await expect(agentPage.getAgentItem(agentName)).toBeVisible()
 
-    // One agent under the chosen name: the imported one. The empty agent the
-    // name step made is gone, and the package's own name was never used.
+    // One agent under the chosen name: the imported one. No empty agent was
+    // made, and the package's own name was never used.
     await expect.poll(async () => {
       const agents = await (await page.request.get('/api/agents')).json() as { name: string }[]
       return agents.filter((agent) => agent.name === agentName || agent.name === PACKAGE_NAME).map((agent) => agent.name)
