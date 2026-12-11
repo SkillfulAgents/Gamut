@@ -529,9 +529,12 @@ describe.skipIf(!supported)('LocalFileOps reads of a tampered workspace', () => 
               failed = true
               return Promise.reject(stale)
             }
+            // Taken before spying: read after, they would be the spies themselves.
+            const kernelOpen = failFirst(calls!.openBeneathKernel.bind(calls))
+            const plainOpen = failFirst(calls!.openAt.bind(calls))
             const spies = [
-              vi.spyOn(calls!, 'openBeneathKernel').mockImplementation(failFirst(calls!.openBeneathKernel.bind(calls))),
-              vi.spyOn(calls!, 'openAt').mockImplementation(failFirst(calls!.openAt.bind(calls))),
+              vi.spyOn(calls!, 'openBeneathKernel').mockImplementation(kernelOpen),
+              vi.spyOn(calls!, 'openAt').mockImplementation(plainOpen),
             ]
             return () => spies.forEach((spy) => spy.mockRestore())
           }
