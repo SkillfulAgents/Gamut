@@ -57,6 +57,7 @@ import proxy from './proxy'
 import mcpProxy from './mcp-proxy'
 import xAgentRules from './x-agent-rules'
 import { _setProposalTimingForTest, createRuleSchema, ruleProposalTask } from '@shared/lib/proxy/rules/proposals'
+import { appState } from '@shared/lib/app-state'
 import { taskManager } from '@shared/lib/background-work'
 import { closeBackgroundWork, initializeBackgroundWork } from '@shared/lib/background-work/global'
 import { LocalTaskManager } from '@shared/lib/background-work/local-task-manager'
@@ -481,6 +482,27 @@ describe('agent rule tools', () => {
 
     // The new rule now lets the agent's internal sends through.
     expect((await proxySend('agent-a', 'To: a@acme.com\r\n\r\n')).status).toBe(200)
+  })
+
+  it('answers with the saved rule when writing the answer fails once', async () => {
+    const state = appState()
+    const compareAndSet = state.compareAndSet.bind(state)
+    let failed = false
+    const write = vi.spyOn(state, 'compareAndSet').mockImplementation(async (key, expected, value, options) => {
+      if (!failed && JSON.stringify(value).includes('"state":"done"')) {
+        failed = true
+        throw new Error('AppState write failed')
+      }
+      return compareAndSet(key, expected, value, options)
+    })
+    const pending = propose('agent-a', 'create', draft)
+    await agentRegistry.get('agent-a').inputs.reviews.submit((await waitForReview('agent-a')).id, 'allow')
+
+    const res = await pending
+    write.mockRestore()
+    expect(failed).toBe(true)
+    expect(res.status).toBe(200)
+    expect(await listRules({ kind: 'api', targetId: 'acct-gmail' })).toHaveLength(1)
   })
 
   it('raises the card in the calling session, so a chat on it gets the card', async () => {

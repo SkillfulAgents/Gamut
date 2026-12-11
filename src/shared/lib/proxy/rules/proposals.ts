@@ -190,6 +190,29 @@ async function settle(agentSlug: string, proposalId: string, run: string, propos
   if (written) await appState().publish(proposalSettled.channel(proposalId), { proposalId })
 }
 
+const SETTLE_ATTEMPTS = 3
+const SETTLE_RETRY_MS = 500
+
+/**
+ * Records the answer, and tries a failed write again: the rule may already be saved, and the agent
+ * must hear so. The run's hold on the proposal makes a repeated write safe. A write that keeps
+ * failing is reported, and the proposal stays running until its lease lapses.
+ */
+async function settleAnswer(agentSlug: string, proposalId: string, run: string, answer: Proposal): Promise<void> {
+  for (let attempt = 1; attempt <= SETTLE_ATTEMPTS; attempt++) {
+    try {
+      await settle(agentSlug, proposalId, run, answer)
+      return
+    } catch (error) {
+      if (attempt === SETTLE_ATTEMPTS) {
+        console.error('[proxy-rules] Could not record the answer of a proposal:', error)
+        return
+      }
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_RETRY_MS))
+    }
+  }
+}
+
 /** Resolves true once the agent has stopped polling: the lease ran out, or the proposal is gone. False once `signal` aborts. */
 async function leaseLapsed(agentSlug: string, proposalId: string, signal: AbortSignal): Promise<boolean> {
   while (!signal.aborted) {
@@ -469,15 +492,17 @@ class RuleProposalTask extends Task<ProposalPayload> {
     background(leaseLapsed(agentSlug, proposalId, AbortSignal.any([ctx.signal, finished.signal])).then((lapsed) => {
       if (lapsed) abandoned.abort(new Error('abandoned'))
     }), { name: 'proxy-rules.proposal-lease' })
+    let answer: Proposal
     try {
       const outcome = await runProposal(agentSlug, work, AbortSignal.any([ctx.signal, abandoned.signal]))
-      await settle(agentSlug, proposalId, run, { state: 'done', outcome, keepUntil: Date.now() + KEEP_MS })
+      answer = { state: 'done', outcome, keepUntil: Date.now() + KEEP_MS }
     } catch (error) {
       console.error('[proxy-rules] Proposal failed:', error)
-      await settle(agentSlug, proposalId, run, { state: 'failed', keepUntil: Date.now() + KEEP_MS })
+      answer = { state: 'failed', keepUntil: Date.now() + KEEP_MS }
     } finally {
       finished.abort()
     }
+    await settleAnswer(agentSlug, proposalId, run, answer)
     return { kind: 'done' }
   }
 }
