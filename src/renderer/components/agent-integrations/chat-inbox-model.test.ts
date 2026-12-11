@@ -114,6 +114,14 @@ describe('buildChatRows', () => {
     expect(rows[0].title).toBe('Canonical Title')
   })
 
+  it('shows Teams session names and uses the chat scope when a thread has no name', () => {
+    const rows = buildChatRows([
+      session({ externalChatId: 'teams:channel:b3Bz', sessionId: 'channel', displayName: 'Support' }),
+      session({ externalChatId: 'teams:channel:b3Bz|dGhyZWFk', sessionId: 'thread' }),
+    ], undefined)
+    expect(rows.map(row => row.title).sort()).toEqual(['Support', 'Teams channel'])
+  })
+
   it('falls back to a short id when nothing is named', () => {
     const rows = buildChatRows([session({ externalChatId: 'abcdef123456', sessionId: 's' })], [])
     expect(rows[0].title).toBe('Chat 123456')

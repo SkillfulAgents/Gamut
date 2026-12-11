@@ -57,9 +57,6 @@ npm-debug.log*
 
 tsconfig.tsbuildinfo
 
-# QAgent results
-.qagent/results/
-
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
 .claude/worktrees/
@@ -76,3 +73,6 @@ perf-results.txt
 
 # Wrangler's local state
 .wrangler/
+
+# permission-map specs staged by the backfill (scripts/permission-maps/)
+scripts/.permission-specs/

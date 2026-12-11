@@ -6,6 +6,12 @@ const FLUSH_MS = 1000
 // Leave room under fetch keepalive's 64 KiB budget, including JSON escaping and UTF-8.
 const BATCH_BYTES = 24 * 1024
 
+// Chromium returns a keepalive request's bytes to that budget only once its `no-store` response body is read.
+async function confirmSaved(response: Response): Promise<void> {
+  await response.text().catch(() => {})
+  if (!response.ok) throw new Error('Could not save the voice transcript.')
+}
+
 /** One explicit voice activation; engine reconnects reuse it. No provider or meeting knowledge. */
 export class VoiceTranscriptRelay {
   private readonly id = crypto.randomUUID()
@@ -54,7 +60,7 @@ export class VoiceTranscriptRelay {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
       body: JSON.stringify({ ...this.batch, sentAt: Date.now() }),
     })
-    if (!response.ok) throw new Error('Could not save the voice transcript.')
+    await confirmSaved(response)
     this.batch = null
   }
 
@@ -83,7 +89,7 @@ export class VoiceTranscriptRelay {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
         body: JSON.stringify(batch),
       })
-      if (!response.ok) throw new Error('Could not save the voice transcript.')
+      await confirmSaved(response)
     } catch (error) {
       this.pending.unshift(...batch.pieces)
       throw error

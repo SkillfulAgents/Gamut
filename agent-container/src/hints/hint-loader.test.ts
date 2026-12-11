@@ -48,10 +48,32 @@ describe('parseHint', () => {
     expect(() => parseHint('no-sleep.md', file(`${valid}\nrequires: desktop`))).toThrow()
   })
 
+  it('reads after and allows it only on tool triggers', () => {
+    expect(parseHint('no-sleep.md', file(`${valid}\nafter: 5`)).after).toBe(5)
+    expect(() => parseHint('no-sleep.md', file(`${valid}\nafter: 1`))).toThrow()
+    expect(() => parseHint('no-sleep.md', file('name: no-sleep\ndescription: d\ntriggers:\n  - event: UserPromptSubmit\n    prompt: hi\nafter: 5'))).toThrow('only have tool triggers')
+  })
+
+  it('reads the connected MCP tools as a tool and rejects any other group', () => {
+    const on = (tool: string) => file(`name: no-sleep\ndescription: d\ntriggers:\n  - event: PostToolUse\n    tool: '${tool}'`)
+    expect(parseHint('no-sleep.md', on('@connected-mcp')).triggers).toEqual([{ event: 'PostToolUse', tool: '@connected-mcp' }])
+    expect(() => parseHint('no-sleep.md', on('@connected-mcps'))).toThrow('The only group of tools')
+  })
+
   it('reads deny and allows it only on PreToolUse triggers', () => {
     expect(parseHint('no-sleep.md', file(`${valid}\ndeny: true`)).deny).toBe(true)
     expect(() => parseHint('no-sleep.md', file(`${valid}\ndeny: once`))).toThrow()
     expect(() => parseHint('no-sleep.md', file(`${valid.replace('PreToolUse', 'PostToolUse')}\ndeny: true`))).toThrow('only have PreToolUse triggers')
+  })
+
+  it('reads input_not and rejects a field missing from input, a misspelling or an empty glob', () => {
+    const withNot = (lines: string) => file(`${valid}\n${lines}`)
+    expect(parseHint('no-sleep.md', withNot("    input_not:\n      command: '*--help*'")).triggers[0]).toEqual({
+      event: 'PreToolUse', tool: 'Bash', input: { command: 'sleep *' }, input_not: { command: '*--help*' },
+    })
+    expect(() => parseHint('no-sleep.md', withNot("    input_not:\n      description: '*x*'"))).toThrow('must also be in input')
+    expect(() => parseHint('no-sleep.md', withNot("    inputs_not:\n      command: '*x*'"))).toThrow()
+    expect(() => parseHint('no-sleep.md', withNot("    input_not:\n      command: ''"))).toThrow()
   })
 })
 

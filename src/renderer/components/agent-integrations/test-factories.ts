@@ -1,4 +1,5 @@
-import type { AgentIntegrationSession, ChatIntegrationAccess } from '@shared/lib/db/schema'
+import type { ChatIntegrationAccess } from '@shared/lib/db/schema'
+import type { PublicIntegrationSession as AgentIntegrationSession } from '@shared/lib/agent-integrations/public'
 import type { PublicChatIntegration } from '@shared/lib/chat-integrations/public'
 
 /** Schema-complete PublicChatIntegration for component tests; override any field. */
@@ -37,6 +38,8 @@ export function makeSession(
     archivedAt: null,
     createdAt: now,
     updatedAt: now,
+    isActive: false,
+    isAwaitingInput: false,
     ...over,
   }
 }

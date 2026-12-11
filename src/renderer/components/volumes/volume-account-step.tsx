@@ -74,7 +74,7 @@ export function VolumeAccountStep({ toolkit, label, accounts, accountId, active,
     <div ref={connectAreaRef} tabIndex={-1} className="space-y-1 rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
       <LoginButton type="button" variant={hasAccounts ? 'outline' : 'default'} className="w-full" icon={<Plus className="h-4 w-4" />}
         label={hasAccounts ? `Connect another ${label} account` : `Connect ${label}`} pendingLabel={`Connecting ${label}…`}
-        pending={pending} canCancel={pending && canCancel} onCancel={cancel} cancelSide="none"
+        pending={pending} canCancel={pending && canCancel} onCancel={cancel} cancelSide="none" toolkit={toolkit}
         disabled={accounts.isLoading}
         onClick={() => { firstAccount.current = !hasAccounts; void connect(toolkit) }} data-testid={`volume-${toolkit}-connect`} />
       {/* The button is full width, so its Cancel sits under it. */}

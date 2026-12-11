@@ -178,6 +178,18 @@ describe('Cloudflare file ops while the container runs', () => {
     expect(container.calls.slice(callsBefore)).toEqual(['GET /files/exports/report.csv', 'GET /files/exports/report.csv/content'])
   })
 
+  it('cuts a whole read at the size it reported, though the file grew before its bytes were fetched', async () => {
+    const container = fakeContainer({ 'log.txt': '0123456789' })
+    const files = createCloudflareFileOps(async (url, init) => {
+      if (url.endsWith('/content')) await container.call('/files/log.txt/upload', { method: 'POST', body: new TextEncoder().encode('0123456789ab') })
+      return container.call(url, init)
+    }, unused)
+
+    const sized = await files.readSized('log.txt')
+    expect(sized.size).toBe(10)
+    expect(await readStream(sized.stream)).toBe('0123456789')
+  })
+
   it('encodes each path segment in the URL', async () => {
     const container = fakeContainer({ 'my files/report #1.md': 'q3' })
     const files = createCloudflareFileOps(container.call, unused)

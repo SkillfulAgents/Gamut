@@ -18,7 +18,8 @@ import { SentAttachmentChip } from './sent-attachment-chip'
 import { AttachedImages } from './attached-images'
 import { isPreviewableImage } from '@renderer/lib/file-types'
 import type { MarkdownProps } from '@renderer/components/ui/markdown'
-import { AgentMarkdown } from './agent-markdown'
+import { AgentMarkdown, type AgentMarkdownProps } from './agent-markdown'
+import { rehypeSentSecrets, SENT_SECRET_REFERENCE } from '@renderer/lib/rehype-sent-secrets'
 import { splitStreamingMarkdown } from '@shared/lib/split-streaming-markdown'
 import { isProviderFacingError } from '@shared/lib/types/api'
 import type { ApiMessage, ApiToolCall } from '@shared/lib/types/api'
@@ -32,6 +33,7 @@ import { useIsReadAloudAvailable, useIsBeingRead, useSpokenWordHighlight } from 
 import { useIsTtsConfigured } from '@renderer/hooks/use-voice-input'
 import { ReadAloudControls } from './read-aloud-controls'
 import { UserAvatar } from '@renderer/components/ui/user-avatar'
+import { SENDER_AVATAR_GAP, SENDER_AVATAR_SIZE, SENDER_NAME_INSET, SENT_MESSAGE_BUBBLE_CLASS } from './sent-message-shape'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
 import { formatCompactDistance } from '@renderer/components/connections/utils'
 import { useMinuteClock } from '@renderer/hooks/use-minute-clock'
@@ -55,10 +57,14 @@ interface MarkdownBlockProps {
   spoken?: boolean
   /** Index of this block's first spoken word within the whole message (a reply rendered block by block). */
   spokenOffset?: number
-  /** Render settled ```html fences as live previews (assistant replies only). */
-  htmlPreview?: boolean
+  htmlPreview?: AgentMarkdownProps['htmlPreview']
+  imageFrame?: boolean
+  /** Only the still-growing tail reveals newly arrived words. */
+  streaming?: boolean
   /** The people and agents a sent message mentions, drawn as chips where their names stand. */
   mentions?: readonly Mention[]
+  /** Render the composer's saved-key placeholders in a person's message. */
+  userMessage?: boolean
 }
 
 function spokenPlugins(spoken: boolean | undefined, offset: number | undefined): MarkdownProps['rehypePlugins'] {
@@ -67,30 +73,12 @@ function spokenPlugins(spoken: boolean | undefined, offset: number | undefined):
 
 const NO_MENTIONS: readonly Mention[] = []
 
-export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, htmlPreview, mentions = NO_MENTIONS }: MarkdownBlockProps) {
-  const rehypePlugins = useMemo(() => spokenPlugins(spoken, spokenOffset), [spoken, spokenOffset])
-  return (
-    <AgentMarkdown
-      text={text}
-      mode="settled"
-      htmlPreview={htmlPreview}
-      rehypePlugins={rehypePlugins}
-      imageAliases={embeddedImageAliases}
-      agentSlug={agentSlug}
-      mentions={mentions}
-    />
-  )
-})
-
-// Only the still-growing Markdown tail uses the word wrapper. Settled blocks
-// switch back to MarkdownBlock, keeping the filter-animation surface small even
-// during long responses.
-const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset }: MarkdownBlockProps) {
+export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, streaming, htmlPreview, imageFrame, mentions = NO_MENTIONS, userMessage }: MarkdownBlockProps) {
   const previousTextRef = useRef('')
   const batchStartsRef = useRef<number[]>([0])
   const previousText = previousTextRef.current
 
-  if (text !== previousText) {
+  if (streaming && text !== previousText) {
     if (previousText && text.startsWith(previousText)) {
       batchStartsRef.current = [...batchStartsRef.current, previousText.length]
     } else {
@@ -102,19 +90,24 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({ text, embe
   // The plugin keeps each batch's delays stable across subsequent renders, so
   // existing words do not restart while newly appended words get their own
   // compact stagger sequence.
-  const rehypePlugins: MarkdownProps['rehypePlugins'] = [
-    [rehypeStreamingWordReveal, { batchStarts: batchStartsRef.current }],
-    ...(spokenPlugins(spoken, spokenOffset) ?? []),
-  ]
+  const batchStarts = batchStartsRef.current
+  const hasSecrets = userMessage && SENT_SECRET_REFERENCE.test(text)
+  const rehypePlugins = useMemo<MarkdownProps['rehypePlugins']>(() => {
+    if (hasSecrets) return [[rehypeSentSecrets, { agentSlug }]]
+    const spokenWords = spokenPlugins(spoken, spokenOffset)
+    return streaming ? [[rehypeStreamingWordReveal, { batchStarts }], ...(spokenWords ?? [])] : spokenWords
+  }, [hasSecrets, agentSlug, streaming, batchStarts, spoken, spokenOffset])
 
   return (
     <AgentMarkdown
       text={text}
-      mode="streaming"
+      mode={streaming ? 'streaming' : 'settled'}
+      htmlPreview={htmlPreview}
+      imageFrame={imageFrame}
       rehypePlugins={rehypePlugins}
       imageAliases={embeddedImageAliases}
       agentSlug={agentSlug}
-      mentions={NO_MENTIONS}
+      mentions={mentions}
     />
   )
 })
@@ -152,7 +145,7 @@ interface MessageItemProps {
    * the list, so the store's flips re-render one row rather than every one.
    */
   voiceReading?: boolean
-  /** The temporary row of a reply still streaming. Its persisted message replaces it, so HTML previews wait for that row and run once. */
+  /** The temporary row stays visible until persistence. Its HTML previews are read-only. */
   isStreamingRow?: boolean
   highlighted?: boolean
 }
@@ -182,12 +175,6 @@ function SentAgo({ date }: { date: Date | string }) {
     </time>
   )
 }
-
-/** The sender's avatar beside their message, sized and spaced as in the iOS app. */
-const SENDER_AVATAR_SIZE = 28
-const SENDER_AVATAR_GAP = 8
-/** The name over the bubble stops short of the avatar and the bubble's rounded corner. */
-const SENDER_NAME_INSET = SENDER_AVATAR_SIZE + SENDER_AVATAR_GAP + 14
 
 /**
  * iMessage-style, as the iOS app draws a shared agent's messages: the bubble
@@ -219,7 +206,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
   // A message that opened on a teammate only notified them: the agent did not run.
   const silentMention = !!userParts?.silent
   const senderFromPrefix = userParts?.sender ?? null
-  // A mirror prefix carries only a name, so it hashes the name for an initials avatar.
+  // A mirror prefix carries only a name: initials on the default color, as for anyone with no account.
   const sender = message.agentSender ?? message.sender ?? (senderFromPrefix ? { id: senderFromPrefix, name: senderFromPrefix } : null)
   const attachedFiles = userParts?.attachedFiles ?? []
   const mountedFolders = userParts?.mountedFolders ?? []
@@ -267,6 +254,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
         text={markdown}
         embeddedImageAliases={isIntegrationMessage ? undefined : embeddedImageAliases}
         agentSlug={isIntegrationMessage ? undefined : agentSlug}
+        userMessage={!isIntegrationMessage}
       />
     </div>
   ), [embeddedImageAliases, agentSlug, isIntegrationMessage])
@@ -274,7 +262,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
   // While streaming, pre-split the markdown into fence-safe blocks so each
   // settled block parses once; only the small trailing block re-parses per
   // delta (O(N) instead of O(N^2)). Persisted messages render as one document.
-  const streamingSplit = useMemo(() => (isStreaming && text ? splitStreamingMarkdown(text) : null), [isStreaming, text])
+  const streamingSplit = useMemo(() => ((isStreaming || isStreamingRow) && text ? splitStreamingMarkdown(text) : null), [isStreaming, isStreamingRow, text])
 
   // Detect assistant messages that failed due to an LLM provider error (from SDK metadata)
   const isProviderErrorMessage = isAssistant && !!message.apiError && isProviderFacingError(message.apiError, message.errorPresentation)
@@ -426,7 +414,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
                   // The mention color, for the message a mention click landed on.
                   highlighted && 'ring-2 ring-violet-500 ring-offset-2 ring-offset-background',
                   !isAssistant && 'overflow-hidden',
-                  isUser && 'px-4 py-2 bg-zinc-100 dark:bg-zinc-800/70',
+                  isUser && SENT_MESSAGE_BUBBLE_CLASS,
                   // Relative for the read-aloud controls, which overlay the
                   // gap under the bubble rather than adding a row to it.
                   isAssistant && 'relative py-1'
@@ -446,37 +434,30 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
                 {hasText && !CustomUserRender && !isProviderErrorMessage && (
                   <div ref={proseRef} dir="auto" className={cn(PROSE_CLASS, isBeingRead && 'read-aloud-prose')}>
                     {streamingSplit ? (
-                      <>
-                        {streamingSplit.settled.map((block, i) => (
-                          <MarkdownBlock
-                            key={i}
-                            text={block}
-                            embeddedImageAliases={embeddedImageAliases}
-                            agentSlug={agentSlug}
-                            spoken={isBeingRead}
-                            spokenOffset={spokenOffsets?.[i]}
-                            htmlPreview={isAssistant && !isStreamingRow}
-                          />
-                        ))}
-                        {streamingSplit.tail && (
-                          <StreamingMarkdownBlock
-                            key={`tail-${streamingSplit.settled.length}`}
-                            text={streamingSplit.tail}
-                            embeddedImageAliases={embeddedImageAliases}
-                            agentSlug={agentSlug}
-                            spoken={isBeingRead}
-                            spokenOffset={spokenOffsets?.[streamingSplit.settled.length]}
-                          />
-                        )}
-                      </>
+                      [...streamingSplit.settled, streamingSplit.tail].map((block, i) => (
+                        <MarkdownBlock
+                          key={i}
+                          text={block}
+                          streaming={!!isStreaming && i === streamingSplit.settled.length}
+                          embeddedImageAliases={embeddedImageAliases}
+                          agentSlug={agentSlug}
+                          spoken={isBeingRead}
+                          spokenOffset={spokenOffsets?.[i]}
+                          htmlPreview={isAssistant ? 'streaming' : undefined}
+                          imageFrame={isAssistant}
+                          mentions={isStreaming ? undefined : mentions}
+                        />
+                      ))
                     ) : (
                       <MarkdownBlock
                         text={text}
                         embeddedImageAliases={embeddedImageAliases}
                         agentSlug={agentSlug}
                         spoken={isBeingRead}
-                        htmlPreview={isAssistant && !isStreamingRow}
+                        htmlPreview={isAssistant ? 'interactive' : undefined}
+                        imageFrame={isAssistant}
                         mentions={mentions}
+                        userMessage={isUser}
                       />
                     )}
                     {isStreaming && (

@@ -34,6 +34,8 @@ const mockUpdateAgentMutateAsync = vi.fn()
 const mockDeleteAgentMutate = vi.fn()
 
 // The cards read the page's search; these tests render Agent Home without a router.
+vi.mock('@renderer/hooks/use-experiment', () => ({ useExperiment: () => false }))
+vi.mock('@renderer/hooks/use-auto-model-tier', () => ({ useAutoModelTier: () => ({ tier: null, deciding: false, decide: async () => null }) }))
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@tanstack/react-router')>()),
   useRouterState: ({ select }: { select: (s: { location: { href: string } }) => unknown }) => select({ location: { href: '/agents/test-agent' } }),
@@ -73,7 +75,7 @@ vi.mock('@renderer/hooks/use-sessions', () => ({
   useForkSession: () => ({ mutate: vi.fn(), isPending: false }),
   useForkAndCompact: () => ({ mutate: vi.fn(), isPending: false }),
   useCreateSession: () => mockCreateSession,
-  useSessions: () => ({ data: mockSessionsData }),
+  useSessions: () => ({ data: mockSessionsData, isSuccess: mockSessionsData !== undefined }),
   useDeleteSession: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
   useSession: () => ({ data: undefined }),
   useUpdateSessionName: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
@@ -317,6 +319,22 @@ describe('AgentHome', () => {
   })
 
   // --- Rendering ---
+
+  it('shows the getting-started cards only once the session list has loaded empty', () => {
+    mockSessionsData = undefined
+    const { unmount } = renderWithProviders(
+      <AgentHome agent={testAgent} onSessionCreated={onSessionCreated} />
+    )
+    expect(screen.queryByText('Other ways to get started')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('home-recent-sessions')).not.toBeInTheDocument()
+    unmount()
+
+    mockSessionsData = []
+    renderWithProviders(
+      <AgentHome agent={testAgent} onSessionCreated={onSessionCreated} />
+    )
+    expect(screen.getByText('Other ways to get started')).toBeInTheDocument()
+  })
 
   it('renders landing page with agent name', () => {
     renderWithProviders(

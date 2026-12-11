@@ -240,8 +240,8 @@ export async function listAuthConfigs(
 }
 
 /**
- * Get or create an auth config for a provider.
- * Uses Composio-managed OAuth credentials.
+ * Get or create an auth config for a provider. Our own OAuth app wins over a
+ * newer Composio-managed config; a new config uses Composio-managed OAuth.
  */
 export async function getOrCreateAuthConfig(
   providerSlug: string,
@@ -251,12 +251,15 @@ export async function getOrCreateAuthConfig(
   const resolved = auth ?? await resolveComposioAuth()
   // First, check if an enabled auth config already exists for this provider
   const existing = await listAuthConfigs(providerSlug, resolved)
-  const matchingConfigs = existing
-    .filter((config) => config.status !== 'DISABLED')
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+  const enabledConfigs = existing.filter((config) => config.status !== 'DISABLED')
+  const ownAppConfigs = enabledConfigs.filter((config) => !config.isComposioManaged)
+  const candidates = ownAppConfigs.length > 0 ? ownAppConfigs : enabledConfigs
+  const newestFirst = candidates.sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  )
 
-  if (matchingConfigs.length > 0) {
-    return matchingConfigs[0]
+  if (newestFirst.length > 0) {
+    return newestFirst[0]
   }
 
   // Create a new auth config with Composio-managed OAuth
@@ -281,9 +284,11 @@ export async function getOrCreateAuthConfig(
 
 export interface ComposioConnection {
   id: string
-  status: 'ACTIVE' | 'INITIATED' | 'INITIALIZING' | 'FAILED' | 'EXPIRED' | 'INACTIVE'
+  status: 'ACTIVE' | 'INITIATED' | 'INITIALIZING' | 'FAILED' | 'EXPIRED' | 'INACTIVE' | 'REVOKED'
   toolkitSlug?: string
   createdAt?: string
+  /** The provider-side name Composio fills in for some toolkits, e.g. a Slack user and workspace. */
+  displayName?: string
 }
 
 // API response type for GET /connected_accounts/:id
@@ -294,6 +299,7 @@ interface ConnectedAccountGetResponse {
   toolkit: {
     slug: string
   }
+  state?: { val?: Record<string, unknown> }
   auth_config: {
     id: string
     auth_scheme: string
@@ -303,6 +309,11 @@ interface ConnectedAccountGetResponse {
     redirectUrl?: string
     [key: string]: unknown
   }
+}
+
+function accountName(response: ConnectedAccountGetResponse): string | undefined {
+  const name = response.state?.val?.displayName
+  return typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() || undefined : undefined
 }
 
 interface ListConnectedAccountsResponse {
@@ -349,6 +360,7 @@ export async function listConnections(
         status: item.status as ComposioConnection['status'],
         toolkitSlug: item.toolkit?.slug,
         createdAt: item.created_at,
+        displayName: accountName(item),
       })
     }
 
@@ -419,6 +431,7 @@ export async function getConnection(
   return {
     id: response.id,
     status: response.status as ComposioConnection['status'],
+    displayName: accountName(response),
   }
 }
 

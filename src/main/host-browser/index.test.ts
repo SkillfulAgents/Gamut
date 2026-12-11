@@ -12,7 +12,6 @@ const h = vi.hoisted(() => {
     return class {
       id = id
       name = id
-      onExternalClose = null
       isRunning = vi.fn(running)
       stop = vi.fn(async () => {})
       stopAll = vi.fn(async () => {})

@@ -10,7 +10,9 @@ export interface InitiateConnectionResult {
 
 export interface ProviderConnection {
   id: string
-  status: 'ACTIVE' | 'INITIATED' | 'INITIALIZING' | 'FAILED' | 'EXPIRED' | 'INACTIVE'
+  status: 'ACTIVE' | 'INITIATED' | 'INITIALIZING' | 'FAILED' | 'EXPIRED' | 'INACTIVE' | 'REVOKED'
+  /** The account's name as the provider knows it, when it has one. */
+  displayName?: string
 }
 
 export interface ProviderConnectionListItem {
@@ -18,6 +20,7 @@ export interface ProviderConnectionListItem {
   status: ProviderConnection['status']
   toolkitSlug: string
   createdAt?: string
+  displayName?: string
 }
 
 /** The settings a provider's own credentials come from. */
@@ -51,6 +54,14 @@ export abstract class BaseAccountProvider {
   }
 
   abstract listConnections(userId?: string): Promise<ProviderConnectionListItem[]>
+
+  /**
+   * Whether {@link listConnections} returns only the acting platform member's
+   * connections. False lists one shared set for every member.
+   */
+  async listsPerMember(): Promise<boolean> {
+    return false
+  }
 
   abstract initiateConnection(
     toolkitSlug: string,

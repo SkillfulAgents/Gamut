@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { agents } from '../agent-actor'
+import { agents, readWorkspaceFile } from '../agent-actor'
 import type { AgentIntegrationRecord, IntegrationTool } from '../agent-integrations/types'
 import { parseEmailConfig, emailMessageSchema, emailSendSchema } from './config-schema'
 import { clientFor } from './gateway-client'
+import { FONT } from './request-email'
+import { markdownToHtml, markdownToPlainText } from '../markdown-render'
 
 import { sanitizeUploadFilename } from '../utils/path-safety'
 export const emailToolSchema = z.object({
@@ -29,14 +31,20 @@ export async function sendToolEmail(record: AgentIntegrationRecord, input: z.inf
       const attachmentIds: string[] = []
       let size = 0
       for (const path of input.attachment_paths) {
-        const data = await (await agents.require(record.agentSlug)).files.getDoc(path)
-        if (data === null || data.byteLength > 5 * 1024 * 1024) throw new Error('Attachment is missing or exceeds 5 MiB')
+        const data = await readWorkspaceFile((await agents.require(record.agentSlug)).files, path, 5 * 1024 * 1024)
+        if (data === null) throw new Error('Attachment is missing')
         size += data.byteLength
         if (size > 10 * 1024 * 1024) throw new Error('Total attachments exceed 10 MiB')
         const response = await client.request(`/mailboxes/${config.mailboxId}/attachments`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': sanitizeUploadFilename(path).replace(/[^\x20-\x7e]/g, '_') }, body: new Uint8Array(data) })
         attachmentIds.push(z.object({ id: z.string().uuid() }).parse(await response.json()).id)
       }
-      send = emailSendSchema.parse({ to: input.to, cc: input.cc, bcc: input.bcc, subject: input.subject, text, replyToMessageId: input.reply_to_message_id, replyAll: input.reply_all, attachmentIds, idempotencyKey: input.idempotency_key })
+      const plain = markdownToPlainText(text).text
+      const html = `<div style="${FONT};font-size:14px;line-height:1.5;color:#1f2328">\n${markdownToHtml(text)}</div>`
+      send = emailSendSchema.parse({
+        to: input.to, cc: input.cc, bcc: input.bcc, subject: input.subject,
+        text: plain.trim() && plain.length <= emailSendSchema.shape.text.maxLength! ? plain : text,
+        html: html.length <= emailSendSchema.shape.html.unwrap().maxLength! ? html : undefined,
+        replyToMessageId: input.reply_to_message_id, replyAll: input.reply_all, attachmentIds, idempotencyKey: input.idempotency_key })
       if (intents.size >= 100) intents.delete(intents.keys().next().value!)
       intents.set(lock, { hash, input: send })
     }

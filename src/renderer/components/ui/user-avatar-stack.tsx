@@ -7,6 +7,9 @@ import { UserAvatar } from '@renderer/components/ui/user-avatar'
 const SIZES = {
   sm: { face: 18, count: 19, overlap: 8, gap: 0.5, overlapClass: '-ml-2', countText: 'text-[8px]' },
   md: { face: 24, count: 24, overlap: 10, gap: 1.5, overlapClass: '-ml-2.5', countText: 'text-[10px]' },
+  // A message sender's avatar, for the typing bubble. A shallower overlap than
+  // the smaller sizes: at this size the initials are read.
+  lg: { face: 28, count: 28, overlap: 6, gap: 1.5, overlapClass: '-ml-1.5', countText: 'text-[11px]' },
 } as const
 
 // Cut out the next circle so any surface shows through between faces.

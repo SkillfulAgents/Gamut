@@ -56,4 +56,24 @@ describe('VoiceTranscriptRelay', () => {
     expect(batches()).toHaveLength(1)
     expect(fetch.mock.calls.filter(([url]) => url.endsWith('/transcripts'))).toHaveLength(1)
   })
+  it('reads every save response, failed and page-exit ones too, so the browser returns its keepalive bytes', async () => {
+    const relay = new VoiceTranscriptRelay('ada', 's1')
+    detach = relay.attach(vi.fn())
+    await relay.start()
+    const replies: Response[] = []
+    const reply = (status: number) => { replies.push(new Response('{"accepted":true}', { status })); return replies.at(-1)! }
+    let release!: () => void
+    fetch.mockImplementationOnce(async () => reply(503))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { release = () => resolve(reply(200)) }))
+      .mockImplementation(async () => reply(200))
+    relay.append({ role: 'user', text: 'We ship' })
+    await vi.advanceTimersByTimeAsync(1000)
+    await vi.advanceTimersByTimeAsync(1000)
+    relay.append({ role: 'user', text: ' on Friday.' })
+    window.dispatchEvent(new Event('pagehide'))
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(replies.map(response => response.status)).toEqual([503, 200, 200])
+    expect(replies.every(response => response.bodyUsed)).toBe(true)
+  })
 })

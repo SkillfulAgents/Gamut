@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { chromium, type BrowserContext, type Page } from 'playwright-core'
 import { CdpConnection } from './login-cdp'
 import { PasskeyKeeper, signCountNow } from './passkey-keeper'
+import { devtoolsEndpoint } from './testing/devtools-endpoint'
 
 function findChromium(): string | null {
   const candidates = [
@@ -88,11 +89,9 @@ describe.skipIf(!CHROMIUM)('the passkey keeper in real Chromium', { timeout: 30_
       headless: true,
       args: ['--no-sandbox', '--remote-debugging-port=0'],
     })
-    const portFile = path.join(userDataDir, 'DevToolsActivePort')
-    for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await new Promise((resolve) => setTimeout(resolve, 100))
-    const [devtoolsPort, browserPath] = fs.readFileSync(portFile, 'utf8').split('\n')
-    devtools = `http://127.0.0.1:${devtoolsPort}`
-    browserWs = `ws://127.0.0.1:${devtoolsPort}${browserPath}`
+    const endpoint = await devtoolsEndpoint(userDataDir)
+    devtools = endpoint.http
+    browserWs = endpoint.ws
     page = context.pages()[0] ?? await context.newPage()
     await page.goto(`http://localhost:${port}/`)
   }, 60_000)

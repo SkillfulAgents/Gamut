@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from 'react'
+import { useId, type ComponentProps, type ReactNode } from 'react'
 import { AlertCircle, CheckCircle, ChevronRight, HelpCircle, Loader2 } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
@@ -50,7 +50,7 @@ export function IntegrationSetupAdvanced({ children, flush }: { children: ReactN
  * two read as one thing.
  */
 export function IntegrationSetupChoices<T extends string>({ options, value, onChange, disabled = false, details, labelledBy, label, testId }: {
-  options: ReadonlyArray<{ value: T; label: string }>
+  options: ReadonlyArray<{ value: T; label: string; disabledReason?: string }>
   value: T; onChange: (value: T) => void; disabled?: boolean
   /** For the chosen row only. */
   details?: ReactNode
@@ -59,20 +59,24 @@ export function IntegrationSetupChoices<T extends string>({ options, value, onCh
   label?: string
   testId?: (value: T) => string
 }) {
+  const groupId = useId()
   return <div role="radiogroup" aria-labelledby={labelledBy} aria-label={label} className="divide-y overflow-hidden rounded-item border">
     {options.map(option => {
       const on = option.value === value
+      const isDisabled = disabled || !!option.disabledReason
+      const description = option.disabledReason || (on && details)
+      const descriptionId = description ? `${groupId}-${option.value}-description` : undefined
       return <div key={option.value} className={cn('transition-colors', on ? 'bg-muted/40' : 'bg-background')}>
-        <button type="button" role="radio" aria-checked={on} disabled={disabled} onClick={() => onChange(option.value)} data-testid={testId?.(option.value)}
+        <button type="button" role="radio" aria-checked={on} aria-describedby={descriptionId} disabled={isDisabled} onClick={() => onChange(option.value)} data-testid={testId?.(option.value)}
           className={cn('flex h-10 w-full items-center gap-3 px-3.5 text-left text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60',
-            !on && !disabled && 'hover:bg-muted/40')}>
+            !on && !isDisabled && 'hover:bg-muted/40')}>
           <span aria-hidden="true" className={cn('grid size-4 shrink-0 place-items-center rounded-full border bg-background transition-colors', on ? 'border-foreground' : 'border-foreground/30')}>
             {on && <span className="size-2 rounded-full bg-foreground" />}
           </span>
           <span className="min-w-0 flex-1 truncate">{option.label}</span>
         </button>
         {/* Under the label, not the dot, so it belongs to the line above it. */}
-        {on && details && <div className="pb-3 pl-[2.625rem] pr-3.5 text-xs text-muted-foreground" aria-live="polite">{details}</div>}
+        {description && <div id={descriptionId} className="pb-3 pl-[2.625rem] pr-3.5 text-xs text-muted-foreground" aria-live="polite">{description}</div>}
       </div>
     })}
   </div>

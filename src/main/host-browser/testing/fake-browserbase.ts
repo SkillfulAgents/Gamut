@@ -5,7 +5,9 @@
  *
  * It answers 200 to every release unless a test says otherwise. What the real
  * API answers for a session that already ended was not measured; a test that
- * depends on a refusal sets it itself.
+ * depends on a refusal sets it itself. A session it does not have reads as 404,
+ * as the platform proxy answers for one that ended (measured 2026-12-04, a
+ * session released through it): a test deletes it to stand for that.
  */
 import { vi } from 'vitest'
 

@@ -12,7 +12,7 @@ import type { McpToolInfo } from './types'
 import type { McpAccessResult, McpAuthorization, McpConnection, McpInvocation, McpRecoveryResult } from './connection-types'
 import { auditRuleOutcomes, decidingRuleVersionId, evaluateRulesForRequest, reportedRules, reviewRuleOutcomes } from '../proxy/rules/gate'
 import { buildMcpRuleInput } from '../proxy/rules/input'
-import { awaitReview } from '@shared/lib/proxy/review-request'
+import { awaitReview, type ReviewResult } from '@shared/lib/proxy/review-request'
 
 async function loadAssignedMcp(agentSlug: string, mcpId: string): Promise<RemoteMcpServer | null> {
   const [mapping] = await db.select({ mcp: remoteMcpServers }).from(agentRemoteMcps)
@@ -88,9 +88,10 @@ class AccountMcpConnection implements McpConnection {
     if ((gate?.decision ?? policyOutcome) === 'allow') return { ok: true, policyDecision: allowedAs, ruleOutcomes }
     const reviewOutcomes = gate ? reviewRuleOutcomes(gate.evaluations) : []
     const rules = gate ? reportedRules(gate) : []
+    let review: ReviewResult
     try {
       const reviews = (await agents.require(this.agentSlug)).inputs.reviews
-      const review = await awaitReview(reviews, (raise) => reviews.request({
+      review = await awaitReview(reviews, (raise) => reviews.request({
         accountId: this.row.id, reviewType: 'mcp', toolkit: this.row.name, method: call.method,
         targetPath: call.requestPath, matchedScopes: policy.matchedScopes,
         scopeDescriptions: policy.scopeDescriptions,
@@ -109,10 +110,18 @@ class AccountMcpConnection implements McpConnection {
           return again.unavailable ? 'review' : again.decision
         },
       })
-      return review.decision === 'deny'
-        ? { ok: false, reason: 'denied', denyReason: review.reason, rules, ruleVersionId, ruleOutcomes }
-        : { ok: true, policyDecision: 'approved_by_user', ruleVersionId, ruleOutcomes }
     } catch { return { ok: false, reason: 'review_timeout', rules, ruleVersionId, ruleOutcomes } }
+    const decidedByUserId = review.decidedBy
+    if (review.decision === 'deny') {
+      return { ok: false, reason: 'denied', denyReason: review.reason, rules, ruleVersionId, ruleOutcomes, decidedByUserId }
+    }
+    // While the card waited, the server may have left the agent or its owner saved a Block.
+    const current = await loadAssignedMcp(this.agentSlug, this.row.id)
+    if (!current) return { ok: false, reason: 'missing' }
+    this.row = current
+    this.tools = parseCachedMcpTools(current.toolsJson)
+    if ((await resolvePolicy()).decision === 'block') return { ok: false, reason: 'blocked' }
+    return { ok: true, policyDecision: 'approved_by_user', ruleVersionId, ruleOutcomes, decidedByUserId }
   }
 
   async authorization(): Promise<McpAuthorization> {

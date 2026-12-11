@@ -1,5 +1,6 @@
 import { v4 as uuid } from 'uuid'
-import { notifyManager, replaceEqualDeep, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query'
+import { replaceEqualDeep, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query'
+import { writeSnapshotPatch } from './query-snapshot'
 import type { ApiAgent, ApiNotification, ApiSession } from '@shared/lib/types/api'
 import { USER_ACTIONABLE_NOTIFICATION_TYPES } from '@shared/lib/notifications/notification-preferences'
 import { NOTIFICATION_TYPES, type NotificationCounts } from '@shared/lib/notifications/notification-filters'
@@ -137,13 +138,7 @@ function undo(current: unknown, before: unknown, after: unknown): unknown {
 function patchCache(client: QueryClient, query: Query, value: unknown) {
   const next = replaceEqualDeep(query.state.data, value)
   if (next === query.state.data) return
-  const { dataUpdatedAt, isInvalidated } = query.state
-  notifyManager.batch(() => {
-    // Keep Query's manual-write bookkeeping so cancelling a concurrent fetch
-    // retains this patch, without renewing unrelated metadata's freshness.
-    client.setQueryData(query.queryKey, next, { updatedAt: dataUpdatedAt })
-    if (isInvalidated) query.invalidate()
-  })
+  writeSnapshotPatch(client, query, next)
 }
 
 /** Give metadata recovery a short turn in the write queue, never an unbounded one. */

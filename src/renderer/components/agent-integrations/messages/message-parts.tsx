@@ -49,7 +49,7 @@ export function PersonAvatar({ person, size = 36, className }: {
 }
 
 /** Opens the source in the provider. Links are validated https on the host. */
-export function OpenInProviderLink({ href, provider, className }: { href: string; provider: string; className?: string }) {
+export function OpenInProviderLink({ href, provider, className, label }: { href: string; provider: string; className?: string; label?: string }) {
   return (
     <a
       href={href}
@@ -58,7 +58,7 @@ export function OpenInProviderLink({ href, provider, className }: { href: string
       className={cn('inline-flex items-center gap-0.5 text-muted-foreground hover:text-foreground hover:underline', className)}
       data-testid="integration-message-link"
     >
-      Open in {formatProviderName(provider)}
+      {label ?? `Open in ${formatProviderName(provider)}`}
       <ArrowUpRight className="h-3 w-3" aria-hidden />
     </a>
   )
@@ -111,23 +111,25 @@ function AgentInputToggle({ open, onToggle, controls }: { open: boolean; onToggl
 }
 
 /**
- * Footer row shared by every card: the source link, and the raw text the agent
- * received, collapsed by default. The card shows the request; this keeps the
- * full context one click away.
+ * A link to the source when available. Incoming messages also let the reader
+ * expand the original input the agent received.
  */
-export function IntegrationMessageFooter({ display, message, link, className }: Pick<IntegrationMessageProps, 'display' | 'message'> & {
+export function IntegrationMessageFooter({ display, message, link, linkLabel, className }: Pick<IntegrationMessageProps, 'display' | 'message'> & {
   link?: string
+  linkLabel?: string
   className?: string
 }) {
   const [open, setOpen] = useState(false)
   const panelId = useId()
+  const received = message.type !== 'outbound_chat_message'
+  if (!received && !link) return null
   return (
     <div className={cn('flex w-full flex-col gap-2', className)}>
-      <div className="flex items-center justify-end gap-3 text-xs">
-        <AgentInputToggle open={open} onToggle={() => setOpen((value) => !value)} controls={panelId} />
-        {link && <OpenInProviderLink href={link} provider={display.integration.provider} />}
+      <div className={cn('flex items-center gap-3 text-xs', received && 'justify-end')}>
+        {received && <AgentInputToggle open={open} onToggle={() => setOpen((value) => !value)} controls={panelId} />}
+        {link && <OpenInProviderLink href={link} provider={display.integration.provider} label={linkLabel} />}
       </div>
-      {open && (
+      {received && open && (
         <pre
           id={panelId}
           className="max-h-72 w-full overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-muted/40 p-3 text-left font-mono text-[11px] leading-relaxed text-muted-foreground"

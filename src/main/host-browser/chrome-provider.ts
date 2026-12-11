@@ -7,7 +7,7 @@ import { getDataDir } from '@shared/lib/config/data-dir'
 import { runsInAppSandbox } from '@shared/lib/facts/capabilities'
 import { getServerCapabilities, getServerFacts } from '@shared/lib/facts/server-facts'
 import { agents, containerHost } from '@shared/lib/agent-actor'
-import type { HostBrowserProviderStatus, BrowserConnectionInfo } from './types'
+import type { HostBrowserProviderStatus, BrowserConnectionInfo, HostBrowserSessionState } from './types'
 import { HostBrowserProvider } from './host-browser-provider'
 import { captureException, addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { readJsonFileStrictSync, writeFileAtomicSync, CorruptFileError } from '@shared/lib/utils/file-storage'
@@ -87,7 +87,6 @@ interface BrowserInstance {
   proxyPort: number | null
   proxyServer: net.Server | null
   userDataDir: string
-  stoppingIntentionally: boolean
   externalCloseWatcher: NodeJS.Timeout | null
 }
 
@@ -603,17 +602,17 @@ export class ChromeProvider extends HostBrowserProvider {
       proxyPort,
       proxyServer,
       userDataDir,
-      stoppingIntentionally: false,
       externalCloseWatcher: null,
     }
     this.instances.set(instanceId, instance)
 
-    // Wire up external-close detection. On linux/win32 we have a real ChildProcess
-    // and can use its 'exit' event. On darwin Chrome was launched via `open` and
-    // is reparented to launchd, so we poll the PID instead.
+    // Release what this instance holds once Chrome exits, however it exits.
+    // The agent's container notices on its own: its connection to Chrome drops,
+    // and it asks sessionState. On linux/win32 we have a real ChildProcess and
+    // can use its 'exit' event. On darwin Chrome was launched via `open` and is
+    // reparented to launchd, so we poll the PID instead.
     const handleExit = (reason: string) => {
       console.log(`[ChromeProvider] Browser for instance ${instanceId} exited (${reason})`)
-      const wasIntentional = instance.stoppingIntentionally
       this.passkeyRecovery.stop(instanceId)
       instance.proxyServer?.close()
       if (instance.externalCloseWatcher) {
@@ -622,12 +621,6 @@ export class ChromeProvider extends HostBrowserProvider {
       }
       this.instances.delete(instanceId)
       unmarkProfileInUse(instanceId)
-      if (!wasIntentional) {
-        console.log(`[ChromeProvider] Browser for instance ${instanceId} closed externally, notifying listeners`)
-        Promise.resolve(this.onExternalClose?.(instanceId)).catch((err) => {
-          console.error('[ChromeProvider] Error in onExternalClose callback:', err)
-        })
-      }
     }
 
     if (browserProcess) {
@@ -742,7 +735,6 @@ export class ChromeProvider extends HostBrowserProvider {
     this.passkeyRecovery.stop(instanceId)
     const instance = this.instances.get(instanceId)
     if (instance) {
-      instance.stoppingIntentionally = true
       instance.proxyServer?.close()
       if (instance.externalCloseWatcher) {
         clearInterval(instance.externalCloseWatcher)
@@ -793,6 +785,18 @@ export class ChromeProvider extends HostBrowserProvider {
     for (const instanceId of Array.from(this.instances.keys())) {
       await this.stop(instanceId)
     }
+  }
+
+  /**
+   * Whether the instance's Chrome still runs, checked on its process: the
+   * agent's container asks when its connection to Chrome dropped. A Chrome
+   * that exited reads `ended` at once, before the darwin poll above notices.
+   */
+  override async sessionState(instanceId: string): Promise<HostBrowserSessionState> {
+    const instance = this.instances.get(instanceId)
+    if (!instance) return 'ended'
+    if (instance.process) return this.hasExited(instance.process) ? 'ended' : 'running'
+    return (await this.pidAlive(instance.pid)) ? 'running' : 'ended'
   }
 
   async isRunning(instanceId?: string): Promise<boolean> {

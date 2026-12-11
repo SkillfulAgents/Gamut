@@ -13,7 +13,7 @@ const display: IntegrationMessageDisplay = {
 }
 function card(value = display) {
   const message = createUserMessage({ content: { text: 'Original model input with complete headers and history' }, integration: value })
-  return render(<IntegrationMessage message={message} text={message.content.text!} renderMarkdown={text => <p>{text}</p>} />)
+  return render(<IntegrationMessage message={message} renderMarkdown={text => <p>{text}</p>} />)
 }
 it('uses the registered email card with subject, sender, date and attachments', () => {
   card()
@@ -23,6 +23,20 @@ it('uses the registered email card with subject, sender, date and attachments', 
   expect(screen.getByTestId('integration-message-request')).toHaveTextContent('Please review the attached plan.')
   expect(screen.getByText('1 attachment')).toBeInTheDocument()
   expect(document.querySelector('time')).toHaveAttribute('datetime', '2026-09-22T10:00:00.000Z')
+})
+it('shows the sent email with its public envelope and the complete sent body', () => {
+  const text = 'The report is ready.\n\n> Previous question'
+  const sent: IntegrationMessageDisplay = {
+    ...display, direction: 'sent', event: { type: 'sent', label: 'Sent by agent' },
+    email: { from: 'assistant@example.com', to: ['ada@example.com'], cc: ['grace@example.com'], replyTo: [], attachmentCount: 1 },
+    request: { author: { name: 'Release Assistant' }, text: '' },
+  }
+  render(<IntegrationMessage message={{ id: 'sent', type: 'outbound_chat_message', integration: sent, content: { text }, createdAt: new Date() }} renderMarkdown={value => value} />)
+  expect(screen.getByTestId('integration-message-author')).toHaveTextContent('Release Assistant')
+  expect(screen.getByTestId('email-subject')).toHaveTextContent('Launch checklist')
+  expect(screen.getByTestId('email-envelope')).toHaveTextContent('To ada@example.com · 1 Cc')
+  expect(screen.getByTestId('integration-message-request').textContent).toBe(text)
+  expect(screen.queryByText('Agent input')).not.toBeInTheDocument()
 })
 it('keeps recipients, quoted history and agent input collapsed independently', () => {
   card()

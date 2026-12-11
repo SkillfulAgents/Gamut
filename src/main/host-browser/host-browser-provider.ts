@@ -1,12 +1,9 @@
-import type { BrowserConnectionInfo, BrowserDebugInfo, BrowserDownloadRef, HostBrowserProviderId, HostBrowserProviderStatus, StoredDownload } from './types'
+import type { BrowserConnectionInfo, BrowserDebugInfo, BrowserDownloadRef, HostBrowserProviderId, HostBrowserProviderStatus, HostBrowserSessionState, StoredDownload } from './types'
 
 /** A browser an agent's container drives over CDP: on this machine (Chrome) or in a provider's cloud (`CloudBrowserProvider`). */
 export abstract class HostBrowserProvider {
   abstract readonly id: HostBrowserProviderId
   abstract readonly name: string
-
-  /** Callback when a browser instance closes externally (e.g. user closed Chrome) */
-  onExternalClose: ((instanceId: string) => void) | null = null
 
   /** Check if this provider is available (Chrome installed? API key configured?) */
   abstract detect(): Promise<HostBrowserProviderStatus>
@@ -33,4 +30,12 @@ export abstract class HostBrowserProvider {
 
   /** Check if a browser instance is running (with no instance: whether any is) */
   abstract isRunning(instanceId?: string): Promise<boolean>
+
+  /**
+   * Whether the instance's browser still runs: as the provider says (a cloud
+   * session), or as its process shows (Chrome on this machine). The container
+   * asks when its connection to the browser dropped, which is how it notices a
+   * browser that closed without the agent. `unknown` when it cannot be told.
+   */
+  sessionState?(instanceId: string): Promise<HostBrowserSessionState>
 }

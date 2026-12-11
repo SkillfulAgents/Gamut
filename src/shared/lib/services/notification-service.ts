@@ -6,8 +6,8 @@
  *
  * In auth mode, list/count/mark-read queries are scoped to the user's
  * accessible agents (via agentAcl). Pass userId to scope; omit for all.
- * A targeted row (a mention) is seen only by its recipient: every read for a
- * user applies visibleTo().
+ * A targeted row (a mention, or one for a session participant) is seen only by
+ * its recipient: every read for a user applies visibleTo().
  */
 
 import { db } from '@shared/lib/db'
@@ -17,7 +17,7 @@ import { notifications, agentAcl, user, type Notification, type NewNotification 
 import { eq, desc, and, lt, inArray, isNull, or, sql } from 'drizzle-orm'
 import { count } from 'drizzle-orm'
 import { USER_ACTIONABLE_NOTIFICATION_TYPES } from '@shared/lib/notifications/notification-preferences'
-import { NOTIFICATION_TYPES, type NotificationCounts, type NotificationTypeCounts, type NotificationTypeName } from '@shared/lib/notifications/notification-filters'
+import { NOTIFICATION_TYPES, RETIRED_NOTIFICATION_TYPES, type NotificationCounts, type NotificationTypeCounts, type NotificationTypeName } from '@shared/lib/notifications/notification-filters'
 
 // Re-export types for external use
 export type { Notification, NewNotification }
@@ -148,9 +148,14 @@ function ofTypes(types: readonly NotificationType[] | undefined) {
   return types && types.length > 0 ? inArray(notifications.type, [...types]) : undefined
 }
 
-/** The rows a viewer can see: their agents' rows (auth mode) minus other people's mentions. */
+/**
+ * The rows a viewer can see: their agents' rows (auth mode) minus other
+ * people's mentions, and never a row of a type that is no longer written (an
+ * old `session_scheduled` / `session_webhook`), which no one sees.
+ */
 function visibleRows(userId: string | undefined) {
-  return userId ? and(inArray(notifications.agentSlug, accessibleAgents(userId)), visibleTo(userId)) : undefined
+  const current = inArray(notifications.type, [...NOTIFICATION_TYPES])
+  return userId ? and(current, inArray(notifications.agentSlug, accessibleAgents(userId)), visibleTo(userId)) : current
 }
 
 /**
@@ -195,10 +200,13 @@ export async function getNotificationCounts(userId?: string): Promise<Required<N
     .groupBy(notifications.type)
   const types = Object.fromEntries(NOTIFICATION_TYPES.map((type) => [type, { total: 0, unread: 0 }])) as NotificationTypeCounts
   for (const row of rows) types[row.type] = { total: Number(row.total), unread: Number(row.unread) }
+  // A desktop older than the retired types expects every type it knows: they
+  // go out zeroed, and this app's own clients drop them.
+  const retired = Object.fromEntries(RETIRED_NOTIFICATION_TYPES.map((type) => [type, { total: 0, unread: 0 }]))
   return {
     count: USER_ACTIONABLE_NOTIFICATION_TYPES.reduce((sum, type) => sum + types[type].unread, 0),
     mentions: rows.reduce((sum, row) => sum + Number(row.mentions), 0),
-    types,
+    types: { ...retired, ...types },
   }
 }
 
@@ -372,17 +380,30 @@ export async function getNotification(notificationId: string): Promise<Notificat
 // ============================================================================
 
 /**
- * Mark a notification as read. Answers the notification's agent, taken from
- * the write itself, or null when there is no such notification.
+ * A session's waits are read together: each participant has their own row,
+ * but the wait is the session's, and one of them dealing with it (opening the
+ * session, or acting on its notification) deals with it for all.
+ */
+const WAITING: NotificationTypeName = 'session_waiting'
+
+/**
+ * Mark a notification as read, and with a wait the session's other waits.
+ * Answers the notification's agent, taken from the write itself, or null when
+ * there is no such notification.
  */
 export async function markAsRead(notificationId: string, sourceClientId?: string): Promise<string | null> {
+  const waitOf = (column: typeof notifications.sessionId | typeof notifications.agentSlug) =>
+    inArray(column, db.select({ value: column }).from(notifications).where(and(eq(notifications.id, notificationId), eq(notifications.type, WAITING))))
   const result = await db
     .update(notifications)
     .set({
       isRead: true,
       readAt: new Date(),
     })
-    .where(eq(notifications.id, notificationId))
+    .where(or(
+      eq(notifications.id, notificationId),
+      and(eq(notifications.isRead, false), eq(notifications.type, WAITING), waitOf(notifications.sessionId), waitOf(notifications.agentSlug)),
+    ))
     .returning(changeAudience())
 
   publishChanges(result, sourceClientId)
@@ -391,7 +412,8 @@ export async function markAsRead(notificationId: string, sourceClientId?: string
 
 /**
  * Mark all notifications for a session as read.
- * When userId is provided, only marks notifications for agents the user has access to.
+ * When userId is provided, only marks notifications for agents the user has
+ * access to: the ones they see, and the session's waits, which are read together.
  */
 export async function markSessionNotificationsRead(sessionId: string, userId?: string, sourceClientId?: string): Promise<number> {
   const conditions = [
@@ -399,7 +421,7 @@ export async function markSessionNotificationsRead(sessionId: string, userId?: s
     eq(notifications.isRead, false),
   ]
 
-  if (userId) conditions.push(inArray(notifications.agentSlug, accessibleAgents(userId)), visibleTo(userId)!)
+  if (userId) conditions.push(inArray(notifications.agentSlug, accessibleAgents(userId)), or(visibleTo(userId), eq(notifications.type, WAITING))!)
 
   const result = await db
     .update(notifications)

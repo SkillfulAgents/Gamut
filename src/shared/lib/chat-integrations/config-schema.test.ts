@@ -8,6 +8,27 @@ import {
   mergeChatIntegrationConfig,
 } from './config-schema'
 
+describe('Teams configuration updates', () => {
+  const tenantId = '1a28ec10-35ca-4964-bd12-c23707e227ae'
+  const appId = '71722748-68a4-41d1-9fea-dfd68df19bf7'
+  const stored = JSON.stringify({ tenantId, appId, clientSecret: 'secret', deliveryMode: 'socket' })
+
+  it('rejects each changed installation field at its own path', () => {
+    expect(() => mergeChatIntegrationConfig('teams', stored, { tenantId: appId, appId: tenantId, deliveryMode: 'https' }))
+      .toThrow(expect.objectContaining({ issues: expect.arrayContaining([
+        expect.objectContaining({ path: ['tenantId'] }),
+        expect.objectContaining({ path: ['appId'] }),
+        expect.objectContaining({ path: ['deliveryMode'] }),
+      ]) }))
+  })
+
+  it('normalizes the submitted IDs before comparing them and preserves socket mode during secret rotation', () => {
+    expect(mergeChatIntegrationConfig('teams', stored, {
+      tenantId: tenantId.toUpperCase(), appId: appId.toUpperCase(), clientSecret: 'rotated',
+    })).toEqual({ tenantId, appId, clientSecret: 'rotated', deliveryMode: 'socket' })
+  })
+})
+
 // ── Telegram config schema ──────────────────────────────────────────────
 
 describe('telegramConfigSchema', () => {

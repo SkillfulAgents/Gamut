@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type ChangeEvent } from 'react'
 import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
 import {
@@ -409,32 +409,30 @@ function UpdatesCard() {
     window.electronAPI?.installUpdate()
   }, [])
 
-  // Idle has nothing to report: the button already says what the row does.
-  let statusText: ReactNode = null
-  if (status.state === 'checking') statusText = 'Checking for updates…'
-  else if (status.state === 'not-available') statusText = 'You are on the latest version'
-  else if (status.state === 'available') statusText = `Version ${status.version} is available`
-  else if (status.state === 'downloading')
-    statusText = (
-      <>
-        Downloading… <span className="tabular-nums">{Math.round(status.progress ?? 0)}%</span>
-      </>
-    )
-  else if (status.state === 'downloaded') statusText = `Version ${status.version} is ready to install`
-  else if (status.state === 'error') statusText = `Update error: ${status.error}`
+  // The button is the row's only status: each state says what it is on the button itself.
+  const version = status.version ? ` ${status.version}` : ''
 
   return (
     <SettingsCard>
       <SettingRow
         name="Software updates"
-        status={statusText}
         right={
           <>
-            {(status.state === 'idle' ||
-              status.state === 'not-available' ||
-              status.state === 'error') && (
+            {status.state === 'idle' && (
               <Button variant="soft" size="sm" onClick={handleCheck}>
                 Check for updates
+              </Button>
+            )}
+            {status.state === 'not-available' && (
+              <Button variant="soft" size="sm" onClick={handleCheck} title="Check again">
+                <CheckCircle2 className="h-4 w-4 mr-2" />
+                Up to date
+              </Button>
+            )}
+            {status.state === 'error' && (
+              <Button variant="soft" size="sm" onClick={handleCheck} title={status.error}>
+                <TriangleAlert className="h-4 w-4 mr-2" />
+                Update failed · Retry
               </Button>
             )}
             {status.state === 'checking' && (
@@ -446,19 +444,19 @@ function UpdatesCard() {
             {status.state === 'available' && (
               <Button variant="soft" size="sm" onClick={handleDownload}>
                 <Download className="h-4 w-4 mr-2" />
-                Download
+                Download{version}
               </Button>
             )}
             {status.state === 'downloading' && (
               <Button variant="soft" size="sm" disabled>
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                <span className="tabular-nums">{Math.round(status.progress ?? 0)}%</span>
+                Downloading… <span className="tabular-nums">{Math.round(status.progress ?? 0)}%</span>
               </Button>
             )}
             {status.state === 'downloaded' && (
               <Button size="sm" onClick={handleInstall}>
                 <CheckCircle2 className="h-4 w-4 mr-2" />
-                Restart & update
+                Restart & update{version && ` to${version}`}
               </Button>
             )}
           </>

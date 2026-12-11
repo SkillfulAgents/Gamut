@@ -14,7 +14,6 @@
 import { agents } from '@shared/lib/agent-actor'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
-import { background } from '@shared/lib/background'
 import {
   getScheduledTask,
   markTaskExecuted,
@@ -112,21 +111,16 @@ export async function deliverSessionWake(
     })
     await markTaskExecuted(task.id, sessionId)
 
-    if (trigger === 'scheduled') {
-      background(notificationManager
-        .triggerScheduledSessionResumed(sessionId, task.agentSlug, task.id, sessionMeta.name)
-        .catch((err) => {
-          console.error('[WakeDelivery] Failed to trigger resume notification:', err)
-        }), { name: 'wake-delivery.notify-session-resumed' })
-    }
+    if (trigger === 'scheduled') notificationManager.signalAutomationRun('session_scheduled', sessionId, task.agentSlug)
 
     // The pending wake is session-level state (badges, resume banner) — nudge
-    // session lists and the open session view to refetch.
+    // session lists and the open session view to refetch — and the task ran.
     globalFeed.publish({
       type: 'session_updated',
       sessionId,
       agentSlug: task.agentSlug,
     })
+    globalFeed.publish({ type: 'scheduled_task_ran', taskId: task.id, agentSlug: task.agentSlug })
     await actor.sessions.broadcastUpdate(sessionId)
 
     return { outcome: 'delivered', sessionId }

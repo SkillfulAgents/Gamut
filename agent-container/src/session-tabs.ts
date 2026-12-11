@@ -73,6 +73,18 @@ export function tabAfterClose(seen: TabsAsSeen, closedAt: number): string | null
 }
 
 /**
+ * Whether an open may move the session onto a tab already at its URL. Never
+ * one another session is on now: its instance holds that tab, and the switch
+ * would fail. A session that just attached takes only a tab no session we
+ * know of opened: one the last session to end left open, which the same chat
+ * finds again when it comes back from idle.
+ */
+export function reusableTab(targetId: string | undefined, seen: Pick<TabsAsSeen, 'openedBy' | 'inUseByAnother'>, attaching: boolean): boolean {
+  if (targetId && seen.inUseByAnother(targetId)) return false
+  return !attaching || (targetId !== undefined && seen.openedBy(targetId) === null)
+}
+
+/**
  * How many tabs a session has, for its tab count and tab-limit warnings: the
  * ones it opened and the one it is on. Other sessions' tabs are theirs to
  * close, so they are not counted against this one.

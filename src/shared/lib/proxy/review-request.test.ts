@@ -130,6 +130,36 @@ describe('awaitReview', () => {
     expect(pending()).toEqual([])
   })
 
+  it('names the user who decided, for the audit row', async () => {
+    const decision = manager.requestReview(details)
+    const [card] = pending()
+    expect(manager.submitDecision('agent', card.id, 'allow', { decidedBy: 'user-1' })).toBe(true)
+    await expect(decision).resolves.toEqual({ decision: 'allow', decidedBy: 'user-1' })
+  })
+
+  it('names the user whose "always" decision swept the review', async () => {
+    const decision = manager.requestReview(details, undefined, { reevaluate: async () => 'allow' })
+    manager.resolveMatchingPending('agent', 'gmail.send', 'allow', 'user-2')
+    await expect(decision).resolves.toEqual({ decision: 'allow', decidedBy: 'user-2' })
+  })
+
+  it('names whoever decides a swept review the policy still holds, not the sweeper', async () => {
+    const decision = manager.requestReview(details, undefined, { reevaluate: async () => 'review' })
+    const [card] = pending()
+    manager.resolveMatchingPending('agent', 'gmail.send', 'allow', 'user-2')
+    await flush()
+
+    // A decision from chat names no user.
+    expect(manager.submitDecision('agent', card.id, 'deny')).toBe(true)
+    await expect(decision).resolves.toEqual({ decision: 'deny' })
+  })
+
+  it('does not name the sweeper for a deny the new policy made', async () => {
+    const decision = manager.requestReview(details, undefined, { reevaluate: async () => 'deny' })
+    manager.resolveMatchingPending('agent', 'gmail.send', 'allow', 'user-2')
+    await expect(decision).resolves.toEqual({ decision: 'deny' })
+  })
+
   it('releases a swept review whose caller does not recheck', async () => {
     const decision = manager.requestReview(details)
     manager.resolveMatchingPending('agent', 'gmail.send', 'allow')

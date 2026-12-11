@@ -64,14 +64,21 @@ export async function truncateOversizedLog(
 
 // Start scripts the react-vite template has shipped with (current and legacy).
 // Both reduce to "ensure dist is built, then run serve.js", so the boot path
-// may substitute `bun run serve.js` directly when the build output is fresh
-// (see canSkipTemplateBuild) — that also skips the wrapper-script spawn chain.
+// may substitute `bun run serve.js` directly when there is build output
+// (see hasBuiltTemplateDist) — that also skips the wrapper-script spawn chain.
 // Matched by exact equality — any customized start script (extra steps,
 // different server) always runs as written.
 export const TEMPLATE_BUILD_AND_SERVE_STARTS: ReadonlySet<string> = new Set([
   'bun run build-if-needed.js && bun run serve.js',
   'bun run build && bun run serve.js',
 ])
+
+// The react-vite template's build script. Only this one takes Vite's --outDir,
+// so only it rebuilds beside the served dist/ (see rebuildInBackground).
+const TEMPLATE_VITE_BUILD = 'bunx --bun vite build'
+// A background rebuild writes here, then swaps it in for dist/.
+const NEXT_DIST_DIR = '.dist-next'
+const PREVIOUS_DIST_DIR = '.dist-previous'
 
 // Safety bound for the freshness walk; a dashboard tree bigger than this
 // rebuilds rather than risk an incomplete scan.
@@ -81,6 +88,8 @@ const FRESHNESS_WALK_MAX_ENTRIES = 2000
 const FRESHNESS_WALK_EXCLUDES = new Set([
   'node_modules',
   'dist',
+  NEXT_DIST_DIR,
+  PREVIOUS_DIST_DIR,
   'dashboard.log',
   SCREENSHOT_FILENAME,
   'bun.lock',
@@ -220,7 +229,11 @@ interface DashboardInfo {
   process: ChildProcess | null
   restartCount: number
   restartTimestamps: number[]
+  /** The restart waiting after a crash, until it runs or a start or stop replaces it. */
+  restartTimer: NodeJS.Timeout | null
   logStream: fs.WriteStream | null
+  /** `bun run build` refreshing dist/ while the server keeps serving the old one. */
+  rebuild: ChildProcess | null
 }
 
 class DashboardManager {
@@ -355,6 +368,8 @@ class DashboardManager {
       )
     }
     const existing = this.dashboards.get(slug)
+    this.cancelRestart(existing)
+    this.stopRebuild(existing)
 
     // If already running, kill and restart
     if (existing?.process && existing.status === 'running') {
@@ -374,11 +389,16 @@ class DashboardManager {
     const port = existing?.port ?? this.nextPort++
     const dashboardDir = path.join(ARTIFACTS_DIR, slug)
     const logPath = path.join(dashboardDir, 'dashboard.log')
-    // Boot/crash-restart path: sources only change through agent-initiated
-    // starts (which pass forceInstall and always run the full start script),
-    // so a fresh dist/ can serve directly and skip the template's
-    // unconditional Vite rebuild.
-    const skipBuild = !forceInstall && this.canSkipTemplateBuild(dashboardDir)
+    // Boot/crash-restart path: a built dist/ serves directly, skipping the
+    // template's Vite build. Sources only change through agent-initiated starts
+    // (which pass forceInstall and always run the full start script), so dist/
+    // is usually fresh. When it is older than a source, or the freshness walk
+    // cannot tell, the old page stays up while the template's Vite build
+    // rebuilds it in the background. A changed build script runs the full start.
+    const builtDist = !forceInstall && this.hasBuiltTemplateDist(dashboardDir)
+    const freshDist = builtDist && this.distIsFresh(dashboardDir)
+    const rebuildDist = builtDist && !freshDist && this.buildsWithTemplateVite(dashboardDir)
+    const skipBuild = freshDist || rebuildDist
     // The stock serve.js only imports Node built-ins and a sibling file, so it
     // needs no deps. Cloud VMs wake with an empty node_modules, where this
     // install was the whole wait. An edited serve.js may import packages.
@@ -397,7 +417,9 @@ class DashboardManager {
       process: null,
       restartCount: existing?.restartCount ?? 0,
       restartTimestamps: existing?.restartTimestamps ?? [],
+      restartTimer: null,
       logStream: null,
+      rebuild: null,
     }
 
     this.dashboards.set(slug, info)
@@ -414,8 +436,9 @@ class DashboardManager {
         console.error(`[DashboardManager] Log stream error for ${slug}:`, error)
       })
 
+      const distState = rebuildDist ? 'dist older than sources, rebuilding it in the background' : 'dist up-to-date'
       if (skipInstall) {
-        info.logStream?.write('[DashboardManager] dist up-to-date, skipping install and build (bun run serve.js)\n')
+        info.logStream?.write(`[DashboardManager] ${distState}, skipping install and build (bun run serve.js)\n`)
       } else {
         // Run bun install: always when forced (deps may have changed), else
         // only if node_modules is missing or package.json is newer than it
@@ -426,23 +449,24 @@ class DashboardManager {
           () => { info.startupPhase = 'installing-dependencies' },
         )
         if (skipBuild) {
-          info.logStream?.write('[DashboardManager] dist up-to-date, skipping build (bun run serve.js)\n')
+          info.logStream?.write(`[DashboardManager] ${distState}, skipping build (bun run serve.js)\n`)
         }
       }
 
       // Start the dashboard server
       info.startupPhase = 'starting-server'
       const dashboardBasePath = getDashboardBasePath(slug)
+      const env = {
+        ...process.env,
+        DASHBOARD_PORT: String(port),
+        ...(dashboardBasePath ? { DASHBOARD_BASE_PATH: dashboardBasePath } : {}),
+        DASHBOARD_ARTIFACT_SLUG: slug,
+        PORT: String(port),
+        NODE_ENV: 'production',
+      }
       const proc = spawn('bun', skipBuild ? ['run', 'serve.js'] : ['run', 'start'], {
         cwd: dashboardDir,
-        env: {
-          ...process.env,
-          DASHBOARD_PORT: String(port),
-          ...(dashboardBasePath ? { DASHBOARD_BASE_PATH: dashboardBasePath } : {}),
-          DASHBOARD_ARTIFACT_SLUG: slug,
-          PORT: String(port),
-          NODE_ENV: 'production',
-        },
+        env,
         stdio: ['ignore', 'pipe', 'pipe'],
       })
 
@@ -455,6 +479,7 @@ class DashboardManager {
         console.log(`[DashboardManager] Dashboard ${slug} exited (code=${code}, signal=${signal})`)
         info.status = 'stopped'
         info.process = null
+        this.stopRebuild(info)
 
         if (code !== 0 && signal !== 'SIGTERM') {
           this.handleCrash(slug)
@@ -488,6 +513,7 @@ class DashboardManager {
         info.status = 'running'
         console.log(`[DashboardManager] Dashboard ${slug} is now running on port ${port}`)
         this.publishStatus(slug, 'running')
+        if (rebuildDist) this.rebuildInBackground(slug, info, env)
       } else if (info.status === 'starting') {
         // Timed out waiting for port — process may be slow or broken
         console.error(`[DashboardManager] Dashboard ${slug} did not become ready in time`)
@@ -554,25 +580,90 @@ class DashboardManager {
 
   /**
    * True when this dashboard uses the stock template start script
-   * (`build && serve`) verbatim AND its build output is at least as new as
-   * every source file — in which case `bun run serve.js` is equivalent to
-   * `bun run start` minus the rebuild. Any doubt (custom start script, missing
-   * dist, unreadable tree, oversized tree) returns false and the full start
-   * script runs.
+   * (`build && serve`) verbatim and has build output, so `bun run serve.js`
+   * can serve it. A custom start script, no dist/ or an unreadable dist/
+   * returns false and the full start script runs.
    */
-  private canSkipTemplateBuild(dir: string): boolean {
+  private hasBuiltTemplateDist(dir: string): boolean {
     try {
       const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf-8'))
       if (!TEMPLATE_BUILD_AND_SERVE_STARTS.has(pkg?.scripts?.start)) return false
       if (!fs.existsSync(path.join(dir, 'serve.js'))) return false
       const distStamp = newestMtimeMs(path.join(dir, 'dist'), new Set())
-      if (distStamp === null || distStamp === 0) return false
-      const sourceStamp = newestMtimeMs(dir)
-      if (sourceStamp === null) return false
-      return sourceStamp <= distStamp
+      return distStamp !== null && distStamp !== 0
     } catch {
       return false
     }
+  }
+
+  /** dist/ is at least as new as every source file; a tree too big to walk counts as stale. */
+  private distIsFresh(dir: string): boolean {
+    const distStamp = newestMtimeMs(path.join(dir, 'dist'), new Set())
+    const sourceStamp = newestMtimeMs(dir)
+    return distStamp !== null && sourceStamp !== null && sourceStamp <= distStamp
+  }
+
+  private buildsWithTemplateVite(dir: string): boolean {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf-8'))
+      return pkg?.scripts?.build === TEMPLATE_VITE_BUILD
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Builds a dashboard's page again beside the dist/ its server keeps serving,
+   * then swaps the new build in. serve.js reads dist/ on every request, so the
+   * page stays up for the whole build; a failed build leaves the old page up.
+   */
+  private rebuildInBackground(slug: string, info: DashboardInfo, env: NodeJS.ProcessEnv): void {
+    const dir = path.join(ARTIFACTS_DIR, slug)
+    const dist = path.join(dir, 'dist')
+    const next = path.join(dir, NEXT_DIST_DIR)
+    const previous = path.join(dir, PREVIOUS_DIST_DIR)
+    const current = () => this.dashboards.get(slug) === info && info.status === 'running'
+    void (async () => {
+      await this.runBunInstallIfNeeded(dir, info.logStream ?? undefined, false, () => {})
+      if (!current()) return
+      const build = spawn('bun', ['run', 'build', '--outDir', NEXT_DIST_DIR, '--emptyOutDir'], {
+        cwd: dir,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      info.rebuild = build
+      if (info.logStream) {
+        build.stdout?.pipe(info.logStream, { end: false })
+        build.stderr?.pipe(info.logStream, { end: false })
+      }
+      const code = await new Promise<number | null>((resolve) => {
+        build.on('error', () => resolve(null))
+        build.on('close', (exitCode) => resolve(exitCode))
+      })
+      const stopped = info.rebuild !== build
+      info.rebuild = null
+      if (stopped || code !== 0) {
+        await fs.promises.rm(next, { recursive: true, force: true })
+        if (!stopped) info.logStream?.write(`[DashboardManager] background rebuild failed (code ${code}), still serving the previous dist\n`)
+        return
+      }
+      // A directory cannot be renamed over a non-empty one, so dist/ is
+      // missing only between these two renames.
+      await fs.promises.rm(previous, { recursive: true, force: true })
+      await fs.promises.rename(dist, previous)
+      await fs.promises.rename(next, dist)
+      await fs.promises.rm(previous, { recursive: true, force: true })
+      info.logStream?.write('[DashboardManager] background rebuild done, serving the new dist\n')
+    })().catch((error) => {
+      console.error(`[DashboardManager] Background rebuild of ${slug} failed:`, error)
+    })
+  }
+
+  private stopRebuild(info: DashboardInfo | undefined): void {
+    const build = info?.rebuild
+    if (!build) return
+    info.rebuild = null
+    build.kill('SIGTERM')
   }
 
   private servesTemplateServeJs(dir: string): boolean {
@@ -658,6 +749,12 @@ class DashboardManager {
     }
   }
 
+  private cancelRestart(info: DashboardInfo | undefined): void {
+    if (!info?.restartTimer) return
+    clearTimeout(info.restartTimer)
+    info.restartTimer = null
+  }
+
   private handleCrash(slug: string): void {
     const info = this.dashboards.get(slug)
     if (!info) return
@@ -681,7 +778,8 @@ class DashboardManager {
 
     // Delay restart slightly. Deps can't have changed across a crash — skip
     // the forced install.
-    setTimeout(() => {
+    info.restartTimer = setTimeout(() => {
+      info.restartTimer = null
       this.startDashboard(slug, { forceInstall: false }).catch((err) => {
         console.error(`[DashboardManager] Failed to restart dashboard ${slug}:`, err)
       })
@@ -754,6 +852,8 @@ class DashboardManager {
   async stopDashboard(slug: string): Promise<boolean> {
     const info = this.dashboards.get(slug)
     if (!info) return false
+    this.cancelRestart(info)
+    this.stopRebuild(info)
 
     if (info.process) {
       info.process.kill('SIGTERM')
@@ -937,6 +1037,7 @@ console.log(\`Dashboard server running on http://localhost:\${port}\`);
 
   async stopAll(): Promise<void> {
     for (const info of this.dashboards.values()) {
+      this.cancelRestart(info)
       if (info.process) {
         info.process.kill('SIGTERM')
       }

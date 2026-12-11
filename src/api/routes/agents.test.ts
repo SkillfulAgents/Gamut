@@ -20,6 +20,7 @@ import { getRequestListener } from '@hono/node-server'
 import { createServer, request as httpRequest, type ClientRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { runInNewContext } from 'node:vm'
+import { DASHBOARD_KEEP_ALIVE_INTERVAL_MS } from '@shared/lib/dashboard-keep-alive'
 import { Readable, Writable } from 'node:stream'
 import { createHash } from 'node:crypto'
 import { WorkspaceFileError } from '@shared/lib/agent-actor'
@@ -241,7 +242,7 @@ const mockClientWarmSession = vi.fn()
 // The container's view of a session, which an uncertain send asks for. Unknown unless a test says.
 const mockClientGetSession = vi.fn(async (..._args: unknown[]): Promise<unknown> => null)
 const mockGetCachedInfo = vi.fn(() => ({ status: 'running', port: 8080 }))
-const mockRestartContainer = vi.fn()
+const mockSyncDrives = vi.fn(async (..._args: unknown[]) => {})
 // The actor reaches the client through getClient after start(), so the
 // create-session fake lives here rather than on ensureRunning's resolved value.
 const mockClientCreateSession = vi.fn()
@@ -266,7 +267,7 @@ vi.mock('@shared/lib/container/container-host', async () => {
     }),
     ensureRunning: (...args: unknown[]) => mockEnsureRunning(...args),
     getCachedInfo: () => mockGetCachedInfo(),
-    restartContainer: (...args: unknown[]) => mockRestartContainer(...args),
+    syncDrives: (...args: unknown[]) => mockSyncDrives(...args),
     removeClient: vi.fn(),
     clearClients: vi.fn(),
     keepAlive: (...args: unknown[]) => mockKeepAlive(...args),
@@ -503,9 +504,12 @@ vi.mock('@shared/lib/services/agent-service', () => ({
 // ResolveAgent() resolves the :id param through the agent catalog. Delegate to
 // the existing agentExists mock so the legacy 404-on-missing behavior is
 // preserved: returns the slug verbatim when it "exists", else null.
+// The agents a drive change reaches: the ones a test names here.
+const holdingDrives = vi.hoisted(() => new Set<string>())
 vi.mock('@shared/lib/agent-actor/agent-catalog', () => ({
   agents: {
     require: async (slug: string) => agentRegistry.get(slug),
+    list: async () => [...holdingDrives].map((slug) => agentRegistry.get(slug)),
     resolve: async (slug: string) => ((await mockAgentExists(slug)) ? slug : null),
   },
   identityFromInstructions: () => ({}),
@@ -559,7 +563,9 @@ vi.mock('@shared/lib/services/mount-service', () => ({
   getMountsWithHealth: vi.fn(async () => []),
   addMount: vi.fn(),
   attachMount: vi.fn(async () => ({ id: 'm1', volumeId: 'v1', volumeName: 'code' })),
+  canRemoveMount: vi.fn(async () => true),
   removeMount: vi.fn(async () => true),
+  getMounts: vi.fn(async () => [{ id: 'm1', volumeId: 'v1' }]),
   setMountReadOnly: vi.fn(async () => true),
   volumeSummary: () => ({ type: 'local', name: 'code' }),
   resolveMountPath: vi.fn(async () => null),
@@ -947,7 +953,7 @@ import type { ApiAgent } from '@shared/lib/types/api'
 import { getAgent, getAgentRecord, getAgentWithListing, getAgentWithStatus, listAgentsToList, listAgentsWithStatus, updateAgentAvatar } from '@shared/lib/services/agent-service'
 import { countMembersWithMinRole, countOtherMembers, listAgentMembers } from '@shared/lib/services/agent-members-service'
 import { loginFillAccountSchema } from '../../../agent-container/src/login-schema'
-import { attachMount, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
+import { attachMount, canRemoveMount, getMounts, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { appendMentions } from '@shared/lib/utils/mentions'
 import { appendComputerUseNote } from '@shared/lib/utils/computer-use-note'
@@ -1001,6 +1007,10 @@ import { listWebhookTriggers } from '@shared/lib/services/webhook-trigger-servic
 import { runtimeCapabilities } from '@shared/lib/facts/capabilities'
 import { osOf } from '@shared/lib/facts/facts-schema'
 import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
+import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+
+// This file watches or replaces Node's `fs`, which the native workspace calls do not go through.
+workspaceFilesGoByPath()
 
 /** Be the desktop app outside the sandbox, on this OS: copying a folder in by its path and computer use are desktop-only. */
 function asDesktopApp(): void {
@@ -1223,6 +1233,36 @@ describe('GET /:id/artifacts/:artifactSlug/view', () => {
       expect(fetchMock).toHaveBeenCalledTimes(4)
     })
     expect(dom.statusElement.textContent).toBe('Preparing dashboard for first use…')
+  })
+
+  it('pings the keep-alive while the page is visible, and not while it is hidden', async () => {
+    const res = await getReq(createApp(), '/api/agents/test-agent/artifacts/sales/view')
+    const html = await res.text()
+    const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+      .map((match) => match[1])
+      .find((body) => body.includes('/keep-alive'))
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 200 }))
+    const setIntervalMock = vi.fn((_ping: () => void, _ms: number) => 0)
+    const listeners: Array<() => void> = []
+    const document = {
+      visibilityState: 'visible',
+      addEventListener: (_type: string, listener: () => void) => listeners.push(listener),
+    }
+
+    expect(script).toBeDefined()
+    runInNewContext(script!, { document, fetch: fetchMock, setInterval: setIntervalMock })
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock).toHaveBeenCalledWith('/api/agents/test-agent/keep-alive', { method: 'POST' })
+    expect(setIntervalMock).toHaveBeenCalledWith(expect.any(Function), DASHBOARD_KEEP_ALIVE_INTERVAL_MS)
+
+    document.visibilityState = 'hidden'
+    setIntervalMock.mock.calls[0][0]()
+    expect(fetchMock).toHaveBeenCalledOnce()
+
+    document.visibilityState = 'visible'
+    listeners.forEach((listener) => listener())
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -1479,6 +1519,7 @@ describe('GET /:id/chat-integrations', () => {
       agentSlug: 'test-agent',
       provider: 'telegram',
       name: 'Alerts bot',
+      providerData: JSON.stringify({ private: true }),
       config: JSON.stringify({
         botToken: 'telegram-viewer-secret',
         chatId: 'private-chat-id',
@@ -1504,6 +1545,7 @@ describe('GET /:id/chat-integrations', () => {
 
     expect(res.status).toBe(200)
     expect(body[0]).not.toHaveProperty('config')
+    expect(body[0]).not.toHaveProperty('providerData')
     expect(body[0]).toMatchObject({
       id: 'integration-1',
       hasCredentials: true,
@@ -2934,7 +2976,7 @@ describe('ACL — POST /:id/access (invite user)', () => {
     beforeEach(() => {
       mockIsAuthMode.mockReturnValue(true)
       vi.mocked(userExists).mockResolvedValue(true)
-      vi.mocked(getUserSummaries).mockResolvedValue(new Map([['test-user-id', { id: 'test-user-id', name: 'Ada Admin', email: 'ada@acme.test', image: null }]]))
+      vi.mocked(getUserSummaries).mockResolvedValue(new Map([['test-user-id', { id: 'test-user-id', name: 'Ada Admin', email: 'ada@acme.test', image: null, avatarColor: 'tonal-blue' as const }]]))
       vi.mocked(inviteDirectoryPerson).mockResolvedValue({ userId: 'invited-dana', invited: true })
     })
     afterEach(() => mockIsAuthMode.mockReturnValue(false))
@@ -2978,10 +3020,10 @@ describe('ACL — POST /:id/access (invite user)', () => {
     })
 
     it('names the invited user for a mention chip', async () => {
-      vi.mocked(getUserSummaries).mockResolvedValue(new Map([['invited-dana', { id: 'invited-dana', name: 'Dana', email: 'dana@acme.test', image: null, invited: true }]]))
+      vi.mocked(getUserSummaries).mockResolvedValue(new Map([['invited-dana', { id: 'invited-dana', name: 'Dana', email: 'dana@acme.test', image: null, avatarColor: 'tonal-blue' as const, invited: true as const }]]))
       const res = await postJson(app, `${INVITE_URL}/invitees`, { directoryRef })
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ id: 'invited-dana', name: 'Dana', email: 'dana@acme.test', image: null, invited: true })
+      expect(await res.json()).toEqual({ id: 'invited-dana', name: 'Dana', email: 'dana@acme.test', image: null, avatarColor: 'tonal-blue' as const, invited: true as const })
     })
   })
 })
@@ -4618,6 +4660,16 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
         expect.stringContaining('myfolder/sub/test.txt'),
       )
     }
+  })
+
+  it('answers a destination the workspace refuses with that refusal, not as a server error', async () => {
+    // `uploads` planted as a link that leads out of the workspace: the write is refused before anything lands.
+    vi.mocked(writeFileAtomicStream).mockRejectedValueOnce(new WorkspaceFileError('outside-workspace'))
+    const formData = new FormData()
+    formData.append('file', new File(['hello'], 'test.txt', { type: 'text/plain' }))
+    const res = await postFormData(app, '/api/agents/test-agent/upload-file', formData)
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'Invalid path' })
   })
 
   it('writes the uploaded bytes to disk unchanged (hash-identical)', async () => {
@@ -7701,7 +7753,7 @@ describe('user message SSE broadcast — POST /:id/sessions/:sessionId/messages'
     expect(mockLiveSessions.emit).toHaveBeenCalledWith('test-agent', 'sess-1', {
       type: 'user_message',
       content: 'hello everyone',
-      sender: { id: 'test-user-id', name: 'Test User', image: null },
+      sender: { id: 'test-user-id', name: 'Test User', image: null, avatarColor: 'tonal-grey' },
       uuid: expect.any(String),
       queued: false,
     })
@@ -7774,7 +7826,7 @@ describe('mentions — POST /:id/sessions/:sessionId/messages and POST /:id/sess
   let app: ReturnType<typeof createApp>
   const URL = '/api/agents/test-agent/sessions/sess-1/messages'
   const mike = { kind: 'user' as const, id: 'mike-id', name: 'Mike Smith', email: 'mike@acme.com' }
-  const member = (id: string, name: string) => ({ id, name, email: `${id}@acme.com`, image: null, role: 'user' as const })
+  const member = (id: string, name: string) => ({ id, name, email: `${id}@acme.com`, image: null, avatarColor: 'tonal-blue' as const, role: 'user' as const })
   let triggerSessionMention: ReturnType<typeof vi.spyOn>
 
   beforeEach(() => {
@@ -8005,7 +8057,7 @@ describe('typing indicator — POST /:id/sessions/:sessionId/typing', () => {
 
     expect(mockLiveSessions.emit).toHaveBeenCalledWith('test-agent', 'sess-1', {
       type: 'user_typing',
-      sender: { id: 'test-user-id', name: 'Test User', image: null },
+      sender: { id: 'test-user-id', name: 'Test User', image: null, avatarColor: 'tonal-grey' },
     })
   })
 
@@ -12802,30 +12854,48 @@ describe('files in the agent\'s drives, by mount path', () => {
 
 describe('drive changes on a running agent', () => {
   const changes = [
-    ['attach', (app: Hono, slug: string, restart?: boolean) => postJson(app, `/api/agents/${slug}/mounts`, { volumeId: 'v1', ...(restart ? { restart } : {}) })],
+    ['attach', (app: Hono, slug: string) => postJson(app, `/api/agents/${slug}/mounts`, { volumeId: 'v1' })],
     ['read-only toggle', (app: Hono, slug: string) => patchJson(app, `/api/agents/${slug}/mounts/m1`, { readOnly: true })],
-    ['remove', (app: Hono, slug: string, restart?: boolean) => deleteReq(app, `/api/agents/${slug}/mounts/m1${restart ? '?restart=true' : ''}`)],
+    ['remove', (app: Hono, slug: string) => deleteReq(app, `/api/agents/${slug}/mounts/m1`)],
   ] as const
 
-  beforeEach(() => mockGetCachedInfo.mockReturnValue({ status: 'running', port: 8080 }))
-
-  it.each(changes)('%s marks a running agent stale', async (name, change) => {
-    const slug = `drives-running-${name}`
-    expect((await change(createApp(), slug)).ok).toBe(true)
-    expect((await agentRegistry.get(slug).live()).container.stale).toBe(true)
+  beforeEach(() => {
+    mockGetCachedInfo.mockReturnValue({ status: 'running', port: 8080 })
+    mockSyncDrives.mockClear()
+    holdingDrives.clear()
   })
 
-  it.each(changes)('%s leaves a stopped agent unmarked', async (name, change) => {
-    mockGetCachedInfo.mockReturnValue({ status: 'stopped', port: 0 })
-    const slug = `drives-stopped-${name}`
+  it.each(changes)('%s brings the agent its drives, with no restart', async (name, change) => {
+    const slug = `drives-running-${name}`
+    holdingDrives.add(slug)
     expect((await change(createApp(), slug)).ok).toBe(true)
+    expect(mockSyncDrives).toHaveBeenCalled()
+    expect(mockSyncDrives.mock.calls.every(([agent]) => agent === slug)).toBe(true)
     expect((await agentRegistry.get(slug).live()).container.stale).toBe(false)
   })
 
-  it('restarts instead of marking when the change asks for a restart', async () => {
-    expect((await changes[0][1](createApp(), 'drives-restart', true)).ok).toBe(true)
-    expect(mockRestartContainer).toHaveBeenCalledOnce()
+  it('takes an older client\'s restart flag and asks for no restart', async () => {
+    expect((await postJson(createApp(), '/api/agents/drives-restart/mounts', { volumeId: 'v1', restart: true })).ok).toBe(true)
+    expect(mockSyncDrives).toHaveBeenCalledOnce()
     expect((await agentRegistry.get('drives-restart').live()).container.stale).toBe(false)
+  })
+
+  it('lets a running agent upload and unmount a drive before removing it, asking no other agent', async () => {
+    holdingDrives.add('drives-release').add('drives-bystander')
+    vi.mocked(getMounts).mockClear()
+    expect((await changes[2][1](createApp(), 'drives-release')).ok).toBe(true)
+    expect(getMounts).not.toHaveBeenCalled()
+    expect(mockSyncDrives.mock.calls).toEqual([['drives-release', { release: ['m1'] }], ['drives-release', { restore: ['m1'] }]])
+    const removal = vi.mocked(removeMount).mock.invocationCallOrder.at(-1)!
+    expect(mockSyncDrives.mock.invocationCallOrder[0]).toBeLessThan(removal)
+    expect(removal).toBeLessThan(mockSyncDrives.mock.invocationCallOrder[1])
+  })
+
+  it('gives the agent its drive back when the removal fails', async () => {
+    holdingDrives.add('drives-fail')
+    vi.mocked(removeMount).mockRejectedValueOnce(new Error('database unavailable'))
+    expect((await changes[2][1](createApp(), 'drives-fail')).ok).toBe(false)
+    expect(mockSyncDrives.mock.calls).toEqual([['drives-fail', { release: ['m1'] }], ['drives-fail', { restore: ['m1'] }]])
   })
 
   it('adds a drive read-only when asked', async () => {
@@ -12833,10 +12903,11 @@ describe('drive changes on a running agent', () => {
     expect(attachMount).toHaveBeenLastCalledWith('drives-read-only', 'v1', expect.anything(), { readOnly: true })
   })
 
-  it('answers 404 to removing a drive the agent has no own copy of, and leaves it unmarked', async () => {
-    vi.mocked(removeMount).mockResolvedValueOnce(false)
+  it('answers 404 to removing a drive the caller may not remove, and lets nothing go', async () => {
+    holdingDrives.add('drives-global')
+    vi.mocked(canRemoveMount).mockResolvedValueOnce(false)
     expect((await changes[2][1](createApp(), 'drives-global')).status).toBe(404)
-    expect((await agentRegistry.get('drives-global').live()).container.stale).toBe(false)
+    expect(mockSyncDrives).not.toHaveBeenCalled()
   })
 })
 

@@ -1,3 +1,4 @@
+import { AUTO_MODEL, savedDefaultSelection } from '@shared/lib/llm-provider/auto-model'
 import { apiFetch } from '@renderer/lib/api'
 import { HttpError } from '@renderer/lib/http-error'
 import { useUser } from '@renderer/context/user-context'
@@ -140,7 +141,9 @@ export function useModelSettings(agentSlug?: string, llmProviderId?: string | nu
     queryFn: async () => {
       const res = await apiFetch('/api/settings/models')
       if (!res.ok) throw new Error('Failed to fetch model settings')
-      return res.json()
+      const data: ModelPickerSettingsResponse = await res.json()
+      if (!data.defaultSelectionAuto) return data
+      return { ...data, defaultSelection: savedDefaultSelection(data), models: { ...data.models, agentModel: AUTO_MODEL } }
     },
     staleTime: MODEL_CATALOG_STALE_TIME,
   })

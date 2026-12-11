@@ -7,7 +7,8 @@ import { screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { HomeAgentIntegrations } from './home-agent-integrations'
 import { renderWithProviders } from '@renderer/test/test-utils'
-import type { ChatIntegration, ChatIntegrationAccess } from '@shared/lib/db/schema'
+import type { PublicChatIntegration } from '@shared/lib/chat-integrations/public'
+import type { ChatIntegrationAccess } from '@shared/lib/db/schema'
 
 // The collapsed-by-default row itself is covered in home-collapsible.test.tsx.
 // Like the real one, a closed section does not mount its content.
@@ -19,7 +20,7 @@ vi.mock('./home-collapsible', async (importOriginal) => ({
 }))
 
 // The list route enriches each row with the live transport state.
-type ListItem = ChatIntegration & { connected: boolean }
+type ListItem = PublicChatIntegration & { connected: boolean }
 
 // ── Mocks ─────────────────────────────────────────────────────────────────────
 
@@ -63,7 +64,8 @@ const INTEGRATION: ListItem = {
   agentSlug: 'test-agent',
   provider: 'telegram',
   name: 'Test Bot',
-  config: '{}',
+  hasCredentials: true,
+  settings: {},
   showToolCalls: false,
   requireApproval: false,
   sessionTimeout: null,
@@ -76,7 +78,6 @@ const INTEGRATION: ListItem = {
   createdByUserId: null,
   createdAt: NOW,
   updatedAt: NOW,
-  version: 0,
   connected: true,
 }
 
@@ -160,7 +161,7 @@ describe('HomeAgentIntegrations', () => {
   // reads the live `connected` the list carries, so "active" splits into
   // "Listening" (wire up) vs "Connecting…" (wire not up yet) instead of always
   // claiming "Listening" from persisted status alone.
-  it.each<[ChatIntegration['status'], boolean, string]>([
+  it.each<[PublicChatIntegration['status'], boolean, string]>([
     ['active', true, 'Listening'],
     ['active', false, 'Connecting…'],
     ['paused', false, 'Paused'],

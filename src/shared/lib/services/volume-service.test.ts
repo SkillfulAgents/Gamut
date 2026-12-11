@@ -68,7 +68,7 @@ describe('volume ownership', () => {
     const mount = await attachMount('agent', id, bob)
     expect((await listVolumeDefinitions(bob))[0].owners).toEqual([{ userId: null, name: 'Workspace admins', role: 'owner' }])
     await updateVolumeDefinition(id, { visibility: 'private' }, admin)
-    expect((await listVolumeDefinitions(admin))[0].owners).toEqual([{ userId: 'admin', name: 'admin', email: 'admin@example.com', image: null, role: 'owner' }])
+    expect((await listVolumeDefinitions(admin))[0].owners).toEqual([{ userId: 'admin', name: 'admin', email: 'admin@example.com', image: null, avatarColor: 'tonal-grey', role: 'owner' }])
     expect(await listVolumeDefinitions(bob)).toEqual([])
     expect(await getMountsWithHealth('agent', bob)).toEqual([{ id: mount.id, volumeName: 'Notes', restricted: true }])
   })

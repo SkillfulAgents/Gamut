@@ -2,6 +2,7 @@ import voiceTranscripts from './routes/voice-transcripts'
 import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import agents from './routes/agents'
+import agentCapabilities from './routes/agent-capabilities'
 import xAgent from './routes/x-agent'
 import xAgentChat from './routes/x-agent-chat'
 import xAgentRules from './routes/x-agent-rules'
@@ -9,6 +10,7 @@ import xAgentIntegrations from './routes/x-agent-integrations'
 import xAgentConnections from './routes/x-agent-connections'
 import xAgentMeetings from './routes/x-agent-meetings'
 import xAgentSessions from './routes/x-agent-sessions'
+import xAgentDecide from './routes/x-agent-decide'
 import webSearch from './routes/web-search'
 import volumes from './routes/volumes'
 import volumeDefinitions from './routes/volume-definitions'
@@ -28,6 +30,7 @@ import pushRouter from './routes/push'
 import platformNotifications from './routes/platform-notifications'
 import proxy from './routes/proxy'
 import mcpProxy from './routes/mcp-proxy'
+import mcpTools from './routes/mcp-tools'
 import cloudProxy, { CLOUD_PROXY_PREFIX, isCloudProxyEnabled } from './routes/cloud-proxy'
 import browser from './routes/browser'
 import skillsets from './routes/skillsets'
@@ -36,6 +39,7 @@ import remoteMcps from './routes/remote-mcps'
 import commonMcpServers from './routes/common-mcp-servers'
 import userSettingsRouter from './routes/user-settings'
 import todosRouter from './routes/todos'
+import agentSuggestionRouter from './routes/agent-suggestion'
 import profileRouter from './routes/profile'
 import homeGraph from './routes/home-graph'
 import homeCardHealth from './routes/home-card-health'
@@ -53,6 +57,7 @@ import serverFactsRouter from './routes/server-facts'
 import { getPolyfillJs } from './speech-recognition-polyfill'
 import { getLlmPolyfillJs } from './llm-polyfill'
 import adminUsersRouter from './routes/admin-users'
+import adminAgentsRouter from './routes/admin-agents'
 import teamDirectoriesRouter from './routes/team-directories'
 import auditLogRouter from './routes/audit-log'
 import connectionLogsRouter from './routes/connection-logs'
@@ -239,6 +244,7 @@ app.get('/api/llm/anthropic-sdk.js', async (c) => {
 
 // Mount route handlers
 app.route('/api/agents', agents)
+app.route('/api/agents/:id/capabilities', agentCapabilities)
 // Signed, user-bound file URLs: the token in the path is the credential, so the
 // router has no Authenticated(); it re-checks the bound user's access itself.
 app.route('/api/signed-files', signedFiles)
@@ -250,6 +256,7 @@ app.route('/api/x-agent/connections', xAgentConnections)
 app.route('/api/x-agent/meetings', xAgentMeetings)
 app.route('/api/x-agent/rules', xAgentRules)
 app.route('/api/x-agent/sessions', xAgentSessions)
+app.route('/api/x-agent/decide', xAgentDecide)
 app.route('/api/web-search', webSearch)
 app.route('/api/web-fetch', webFetch)
 app.route('/api/connected-accounts', connectedAccounts)
@@ -272,6 +279,8 @@ app.route('/api/volume-definitions', volumeDefinitions)
 app.route('/api/team-brain', teamBrain)
 app.route('/api/volume-types', volumeTypes)
 app.route('/api/agent-bootstrap', agentBootstrap)
+// Before the MCP proxy, whose catch-all would take these paths.
+app.route('/api/mcp-proxy', mcpTools)
 app.route('/api/mcp-proxy', mcpProxy)
 app.route('/api/browser', browser)
 app.route('/api/skillsets', skillsets)
@@ -280,6 +289,7 @@ app.route('/api/remote-mcps', remoteMcps)
 app.route('/api/common-mcp-servers', commonMcpServers)
 app.route('/api/user-settings', userSettingsRouter)
 app.route('/api/todos', todosRouter)
+app.route('/api/agent-suggestion', agentSuggestionRouter)
 app.route('/api/profile', profileRouter)
 app.route('/api/home-graph', homeGraph)
 app.route('/api/home-card-health', homeCardHealth)
@@ -289,6 +299,7 @@ app.route('/api/runtime-status', runtimeStatusRouter)
 app.route('/api/webhook-relay', webhookRelayRouter)
 app.route('/api/firewall', firewallRouter)
 app.route('/api/admin/users', adminUsersRouter)
+app.route('/api/admin/agents', adminAgentsRouter)
 app.route('/api/team-directories', teamDirectoriesRouter)
 app.route('/api/audit-log', auditLogRouter)
 app.route('/api/connection-logs', connectionLogsRouter)

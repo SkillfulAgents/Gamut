@@ -110,7 +110,7 @@ Call this before setup_trigger to discover what triggers are available for a giv
 
 export const listTriggersTool = tool(
   'list_triggers',
-  `List all active webhook triggers and custom webhook endpoints for this agent. Returns trigger IDs, types, connected accounts / public URLs, and prompts. Use update_trigger with a returned ID to edit its prompt without losing firing history.`,
+  `List all active webhook triggers and custom webhook endpoints for this agent. Returns trigger IDs, types, connected accounts / public URLs, fire counts, and full prompts. Use update_trigger with a returned ID to edit its prompt without losing firing history.`,
   {},
   async () => {
     console.log('[list_triggers] Fetching active triggers')

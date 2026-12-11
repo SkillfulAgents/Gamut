@@ -57,11 +57,35 @@ describe('buildSettingsAuditDetails', () => {
     expect(details?.sections).toEqual(['Model Provider', 'Web Search'])
   })
 
+  it('records a Firecrawl key change under Web Search and redacts the key', () => {
+    const updated = baseSettings()
+    updated.apiKeys = { firecrawlApiKey: 'test-key' }
+    expect(buildSettingsAuditDetails(baseSettings(), updated)).toEqual({
+      sections: ['Web Search'], changes: { 'apiKeys.firecrawlApiKey': 'set' },
+    })
+  })
+
   it('records a You.com key change under Web Search and redacts the key', () => {
     const updated = baseSettings()
     updated.apiKeys = { ydcApiKey: 'test-key' }
     expect(buildSettingsAuditDetails(baseSettings(), updated)).toEqual({
       sections: ['Web Search'], changes: { 'apiKeys.ydcApiKey': 'set' },
+    })
+  })
+
+  it('records a Tavily key change under Web Search and redacts the key', () => {
+    const updated = baseSettings()
+    updated.apiKeys = { tavilyApiKey: 'test-key' }
+    expect(buildSettingsAuditDetails(baseSettings(), updated)).toEqual({
+      sections: ['Web Search'], changes: { 'apiKeys.tavilyApiKey': 'set' },
+    })
+  })
+
+  it('records a Keenable key change under Web Search and redacts the key', () => {
+    const updated = baseSettings()
+    updated.apiKeys = { keenableApiKey: 'test-key' }
+    expect(buildSettingsAuditDetails(baseSettings(), updated)).toEqual({
+      sections: ['Web Search'], changes: { 'apiKeys.keenableApiKey': 'set' },
     })
   })
 
@@ -131,5 +155,24 @@ describe('buildSettingsAuditDetails', () => {
     updated.platformAuth = { token: 't' } as never
 
     expect(buildSettingsAuditDetails(current, updated)).toBeUndefined()
+  })
+
+  it('tells the OpenAI decision key from the OpenAI voice key', () => {
+    const withKeys = (apiKeys: object) => ({ ...baseSettings(), apiKeys: { ...baseSettings().apiKeys, ...apiKeys } })
+
+    expect(buildSettingsAuditDetails(baseSettings(), withKeys({ openaiDecisionApiKey: 'k' }))?.sections).toEqual(['Decision Model'])
+    expect(buildSettingsAuditDetails(baseSettings(), withKeys({ openaiApiKey: 'k' }))?.sections).toEqual(['Voice'])
+  })
+
+  it('records a decision provider switch under Decision Model', () => {
+    const current = baseSettings()
+    current.decision = { provider: 'platform' }
+    const updated = baseSettings()
+    updated.decision = { provider: 'openai' }
+
+    const details = buildSettingsAuditDetails(current, updated)
+
+    expect(details?.sections).toEqual(['Decision Model'])
+    expect(details?.changes['decision.provider']).toEqual({ from: 'platform', to: 'openai' })
   })
 })

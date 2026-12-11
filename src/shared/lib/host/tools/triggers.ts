@@ -175,7 +175,7 @@ export async function listTriggers({ agentSlug }: HostToolRequest): Promise<Host
           const source = t.kind === 'custom'
             ? `URL: ${extractEndpointUrl(t.triggerConfig) ?? '(unknown)'}`
             : `Account: ${t.connectedAccountId}`
-          return `- **${t.name || t.triggerType}** (ID: ${t.id})\n  Type: ${t.triggerType}${t.kind === 'custom' ? ' (custom endpoint)' : ''}\n  ${source}\n  Fires: ${t.fireCount} time(s)\n  Prompt: ${t.prompt.substring(0, 80)}${t.prompt.length > 80 ? '...' : ''}`
+          return `- **${t.name || t.triggerType}** (ID: ${t.id})\n  Type: ${t.triggerType}${t.kind === 'custom' ? ' (custom endpoint)' : ''}\n  ${source}\n  Fires: ${t.fireCount} time(s)\n  Prompt: ${t.prompt}`
         })
         .join('\n\n')}`,
     )

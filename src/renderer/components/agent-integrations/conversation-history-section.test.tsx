@@ -3,7 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { ConversationHistorySection } from './conversation-history-section'
 import { makeChatIntegration, makeSession, makeAccess } from './test-factories'
-import type { AgentIntegrationSession, ChatIntegrationAccess } from '@shared/lib/db/schema'
+import type { ChatIntegrationAccess } from '@shared/lib/db/schema'
+import type { PublicIntegrationSession as AgentIntegrationSession } from '@shared/lib/agent-integrations/public'
 
 vi.mock('@renderer/components/messages/session-thread', () => ({
   SessionThread: (p: any) => <div data-testid="session-thread">{p.sessionId}</div>,
@@ -85,6 +86,17 @@ describe('ConversationHistorySection (inbox)', () => {
     expect(screen.queryByRole('button', { name: 'Block' })).not.toBeInTheDocument()
   })
 
+  it('opens Teams sessions without showing historical approval requests to the owner', () => {
+    const externalChatId = 'teams:channel:MTkudGVhbXM'
+    h.access = [makeAccess({ externalChatId, chatType: 'group', status: 'pending', firstUserName: 'Maya Chen' })]
+    const session = makeSession({ externalChatId, sessionId: 'teams-session', displayName: 'Release validation' })
+    render(<ConversationHistorySection {...base} integration={makeChatIntegration({ provider: 'teams' })} providerName="Teams" sessions={[session]} routeSessionId={null} />)
+    fireEvent.click(screen.getByText('Release validation'))
+    expect(base.onSelectWindow).toHaveBeenCalledWith('teams-session')
+    expect(screen.queryByText('Blocked')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+  })
+
   it('opens a pending chat to its request when the row body is clicked', () => {
     h.access = [makeAccess({ externalChatId: 'chat-p', status: 'pending', title: 'Dana', firstMessagePreview: 'hello?' })]
     render(<ConversationHistorySection {...base} sessions={[]} routeSessionId={null} />)
@@ -152,6 +164,16 @@ describe('ConversationHistorySection (inbox)', () => {
     h.access = [makeAccess({ externalChatId: 'chat-a', status: 'allowed', title: 'Auto Amy', approvalSource: 'auto_first_contact' })]
     render(<ConversationHistorySection {...base} sessions={[]} routeSessionId={null} />)
     expect(screen.getByText('Auto-allowed')).toBeInTheDocument()
+  })
+
+  it('marks a working chat with the working dots and a chat needing input with the awaiting dot', () => {
+    const working = { ...s('w', 3000, false, 'Working one'), isActive: true }
+    const awaiting = { ...s('n', 2000, false, 'Needs input'), isActive: true, isAwaitingInput: true }
+    const idle = s('i', 1000, false, 'Idle one')
+    render(<ConversationHistorySection {...base} sessions={[working, awaiting, idle]} routeSessionId={null} />)
+    expect(screen.getByTestId('chat-row-chat-w')).toContainElement(screen.getByRole('img', { name: 'working' }))
+    expect(screen.getByTestId('chat-row-chat-n')).toContainElement(screen.getByRole('img', { name: 'needs input' }))
+    expect(screen.queryByTestId('chat-row-activity-chat-i')).not.toBeInTheDocument()
   })
 
   it('renders the empty state when there are no chats', () => {

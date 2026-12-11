@@ -14,6 +14,8 @@ import type {
 // ============================================================================
 
 const mockCaptureException = vi.hoisted(() => vi.fn())
+/** Every call the service makes on an agent's files, as "<op> <path>", in call order. */
+const fileCalls = vi.hoisted(() => [] as string[])
 
 vi.mock('@shared/lib/error-reporting', () => ({
   captureException: mockCaptureException,
@@ -129,7 +131,20 @@ vi.mock('@shared/lib/agent-actor', async () => {
     agents: {
       list: async () => (await listDirectories(getAgentsDir())).map((slug) => ({ slug })),
       exists: (slug: string) => directoryExists(getAgentDir(slug)),
-      require: (slug: string) => ({ slug, files: createLocalFileOps(slug, { getAgentWorkspaceDir }) }),
+      require: (slug: string) => ({
+        slug,
+        // The real file ops, with each call noted: on some hosts every one is a round trip to the agent.
+        files: new Proxy(createLocalFileOps(slug, { getAgentWorkspaceDir }), {
+          get(target, key) {
+            const value = Reflect.get(target, key, target)
+            if (typeof value !== 'function') return value
+            return (...args: unknown[]) => {
+              fileCalls.push(`${String(key)} ${String(args[0])}`)
+              return value.apply(target, args)
+            }
+          },
+        }),
+      }),
     },
   }
 })
@@ -139,6 +154,8 @@ import {
   parseSkillFrontmatter,
   urlToSkillsetId,
   getAgentSkillsWithStatus,
+  getDiscoverableSkills,
+  installSkillFromSkillset,
   refreshSkillset,
   refreshAgentSkills,
   updateSkillFromSkillset,
@@ -342,6 +359,28 @@ describe('skillset-service', () => {
     it('returns empty array when skills directory does not exist', async () => {
       const result = await getAgentSkillsWithStatus('nonexistent-agent', [])
       expect(result).toEqual([])
+    })
+
+    it('lists the skills folder with one call and reads each file of a skill once', async () => {
+      const skillFiles = { 'SKILL.md': '# Test Skill\nOriginal content', 'TEMPLATE.md': 'Template' }
+      const meta = buildMetadata({ originalContentHash: hashTestSkillPackage(skillFiles) })
+      const config = buildSkillsetConfig()
+      await createSkillDir('test-agent', 'test-skill', skillFiles['SKILL.md'], meta, { 'TEMPLATE.md': skillFiles['TEMPLATE.md'] })
+      await createSkillsetCache(config.id, buildIndex({
+        skills: [{ name: 'Test Skill', path: meta.skillPath, description: 'desc', version: '1.0.0' }],
+      }))
+      fileCalls.length = 0
+
+      const result = await getAgentSkillsWithStatus('test-agent', [config])
+
+      expect(result.map((skill) => skill.status.type)).toEqual(['up_to_date'])
+      expect([...fileCalls].sort()).toEqual([
+        'getDoc .claude/skills/test-skill/.skillset-metadata.json',
+        'getDoc .claude/skills/test-skill/SKILL.md',
+        'getDoc .claude/skills/test-skill/TEMPLATE.md',
+        'list .claude/skills',
+        'list .claude/skills/test-skill',
+      ])
     })
 
     it('returns local type for skill with no metadata', async () => {
@@ -1128,6 +1167,68 @@ Instructions here`
       // catches per-skillset so the overall call still resolves.
       await expect(refreshAgentSkills('test-agent', [config])).resolves.toBeUndefined()
       expect(mockCaptureException).toHaveBeenCalled()
+    })
+  })
+
+  describe('getDiscoverableSkills', () => {
+    it('finds the installed skills with one list call and leaves them out', async () => {
+      const config = buildSkillsetConfig()
+      await createSkillDir('test-agent', 'test-skill', '# Test Skill')
+      await createSkillsetCache(config.id, buildIndex({
+        skills: [
+          { name: 'Test Skill', path: 'skills/test-skill/SKILL.md', description: 'desc', version: '1.0.0' },
+          { name: 'Other Skill', path: 'skills/other-skill/SKILL.md', description: 'desc', version: '1.0.0' },
+        ],
+      }))
+      fileCalls.length = 0
+
+      const result = await getDiscoverableSkills('test-agent', [config])
+
+      expect(result.map((skill) => skill.name)).toEqual(['Other Skill'])
+      expect(fileCalls).toEqual(['list .claude/skills'])
+    })
+
+    it('offers every skill to an agent with no skills folder', async () => {
+      const config = buildSkillsetConfig()
+      await createSkillsetCache(config.id, buildIndex({
+        skills: [{ name: 'Test Skill', path: 'skills/test-skill/SKILL.md', description: 'desc', version: '1.0.0' }],
+      }))
+
+      const result = await getDiscoverableSkills('new-agent', [config])
+
+      expect(result.map((skill) => skill.name)).toEqual(['Test Skill'])
+    })
+  })
+
+  describe('installSkillFromSkillset', () => {
+    it('creates the skill folder once, reads the installed package once and records its hash', async () => {
+      const skillFiles = { 'SKILL.md': '# Test Skill\nOriginal content', 'TEMPLATE.md': 'Template' }
+      const config = buildSkillsetConfig()
+      await createSkillsetCache(config.id, buildIndex({
+        skills: [{ name: 'Test Skill', path: 'skills/test-skill/SKILL.md', description: 'desc', version: '1.0.0' }],
+      }), {
+        'skills/test-skill/SKILL.md': skillFiles['SKILL.md'],
+        'skills/test-skill/TEMPLATE.md': skillFiles['TEMPLATE.md'],
+      })
+      fileCalls.length = 0
+
+      await installSkillFromSkillset(
+        'test-agent',
+        { skillsetId: config.id, skillsetUrl: config.url, skillsetName: config.name },
+        'skills/test-skill/SKILL.md',
+        'Test Skill',
+        '1.0.0',
+      )
+
+      const dir = '.claude/skills/test-skill'
+      // The folder is made by the call that copies the package into it: once, and by nothing else.
+      expect(fileCalls.filter((call) => call.startsWith('mkdir ') || call.startsWith('copyHostFiles '))).toEqual([`copyHostFiles ${dir}`])
+      expect(fileCalls.filter((call) => call.startsWith('list '))).toEqual([`list ${dir}`])
+      expect(fileCalls.filter((call) => call.startsWith('getDoc ')).sort()).toEqual([`getDoc ${dir}/SKILL.md`, `getDoc ${dir}/TEMPLATE.md`])
+      expect((await readMetadata('test-agent', 'test-skill')).originalContentHash).toBe(hashTestSkillPackage(skillFiles))
+      const installedDir = path.join(testDir, 'agents', 'test-agent', 'workspace', '.claude', 'skills', 'test-skill')
+      expect(await fs.promises.readFile(path.join(installedDir, '.skillset-original.md'), 'utf-8')).toBe(skillFiles['SKILL.md'])
+      expect((await getAgentSkillsWithStatus('test-agent', [config])).map((skill) => skill.status.type)).toEqual(['up_to_date'])
     })
   })
 

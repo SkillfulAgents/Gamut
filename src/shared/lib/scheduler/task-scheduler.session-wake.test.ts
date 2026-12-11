@@ -77,14 +77,11 @@ vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
   }),
 }))
 
-const mockTriggerScheduledSessionStarted = vi.fn()
 const mockTriggerScheduledSessionResumed = vi.fn()
 
 vi.mock('@shared/lib/notifications/notification-manager', () => ({
   notificationManager: {
-    triggerScheduledSessionStarted: (...args: unknown[]) =>
-      mockTriggerScheduledSessionStarted(...args),
-    triggerScheduledSessionResumed: (...args: unknown[]) =>
+    signalAutomationRun: (...args: unknown[]) =>
       mockTriggerScheduledSessionResumed(...args),
   },
 }))
@@ -191,7 +188,6 @@ describe('TaskScheduler session wake (resume) branch', () => {
     mockSubscribeToSession.mockResolvedValue(undefined)
     mockIsSubscribed.mockReturnValue(false)
     mockCancelAwaitingInput.mockResolvedValue(undefined)
-    mockTriggerScheduledSessionStarted.mockResolvedValue(undefined)
     mockTriggerScheduledSessionResumed.mockResolvedValue(undefined)
     mockRegisterSession.mockResolvedValue(undefined)
     mockUpdateSessionMetadata.mockResolvedValue(undefined)
@@ -387,17 +383,12 @@ describe('TaskScheduler session wake (resume) branch', () => {
     expect(mockMarkTaskFailed).toHaveBeenCalledWith('regular-task-1', expect.any(String))
   })
 
-  it('triggers the resumed notification, not the started one', async () => {
+  it('signals the resumed session once, and starts no other', async () => {
     mockGetDueTasks.mockResolvedValue([createWakeTask()])
 
     await taskScheduler.triggerExecution()
 
-    expect(mockTriggerScheduledSessionResumed).toHaveBeenCalledWith(
-      'sleeping-session-1',
-      'agent-one',
-      'wake-task-1',
-      expect.anything()
-    )
-    expect(mockTriggerScheduledSessionStarted).not.toHaveBeenCalled()
+    expect(mockTriggerScheduledSessionResumed).toHaveBeenCalledTimes(1)
+    expect(mockTriggerScheduledSessionResumed).toHaveBeenCalledWith('session_scheduled', 'sleeping-session-1', 'agent-one')
   })
 })

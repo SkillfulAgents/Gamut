@@ -17,6 +17,7 @@ import type { AgentOperations } from '@shared/lib/agent-actor'
 import { getSettings } from '@shared/lib/config/settings'
 import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
+import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { runWithOptionalUser } from '@shared/lib/platform-attribution'
 import {
   getDueTasks,
@@ -337,17 +338,11 @@ class TaskScheduler implements Service {
       `[TaskScheduler] Task ${task.id} started, session: ${sessionId}`
     )
 
-    // Trigger scheduled session started notification
-    background(notificationManager.triggerScheduledSessionStarted(
-      sessionId,
-      task.agentSlug,
-      task.id,
-      task.name || undefined
-    ).catch((err) => {
-      console.error('[TaskScheduler] Failed to trigger scheduled notification:', err)
-    }), { name: 'task-scheduler.notify-session-started' })
-
-    return this.recordTaskExecution(task, sessionId)
+    notificationManager.signalAutomationRun('session_scheduled', sessionId, task.agentSlug)
+    const outcome = await this.recordTaskExecution(task, sessionId)
+    // It ran: an open view of the task and its runs reads them again.
+    globalFeed.publish({ type: 'scheduled_task_ran', taskId: task.id, agentSlug: task.agentSlug })
+    return outcome
   }
 
   /**

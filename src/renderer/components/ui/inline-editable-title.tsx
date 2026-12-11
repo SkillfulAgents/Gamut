@@ -6,6 +6,8 @@ import { cn } from '@shared/lib/utils/cn'
 
 type HeadingLevel = 'h1' | 'h2'
 
+export const titleSettleClassName = 'origin-left duration-150 ease-out animate-in fade-in zoom-in-105 motion-reduce:animate-none'
+
 interface InlineEditableTitleProps {
   value: string
   canEdit: boolean
@@ -51,6 +53,7 @@ export const InlineEditableTitle = forwardRef<InlineEditableTitleHandle, InlineE
 }: InlineEditableTitleProps, ref) {
   const [isEditing, setIsEditing] = useState(false)
   const [draft, setDraft] = useState(value)
+  const [settled, setSettled] = useState(false)
 
   useImperativeHandle(ref, () => ({
     startEditing: () => {
@@ -65,6 +68,7 @@ export const InlineEditableTitle = forwardRef<InlineEditableTitleHandle, InlineE
   const cancel = () => {
     setDraft(value)
     setIsEditing(false)
+    setSettled(true)
     onEditEnd?.()
   }
 
@@ -78,6 +82,7 @@ export const InlineEditableTitle = forwardRef<InlineEditableTitleHandle, InlineE
     try {
       await onSave(trimmed)
       setIsEditing(false)
+      setSettled(true)
       onEditEnd?.()
     } catch (error) {
       onError?.(error)
@@ -86,7 +91,7 @@ export const InlineEditableTitle = forwardRef<InlineEditableTitleHandle, InlineE
 
   if (canEdit && isEditing) {
     return (
-      <div className={cn('flex items-center gap-2 flex-1 min-w-0', editContainerClassName)}>
+      <div className={cn('flex items-center gap-2 flex-1 min-w-0 origin-left duration-150 ease-out animate-in fade-in zoom-in-95 motion-reduce:animate-none', editContainerClassName)}>
         <Input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
@@ -129,7 +134,7 @@ export const InlineEditableTitle = forwardRef<InlineEditableTitleHandle, InlineE
     return (
       <button
         type="button"
-        className={cn('truncate text-left cursor-pointer hover:opacity-80', displayClassName)}
+        className={cn('truncate text-left cursor-pointer hover:opacity-80', settled && titleSettleClassName, displayClassName)}
         onClick={() => setIsEditing(true)}
         aria-label={ariaLabel}
         data-testid={displayTestId}

@@ -32,7 +32,8 @@ import { useVolumesManager } from '@renderer/hooks/use-mounts'
 import { openableProps } from '@renderer/lib/openable'
 import { canUseHostFeatures } from '@renderer/lib/capabilities'
 import { VolumeSettingsDialog } from '@renderer/components/volumes/volume-settings-dialog'
-import { InlineEditableTitle, type InlineEditableTitleHandle } from '@renderer/components/ui/inline-editable-title'
+import { cn } from '@shared/lib/utils/cn'
+import { InlineEditableTitle, titleSettleClassName, type InlineEditableTitleHandle } from '@renderer/components/ui/inline-editable-title'
 import { useSaveVolumeDefinition } from '@renderer/hooks/use-volume-definitions'
 import { mountPathOf } from '@shared/lib/volumes/base-mountable-volume'
 import { parseVolumeName } from '@renderer/components/volumes/volume-details-schema'
@@ -155,7 +156,7 @@ export function HomeVolumes({ agentSlug, hiddenVolumeId, className }: HomeVolume
           <AlertDialogHeader>
             <AlertDialogTitle>Remove from Agent</AlertDialogTitle>
             <AlertDialogDescription>
-              Remove &quot;{removeTarget?.volumeName}&quot; from this agent? The saved drive and its files will remain available. Restart the agent to remove the drive from its filesystem.
+              Remove &quot;{removeTarget?.volumeName}&quot; from this agent? The saved drive and its files will remain available.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -199,6 +200,7 @@ interface VolumeRowProps {
 function VolumeRow({ mount, definition, agentSlug, onRemove, onSetReadOnly, isUpdatingMount, canRemove }: VolumeRowProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [isRenaming, setIsRenaming] = useState(false)
+  const [renamed, setRenamed] = useState(false)
   const titleRef = useRef<InlineEditableTitleHandle>(null)
   useLayoutEffect(() => { if (isRenaming) titleRef.current?.startEditing() }, [isRenaming])
   const navigate = useNavigate()
@@ -243,7 +245,7 @@ function VolumeRow({ mount, definition, agentSlug, onRemove, onSetReadOnly, isUp
             canEdit
             isSaving={save.isPending}
             onSave={async name => { await save.mutateAsync({ id: mount.volumeId, name: parseVolumeName(name) }) }}
-            onEditEnd={() => setIsRenaming(false)}
+            onEditEnd={() => { setIsRenaming(false); setRenamed(true) }}
             onError={error => toast.error('Failed to rename drive', { description: error instanceof Error ? error.message : 'Please try again.' })}
             displayClassName="text-xs font-medium"
             inputClassName="h-7 text-xs md:text-xs"
@@ -254,7 +256,7 @@ function VolumeRow({ mount, definition, agentSlug, onRemove, onSetReadOnly, isUp
             inputTestId="volume-row-name-input"
           />
         ) : <>
-          <span className="text-xs font-medium truncate">{mount.volumeName}</span>
+          <span className={cn('text-xs font-medium truncate', renamed && titleSettleClassName)}>{mount.volumeName}</span>
           <VolumeStatusBadge health={mount.health} attention={mount.attention} />
           {(mount.readOnly || mount.sourceReadOnly) && (
             <span className="inline-flex items-center gap-1 text-2xs px-1.5 py-0 rounded-full bg-muted text-muted-foreground">

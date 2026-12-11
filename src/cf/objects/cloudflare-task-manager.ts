@@ -120,9 +120,6 @@ const LIVE_CONNECTION_ROUTES = [
   // sign-in or hand-over the user finished or declined, and an admin's fill. The check that
   // nothing is saved to another person's account reads the watches, so it runs where they are.
   /^\/api\/agents\/[^/]+\/sessions\/[^/]+\/(fill-login|login-via|complete-login|complete-browser-input|autofill-browser-credential|fill-login-credential)$/,
-  // A platform sign-in or sign-out: it tells the relay, the notifications and the triggers that
-  // the account changed, and only the copies in this object are running.
-  /^\/api\/platform-auth\/(complete|revoke)$/,
   // An agent's proxy rule request waits in memory for its review card, so the calls that make it,
   // wait for it and cancel it must reach one copy.
   /^\/api\/x-agent\/rules(\/|$)/,

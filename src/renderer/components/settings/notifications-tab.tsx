@@ -123,7 +123,6 @@ export function NotificationsTab() {
     enabled: boolean
     sessionComplete: boolean
     sessionWaiting: boolean
-    sessionScheduled: boolean
     platformNotification: boolean
     notifyWhenUnfocused: boolean
   } | null>(null)
@@ -155,7 +154,6 @@ export function NotificationsTab() {
     enabled: true,
     sessionComplete: true,
     sessionWaiting: true,
-    sessionScheduled: true,
     platformNotification: true,
     notifyWhenUnfocused: false,
   }
@@ -251,18 +249,6 @@ export function NotificationsTab() {
                   id="notify-session-waiting"
                   checked={notificationSettings.sessionWaiting}
                   onCheckedChange={(checked) => updateNotificationSetting('sessionWaiting', checked)}
-                  disabled={isLoading || !notificationSettings.enabled}
-                />
-              }
-            />
-            <SettingRow
-              htmlFor="notify-session-scheduled"
-              name="Scheduled task starts"
-              right={
-                <Switch
-                  id="notify-session-scheduled"
-                  checked={notificationSettings.sessionScheduled}
-                  onCheckedChange={(checked) => updateNotificationSetting('sessionScheduled', checked)}
                   disabled={isLoading || !notificationSettings.enabled}
                 />
               }

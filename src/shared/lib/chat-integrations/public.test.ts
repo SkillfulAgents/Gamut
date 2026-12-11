@@ -10,6 +10,7 @@ function integration(provider: ChatIntegration['provider'], config: Record<strin
     provider,
     name: 'Bot',
     config: JSON.stringify(config),
+    providerData: JSON.stringify({ private: true }),
     showToolCalls: false,
     requireApproval: true,
     sessionTimeout: null,
@@ -36,6 +37,7 @@ describe.each([toPublicChatIntegration, toPublicAgentIntegration])('%s', (serial
     const serialized = JSON.stringify(result)
 
     expect(result).not.toHaveProperty('config')
+    expect(result).not.toHaveProperty('providerData')
     expect(result.hasCredentials).toBe(true)
     expect(result.settings).toEqual(settings)
     for (const value of Object.values(config)) {
@@ -67,4 +69,11 @@ describe.each([toPublicChatIntegration, toPublicAgentIntegration])('%s', (serial
     expect(result.hasCredentials).toBe(false)
     expect(result.settings).toEqual({})
   })
+})
+
+it('asks for a reconnect only when the manager paused a row with a reason', () => {
+  const stopped = toPublicAgentIntegration({ ...integration('telegram', { botToken: 'revoked' }), status: 'paused', errorMessage: 'Telegram rejected the bot token: Unauthorized' })
+  const byHand = toPublicAgentIntegration({ ...integration('telegram', { botToken: 'ok' }), status: 'paused', errorMessage: null })
+  expect(stopped.reconnectRequired).toBe(true)
+  expect(byHand.reconnectRequired).toBeFalsy()
 })

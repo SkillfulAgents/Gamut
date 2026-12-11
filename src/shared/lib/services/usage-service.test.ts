@@ -16,6 +16,9 @@ import {
 } from './usage-service'
 
 import { LocalFileOps } from '@shared/lib/agent-actor/local-file-ops'
+import { stopForcingWorkspaceFilesAfterEachTest, workspaceFilesGoByPathInThisTest } from '@shared/lib/workspace-confinement/testing'
+
+stopForcingWorkspaceFilesAfterEachTest()
 
 const FIXTURES_DIR = path.resolve(__dirname, '__fixtures__/usage-data')
 
@@ -558,6 +561,10 @@ describe('usage-service', () => {
     })
 
     it('warns when a discovered transcript cannot be read', async () => {
+
+      // Wraps Node's `fs` calls to watch them: by path, which is what goes through `fs`.
+
+      workspaceFilesGoByPathInThisTest()
       const dir = mkdtempSync(path.join(tmpdir(), 'usage-unreadable-'))
       const transcript = path.join(dir, 'unreadable.jsonl')
       writeFileSync(transcript, '{}\n')

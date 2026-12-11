@@ -100,6 +100,12 @@ function mockFetchResponses() {
         }),
       }
     }
+    if (url === '/api/connected-accounts') {
+      return { ok: true, json: async () => ({ accounts: [{ id: MOCK_ACCOUNT_ID, toolkitSlug: 'slack', displayName: 'Slack Account', status: 'active' }] }) }
+    }
+    if (url === `/api/connected-accounts/${MOCK_ACCOUNT_ID}` && opts?.method === 'PATCH') {
+      return { ok: true, json: async () => ({ account: { id: MOCK_ACCOUNT_ID, displayName: JSON.parse(opts.body as string).displayName } }) }
+    }
     if (url.startsWith('/api/policies/scope/')) {
       return { ok: true, json: async () => ({ policies: [] }) }
     }
@@ -260,6 +266,49 @@ describe('NewIntegrationButton — post-OAuth policy editor', () => {
     await waitFor(() => {
       expect(screen.getByText(/Successfully Connected/i)).toBeInTheDocument()
     }, { timeout: 3000 })
+  })
+
+  it('renames the new account from the success dialog through its pencil', async () => {
+    window.electronAPI = {
+      onOAuthCallback: vi.fn((cb: any) => { capturedOAuthCallback = cb; return vi.fn() }),
+      openExternal: vi.fn(),
+    } as any
+    renderWithProviders(<NewIntegrationButton />)
+    await userEvent.click(screen.getByTestId('connections-add-button'))
+    await userEvent.click(await screen.findByTestId('directory-connect-api-slack'))
+    await act(async () => {
+      await capturedOAuthCallback!({ connectionId: 'pending-conn-123', toolkit: 'slack', status: 'success' })
+    })
+
+    expect(await screen.findByRole('button', { name: 'Account name' }, { timeout: 3000 })).toHaveTextContent('Slack Account')
+    await userEvent.click(screen.getByRole('button', { name: 'Rename account' }))
+    const field = screen.getByRole('textbox', { name: 'Account name' })
+    await userEvent.clear(field)
+    await userEvent.type(field, '  Work Slack {enter}')
+
+    const renames = () => mockApiFetch.mock.calls.filter(([url, opts]) => url === `/api/connected-accounts/${MOCK_ACCOUNT_ID}` && opts?.method === 'PATCH')
+    await waitFor(() => expect(renames()).toHaveLength(1))
+    expect(JSON.parse(renames()[0][1].body)).toEqual({ displayName: 'Work Slack' })
+  })
+
+  it('cancels the name edit on Escape and keeps the dialog open', async () => {
+    window.electronAPI = {
+      onOAuthCallback: vi.fn((cb: any) => { capturedOAuthCallback = cb; return vi.fn() }),
+      openExternal: vi.fn(),
+    } as any
+    renderWithProviders(<NewIntegrationButton />)
+    await userEvent.click(screen.getByTestId('connections-add-button'))
+    await userEvent.click(await screen.findByTestId('directory-connect-api-slack'))
+    await act(async () => {
+      await capturedOAuthCallback!({ connectionId: 'pending-conn-123', toolkit: 'slack', status: 'success' })
+    })
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Rename account' }, { timeout: 3000 }))
+    await userEvent.type(screen.getByRole('textbox', { name: 'Account name' }), ' edited{Escape}')
+
+    expect(screen.queryByRole('textbox', { name: 'Account name' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Account name' })).toHaveTextContent('Slack Account')
+    expect(screen.getByText(/Successfully Connected/i)).toBeInTheDocument()
   })
 
   it('opens ScopePolicyEditor after web postMessage OAuth callback', async () => {

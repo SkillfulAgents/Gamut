@@ -18,6 +18,7 @@ import {
   proxyExecute,
   composioAuthFrom,
   resolveComposioAuth,
+  isPlatformComposioActive,
   ComposioRedactedTokenError,
 } from '@shared/lib/composio/client'
 import type { ComposioAuth, ProxyExecuteParams } from '@shared/lib/composio/client'
@@ -64,6 +65,12 @@ export class ComposioAccountProvider extends BaseAccountProvider {
     return credentials
   }
 
+  // The platform proxy scopes the listing to the acting member; a local API key
+  // lists by the one configured user id.
+  override async listsPerMember(): Promise<boolean> {
+    return isPlatformComposioActive()
+  }
+
   async listConnections(userId?: string): Promise<ProviderConnectionListItem[]> {
     const connections = await composioListConnections(undefined, userId)
     return connections
@@ -73,6 +80,7 @@ export class ComposioAccountProvider extends BaseAccountProvider {
         status: c.status,
         toolkitSlug: getToolkitSlugFromProviderSlug(c.toolkitSlug!, 'composio') ?? c.toolkitSlug!,
         createdAt: c.createdAt,
+        displayName: c.displayName,
       }))
   }
 

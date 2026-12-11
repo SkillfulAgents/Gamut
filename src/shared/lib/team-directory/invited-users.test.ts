@@ -1,4 +1,5 @@
 // @libsql-must-pass
+import { PERSON_COLORS } from '@shared/lib/person-color'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
@@ -64,6 +65,13 @@ describe('inviteDirectoryPerson', () => {
     })
   })
 
+  it('gives the invited user their color when the row is made, so it is the same before and after they join', async () => {
+    const { userId } = await inviteDirectoryPerson({ directoryId, remoteId: 'u-dana' }, 'ada')
+    const row = await handle.db.select({ color: user.avatarColor }).from(user).where(eq(user.id, userId)).get()
+    // The first color nobody holds yet (person-color-assignment.ts).
+    expect(row?.color).toBe(PERSON_COLORS[0])
+  })
+
   it('reuses the invited user, and an account that already has the email', async () => {
     const first = await inviteDirectoryPerson({ directoryId, remoteId: 'u-dana' }, 'ada')
     expect(await inviteDirectoryPerson({ directoryId, remoteId: 'u-dana' }, 'ada')).toEqual(first)
@@ -120,7 +128,7 @@ describe('invited users are not members yet', () => {
   it('are offered as accounts not on Gamut, once', async () => {
     await inviteDirectoryPerson({ directoryId, remoteId: 'u-dana' }, 'ada')
     expect(await searchInviteCandidates('dana', [])).toEqual([
-      { kind: 'user', id: expect.any(String), name: 'Dana Whitfield', email: 'dana@acme.test', image: 'https://avatars.test/dana.png', notOnGamut: true },
+      { kind: 'user', id: expect.any(String), name: 'Dana Whitfield', email: 'dana@acme.test', image: 'https://avatars.test/dana.png', avatarColor: PERSON_COLORS[0], notOnGamut: true },
     ])
   })
 

@@ -1,7 +1,6 @@
 /**
- * Who sent the user messages in a response, joined on from `message_author`
- * in one statement: an integration's card (`integration`) and, when asked for,
- * the person's profile (`sender`) or the calling agent (`agentSender`).
+ * Message authors and integration cards, including receipts for outbound sends.
+ * Older receipts can also use the session's integration mapping.
  *
  * The statement binds a fixed number of parameters however many messages the
  * response holds. The ids travel as one JSON array read with `json_each`, not
@@ -16,8 +15,11 @@ import { agents, messageAuthor, user } from '@shared/lib/db/schema'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
 import { integrationMessageDisplaySchema, type IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
 import { toUserProfile, userProfileFields } from '@shared/lib/services/user-profile-service'
-import type { TransformedItem } from '@shared/lib/utils/message-transform'
 import type { TranscriptSender } from '@shared/lib/services/x-agent-transcript-view'
+import type { TransformedItem } from '@shared/lib/utils/message-transform'
+import type { ApiOutboundChatMessage } from '@shared/lib/types/api'
+import { getSessionWithIntegration } from './agent-integration-session-service'
+import { captureException } from '@shared/lib/error-reporting'
 
 function parseDisplay(json: string | null): IntegrationMessageDisplay | null {
   if (!json) return null
@@ -78,24 +80,47 @@ export async function annotateMessageAuthors(
   items: readonly (TransformedItem | null | undefined)[],
   options: AnnotateMessageAuthorsOptions,
 ): Promise<void> {
-  const users = items.filter((item): item is UserItem => !!item && item.type === 'user')
-  if (users.length === 0) return
+  const authored = items.filter((item): item is UserItem | ApiOutboundChatMessage =>
+    item?.type === 'user' || item?.type === 'outbound_chat_message')
+  if (authored.length === 0) return
 
-  const rows = await messageAuthorsQuery(agentSlug, sessionId, options.scope === 'session' ? null : users.map(item => item.id)).all()
+  const rows = await messageAuthorsQuery(agentSlug, sessionId, options.scope === 'session' ? null : authored.map(item => item.id)).all()
 
   const byId = new Map(rows.map(row => [row.id, row]))
-  for (const item of users) {
+  const olderReceipts: ApiOutboundChatMessage[] = []
+  for (const item of authored) {
     const row = byId.get(item.id)
+    if (item.type === 'outbound_chat_message') {
+      const display = parseDisplay(row?.display ?? null)
+      if (display?.direction === 'sent') item.integration = display
+      else if (!row && !item.forked) olderReceipts.push(item)
+      continue
+    }
     if (!row) continue
     if (row.integrationId !== null) {
       const display = parseDisplay(row.display)
-      if (display) item.integration = display
+      if (display && display.direction !== 'sent') item.integration = display
     } else if (options.senders && row.authorAgentSlug) {
       const avatar = row.agent && agentAvatarSchema.safeParse({ color: row.agent.color, shape: row.agent.shape }).data
       item.agentSender = { slug: row.authorAgentSlug, name: row.agent?.name ?? row.authorAgentSlug, avatar: avatar ?? null }
     } else if (options.senders && row.profile) {
       item.sender = toUserProfile(row.profile)
     }
+  }
+
+  // Old receipts only named the chat in the host's session mapping. Resolve it
+  // once for the page, including archived chats. A fork can contain another chat's history.
+  if (!olderReceipts.length) return
+  try {
+    const mapping = await getSessionWithIntegration(agentSlug, sessionId)
+    if (!mapping) return
+    const { sentMessageDisplay } = await import('@shared/lib/agent-integrations/sent-message-display')
+    const display = integrationMessageDisplaySchema.parse(await sentMessageDisplay(mapping.integration, {
+      externalId: mapping.session.externalChatId, title: mapping.session.displayName,
+    }))
+    for (const receipt of olderReceipts) receipt.integration = display
+  } catch (error) {
+    captureException(error, { tags: { component: 'agent-integration', operation: 'resolve-outbound-display' }, level: 'warning' })
   }
 }
 

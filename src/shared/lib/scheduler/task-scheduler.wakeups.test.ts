@@ -44,7 +44,7 @@ vi.mock('@shared/lib/config/settings', () => ({
 }))
 vi.mock('@shared/lib/services/agent-preferences-service', () => ({ readAgentPreferences: vi.fn(async () => ({})) }))
 vi.mock('@shared/lib/notifications/notification-manager', () => ({
-  notificationManager: { triggerScheduledSessionStarted: vi.fn(async () => {}), triggerScheduledSessionResumed: vi.fn(async () => {}) },
+  notificationManager: { signalAutomationRun: vi.fn() },
 }))
 const mockRegisterSession = vi.fn()
 vi.mock('@shared/lib/services/session-service', () => ({

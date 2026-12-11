@@ -1,4 +1,4 @@
-import { UserAvatar } from '@renderer/components/ui/user-avatar'
+import { TypingAnnouncement, TypingBubble } from './typing-bubble'
 
 import { useMessages, useDeleteMessage, useDeleteToolCall, useCancelQueuedMessage, TranscriptNotFoundError } from '@renderer/hooks/use-messages'
 import { useIsVoiceReading } from '@renderer/hooks/use-read-aloud'
@@ -23,9 +23,10 @@ import { CompactBoundaryItem } from './compact-boundary-item'
 import { MemoryRecallItem } from './memory-recall-item'
 import { MonitorEventItem } from './monitor-event-item'
 import { InformationalItem } from './informational-item'
+import { OutboundChatMessage } from './outbound-chat-message'
 import { ForkBoundaryItem, forkBoundaryIndex } from './fork-boundary'
 import { MessageErrorBoundary } from './message-error-boundary'
-import { ArrowDown, ChevronRight, FileX2, Loader2, WifiOff } from 'lucide-react'
+import { ChevronRight, FileX2, Loader2, WifiOff } from 'lucide-react'
 import { FileDeliveryRow } from '@renderer/components/ui/file-delivery-row'
 import { AttachedImages } from './attached-images'
 import { isPreviewableImage } from '@renderer/lib/file-types'
@@ -53,6 +54,8 @@ import type { ApiMessage, ApiCompactBoundary, ApiMemoryRecall, ApiInformational,
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { parseSenderPrefix } from '@shared/lib/utils/sender-prefix'
 import { useMessageListScroll } from './use-message-list-scroll'
+import { ScrollToBottomButton } from './scroll-to-bottom-button'
+import { HtmlFormTargetProvider } from './html-block'
 import {
   collectEmbeddedImageAliases,
   reuseEqualEmbeddedImageAliases,
@@ -156,6 +159,11 @@ function foldsIntoWork(item: { type: string }): boolean {
   return item.type === 'user' && !!classifyUserMessage(item as ApiMessage).foldsIntoWork
 }
 
+/** The transcript entry is this send, or a turn the runtime merged it into. */
+function carriesSend(item: { id: string; mergedSendUuids?: string[] }, uuid: string): boolean {
+  return item.id === uuid || !!item.mergedSendUuids?.includes(uuid)
+}
+
 /** A transcript entry carries `sent` (trimmed) as typed, or behind the sender prefix a shared agent receives. */
 function isSentText(transcriptText: string | undefined, sent: string): boolean {
   const text = transcriptText?.trim() ?? ''
@@ -192,7 +200,10 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // the message up, so cancelling is no longer possible; the ghost will
   // materialize on the next refetch.
   const [pickedUpIds, setPickedUpIds] = useState<Set<string>>(new Set())
-  const { user } = useUser()
+  const { user, canUseAgent } = useUser()
+  // A preview's form sends as the person: not from a viewer's chat, a read-only mirror, or while a request card waits.
+  const canSend = !readOnly && canUseAgent(agentSlug) && pendingRequestCount === 0
+  const formTarget = useMemo(() => (canSend ? { sessionId, agentSlug } : null), [canSend, sessionId, agentSlug])
   // Imperative draft access for returning a never-ran message's text to the
   // composer (must not re-render this list on every composer keystroke).
   const draftsStore = useDraftsStore()
@@ -256,13 +267,16 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     error: streamError,
     apiErrorCode,
     errorPresentation,
-    typingUser,
+    typingUsers,
     peerUserMessages,
     discardedCommandUuids,
     workflows,
     thinkingBlocks,
   } = useMessageStream(sessionId, agentSlug)
   const isOnline = useIsOnline()
+  // The server sends user_typing to its sender too: leave the reader out here,
+  // once, so their own typing neither shows nor hides anyone else's.
+  const otherTypingUsers = useMemo(() => typingUsers.filter((typist) => typist.id !== user?.id), [typingUsers, user?.id])
 
   // Auto-open the drawer to a workflow the moment it launches (once per run, only while
   // still active). On reload there's no workflow_started replay, so completed runs won't
@@ -315,7 +329,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       )
     }
     for (const pending of pendingUserMessages ?? []) {
-      let match = pending.uuid ? messages.find((m) => m.id === pending.uuid) : undefined
+      let match = pending.uuid ? messages.find((m) => carriesSend(m, pending.uuid!)) : undefined
       // Text fallback only where the uuid can't work: queued messages (CLI
       // re-ids them) and sends still awaiting their POST response.
       if (!match && (pending.queued || !pending.uuid)) {
@@ -343,7 +357,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
         removePeerUserMessage(sessionId, peer.uuid)
         continue
       }
-      let match = messages.find((m) => m.id === peer.uuid)
+      let match = messages.find((m) => carriesSend(m, peer.uuid))
       if (!match && peer.queued) {
         match = findTextMatch(peer.content, peer.receivedAt - 5000)
         if (match) claimed.add(match.id)
@@ -868,7 +882,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
           !messages?.some(
             (m) =>
               m.type === 'user' &&
-              (m.id === p.uuid ||
+              (carriesSend(m, p.uuid) ||
                 (p.queued &&
                   isSentText((m.content as { text?: string }).text, p.content.trim()) &&
                   new Date(m.createdAt).getTime() >= p.receivedAt - 5000))
@@ -883,7 +897,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // Text-fallback matches stay with the effect, which claims each persisted copy once.
   const visiblePendingMessages = useMemo(() => {
     if (!pendingUserMessages?.some((p) => p.uuid)) return pendingUserMessages
-    const ids = new Set(messages?.map((m) => m.id))
+    const ids = new Set(messages?.flatMap((m) => ('mergedSendUuids' in m && m.mergedSendUuids ? [m.id, ...m.mergedSendUuids] : [m.id])))
     return pendingUserMessages.filter((p) => !p.uuid || !ids.has(p.uuid))
   }, [pendingUserMessages, messages])
 
@@ -924,7 +938,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     text: string
     sentAt: number
     queued?: boolean
-    sender?: { id: string; name: string; email: string; image?: string | null }
+    sender?: { id: string; name: string; email: string; image?: string | null; avatarColor?: string | null }
     integration?: ApiMessage['integration']
     testId?: string
     /** Set for own queued ghosts once the server uuid is known — enables Cancel. */
@@ -1032,7 +1046,8 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   }
 
   return (
-    // Under a floating header the transcript reaches up behind it (--header-overlap, globals.css).
+    <HtmlFormTargetProvider value={formTarget}>
+    {/* Under a floating header the transcript reaches up behind it (--header-overlap, globals.css). */}
     <div className="relative flex-1 min-h-0 overflow-hidden mt-[calc(-1*var(--header-overlap,0px))]">
       {/* A labelled, focusable scroll region is intentional: keyboard users
           need to be able to drive the transcript with its scroll keys. */}
@@ -1116,6 +1131,12 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
               renderedItem = <InformationalItem item={item as ApiInformational} agentSlug={agentSlug} />
             } else if (item.type === 'monitor_event') {
               renderedItem = <MonitorEventItem item={item as ApiMonitorEvent} />
+            } else if (item.type === 'outbound_chat_message') {
+              renderedItem = (
+                <MessageErrorBoundary kind="message" raw={item} itemId={item.id}>
+                  <OutboundChatMessage item={item} agentSlug={agentSlug} />
+                </MessageErrorBoundary>
+              )
             } else {
               const message = item as ApiMessage
               // Collapsed answer shapes are memoized with the turn grouping so
@@ -1219,18 +1240,10 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
           </Fragment>
         ))}
 
-        {/* Typing indicator - shown when ANOTHER user is typing. The server echoes
-            user_typing back to the sender too, so exclude our own id (mirrors the
-            peer-message self-filter); the peer-list gate keeps our own echoed
-            message from suppressing a real peer's indicator. */}
-        {typingUser && typingUser.id !== user?.id && visiblePeerMessages.length === 0 && (
-          <div data-testid="typing-indicator" className="flex gap-3 flex-row-reverse">
-            <UserAvatar user={typingUser} size={32} className="hidden md:inline-flex" />
-            <div className="rounded-card px-4 py-2 bg-primary text-primary-foreground">
-              <span className="animate-pulse tracking-widest">...</span>
-            </div>
-          </div>
-        )}
+        {/* Who else is typing, where their message will land. A message on
+            its way into the transcript does not hide it: that message's sender
+            has left the list, and whoever is still typing stays. */}
+        <TypingBubble typingUsers={otherTypingUsers} />
 
         {/* Thinking episodes for the current turn — tool-call-style cards, expanded
             and scrollable while streaming, collapsed to a "Thought for Ns" header
@@ -1375,20 +1388,16 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
           style={{ height: bottomInset > 0 ? bottomInset + 16 : 16 }}
         />
         </div>
+        {/* Outside the log, which would read it a second time. */}
+        <TypingAnnouncement typingUsers={otherTypingUsers} />
       </div>
       {/* eslint-enable jsx-a11y/no-noninteractive-tabindex */}
       {!isAtBottom && !suppressScrollToBottom && (
-        <button
-          onClick={handleScrollToBottom}
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full bg-primary text-primary-foreground px-3 py-1.5 text-xs font-medium shadow-lg hover:bg-primary/90 transition-opacity cursor-pointer"
-          style={bottomInset > 0 ? { bottom: bottomInset + 16 } : undefined}
-        >
-          <ArrowDown className="h-3.5 w-3.5" />
-          Scroll to bottom
-        </button>
+        <ScrollToBottomButton onClick={handleScrollToBottom} bottomInset={bottomInset} />
       )}
 
     </div>
+    </HtmlFormTargetProvider>
   )
 }
 

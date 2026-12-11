@@ -36,6 +36,7 @@ const mockListConnections = vi.fn()
 const mockGetAccountDisplayName = vi.fn()
 const mockProvider = {
   name: 'composio',
+  listsPerMember: async () => false,
   listConnections: (...args: unknown[]) => mockListConnections(...args),
   getAccountDisplayName: (...args: unknown[]) => mockGetAccountDisplayName(...args),
 }
@@ -112,9 +113,9 @@ describe('AccountSyncService', () => {
       expect(mockSyncAgentsAssignedConnectedAccount).toHaveBeenCalledWith('local-1')
     })
 
-    it('marks local account as revoked when remote status is FAILED', async () => {
+    it.each(['FAILED', 'REVOKED', 'SOME_FUTURE_STATUS'])('marks local account as revoked when remote status is %s', async (status) => {
       mockListConnections.mockResolvedValue([
-        { id: 'conn-1', status: 'FAILED', toolkitSlug: 'gmail' },
+        { id: 'conn-1', status, toolkitSlug: 'gmail' },
       ])
       mockWhere.mockResolvedValue([
         { id: 'local-1', providerConnectionId: 'conn-1', providerName: 'composio', status: 'active', toolkitSlug: 'gmail' },
@@ -170,6 +171,18 @@ describe('AccountSyncService', () => {
         displayName: 'work@slack.com',
         status: 'active',
       }))
+    })
+
+    it('falls back to the name Composio holds before the service name', async () => {
+      mockListConnections.mockResolvedValue([
+        { id: 'conn-new', status: 'ACTIVE', toolkitSlug: 'slack', displayName: 'jeremy (Datawizz)' },
+      ])
+      mockWhere.mockResolvedValue([])
+      mockGetAccountDisplayName.mockImplementation(async (_id, _slug, fallback) => fallback)
+
+      await accountSyncService.syncAll()
+
+      expect(mockValues).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'jeremy (Datawizz)' }))
     })
 
     // A reconnect's new Shopify grant replaces its store's account in the connect finalizer.

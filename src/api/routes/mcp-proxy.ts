@@ -1,9 +1,11 @@
 import { Hono } from 'hono'
+import { routePath } from 'hono/route'
 import crypto from 'crypto'
 import { validateProxyToken } from '@shared/lib/proxy/token-store'
+import { canonicalizeTargetPath, rawRouteTail } from '@shared/lib/proxy/target-path'
 import { withUserReason } from '@shared/lib/proxy/user-reason'
 import { db } from '@shared/lib/db'
-import { mcpAuditLog } from '@shared/lib/db/schema'
+import { mcpAuditLog, type McpAuditLogEntry } from '@shared/lib/db/schema'
 import { mcpSafeFetch } from '@shared/lib/mcp/mcp-safe-fetch'
 import { background } from '@shared/lib/background'
 import { parseMcpResponse } from '@shared/lib/mcp/discover-tools'
@@ -22,7 +24,7 @@ const MCP_ERA_PROBE_METHOD = 'server/discover'
 // The agent session behind an MCP call, sent by the container so a card the
 // call raises (re-auth, review) shows in that session only. It places the card
 // and nothing else, and is never forwarded to the upstream server.
-const CALLER_SESSION_HEADER = 'x-superagent-session-id'
+export const CALLER_SESSION_HEADER = 'x-superagent-session-id'
 
 class McpSessionInitializationError extends Error {
   constructor(
@@ -136,7 +138,10 @@ async function upstreamSessionFor(options: {
   }
 }
 
-async function logMcpAuditEntry(entry: {
+/** What made a call, for its log entry (`mcp_audit_log.called_from`). */
+export type McpCalledFrom = NonNullable<McpAuditLogEntry['calledFrom']>
+
+interface McpAuditInput {
   agentSlug: string
   remoteMcpId: string
   remoteMcpName: string
@@ -149,7 +154,10 @@ async function logMcpAuditEntry(entry: {
   matchedTool?: string
   ruleVersionId?: string
   ruleOutcomes?: string
-}): Promise<void> {
+  decidedByUserId?: string
+}
+
+async function writeMcpAuditEntry(entry: McpAuditInput & { calledFrom?: McpCalledFrom }): Promise<void> {
   try {
     await db.insert(mcpAuditLog).values({
       id: crypto.randomUUID(),
@@ -161,6 +169,8 @@ async function logMcpAuditEntry(entry: {
       matchedTool: entry.matchedTool ?? null,
       ruleVersionId: entry.ruleVersionId ?? null,
       ruleOutcomes: entry.ruleOutcomes ?? null,
+      decidedByUserId: entry.decidedByUserId ?? null,
+      calledFrom: entry.calledFrom ?? null,
       createdAt: new Date(),
     })
   } catch (error) {
@@ -177,7 +187,31 @@ function shouldRewriteNonSseGet(method: string, response: Response): boolean {
   return method === 'GET' && response.status === 200 && !isSseContentType(response.headers.get('content-type'))
 }
 
-const mcpProxy = new Hono()
+/** Whether the headers describe the body the way the proxy reads it: uncompressed UTF-8. */
+function isPlainUtf8Body(headers: Headers): boolean {
+  const codings = (headers.get('content-encoding') ?? '').split(',').map((coding) => coding.trim().toLowerCase())
+  const charsets = (headers.get('content-type') ?? '').matchAll(/charset\s*=\s*"?([^\s;",]*)/gi)
+  return codings.every((coding) => coding === '' || coding === 'identity')
+    && [...charsets].every(([, charset]) => /^utf-?8$/i.test(charset))
+}
+
+interface JsonRpcMessage {
+  id?: unknown
+  method?: string
+  params?: { name?: string; protocolVersion?: unknown; arguments?: unknown } | null
+}
+
+/** One JSON-RPC message whose method, and tool for a tools/call, can be read. */
+function isJsonRpcMessage(value: unknown): value is JsonRpcMessage {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const { method, params } = value as { method?: unknown; params?: { name?: unknown } | null }
+  if (method !== undefined && typeof method !== 'string') return false
+  return method !== 'tools/call' || params?.name === undefined || typeof params.name === 'string'
+}
+
+// `calledFrom` is set by the plain HTTP tool routes (mcp-tools.ts), which send
+// their calls through this route in process. A request cannot set it.
+const mcpProxy = new Hono<{ Bindings: { calledFrom?: McpCalledFrom } }>()
 
 // Catch-all route: /api/mcp-proxy/:agentSlug/:mcpId and optional trailing path
 /**
@@ -245,25 +279,60 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
   const method = c.req.method
   const clientMcpSessionId = c.req.header('Mcp-Session-Id')
   const callerSessionId = c.req.header(CALLER_SESSION_HEADER) || undefined
+  // Only the agent's MCP client names its session on this route.
+  const calledFrom = c.env?.calledFrom ?? (callerSessionId ? 'tool' : undefined)
+  const logMcpAuditEntry = (entry: McpAuditInput) => writeMcpAuditEntry({ ...entry, calledFrom })
   // The proxy's own sessions with this MCP are the agent's.
   const actor = await agents.require(agentSlug)
 
-  // 2.5 Parse JSON-RPC body early for policy enforcement and audit logging
+  const refuseRequest = async (error: string, message: string) => {
+    await logMcpAuditEntry({
+      agentSlug, remoteMcpId: mcp.descriptor.id, remoteMcpName: mcp.descriptor.name,
+      method, requestPath: rest || '/', statusCode: 400, errorMessage: message,
+      durationMs: Date.now() - startTime,
+    })
+    return c.json({ error, message }, 400)
+  }
+
+  // 2.4 The forwarded URL stays under the MCP's own: the path is checked and
+  // forwarded in the API proxy's canonical form, which has no dot segments.
+  const target = canonicalizeTargetPath(rawRouteTail(c.req.url, routePath(c), 'mcpId'), mcpId)
+  if (!target.ok) {
+    return refuseRequest('invalid_target_path',
+      `Invalid target path: ${target.error}. Send requests to the MCP server's proxy URL as it was given.`)
+  }
+
+  // 2.5 Parse JSON-RPC body early for policy enforcement and audit logging.
+  // Policy is decided on the one message read here, so a body that holds
+  // several, or that the upstream server would decode differently, is refused.
   let bodyBuffer: ArrayBuffer | undefined
+  // What the audit log and review card show: the HTTP path until the body names a method.
   let mcpMethodInfo = rest || '/'
+  // The body's JSON-RPC method: the only thing that makes a POST a protocol request.
+  let rpcMethod = ''
   let toolName: string | null = null
   let toolArgs: unknown
   let jsonRpcId: string | number | null = null
   let requestedProtocolVersion = '2025-03-26'
   if (method !== 'GET' && method !== 'HEAD') {
     bodyBuffer = await c.req.arrayBuffer()
+    if (bodyBuffer.byteLength > 0 && !isPlainUtf8Body(c.req.raw.headers)) {
+      return refuseRequest('invalid_message',
+        'The MCP proxy reads request bodies as uncompressed UTF-8 JSON, so this request was not forwarded. '
+        + 'Send one JSON-RPC message per request, without a Content-Encoding and in UTF-8.')
+    }
+    let jsonRpc: unknown
     try {
-      const text = new TextDecoder().decode(bodyBuffer)
-      const jsonRpc = JSON.parse(text) as {
-        id?: string | number | null
-        method?: string
-        params?: { name?: string; protocolVersion?: string; arguments?: unknown }
-      }
+      jsonRpc = JSON.parse(new TextDecoder().decode(bodyBuffer))
+    } catch {
+      // Not JSON: refused below, unless the body is empty (DELETE).
+    }
+    if (Array.isArray(jsonRpc)) {
+      return refuseRequest('batch_not_supported',
+        'The MCP proxy accepts one JSON-RPC message per request, so this batch was not forwarded. '
+        + 'Send the calls one at a time, each in its own request.')
+    }
+    if (isJsonRpcMessage(jsonRpc)) {
       if (
         typeof jsonRpc.id === 'string' ||
         typeof jsonRpc.id === 'number' ||
@@ -275,15 +344,18 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
         requestedProtocolVersion = jsonRpc.params.protocolVersion
       }
       if (jsonRpc.method) {
-        mcpMethodInfo = jsonRpc.method
-        if (jsonRpc.method === 'tools/call' && jsonRpc.params?.name) {
+        rpcMethod = jsonRpc.method
+        mcpMethodInfo = rpcMethod
+        if (rpcMethod === 'tools/call' && jsonRpc.params?.name) {
           toolName = jsonRpc.params.name
           toolArgs = jsonRpc.params.arguments
           mcpMethodInfo = `tools/call: ${toolName}`
         }
       }
-    } catch {
-      // Not JSON or not JSON-RPC — keep the HTTP path
+    } else if (bodyBuffer.byteLength > 0) {
+      return refuseRequest('invalid_message',
+        'The request body is not a JSON-RPC message in standard UTF-8 JSON, so it was not forwarded. '
+        + 'Send one JSON-RPC message per request.')
     }
   }
 
@@ -333,10 +405,10 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
     if ((method === 'GET' || method === 'HEAD') && !rest) {
       return new Response(null, { status: 405, headers: { Allow: 'POST' } })
     }
-    if (mcpMethodInfo.startsWith('notifications/')) {
+    if (rpcMethod.startsWith('notifications/')) {
       return new Response(null, { status: 202 })
     }
-    if (mcpMethodInfo === 'initialize') {
+    if (rpcMethod === 'initialize') {
       const syntheticSessionId = await actor.mcpSessions.open(mcpId, requestedProtocolVersion)
       const response = c.json({
         jsonrpc: '2.0',
@@ -350,17 +422,17 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
       response.headers.set('Mcp-Session-Id', syntheticSessionId)
       return response
     }
-    if (mcpMethodInfo === 'tools/list') {
+    if (rpcMethod === 'tools/list') {
       return c.json({
         jsonrpc: '2.0',
         id: jsonRpcId,
         result: { tools: mcp.descriptor.tools },
       })
     }
-    if (mcpMethodInfo === 'ping') {
+    if (rpcMethod === 'ping') {
       return c.json({ jsonrpc: '2.0', id: jsonRpcId, result: {} })
     }
-    if (mcpMethodInfo === MCP_ERA_PROBE_METHOD) {
+    if (rpcMethod === MCP_ERA_PROBE_METHOD) {
       // A pre-2026-07-28 server answers the era probe with "method not
       // found"; the client then negotiates through `initialize` as before.
       return c.json({
@@ -402,8 +474,8 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
   const isProtocolMethod =
     method === 'GET' ||
     method === 'HEAD' ||
-    MCP_PROTOCOL_METHODS.has(mcpMethodInfo) ||
-    mcpMethodInfo.startsWith('notifications/')
+    MCP_PROTOCOL_METHODS.has(rpcMethod) ||
+    rpcMethod.startsWith('notifications/')
 
   const access = await mcp.authorizeInvocation({
     method, requestPath: mcpMethodInfo, toolName, args: toolArgs, isProtocolMethod, signal: c.req.raw.signal, callerSessionId,
@@ -417,15 +489,17 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
       denied: { status: 403, policyDecision: 'denied_by_user', body: { error: 'denied_by_user', message: withUserReason('Request denied by user.', access.denyReason), rules: access.rules ?? [] } },
       review_timeout: { status: 408, policyDecision: 'review_timeout', body: { error: 'review_timeout', message: 'Request required user approval but timed out.', rules: access.rules ?? [] } },
       rules_unavailable: { status: 503, policyDecision: 'rules_unavailable', body: { error: 'rules_unavailable', message: 'Proxy rules could not be checked. Try again shortly.' } },
+      missing: { status: 404, policyDecision: undefined, errorMessage: 'MCP server not found or not assigned to agent', body: { error: 'MCP server not found or not assigned to this agent' } },
     } as const
     const failure = failures[access.reason]
     await logMcpAuditEntry({ agentSlug, remoteMcpId: mcp.descriptor.id, remoteMcpName: mcp.descriptor.name,
       method, requestPath: mcpMethodInfo, policyDecision: failure.policyDecision, matchedTool: toolName ?? undefined,
-      ruleVersionId: access.ruleVersionId, ruleOutcomes: access.ruleOutcomes })
+      errorMessage: 'errorMessage' in failure ? failure.errorMessage : undefined,
+      ruleVersionId: access.ruleVersionId, ruleOutcomes: access.ruleOutcomes, decidedByUserId: access.decidedByUserId })
     return c.json(failure.body, failure.status)
   }
   const resolvedPolicyDecision = access.policyDecision
-  const ruleAudit = { ruleVersionId: access.ruleVersionId, ruleOutcomes: access.ruleOutcomes }
+  const ruleAudit = { ruleVersionId: access.ruleVersionId, ruleOutcomes: access.ruleOutcomes, decidedByUserId: access.decidedByUserId }
 
   // Re-authentication cannot make a policy-blocked tool call permissible.
   // Wait only after policy enforcement so blocked calls remain immediate 403s
@@ -448,7 +522,7 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
     return refreshed.ok ? refreshed : reauthFailureResponse({ ok: false, reason: 'inactive' })
   }
 
-  const targetPath = rest ? `/${rest}` : ''
+  const targetPath = target.encodedPath ? `/${target.encodedPath}` : ''
   // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- c.req.url is always a valid URL
   const queryString = new URL(c.req.url).search
 
@@ -475,6 +549,8 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
   const syntheticSession = clientMcpSessionId ? await actor.mcpSessions.get(mcpId, clientMcpSessionId) : null
   // The upstream session this request's last forward went out on.
   let forwardedOn: string | null = null
+  // Whether an earlier request opened that session, so it may be gone by now.
+  let reusedSession = false
 
   // Only failures while talking to the upstream affect its health. Parent
   // authorization, local lifecycle changes and cancelled callers do not.
@@ -506,6 +582,7 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
         signal: c.req.raw.signal,
       }))
       forwardedOn = upstreamSessionId
+      reusedSession = upstreamSessionId !== null && !handshake
       headers.delete('Mcp-Session-Id')
       if (upstreamSessionId) headers.set('Mcp-Session-Id', upstreamSessionId)
       // A real handshake yielded to the network: revalidate before sending the
@@ -528,6 +605,16 @@ mcpProxy.all('/:agentSlug/:mcpId/:rest{.*}?', async (c) => {
     const authorization = await prepareAuthorization()
     if (authorization instanceof Response) return authorization
     let response = await forwardRequest(authorization)
+
+    // The upstream no longer knows a session the proxy holds (it restarted, or
+    // the session expired): 404 by the spec, 400 from servers that follow the
+    // SDK's example. It refused the request before running anything, so open a
+    // new session and send it once more.
+    if (reusedSession && clientMcpSessionId && (response.status === 404 || response.status === 400)) {
+      await response.body?.cancel().catch(() => undefined)
+      await actor.mcpSessions.unbind(clientMcpSessionId, forwardedOn)
+      response = await forwardRequest(authorization)
+    }
 
     // A live server can discover token revocation only when it handles the
     // request. Hold the original call, reconnect, then retry it exactly once.

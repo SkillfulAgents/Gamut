@@ -1,6 +1,6 @@
 import { auditRuleDecision } from '@shared/lib/proxy/rules/audit-events'
 import { IntegrationDeliveryQueue, DeliveryCancelled, PermanentDeliveryError, type DeliveryAttempt } from './delivery-queue'
-import { parseDeliveryEnvelope } from './delivery-schema'
+import { hasOutboundSessionState, parseDeliveryEnvelope } from './delivery-schema'
 import type { DeliveryRecord } from './delivery-store'
 import { syncRemoteMcpAgents } from '../services/connection-sync-service'
 /**
@@ -12,7 +12,7 @@ import { syncRemoteMcpAgents } from '../services/connection-sync-service'
 
 import { IntegrationAuthorizationWatch, type IntegrationAuthorizationEvent } from './authorization-events'
 import { containerPendingInputsSchema, integrationRequestEventSchema } from './runtime-schema'
-import type { AgentIntegration } from './agent-integration'
+import { IntegrationNeedsAttentionError, type AgentIntegration } from './agent-integration'
 import type { AgentIntegrationRecord, IntegrationStatus, IntegrationInputEvent, IntegrationInputResult, IntegrationRoute, IntegrationSessionContext, IntegrationOutput, IntegrationResponseEvent, PreparedIntegrationInput } from './types'
 import { agentIntegrationRegistry, type AgentIntegrationRegistry } from './registry'
 import { integrationRelays } from './relay-transport'
@@ -41,7 +41,10 @@ import { background } from '@shared/lib/background'
 import { PassTask, Task, taskManager, type Service, type TaskResult } from '@shared/lib/background-work'
 import { restoreStreamPayloadSchema, type RestoreStreamPayload } from './restore-stream-schema'
 import { recordIntegrationMessage } from '@shared/lib/services/agent-integration-message-service'
-import { INTEGRATION_MESSAGE_DISPLAY_VERSION, INTEGRATION_MESSAGE_LIMITS, clampIntegrationText, type IntegrationMessageDisplay } from './message-display-schema'
+import type { IntegrationMessageDisplay, IntegrationMessagePresentation } from './message-display-schema'
+import { sentMessageDisplay } from './sent-message-display'
+import { buildOutboundChatNotice } from '@shared/lib/utils/outbound-chat-message'
+import type { CreateSessionOptions } from '@shared/lib/container/types'
 import { continuationPrompt } from './continuation-prompt'
 import { answerSetupRequests } from './setup-request'
 // ── Sentry helpers ─────────────────────────────────────────────────────
@@ -69,9 +72,25 @@ function breadcrumb(message: string, data?: Record<string, unknown>): void {
 
 const HEALTH_CHECK_INTERVAL_MS = 5 * 60 * 1000
 const HEALTH_CHECK_ERROR_THRESHOLD_MS = 5 * 60 * 1000
-const HEALTH_CHECK_MAX_CONSECUTIVE_FAILURES = 15
+const RETRYABLE_STATUSES = new Set(['active', 'error'])
+const RECONNECT_BASE_DELAY_MS = 30 * 1000
+const RECONNECT_MAX_DELAY_MS = 15 * 60 * 1000
+
+// Equal-jitter exponential backoff, so integrations that failed together don't retry together.
+export function integrationRetryDelayMs(failures: number): number {
+  const step = Math.min(RECONNECT_BASE_DELAY_MS * 2 ** (failures - 1), RECONNECT_MAX_DELAY_MS)
+  return step / 2 + Math.random() * (step / 2)
+}
 
 // ── Types ───────────────────────────────────────────────────────────────
+
+interface OutboundReceipt {
+  message: string
+  context?: string
+  title?: string | null
+  presentation?: IntegrationMessagePresentation
+  replyTarget?: IntegrationSessionContext['replyTarget']
+}
 
 /** Integration-level connection: one connector per integration. */
 interface IntegrationConnection {
@@ -196,6 +215,7 @@ export class AgentIntegrationManager implements Service {
   private authorization?: IntegrationAuthorizationWatch
   private disconnectedSince: Map<string, number> = new Map()
   private consecutiveFailures: Map<string, number> = new Map()
+  private retryTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
   // Integrations with a rebuild in flight. Reconcile passes (5-min tick, resume,
   // resume follow-ups) can overlap when a connect hangs; this keeps any one
   // integration from being torn down by one pass while another is mid-connect.
@@ -241,6 +261,8 @@ export class AgentIntegrationManager implements Service {
   // Per-(integration,chat) serialized tail promise. Entries self-evict once their
   // chain settles (see scheduleQueueEviction), so the map stays bounded.
   private messageQueues: Map<string, Promise<void>> = new Map()
+  // A provider-accepted receipt still owns its destination across reconnects.
+  private pendingReceipts = new Map<string, Promise<void>>()
   private lastSessionTouch: Map<string, number> = new Map()
   // Per chat: the runtime session the next new one continues from. Rotation
   // archives the old row first, so this outlives a failed attempt for its
@@ -337,9 +359,16 @@ export class AgentIntegrationManager implements Service {
           try { await this.writeStatus(integration.id, generation, 'active', null) } catch { /* best-effort */ }
         }
       } catch (err) {
+        // A pause or stop() that cancelled this connect owns the row now: report nothing.
+        if (!this.isRunning || this.generationOf(integration.id) !== generation) continue
         console.error(`[AgentIntegrationManager] Failed to connect integration ${integration.id}:`, err)
         reportError(err, 'start-connect', { integrationId: integration.id, provider: integration.provider, agentSlug: integration.agentSlug })
-        try { await this.writeStatus(integration.id, generation, 'error', String(err)) } catch { /* best-effort */ }
+        // This outage is reported and announced here; the retries count on from it.
+        this.consecutiveFailures.set(integration.id, 1)
+        try { await this.writeStatus(integration.id, generation, 'error', err instanceof Error ? err.message : String(err)) } catch { /* best-effort */ }
+        this.scheduleRetry(integration.id, generation, 1)
+        // A failure a person must fix is announced with its reason when its retry pauses it.
+        if (!(err instanceof IntegrationNeedsAttentionError)) this.emitNotification(integration, 'error', 'Connection lost')
       }
     }
 
@@ -369,6 +398,8 @@ export class AgentIntegrationManager implements Service {
     this.connections.clear()
     this.disconnectedSince.clear()
     this.consecutiveFailures.clear()
+    for (const timer of this.retryTimers.values()) clearTimeout(timer)
+    this.retryTimers.clear()
     this.reconcilingIds.clear()
     this.generations.clear()
     this.connecting.clear()
@@ -378,6 +409,7 @@ export class AgentIntegrationManager implements Service {
     this.sessionStarts = 0
     this.clearedSessionRows.clear()
     this.messageQueues.clear()
+    this.pendingReceipts.clear()
     this.isRunning = false
   }
 
@@ -410,6 +442,8 @@ export class AgentIntegrationManager implements Service {
   // ── Lifecycle generations ───────────────────────────────────────────
 
   private bumpGeneration(id: string): number {
+    // A retry belongs to the owner that scheduled it.
+    this.cancelRetry(id)
     const next = (this.generations.get(id) ?? 0) + 1
     this.generations.set(id, next)
     return next
@@ -475,7 +509,7 @@ export class AgentIntegrationManager implements Service {
             if (!(await this.hasDisconnectedIntegrations())) break
             await new Promise<void>((resolve) => setTimeout(resolve, delayMs))
             if (!this.isRunning) return
-            await this.reconcileIntegrations({ force: false })
+            await this.reconcileIntegrations({ force: false, jumpRetries: true })
           }
         } while (this.resumeQueued && this.isRunning)
       } finally {
@@ -540,20 +574,11 @@ export class AgentIntegrationManager implements Service {
     }
     this.disconnectedSince.delete(id)
     this.consecutiveFailures.delete(id)
-    // Drop any per-chat message/SSE queues for this integration. Keys are
-    // `${id}:${chatId}` and `sse:${id}:${chatId}`, so the old bare delete(id)
-    // never matched — iterate by prefix. The `:` delimiter plus UUID integration
-    // ids (which contain no `:` and are never the literal "sse") guarantee this
-    // can't false-match a sibling integration's keys.
-    //
-    // Settled chains already self-evict, so this only force-drops STILL-IN-FLIGHT
-    // chains. On a true teardown that is exactly what we want. On the reconnect
-    // path (runHealthChecks → removeIntegration → connectIntegration) it means a
-    // handler still running against the now-dead connection no longer serializes
-    // ahead of the first post-reconnect message — an accepted trade-off, since the
-    // stale connection is going away and new work should not block on it.
-    for (const key of [...this.messageQueues.keys()]) {
-      if (key.startsWith(`${id}:`) || key.startsWith(`sse:${id}:`)) {
+    this.cancelRetry(id)
+    // Drop work tied to the old connection. Keep a destination's queue while
+    // a receipt is pending so a reply on the new connection waits for its mapping.
+    for (const key of this.messageQueues.keys()) {
+      if ((key.startsWith(`${id}:`) || key.startsWith(`sse:${id}:`)) && !this.pendingReceipts.has(key)) {
         this.messageQueues.delete(key)
       }
     }
@@ -565,13 +590,11 @@ export class AgentIntegrationManager implements Service {
    * Otherwise creates a lightweight session (no container, no agent response) and
    * returns the new sessionId.
    *
-   * Used by outbound sends so they can log messages into the session JSONL.
+   * Used by provider actions that need a session before an inbound message, such as Teams file consent.
    */
   async ensureSession(integrationId: string, chatId: string): Promise<string> {
     const integration = await getIntegration(integrationId)
     if (!integration) throw new Error(`Chat integration ${integrationId} not found`)
-    // An outbound send may finish while its connection is being rebuilt. Access
-    // and session policy still come from the current persisted installation.
     if (!(await this.registry.isAllowed({ integration, externalId: chatId }))) throw new Error(`Chat ${chatId} is not allowed for integration ${integrationId}`)
 
     const displayName = await getLastDisplayName(integrationId, chatId)
@@ -608,6 +631,137 @@ export class AgentIntegrationManager implements Service {
     return sessionId
   }
 
+  /** Record a provider-accepted message without starting an assistant turn. */
+  async recordOutboundMessage(sentBy: AgentIntegrationRecord, externalId: string, receipt: OutboundReceipt): Promise<void> {
+    const key = this.getChatSessionKey(sentBy.id, externalId)
+    const work = this.enqueueChatWork(sentBy.id, externalId, async () => {
+      await runWithOptionalUser(sentBy.createdByUserId, () => this.recordOutboundReceipt(sentBy, externalId, receipt))
+    })
+    this.pendingReceipts.set(key, work)
+    try {
+      await work
+    } finally {
+      if (this.pendingReceipts.get(key) === work) this.pendingReceipts.delete(key)
+    }
+  }
+
+  /** Recheck access to the installation that actually sent the provider message. */
+  private async receiptInstallation(sentBy: AgentIntegrationRecord, externalId: string, replyTarget: OutboundReceipt['replyTarget']): Promise<AgentIntegrationRecord | null> {
+    const current = await getIntegration(sentBy.id)
+    if (!current || current.status === 'paused' || current.status === 'disconnected') return null
+    if (current.provider !== sentBy.provider || current.agentSlug !== sentBy.agentSlug || current.createdByUserId !== sentBy.createdByUserId) return null
+    if (current.config !== sentBy.config) {
+      const configuration = this.registry.getProvider(sentBy.provider).configuration
+      if (!configuration) return null
+      try {
+        const identity = configuration.uniqueKey(JSON.parse(sentBy.config))
+        if (!identity || identity !== configuration.uniqueKey(JSON.parse(current.config))) return null
+      } catch (error) {
+        reportError(error, 'outbound-config-identity', { integrationId: sentBy.id }, 'warning')
+        return null
+      }
+    }
+    const allowed = await this.registry.isAllowed({ integration: current, externalId, replyTarget })
+    return allowed && this.isRunning && !this.pausedIds.has(sentBy.id) ? current : null
+  }
+
+  private async recordOutboundReceipt(sentBy: AgentIntegrationRecord, externalId: string, receipt: OutboundReceipt): Promise<void> {
+    const integration = await this.receiptInstallation(sentBy, externalId, receipt.replyTarget)
+    if (!integration) return
+    const integrationId = integration.id
+    const context = { integration, externalId, replyTarget: receipt.replyTarget }
+    const displayName = receipt.title ?? await getLastDisplayName(integrationId, externalId)
+    const route = { externalId, displayName, replyTarget: receipt.replyTarget }
+    const policy = this.registry.sessionPolicy(integration, route)
+    const existing = await resolveActiveSession(integrationId, externalId, policy.timeoutHours, (archivedId) => {
+      background(this.teardownManagedSession(integrationId, externalId), { name: 'integration-manager.teardown-session' })
+      this.lastSessionTouch.delete(archivedId)
+    })
+    const actor = await agents.require(integration.agentSlug)
+    const uuid = crypto.randomUUID()
+    const content = buildOutboundChatNotice(receipt.message, receipt.context)
+    const recordCard = async (sessionId: string) => {
+      try {
+        const display = await sentMessageDisplay(integration, {
+          externalId, senderName: actor.name, title: displayName, presentation: receipt.presentation,
+        })
+        await recordIntegrationMessage({ id: uuid, agentSlug: integration.agentSlug, sessionId, display })
+      } catch (error) {
+        reportError(error, 'outbound-display', { integrationId, externalId }, 'warning')
+      }
+    }
+
+    if (existing) {
+      if (!await this.receiptInstallation(sentBy, externalId, receipt.replyTarget) || this.clearedSessionRows.has(existing.id)) return
+      await recordCard(existing.sessionId)
+      try {
+        await actor.messages.deliver({ sessionId: existing.sessionId, uuid, content, options: { shouldQuery: false } })
+      } catch (error) {
+        if (deliveryFailure(error)?.accepted !== false) throw error
+        await actor.messages.appendAssistant(existing.sessionId, content, uuid)
+        await actor.sessions.recordActivity(existing.sessionId)
+      }
+      await touchIntegrationSession(existing.id)
+      await actor.messages.broadcastEvent(existing.sessionId, { type: 'messages_updated' })
+      return
+    }
+
+    const connector = this.connections.get(integrationId)?.connector
+    const started = connector && await actor.container.start().then(() => true, (error: unknown) => {
+      reportError(error, 'outbound-start', { integrationId, externalId }, 'warning')
+      return false
+    })
+    const created = started && connector
+      ? await actor.sessions.create({
+        ...await integrationSessionOptions(integration, connector.outboundSessionPrompt(context)),
+        initialMessage: content,
+        initialMessageUuid: uuid,
+        initialShouldQuery: false,
+      }).catch((error: unknown) => {
+        // Older containers can refuse creation, and newer ones can confirm
+        // they discarded an incomplete transcript. An uncertain receipt
+        // stays with the SDK so we never record it twice.
+        if (deliveryFailure(error)?.accepted !== false) throw error
+        return undefined
+      })
+      : undefined
+
+    const sessionId = created?.id ?? crypto.randomUUID()
+    let discardUnmappedSession = !!created
+    try {
+      if (!await this.receiptInstallation(sentBy, externalId, receipt.replyTarget)) return
+      if (!created) {
+        discardUnmappedSession = true
+        await actor.messages.appendAssistant(sessionId, content, uuid)
+      }
+      // A remote DB can commit the insert and lose the acknowledgement. Once
+      // publication starts, only discard if we can confirm the row is absent.
+      discardUnmappedSession = false
+      try {
+        await createIntegrationSession({ integrationId, externalId, sessionId, displayName })
+      } catch (error) {
+        discardUnmappedSession = !await getIntegrationSessionBySessionId(integration.agentSlug, sessionId)
+        if (discardUnmappedSession) throw error
+      }
+    } finally {
+      if (discardUnmappedSession) {
+        const { deleteSessionAndRecords } = await import('@shared/lib/services/session-deletion')
+        await deleteSessionAndRecords(integration.agentSlug, sessionId)
+      }
+    }
+
+    // Replies can now reach this transcript even if indexing or notification fails.
+    await recordCard(sessionId)
+    await actor.sessions.register(sessionId, policy.name, {
+      ...policy.metadata,
+      isAgentIntegrationSession: true,
+      agentIntegrationId: integration.id,
+      ...(integration.createdByUserId ? { createdByUserId: integration.createdByUserId } : {}),
+    })
+    await actor.sessions.recordActivity(sessionId)
+    await actor.messages.broadcastEvent(sessionId, { type: 'messages_updated' })
+  }
+
   async pauseIntegration(id: string): Promise<void> {
     const generation = this.bumpGeneration(id)
     this.pausedIds.add(id)
@@ -630,7 +784,16 @@ export class AgentIntegrationManager implements Service {
     // A token invalidation or replacement after the read must win this activation.
     if (await this.writeStatus(id, generation, 'active', null, integration.config) === false) return
     if (this.generationOf(id) !== generation) return
-    await this.connectIntegration({ ...integration, status: 'active' }, generation)
+    try {
+      await this.connectIntegration({ ...integration, status: 'active' }, generation)
+    } catch (err) {
+      // The row was just written active: say why it isn't, until a retry reconnects or pauses it.
+      // The caller reports this failure; the person who resumed it sees the reason.
+      this.consecutiveFailures.set(id, 1)
+      try { await this.writeStatus(id, generation, 'error', err instanceof Error ? err.message : String(err)) } catch { /* best-effort */ }
+      this.scheduleRetry(id, generation, 1)
+      throw err
+    }
   }
 
   getConnector(integrationId: string): AgentIntegration | undefined {
@@ -715,8 +878,15 @@ export class AgentIntegrationManager implements Service {
     if (this.generationOf(id) !== generation) return false
 
     // The relay is offered once per connection; a provider that can use it does.
-    connector.bindHost({ session: async externalId => this.connections.get(id)?.connector === connector
-      ? this.recoverSessionContext(id, externalId, generation) : undefined, relay: this.relayHost(id) })
+    connector.bindHost({
+      session: async externalId => this.connections.get(id)?.connector === connector
+        ? this.recoverSessionContext(id, externalId, generation) : undefined,
+      ensureSession: async externalId => {
+        if (this.connections.get(id)?.connector !== connector || this.generationOf(id) !== generation) throw new DeliveryCancelled()
+        return this.ensureSession(id, externalId)
+      },
+      relay: this.relayHost(id),
+    })
 
     const conn: IntegrationConnection = {
       connector,
@@ -1133,8 +1303,8 @@ export class AgentIntegrationManager implements Service {
    * The DB (every startup-eligible integration: status active/error) is the
    * source of truth, NOT the in-memory connections map — an integration whose
    * reconnect failed has no map entry, and iterating the map is exactly what
-   * used to orphan it forever. Here a missing entry just means "rebuild now",
-   * so every failure is retried on the next pass.
+   * used to orphan it forever. Here a missing entry just means "rebuild now".
+   * A failed rebuild retries on its own backoff timer, which this pass leaves alone.
    *
    * force=false (health tick): rebuild orphans immediately; give a present-but-
    * disconnected connector a grace window first, so its own faster reconnect
@@ -1146,7 +1316,7 @@ export class AgentIntegrationManager implements Service {
    * Rebuilds run serially: connects fail fast (connector-level timeouts), and
    * one integration hammering a dead network shouldn't be parallelized anyway.
    */
-  private async reconcileIntegrations(opts: { force: boolean }): Promise<void> {
+  private async reconcileIntegrations(opts: { force: boolean, jumpRetries?: boolean }): Promise<void> {
     const now = Date.now()
     for (const integration of await listStartupIntegrations()) {
       // A stop() mid-pass (app shutdown) must not resurrect connections it
@@ -1155,6 +1325,8 @@ export class AgentIntegrationManager implements Service {
       const id = integration.id
       const generation = this.generationOf(id)
       if (this.reconcilingIds.has(id) || this.pausedIds.has(id)) continue
+      // A failed integration retries on its own backoff timer; a system resume and its follow-ups jump it.
+      if (!opts.force && !opts.jumpRetries && this.retryTimers.has(id)) continue
 
       const conn = this.connections.get(id)
       const connected = conn?.connector.isConnected() ?? false
@@ -1178,6 +1350,21 @@ export class AgentIntegrationManager implements Service {
     }
   }
 
+  private scheduleRetry(id: string, generation: number, failures: number): void {
+    if (!this.isRunning || this.generationOf(id) !== generation) return
+    this.cancelRetry(id)
+    this.retryTimers.set(id, setTimeout(() => {
+      this.retryTimers.delete(id)
+      if (!this.isRunning || this.reconcilingIds.has(id) || this.pausedIds.has(id)) return
+      background(this.rebuildIntegration(id, 'health-check-reconnect'), { name: 'integration-manager.retry-reconnect' })
+    }, integrationRetryDelayMs(failures)))
+  }
+
+  private cancelRetry(id: string): void {
+    clearTimeout(this.retryTimers.get(id))
+    this.retryTimers.delete(id)
+  }
+
   /** Tear down and reconnect one integration, with retry/auto-pause accounting. */
   private async rebuildIntegration(id: string, operation: string): Promise<void> {
     this.reconcilingIds.add(id)
@@ -1190,9 +1377,9 @@ export class AgentIntegrationManager implements Service {
       // operation just wrote.
       const generation = this.generationOf(id)
 
-      // Fresh read: the user may have paused or deleted it since the list snapshot.
+      // Fresh read: the user may have paused, deleted, or disconnected it since the list snapshot or the retry was set.
       const integration = await getIntegration(id)
-      if (!integration || integration.status === 'paused') return
+      if (!integration || !RETRYABLE_STATUSES.has(integration.status)) return
       // The read is a window in which a user operation can take ownership; a
       // teardown now would kill the connection that operation just made.
       if (!this.isRunning || this.generationOf(id) !== generation) return
@@ -1206,7 +1393,7 @@ export class AgentIntegrationManager implements Service {
         // in the gap, and the manager may have been stopped.
         if (!this.isRunning || this.generationOf(id) !== generation) return
         const fresh = await getIntegration(id)
-        if (!fresh || fresh.status === 'paused') return
+        if (!fresh || !RETRYABLE_STATUSES.has(fresh.status)) return
         if (!this.isRunning || this.generationOf(id) !== generation) return
 
         const connected = await this.connectIntegration(fresh, generation)
@@ -1225,25 +1412,29 @@ export class AgentIntegrationManager implements Service {
         const failures = prevFailures + 1
         this.consecutiveFailures.set(id, failures)
         console.error(`[AgentIntegrationManager] Reconnect failed for ${id} (attempt ${failures}):`, err)
-        reportError(err, operation, { integrationId: id, provider: integration.provider, attempt: failures })
 
-        if (failures >= HEALTH_CHECK_MAX_CONSECUTIVE_FAILURES) {
-          console.error(`[AgentIntegrationManager] ${id}: ${failures} consecutive reconnect failures — pausing`)
-          reportError(new Error(`Auto-paused after ${failures} failures`), 'health-check-auto-pause', { integrationId: id, provider: integration.provider, failures }, 'warning')
+        // Only a failure a person must fix pauses; anything else retries with backoff until it connects.
+        if (err instanceof IntegrationNeedsAttentionError) {
+          console.error(`[AgentIntegrationManager] ${id}: needs attention — pausing`)
+          reportError(err, 'health-check-auto-pause', { integrationId: id, provider: integration.provider, failures }, 'warning')
           try {
             await this.deliveries.cancel(id)
-            await this.writeStatus(id, generation, 'paused', `Auto-paused after ${failures} failed reconnection attempts`)
+            await this.writeStatus(id, generation, 'paused', err.message)
             if (this.isRunning && this.generationOf(id) === generation) await this.syncMcpEnvironment(integration)
           } catch { /* best-effort */ }
-          this.emitNotification(integration, 'error', `Auto-paused after ${failures} failed reconnect attempts`)
+          this.emitNotification(integration, 'error', err.message)
           this.disconnectedSince.delete(id)
           this.consecutiveFailures.delete(id)
           return
         }
 
         try { await this.writeStatus(id, generation, 'error', `Reconnect failed (attempt ${failures}): ${err}`) } catch { /* best-effort */ }
-        // Notify once per outage, not once per 5-minute tick.
-        if (failures === 1) this.emitNotification(integration, 'error', 'Connection lost')
+        this.scheduleRetry(id, generation, failures)
+        // Notify and report once per outage, not once per retry.
+        if (failures === 1) {
+          reportError(err, operation, { integrationId: id, provider: integration.provider })
+          this.emitNotification(integration, 'error', 'Connection lost')
+        }
       }
     } finally {
       this.reconcilingIds.delete(id)
@@ -1271,9 +1462,13 @@ export class AgentIntegrationManager implements Service {
   // ── Message queue (serial per integration+chat) ─────────────────────
 
   private enqueueMessage(integrationId: string, message: IntegrationInputEvent, route: IntegrationRoute, attempt: DeliveryAttempt): Promise<void> {
-    const queueKey = `${integrationId}:${route.externalId}`
+    return this.enqueueChatWork(integrationId, route.externalId, () => this.handleIncomingMessage(integrationId, message, route, attempt))
+  }
+
+  private enqueueChatWork(integrationId: string, externalId: string, work: () => Promise<void>): Promise<void> {
+    const queueKey = this.getChatSessionKey(integrationId, externalId)
     const current = this.messageQueues.get(queueKey) ?? Promise.resolve()
-    const next = current.catch(() => {}).then(() => this.handleIncomingMessage(integrationId, message, route, attempt))
+    const next = current.catch(() => {}).then(work)
     this.messageQueues.set(queueKey, next)
     this.scheduleQueueEviction(queueKey, next)
     return next
@@ -1301,6 +1496,10 @@ export class AgentIntegrationManager implements Service {
     if (!await conn.connector.authorize(context, message)) return
     if (!(await this.isAllowed(integrationId, chatId))) return
     check()
+    if (conn.connector.handleProviderInput) {
+      if (await conn.connector.handleProviderInput(message, context, check)) return
+      check()
+    }
     const notice = route.notice
     if (notice) await attempt.notifyRoute(() => this.deliver(integrationId, chatId, { type: 'message', text: notice }))
     if (route.action === 'ignore') return
@@ -1329,6 +1528,7 @@ export class AgentIntegrationManager implements Service {
     // self-heal. Explicit user resets cancel its row, not other chats' attempts.
     sessionRowId = chatSession?.id
     let sessionId = chatSession?.sessionId
+    let replacesOutboundSession: string | undefined
     await attempt.bind(sessionId ?? null)
     if (sessionId) {
       // A failed attachment is still before handoff and is safe to retry. Only
@@ -1338,10 +1538,11 @@ export class AgentIntegrationManager implements Service {
         await actor.sessions.attach(sessionId)
       } catch (error) {
         if (!this.isSessionGoneError(error)) throw error
-        await this.teardownManagedSession(integrationId, chatId, { archive: chatSession!.id })
+        if (hasOutboundSessionState(chatSession!.providerData)) replacesOutboundSession = chatSession!.id
+        await this.teardownManagedSession(integrationId, chatId, replacesOutboundSession ? undefined : { archive: chatSession!.id })
         this.replacedSessions.set(chatKey, sessionId)
         sessionId = undefined
-        sessionRowId = undefined
+        sessionRowId = replacesOutboundSession
         await attempt.bind(null)
       }
     }
@@ -1353,7 +1554,7 @@ export class AgentIntegrationManager implements Service {
     if (this.connections.get(integrationId) !== conn || this.generationOf(integrationId) !== generation) throw new DeliveryCancelled()
     check()
     if (!sessionId) {
-      await this.startNewChatSession(integration, actor, route, input, attempt, check)
+      await this.startNewChatSession(integration, actor, route, input, attempt, check, replacesOutboundSession)
       return // createSession sends the first input; never send it a second time.
     } else {
       check()
@@ -1387,13 +1588,14 @@ export class AgentIntegrationManager implements Service {
       if (deliveryFailure(error)?.code !== 'session-gone') throw error
       const missing = await getIntegrationSession(integrationId, chatId)
       if (missing?.sessionId !== sessionId) throw new DeliveryCancelled()
-      await this.teardownManagedSession(integrationId, chatId, { archive: missing.id })
+      if (hasOutboundSessionState(missing.providerData)) replacesOutboundSession = missing.id
+      await this.teardownManagedSession(integrationId, chatId, replacesOutboundSession ? undefined : { archive: missing.id })
       this.replacedSessions.set(chatKey, sessionId)
-      sessionRowId = undefined
+      sessionRowId = replacesOutboundSession
       await attempt.bind(null)
       if (!(await this.isAllowed(integrationId, chatId))) return
       check()
-      await this.startNewChatSession(integration, actor, route, input, attempt, check)
+      await this.startNewChatSession(integration, actor, route, input, attempt, check, replacesOutboundSession)
       return
     }
     if (chatSession) {
@@ -1416,16 +1618,7 @@ export class AgentIntegrationManager implements Service {
     if (!input.display) return null
     return recordIntegrationMessage({
       id: uuid, sessionId, agentSlug: integration.agentSlug,
-      display: {
-        ...input.display,
-        version: INTEGRATION_MESSAGE_DISPLAY_VERSION,
-        integration: {
-          id: integration.id,
-          name: clampIntegrationText(this.registry.displayName(integration), INTEGRATION_MESSAGE_LIMITS.name),
-          provider: integration.provider,
-          family: connector.definition.family,
-        },
-      } satisfies IntegrationMessageDisplay,
+      display: this.registry.messageDisplay(integration, input.display, connector.definition.family),
     })
   }
 
@@ -1437,39 +1630,24 @@ export class AgentIntegrationManager implements Service {
     input: PreparedIntegrationInput,
     attempt: DeliveryAttempt,
     check: () => void,
+    replacesOutboundSession?: string,
   ): Promise<void> {
-    const { getSettings } = await import('@shared/lib/config/settings')
-    const { getSecretEnvVars } = await import('@shared/lib/services/secrets-service')
-    const { resolveSessionDefaults } = await import('@shared/lib/services/session-defaults')
-
     const connector = this.connections.get(integration.id)?.connector
     if (!connector) throw new DeliveryCancelled()
     const chatId = route.externalId
     const chatKey = this.getChatSessionKey(integration.id, chatId)
     const continuesFrom = this.replacedSessions.get(chatKey)
-    const availableEnvVars = await getSecretEnvVars(integration.agentSlug)
     // Provider-specific session context (DM vs channel vs thread, delivery
     // semantics) — owned by each connector class, not the manager.
     const previous = continuesFrom ? continuationPrompt(continuesFrom) : null
     const systemPrompt = [input.systemPrompt, previous].filter(Boolean).join('\n\n') || undefined
-    // One read of the settings for this session's start.
-    // Model/effort/speed preference order: integration override > agent default > global default.
-    const { models, resolve, agentEnvVars } = await resolveSessionDefaults(await getSettings(), integration.agentSlug)
-    const resolved = await resolve({ model: integration.model, llmProviderId: integration.llmProviderId, effort: integration.effort, speed: integration.speed })
+    const options = await integrationSessionOptions(integration, systemPrompt)
 
     check()
     const containerSession = await attempt.handoff(undefined, () => actor.sessions.create({
-      customEnvVars: agentEnvVars,
+      ...options,
       initialMessage: input.text,
       initialMessageUuid: attempt.id,
-      availableEnvVars: availableEnvVars.length > 0 ? availableEnvVars : undefined,
-      model: resolved.model,
-      llmProviderId: resolved.llmProviderId,
-      browserModel: models.browserModel,
-      dashboardBuilderModel: models.dashboardBuilderModel,
-      effort: resolved.effort,
-      ...(resolved.speed ? { speed: resolved.speed } : {}),
-      ...(systemPrompt ? { systemPrompt } : {}),
     }), check)
 
     // Retain the returned ID before any fallible registration/stream work, so
@@ -1503,6 +1681,8 @@ export class AgentIntegrationManager implements Service {
       externalId: chatId,
       sessionId,
       displayName,
+      sessionReference: route.sessionReference,
+      ...(replacesOutboundSession && { replacesOutboundSession }),
     })
     if (this.replacedSessions.get(chatKey) === continuesFrom) this.replacedSessions.delete(chatKey)
 
@@ -1716,8 +1896,9 @@ export class AgentIntegrationManager implements Service {
           proposal = undefined
         }
         const settled = await reviews.submit(reviewId, decision as 'allow' | 'deny')
-        if (!settled) await this.replyAlreadyHandled(integrationId, chatId)
-        else if (proposal) {
+        event.onReviewResult?.(settled)
+        if (!settled && !event.onReviewResult) await this.replyAlreadyHandled(integrationId, chatId, toolUseId)
+        if (settled && proposal) {
           await auditRuleDecision({
             proposal, approved: decision === 'allow', agentSlug: integration.agentSlug, via: 'chat', extra: { integrationId },
           })
@@ -1742,7 +1923,7 @@ export class AgentIntegrationManager implements Service {
     // starting the container, so a decision on another surface meanwhile is
     // not answered again into a container that has nothing parked.
     if (!(await this.isAllowed(integrationId, chatId))) {
-      await this.replyAlreadyHandled(integrationId, chatId)
+      await this.replyAlreadyHandled(integrationId, chatId, toolUseId)
       return
     }
     const actor = await agents.require(integration.agentSlug)
@@ -1757,7 +1938,7 @@ export class AgentIntegrationManager implements Service {
           })
         : null
       if (picked?.ok) event.onAnswered?.()
-      else await this.replyAlreadyHandled(integrationId, chatId)
+      else await this.replyAlreadyHandled(integrationId, chatId, toolUseId)
       return
     }
     let answer = await actor.inputs.answer(toolUseId, response)
@@ -1766,7 +1947,7 @@ export class AgentIntegrationManager implements Service {
     }
     if (answer === 'answered') event.onAnswered?.()
     else if (answer === 'undeliverable') reportError(new Error('Resolve input failed'), 'resolve-input', { integrationId, toolUseId })
-    else await this.replyAlreadyHandled(integrationId, chatId)
+    else await this.replyAlreadyHandled(integrationId, chatId, toolUseId)
   }
 
   /**
@@ -1809,12 +1990,12 @@ export class AgentIntegrationManager implements Service {
    * a user who pressed Allow and got nothing back has no way to know whether
    * the agent is thinking or the press was swallowed.
    */
-  private async replyAlreadyHandled(integrationId: string, chatId?: string): Promise<void> {
+  private async replyAlreadyHandled(integrationId: string, chatId: string | undefined, requestId: string): Promise<void> {
     if (!chatId) return
     const connector = this.connections.get(integrationId)?.connector
     if (!connector) return
     try {
-      await this.deliver(integrationId, chatId, { type: 'request-settled' })
+      await this.deliver(integrationId, chatId, { type: 'request-settled', requestId })
     } catch (err) {
       console.error('[AgentIntegrationManager] Failed to send already-handled notice:', err)
     }
@@ -1834,6 +2015,30 @@ export class AgentIntegrationManager implements Service {
         sessionId, integration.agentSlug, name, event, detail,
       ).catch(() => {}), { name: 'integration-manager.trigger-notification' })
     }).catch(() => {}), { name: 'integration-manager.emit-notification' })
+  }
+}
+
+async function integrationSessionOptions(
+  integration: AgentIntegrationRecord,
+  systemPrompt?: string,
+): Promise<Omit<CreateSessionOptions, 'initialMessage'>> {
+  const { getSettings } = await import('@shared/lib/config/settings')
+  const { getSecretEnvVars } = await import('@shared/lib/services/secrets-service')
+  const { resolveSessionDefaults } = await import('@shared/lib/services/session-defaults')
+
+  const availableEnvVars = await getSecretEnvVars(integration.agentSlug)
+  const { models, resolve, agentEnvVars } = await resolveSessionDefaults(await getSettings(), integration.agentSlug)
+  const resolved = await resolve({ model: integration.model, llmProviderId: integration.llmProviderId, effort: integration.effort, speed: integration.speed })
+  return {
+    customEnvVars: agentEnvVars,
+    availableEnvVars: availableEnvVars.length > 0 ? availableEnvVars : undefined,
+    model: resolved.model,
+    llmProviderId: resolved.llmProviderId,
+    browserModel: models.browserModel,
+    dashboardBuilderModel: models.dashboardBuilderModel,
+    effort: resolved.effort,
+    ...(resolved.speed ? { speed: resolved.speed } : {}),
+    ...(systemPrompt ? { systemPrompt } : {}),
   }
 }
 

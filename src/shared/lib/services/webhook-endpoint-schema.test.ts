@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  createWebhookEndpointInputSchema,
   verificationProfileSchema,
   webhookEndpointSchema,
   webhookEnvelopeSchema,
@@ -17,6 +18,15 @@ describe('verificationProfileSchema', () => {
 
   it('accepts a minimal profile', () => {
     expect(verificationProfileSchema.safeParse(base).success).toBe(true)
+  })
+
+  it('accepts a Teams identity only in the platform verification profile', () => {
+    const teams = { algorithm: 'microsoft-teams', app_id: '900e86d9-b2a4-4185-987d-e128779a38dc', tenant_id: '4e0284af-c0d1-4c27-be63-bce50d4a2683' }
+    expect(verificationProfileSchema.parse(teams)).toEqual(teams)
+    expect(verificationProfileSchema.safeParse({ ...teams, secret: 'unused' }).success).toBe(false)
+    expect(verificationProfileSchema.safeParse({ ...teams, tenant_id: '' }).success).toBe(false)
+    // The agent's custom webhook tool offers HMAC profiles; Teams setup owns this one.
+    expect(createWebhookEndpointInputSchema.safeParse({ name: 'test', prompt: 'test', verification: teams }).success).toBe(false)
   })
 
   it('accepts all optional knobs', () => {

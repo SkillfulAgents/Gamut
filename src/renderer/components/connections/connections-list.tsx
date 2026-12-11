@@ -79,6 +79,7 @@ export function NewIntegrationButton() {
   const [newMcp, setNewMcp] = useState<NewMcpConnection | null>(null)
 
   const provider = newApi ? getProvider(newApi.toolkit) : null
+  const { data: accountsData } = useConnectedAccounts()
 
   return (
     <>
@@ -107,6 +108,7 @@ export function NewIntegrationButton() {
             <ConnectionSuccessHeader
               toolkit={newApi.toolkit}
               displayName={provider?.displayName || newApi.toolkit}
+              account={accountsData?.accounts.find((a) => a.id === newApi.accountId)}
             />
           }
         />

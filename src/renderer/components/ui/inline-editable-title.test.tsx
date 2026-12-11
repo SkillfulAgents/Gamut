@@ -25,6 +25,17 @@ describe('InlineEditableTitle', () => {
     expect(onSave).toHaveBeenCalledTimes(2)
   })
 
+  it('settles the title back only after an edit, never on first show', async () => {
+    const user = userEvent.setup()
+    render(<InlineEditableTitle value="Notes" canEdit isSaving={false} onSave={vi.fn()} displayTestId="title" inputTestId="title-input" />)
+
+    expect(screen.getByTestId('title')).not.toHaveClass('animate-in')
+    await user.click(screen.getByTestId('title'))
+    expect(screen.getByTestId('title-input').parentElement).toHaveClass('animate-in')
+    await user.keyboard('{Escape}')
+    expect(screen.getByTestId('title')).toHaveClass('animate-in')
+  })
+
   it('enters edit mode when the title is clicked', async () => {
     const user = userEvent.setup()
 

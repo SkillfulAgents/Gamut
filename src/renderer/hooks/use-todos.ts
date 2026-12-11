@@ -1,6 +1,6 @@
 import { useMutation, useMutationState, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
-import { HttpError } from '@renderer/lib/http-error'
+import { readHttpError } from '@renderer/lib/http-error'
 import { handleMutationError } from '@renderer/lib/query-client'
 import type {
   AddSessionTodoInput,
@@ -12,6 +12,7 @@ import type {
 import { todoPrompt, type TodoAttachment } from '@shared/lib/todos/todo-schema'
 import { fromStoredRuntimeOptions } from '@shared/lib/container/runtime-options'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
+import { useAgentSuggestion, type AgentSuggestion } from './use-agent-suggestion'
 import { useCreateAgentForPrompt } from './use-create-agent-for-prompt'
 import { appendAttachedFiles, appendMountedFolders } from '@shared/lib/utils/attached-files'
 import { mountPathOf } from '@shared/lib/volumes/base-mountable-volume'
@@ -25,18 +26,13 @@ import { TODOS_QUERY_KEY } from './todos-query-key'
 
 export { TODOS_QUERY_KEY }
 
-async function readError(res: Response, fallback: string): Promise<Error> {
-  const body = await res.json().catch(() => null) as { error?: string } | null
-  return new HttpError(res.status, body?.error || fallback)
-}
-
 async function send<T>(path: string, method: string, body: unknown, fallback: string): Promise<T> {
   const res = await apiFetch(path, {
     method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
-  if (!res.ok) throw await readError(res, fallback)
+  if (!res.ok) throw await readHttpError(res, fallback)
   return res.json() as Promise<T>
 }
 
@@ -72,12 +68,17 @@ export function useTodos() {
     queryKey: TODOS_QUERY_KEY,
     queryFn: async () => {
       const res = await apiFetch('/api/todos')
-      if (!res.ok) throw await readError(res, 'Failed to load todos')
+      if (!res.ok) throw await readHttpError(res, 'Failed to load todos')
       return ((await res.json()) as { todos: TodoView[] }).todos
     },
     enabled,
     refetchOnWindowFocus: true,
   })
+}
+
+/** An agent for the todo being written: see {@link useAgentSuggestion}. */
+export function useTodoAgentSuggestion(todo: { title: string; description: string }, enabled: boolean): AgentSuggestion {
+  return useAgentSuggestion('/api/todos/suggest-agent', { title: todo.title.trim(), description: todo.description.trim() }, enabled)
 }
 
 export function useCreateTodo() {
@@ -162,7 +163,7 @@ export function useDeleteTodo() {
   return useMutation({
     mutationFn: async (id: string) => {
       const res = await apiFetch(`/api/todos/${id}`, { method: 'DELETE' })
-      if (!res.ok) throw await readError(res, 'Failed to delete the draft')
+      if (!res.ok) throw await readHttpError(res, 'Failed to delete the draft')
       return id
     },
     onSuccess: (id) => {
@@ -254,7 +255,7 @@ export function useStartTodo() {
       try {
         for (const att of list) {
           if (att.kind !== 'mount') continue
-          const result = await addMount.mutateAsync({ agentSlug: slug, hostPath: att.hostPath, restart: true })
+          const result = await addMount.mutateAsync({ agentSlug: slug, hostPath: att.hostPath })
           bound.push({ mountId: result.id, containerPath: mountPathOf(result.name), hostPath: att.hostPath, unchanged: result.unchanged })
         }
         try {
@@ -271,7 +272,7 @@ export function useStartTodo() {
         }
       } catch (error) {
         // A drive the agent already had stays.
-        await Promise.all(bound.filter((mount) => !mount.unchanged).map((mount) => removeMount.mutateAsync({ agentSlug: slug, mountId: mount.mountId, restart: true }).catch(() => {})))
+        await Promise.all(bound.filter((mount) => !mount.unchanged).map((mount) => removeMount.mutateAsync({ agentSlug: slug, mountId: mount.mountId }).catch(() => {})))
         void apiFetch(`/api/todos/${todo.id}/release`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

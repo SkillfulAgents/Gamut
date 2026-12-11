@@ -53,9 +53,34 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     && rm -rf /var/lib/apt/lists/*
 
 # Keep the agent on the same Node 22 patch as the app image.
-RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs=22.23.4-1nodesource1 \
-    && rm -rf /var/lib/apt/lists/*
+# Configure NodeSource's apt repo exactly as its setup_22.x script does (same
+# keyring, deb822 source and apt pins) instead of piping that unverified script
+# into bash. The repo key must match NodeSource's pinned primary-key
+# fingerprint; apt then checks the repo metadata and the package against it.
+RUN GNUPGHOME="$(mktemp -d)" && export GNUPGHOME && \
+    arch="$(dpkg --print-architecture)" && \
+    case "$arch" in \
+      amd64|arm64) ;; \
+      *) echo "Unsupported Node.js architecture: $arch" >&2; exit 1 ;; \
+    esac && \
+    curl -fsSL -o /tmp/nodesource.asc https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key && \
+    gpg --batch --show-keys --with-colons /tmp/nodesource.asc > /tmp/nodesource.keys && \
+    fpr="$(awk -F: '$1 == "pub" { want = 1; next } want && $1 == "fpr" { print $10; want = 0 }' /tmp/nodesource.keys)" && \
+    if [ "$fpr" != "6F71F525282841EEDAF851B42F59B5F99B1BE0B4" ]; then \
+      echo "Unexpected NodeSource signing key: $fpr" >&2; exit 1; \
+    fi && \
+    gpg --batch --dearmor -o /usr/share/keyrings/nodesource.gpg /tmp/nodesource.asc && \
+    chmod 644 /usr/share/keyrings/nodesource.gpg && \
+    printf '%s\n' 'Types: deb' 'URIs: https://deb.nodesource.com/node_22.x' 'Suites: nodistro' \
+      'Components: main' "Architectures: $arch" 'Signed-By: /usr/share/keyrings/nodesource.gpg' \
+      > /etc/apt/sources.list.d/nodesource.sources && \
+    for pkg in nodejs nsolid; do \
+      printf '%s\n' "Package: $pkg" 'Pin: origin deb.nodesource.com' 'Pin-Priority: 600' \
+        > "/etc/apt/preferences.d/$pkg" || exit 1; \
+    done && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends nodejs=22.24.0-1nodesource1 && \
+    rm -rf /var/lib/apt/lists/* /tmp/nodesource.asc /tmp/nodesource.keys "$GNUPGHOME"
 
 # Jammy's python3.11 package is still a prerelease. Install the distro's
 # Python package, then provide stable 3.11 through uv below.
@@ -106,15 +131,23 @@ RUN npm ci --prefix /opt/gamut/runtime-tools --omit=dev --ignore-scripts && \
     done && \
     rm -rf /root/.npm
 
-# Install Bun (for running dashboard servers)
-# Install as root then copy binary to /usr/local/bin so the claude user can access it
-# (symlinks to /root/.bun/bin/ won't work because /root/ is not readable by other users).
-# Remove the installer's /root/.bun copy in the same layer or the ~90MB binary ships twice.
-RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.3" && \
-    cp /root/.bun/bin/bun /usr/local/bin/bun && \
+# Install Bun (for running dashboard servers) straight into /usr/local/bin so
+# the claude user can run it. Checksums come from the release's SHASUMS256.txt
+# for the two supported arches. amd64 takes the AVX2 build, the variant bun.sh's
+# installer picked on the AVX2-capable runners that build this image.
+RUN arch="$(dpkg --print-architecture)" && \
+    case "$arch" in \
+      amd64) target=linux-x64; sha256=3e730528d89775f03f87f05c06787c4df4099d0a37f3f252e7b829cb23816e18 ;; \
+      arm64) target=linux-aarch64; sha256=efa9813da5ed72423bf847f916e8d2c47c0d776add972354026a75e10da9aa21 ;; \
+      *) echo "Unsupported Bun architecture: $arch" >&2; exit 1 ;; \
+    esac && \
+    curl -fsSL -o /tmp/bun.zip "https://github.com/oven-sh/bun/releases/download/bun-v1.4.3/bun-${target}.zip" && \
+    echo "$sha256  /tmp/bun.zip" | sha256sum --check && \
+    unzip -q /tmp/bun.zip -d /tmp/bun && \
+    install -m 755 "/tmp/bun/bun-${target}/bun" /usr/local/bin/bun && \
     ln -s /usr/local/bin/bun /usr/local/bin/bunx && \
-    chmod 755 /usr/local/bin/bun && \
-    rm -rf /root/.bun
+    rm -rf /tmp/bun.zip /tmp/bun && \
+    [ "$(bun --version)" = "1.4.3" ]
 
 # Install rclone, the FUSE driver that mounts each volume from the app over WebDAV.
 # Checksums come from the release's SHA256SUMS for the two supported arches.
@@ -202,6 +235,12 @@ RUN npm run build
 # ---- runtime ----
 FROM base AS runtime
 
+# The container's init: start.sh runs the server under tini, which reaps the
+# processes orphaned in the container. Here rather than in base's package
+# list so adding it leaves base's layers, the browser's among them, as they were.
+RUN apt-get update && apt-get install -y --no-install-recommends tini \
+    && rm -rf /var/lib/apt/lists/*
+
 # Copy package files
 COPY --chown=claude:claude package*.json ./
 
@@ -278,6 +317,10 @@ RUN chmod -R a-w /opt/gamut/docs
 COPY --chown=root:root bin/ /opt/gamut/bin/
 RUN chmod -R a-w /opt/gamut/bin && chmod a+rx /opt/gamut/bin/*.py
 
+# Page scripts agent-browser adds to every page it opens (AGENT_BROWSER_INIT_SCRIPTS below).
+COPY --chown=root:root browser-init/ /opt/gamut/browser-init/
+RUN chmod -R a-w /opt/gamut/browser-init
+
 # Volumes. Ubuntu 25.04+ hosts confine the program at /usr/bin/fusermount3 by
 # path, which reaches into containers too; a setuid copy earlier on PATH lets
 # claude mount FUSE there. start.sh drops to claude when a runtime starts the
@@ -340,6 +383,12 @@ ENV AGENT_BROWSER_NO_WEBMCP=1
 # whenever that command fails. The Chromium here is pinned with the image
 # (Playwright, above) and a host or Browserbase browser is not ours to update.
 ENV AGENT_BROWSER_NO_VERSION_CHECK=1
+# A page's clipboard read needs a permission the agent's browser does not
+# grant: the container's Chrome refuses it, and a host Chrome asks the user.
+# This script keeps what the page copied and returns it to a read, so the
+# agent gets a copied share link without the permission and without the
+# user's own clipboard. It applies to every browser a session attaches to.
+ENV AGENT_BROWSER_INIT_SCRIPTS=/opt/gamut/browser-init/clipboard-capture.js
 ENV DISABLE_AUTOUPDATER=1
 # Keep bun's package cache on the persistent workspace mount. The default
 # ($HOME/.bun/install/cache) lives in the container's writable layer, which is

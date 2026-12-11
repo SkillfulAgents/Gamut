@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { AccountReauthRequestItem } from './request'
 
 const mockReconnect = vi.fn()
@@ -37,6 +37,13 @@ vi.mock('@renderer/hooks/use-connected-accounts', () => ({
   }),
 }))
 
+const agree = () => within(screen.getByRole('dialog', { name: 'Connect Gmail' })).getByRole('button', { name: 'Agree and continue to Google' })
+// These cards are for Gmail, so Reconnect shows Google's connect notice and starts from its Agree.
+function reconnectFromNotice() {
+  fireEvent.click(screen.getByTestId('account-reauth-reconnect-btn'))
+  fireEvent.click(agree())
+}
+
 describe('AccountReauthRequestItem', () => {
   beforeEach(() => {
     mockReconnect.mockReset()
@@ -63,7 +70,7 @@ describe('AccountReauthRequestItem', () => {
       />
     )
     const { rerender } = render(item())
-    fireEvent.click(screen.getByTestId('account-reauth-reconnect-btn'))
+    reconnectFromNotice()
     mockPendingAccountId = 'account-2'
     mockCanCancel = true
     rerender(item())
@@ -73,7 +80,7 @@ describe('AccountReauthRequestItem', () => {
     mockPendingAccountId = null
     mockCanCancel = false
     rerender(item())
-    fireEvent.click(screen.getByTestId('account-reauth-reconnect-btn'))
+    reconnectFromNotice()
     expect(settlers).toHaveLength(2)
 
     await act(async () => settlers[0](false))
@@ -105,6 +112,9 @@ describe('AccountReauthRequestItem', () => {
 
     expect(screen.getByText('This request needs Gmail access that has expired.')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('account-reauth-reconnect-btn'))
+    // Gmail is Google's: the button shows the connect notice first.
+    expect(mockReconnect).not.toHaveBeenCalled()
+    fireEvent.click(agree())
 
     await waitFor(() => expect(mockReconnect).toHaveBeenCalledWith('account-1', 'gmail'))
     expect(onComplete).toHaveBeenCalledOnce()
@@ -125,7 +135,7 @@ describe('AccountReauthRequestItem', () => {
       />,
     )
 
-    fireEvent.click(screen.getByTestId('account-reauth-reconnect-btn'))
+    reconnectFromNotice()
 
     expect(await screen.findByText(/Reconnection was not completed/)).toBeInTheDocument()
     expect(onComplete).not.toHaveBeenCalled()
