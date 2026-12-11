@@ -8,7 +8,6 @@ export interface VoiceProviderOption {
   models: { stt?: string; tts?: string; conversation?: string }
   docsUrl?: string
   note: string
-  platformOnly?: boolean
 }
 
 export interface VoiceProviderKeyConfig {

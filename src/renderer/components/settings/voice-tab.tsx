@@ -1,5 +1,5 @@
 import { VOICE_PROVIDER_OPTIONS, PROVIDER_CONFIG, isApiKeyProvider, getConversationNotice, type ApiKeyProvider } from '@renderer/lib/voice/registry/catalog'
-import { useState, useCallback } from 'react'
+import { useState, useCallback, type ReactNode } from 'react'
 import {
   Select,
   SelectContent,
@@ -15,6 +15,7 @@ import { Alert, AlertDescription } from '@renderer/components/ui/alert'
 import { useSettings, useUpdateSettings } from '@renderer/hooks/use-settings'
 import { useUserSettings, useUpdateUserSettings } from '@renderer/hooks/use-user-settings'
 import { useUser } from '@renderer/context/user-context'
+import { useDialogs } from '@renderer/context/dialog-context'
 import { apiFetch } from '@renderer/lib/api'
 import { AlertTriangle, Eye, EyeOff, Check, Loader2, ExternalLink, Square, Volume2 } from 'lucide-react'
 import { useIsTtsConfigured, useVoiceConversationEngine, useTtsVoices, useVoiceInput } from '@renderer/hooks/use-voice-input'
@@ -459,10 +460,13 @@ const routes = {
   conversation: { label: 'Voice mode', providers: LIVE_PROVIDERS, help: 'Talk in real time, or use the speech-to-text and text-to-speech providers selected above.' },
 } satisfies Record<keyof VoiceRouting, { label: string; providers: readonly VoiceProvider[]; help: string }>
 
-function ProviderRow({ role, routing, platformConnected, disabled, legacy }: {
+const apiKeyProviders = VOICE_PROVIDER_OPTIONS.map(p => p.value).filter(isApiKeyProvider)
+type UnavailableReasons = Partial<Record<VoiceProvider | 'chained', string>>
+
+function ProviderRow({ role, routing, unavailable, disabled, legacy }: {
   role: keyof VoiceRouting
   routing: VoiceRouting
-  platformConnected: boolean
+  unavailable: UnavailableReasons
   disabled: boolean
   legacy: boolean
 }) {
@@ -473,38 +477,39 @@ function ProviderRow({ role, routing, platformConnected, disabled, legacy }: {
   const selected = options.find(p => p.value === value)
   const id = `${role}-provider`
   const chained = value === 'chained'
-  let status
-  if (chained) {
-    if (!routing.stt || !routing.tts) status = 'Choose both speech providers to use this mode.'
-    else if (!supportsLegacyChainedCall(routing)) status = 'Chained calls on iOS require Deepgram for both speech providers.'
-  } else if (selected?.platformOnly && !platformConnected) {
-    status = 'Sign in to Platform to use this provider.'
+  let status: ReactNode = legacy ? selected?.note : undefined
+  if (value && unavailable[value]) {
+    status = unavailable[value]
+  } else if (chained && !supportsLegacyChainedCall(routing)) {
+    status = 'Chained calls on iOS require Deepgram for both speech providers.'
+  } else if (role === 'stt' && selected?.docsUrl) {
+    status = (
+      <>
+        {legacy && selected.note}{' '}
+        <a href={selected.docsUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">Supported languages ↗</a>
+      </>
+    )
   }
-  const docsUrl = role === 'stt' && selected?.docsUrl
   return (
     <SettingRow
       name={legacy ? 'Provider' : label}
       htmlFor={id}
       help={legacy ? undefined : help}
-      status={docsUrl ? (
-        <>
-          {legacy && selected?.note}{' '}
-          <a href={docsUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">Supported languages ↗</a>
-        </>
-      ) : legacy ? selected?.note : status}
+      status={status}
       right={
         <Select
           variant="row"
           value={value ?? 'off'}
           disabled={disabled || update.isPending}
           onValueChange={(choice) => {
-            const provider = options.find(p => p.value === choice)
-            if (provider?.platformOnly && !platformConnected) return
+            const provider = options.find(p => p.value === choice)?.value
+            const next = role === 'conversation' && choice === 'chained' ? 'chained' : provider
+            if (choice !== 'off' && (!next || unavailable[next])) return
             if (legacy) {
-              if (provider) update.mutate({ voice: { sttProvider: provider.value } }, { onSuccess: () => readAloud.resetConnection() })
+              if (provider) update.mutate({ voice: { sttProvider: provider } }, { onSuccess: () => readAloud.resetConnection() })
               return
             }
-            const voice = { routing: { [role]: choice === 'off' ? null : choice } }
+            const voice = { routing: { [role]: next ?? null } }
             if (role === 'tts') update.mutate({ voice }, { onSuccess: () => readAloud.resetConnection() })
             else update.mutate({ voice })
           }}
@@ -515,16 +520,17 @@ function ProviderRow({ role, routing, platformConnected, disabled, legacy }: {
           <SelectContent>
             {!legacy && <SelectItem value="off">Off</SelectItem>}
             {options.map(p => (
-              <SelectItem key={p.value} value={p.value} disabled={p.platformOnly && !platformConnected}>
+              <SelectItem key={p.value} value={p.value} disabled={!!unavailable[p.value]}>
                 {p.label}
                 <span className="text-muted-foreground ml-2">
-                  {p.platformOnly && !platformConnected ? 'Sign in required'
-                    : legacy ? [p.models.stt, p.models.conversation].filter(Boolean).join(' · ') : p.models[role]}
+                  {unavailable[p.value] ?? (legacy ? [p.models.stt, p.models.conversation].filter(Boolean).join(' · ') : p.models[role])}
                 </span>
               </SelectItem>
             ))}
             {role === 'conversation' && (
-              <SelectItem value="chained">Chained<span className="text-muted-foreground ml-2">Use both speech providers</span></SelectItem>
+              <SelectItem value="chained" disabled={!!unavailable.chained}>
+                Chained<span className="text-muted-foreground ml-2">{unavailable.chained ?? 'Use both speech providers'}</span>
+              </SelectItem>
             )}
           </SelectContent>
         </Select>
@@ -535,6 +541,7 @@ function ProviderRow({ role, routing, platformConnected, disabled, legacy }: {
 
 export function VoiceTab() {
   const { isAuthMode, isAdmin } = useUser()
+  const { openSettings } = useDialogs()
   // Provider and key are deployment-wide, so admins only. The personal
   // section is everyone's — it is the whole tab for members. The settings
   // endpoint is admin-only too, so members must not even ask for it.
@@ -547,11 +554,15 @@ export function VoiceTab() {
   const isPlatformConnected = platformAuth?.connected ?? false
   const routing = voiceRouting(settings?.voice)
   const legacy = !settings?.voice?.routing
-  const keys = VOICE_PROVIDER_OPTIONS.map(p => p.value).filter(isApiKeyProvider)
-    .filter(p => Object.values(routing).includes(p) || settings?.apiKeyStatus?.[PROVIDER_CONFIG[p].statusField]?.isConfigured)
-  const canTest = routing.stt && (isApiKeyProvider(routing.stt)
-    ? settings?.apiKeyStatus?.[PROVIDER_CONFIG[routing.stt].statusField]?.isConfigured
-    : isPlatformConnected)
+  const unavailable: UnavailableReasons = {}
+  if (!isPlatformConnected) unavailable.platform = 'Sign in required'
+  for (const provider of apiKeyProviders) {
+    if (!settings?.apiKeyStatus?.[PROVIDER_CONFIG[provider].statusField]?.isConfigured) {
+      unavailable[provider] = 'Requires API key'
+    }
+  }
+  if (!routing.stt || !routing.tts) unavailable.chained = 'Choose both speech providers to use this mode.'
+  else if (unavailable[routing.stt] || unavailable[routing.tts]) unavailable.chained = 'Connect both speech providers to use this mode.'
 
   return (
     <div className="space-y-6">
@@ -561,7 +572,7 @@ export function VoiceTab() {
         <SettingsSection title={legacy ? 'Voice provider' : 'Providers'}>
           <SettingsCard>
             {(['stt', 'tts', 'conversation'] as const).map(role => (!legacy || role === 'stt') && (
-              <ProviderRow key={role} role={role} routing={routing} platformConnected={isPlatformConnected} disabled={isLoading} legacy={legacy} />
+              <ProviderRow key={role} role={role} routing={routing} unavailable={unavailable} disabled={isLoading} legacy={legacy} />
             ))}
           </SettingsCard>
         </SettingsSection>
@@ -584,21 +595,24 @@ export function VoiceTab() {
 
       {showAdminFeatures && (
         <>
-          {keys.length > 0 && (
-            <SettingsSection title="Connections">
-              <SettingsCard>
-                {keys.map(provider => (
-                  <div className="py-3 px-4" key={provider}>
-                    <VoiceApiKeyInput provider={provider} disabled={isLoading} />
-                  </div>
-                ))}
-              </SettingsCard>
-            </SettingsSection>
-          )}
+          <SettingsSection title="Connections">
+            <SettingsCard>
+              <SettingRow
+                name="Platform"
+                status={unavailable.platform ?? 'Connected'}
+                right={<Button size="sm" variant="soft" onClick={() => openSettings('platform')}>Account settings</Button>}
+              />
+              {apiKeyProviders.map(provider => (
+                <div className="py-3 px-4" key={provider}>
+                  <VoiceApiKeyInput provider={provider} disabled={isLoading} />
+                </div>
+              ))}
+            </SettingsCard>
+          </SettingsSection>
 
           {ttsAvailable && isAuthMode && <DefaultVoiceSection disabled={isLoading} />}
 
-          {canTest && (
+          {routing.stt && !unavailable[routing.stt] && (
             <SettingsSection title="Test">
               <SettingsCard className="py-3 px-4">
                 <VoiceTest />

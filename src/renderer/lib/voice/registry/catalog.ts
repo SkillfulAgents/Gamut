@@ -11,7 +11,6 @@ const platformOption: VoiceProviderOption = {
   value: 'platform', label: 'Platform',
   models: openaiOption.models,
   note: 'Uses OpenAI voice via your platform connection. No API key required. Conversation voice uses GPT-Live and the app’s configured summarizer.',
-  platformOnly: true,
 }
 
 /** Presentation metadata stays lightweight: importing settings never loads audio engines. */

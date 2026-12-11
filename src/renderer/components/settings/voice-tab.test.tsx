@@ -15,6 +15,7 @@ const state = {
   defaultVoice: undefined as string | undefined,
   userVoice: undefined as { ttsVoice?: string; ttsSpeed?: number; holdSound?: boolean; userMusic?: boolean } | undefined,
   platformConnected: false,
+  openaiConfigured: true,
   userMusicSupported: true,
 }
 const VOICES = [
@@ -37,7 +38,10 @@ vi.mock('@renderer/hooks/use-settings', () => ({
     return {
       data: {
         voice: { routing: state.routing, sttProvider: state.sttProvider, ttsVoice: state.defaultVoice },
-        apiKeyStatus: { deepgram: { isConfigured: true, source: 'settings' }, openai: { isConfigured: false, source: 'none' } },
+        apiKeyStatus: {
+          deepgram: { isConfigured: true, source: 'settings' },
+          openai: { isConfigured: state.openaiConfigured, source: state.openaiConfigured ? 'env' : 'none' },
+        },
       },
       isLoading: false,
     }
@@ -85,9 +89,41 @@ describe('VoiceTab', () => {
     state.defaultVoice = undefined
     state.userVoice = undefined
     state.platformConnected = false
+    state.openaiConfigured = true
     updateSettings.mockReset()
     updateUserSettings.mockReset()
     useSettingsCalls.length = 0
+  })
+
+  it.each(['Speech-to-text', 'Text-to-speech', 'Voice mode'])('shows missing connections and disables unavailable %s options', (label) => {
+    state.routing = { stt: null, tts: null, conversation: null }
+    state.openaiConfigured = false
+    renderWithProviders(<VoiceTab />)
+    expect(screen.getByLabelText('OpenAI API Key')).toBeEnabled()
+    expect(screen.getByLabelText('Deepgram API Key')).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Account settings' })).toBeEnabled()
+    fireEvent.click(screen.getByLabelText(label))
+    const openai = screen.getByRole('option', { name: /OpenAI.*Requires API key/ })
+    expect(openai).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('option', { name: /Platform.*Sign in required/ })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('option', { name: 'Off' })).not.toHaveAttribute('aria-disabled', 'true')
+    if (label === 'Voice mode') {
+      expect(screen.getByRole('option', { name: /Chained.*Choose both/ })).toHaveAttribute('aria-disabled', 'true')
+    }
+    fireEvent.click(openai)
+    expect(updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('preserves a selected provider after its key is removed and disables dependent calls', () => {
+    state.routing = { stt: 'openai', tts: 'deepgram', conversation: 'chained' }
+    state.openaiConfigured = false
+    renderWithProviders(<VoiceTab />)
+    expect(screen.getByLabelText('Speech-to-text')).toHaveTextContent('OpenAI')
+    expect(screen.getByText('Requires API key')).toBeVisible()
+    expect(screen.queryByText('Test')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Voice mode'))
+    expect(screen.getByRole('option', { name: /Chained.*Connect both/ })).toHaveAttribute('aria-disabled', 'true')
+    expect(updateSettings).not.toHaveBeenCalled()
   })
 
   it('edits one route at a time, shares keys and only offers native Live providers or chained', () => {
@@ -129,6 +165,7 @@ describe('VoiceTab', () => {
     expect(screen.getByText('Your voice')).toBeInTheDocument()
     expect(screen.getByLabelText('Speed')).toBeInTheDocument()
     expect(screen.queryByLabelText('Provider')).toBeNull()
+    expect(screen.queryByText('Connections')).toBeNull()
     expect(screen.queryByTestId('default-voice-section')).toBeNull()
     expect(screen.queryByText('Test')).toBeNull()
     // The settings endpoint is admin-only: a member's tab must never request it.
@@ -196,7 +233,8 @@ describe('VoiceTab', () => {
     expect(screen.getByRole('option', { name: /Platform/ })).toHaveTextContent('GPT-Live')
     expect(screen.getByText(/Uses OpenAI voice via your platform connection/)).toBeInTheDocument()
     expect(screen.getByText(/No API key required/)).toBeInTheDocument()
-    expect(screen.queryByText('API key')).toBeNull()
+    expect(screen.getByLabelText('OpenAI API Key')).toBeInTheDocument()
+    expect(screen.getByLabelText('Deepgram API Key')).toBeInTheDocument()
   })
 
   it('offers OpenAI read-aloud voices while explaining the separate Live voice', () => {
