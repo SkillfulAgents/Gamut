@@ -194,7 +194,7 @@ jobs:
           echo "limactl references no private classes"
 
       - name: Upload the package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact-name }}
           # electron-builder writes a mas target into its own folder, named for

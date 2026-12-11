@@ -134,14 +134,14 @@ jobs:
           [ "$bad" -eq 0 ] || exit 1
 
       - name: Upload macOS DMG
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Superagent-macOS-DMG
           path: release/*.dmg
           retention-days: 14
 
       - name: Upload macOS ZIP
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Superagent-macOS-ZIP
           path: release/*.zip
@@ -222,14 +222,14 @@ jobs:
           [ "$bad" -eq 0 ] || exit 1
 
       - name: Upload Windows Installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Superagent-Windows-Setup
           path: release/*.exe
           retention-days: 14
 
       - name: Upload Windows ZIP
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Superagent-Windows-ZIP
           path: release/*.zip
