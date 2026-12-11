@@ -1221,7 +1221,8 @@ Instructions here`
       )
 
       const dir = '.claude/skills/test-skill'
-      expect(fileCalls.filter((call) => call.startsWith('mkdir '))).toEqual([`mkdir ${dir}`])
+      // The folder is made by the call that copies the package into it: once, and by nothing else.
+      expect(fileCalls.filter((call) => call.startsWith('mkdir ') || call.startsWith('copyHostFiles '))).toEqual([`copyHostFiles ${dir}`])
       expect(fileCalls.filter((call) => call.startsWith('list '))).toEqual([`list ${dir}`])
       expect(fileCalls.filter((call) => call.startsWith('getDoc ')).sort()).toEqual([`getDoc ${dir}/SKILL.md`, `getDoc ${dir}/TEMPLATE.md`])
       expect((await readMetadata('test-agent', 'test-skill')).originalContentHash).toBe(hashTestSkillPackage(skillFiles))

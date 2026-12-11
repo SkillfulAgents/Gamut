@@ -20,6 +20,7 @@ import { getRequestListener } from '@hono/node-server'
 import { createServer, request as httpRequest, type ClientRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { runInNewContext } from 'node:vm'
+import { DASHBOARD_KEEP_ALIVE_INTERVAL_MS } from '@shared/lib/dashboard-keep-alive'
 import { Readable, Writable } from 'node:stream'
 import { createHash } from 'node:crypto'
 import { WorkspaceFileError } from '@shared/lib/agent-actor'
@@ -1006,6 +1007,10 @@ import { listWebhookTriggers } from '@shared/lib/services/webhook-trigger-servic
 import { runtimeCapabilities } from '@shared/lib/facts/capabilities'
 import { osOf } from '@shared/lib/facts/facts-schema'
 import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
+import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+
+// This file watches or replaces Node's `fs`, which the native workspace calls do not go through.
+workspaceFilesGoByPath()
 
 /** Be the desktop app outside the sandbox, on this OS: copying a folder in by its path and computer use are desktop-only. */
 function asDesktopApp(): void {
@@ -1228,6 +1233,36 @@ describe('GET /:id/artifacts/:artifactSlug/view', () => {
       expect(fetchMock).toHaveBeenCalledTimes(4)
     })
     expect(dom.statusElement.textContent).toBe('Preparing dashboard for first use…')
+  })
+
+  it('pings the keep-alive while the page is visible, and not while it is hidden', async () => {
+    const res = await getReq(createApp(), '/api/agents/test-agent/artifacts/sales/view')
+    const html = await res.text()
+    const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+      .map((match) => match[1])
+      .find((body) => body.includes('/keep-alive'))
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 200 }))
+    const setIntervalMock = vi.fn((_ping: () => void, _ms: number) => 0)
+    const listeners: Array<() => void> = []
+    const document = {
+      visibilityState: 'visible',
+      addEventListener: (_type: string, listener: () => void) => listeners.push(listener),
+    }
+
+    expect(script).toBeDefined()
+    runInNewContext(script!, { document, fetch: fetchMock, setInterval: setIntervalMock })
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock).toHaveBeenCalledWith('/api/agents/test-agent/keep-alive', { method: 'POST' })
+    expect(setIntervalMock).toHaveBeenCalledWith(expect.any(Function), DASHBOARD_KEEP_ALIVE_INTERVAL_MS)
+
+    document.visibilityState = 'hidden'
+    setIntervalMock.mock.calls[0][0]()
+    expect(fetchMock).toHaveBeenCalledOnce()
+
+    document.visibilityState = 'visible'
+    listeners.forEach((listener) => listener())
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -2473,7 +2508,7 @@ describe('POST /api/agents/import-template (chunked)', () => {
       target: 'template-import',
       chunkIndex: 0,
       totalChunks: 2,
-      chunk: expect.any(Buffer),
+      chunk: { size: 11, stream: expect.any(ReadableStream) },
       maxTotalBytes: 500 * 1024 * 1024,
     }, expect.any(Function))
   })
@@ -4627,6 +4662,16 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
     }
   })
 
+  it('answers a destination the workspace refuses with that refusal, not as a server error', async () => {
+    // `uploads` planted as a link that leads out of the workspace: the write is refused before anything lands.
+    vi.mocked(writeFileAtomicStream).mockRejectedValueOnce(new WorkspaceFileError('outside-workspace'))
+    const formData = new FormData()
+    formData.append('file', new File(['hello'], 'test.txt', { type: 'text/plain' }))
+    const res = await postFormData(app, '/api/agents/test-agent/upload-file', formData)
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'Invalid path' })
+  })
+
   it('writes the uploaded bytes to disk unchanged (hash-identical)', async () => {
     const content = Buffer.from(
       Array.from({ length: 256 * 1024 }, (_, i) => i % 251),
@@ -4848,7 +4893,7 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
       target: 'agent:test-agent',
       chunkIndex: 0,
       totalChunks: 1,
-      chunk: expect.any(Buffer),
+      chunk: { size: 5, stream: expect.any(ReadableStream) },
       maxTotalBytes: 2 * 1024 * 1024 * 1024,
     }, expect.any(Function))
   })
@@ -4863,6 +4908,56 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
     return form
   }
 
+  it('hands a chunk on while the request is still arriving, when the form says its size first', async () => {
+    const boundary = 'upload-test-boundary'
+    const field = (name: string, value: string) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`
+    const head = [
+      field('uploadId', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
+      field('chunkIndex', '0'),
+      field('totalChunks', '2'),
+      field('chunkSize', '23'),
+      field('filename', 'report.pdf'),
+      `--${boundary}\r\nContent-Disposition: form-data; name="chunk"; filename="blob"\r\nContent-Type: application/octet-stream\r\n\r\nfirst half, `,
+    ].join('')
+    const tail = `second half\r\n--${boundary}--\r\n`
+    let sendTail!: () => void
+    const tailAsked = new Promise<void>((resolve) => { sendTail = resolve })
+    let sent = 0
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent++ === 0) return controller.enqueue(new TextEncoder().encode(head))
+        await tailAsked
+        controller.enqueue(new TextEncoder().encode(tail))
+        controller.close()
+      },
+    })
+    let stored = ''
+    mockStoreUploadChunk.mockImplementation(async (input: { chunk: { stream: ReadableStream<Uint8Array> } }) => {
+      const reader = input.chunk.stream.getReader()
+      const decoder = new TextDecoder()
+      stored += decoder.decode((await reader.read()).value)
+      // The request ends only now: the chunk was handed on before the end of it.
+      sendTail()
+      for (let next = await reader.read(); !next.done; next = await reader.read()) stored += decoder.decode(next.value)
+      return { status: 'received' }
+    })
+
+    const res = await app.request('http://localhost/api/agents/test-agent/upload-file', {
+      method: 'POST',
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}`, 'content-length': String(head.length + tail.length) },
+      body,
+      duplex: 'half',
+    } as RequestInit)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ status: 'chunk_received', chunkIndex: 0 })
+    expect(stored).toBe('first half, second half')
+    expect(mockStoreUploadChunk).toHaveBeenCalledWith(
+      expect.objectContaining({ chunkIndex: 0, totalChunks: 2, chunk: { size: 23, stream: expect.any(ReadableStream) } }),
+      expect.any(Function),
+    )
+  })
+
   it('returns 409 with what to do when the chunk is refused', async () => {
     mockStoreUploadChunk.mockRejectedValue(new UploadConflictError('This upload has already ended. Start a new upload to send the file again.'))
 
@@ -4870,6 +4965,42 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
 
     expect(res.status).toBe(409)
     expect((await res.json()).error).toContain('Start a new upload')
+  })
+
+  it('puts a chunked file where a relativePath sent after the chunk says', async () => {
+    mockStoreUploadChunk.mockImplementation(async (input: { chunk: { stream: ReadableStream<Uint8Array> } }, finish: (assembled: unknown) => Promise<unknown>) => {
+      await new Response(input.chunk.stream).arrayBuffer()
+      return { status: 'finished', result: await finish({ size: 5, stream: () => new Blob(['final']).stream(), toFile: vi.fn() }) }
+    })
+    mockFsStat.mockResolvedValue({ isFile: () => true, isDirectory: () => false, size: 5 })
+    const form = new FormData()
+    form.append('uploadId', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+    form.append('chunkIndex', '0')
+    form.append('totalChunks', '1')
+    form.append('chunkSize', '5')
+    form.append('filename', 'report.pdf')
+    form.append('chunk', new File(['final'], 'blob'))
+    form.append('relativePath', 'reports/report.pdf')
+
+    const res = await postFormData(app, '/api/agents/test-agent/upload-file', form)
+
+    expect(res.status).toBe(200)
+    expect((await res.json()).path).toBe('/workspace/uploads/reports/report.pdf')
+  })
+
+  it('answers 400 to a file sent in base64, and stores nothing', async () => {
+    const boundary = 'upload-test-boundary'
+    const body = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\nContent-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n--${boundary}--\r\n`
+
+    const res = await app.request('http://localhost/api/agents/test-agent/upload-file', {
+      method: 'POST',
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      body,
+    })
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toContain('base64')
+    expect(mockCreateWriteStream).not.toHaveBeenCalled()
   })
 
   it('answers a plain failure when the write into the workspace fails', async () => {

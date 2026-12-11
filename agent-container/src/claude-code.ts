@@ -20,7 +20,7 @@ import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import type { EffortLevel, SpeedLevel } from './types';
+import type { EffortLevel, SendOptions, SpeedLevel } from './types';
 import { gamutPluginDir } from './gamut-plugin';
 import { createUserInputMcpServer, createBrowserMcpServer, createComputerUseMcpServer, createDashboardsMcpServer, createWidgetsMcpServer, createAgentsMcpServer, createChatMcpServer, createMeetingsMcpServer, createRulesMcpServer, createWebMcpServer } from './mcp-server';
 import { createBrowserTools } from './tools/browser';
@@ -268,14 +268,14 @@ function remoteMcpViews(): RemoteMcpView[] {
 /** Read by the host's MCP proxy to show a card in the calling session only. */
 const CALLER_SESSION_HEADER = 'x-superagent-session-id';
 
-/** The host's account proxy accepts `<agent base>/s/<session>/<account>/...`. */
+/** The host's account and MCP proxies accept `<agent base>/s/<session>/...`. */
 export function sessionProxyBaseUrl(agentBaseUrl: string, sessionId: string): string {
   return `${agentBaseUrl.replace(/\/+$/, '')}/s/${encodeURIComponent(sessionId)}`;
 }
 
 /** Env vars the agent may read directly — the proxy's own vars are documented separately. */
 function agentEnvVars(availableEnvVars?: string[]): string[] {
-  const proxyEnvVars = new Set(['PROXY_BASE_URL', 'PROXY_TOKEN', 'CONNECTED_ACCOUNTS']);
+  const proxyEnvVars = new Set(['PROXY_BASE_URL', 'MCP_PROXY_BASE_URL', 'PROXY_TOKEN', 'CONNECTED_ACCOUNTS']);
   return (availableEnvVars || []).filter(
     name => !name.startsWith('CONNECTED_ACCOUNT_') && !proxyEnvVars.has(name)
   );
@@ -612,16 +612,6 @@ export interface ClaudeCodeProcessOptions {
   sessionCapabilityGrants?: Capability[];
   globalInstructions?: string;
 }
-
-type SendOptions = {
-  llmRuntime?: ConnectionRuntime;
-  effort?: EffortLevel;
-  speed?: SpeedLevel;
-  model?: string;
-  shouldQuery?: boolean;
-  capabilityPolicies?: AgentCapabilityPolicies;
-  globalInstructions?: string;
-};
 
 export class ClaudeCodeProcess extends EventEmitter {
   private queryInstance: Query | null = null;
@@ -1362,6 +1352,9 @@ export class ClaudeCodeProcess extends EventEmitter {
         ...(process.env.PROXY_BASE_URL && {
           PROXY_BASE_URL: sessionProxyBaseUrl(process.env.PROXY_BASE_URL, this.claudeSessionId || this.sessionId),
         }),
+        ...(process.env.MCP_PROXY_BASE_URL && {
+          MCP_PROXY_BASE_URL: sessionProxyBaseUrl(process.env.MCP_PROXY_BASE_URL, this.claudeSessionId || this.sessionId),
+        }),
         // CLI 2.1.212+ moves MCP tool calls that run >2min to a background
         // task. Our blocking user-input tools (request_user_input et al.)
         // legitimately block far longer than that waiting on a human, and
@@ -2073,7 +2066,18 @@ export class ClaudeCodeProcess extends EventEmitter {
     const globalInstructionsChanged = nextGlobalInstructions !== undefined &&
       nextGlobalInstructions.trim() !== (this.globalInstructions ?? '').trim();
     if (nextGlobalInstructions !== undefined) this.globalInstructions = nextGlobalInstructions;
-    if (connectedAccountsChanged || remoteMcpsChanged || globalInstructionsChanged) {
+    // The vendor endpoint resolves its current provider on each call. Only swapping
+    // a native tool for a host tool (or back) changes the SDK query and its prompt.
+    const webProviders = options?.webProviders;
+    const webToolsChanged = webProviders !== undefined && (
+      Boolean(webProviders.webSearchProvider) !== Boolean(this.webSearchProvider) ||
+      Boolean(webProviders.webFetchProvider) !== Boolean(this.webFetchProvider)
+    );
+    if (webProviders) {
+      this.webSearchProvider = webProviders.webSearchProvider;
+      this.webFetchProvider = webProviders.webFetchProvider;
+    }
+    if (connectedAccountsChanged || remoteMcpsChanged || globalInstructionsChanged || webToolsChanged) {
       // The prompt's connected-account and remote-MCP sections are generated
       // from runtime env metadata, so refresh them alongside the query config.
       this.refreshSystemPrompt();
@@ -2156,6 +2160,7 @@ export class ClaudeCodeProcess extends EventEmitter {
       capabilityBlockChanged ||
       connectedAccountsChanged ||
       globalInstructionsChanged ||
+      webToolsChanged ||
       contextWindowChanged
     ) {
       // Effort can only be set at query creation time — the SDK has no setEffort
@@ -2173,6 +2178,7 @@ export class ClaudeCodeProcess extends EventEmitter {
       if (capabilityBlockChanged) reasons.push('capability block boundary changed');
       if (connectedAccountsChanged) reasons.push('connected accounts changed');
       if (globalInstructionsChanged) reasons.push('global instructions changed');
+      if (webToolsChanged) reasons.push('web tools changed');
       if (remoteMcpsChanged) reasons.push('remote MCP servers changed');
       if (contextWindowChanged) reasons.push('model context window changed');
       if (modelChanged) reasons.push(`model -> ${this.model}`);

@@ -191,6 +191,8 @@ export interface WidgetOps {
 export interface McpSessionOps {
   /** Open a session for `mcpId`: the id the client sends back. */
   open(mcpId: string, protocolVersion: string): Promise<string>
+  /** The session every plain HTTP call to `mcpId` shares, opened on first use. */
+  shared(mcpId: string, protocolVersion: string): Promise<string>
   /** The session `id` if it is this MCP's and still in use; reading it counts as use. */
   get(mcpId: string, id: string): Promise<McpProxySession | null>
   /** The upstream session `id` now speaks for (null: the upstream is stateless). */

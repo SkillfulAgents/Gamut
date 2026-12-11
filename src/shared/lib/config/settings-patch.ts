@@ -12,6 +12,7 @@ import type {
 } from './settings'
 import { agentCapabilitySettingsPatchSchema, DEFAULT_AGENT_CAPABILITIES } from './capability-policy-schema'
 import { globalInstructionsSchema } from './global-instructions-schema'
+import { webFetchModeSchema } from './settings-schema'
 import { validateFaviconDataUrl } from './favicon'
 import { isValidAccelerator } from './shortcuts'
 import {
@@ -21,6 +22,11 @@ import {
   type ContainerRunner,
 } from '../container/types'
 import { assessVmMemory } from '../container/vm-memory'
+import {
+  isValidCpuLimit,
+  isValidImageReference,
+  isValidMemoryLimit,
+} from '../container/container-settings-validation'
 import { customEnvVarsSchema } from '../container/reserved-env-vars'
 import { modelCatalogSettingsSchema } from '../llm-provider/model-catalog-schema'
 import { LLM_PROVIDER_IDS, type LlmProviderId } from '../llm-provider/provider-types'
@@ -35,9 +41,14 @@ const notificationSettingsSchema = z.object({
   notifyWhenUnfocused: z.boolean().optional(),
 }).strict()
 
+// Both limits and the agent image are interpolated into container CLI commands
+// that run through a shell, so they are held to their grammar here (and again
+// when stored settings are read, for values saved before this check existed).
 const resourceLimitsPatchSchema = z.object({
-  cpu: z.number(),
-  memory: z.string(),
+  cpu: z.number().refine(isValidCpuLimit, { message: 'cpu must be a positive number' }),
+  memory: z.string().refine(isValidMemoryLimit, {
+    message: 'memory must be a size like "512m", "4g" or "4Gi"',
+  }),
 }).partial().strict()
 
 const runtimeSettingsPatchSchema = z
@@ -64,7 +75,9 @@ export const containerSettingsPatchSchema = z.object({
     (value) => (CONTAINER_RUNNER_IDS as readonly string[]).includes(value),
     { message: `containerRunner must be one of: ${CONTAINER_RUNNER_IDS.join(', ')}` },
   ),
-  agentImage: z.string(),
+  agentImage: z.string().refine(isValidImageReference, {
+    message: 'agentImage must be a container image reference like "registry.example.com/org/image:tag"',
+  }),
   resourceLimits: resourceLimitsPatchSchema,
   runtimeSettings: runtimeSettingsPatchSchema,
 }).partial().strict()
@@ -135,6 +148,9 @@ export const apiKeySettingsPatchSchema = z.object({
   accountProviderUserId: z.string(),
   exaApiKey: z.string(),
   ydcApiKey: z.string(),
+  tavilyApiKey: z.string(),
+  firecrawlApiKey: z.string(),
+  keenableApiKey: z.string(),
   openaiDecisionApiKey: z.string(),
   typesafeApiKey: z.string(),
   cloudflareApiToken: z.string(),
@@ -156,6 +172,7 @@ export const providerSettingsPatchSchema = z.object({
   webProvider: z.enum(WEB_PROVIDER_IDS, {
     error: 'Invalid webProvider',
   }).nullable(),
+  webFetchMode: webFetchModeSchema,
   webAllowedSites: z.array(z.string()),
   webBlockedSites: z.array(z.string()),
   models: modelSettingsPatchSchema,
@@ -468,6 +485,7 @@ export const providerSettingsComponent = {
           : patch.webProvider !== undefined
             ? patch.webProvider
             : before.webProvider,
+      webFetchMode: patch.webFetchMode ?? before.webFetchMode,
       webAllowedSites:
         patch.webAllowedSites !== undefined ? patch.webAllowedSites : before.webAllowedSites,
       webBlockedSites:
@@ -543,6 +561,7 @@ function pickProviderPatch(patch: SettingsPatch): ProviderSettingsPatch {
   return {
     llmProvider: patch.llmProvider,
     webProvider: patch.webProvider,
+    webFetchMode: patch.webFetchMode,
     webAllowedSites: patch.webAllowedSites,
     webBlockedSites: patch.webBlockedSites,
     models: patch.models,

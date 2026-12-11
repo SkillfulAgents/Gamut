@@ -714,6 +714,7 @@ function createMcpSessionOps(state: AgentState): McpSessionOps {
   const sessions = state.mcpSessions
   return {
     open: async (mcpId, protocolVersion) => sessions.open(mcpId, protocolVersion),
+    shared: async (mcpId, protocolVersion) => sessions.shared(mcpId, protocolVersion),
     get: async (mcpId, id) => sessions.get(mcpId, id),
     bind: async (id, upstreamSessionId) => sessions.bind(id, upstreamSessionId),
     unbind: async (id, upstreamSessionId) => sessions.unbind(id, upstreamSessionId),

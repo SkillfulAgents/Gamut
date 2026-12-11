@@ -35,6 +35,7 @@ import { getPolyfillJs } from '../speech-recognition-polyfill'
 import accountReauth from './account-reauth'
 import mcpReauth from './mcp-reauth'
 import { agentMemoryRoutes } from './agent-memories'
+import { agentAutoModelRoutes } from './agent-auto-model'
 import { agentBrowserAccountRoutes, sharedAgentRefusal } from './browser-accounts'
 import { getLlmPolyfillJs } from '../llm-polyfill'
 import { getDashboardInspectorJs } from '../dashboard-inspector'
@@ -48,6 +49,7 @@ import { streamJsonArrayResponse } from '../stream-json-array'
 import { mediaResponse, messagesListRequest, pagedMessagesResponse } from '../messages-response'
 import { readLimitedJsonBody } from '../lib/read-limited-json-body'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
+import { UploadFormError, readUploadForm, type UploadForm } from '../lib/upload-form'
 import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
 import {
   listAgentsToList,
@@ -86,6 +88,7 @@ import {
   type SessionDashboardDispatch,
 } from '@shared/lib/dashboard-dispatch-schema'
 import { getDashboardViewDispatchHostJs } from '../dashboard-view-dispatch-host'
+import { DASHBOARD_KEEP_ALIVE_INTERVAL_MS } from '@shared/lib/dashboard-keep-alive'
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { listWebhookTriggers, listActiveWebhookTriggers, listCancelledWebhookTriggers } from '@shared/lib/services/webhook-trigger-service'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
@@ -180,6 +183,7 @@ import {
   UploadTooLargeError,
   formatUploadTooLargeMessage,
   storeUploadChunk,
+  type UploadChunkBytes,
 } from '@shared/lib/utils/chunked-upload'
 import { MAX_UPLOAD_CHUNKS, uploadIdSchema } from '@shared/lib/utils/chunked-upload-schema'
 import { getMountsWithHealth, addMount, attachMount, canRemoveMount, removeMount, setMountReadOnly, volumeSummary, resolveMountPath } from '@shared/lib/services/mount-service'
@@ -320,7 +324,7 @@ import { activeLlmProviderFrom, getLlmProvider } from '@shared/lib/llm-provider'
 import { revokeProxyToken } from '@shared/lib/proxy/token-store'
 import { UPLOADS_DIR, resolveUploadDestPath } from '@shared/lib/utils/workspace-upload-path'
 import { AGENT_PACKAGE_EXTENSION, SKILL_PACKAGE_EXTENSION } from '@shared/lib/utils/package-extensions'
-import { readAgentPreferences, resolveAgentPreferences, updateAgentPreferences } from '@shared/lib/services/agent-preferences-service'
+import { agentPreferencesResponse, readAgentPreferences, readStoredAgentPreferences, updateAgentPreferences } from '@shared/lib/services/agent-preferences-service'
 import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
 import { agentPreferencesUpdateSchema } from '@shared/lib/types/agent-preferences'
 import { cleanupAgentData } from '@shared/lib/services/agent-cleanup-service'
@@ -1023,9 +1027,9 @@ agents.route('/member-agents', agentShareStacks)
 // (paths like /import-template would otherwise match as :id)
 // ============================================================
 
-// Per-request body cap for the multipart upload routes (files, templates, skills). formData() buffers the whole
-// multipart body in memory, so without this any client (curl, proxies) could
-// POST a single multi-GB body and the server would hold it all in RAM. The web
+// Per-request body cap for the multipart upload routes (files, templates, skills). A `file` part, and a
+// chunk whose size the form does not say first, is held in memory, so without this any client (curl, proxies)
+// could POST a single multi-GB body and the server would hold it all in RAM. The web
 // client splits files above 50MB into chunks, so no legitimate request body
 // exceeds ~50MB plus multipart framing; 64MB leaves comfortable headroom.
 // Content-Length requests are rejected from the header alone; bodies without a
@@ -1042,17 +1046,17 @@ const uploadRequestBodyLimit = bodyLimit({
 // POST /api/agents/import-template - Import agent from uploaded ZIP
 // Supports both single-request (file field) and chunked upload (chunk field)
 agents.post('/import-template', uploadRequestBodyLimit, async (c) => {
+  let form: UploadForm | undefined
   try {
-    const formData = await c.req.formData()
+    form = await readUploadForm(c.req.raw)
+    const { fields: formData, chunk, file } = form
 
     // Check if this is a chunked upload
-    const chunk = formData.get('chunk') as File | null
     if (chunk) {
       return await handleChunkedImport(c, formData, chunk)
     }
 
     // Legacy single-request upload
-    const file = formData.get('file') as File | null
     if (!file) {
       return c.json({ error: 'No file or chunk provided' }, 400)
     }
@@ -1072,10 +1076,15 @@ agents.post('/import-template', uploadRequestBodyLimit, async (c) => {
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
     }
+    if (error instanceof UploadFormError) {
+      return c.json({ error: error.message }, 400)
+    }
     const message = error instanceof Error ? error.message : 'Failed to import template'
     console.error('Failed to import template:', error)
     captureException(error, { tags: { component: 'agents', operation: 'import-template' } })
     return c.json({ error: message }, 500)
+  } finally {
+    await form?.end()
   }
 })
 
@@ -1107,7 +1116,7 @@ function parseChunkFields(formData: FormData): ParsedChunkFields {
   return { ok: true, uploadId, chunkIndex, totalChunks }
 }
 
-async function handleChunkedImport(c: Context, formData: FormData, chunk: File) {
+async function handleChunkedImport(c: Context, formData: FormData, chunk: UploadChunkBytes) {
   const parsed = parseChunkFields(formData)
   if (!parsed.ok) return c.json({ error: parsed.error }, 400)
 
@@ -1117,7 +1126,7 @@ async function handleChunkedImport(c: Context, formData: FormData, chunk: File) 
     target: 'template-import',
     chunkIndex: parsed.chunkIndex,
     totalChunks: parsed.totalChunks,
-    chunk: Buffer.from(await chunk.arrayBuffer()),
+    chunk,
     maxTotalBytes: MAX_COMPRESSED_SIZE,
   }, async (assembled) => {
     if (assembled.size > MAX_COMPRESSED_SIZE) {
@@ -1701,8 +1710,7 @@ agents.get('/:id/preferences', AgentRead(), async (c) => {
     if (!(await agentExists(slug))) {
       return c.json({ error: 'Agent not found' }, 404)
     }
-    const prefs = await readAgentPreferences(slug)
-    return c.json(prefs)
+    return c.json(await agentPreferencesResponse(await readStoredAgentPreferences(slug)))
   } catch (error) {
     console.error('Failed to get agent preferences:', error)
     return c.json({ error: 'Failed to get agent preferences' }, 500)
@@ -1727,7 +1735,7 @@ agents.put('/:id/preferences', AgentAdmin(), async (c) => {
     await assertConnectionSelectionAccess(parsed.data.defaultLlmProviderId, parsed.data.defaultLlmProviderId ? (await readAgentPreferences(slug)).defaultLlmProviderId : undefined)
     const merged = await updateAgentPreferences(slug, parsed.data)
     // Answer in the GET's form, so the client keeps this instead of reading again.
-    return c.json(await resolveAgentPreferences(merged))
+    return c.json(await agentPreferencesResponse(merged))
   } catch (error) {
     if (error instanceof LlmProviderNotFoundError) return c.json({ error: error.message }, 404)
     console.error('Failed to update agent preferences:', error)
@@ -2742,8 +2750,8 @@ agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), a
     )
     const transformed = transformMessages(messageEntries)
     await attachProviderErrorPresentations(transformed, actor, sessionId)
-    // Fanned out in parallel across all subagent ids by the activity log, so
-    // stream the serialization instead of building one JSON string per request.
+    // A client that does not page gets the whole transcript here, so stream
+    // the serialization instead of building one JSON string per request.
     return streamJsonArrayResponse(c, transformed, {
       logLabel: 'subagent messages',
       tags: { component: 'agents', operation: 'stream-subagent-messages' },
@@ -6467,11 +6475,12 @@ agents.delete('/:id/skills/:dir', AgentAdmin(), async (c) => {
 // POST /api/agents/:id/skills/import-zip - Import a skill from uploaded ZIP
 // Supports both single-request (file field) and chunked upload (chunk field)
 agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, async (c) => {
+  let form: UploadForm | undefined
   try {
     const agentSlug = getAgentId(c)
-    const formData = await c.req.formData()
+    form = await readUploadForm(c.req.raw)
+    const { fields: formData, chunk, file } = form
 
-    const chunk = formData.get('chunk') as File | null
     if (chunk) {
       const parsed = parseChunkFields(formData)
       if (!parsed.ok) return c.json({ error: parsed.error }, 400)
@@ -6481,7 +6490,7 @@ agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, asyn
         target: `skill-import:${agentSlug}`,
         chunkIndex: parsed.chunkIndex,
         totalChunks: parsed.totalChunks,
-        chunk: Buffer.from(await chunk.arrayBuffer()),
+        chunk,
         maxTotalBytes: SKILL_MAX_COMPRESSED_SIZE,
       }, async (assembled) => {
         if (assembled.size > SKILL_MAX_COMPRESSED_SIZE) {
@@ -6495,7 +6504,6 @@ agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, asyn
       return stored.result
     }
 
-    const file = formData.get('file') as File | null
     if (!file) {
       return c.json({ error: 'No file or chunk provided' }, 400)
     }
@@ -6510,9 +6518,14 @@ agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, asyn
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
     }
+    if (error instanceof UploadFormError) {
+      return c.json({ error: error.message }, 400)
+    }
     const message = error instanceof Error ? error.message : 'Failed to import skill'
     console.error('Failed to import skill:', error)
     return c.json({ error: message }, 500)
+  } finally {
+    await form?.end()
   }
 })
 
@@ -6739,22 +6752,22 @@ type ChunkedFileUploadOutcome = {
   uploadResult?: { success: boolean; path: string; filename: string; size: number }
 }
 
-async function handleChunkedFileUpload(c: Context, agentSlug: string, formData: FormData, chunk: File): Promise<ChunkedFileUploadOutcome> {
+async function handleChunkedFileUpload(c: Context, agentSlug: string, formData: FormData, chunk: UploadChunkBytes): Promise<ChunkedFileUploadOutcome> {
   const parsed = parseChunkFields(formData)
   if (!parsed.ok) return { pending: c.json({ error: parsed.error }, 400) }
 
   const filename = (formData.get('filename') as string | null) || 'upload'
-  const relativePath = formData.get('relativePath') as string | null
-
   const result = await storeUploadChunk({
     ownerId: getCurrentUserId(c),
     uploadId: parsed.uploadId,
     target: `agent:${agentSlug}`,
     chunkIndex: parsed.chunkIndex,
     totalChunks: parsed.totalChunks,
-    chunk: Buffer.from(await chunk.arrayBuffer()),
+    chunk,
     maxTotalBytes: MAX_UPLOAD_TOTAL_SIZE,
   }, async ({ stream }) => {
+    // Read only now: a field after the chunk is there once the chunk is stored.
+    const relativePath = formData.get('relativePath') as string | null
     const uploadPath = resolveUploadDestPath(filename, relativePath || undefined)
     // Straight from the chunks into the workspace. A read that fails fails the
     // write, which leaves nothing behind.
@@ -6773,12 +6786,13 @@ async function handleChunkedFileUpload(c: Context, agentSlug: string, formData: 
 // field) so files above Cloudflare's 100MB request-body limit go through in
 // <100MB slices.
 async function respondUploadFile(c: Context) {
+  let form: UploadForm | undefined
   try {
     const agentSlug = getAgentId(c)
     if (!agentSlug) return c.json({ error: 'Missing agent id' }, 400)
-    const formData = await c.req.formData()
+    form = await readUploadForm(c.req.raw)
+    const { fields: formData, chunk, file } = form
 
-    const chunk = formData.get('chunk') as File | null
     if (chunk) {
       const outcome = await handleChunkedFileUpload(c, agentSlug, formData, chunk)
       if (outcome.pending) return outcome.pending
@@ -6787,7 +6801,6 @@ async function respondUploadFile(c: Context) {
       return c.json(result)
     }
 
-    const file = formData.get('file') as File | null
     const relativePath = formData.get('relativePath') as string | null
     if (!file) {
       return c.json({ error: 'No file provided' }, 400)
@@ -6803,9 +6816,20 @@ async function respondUploadFile(c: Context) {
     if (error instanceof UploadConflictError) {
       return c.json({ error: error.message }, 409)
     }
+    if (error instanceof UploadFormError) {
+      return c.json({ error: error.message }, 400)
+    }
+    // The workspace refused the destination: a link that leads out of it, a file where a folder should
+    // be. That is the state of the agent's own folder, answered as such, not a failure of this server
+    // to report.
+    if (error instanceof WorkspaceFileError) {
+      return c.json({ error: error.message }, error.status)
+    }
     console.error('Failed to upload file:', error)
     captureException(error, { tags: { component: 'agents', operation: 'upload-file' }, extra: { agentSlug: getAgentId(c) } })
     return c.json({ error: 'Failed to upload file' }, 500)
+  } finally {
+    await form?.end()
   }
 }
 
@@ -7989,6 +8013,19 @@ agents.get('/:id/artifacts/:artifactSlug/view', AgentRead(), async (c) => {
        script with a first-match regex, and parse order doesn't matter — the
        host is only referenced from showDashboard(), long after both parse. -->
   <script>${getDashboardViewDispatchHostJs()}</script>
+  <script>
+    // Keep the agent awake while this page is visible, as the in-app dashboard page does.
+    (function () {
+      const keepAliveUrl = ${JSON.stringify(basePath + '/keep-alive')};
+      function ping() {
+        if (document.visibilityState === 'hidden') return;
+        fetch(keepAliveUrl, { method: 'POST' }).catch(() => {});
+      }
+      ping();
+      setInterval(ping, ${DASHBOARD_KEEP_ALIVE_INTERVAL_MS});
+      document.addEventListener('visibilitychange', ping);
+    })();
+  </script>
 </body>
 </html>`
 
@@ -8204,6 +8241,7 @@ agents.get('/:id/pending-requests', AgentRead(), async (c) => {
 agents.route('/', accountReauth)
 agents.route('/', mcpReauth)
 agents.route('/', agentMemoryRoutes)
+agents.route('/', agentAutoModelRoutes)
 agents.route('/', agentBrowserAccountRoutes)
 
 // POST /api/agents/:id/reauth-request/:requestId/dismiss - Give up on a parked
