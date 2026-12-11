@@ -46,7 +46,10 @@ export async function expectHostReady(request: APIRequestContext): Promise<Runti
   return body
 }
 
+// A fresh server opens the getting-started wizard, which has its own suite.
 export async function openApp(page: Page): Promise<void> {
+  const response = await page.request.put('/api/user-settings', { data: { setupCompleted: true } })
+  if (!response.ok()) throw new Error(`PUT /api/user-settings failed: HTTP ${response.status()}`)
   const app = new AppPage(page)
   await app.goto()
   await app.waitForAppLoaded(60_000)
