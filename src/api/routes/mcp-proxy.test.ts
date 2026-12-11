@@ -767,21 +767,6 @@ describe('mcp-proxy route', () => {
       )
     })
 
-    it('fails only this call, without a reconnect, when the token endpoint does not answer', async () => {
-      mockValidateProxyToken.mockResolvedValue('my-agent')
-      setupDbMocks(buildMcp({ tokenExpiresAt: new Date(Date.now() - 60_000) }))
-      mockFetch.mockRejectedValueOnce(new TypeError('fetch failed'))
-
-      const res = await makeRequest('/api/mcp-proxy/my-agent/mcp-1/path', {
-        headers: { Authorization: 'Bearer synth_valid' },
-      })
-      expect(res.status).toBe(503)
-      expect((await res.json()).error).toBe('mcp_token_refresh_unavailable')
-      expect(mockFetch).toHaveBeenCalledOnce()
-      expect(mockRequestMcpReauth).not.toHaveBeenCalled()
-      expect(mockUpdateSet).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'auth_required' }))
-    })
-
     it('returns a timeout when an expired token has no refresh path and re-auth is abandoned', async () => {
       mockValidateProxyToken.mockResolvedValue('my-agent')
       const mcp = buildMcp({
@@ -939,7 +924,7 @@ describe('mcp-proxy route', () => {
       expect(res.status).toBe(408)
     })
 
-    it('handles fetch error during token refresh gracefully', async () => {
+    it('fails only this call, without a reconnect, when the token endpoint does not answer', async () => {
       mockValidateProxyToken.mockResolvedValue('my-agent')
       const mcp = buildMcp({
         tokenExpiresAt: new Date(Date.now() - 1000),
@@ -948,14 +933,16 @@ describe('mcp-proxy route', () => {
 
       // Refresh fetch throws a network error
       mockFetch.mockRejectedValueOnce(new Error('ECONNREFUSED'))
-      mockRequestMcpReauth.mockResolvedValueOnce({ outcome: 'timeout' })
 
       const res = await makeRequest('/api/mcp-proxy/my-agent/mcp-1/path', {
         headers: { Authorization: 'Bearer synth_valid' },
       })
-      expect(res.status).toBe(408)
+      expect(res.status).toBe(503)
       const body = await res.json()
-      expect(body.error).toBe('mcp_reauth_timeout')
+      expect(body.error).toBe('mcp_token_refresh_unavailable')
+      expect(mockFetch).toHaveBeenCalledOnce()
+      expect(mockRequestMcpReauth).not.toHaveBeenCalled()
+      expect(mockUpdateSet).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'auth_required' }))
     })
 
     it('skips token check entirely when authType is none', async () => {

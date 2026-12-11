@@ -261,7 +261,10 @@ async function tryRefreshToken(mcp: {
 
     if (!res.ok) return refusesGrant(res.status) ? REFUSED : UNAVAILABLE
 
-    const data = mcpRefreshResponseSchema.parse(await res.json())
+    // The server answered with tokens this client cannot use; asking again will not change that.
+    const parsed = mcpRefreshResponseSchema.safeParse(await res.json().catch(() => null))
+    if (!parsed.success) return REFUSED
+    const data = parsed.data
 
     const now = new Date()
     const expiresAt = data.expires_in
