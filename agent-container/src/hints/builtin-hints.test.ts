@@ -120,6 +120,9 @@ const CASES: Array<[string, HintEventInput, string[]]> = [
   ['short pause after starting a server', bash('npm run dev > dev.log 2>&1 & sleep 2; curl -s localhost:3000'), []],
   ['short pause in a loop', bash('for i in 1 2 3; do curl -sf localhost:3000 && break; sleep 5; done'), []],
   ['fractional pause', bash('sleep 0.5'), []],
+  ['sleep line in a heredoc (false match)', bash("cat > retry.sh <<'EOF'\nsleep 30\nEOF"), ['no-sleep-wait']],
+  ['sleep inside a quoted search pattern (false match)', bash('grep -rn "retry\\|sleep 10 && echo" logs/'), ['no-sleep-wait']],
+  ['short sleep before a port ending in 0 (false match)', bash('sleep 2 & curl -s localhost:3000'), ['no-sleep-wait']],
   // Command globs match each segment independently, including text in a here-document.
   ['setsid fork with an explicit wait (warns once)', bash('setsid --fork --wait worker'), ['detached-bash']],
   ['documenting a detached launch (warns once)', bash("cat <<'EOF' > notes.md\nsetsid nohup worker &\nEOF"), ['detached-bash']],
@@ -195,6 +198,17 @@ describe('built-in hints: which hints each call triggers', () => {
 
     turn = 2
     expect(await run('tool-3')).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } })
+  })
+
+  it('no-sleep-wait tells the agent to rerun a call that does not wait, and the rerun runs', async () => {
+    const hook = createHintsHook(allBuiltinHints, () => 1)
+    const call = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: "cat > retry.sh <<'EOF'\nsleep 30\nEOF" } } as HookInput
+    const run = (id: string) => hook(call, id, { signal: new AbortController().signal })
+
+    const first = await run('tool-1')
+    expect(first).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } })
+    expect(JSON.stringify(first)).toContain('run the same command again')
+    expect(await run('tool-2')).toEqual({})
   })
 
   it('pkill-f-self-match refuses the first pkill -f call of each turn', async () => {
