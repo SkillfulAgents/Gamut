@@ -58,6 +58,7 @@ interface MarkdownBlockProps {
   /** Index of this block's first spoken word within the whole message (a reply rendered block by block). */
   spokenOffset?: number
   htmlPreview?: AgentMarkdownProps['htmlPreview']
+  imageFrame?: boolean
   /** Only the still-growing tail reveals newly arrived words. */
   streaming?: boolean
   /** The people and agents a sent message mentions, drawn as chips where their names stand. */
@@ -72,7 +73,7 @@ function spokenPlugins(spoken: boolean | undefined, offset: number | undefined):
 
 const NO_MENTIONS: readonly Mention[] = []
 
-export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, streaming, htmlPreview, mentions = NO_MENTIONS, userMessage }: MarkdownBlockProps) {
+export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, streaming, htmlPreview, imageFrame, mentions = NO_MENTIONS, userMessage }: MarkdownBlockProps) {
   const previousTextRef = useRef('')
   const batchStartsRef = useRef<number[]>([0])
   const previousText = previousTextRef.current
@@ -102,6 +103,7 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAl
       text={text}
       mode={streaming ? 'streaming' : 'settled'}
       htmlPreview={htmlPreview}
+      imageFrame={imageFrame}
       rehypePlugins={rehypePlugins}
       imageAliases={embeddedImageAliases}
       agentSlug={agentSlug}
@@ -442,6 +444,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
                           spoken={isBeingRead}
                           spokenOffset={spokenOffsets?.[i]}
                           htmlPreview={isAssistant ? 'streaming' : undefined}
+                          imageFrame={isAssistant}
                           mentions={isStreaming ? undefined : mentions}
                         />
                       ))
@@ -452,6 +455,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
                         agentSlug={agentSlug}
                         spoken={isBeingRead}
                         htmlPreview={isAssistant ? 'interactive' : undefined}
+                        imageFrame={isAssistant}
                         mentions={mentions}
                         userMessage={isUser}
                       />

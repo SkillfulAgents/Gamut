@@ -261,6 +261,53 @@ html[data-keyboard-open] [data-composer-footer] {
   }
 }
 
+/* A reply's pictures written back to back sit side by side at one height, each
+   credit under its own picture. They are sibling paragraphs (rehype-picture-layout
+   marks them), also across streaming blocks, so a row looks the same mid-stream. */
+p[data-picture]:has(+ p[data-picture]),
+p[data-picture] + p[data-picture] {
+  display: inline-block;
+  vertical-align: top;
+  /* The credit wraps to its picture's width rather than widening the cell. */
+  width: min-content;
+  /* A row always fits its column: each picture gets its share, a wider one cropped to it.
+     The share leaves room for the margin and the space between cells. */
+  --picture-share: calc(50% - 1rem);
+  /* A tall picture is narrow. Its credit still gets two words to a line. */
+  min-width: min(10rem, var(--picture-share));
+  max-width: var(--picture-share);
+  margin-top: 0;
+  margin-right: 0.75rem;
+}
+
+p[data-picture]:has(+ p[data-picture] + p[data-picture]),
+p[data-picture] + p[data-picture]:has(+ p[data-picture]),
+p[data-picture] + p[data-picture] + p[data-picture] {
+  --picture-share: calc(33.333% - 1rem);
+}
+
+:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) > [data-picture-frame]:first-child {
+  display: flex;
+  justify-content: center;
+}
+
+/* The rules below size the cell's picture, not an icon in its credit. A failed picture's note wraps within its cell rather than running into the next. */
+:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) > [role='status']:first-child {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) > [data-picture-frame]:first-child img {
+  height: 10rem;
+  width: auto;
+  /* A percentage cap gives a picture no width in a cell sized to its content. The frame clips a panorama. */
+  max-width: none;
+}
+
+:is(p[data-picture]:has(+ p[data-picture]), p[data-picture] + p[data-picture]) > [data-picture-frame][data-pending]:first-child {
+  width: 15rem;
+}
+
 /* Read-aloud: prose dims while a reply is being spoken and each word lights up
    as playback reaches it (data-spoken is set per frame from the audio clock).
    Only spoken words carry the attribute, so code blocks keep their weight. */
