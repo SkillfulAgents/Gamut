@@ -12,7 +12,7 @@ vi.mock('../db', () => ({
   get db() { return testDb },
 }))
 
-import { getSessionParticipants, getSessionRoster, sessionParticipantsQuery, sessionRosterQuery } from './session-participants-service'
+import { getSessionRosters, sessionRostersQuery, type SessionRoster } from './session-participants-service'
 import { getUserSummaries } from './user-profile-service'
 
 /**
@@ -58,6 +58,19 @@ function countStatements(): () => number {
 /** Each session with its people in order, as the route serializes them. */
 const shape = (result: Map<string, unknown[]>) => [...result].sort(([a], [b]) => a.localeCompare(b))
 
+/** Each session's people as profiles, without when they last wrote: what the old statements answered. */
+function profiles(result: Map<string, SessionRoster>) {
+  return new Map([...result].map(([sessionId, roster]) => [
+    sessionId,
+    roster.people.map(({ lastWroteAt: _at, lastMessageId: _id, ...profile }) => profile),
+  ]))
+}
+
+/** One session's roster, empty when nobody wrote in it. */
+async function rosterOf(agentSlug: string, sessionId: string): Promise<SessionRoster> {
+  return (await getSessionRosters(agentSlug, [sessionId])).get(sessionId) ?? { people: [], agents: [] }
+}
+
 /**
  * `count` sessions of agent-a: every fifth has no author row, every seventh
  * only an integration's, the rest one to three people writing several times;
@@ -97,134 +110,7 @@ async function authored(sessionId: string, userId: string | null, at: number, ag
   }).run()
 }
 
-describe('getSessionParticipants', () => {
-  beforeEach(async () => {
-    handle = await createTestDatabase()
-    testDb = handle.db
-    for (const id of ['ann', 'bob', 'cat']) {
-      await testDb.insert(schema.user).values({ id, name: id.toUpperCase(), email: `${id}@co.com`, emailVerified: true }).run()
-    }
-  })
-
-  afterEach(async () => {
-    await handle.close()
-  })
-
-  it('lists each person once, in the order they first wrote', async () => {
-    await authored('s1', 'bob', 100)
-    await authored('s1', 'ann', 200)
-    await authored('s1', 'bob', 300)
-    await authored('s2', 'cat', 50)
-
-    const result = await getSessionParticipants('agent-a', ['s1', 's2'])
-    expect(result.get('s1')?.map(p => p.id)).toEqual(['bob', 'ann'])
-    expect(result.get('s1')?.[0]).toMatchObject({ name: 'BOB', email: 'bob@co.com' })
-    expect(result.get('s2')?.map(p => p.id)).toEqual(['cat'])
-  })
-
-  it('leaves out integration authors, other agents and sessions not asked for', async () => {
-    await authored('s1', null, 100)
-    await authored('s1', 'ann', 200, 'agent-b')
-    await authored('s3', 'ann', 300)
-
-    const result = await getSessionParticipants('agent-a', ['s1'])
-    expect(result.size).toBe(0)
-  })
-
-  it('leaves out the person billed for a message another agent sent', async () => {
-    await testDb.insert(schema.messageAuthor).values({ id: 'm-agent', sessionId: 's1', agentSlug: 'agent-a', billedUserId: 'ann', authorAgentSlug: 'agent-b', createdAt: new Date(100) }).run()
-    await authored('s1', 'bob', 200)
-
-    const result = await getSessionParticipants('agent-a', ['s1'])
-    expect(result.get('s1')?.map(p => p.id)).toEqual(['bob'])
-  })
-
-  it('reads a list longer than the named-id cap', async () => {
-    const ids = Array.from({ length: 1201 }, (_, i) => `s-${i}`)
-    await authored('s-1200', 'ann', 100)
-    const result = await getSessionParticipants('agent-a', ids)
-    expect(result.get('s-1200')?.map(p => p.id)).toEqual(['ann'])
-  })
-
-  it('reads nothing for no sessions', async () => {
-    await authored('s1', 'ann', 100)
-    const statements = countStatements()
-
-    expect((await getSessionParticipants('agent-a', [])).size).toBe(0)
-    expect(statements()).toBe(0)
-  })
-
-  // The route sends every listed id; 100 is the largest bounded list (?limit=).
-  it.each([1, 10, 100, 101, 1500])('reads the participants of %i sessions in one statement', async (count) => {
-    await testDb.insert(schema.user).values({ id: 'dan', name: 'DAN', email: 'dan@co.com', emailVerified: true }).run()
-    const ids = await seedMixed(count)
-    const statements = countStatements()
-
-    const result = await getSessionParticipants('agent-a', ids)
-
-    expect(statements()).toBe(1)
-    // The counter sees the statements this replaced: one per 500 ids, then the users if anyone wrote.
-    const before = await participantsBeforeSingleRead('agent-a', ids)
-    expect(statements()).toBe(1 + Math.ceil(count / 500) + (before.size ? 1 : 0))
-    expect(shape(result)).toEqual(shape(before))
-  })
-
-  it.each([
-    ['a named list', 40],
-    ['the whole list', 400],
-  ])('answers what the chunked statements did for part of an agent\'s sessions (%s)', async (_name, asked) => {
-    await testDb.insert(schema.user).values([
-      { id: 'dan', name: 'DAN', email: 'dan@co.com', emailVerified: true },
-      { id: 'eve', name: 'Eve', email: 'eve@co.com', emailVerified: false, status: 'invited', avatarOverride: '/api/profile/images/0f8fad5b-d9cb-469f-a165-70867728950e.png' },
-    ]).run()
-    const all = await seedMixed(600)
-    await authored(all[1]!, 'eve', 5)
-    // Asked-for ids repeat, and some belong to no session at all.
-    const ids = [...all.slice(0, asked), all[1]!, 'no-such-session']
-
-    const result = await getSessionParticipants('agent-a', ids)
-
-    expect(shape(result)).toEqual(shape(await participantsBeforeSingleRead('agent-a', ids)))
-    expect(result.get(all[1]!)?.[0]).toMatchObject({ id: 'eve', invited: true })
-    expect([...result.keys()].every(id => ids.includes(id))).toBe(true)
-    expect([...result.values()].flat().some(p => p.id === 'dan')).toBe(false)
-    expect(result.has(all[0]!)).toBe(false)
-    expect(result.has(all[asked]!)).toBe(false)
-  })
-
-  it.each([10, 400])('drops a deleted user from every session (%i sessions)', async (count) => {
-    await testDb.insert(schema.user).values({ id: 'dan', name: 'DAN', email: 'dan@co.com', emailVerified: true }).run()
-    const ids = await seedMixed(count)
-    await testDb.delete(schema.user).where(eq(schema.user.id, 'ann')).run()
-
-    const result = await getSessionParticipants('agent-a', ids)
-
-    expect([...result.values()].flat().some(p => p.id === 'ann')).toBe(false)
-    expect(shape(result)).toEqual(shape(await participantsBeforeSingleRead('agent-a', ids)))
-  })
-
-  // Cloudflare D1 allows 100 bound parameters per statement.
-  it.each([1, 100])('binds the agent and one JSON array for %i session ids', (count) => {
-    const ids = Array.from({ length: count }, (_, i) => `s-${i}`)
-    expect(sessionParticipantsQuery('agent-a', new Set(ids)).toSQL().params).toEqual(['agent-a', JSON.stringify(ids)])
-  })
-
-  it.each([101, 5000])('binds only the agent for %i session ids', (count) => {
-    const ids = new Set(Array.from({ length: count }, (_, i) => `s-${i}`))
-    expect(sessionParticipantsQuery('agent-a', ids).toSQL().params).toEqual(['agent-a'])
-  })
-
-  it.each([1, 100, 101])('finds the agent\'s rows through the primary key, not a table scan (%i ids)', async (count) => {
-    const ids = new Set(Array.from({ length: count }, (_, i) => `s-${i}`))
-    const plan = await testDb.all<{ detail: string }>(sql`explain query plan ${sessionParticipantsQuery('agent-a', ids).getSQL()}`)
-    const details = plan.map(row => row.detail)
-    expect(details.some(detail => /^SEARCH message_author USING .*INDEX sqlite_autoindex_message_author_1 \(agent_slug=\?/.test(detail))).toBe(true)
-    expect(details.some(detail => /^SEARCH user USING INDEX sqlite_autoindex_user_1 \(id=\?\)/.test(detail))).toBe(true)
-    expect(details.some(detail => detail.startsWith('SCAN message_author') || detail.startsWith('SCAN user'))).toBe(false)
-  })
-})
-
-describe('getSessionRoster', () => {
+describe('getSessionRosters', () => {
   async function agentAuthored(sessionId: string, authorAgentSlug: string, at: number, agentSlug = 'agent-a') {
     seq++
     await testDb.insert(schema.messageAuthor).values({ id: `m-${seq}`, sessionId, agentSlug, authorAgentSlug, billedUserId: 'ann', createdAt: new Date(at) }).run()
@@ -247,6 +133,120 @@ describe('getSessionRoster', () => {
     await handle.close()
   })
 
+  it('lists each person once, in the order they first wrote', async () => {
+    await authored('s1', 'bob', 100)
+    await authored('s1', 'ann', 200)
+    await authored('s1', 'bob', 300)
+    await authored('s2', 'cat', 50)
+
+    const result = await getSessionRosters('agent-a', ['s1', 's2'])
+    expect(result.get('s1')?.people.map(p => p.id)).toEqual(['bob', 'ann'])
+    expect(result.get('s1')?.people[0]).toMatchObject({ name: 'BOB', email: 'bob@co.com' })
+    expect(result.get('s2')?.people.map(p => p.id)).toEqual(['cat'])
+  })
+
+  it('leaves out integration authors, other agents and sessions not asked for', async () => {
+    await authored('s1', null, 100)
+    await authored('s1', 'ann', 200, 'agent-b')
+    await authored('s3', 'ann', 300)
+
+    const result = await getSessionRosters('agent-a', ['s1'])
+    expect(result.size).toBe(0)
+  })
+
+  it('leaves out the person billed for a message another agent sent', async () => {
+    await testDb.insert(schema.messageAuthor).values({ id: 'm-agent', sessionId: 's1', agentSlug: 'agent-a', billedUserId: 'ann', authorAgentSlug: 'agent-b', createdAt: new Date(100) }).run()
+    await authored('s1', 'bob', 200)
+
+    const result = await getSessionRosters('agent-a', ['s1'])
+    expect(result.get('s1')?.people.map(p => p.id)).toEqual(['bob'])
+  })
+
+  it('reads a list longer than the named-id cap', async () => {
+    const ids = Array.from({ length: 1201 }, (_, i) => `s-${i}`)
+    await authored('s-1200', 'ann', 100)
+    const result = await getSessionRosters('agent-a', ids)
+    expect(result.get('s-1200')?.people.map(p => p.id)).toEqual(['ann'])
+  })
+
+  it('reads nothing for no sessions', async () => {
+    await authored('s1', 'ann', 100)
+    const statements = countStatements()
+
+    expect((await getSessionRosters('agent-a', [])).size).toBe(0)
+    expect(statements()).toBe(0)
+  })
+
+  // The route sends every listed id; 100 is the largest bounded list (?limit=).
+  it.each([1, 10, 100, 101, 1500])('reads the people of %i sessions in one statement, as the chunked statements did', async (count) => {
+    await testDb.insert(schema.user).values({ id: 'dan', name: 'DAN', email: 'dan@co.com', emailVerified: true }).run()
+    const ids = await seedMixed(count)
+    const statements = countStatements()
+
+    const result = profiles(await getSessionRosters('agent-a', ids))
+
+    expect(statements()).toBe(1)
+    // The counter sees the statements this replaced: one per 500 ids, then the users if anyone wrote.
+    const before = await participantsBeforeSingleRead('agent-a', ids)
+    expect(statements()).toBe(1 + Math.ceil(count / 500) + (before.size ? 1 : 0))
+    expect(shape(result)).toEqual(shape(before))
+  })
+
+  it.each([
+    ['a named list', 40],
+    ['the whole list', 400],
+  ])('answers what the chunked statements did for part of an agent\'s sessions (%s)', async (_name, asked) => {
+    await testDb.insert(schema.user).values([
+      { id: 'dan', name: 'DAN', email: 'dan@co.com', emailVerified: true },
+      { id: 'eve', name: 'Eve', email: 'eve@co.com', emailVerified: false, status: 'invited', avatarOverride: '/api/profile/images/0f8fad5b-d9cb-469f-a165-70867728950e.png' },
+    ]).run()
+    const all = await seedMixed(600)
+    await authored(all[1]!, 'eve', 5)
+    // Asked-for ids repeat, and some belong to no session at all.
+    const ids = [...all.slice(0, asked), all[1]!, 'no-such-session']
+
+    const result = profiles(await getSessionRosters('agent-a', ids))
+
+    expect(shape(result)).toEqual(shape(await participantsBeforeSingleRead('agent-a', ids)))
+    expect(result.get(all[1]!)?.[0]).toMatchObject({ id: 'eve', invited: true })
+    expect([...result.keys()].every(id => ids.includes(id))).toBe(true)
+    expect([...result.values()].flat().some(p => p.id === 'dan')).toBe(false)
+    expect(result.has(all[0]!)).toBe(false)
+    expect(result.has(all[asked]!)).toBe(false)
+  })
+
+  it.each([10, 400])('drops a deleted user from every session (%i sessions)', async (count) => {
+    await testDb.insert(schema.user).values({ id: 'dan', name: 'DAN', email: 'dan@co.com', emailVerified: true }).run()
+    const ids = await seedMixed(count)
+    await testDb.delete(schema.user).where(eq(schema.user.id, 'ann')).run()
+
+    const result = profiles(await getSessionRosters('agent-a', ids))
+
+    expect([...result.values()].flat().some(p => p.id === 'ann')).toBe(false)
+    expect(shape(result)).toEqual(shape(await participantsBeforeSingleRead('agent-a', ids)))
+  })
+
+  // Cloudflare D1 allows 100 bound parameters per statement. The agent is bound
+  // twice (its rows, and "not its own messages"), then the newest-message rank.
+  it.each([1, 100])('binds the agent, one JSON array and the rank for %i session ids', (count) => {
+    const ids = Array.from({ length: count }, (_, i) => `s-${i}`)
+    expect(sessionRostersQuery('agent-a', new Set(ids)).toSQL().params).toEqual(['agent-a', JSON.stringify(ids), 'agent-a', 1])
+  })
+
+  it.each([101, 5000])('binds no session ids for %i of them', (count) => {
+    const ids = new Set(Array.from({ length: count }, (_, i) => `s-${i}`))
+    expect(sessionRostersQuery('agent-a', ids).toSQL().params).toEqual(['agent-a', 'agent-a', 1])
+  })
+
+  it.each([1, 100, 101])('finds the agent\'s rows through the primary key, not a table scan (%i ids)', async (count) => {
+    const ids = new Set(Array.from({ length: count }, (_, i) => `s-${i}`))
+    const plan = await testDb.all<{ detail: string }>(sql`explain query plan ${sessionRostersQuery('agent-a', ids).getSQL()}`)
+    const details = plan.map(row => row.detail)
+    expect(details.some(detail => /^SEARCH message_author USING .*INDEX sqlite_autoindex_message_author_1 \(agent_slug=\?/.test(detail))).toBe(true)
+    expect(details.some(detail => /^SEARCH user USING INDEX sqlite_autoindex_user_1 \(id=\?\)/.test(detail))).toBe(true)
+    expect(details.some(detail => detail.startsWith('SCAN message_author') || detail.startsWith('SCAN user') || detail.startsWith('SCAN agents'))).toBe(false)
+  })
+
   it('lists the people and the other agents that wrote, each once, in the order they first wrote', async () => {
     await authored('s1', 'bob', 100)
     await agentAuthored('s1', 'agent-b', 150)
@@ -254,7 +254,7 @@ describe('getSessionRoster', () => {
     await authored('s1', 'bob', 300)
     await agentAuthored('s1', 'agent-b', 400)
 
-    const roster = await getSessionRoster('agent-a', 's1')
+    const roster = await rosterOf('agent-a', 's1')
 
     expect(roster.people.map(p => p.id)).toEqual(['bob', 'ann'])
     expect(roster.people[0]).toMatchObject({ name: 'BOB', email: 'bob@co.com' })
@@ -270,7 +270,7 @@ describe('getSessionRoster', () => {
     await agentAuthored('s1', 'agent-b', 400)
     const agentLast = `m-${seq}`
 
-    const roster = await getSessionRoster('agent-a', 's1')
+    const roster = await rosterOf('agent-a', 's1')
 
     expect(roster.people.map(p => [p.id, p.lastWroteAt, p.lastMessageId])).toEqual([
       ['bob', new Date(300).toISOString(), bobLast],
@@ -283,11 +283,11 @@ describe('getSessionRoster', () => {
     await authored('s1', 'ann', 100)
     await authored('s1', 'ann', 100)
 
-    const [ann] = (await getSessionRoster('agent-a', 's1')).people
+    const [ann] = (await rosterOf('agent-a', 's1')).people
 
     // Ties break on the id, so the answer does not change between reads.
     expect(ann?.lastMessageId).toBe([`m-${seq - 1}`, `m-${seq}`].sort().at(-1))
-    expect((await getSessionRoster('agent-a', 's1')).people[0]?.lastMessageId).toBe(ann?.lastMessageId)
+    expect((await rosterOf('agent-a', 's1')).people[0]?.lastMessageId).toBe(ann?.lastMessageId)
   })
 
   it('leaves out the session\'s own agent, integrations, and the person billed for an agent\'s message', async () => {
@@ -295,7 +295,7 @@ describe('getSessionRoster', () => {
     await authored('s1', null, 200)
     await agentAuthored('s1', 'agent-b', 300)
 
-    const roster = await getSessionRoster('agent-a', 's1')
+    const roster = await rosterOf('agent-a', 's1')
 
     expect(roster.people).toEqual([])
     expect(roster.agents.map(a => a.slug)).toEqual(['agent-b'])
@@ -305,28 +305,39 @@ describe('getSessionRoster', () => {
     await authored('s2', 'ann', 100)
     await authored('s1', 'cat', 100, 'agent-b')
 
-    expect(await getSessionRoster('agent-a', 's1')).toEqual({ people: [], agents: [] })
+    expect(await rosterOf('agent-a', 's1')).toEqual({ people: [], agents: [] })
   })
 
   it('leaves out an agent that has been deleted', async () => {
     await agentAuthored('s1', 'agent-gone', 100)
     await authored('s1', 'ann', 200)
 
-    const roster = await getSessionRoster('agent-a', 's1')
+    const roster = await rosterOf('agent-a', 's1')
 
     expect(roster.agents).toEqual([])
     expect(roster.people.map(p => p.id)).toEqual(['ann'])
   })
 
-  it('reads in one statement, through the primary key', async () => {
+  it('keeps each session\'s writers and last messages apart', async () => {
     await authored('s1', 'ann', 100)
-    const statements = countStatements()
-    await getSessionRoster('agent-a', 's1')
-    expect(statements()).toBe(1)
+    const annInS1 = `m-${seq}`
+    await agentAuthored('s2', 'agent-b', 150)
+    await authored('s2', 'ann', 200)
+    const annInS2 = `m-${seq}`
+    await authored('s1', 'bob', 300)
 
-    const plan = await testDb.all<{ detail: string }>(sql`explain query plan ${sessionRosterQuery('agent-a', 's1').getSQL()}`)
-    const details = plan.map(row => row.detail)
-    expect(details.some(detail => /^SEARCH message_author USING .*INDEX sqlite_autoindex_message_author_1 \(agent_slug=\? AND session_id=\?/.test(detail))).toBe(true)
-    expect(details.some(detail => detail.startsWith('SCAN message_author') || detail.startsWith('SCAN user') || detail.startsWith('SCAN agents'))).toBe(false)
+    const result = await getSessionRosters('agent-a', ['s1', 's2'])
+
+    expect(result.get('s1')?.people.map(p => [p.id, p.lastMessageId])).toEqual([['ann', annInS1], ['bob', `m-${seq}`]])
+    expect(result.get('s1')?.agents).toEqual([])
+    expect(result.get('s2')?.people.map(p => [p.id, p.lastMessageId])).toEqual([['ann', annInS2]])
+    expect(result.get('s2')?.agents.map(a => a.slug)).toEqual(['agent-b'])
+  })
+
+  it('answers a session only other agents wrote in', async () => {
+    await agentAuthored('s1', 'agent-b', 100)
+
+    expect((await getSessionRosters('agent-a', ['s1'])).get('s1')).toMatchObject({ people: [], agents: [{ slug: 'agent-b' }] })
   })
 })
+
