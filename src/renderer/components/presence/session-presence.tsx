@@ -98,9 +98,10 @@ function EntryRow({ entry }: { entry: RosterEntry }) {
 }
 
 /**
- * The session header's row of faces: who is in this session now and who took
- * part in it, people and other agents, and the list it opens (Here now, Took
- * part, Has access). It shows only for an agent more than one person can
+ * The session header's row of faces: who is in this session now (people who
+ * have it open, and other agents waiting on its answer) and who took part in
+ * it, people and other agents, and the list it opens (Here now, Took part,
+ * Has access). It shows only for an agent more than one person can
  * open, the rule the member stack uses, so a desktop or unshared agent's
  * header is unchanged. The session's own agent is never in it: its state
  * already shows by the composer.
@@ -139,6 +140,9 @@ function SessionPresenceRow({ agentSlug, agentName, sessionId }: {
     selfId: user?.id ?? null,
     // The viewer is here by looking at this: their own report need not have come back yet.
     here: user ? [{ id: user.id, name: user.name, email: user.email, image: getUserImage(user), avatarColor: personColorOf(user.avatarColor) }, ...here] : here,
+    // Agents waiting on this session's answer are here too. Refetched when a
+    // wait opens or closes: the feed's `session_updated` for this session.
+    agentsHere: session.agentsHere ?? NO_PEOPLE,
     participants: session.participants ?? NO_PEOPLE,
     agentParticipants: session.agentParticipants ?? NO_PEOPLE,
     members: members ?? NO_PEOPLE,

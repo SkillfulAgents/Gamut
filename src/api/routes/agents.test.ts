@@ -699,8 +699,10 @@ vi.mock('@shared/lib/services/webhook-trigger-service', () => ({
 }))
 
 const mockGetSessionRosters = vi.hoisted(() => vi.fn(async (_agentSlug: string, _sessionIds: string[]): Promise<Map<string, { people: unknown[]; agents: unknown[] }>> => new Map()))
+const mockGetAgentsWaitingOnSession = vi.hoisted(() => vi.fn(async (_agentSlug: string, _sessionId: string): Promise<unknown[]> => []))
 vi.mock('@shared/lib/services/session-participants-service', () => ({
   getSessionRosters: mockGetSessionRosters,
+  getAgentsWaitingOnSession: mockGetAgentsWaitingOnSession,
 }))
 
 vi.mock('@shared/lib/services/notification-service', () => ({
@@ -12203,15 +12205,40 @@ describe('session existence guards read metadata, not the transcript', () => {
     expect(mockGetSessionRosters).toHaveBeenCalledWith('test-agent', ['sess-1'])
   })
 
-  it('does not look up who took part outside auth mode', async () => {
+  it('answers the agents waiting on the session as here, in auth mode', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    const scout = { slug: 'scout', name: 'Scout', avatar: { color: 'tonal-red', shape: 'circle' } }
+    mockGetAgentsWaitingOnSession.mockResolvedValueOnce([scout])
+
+    const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ agentsHere: [scout] })
+    expect(mockGetAgentsWaitingOnSession).toHaveBeenCalledWith('test-agent', 'sess-1')
+  })
+
+  it('does not look up who took part or who waits outside auth mode', async () => {
     mockIsAuthMode.mockReturnValue(false)
     mockGetSessionRosters.mockClear()
+    mockGetAgentsWaitingOnSession.mockClear()
 
     const body = await (await getReq(app, '/api/agents/test-agent/sessions/sess-1')).json()
 
     expect(mockGetSessionRosters).not.toHaveBeenCalled()
+    expect(mockGetAgentsWaitingOnSession).not.toHaveBeenCalled()
     expect(body).not.toHaveProperty('participants')
     expect(body).not.toHaveProperty('agentParticipants')
+    expect(body).not.toHaveProperty('agentsHere')
+  })
+
+  it('still answers the session when the lookup of the agents waiting on it fails', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    mockGetAgentsWaitingOnSession.mockRejectedValueOnce(new Error('db down'))
+
+    const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).not.toHaveProperty('agentsHere')
   })
 
   it('still answers the session when the lookup of who took part fails', async () => {

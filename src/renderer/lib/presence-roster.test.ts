@@ -61,6 +61,16 @@ describe('buildSessionRoster', () => {
     expect(colors).toEqual({ sam: 'tonal-pink', nora: 'tonal-teal' })
   })
 
+  it('puts agents waiting on the session under here now, after the people, keeping when they last wrote', () => {
+    const waiting = buildSessionRoster({ ...input, here: [profile('sam', 'Sam Rivera')], agentsHere: [{ slug: triage.slug, name: triage.name, avatar: triage.avatar }, { slug: scout.slug, name: scout.name, avatar: scout.avatar }] })
+    expect(waiting.here.map(entry => [entry.key, entry.group])).toEqual([['user:sam', 'here'], ['agent:triage', 'here'], ['agent:scout', 'here']])
+    expect(waiting.here.find(entry => entry.key === 'agent:triage')?.lastWrote).toEqual({ at: '2026-12-07T11:00:00.000Z', messageId: 'm-triage' })
+    // Each in one group only: here, not also under took part or has access.
+    expect([...waiting.tookPart, ...waiting.hasAccess].map(entry => entry.key)).not.toContain('agent:triage')
+    expect([...waiting.tookPart, ...waiting.hasAccess].map(entry => entry.key)).not.toContain('agent:scout')
+    expect(rosterSentence(waiting)).toBe('Here now: Sam Rivera, Support Triage, Scout. Took part: Former Member. Show everyone')
+  })
+
   it('says the row in words', () => {
     expect(rosterSentence(roster)).toBe('Nobody else is here. Took part: Sam Rivera, Former Member, Support Triage. Show everyone')
   })

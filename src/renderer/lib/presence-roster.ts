@@ -1,5 +1,5 @@
 import type { AgentMember } from '@shared/lib/agent-members-schema'
-import type { ApiLastWrote, ApiMessageSender, ApiSessionAgentParticipant, ApiSessionParticipant } from '@shared/lib/types/api'
+import type { ApiLastWrote, ApiMessageSender, ApiSessionAgent, ApiSessionAgentParticipant, ApiSessionParticipant } from '@shared/lib/types/api'
 import type { MemberAgent } from '@shared/lib/types/agent-sharing'
 
 /** A writer's last message in the session; null for someone who never wrote here. */
@@ -28,7 +28,7 @@ export interface RosterAgent {
   group: RosterGroup
   lastWrote: RosterLastWrote | null
   key: string
-  agent: ApiSessionAgentParticipant
+  agent: ApiSessionAgent
 }
 
 export type RosterEntry = RosterPerson | RosterAgent
@@ -51,16 +51,18 @@ export function rosterEntryName(entry: RosterEntry): string {
 
 /**
  * Sorts a session's people and agents into the list's groups.
- * - Here now: the people who have the session open in a visible tab. Only
- *   people: what counts as another agent being here is not settled.
+ * - Here now: the people who have the session open in a visible tab, then
+ *   the other agents waiting on the session's answer (`agentsHere`: a session
+ *   of theirs invoked this one and waits for it to finish).
  * - Took part: who wrote and is not here, in the order they first wrote. From
  *   the session's message authors, so other agents are among them.
  * - Has access: the agent's remaining members. Invited members have no
  *   account yet and are left out, as the member stack leaves them out.
  */
-export function buildSessionRoster({ selfId, here, participants, agentParticipants, members, memberAgents }: {
+export function buildSessionRoster({ selfId, here, agentsHere = [], participants, agentParticipants, members, memberAgents }: {
   selfId: string | null
   here: readonly ApiMessageSender[]
+  agentsHere?: readonly ApiSessionAgent[]
   participants: readonly ApiSessionParticipant[]
   agentParticipants: readonly ApiSessionAgentParticipant[]
   members: readonly AgentMember[]
@@ -75,15 +77,19 @@ export function buildSessionRoster({ selfId, here, participants, agentParticipan
     person: { id: profile.id, name: profile.name, email: profile.email, image: profile.image, avatarColor: profile.avatarColor },
     role: roles.get(profile.id) ?? null, isSelf: profile.id === selfId,
   })
-  const agent = (from: ApiSessionAgentParticipant, group: RosterGroup): RosterAgent => ({
-    type: 'agent', group, key: `agent:${from.slug}`, lastWrote: lastWrote(from), agent: { slug: from.slug, name: from.name, avatar: from.avatar },
+  const agentWrote = new Map(agentParticipants.map(from => [from.slug, lastWrote(from)]))
+  const agent = (from: ApiSessionAgent, group: RosterGroup): RosterAgent => ({
+    type: 'agent', group, key: `agent:${from.slug}`, lastWrote: agentWrote.get(from.slug) ?? null, agent: { slug: from.slug, name: from.name, avatar: from.avatar },
   })
 
   const listed = new Set<string>()
   // Each group takes whoever the groups before it did not.
   const fresh = (entries: RosterEntry[]) => entries.filter(entry => !listed.has(entry.key) && listed.add(entry.key))
   // The viewer first: the list opens on "you".
-  const hereNow = fresh([...here].sort((a, b) => Number(b.id === selfId) - Number(a.id === selfId)).map(profile => person(profile, 'here')))
+  const hereNow = fresh([
+    ...[...here].sort((a, b) => Number(b.id === selfId) - Number(a.id === selfId)).map(profile => person(profile, 'here')),
+    ...agentsHere.map(from => agent(from, 'here')),
+  ])
   const tookPart = fresh([...participants.map(profile => person(profile, 'tookPart')), ...agentParticipants.map(from => agent(from, 'tookPart'))])
   const hasAccess = fresh([
     ...members.filter(member => !member.invited).map(member => person(member, 'hasAccess')),

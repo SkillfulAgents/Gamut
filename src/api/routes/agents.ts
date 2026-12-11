@@ -21,7 +21,7 @@ import { getUserSummaries, toUserSender, userExists, type UserSenderSource } fro
 import { searchInviteCandidates } from '@shared/lib/team-directory/invite-candidates'
 import { DirectoryInviteError, inviteDirectoryPerson, notifyInvitedUser } from '@shared/lib/team-directory/invited-users'
 import { directoryRefSchema } from '@shared/lib/team-directory/candidate-schema'
-import { getSessionRosters } from '@shared/lib/services/session-participants-service'
+import { getAgentsWaitingOnSession, getSessionRosters } from '@shared/lib/services/session-participants-service'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
@@ -2496,6 +2496,17 @@ async function sessionRostersBestEffort(agentSlug: string, sessionIds: string[])
   }
 }
 
+// The agents waiting on a session are decoration on its header, like who
+// took part: a failed read leaves the session without them.
+async function agentsWaitingOnSessionBestEffort(agentSlug: string, sessionId: string) {
+  try {
+    return await getAgentsWaitingOnSession(agentSlug, sessionId)
+  } catch (error) {
+    captureException(error, { tags: { component: 'agents', operation: 'session-agents-here' }, level: 'warning' })
+    return undefined
+  }
+}
+
 // One message_author read for cards and senders. Integration cards are
 // decoration: without auth a failed read leaves the messages as text. With
 // auth the same read names who wrote each message, and its failure fails the
@@ -3051,7 +3062,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       }
     }
     // None of these reads needs another's answer, so none waits for another.
-    const [live, effective, pendingWake, invokingAgent, forkSource, rosters, heldWaits] = await Promise.all([
+    const [live, effective, pendingWake, invokingAgent, forkSource, rosters, heldWaits, agentsHere] = await Promise.all([
       actor.sessions.live(sessionId),
       displayDefaults(),
       getPendingWakeForSession(agentSlug, sessionId),
@@ -3061,6 +3072,8 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       // Authors are recorded in auth mode only.
       isAuthMode() ? sessionRostersBestEffort(agentSlug, [sessionId]) : undefined,
       sessionWaits.heldBy({ type: 'session', agentSlug, sessionId }),
+      // Shown in the header's row, which is auth mode's only.
+      isAuthMode() ? agentsWaitingOnSessionBestEffort(agentSlug, sessionId) : undefined,
     ])
     // A callee this session waits on may have been lost while nobody looked.
     if (heldWaits.length > 0) background(recheckWaiter(heldWaits), { name: 'agents.recheck-session-waits' })
@@ -3097,6 +3110,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       model: effective?.model ?? metadata?.model,
       llmProviderId: effective?.llmProviderId ?? metadata?.llmProviderId,
       ...(rosters ? { participants: rosters.get(sessionId)?.people ?? [], agentParticipants: rosters.get(sessionId)?.agents ?? [] } : {}),
+      ...(agentsHere ? { agentsHere } : {}),
       ...(pendingWake
         ? {
             pendingWakeAt: pendingWake.nextExecutionAt.toISOString(),

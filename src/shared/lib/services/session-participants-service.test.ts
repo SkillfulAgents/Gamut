@@ -12,7 +12,8 @@ vi.mock('../db', () => ({
   get db() { return testDb },
 }))
 
-import { getSessionRosters, sessionRostersQuery, type SessionRoster } from './session-participants-service'
+import { getAgentsWaitingOnSession, getSessionRosters, sessionRostersQuery, type SessionRoster } from './session-participants-service'
+import { sessionWaits } from '../session-waits'
 import { getUserSummaries } from './user-profile-service'
 
 /**
@@ -341,3 +342,55 @@ describe('getSessionRosters', () => {
   })
 })
 
+
+describe('getAgentsWaitingOnSession', () => {
+  beforeEach(async () => {
+    handle = await createTestDatabase()
+    testDb = handle.db
+    const at = new Date(0)
+    await testDb.insert(schema.agents).values([
+      { slug: 'agent-a', name: 'Revenue', avatarColor: 'tonal-blue', avatarShape: 'circle', createdAt: at },
+      { slug: 'agent-b', name: 'Support Triage', avatarColor: 'tonal-brown', avatarShape: 'triangle', createdAt: at },
+      { slug: 'agent-c', name: 'Scout', avatarColor: 'tonal-red', avatarShape: 'circle', createdAt: at },
+    ]).run()
+  })
+
+  afterEach(async () => {
+    await handle.close()
+  })
+
+  /** A session of `waiterAgent` invoked agent-a's `sessionId` and waits for its answer. */
+  async function waitsOn(waiterAgent: string, waiterSession: string, sessionId = 's1') {
+    await sessionWaits.open({
+      waiter: { type: 'session', agentSlug: waiterAgent, sessionId: waiterSession },
+      on: { kind: 'agent-session', agentSlug: 'agent-a', sessionId },
+      since: 0, cardsBefore: [], noted: [],
+    })
+  }
+
+  it('names each agent waiting on the session once, in the order its first wait opened, as the thread draws it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(1000)
+      await waitsOn('agent-c', 'c1')
+      vi.setSystemTime(2000)
+      await waitsOn('agent-b', 'b1')
+      vi.setSystemTime(3000)
+      await waitsOn('agent-c', 'c2')
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(await getAgentsWaitingOnSession('agent-a', 's1')).toEqual([
+      { slug: 'agent-c', name: 'Scout', avatar: { color: 'tonal-red', shape: 'circle' } },
+      { slug: 'agent-b', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' } },
+    ])
+  })
+
+  it('leaves out the session\'s own agent, a deleted agent, and waits on other sessions', async () => {
+    await waitsOn('agent-a', 'a2')
+    await waitsOn('agent-gone', 'g1')
+    await waitsOn('agent-b', 'b1', 's2')
+    expect(await getAgentsWaitingOnSession('agent-a', 's1')).toEqual([])
+    expect((await getAgentsWaitingOnSession('agent-a', 's2')).map(agent => agent.slug)).toEqual(['agent-b'])
+  })
+})
