@@ -151,6 +151,16 @@ export interface ApiDiscoverableAgent {
 // Session API Types
 // ============================================================================
 
+/** A session another session waits on. */
+export interface ApiWaitedOnSession {
+  agentSlug: string
+  sessionId: string
+  /** The wait itself, which the waiter's session can stop. */
+  waitId: string
+  /** When the wait opened (ISO). */
+  openedAt: string
+}
+
 /**
  * Session response from API
  */
@@ -195,6 +205,8 @@ export interface ApiSession extends RuntimeOptions {
   pendingWakeTaskId?: string
   pendingWakeNote?: string
   pendingWakeSummary?: string
+  /** The agents' sessions this one waits on, from its invokes. On the single-session read only. */
+  waitingOn?: ApiWaitedOnSession[]
   /** Auth mode, list only: the people who wrote in it, in the order they first did. */
   participants?: ApiMessageSender[]
 }

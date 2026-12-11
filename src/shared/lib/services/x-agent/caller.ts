@@ -248,6 +248,8 @@ export async function checkAgentPolicy(
   // What the operation comes to when it is not the saved policy alone (invoke:
   // agentInvokeDecision). Read for every decision savedDecision does not give.
   decideAgain?: () => Promise<XAgentDecision>,
+  // The request's own: a caller that gives up takes its card down.
+  signal?: AbortSignal,
 ): Promise<PolicyOutcome> {
   // An agent acting on its own sessions crosses no agent boundary: no policy
   // applies and nobody is asked.
@@ -269,6 +271,7 @@ export async function checkAgentPolicy(
       { targetAgentSlug: targetSlug ?? '', targetAgentName: targetName, operation, preview, fileTransfer, runtime, callerSessionId },
       raise,
     ), operation === 'create' ? {} : {
+      signal,
       // When an "always" decision on another card changes the policy, this
       // request is decided again rather than released.
       reevaluate: async () => {
@@ -337,6 +340,7 @@ export function checkCallerPolicy(
     runtime?: XAgentRuntime
     /** What the operation comes to beyond the saved policy (invoke: agentInvokeDecision). */
     decideAgain?: () => Promise<XAgentDecision>
+    signal?: AbortSignal
   } = {},
 ): Promise<PolicyOutcome> {
   if (caller.kind !== 'agent') return Promise.resolve({ allowed: true })
@@ -351,5 +355,6 @@ export function checkCallerPolicy(
     options.savedDecision,
     options.runtime,
     options.decideAgain,
+    options.signal,
   )
 }

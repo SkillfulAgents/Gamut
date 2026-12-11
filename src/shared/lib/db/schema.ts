@@ -573,6 +573,23 @@ export const scheduledTasks = sqliteTable('scheduled_tasks', {
   agentStatusIdx: index('scheduled_tasks_agent_slug_status_idx').on(table.agentSlug, table.status),
 }))
 
+// Session waits - one row per wait a session holds: here, an agent's session
+// waiting on a session it invoked. Deleted when the wait resolves, so there is
+// no status column. Keys are `session:<agentSlug>/<sessionId>`.
+export const sessionWaits = sqliteTable('session_waits', {
+  id: text('id').primaryKey(),
+  kind: text('kind', { enum: ['agent-session'] }).notNull(),
+  waiterKey: text('waiter_key').notNull(),
+  onKey: text('on_key').notNull(),
+  // Validated on read (session-waits/session-wait-schema.ts).
+  data: text('data', { mode: 'json' }).$type<unknown>().notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+}, (table) => ({
+  // Reads by waiter use the edge index, which starts with the waiter key.
+  byOn: index('session_waits_on_idx').on(table.kind, table.onKey),
+  oneEdge: uniqueIndex('session_waits_edge_unique').on(table.waiterKey, table.kind, table.onKey),
+}))
+
 // Notifications - user notifications for session events
 export const notifications = sqliteTable('notifications', {
   id: text('id').primaryKey(),
@@ -1415,6 +1432,7 @@ export type AgentBrowserAccount = typeof agentBrowserAccounts.$inferSelect
 export type BrowserAccountSession = typeof browserAccountSessions.$inferSelect
 export type ScheduledTask = typeof scheduledTasks.$inferSelect
 export type NewScheduledTask = typeof scheduledTasks.$inferInsert
+export type SessionWaitRow = typeof sessionWaits.$inferSelect
 export type Notification = typeof notifications.$inferSelect
 export type NewNotification = typeof notifications.$inferInsert
 export type ProxyToken = typeof proxyTokens.$inferSelect

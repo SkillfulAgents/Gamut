@@ -1995,6 +1995,8 @@ export class ClaudeCodeProcess extends EventEmitter {
       if (generation === this.queryGeneration) {
         this.isProcessing = false;
         this.isReady = false;
+        // The query's state ended with it: a late joiner must not hear its turn still runs.
+        this.lastSessionState = null;
       }
       this.emit('exit', 0);
     }
@@ -2568,11 +2570,24 @@ export class ClaudeCodeProcess extends EventEmitter {
    * without a replay the host never learns the turn ended and shows the
    * session as working forever.
    *
-   * Only replays when the session is currently idle (a running turn will
-   * deliver its own frames live), and marks every frame `replayed: true` so
-   * the host can ignore the catch-up when it already saw the live copies.
+   * Only replays the turn's end when the session is currently idle (a
+   * running turn will deliver its own frames live). A turn still running,
+   * or held on the user, replays as running instead, so a host that lost
+   * track of it (restarted mid-turn) does not read it as idle until its next
+   * frame. Every frame is
+   * marked `replayed: true` so the host can ignore the catch-up when it
+   * already saw the live copies.
    */
   getLateJoinReplay(): unknown[] {
+    if (this.lastSessionState !== null && this.lastSessionState !== 'idle') {
+      return [{
+        type: 'system',
+        subtype: 'session_state_changed',
+        state: 'running',
+        session_id: this.claudeSessionId || this.sessionId,
+        replayed: true,
+      }];
+    }
     if (this.lastSessionState !== 'idle' || !this.lastResultMessage) {
       return [];
     }
