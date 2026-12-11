@@ -338,6 +338,7 @@ describe('useModelSettings', () => {
       { decision: { provider: 'openai' as const } },
       { enableToolSearch: false },
       { webProvider: 'exa' as const },
+      { webFetchMode: 'native' as const },
     ])('reads the catalog again after a settings save that changes it: %j', async (patch) => {
       const { page } = await mounted()
 

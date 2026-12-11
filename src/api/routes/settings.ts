@@ -56,6 +56,7 @@ import { getVoiceProvider } from '@shared/lib/voice'
 import { DECISION_PROVIDER_IDS, configuredDecisionProviderFrom, getDecisionProvider } from '@shared/lib/decision'
 import { cloudflareAccountIdFrom } from '@shared/lib/decision/cloudflare-provider'
 import {
+  activeWebFetchProviderFrom,
   findWebProvider,
   getWebProvider,
   resolveEffectiveWebVendorFrom,
@@ -172,6 +173,7 @@ settings.get('/models', Authenticated(), async (c) => {
       llmProviderStatus: allProviderInfoFrom(appSettings).map(p => root?.provider === p.id ? { ...p, catalog: root.catalog } : p),
       models: { ...effectiveModelsFrom(appSettings), ...(defaultSelection ? { agentModel: defaultSelection.model } : {}) },
       webProvider: resolveEffectiveWebVendorFrom(appSettings),
+      webFetchMode: activeWebFetchProviderFrom(appSettings) ? 'provider' : 'native',
     }
     return c.json(response)
   } catch (error) {
@@ -352,6 +354,7 @@ async function buildSettingsResponse(
     modelPricing: appSettings.modelPricing ?? {},
     webProvider: resolveEffectiveWebVendorFrom(appSettings),
     webProviderIsDefault: appSettings.webProvider == null,
+    webFetchMode: activeWebFetchProviderFrom(appSettings) ? 'provider' : 'native',
     webAllowedSites: appSettings.webAllowedSites ?? [],
     webBlockedSites: appSettings.webBlockedSites ?? [],
     apiKeyStatus: {

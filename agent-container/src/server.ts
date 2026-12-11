@@ -12,6 +12,7 @@ import { sessionCreationFailure } from './session-creation-error';
 import { CreateSessionRequest, SendMessageRequest } from './types';
 import { agentCapabilityPoliciesSchema, speedLevelSchema } from './capability-policies';
 import { globalInstructionsSchema } from './global-instructions';
+import { sessionWebProvidersSchema } from './session-persistence-schema';
 import type { UUID } from 'crypto';
 import * as http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -333,6 +334,7 @@ app.post('/sessions/:id/messages', async (c) => {
       isAutomated: body.isAutomated,
       capabilityPolicies: agentCapabilityPoliciesSchema.parse(body.capabilityPolicies),
       globalInstructions: globalInstructionsSchema.parse(body.globalInstructions),
+      webProviders: sessionWebProvidersSchema.optional().parse(body.webProviders),
     });
 
     return c.json({ success: true }, 201);

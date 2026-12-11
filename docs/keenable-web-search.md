@@ -1,7 +1,8 @@
 # Keenable web search
 
-Choose **Settings → Web Search → Keenable** and start a new agent session. Gamut uses
-Keenable for web search and for reading full pages.
+Choose **Settings → Web Search → Keenable** to search with Keenable. Keenable
+also reads pages by default. To have the agent read URLs directly, set **Read pages with**
+to **Native WebFetch**. The choice takes effect on the next chat turn.
 
 Without a key, the host calls Keenable's public endpoints
 (`https://api.keenable.ai/v1/search/public` and `/v1/fetch/public`), which are
@@ -25,9 +26,9 @@ search over anything else; paths and patterns are removed on the host. The
 operator's site policy is applied to returned links as for every vendor. Answer
 cards are turned off so every hit is a web result.
 
-A page read asks for up to 100,000 characters, the host's own cap; Keenable
-returns 50,000 otherwise. A page cut at that cap ends with a note giving its
-full length.
+When Keenable is the page reader, the host sends it the page URL and asks for
+up to 100,000 characters, the host's own cap. Keenable returns 50,000 otherwise.
+A page cut at that cap ends with a note giving its full length.
 
 Each call has 25 seconds for all of its attempts. Keenable keeps working on a
 call after the client gives up on it, so a timed-out call is not sent again (it

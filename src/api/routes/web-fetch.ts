@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { IsAgent } from '../middleware/auth'
-import { activeWebProviderFrom } from '@shared/lib/web-provider'
+import { activeWebFetchProviderFrom } from '@shared/lib/web-provider'
 import { isUrlAllowed } from '@shared/lib/web-provider/allowed-sites'
 import { PageUnreadableError } from '@shared/lib/web-provider/page-unreadable-error'
 import { WebFetchRequestSchema } from '@shared/lib/web-provider/web-fetch-request-schema'
@@ -36,7 +36,7 @@ webFetch.post('/fetch', async (c) => {
 
   // One read for the request: the vendor, its credential and the site policy.
   const settings = await getSettings()
-  const provider = activeWebProviderFrom(settings)
+  const provider = activeWebFetchProviderFrom(settings)
   if (!provider?.fetch) {
     return c.json({ error: 'No web fetch vendor configured' }, 400)
   }

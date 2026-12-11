@@ -12,6 +12,7 @@ import type {
 } from './settings'
 import { agentCapabilitySettingsPatchSchema, DEFAULT_AGENT_CAPABILITIES } from './capability-policy-schema'
 import { globalInstructionsSchema } from './global-instructions-schema'
+import { webFetchModeSchema } from './settings-schema'
 import { validateFaviconDataUrl } from './favicon'
 import { isValidAccelerator } from './shortcuts'
 import {
@@ -171,6 +172,7 @@ export const providerSettingsPatchSchema = z.object({
   webProvider: z.enum(WEB_PROVIDER_IDS, {
     error: 'Invalid webProvider',
   }).nullable(),
+  webFetchMode: webFetchModeSchema,
   webAllowedSites: z.array(z.string()),
   webBlockedSites: z.array(z.string()),
   models: modelSettingsPatchSchema,
@@ -483,6 +485,7 @@ export const providerSettingsComponent = {
           : patch.webProvider !== undefined
             ? patch.webProvider
             : before.webProvider,
+      webFetchMode: patch.webFetchMode ?? before.webFetchMode,
       webAllowedSites:
         patch.webAllowedSites !== undefined ? patch.webAllowedSites : before.webAllowedSites,
       webBlockedSites:
@@ -558,6 +561,7 @@ function pickProviderPatch(patch: SettingsPatch): ProviderSettingsPatch {
   return {
     llmProvider: patch.llmProvider,
     webProvider: patch.webProvider,
+    webFetchMode: patch.webFetchMode,
     webAllowedSites: patch.webAllowedSites,
     webBlockedSites: patch.webBlockedSites,
     models: patch.models,

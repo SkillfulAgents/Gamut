@@ -223,6 +223,27 @@ describe('ClaudeCodeProcess web tools', () => {
     expect(options.mcpServers.web).toEqual(served)
     expect(options.disallowedTools.filter((tool) => ['WebSearch', 'WebFetch'].includes(tool))).toEqual(replaced)
   })
+
+  it('refreshes the query and prompt when page reading changes on an existing session', async () => {
+    const providerTools = { webSearchProvider: 'exa', webFetchProvider: 'exa' }
+    const nativeFetch = { webSearchProvider: 'exa' }
+    const claude = new ClaudeCodeProcess({ sessionId: 'switch-fetch', workingDirectory: '/tmp', ...providerTools })
+    await claude.start()
+    await claude.sendMessage('read a URL', undefined, { webProviders: nativeFetch })
+    expect(calls).toHaveLength(2)
+    expect(calls[1].options.mcpServers).toMatchObject({ web: { search: true, fetch: false } })
+    expect(calls[1].options.disallowedTools).not.toContain('WebFetch')
+    expect(calls[1].options.systemPrompt).toMatchObject({ prompt: expect.stringContaining('`WebFetch`') })
+
+    await claude.sendMessage('read another URL', undefined, { webProviders: nativeFetch })
+    expect(calls).toHaveLength(2)
+    await claude.sendMessage('use vendor reading', undefined, { webProviders: providerTools })
+    expect(calls).toHaveLength(3)
+    expect(calls[2].options.mcpServers).toMatchObject({ web: { search: true, fetch: true } })
+    expect(calls[2].options.disallowedTools).toContain('WebFetch')
+    expect(calls[2].options.systemPrompt).toMatchObject({ prompt: expect.stringContaining('`mcp__web__web_fetch`') })
+    await claude.dispose()
+  })
 })
 
 describe('ClaudeCodeProcess CLI feature opt-outs', () => {
