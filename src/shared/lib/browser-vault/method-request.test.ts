@@ -7,6 +7,7 @@ const actor = vi.hoisted(() => ({
   /** Whether a delivery joins a running turn. */
   queued: true,
   idle: 'idle' as 'idle' | 'timeout',
+  refusal: null as Error | null,
 }))
 
 vi.mock('@shared/lib/agent-actor', () => ({
@@ -20,6 +21,7 @@ vi.mock('@shared/lib/agent-actor', () => ({
       },
       messages: {
         deliver: async (request: Record<string, unknown>) => {
+          if (actor.refusal) throw actor.refusal
           actor.order.push(`deliver ${String(request.sessionId)}`)
           actor.delivered.push(request)
           return { status: 'sent', queued: actor.queued }
@@ -28,8 +30,10 @@ vi.mock('@shared/lib/agent-actor', () => ({
     }),
   },
 }))
-vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: () => false }))
-vi.mock('@shared/lib/db', () => ({ db: {} }))
+const auth = vi.hoisted(() => ({ on: false, inserted: [] as string[], deleteAuthor: vi.fn(async (..._args: unknown[]) => {}) }))
+vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: () => auth.on }))
+vi.mock('@shared/lib/db', () => ({ db: { insert: () => ({ values: async (row: { id: string }) => { auth.inserted.push(row.id) } }) } }))
+vi.mock('@shared/lib/services/message-author', () => ({ deleteMessageAuthorBestEffort: auth.deleteAuthor }))
 const recording = vi.hoisted(() => ({
   recordPasskeyFor: vi.fn(async () => {
     actor.order.push('arm')
@@ -50,6 +54,8 @@ vi.mock('./vault-service', () => ({
 }))
 
 const { askForSignInMethod, requestedOnCard } = await import('./method-request')
+const { MessageNotAcceptedError } = await import('@shared/lib/container/message-dispatch-error')
+const { AgentSpendLimitError } = await import('@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error')
 const { backgroundSettled } = await import('@shared/lib/background')
 
 const account = { id: 'acc-1', site: 'github.com', origin: 'https://github.com', username: 'octocat', ownerId: null }
@@ -65,6 +71,18 @@ describe('askForSignInMethod', () => {
     vault.open = false
     vault.askedIn = undefined
     recording.recordPasskeyFor.mockClear()
+    actor.refusal = null
+    auth.on = false
+    auth.inserted = []
+    auth.deleteAuthor.mockClear()
+  })
+
+  it('a request refused by the spend limit is not asked, and leaves no author row behind', async () => {
+    auth.on = true
+    actor.refusal = new MessageNotAcceptedError('rejected', 'over budget', { cause: new AgentSpendLimitError('over budget') })
+    expect(await askForSignInMethod({ agentSlug: 'agent-a', sessionId: 's-1', account: { ...account, ownerId: 'user-1' }, from: 'card' })).toBe(false)
+    expect(auth.deleteAuthor).toHaveBeenCalledWith('agent-a', 's-1', auth.inserted[0])
+    expect(actor.delivered).toEqual([])
   })
 
   it('arms the tab, then queues the user\'s request into the session at once, once per session', async () => {

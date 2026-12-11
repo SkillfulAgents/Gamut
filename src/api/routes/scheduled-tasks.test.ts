@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { Hono } from 'hono'
+import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
+import { AgentSpendLimitError } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 
 vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
   (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-one', 'claude-agent'))
@@ -310,6 +312,19 @@ describe('scheduled-tasks route', () => {
     expect(res.status).toBe(201)
     expect(mockCreateSession).toHaveBeenCalledTimes(1)
     expect(mockRecordManualExecution).toHaveBeenCalledWith('task-1', 'container-session-1')
+  })
+
+  it('answers run-now over the spend limit with the refusal and records no run', async () => {
+    const sentence = 'Agent One has reached its $5.00 daily spend limit.'
+    mockCreateSession.mockRejectedValue(new MessageNotAcceptedError('rejected', sentence, { cause: new AgentSpendLimitError(sentence) }))
+
+    const res = await app.request('http://localhost/api/scheduled-tasks/task-1/run-now', { method: 'POST' })
+
+    expect(res.status).toBe(429)
+    expect(await res.json()).toEqual({ code: 'agent_spend_limit', error: sentence })
+    expect(mockRegisterSession).not.toHaveBeenCalled()
+    expect(mockRecordManualExecution).not.toHaveBeenCalled()
+    expect(mockMarkTaskExecuted).not.toHaveBeenCalled()
   })
 
   it('marks a one-time task executed when run-now succeeds', async () => {

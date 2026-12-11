@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 
 import { extractSubscriptionRequired } from '@shared/lib/llm-provider/platform-error-presentation'
 import { cn } from '@shared/lib/utils/cn'
+import { formatDollars } from '@shared/lib/utils/format-dollars'
 import { HomeEmptyClouds } from '@renderer/components/home/home-empty-clouds'
 import { Button } from '@renderer/components/ui/button'
 import { usePlatformAuthStatus } from '@renderer/hooks/use-platform-auth'
@@ -94,11 +95,6 @@ const PRO_BENEFITS = [
   'Unlimited agents, agentic apps and account connections',
   'Team cloud + private desktop workspaces',
 ]
-
-function formatDollars(cents: number): string {
-  const whole = cents % 100 === 0
-  return `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2 })}`
-}
 
 function PaywallActions({
   cta,
@@ -224,7 +220,7 @@ function SubscribeBody({ plan, hint, actions, expanded, selectedPlanId, onSelect
                     {option.name}
                     {selected && <Check className="h-3.5 w-3.5 shrink-0 text-brand" aria-hidden="true" />}
                   </span>
-                  <span className="block text-[11px] leading-4 text-muted-foreground">{formatDollars(option.grantCents)} usage / seat</span>
+                  <span className="block text-[11px] leading-4 text-muted-foreground">{formatDollars(option.grantCents / 100)} usage / seat</span>
                   <span className="block text-[11px] leading-4 text-muted-foreground">{option.deniedModels.length > 0 ? 'Excludes premium models' : 'All models'}</span>
                 </button>
               )
@@ -253,13 +249,13 @@ function SubscribeBody({ plan, hint, actions, expanded, selectedPlanId, onSelect
               </p>
             )}
             <p className="text-xl font-medium leading-6 text-foreground">
-              {formatDollars(plan.seats * plan.seatPriceCents)}
+              {formatDollars((plan.seats * plan.seatPriceCents) / 100)}
               <span className="text-sm font-normal leading-[18px] text-muted-foreground">/mo</span>
             </p>
             <p className="mt-1.5 text-[11px] leading-4 text-muted-foreground">
               <span className="text-foreground">{plan.seats} {plan.seats === 1 ? 'seat' : 'seats'}</span>
               <span className="mx-2 text-sm leading-none">×</span>
-              {formatDollars(plan.seatPriceCents)}/mo
+              {formatDollars(plan.seatPriceCents / 100)}/mo
             </p>
           </div>
         )}

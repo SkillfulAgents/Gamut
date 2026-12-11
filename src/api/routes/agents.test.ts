@@ -943,6 +943,7 @@ vi.mock('hono/streaming', () => ({ streamSSE: (...args: unknown[]) => mockStream
 import agents from './agents'
 import { ContainerNotFoundError } from '@shared/lib/container/types'
 import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
+import { AgentSpendLimitError } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 import { CredentialRefreshError } from '../../../agent-container/src/credential-refresh-error'
 import { ProviderReconnectRequiredError } from '@shared/lib/agent-runtime-errors/provider-reconnect-required/provider-reconnect-required-error'
 import { ProviderRefreshUnavailableError } from '@shared/lib/agent-runtime-errors/provider-refresh-unavailable/provider-refresh-unavailable-error'
@@ -11102,6 +11103,18 @@ describe('session model/effort resolution — POST /:id/sessions', () => {
 
   afterEach(async () => {
     mockFsReadFile.mockReset()
+  })
+
+  it('answers a new chat over the spend limit with the refusal and registers no session', async () => {
+    const sentence = 'Test Agent has reached its $5.00 daily spend limit.'
+    mockCreateSession.mockRejectedValue(new MessageNotAcceptedError('rejected', sentence, { cause: new AgentSpendLimitError(sentence) }))
+
+    const res = await postJson(app, SESSIONS_URL, { message: 'hello' })
+
+    expect(res.status).toBe(429)
+    expect(await res.json()).toEqual({ code: 'agent_spend_limit', error: sentence })
+    expect(registerSession).not.toHaveBeenCalled()
+    expect(mockCaptureException).not.toHaveBeenCalled()
   })
 
   it('names a session from what was written, not the block that lists who it tags', async () => {

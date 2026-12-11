@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import type { SessionMetadata } from '@shared/lib/types/agent'
+import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
+import { AgentSpendLimitError } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 
 vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
   (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-1', 'agent-busy'))
@@ -16,6 +18,12 @@ const mocks = vi.hoisted(() => ({
   logTail: null as string | null,
   ownerUserId: null as string | null,
   ranAsUser: undefined as string | null | undefined,
+  captureException: vi.fn(),
+}))
+
+vi.mock('@shared/lib/error-reporting', async (original) => ({
+  ...await original<typeof import('@shared/lib/error-reporting')>(),
+  captureException: mocks.captureException,
 }))
 
 // The actor reaches the container client through getClient after start();
@@ -213,5 +221,15 @@ describe('openWidgetRepairSession', () => {
       started: false,
       reason: 'container-error',
     })
+  })
+
+  it('reports a spend-limit refusal as not started, without a crash report', async () => {
+    mocks.createSession.mockRejectedValue(new MessageNotAcceptedError('rejected', 'over', { cause: new AgentSpendLimitError('over') }))
+    expect(await openWidgetRepairSession(AGENT, 'weather', ERROR, NOW)).toEqual({
+      started: false,
+      reason: 'container-error',
+    })
+    expect(mocks.registerSession).not.toHaveBeenCalled()
+    expect(mocks.captureException).not.toHaveBeenCalled()
   })
 })

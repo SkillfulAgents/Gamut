@@ -2,6 +2,7 @@ import { modelSelectionSchema } from '../llm-provider/connection-schema'
 import { parseStoredGlobalPricing, type GlobalModelPricing } from '../llm-provider/global-pricing-schema'
 import { voiceSettingsSchema, type VoiceSettings } from '../voice/routing'
 import { decisionSettingsSchema, type DecisionSettings } from '../decision/types'
+import type { z } from 'zod'
 import os from 'os'
 import { createHash } from 'crypto'
 import { isRunningInKubernetes } from '@shared/lib/container/runtime-env'
@@ -52,6 +53,7 @@ import {
   type AgentCapabilitySettings,
   type CapabilityPolicy,
 } from './capability-policy-schema'
+import { limitUsdSchema, SPEND_WINDOW_IDS, type AgentBudgetLimits, type SpendWindow } from './agent-budget-schema'
 
 export type { AgentCapabilitySettings, CapabilityPolicy } from './capability-policy-schema'
 
@@ -386,6 +388,12 @@ export interface AppSettings {
    * preferences, and must not be able to loosen its own policy.
    */
   agentCapabilityOverrides?: Record<string, AgentCapabilityOverride>
+  /**
+   * Per-agent spend limits keyed by agent slug, set by the agent's owners or
+   * an admin. Host-side for the same reason as the launch policies: the agent
+   * must not be able to lift its own limit.
+   */
+  agentBudgetLimits?: Record<string, AgentBudgetLimits>
   /**
    * Guidance appended to every agent's system prompt (its "Global Guidance"
    * section). Admin-edited; readable by every signed-in user.
@@ -752,22 +760,10 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
       }
       return out
     })(),
-    agentCapabilityOverrides: (() => {
-      if (loaded.agentCapabilityOverrides === undefined) return undefined
-      const out: Record<string, AgentCapabilityOverride> = {}
-      for (const [slug, raw] of Object.entries(loaded.agentCapabilityOverrides ?? {})) {
-        const entry: AgentCapabilityOverride = {}
-        for (const key of Object.keys(DEFAULT_AGENT_CAPABILITIES) as (keyof AgentCapabilitySettings)[]) {
-          const value = (raw as Record<string, unknown> | null)?.[key]
-          if (value === undefined) continue
-          const parsed = capabilityPolicySchema.safeParse(value)
-          if (parsed.success) entry[key] = parsed.data
-          else console.warn(`Invalid agentCapabilityOverrides.${slug}.${key} in settings; using the global policy:`, value)
-        }
-        if (Object.keys(entry).length > 0) out[slug] = entry
-      }
-      return out
-    })(),
+    agentCapabilityOverrides: parseAgentMap(loaded.agentCapabilityOverrides, 'agentCapabilityOverrides',
+      Object.keys(DEFAULT_AGENT_CAPABILITIES) as (keyof AgentCapabilitySettings)[], capabilityPolicySchema, 'using the global policy'),
+    // Per window, like the overrides above: one bad value must not lift the agent's other limits.
+    agentBudgetLimits: parseAgentMap(loaded.agentBudgetLimits, 'agentBudgetLimits', SPEND_WINDOW_IDS, limitUsdSchema, 'ignoring it'),
     // A hand-edited non-string (or one past the bound) must not reach every
     // agent's prompt; drop it rather than failing the whole settings load.
     globalInstructions: (() => {
@@ -1229,6 +1225,46 @@ export async function getApnsRelayConfig(): Promise<{ url: string | null; enable
   return { url, enabled }
 }
 
+/**
+ * Read a per-agent settings map (slug → key → value) key by key: a bad value
+ * drops only itself, and an agent left with no keys drops out.
+ */
+function parseAgentMap<K extends string, V>(
+  loaded: Record<string, unknown> | undefined,
+  name: string,
+  keys: readonly K[],
+  schema: z.ZodType<V>,
+  onInvalid: string,
+): Record<string, Partial<Record<K, V>>> | undefined {
+  if (loaded === undefined) return undefined
+  const out: Record<string, Partial<Record<K, V>>> = {}
+  for (const [slug, raw] of Object.entries(loaded ?? {})) {
+    const entry: Partial<Record<K, V>> = {}
+    for (const key of keys) {
+      const value: unknown = typeof raw === 'object' && raw !== null ? Reflect.get(raw, key) : undefined
+      if (value === undefined) continue
+      const parsed = schema.safeParse(value)
+      if (parsed.success) entry[key] = parsed.data
+      else console.warn(`Invalid ${name}.${slug}.${key} in settings; ${onInvalid}:`, value)
+    }
+    if (Object.keys(entry).length > 0) out[slug] = entry
+  }
+  return out
+}
+
+/** One agent's entry in a per-agent settings map, if it has one. */
+function agentEntry<V>(all: Record<string, V> | undefined, agentSlug: string): V | undefined {
+  return all && Object.hasOwn(all, agentSlug) ? all[agentSlug] : undefined
+}
+
+/** The map with one agent's entry replaced; an empty entry removes the agent. */
+function withAgentEntry<V extends object>(all: Record<string, V> | undefined, agentSlug: string, entry: V): Record<string, V> {
+  const next = { ...all }
+  if (Object.keys(entry).length > 0) next[agentSlug] = entry
+  else delete next[agentSlug]
+  return next
+}
+
 /** The launch policies in effect for one agent: its overrides over the global policy. */
 export async function getAgentCapabilitySettings(agentSlug: string): Promise<AgentCapabilitySettings> {
   return resolveAgentCapabilities(await getSettings(), agentSlug)
@@ -1240,16 +1276,13 @@ export async function updateAgentCapabilityOverride(
   patch: Partial<Record<keyof AgentCapabilitySettings, CapabilityPolicy | null>>,
 ): Promise<AgentCapabilityOverride> {
   const { after } = await updateSettings((draft) => {
-    const overrides = { ...draft.agentCapabilityOverrides }
-    const entry: AgentCapabilityOverride = { ...(Object.hasOwn(overrides, agentSlug) ? overrides[agentSlug] : {}) }
+    const entry: AgentCapabilityOverride = { ...agentEntry(draft.agentCapabilityOverrides, agentSlug) }
     for (const [key, value] of Object.entries(patch) as [keyof AgentCapabilitySettings, CapabilityPolicy | null | undefined][]) {
       if (value === undefined) continue
       if (value === null) delete entry[key]
       else entry[key] = value
     }
-    if (Object.keys(entry).length > 0) overrides[agentSlug] = entry
-    else delete overrides[agentSlug]
-    draft.agentCapabilityOverrides = overrides
+    draft.agentCapabilityOverrides = withAgentEntry(draft.agentCapabilityOverrides, agentSlug, entry)
   })
   return after.agentCapabilityOverrides?.[agentSlug] ?? {}
 }
@@ -1257,10 +1290,27 @@ export async function updateAgentCapabilityOverride(
 /** Drop a deleted agent's overrides so a new agent reusing the slug starts on the global policy. */
 export async function clearAgentCapabilityOverride(agentSlug: string): Promise<void> {
   await updateSettings((draft) => {
-    if (!draft.agentCapabilityOverrides || !Object.hasOwn(draft.agentCapabilityOverrides, agentSlug)) return false
-    const overrides = { ...draft.agentCapabilityOverrides }
-    delete overrides[agentSlug]
-    draft.agentCapabilityOverrides = overrides
+    if (!agentEntry(draft.agentCapabilityOverrides, agentSlug)) return false
+    draft.agentCapabilityOverrides = withAgentEntry(draft.agentCapabilityOverrides, agentSlug, {})
+  })
+}
+
+/** Set one window's spend limit on an agent, or remove it with null. */
+export async function updateAgentBudgetLimit(agentSlug: string, window: SpendWindow, limitUsd: number | null): Promise<AgentBudgetLimits> {
+  const { after } = await updateSettings((draft) => {
+    const entry: AgentBudgetLimits = { ...agentEntry(draft.agentBudgetLimits, agentSlug) }
+    if (limitUsd === null) delete entry[window]
+    else entry[window] = limitUsd
+    draft.agentBudgetLimits = withAgentEntry(draft.agentBudgetLimits, agentSlug, entry)
+  })
+  return after.agentBudgetLimits?.[agentSlug] ?? {}
+}
+
+/** Drop a deleted agent's spend limits so a new agent reusing the slug starts without them. */
+export async function clearAgentBudgetLimits(agentSlug: string): Promise<void> {
+  await updateSettings((draft) => {
+    if (!agentEntry(draft.agentBudgetLimits, agentSlug)) return false
+    draft.agentBudgetLimits = withAgentEntry(draft.agentBudgetLimits, agentSlug, {})
   })
 }
 

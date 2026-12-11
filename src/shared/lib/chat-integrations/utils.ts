@@ -2,7 +2,7 @@
  * Chat integration utility functions.
  */
 
-import type { AppLinkContext } from '../agent-integrations/app-link'
+import { continueInApp, type AppLinkContext } from '../agent-integrations/app-link'
 import { formatProviderName } from '../agent-integrations/presentation'
 import type { UserRequestEvent } from '@shared/lib/tools/types'
 
@@ -62,9 +62,7 @@ export function splitChatMessage(text: string, maxLength: number): string[] {
  * Connectors wrap this in their own formatting (Telegram HTML, Slack mrkdwn).
  */
 export function describeUnsupportedRequest(event: UserRequestEvent, appLink?: AppLinkContext): string {
-  const isDesktop = appLink?.isDesktop ?? true // no-context fallback = current behavior
-  const url = appLink?.url ?? null
-  const tail = ` Open Gamut${isDesktop ? ' on your desktop' : ''} to continue${url ? `: ${url}` : '.'}`
+  const tail = continueInApp(appLink)
   switch (event.type) {
     case 'connected_account_request':
       return `The agent wants to connect your ${event.toolkit} account, which isn't supported in chat.${tail}`
