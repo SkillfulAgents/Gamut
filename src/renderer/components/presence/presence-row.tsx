@@ -20,7 +20,7 @@ import { useSession } from '@renderer/hooks/use-sessions'
 import { presencePlaceKey, type PresencePlace } from '@shared/lib/presence/presence-schema'
 import type { ApiSessionAgentParticipant, ApiSessionParticipant } from '@shared/lib/types/api'
 import {
-  buildSessionRoster, rosterEntryName, rosterRowEntries, rosterSentence,
+  buildPresenceRoster, rosterEntryName, rosterRowEntries, rosterSentence,
   type RosterEntry, type RosterGroup,
 } from '@renderer/lib/presence-roster'
 
@@ -29,11 +29,15 @@ const NO_PEOPLE: never[] = []
 /** How a face of each group is drawn: here in full color, everyone else as away. */
 const FACE_KIND: Record<RosterGroup, AvatarFaceKind> = { here: 'here', tookPart: 'away', hasAccess: 'away' }
 /**
- * What a row says under the name of someone with no last message. In a
- * session that is worth saying; a dashboard has no messages, so the row says
- * who they are, as the member list does.
+ * What a list line says under the name of someone with no last message, by
+ * the kind of place. In a session that is worth saying. A dashboard has no
+ * messages, so it says who they are instead, as the member list does: a
+ * person's email, and for an agent (which has none) that it has access.
  */
-const NEVER_WROTE = 'Has not written here'
+const NO_LAST_MESSAGE_LINE: Record<PresencePlace['kind'], (entry: RosterEntry) => string> = {
+  session: () => 'Has not written here',
+  dashboard: entry => entry.type === 'person' ? entry.person.email : 'Has access to this agent',
+}
 
 function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
@@ -68,7 +72,7 @@ function EntryRow({ entry, place }: { entry: RosterEntry; place: PresencePlace['
           {name}
           {entry.type === 'person' && entry.isSelf && <span className="font-normal text-muted-foreground"> (you)</span>}
         </span>
-        <span className="block truncate text-[11px] text-muted-foreground">{wrote ?? (place === 'session' || entry.type === 'agent' ? NEVER_WROTE : entry.person.email)}</span>
+        <span className="block truncate text-[11px] text-muted-foreground">{wrote ?? NO_LAST_MESSAGE_LINE[place](entry)}</span>
       </span>
       {entry.lastWrote && (
         <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 group-hover/entry:opacity-100 group-focus-visible/entry:opacity-100" aria-hidden="true" />
@@ -88,7 +92,7 @@ function EntryRow({ entry, place }: { entry: RosterEntry; place: PresencePlace['
               className="group/entry flex w-full items-center gap-2 rounded-item px-2 py-1.5 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
               title="Go to their last message"
               aria-label={`${name}. ${wrote}. Go to their last message`}
-              data-testid={`session-presence-jump-${entry.key}`}
+              data-testid={`presence-row-session-jump-${entry.key}`}
               // Replaces the entry: the thread drops the target again once it has
               // landed (also a replace), so a pushed entry would leave a Back step
               // that goes nowhere.
@@ -108,12 +112,12 @@ function EntryRow({ entry, place }: { entry: RosterEntry; place: PresencePlace['
  * (Here now, Took part, Has access). `wrote` is who took part: a session's
  * message authors, and nobody for a dashboard, which has none.
  */
-function PlacePresence({ agentSlug, agentName, place, wrote, testId }: {
+function PresenceRow({ agentSlug, agentName, place, wrote, testId }: {
   agentSlug: string
   agentName: string
   place: PresencePlace
   wrote: { people: readonly ApiSessionParticipant[]; agents: readonly ApiSessionAgentParticipant[] }
-  /** `session-presence` or `dashboard-presence`: both can be asked for by name in tests. */
+  /** `presence-row-session` or `presence-row-dashboard`: both can be asked for by name in tests. */
   testId: string
 }) {
   const { isAdmin, canAdminAgent, user } = useUser()
@@ -123,7 +127,7 @@ function PlacePresence({ agentSlug, agentName, place, wrote, testId }: {
 
   const placeKey = presencePlaceKey(place)
   const here = (presence ?? NO_PEOPLE).filter(person => presencePlaceKey(person.place) === placeKey)
-  const roster = buildSessionRoster({
+  const roster = buildPresenceRoster({
     selfId: user?.id ?? null,
     // The viewer is here by looking at this: their own report need not have come back yet.
     here: user ? [{ id: user.id, name: user.name, email: user.email, image: getUserImage(user), avatarColor: personColorOf(user.avatarColor) }, ...here] : here,
@@ -205,21 +209,21 @@ function useIsShared(agentSlug: string): boolean {
  * The session's own agent is never in it: its state already shows by the
  * composer.
  *
- * This is only the gate, as DashboardPresence is. Everything that fetches or
+ * This is only the gate, as DashboardPresenceRow is. Everything that fetches or
  * ticks is in what it mounts, so a header that can never show the row
  * (desktop, an unshared agent) asks the server nothing and does not re-render
  * every minute.
  */
-export function SessionPresence({ agentSlug, agentName, sessionId }: {
+export function SessionPresenceRow({ agentSlug, agentName, sessionId }: {
   agentSlug: string
   agentName: string
   sessionId: string
 }) {
   if (!useIsShared(agentSlug)) return null
-  return <SharedSessionPresence agentSlug={agentSlug} agentName={agentName} sessionId={sessionId} />
+  return <SharedSessionPresenceRow agentSlug={agentSlug} agentName={agentName} sessionId={sessionId} />
 }
 
-function SharedSessionPresence({ agentSlug, agentName, sessionId }: {
+function SharedSessionPresenceRow({ agentSlug, agentName, sessionId }: {
   agentSlug: string
   agentName: string
   sessionId: string
@@ -227,14 +231,14 @@ function SharedSessionPresence({ agentSlug, agentName, sessionId }: {
   // The header already reads the session; this is the same cache entry.
   const { data: session } = useSession(sessionId, agentSlug)
   // "Last wrote 5m ago" keeps moving while the list is open. Here and not in
-  // PlacePresence: a dashboard's list has no such line, so its header has no
+  // PresenceRow: a dashboard's list has no such line, so its header has no
   // reason to re-render every minute.
   useMinuteClock()
   const place = useMemo((): PresencePlace => ({ kind: 'session', sessionId }), [sessionId])
   if (!session) return null
   return (
-    <PlacePresence
-      agentSlug={agentSlug} agentName={agentName} place={place} testId="session-presence"
+    <PresenceRow
+      agentSlug={agentSlug} agentName={agentName} place={place} testId="presence-row-session"
       wrote={{ people: session.participants ?? NO_PEOPLE, agents: session.agentParticipants ?? NO_PEOPLE }}
     />
   )
@@ -247,12 +251,12 @@ const NOBODY_WROTE = { people: NO_PEOPLE, agents: NO_PEOPLE }
  * dashboard has no messages, so nobody "took part": the row is the people who
  * are here, and the list adds who has access.
  */
-export function DashboardPresence({ agentSlug, agentName, dashboardSlug }: {
+export function DashboardPresenceRow({ agentSlug, agentName, dashboardSlug }: {
   agentSlug: string
   agentName: string
   dashboardSlug: string
 }) {
   const place = useMemo((): PresencePlace => ({ kind: 'dashboard', dashboardSlug }), [dashboardSlug])
   if (!useIsShared(agentSlug)) return null
-  return <PlacePresence agentSlug={agentSlug} agentName={agentName} place={place} wrote={NOBODY_WROTE} testId="dashboard-presence" />
+  return <PresenceRow agentSlug={agentSlug} agentName={agentName} place={place} wrote={NOBODY_WROTE} testId="presence-row-dashboard" />
 }

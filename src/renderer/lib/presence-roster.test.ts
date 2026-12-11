@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentMember } from '@shared/lib/agent-members-schema'
 import type { MemberAgent } from '@shared/lib/types/agent-sharing'
-import { buildSessionRoster, hereAndTookPartInWords, nameAFewAndCountTheRest, rosterEntryName, rosterRowEntries, rosterSentence } from './presence-roster'
+import { buildPresenceRoster, hereAndTookPartInWords, nameAFewAndCountTheRest, rosterEntryName, rosterRowEntries, rosterSentence } from './presence-roster'
 
 const profile = (id: string, name: string) => ({ id, name, email: `${id}@example.test`, image: null, avatarColor: 'tonal-blue' as const })
 const member = (id: string, name: string, role: AgentMember['role'], invited?: true): AgentMember => ({ ...profile(id, name), role, ...(invited ? { invited } : {}) })
@@ -17,8 +17,8 @@ const input = {
   memberAgents: [scout, { ...triage, role: 'user' as const, readDecision: 'allow' as const }],
 }
 
-describe('buildSessionRoster', () => {
-  const roster = buildSessionRoster(input)
+describe('buildPresenceRoster', () => {
+  const roster = buildPresenceRoster(input)
 
   it('lists who wrote under took part, people then agents, in the order given', () => {
     expect(roster.tookPart.map(rosterEntryName)).toEqual(['Maya Chen', 'Sam Rivera', 'Former Member', 'Support Triage'])
@@ -52,7 +52,7 @@ describe('buildSessionRoster', () => {
   })
 
   it('keeps each person\'s stored color, for a writer and for a member who never wrote', () => {
-    const colored = buildSessionRoster({
+    const colored = buildPresenceRoster({
       ...input,
       participants: [{ ...profile('sam', 'Sam Rivera'), avatarColor: 'tonal-pink' }],
       members: [{ ...member('nora', 'Nora Patel', 'viewer'), avatarColor: 'tonal-teal' }],
@@ -68,20 +68,20 @@ describe('buildSessionRoster', () => {
   it('names three of a big team and counts the rest', () => {
     const team = ['Ada Abara', 'Ben Brandt', 'Cleo Castro', 'Dev Desai', 'Eli Egan', 'Fay Fontaine', 'Gus Grant', 'Hana Hirano', 'Ivo Ilves', 'Jun Jeong', 'Kit Kovac', 'Lia Lund']
       .map(name => profile(name.toLowerCase().replace(' ', '-'), name))
-    const big = buildSessionRoster({ ...input, participants: [profile('maya', 'Maya Chen'), ...team], agentParticipants: [] })
+    const big = buildPresenceRoster({ ...input, participants: [profile('maya', 'Maya Chen'), ...team], agentParticipants: [] })
     expect(rosterRowEntries(big)).toHaveLength(12)
     // What a screen reader hears on the row's button: three names, not twelve, before "Show everyone".
     expect(rosterSentence(big)).toBe('Nobody else is here. Took part: Ada Abara, Ben Brandt, Cleo Castro and 9 more. Show everyone')
   })
 
   it('falls back to the email of a person with no name', () => {
-    const unnamed = buildSessionRoster({ ...input, participants: [profile('x', '')], agentParticipants: [] })
+    const unnamed = buildPresenceRoster({ ...input, participants: [profile('x', '')], agentParticipants: [] })
     expect(unnamed.tookPart.map(rosterEntryName)).toEqual(['x@example.test'])
   })
 
   describe('with people here now', () => {
     // Sam wrote and is here; Nora never wrote and is here (a viewer looking); Maya is the viewer.
-    const withHere = buildSessionRoster({ ...input, here: [profile('nora', 'Nora Patel'), profile('sam', 'Sam Rivera'), profile('maya', 'Maya Chen')] })
+    const withHere = buildPresenceRoster({ ...input, here: [profile('nora', 'Nora Patel'), profile('sam', 'Sam Rivera'), profile('maya', 'Maya Chen')] })
 
     it('lists who is here first, the viewer at the top, and takes them out of the other groups', () => {
       expect(withHere.here.map(rosterEntryName)).toEqual(['Maya Chen', 'Nora Patel', 'Sam Rivera'])
@@ -114,7 +114,7 @@ describe('buildSessionRoster', () => {
       const team = ['Ada Abara', 'Ben Brandt', 'Cleo Castro', 'Dev Desai', 'Eli Egan', 'Fay Fontaine', 'Gus Grant', 'Hana Hirano', 'Ivo Ilves', 'Jun Jeong', 'Kit Kovac', 'Lia Lund']
         .map(name => profile(name.toLowerCase().replace(' ', '-'), name))
       // Twelve teammates wrote; six of them have the session open, with the viewer.
-      const big = buildSessionRoster({ ...input, participants: team, agentParticipants: [], here: [profile('maya', 'Maya Chen'), ...team.slice(0, 6)] })
+      const big = buildPresenceRoster({ ...input, participants: team, agentParticipants: [], here: [profile('maya', 'Maya Chen'), ...team.slice(0, 6)] })
       expect(rosterRowEntries(big)).toHaveLength(12)
       // What a screen reader hears on the row's button: six names, not twelve, before "Show everyone".
       expect(rosterSentence(big)).toBe(
@@ -124,17 +124,17 @@ describe('buildSessionRoster', () => {
 
     it('names all of a group of three, with no count', () => {
       const team = ['Ada Abara', 'Ben Brandt', 'Cleo Castro', 'Dev Desai', 'Eli Egan', 'Fay Fontaine', 'Gus Grant'].map(name => profile(name.toLowerCase().replace(' ', '-'), name))
-      const big = buildSessionRoster({ ...input, participants: team, agentParticipants: [], here: team.slice(0, 3) })
+      const big = buildPresenceRoster({ ...input, participants: team, agentParticipants: [], here: team.slice(0, 3) })
       expect(rosterSentence(big)).toBe('Here now: Ada Abara, Ben Brandt, Cleo Castro. Took part: Dev Desai, Eli Egan, Fay Fontaine and 1 more. Show everyone')
     })
 
     it('shows someone who is here without being a member, with no role', () => {
-      const admin = buildSessionRoster({ ...input, here: [profile('root', 'Root Admin')] })
+      const admin = buildPresenceRoster({ ...input, here: [profile('root', 'Root Admin')] })
       expect(admin.here[0]).toMatchObject({ key: 'user:root', role: null })
     })
 
     it('counts a person once when the read names them twice', () => {
-      const twice = buildSessionRoster({ ...input, here: [profile('sam', 'Sam Rivera'), profile('sam', 'Sam Rivera')] })
+      const twice = buildPresenceRoster({ ...input, here: [profile('sam', 'Sam Rivera'), profile('sam', 'Sam Rivera')] })
       expect(twice.here.map(rosterEntryName)).toEqual(['Sam Rivera'])
     })
   })

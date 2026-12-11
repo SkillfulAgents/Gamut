@@ -24,8 +24,8 @@ test('a big team\'s session header puts whoever is here first among its four fac
     const [ada, ben, cleo, dev, eli, fay, gus, hana, ivo, jun] = team.writers
     const [kit, lia] = team.readers
     await page.goto(team.sessionUrl)
-    const row = page.getByTestId('session-presence')
-    const count = page.getByTestId('session-presence-count')
+    const row = page.getByTestId('presence-row-session')
+    const count = page.getByTestId('presence-row-session-count')
     // Each group names three people and counts the rest of that group.
     await expect(row).toHaveAccessibleName(`Nobody else is here. Took part: ${names([ada, ben, cleo]).join(', ')} and 7 more. Show everyone`, { timeout: 20_000 })
     expect(await stackFaces(row)).toEqual(names([ada, ben, cleo, dev]).map(name => ({ name, faded: true })))
@@ -50,7 +50,7 @@ test('a big team\'s session header puts whoever is here first among its four fac
     )
 
     await row.click()
-    const list = page.getByTestId('session-presence-list')
+    const list = page.getByTestId('presence-row-session-list')
     await expect(list.getByRole('region', { name: 'Here now' }).getByRole('listitem')).toHaveText([/Olive Owner \(you\)/, /Jun Jeong/, /Gus Grant/, /Lia Lund/])
     await expect(list.getByRole('region', { name: 'Took part' }).getByRole('listitem')).toHaveText(names([ada, ben, cleo, dev, eli, fay, hana, ivo]).map(name => new RegExp(name)))
     await expect(list.getByRole('region', { name: 'Has access' }).getByRole('listitem')).toHaveText([/Kit Kovac/])

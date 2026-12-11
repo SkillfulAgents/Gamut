@@ -58,7 +58,7 @@ test('a shared session\'s header shows who took part, and lists who has access',
     const soloId = (await solo.json()).id as string
     await page.goto(`/agents/${slug}/sessions/${soloId}`)
     await expect(page.getByTestId('message-list')).toBeVisible({ timeout: 15_000 })
-    await expect(page.getByTestId('session-presence')).toHaveCount(0)
+    await expect(page.getByTestId('presence-row-session')).toHaveCount(0)
 
     expect((await page.request.post(`${endpoint}/access`, { data: { userId: member.id, role: 'user' } })).ok()).toBeTruthy()
     expect((await page.request.post(`${endpoint}/access`, { data: { userId: viewer.id, role: 'viewer' } })).ok()).toBeTruthy()
@@ -79,22 +79,22 @@ test('a shared session\'s header shows who took part, and lists who has access',
     // Shared now, but in the solo session nobody else has written: still no row.
     await page.reload()
     await expect(page.getByTestId('message-list')).toBeVisible({ timeout: 15_000 })
-    await expect(page.getByTestId('session-presence')).toHaveCount(0)
+    await expect(page.getByTestId('presence-row-session')).toHaveCount(0)
 
     await page.goto(`/agents/${slug}/sessions/${jointId}`)
-    const row = page.getByTestId('session-presence')
+    const row = page.getByTestId('presence-row-session')
     await expect(row).toHaveAccessibleName('Nobody else is here. Took part: Mark Member. Show everyone', { timeout: 15_000 })
     await expect(row.getByRole('img', { includeHidden: true })).toHaveCount(1)
 
     await row.click()
-    const list = page.getByTestId('session-presence-list')
+    const list = page.getByTestId('presence-row-session-list')
     await expect(list.getByRole('region', { name: 'Here now' }).getByRole('listitem')).toHaveText([/Olive Owner \(you\)/])
     await expect(list.getByRole('region', { name: 'Took part' }).getByRole('listitem')).toHaveText([/Mark Member/])
     await expect(list.getByRole('region', { name: 'Has access' }).getByRole('listitem')).toHaveText([/Vera Viewer.*Has not written here.*viewer/])
 
     // The member's row says when they last wrote, and takes the thread to that message.
     await expect(list.getByRole('button', { name: /^Mark Member\. Last wrote .*\. Go to their last message$/ })).toBeVisible()
-    await page.getByTestId(`session-presence-jump-user:${member.id}`).click()
+    await page.getByTestId(`presence-row-session-jump-user:${member.id}`).click()
     await expect(list).toHaveCount(0)
     await expect(page.getByTestId('message-user').filter({ hasText: 'Mark starts this one' })).toBeInViewport()
     // The thread lands once, then the URL drops the target.
@@ -104,7 +104,7 @@ test('a shared session\'s header shows who took part, and lists who has access',
     const viewerPage = await viewer.context.newPage()
     await viewerPage.goto(`/agents/${slug}/sessions/${jointId}`)
     // The owner still has the session open in the other browser, so the viewer sees them here.
-    await expect(viewerPage.getByTestId('session-presence')).toHaveAccessibleName('Here now: Olive Owner. Took part: Mark Member. Show everyone', { timeout: 15_000 })
+    await expect(viewerPage.getByTestId('presence-row-session')).toHaveAccessibleName('Here now: Olive Owner. Took part: Mark Member. Show everyone', { timeout: 15_000 })
   } finally {
     await team.close()
   }
@@ -137,8 +137,8 @@ test('the jump reaches a last message that is on an older page of a long thread'
     await expect(page.getByTestId('message-user').filter({ hasText: 'Mark wrote this long ago' })).toHaveCount(0)
 
     const olderPage = page.waitForResponse(response => /\/messages\?.*cursor=/.test(response.url()))
-    await page.getByTestId('session-presence').click()
-    await page.getByTestId(`session-presence-jump-user:${member.id}`).click()
+    await page.getByTestId('presence-row-session').click()
+    await page.getByTestId(`presence-row-session-jump-user:${member.id}`).click()
     await olderPage
     await expect(page.getByTestId('message-user').filter({ hasText: 'Mark wrote this long ago' })).toBeInViewport({ timeout: 20_000 })
     await expect(page).not.toHaveURL(/message=/)
@@ -164,16 +164,16 @@ test('the header shows who has the session open now, and moves them to took part
 
     // The owner is alone in the session: the member took part and is away.
     await page.goto(sessionUrl)
-    const row = page.getByTestId('session-presence')
+    const row = page.getByTestId('presence-row-session')
     await expect(row).toHaveAccessibleName('Nobody else is here. Took part: Mark Member. Show everyone', { timeout: 15_000 })
 
     // The member opens it: the owner's header shows them here, with no reload.
     const memberPage = await member.context.newPage()
     await memberPage.goto(sessionUrl)
     await expect(row).toHaveAccessibleName('Here now: Mark Member. Show everyone', { timeout: 15_000 })
-    await expect(memberPage.getByTestId('session-presence')).toHaveAccessibleName('Here now: Olive Owner. Show everyone', { timeout: 15_000 })
+    await expect(memberPage.getByTestId('presence-row-session')).toHaveAccessibleName('Here now: Olive Owner. Show everyone', { timeout: 15_000 })
     await row.click()
-    const list = page.getByTestId('session-presence-list')
+    const list = page.getByTestId('presence-row-session-list')
     await expect(list.getByRole('region', { name: 'Here now' }).getByRole('listitem')).toHaveText([/Olive Owner \(you\)/, /Mark Member/])
     await expect(list.getByRole('region', { name: 'Took part' })).toHaveCount(0)
     await page.keyboard.press('Escape')
@@ -186,7 +186,7 @@ test('the header shows who has the session open now, and moves them to took part
     const viewerPage = await viewer.context.newPage()
     await viewerPage.goto(sessionUrl)
     await expect(row).toHaveAccessibleName('Here now: Vera Viewer. Took part: Mark Member. Show everyone', { timeout: 15_000 })
-    await expect(viewerPage.getByTestId('session-presence')).toHaveAccessibleName('Here now: Olive Owner. Took part: Mark Member. Show everyone', { timeout: 15_000 })
+    await expect(viewerPage.getByTestId('presence-row-session')).toHaveAccessibleName('Here now: Olive Owner. Took part: Mark Member. Show everyone', { timeout: 15_000 })
 
     // Closing the tab is a clean leave: noticed at once, not after the entry runs out.
     await viewerPage.close({ runBeforeUnload: true })
@@ -309,11 +309,11 @@ test('agent home\'s session rows and a dashboard\'s header show who is where, an
 
     // The dashboard's own header, for the owner once they open it.
     await page.goto(`/agents/${slug}/dashboards/revenue`)
-    const header = page.getByTestId('dashboard-presence')
+    const header = page.getByTestId('presence-row-dashboard')
     await expect(header).toHaveAccessibleName('Here now: Vera Viewer. Show everyone', { timeout: 15_000 })
-    await expect(viewerPage.getByTestId('dashboard-presence')).toHaveAccessibleName('Here now: Olive Owner. Show everyone', { timeout: 15_000 })
+    await expect(viewerPage.getByTestId('presence-row-dashboard')).toHaveAccessibleName('Here now: Olive Owner. Show everyone', { timeout: 15_000 })
     await header.click()
-    const list = page.getByTestId('dashboard-presence-list')
+    const list = page.getByTestId('presence-row-dashboard-list')
     await expect(list.getByRole('region', { name: 'Here now' }).getByRole('listitem')).toHaveText([/Olive Owner \(you\)/, /Vera Viewer/])
     await expect(list.getByRole('region', { name: 'Has access' }).getByRole('listitem')).toHaveText([/Mark Member/])
     await page.keyboard.press('Escape')

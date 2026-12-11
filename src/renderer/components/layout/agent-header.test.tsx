@@ -134,13 +134,13 @@ vi.mock('@renderer/components/todo/todo-session-chrome', () => ({
   TodoSessionControls: () => null,
 }))
 
-// The row of who took part has its own tests (session-presence.test.tsx).
-vi.mock('@renderer/components/presence/session-presence', () => ({
-  SessionPresence: ({ agentSlug, sessionId }: { agentSlug: string; sessionId: string }) => (
-    <span data-testid="session-presence" data-agent-slug={agentSlug} data-session-id={sessionId} />
+// The row of who took part has its own tests (presence-row.test.tsx).
+vi.mock('@renderer/components/presence/presence-row', () => ({
+  SessionPresenceRow: ({ agentSlug, sessionId }: { agentSlug: string; sessionId: string }) => (
+    <span data-testid="presence-row-session" data-agent-slug={agentSlug} data-session-id={sessionId} />
   ),
-  DashboardPresence: ({ agentSlug, dashboardSlug }: { agentSlug: string; dashboardSlug: string }) => (
-    <span data-testid="dashboard-presence" data-agent-slug={agentSlug} data-dashboard-slug={dashboardSlug} />
+  DashboardPresenceRow: ({ agentSlug, dashboardSlug }: { agentSlug: string; dashboardSlug: string }) => (
+    <span data-testid="presence-row-dashboard" data-agent-slug={agentSlug} data-dashboard-slug={dashboardSlug} />
   ),
 }))
 
@@ -566,9 +566,9 @@ describe('AgentHeader breadcrumbs', () => {
     expect(screen.queryByRole('button', { name: 'Stop Agent' })).toBeNull()
     expect(screen.getByTestId('header-tray-slot')).toBeInTheDocument()
     // Who took part comes before the toggle, for this session.
-    const presence = screen.getByTestId('session-presence')
+    const presence = screen.getByTestId('presence-row-session')
     expect(presence).toHaveAttribute('data-session-id', 'session-1')
-    expect(screen.queryByTestId('dashboard-presence')).toBeNull()
+    expect(screen.queryByTestId('presence-row-dashboard')).toBeNull()
     expect(presence.compareDocumentPosition(screen.getByTestId('header-tray-slot')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // The status itself is still there for assistive technology.
     expect(screen.getAllByTestId('agent-status')[0].closest('.sr-only')).not.toBeNull()
@@ -578,9 +578,9 @@ describe('AgentHeader breadcrumbs', () => {
     mocks.routeView = { kind: 'dashboard', slug: 'nutrition' }
     const mutation = { mutate: vi.fn(), isPending: false }
     render(<AgentHeader slug="test-agent" isViewOnly={false} startAgent={mutation as never} stopAgent={mutation as never} />)
-    expect(screen.queryByTestId('session-presence')).toBeNull()
+    expect(screen.queryByTestId('presence-row-session')).toBeNull()
     // A dashboard gets its own row, for that dashboard, ahead of the status chip.
-    const presence = screen.getByTestId('dashboard-presence')
+    const presence = screen.getByTestId('presence-row-dashboard')
     expect(presence).toHaveAttribute('data-dashboard-slug', 'nutrition')
     expect(presence.compareDocumentPosition(screen.getByTestId('agent-power-controls')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 

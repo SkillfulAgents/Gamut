@@ -8,8 +8,8 @@ Auth mode only, and only for an agent a second person can open (the rule the mem
 
 | Surface | What it shows | Reads |
 |---|---|---|
-| A session's header (`SessionPresence`) | Who is in the session now, who took part, and a list of everyone | Presence, the session, the members |
-| A dashboard's header (`DashboardPresence`) | Who has the dashboard open now, and a list with who has access | Presence, the members |
+| A session's header (`SessionPresenceRow`, `presence-row.tsx`) | Who is in the session now, who took part, and a list of everyone | Presence, the session, the members |
+| A dashboard's header (`DashboardPresenceRow`) | Who has the dashboard open now, and a list with who has access | Presence, the members |
 | The session rows on an agent's home (`RelatedSessions`) | Who is in each session now, then who wrote in it | Presence, once for the whole list (`usePeopleHereBySession`) |
 
 Nothing else shows presence. The sidebar does not: an agent's member faces there and on its home say who has access, and its session and dashboard rows carry no faces.
@@ -24,7 +24,7 @@ The header rows leave the viewer out, who knows they are there. The rows on an a
 | **Took part** | `message_author`: who wrote in the session, people and other agents (`getSessionRoster`; the session list carries the people) | The row, faded; the list's second group, with when they last wrote |
 | **Has access** | The agent's members and member agents | The list's third group only |
 
-Everyone is in exactly one group (`buildSessionRoster`, `src/renderer/lib/presence-roster.ts`). How a face of each kind is drawn is one table, `AVATAR_FACE_KIND_CLASS` in `user-avatar-stack.tsx`: change the drawing there.
+Everyone is in exactly one group (`buildPresenceRoster`, `src/renderer/lib/presence-roster.ts`). How a face of each kind is drawn is one table, `AVATAR_FACE_KIND_CLASS` in `user-avatar-stack.tsx`: change the drawing there.
 
 ## Rules
 

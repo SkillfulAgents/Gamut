@@ -22,19 +22,19 @@ test('a big team\'s session header shows four faces and how many more took part,
   const team = await seedBigTeam(page, baseURL, 'big-team-took-part')
   try {
     await page.goto(team.sessionUrl)
-    const row = page.getByTestId('session-presence')
+    const row = page.getByTestId('presence-row-session')
     await expect(row).toBeVisible({ timeout: 20_000 })
 
     // Five circles whatever the team's size: the first four who wrote, faded
     // (nobody is here), then one circle for the six who are not drawn.
     expect(await stackFaces(row)).toEqual(team.writers.slice(0, 4).map(person => ({ name: person.name, faded: true })))
-    await expect(page.getByTestId('session-presence-count')).toHaveText('+6')
-    await expect(page.getByTestId('session-presence-count')).toHaveAttribute('title', '6 more')
+    await expect(page.getByTestId('presence-row-session-count')).toHaveText('+6')
+    await expect(page.getByTestId('presence-row-session-count')).toHaveAttribute('title', '6 more')
     // A screen reader hears three of the ten names and a count of the rest.
     await expect(row).toHaveAccessibleName(`Nobody else is here. Took part: ${team.writers.slice(0, 3).map(person => person.name).join(', ')} and 7 more. Show everyone`)
 
     await row.click()
-    const list = page.getByTestId('session-presence-list')
+    const list = page.getByTestId('presence-row-session-list')
     await expect(list.getByRole('region', { name: 'Took part' }).getByRole('listitem')).toHaveText(team.writers.map(person => new RegExp(person.name)))
     // Everyone who can open the agent has a row, the two who never wrote included.
     const rows = list.getByRole('listitem')
@@ -60,7 +60,7 @@ test('a big team\'s row fits a narrow window\'s and a phone\'s header beside the
   const team = await seedBigTeam(page, baseURL, 'big-team-narrow')
   try {
     await page.goto(team.sessionUrl)
-    const row = page.getByTestId('session-presence')
+    const row = page.getByTestId('presence-row-session')
     await expect(row).toBeVisible({ timeout: 20_000 })
     const header = page.locator('header').filter({ has: row })
     const sessionName = page.getByTestId('session-breadcrumb')
@@ -84,7 +84,7 @@ test('a big team\'s row fits a narrow window\'s and a phone\'s header beside the
 
         // The row is as wide as on a wide window: its size follows the cap, not the window.
         expect(await stackFaces(row)).toHaveLength(4)
-        await expect(page.getByTestId('session-presence-count')).toHaveText('+6')
+        await expect(page.getByTestId('presence-row-session-count')).toHaveText('+6')
 
         // Nothing spills: no sideways scroll on the page or in the header, and the row is inside the header.
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
@@ -92,7 +92,7 @@ test('a big team\'s row fits a narrow window\'s and a phone\'s header beside the
         const headerBox = await boxOf(header)
         const rowBox = await boxOf(row)
         expect(isInside(rowBox, headerBox)).toBe(true)
-        expect(isInside(await boxOf(page.getByTestId('session-presence-count')), rowBox)).toBe(true)
+        expect(isInside(await boxOf(page.getByTestId('presence-row-session-count')), rowBox)).toBe(true)
 
         // The header's other controls are still there, inside it, and clear of the row and of each other.
         const controls = [
@@ -116,7 +116,7 @@ test('a big team\'s row fits a narrow window\'s and a phone\'s header beside the
 
         // The list opens inside the window at every size.
         await row.click()
-        const list = page.getByTestId('session-presence-list')
+        const list = page.getByTestId('presence-row-session-list')
         await expect(list).toBeVisible()
         expect(isInside(await boxOf(list), { x: 0, y: 0, width: size.width, height: size.height })).toBe(true)
         await page.keyboard.press('Escape')
