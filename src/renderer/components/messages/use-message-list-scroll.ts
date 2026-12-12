@@ -9,7 +9,7 @@ import {
 import { MESSAGES_PAGE_LIMIT, MESSAGES_PAGE_OLDER_LIMIT } from '@shared/lib/messages-page'
 import type { PendingMessage } from './pending-message'
 import { landingTop, nextLocateStep, type LocateOutcome } from './locate-message'
-import { distanceFromBottom, liveEdgeTarget, prefersReducedMotion, useStickToBottom } from './use-stick-to-bottom'
+import { ATTACH_OFFSET_PX, distanceFromBottom, liveEdgeTarget, prefersReducedMotion, useStickToBottom } from './use-stick-to-bottom'
 
 
 // On very long threads we render only a trailing window of messages to keep the
