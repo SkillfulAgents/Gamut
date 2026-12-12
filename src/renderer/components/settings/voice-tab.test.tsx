@@ -4,7 +4,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@renderer/test/test-utils'
 import { OPENAI_TTS_VOICES } from '@shared/lib/voice/openai-voices'
 import type { VoiceRouting } from '@shared/lib/voice/routing'
-import type { VoiceAvailability, VoiceConnectionView } from '@shared/lib/voice/connection-types'
+import type { VoiceAvailability, VoiceConnectionView, VoiceModelView } from '@shared/lib/voice/connection-types'
 import { VoiceTab } from './voice-tab'
 
 const state = {
@@ -18,6 +18,8 @@ const state = {
   platformConnected: false,
   openaiConfigured: true,
   userMusicSupported: true,
+  localOffered: false,
+  localInstalled: [] as string[],
 }
 const VOICES = [
   { id: 'aura-2-thalia-en', label: 'Thalia', description: 'Clear' },
@@ -42,7 +44,23 @@ function connectionViews(): VoiceConnectionView[] {
     { id: 'deepgram', name: 'Deepgram', roles: { stt: { ready: true }, tts: { ready: true } }, credential: { source: 'settings', envVar: 'DEEPGRAM_API_KEY' } },
     { id: 'openai', name: 'OpenAI', roles: { stt: openai, tts: openai, conversation: openai }, credential: { source: state.openaiConfigured ? 'env' : 'none', envVar: 'OPENAI_API_KEY' } },
     { id: 'platform', name: 'Platform', roles: { stt: platform, tts: platform, conversation: platform } },
+    // Listed only where the host can run its models.
+    ...(state.localOffered ? [localView()] : []),
   ]
+}
+
+function localView(): VoiceConnectionView {
+  const installed = (id: string) => state.localInstalled.includes(id)
+  const model = (id: string, role: 'stt' | 'tts', label: string): VoiceModelView => ({
+    id, role, label, installed: installed(id), description: '', downloadBytes: 1, installedBytes: 1, languageSummary: 'English', license: { name: 'License', url: 'https://example.com' },
+  })
+  const models = [model('nemotron-en', 'stt', 'Nemotron Speech (English)'), model('pocket-tts', 'tts', 'Pocket TTS')]
+  const ready = (role: 'stt' | 'tts'): VoiceAvailability => models.some(entry => entry.role === role && entry.installed) ? { ready: true } : { ready: false, reason: 'Download a model' }
+  return {
+    id: 'local', name: 'Local',
+    roles: { stt: ready('stt'), tts: ready('tts') },
+    models: { models, downloads: [], sttModel: installed('nemotron-en') ? 'nemotron-en' : null, runtime: 'Runs on the CPU.' },
+  }
 }
 const useSettingsCalls: ({ enabled?: boolean } | undefined)[] = []
 
@@ -91,6 +109,9 @@ vi.mock('@renderer/hooks/use-voice-connections', () => ({
   useVoiceConnections: ({ enabled }: { enabled?: boolean } = {}) => ({ data: enabled ? { connections: connectionViews() } : undefined }),
   useSaveVoiceConnection: () => ({ mutate: saveConnection, mutateAsync: saveConnection, isPending: false, error: null }),
 }))
+vi.mock('./voice-connection-models', () => ({
+  VoiceConnectionModels: () => <div data-testid="local-voice-model-list" />,
+}))
 vi.mock('@renderer/components/ui/voice-input-button', () => ({
   VoiceInputButton: () => null,
   VoiceInputError: () => null,
@@ -115,6 +136,8 @@ describe('VoiceTab', () => {
     state.userVoice = undefined
     state.platformConnected = false
     state.openaiConfigured = true
+    state.localOffered = false
+    state.localInstalled = []
     updateSettings.mockReset()
     updateUserSettings.mockReset()
     saveConnection.mockReset()
@@ -412,5 +435,50 @@ describe('VoiceTab', () => {
     fireEvent.click(screen.getByRole('option', { name: /Luna/ }))
     expect(updateUserSettings).toHaveBeenCalledWith({ voice: { ttsVoice: 'aura-2-luna-en' } }, expect.anything())
     expect(updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('offers Local only where the host lists it', () => {
+    state.routing = { stt: 'deepgram', tts: 'deepgram', conversation: 'chained' }
+    renderWithProviders(<VoiceTab />)
+    expect(screen.queryByTestId('voice-connection-local')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Speech-to-text'))
+    expect(screen.getByRole('option', { name: /Local.*Not available on this server/ })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('makes Local available per role, as the host reports it', () => {
+    state.localOffered = true
+    state.localInstalled = ['nemotron-en']
+    state.routing = { stt: 'local', tts: 'local', conversation: null }
+    renderWithProviders(<VoiceTab />)
+    expect(screen.getByText('Download a model')).toBeVisible()
+    fireEvent.click(screen.getByLabelText('Speech-to-text'))
+    expect(screen.getByRole('option', { name: /Local.*Nemotron/ })).not.toHaveAttribute('aria-disabled', 'true')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    fireEvent.click(screen.getByLabelText('Text-to-speech'))
+    expect(screen.getByRole('option', { name: /Local.*Download a model/ })).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    fireEvent.click(screen.getByLabelText('Voice mode'))
+    expect(screen.getByRole('option', { name: /Chained.*Connect both/ })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('folds Local\'s models into its own section, which opens by itself only when Local cannot serve', () => {
+    state.localOffered = true
+    state.localInstalled = ['nemotron-en', 'pocket-tts']
+    state.routing = { stt: 'deepgram', tts: 'local', conversation: 'chained' }
+    const { unmount } = renderWithProviders(<VoiceTab />)
+    expect(connection('local')).toHaveTextContent('Downloaded: Nemotron Speech (English), Pocket TTS')
+    expect(within(connection('local')).getByText('Text-to-speech')).toBeInTheDocument()
+    expect(screen.queryByTestId('local-voice-model-list')).toBeNull()
+    expect(within(toggleConnection('local')).getByTestId('local-voice-model-list')).toBeVisible()
+    // No key field: the host reports no credential for it.
+    expect(within(connection('local')).queryByLabelText('API key')).toBeNull()
+    toggleConnection('local')
+    expect(screen.queryByTestId('local-voice-model-list')).toBeNull()
+    unmount()
+
+    // Its text-to-speech model is gone: the section opens, where one can be downloaded.
+    state.localInstalled = ['nemotron-en']
+    renderWithProviders(<VoiceTab />)
+    expect(within(connection('local')).getByTestId('local-voice-model-list')).toBeVisible()
   })
 })

@@ -63,7 +63,7 @@ userSettingsRouter.put('/', async (c) => {
     const settings = await getSettings()
     const { tts } = voiceRouting(settings.voice)
     const provider = tts && getVoiceProvider(tts)
-    if (!provider?.apiKeyStatusFrom(settings).isConfigured || !provider.hasTtsVoice(ttsVoice)) {
+    if (!provider?.isReadyFor('tts', settings) || !provider.hasTtsVoice(ttsVoice)) {
       return c.json({ error: 'Unknown text-to-speech voice' }, 400)
     }
   }

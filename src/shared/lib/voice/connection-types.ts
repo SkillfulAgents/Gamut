@@ -24,7 +24,47 @@ export interface VoiceConnectionView {
   roles: Partial<Record<VoiceRole, VoiceAvailability>>
   /** Where the key comes from, for a connection that takes one. */
   credential?: { source: ApiKeySource; envVar: string }
+  /** For a connection with models of its own to download (Local): what it has and is getting. */
+  models?: VoiceModelsView
 }
+
+/** A model a connection can download and run itself. */
+export interface VoiceModelView {
+  id: string
+  /** What it does: transcribe speech, or speak. */
+  role: 'stt' | 'tts'
+  label: string
+  description: string
+  downloadBytes: number
+  installedBytes: number
+  languageSummary: string
+  license: { name: string; url: string; notice?: string }
+  installed: boolean
+}
+
+export interface VoiceModelDownloadView {
+  model: string
+  state: 'running' | 'failed'
+  phase: 'starting' | 'downloading' | 'verifying' | 'unpacking'
+  completedBytes: number
+  totalBytes: number
+  error?: string
+}
+
+export interface VoiceModelsView {
+  models: VoiceModelView[]
+  downloads: VoiceModelDownloadView[]
+  /** The speech-to-text model dictation uses (the save's `sttModel`), when one is downloaded. */
+  sttModel: string | null
+  /** Where the models run, in one line ("Running on the CPU, 2 threads per model."). */
+  runtime: string
+}
+
+/**
+ * The live feed's hint that a connection changed by itself (a download moved
+ * on, a model landed). `capabilities` when what members can use changed too.
+ */
+export const VOICE_CONNECTIONS_CHANGED = 'voice_connections_changed'
 
 export interface VoiceConnectionsResponse {
   connections: VoiceConnectionView[]
@@ -36,5 +76,7 @@ export const voiceConnectionSaveSchema = z.object({
   apiKey: z.string().trim().min(1).max(4096).nullable(),
   /** The default read-aloud voice, for when this connection reads aloud. */
   ttsVoice: z.string().min(1).max(200),
+  /** For a connection with models of its own: the downloaded speech-to-text model dictation uses. */
+  sttModel: z.string().min(1).max(200),
 }).partial().strict()
 export type VoiceConnectionSave = z.infer<typeof voiceConnectionSaveSchema>

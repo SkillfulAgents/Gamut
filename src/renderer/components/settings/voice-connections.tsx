@@ -11,6 +11,7 @@ import type { VoiceConnectionView, VoiceRole } from '@shared/lib/voice/connectio
 import type { VoiceRouting } from '@shared/lib/voice/routing'
 import { cn } from '@shared/lib/utils/cn'
 import { ProviderApiKeyInput } from './provider-api-key-input'
+import { VoiceConnectionModels } from './voice-connection-models'
 import { SettingField, SettingsSection } from './setting-row'
 
 const ROLE_NAMES: Record<VoiceRole, string> = {
@@ -59,8 +60,12 @@ function ConnectionSection({ connection, status, roles, attention, children }: {
   )
 }
 
-/** The header's one line: where its key comes from, or for a connection without one, whether it can serve. */
-function connectionStatus({ credential, roles }: VoiceConnectionView): string {
+/** The header's one line: its models, where its key comes from, or else whether it can serve. */
+function connectionStatus({ credential, roles, models }: VoiceConnectionView): string {
+  if (models) {
+    const installed = models.models.filter(model => model.installed)
+    return installed.length ? `Downloaded: ${installed.map(model => model.label).join(', ')}` : 'No models downloaded'
+  }
   if (credential) {
     if (credential.source === 'settings') return 'API key saved'
     if (credential.source === 'env') return `API key from ${credential.envVar}`
@@ -146,11 +151,12 @@ export function VoiceConnections({ connections, routing, disabled, ttsSettings }
             const option = VOICE_PROVIDER_OPTIONS.find(p => p.value === connection.id)
             const roles = ROLES.filter(role => routing[role] === connection.id)
             const attention = roles.some(role => connection.roles[role]?.ready === false)
-            const { credential } = connection
+            const { credential, models } = connection
             return (
               <ConnectionSection key={connection.id} connection={connection} roles={roles} attention={attention} status={connectionStatus(connection)}>
                 {option?.note && <p className="text-[11px] text-muted-foreground">{option.note}</p>}
                 {credential && <ApiKeyField connection={{ ...connection, credential }} option={option} routing={routing} disabled={disabled} />}
+                {models && <VoiceConnectionModels connection={{ ...connection, models }} />}
                 {option?.managedIn && (
                   <SettingField
                     name={`${connection.name} account`}

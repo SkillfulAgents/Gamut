@@ -2,6 +2,7 @@ import { updateSettings, type AppSettings, type SettingsUpdate } from '../config
 import type { VoiceConnectionView, VoiceRole } from './connection-types'
 import { getVoiceProvider } from './index'
 import { VoiceProviderError } from './provider-error'
+import type { VoiceModelStore } from './voice-provider'
 import { LIVE_PROVIDERS, STT_PROVIDERS, TTS_PROVIDERS, VOICE_PROVIDERS, type VoiceProvider } from './provider-types'
 
 /**
@@ -21,12 +22,22 @@ export function voiceRolesOf(id: VoiceProvider): VoiceRole[] {
   return (Object.keys(ROLE_PROVIDERS) as VoiceRole[]).filter((role) => ROLE_PROVIDERS[role].includes(id))
 }
 
-export function voiceConnectionView(id: VoiceProvider, settings: AppSettings): VoiceConnectionView {
-  return getVoiceProvider(id).connectionView(settings, voiceRolesOf(id))
+export async function voiceConnectionView(id: VoiceProvider, settings: AppSettings): Promise<VoiceConnectionView> {
+  const provider = getVoiceProvider(id)
+  const view = provider.connectionView(settings, voiceRolesOf(id))
+  return provider.models ? { ...view, models: await provider.models.view(settings) } : view
 }
 
-export function voiceConnectionViews(settings: AppSettings): VoiceConnectionView[] {
-  return VOICE_PROVIDERS.map((id) => voiceConnectionView(id, settings))
+/** Every connection this host offers; one it cannot use (Local on Cloudflare) is left out. */
+export async function voiceConnectionViews(settings: AppSettings): Promise<VoiceConnectionView[]> {
+  return Promise.all(VOICE_PROVIDERS.filter((id) => getVoiceProvider(id).isOffered()).map((id) => voiceConnectionView(id, settings)))
+}
+
+/** A connection with models of its own, or a refusal for one without. */
+export function voiceModelStore(id: VoiceProvider): VoiceModelStore {
+  const provider = getVoiceProvider(id)
+  if (!provider.models || !provider.isOffered()) throw new VoiceProviderError(`${provider.name} has no models to download here.`, 400)
+  return provider.models
 }
 
 /**
@@ -36,6 +47,7 @@ export function voiceConnectionViews(settings: AppSettings): VoiceConnectionView
  */
 export async function saveVoiceConnection(id: VoiceProvider, raw: unknown): Promise<SettingsUpdate> {
   const provider = getVoiceProvider(id)
+  if (!provider.isOffered()) throw new VoiceProviderError(`${provider.name} is not available on this server.`, 400)
   const input = provider.connectionSaveSchema.safeParse(raw)
   if (!input.success) throw new VoiceProviderError(`Those settings do not apply to ${provider.name}.`, 400)
   const write = await provider.prepareConnectionSave(input.data)
