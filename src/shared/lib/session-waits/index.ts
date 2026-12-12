@@ -93,6 +93,14 @@ export const sessionWaits = {
     return waitsOf(await db.select().from(table))
   },
 
+  /** The waits on any session of this agent: one read through the `(kind, on_key)` index, whatever the number of sessions. */
+  async waitingOnSessionsOf(agentSlug: string): Promise<SessionWait[]> {
+    return waitsOf(await db.select().from(table).where(and(
+      eq(table.kind, 'agent-session'),
+      startsWith(table.onKey, onKey({ kind: 'agent-session', agentSlug, sessionId: '' })),
+    )))
+  },
+
   /** The waits with a session of this agent at either end. */
   async touching(agentSlug: string): Promise<SessionWait[]> {
     return waitsOf(await db.select().from(table).where(or(
