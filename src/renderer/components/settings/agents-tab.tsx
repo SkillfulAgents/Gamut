@@ -22,7 +22,6 @@ type AdminAgent = z.infer<typeof adminAgentsSchema>[number]
 
 const ROLE_ORDER: Record<AgentMember['role'], number> = { owner: 0, user: 1, viewer: 2 }
 const MEMBERS_SHOWN = 4
-const ROW_GRID = 'grid grid-cols-[minmax(0,1fr)_110px_minmax(0,1.6fr)_24px] gap-2'
 
 export function AgentsTab() {
   const [search, setSearch] = useState('')
@@ -73,7 +72,7 @@ export function AgentsTab() {
         </div>
       ) : (
         <div className="space-y-1">
-          <div className={`${ROW_GRID} px-2 py-1 text-xs font-medium text-muted-foreground`}>
+          <div className="grid grid-cols-[minmax(0,1fr)_110px_minmax(0,1.6fr)] gap-2 px-2 py-1 text-xs font-medium text-muted-foreground">
             <button
               className="flex items-center hover:text-foreground transition-colors cursor-pointer"
               onClick={() => setSortDirection(d => (d === 'asc' ? 'desc' : 'asc'))}
@@ -83,7 +82,6 @@ export function AgentsTab() {
             </button>
             <span>ID</span>
             <span>Members</span>
-            <span />
           </div>
           {shown.map(agent => (
             <AgentRow
@@ -121,47 +119,49 @@ function AgentRow({ agent, onDelete }: { agent: AdminAgent, onDelete: () => void
   return (
     <div
       data-testid={`agent-row-${agent.slug}`}
-      className={`${ROW_GRID} items-center px-2 py-1.5 rounded-item text-sm`}
+      className="grid grid-cols-[minmax(0,1fr)_110px_minmax(0,1.6fr)] gap-2 items-center px-2 py-1.5 rounded-item text-sm"
     >
       <div className="flex min-w-0 items-center gap-2">
         <AgentAvatar agent={agent} size={20} state="idle" still />
         <span className="truncate">{agent.name}</span>
       </div>
       <span className="truncate font-mono text-xs text-muted-foreground">{agent.slug}</span>
-      <AgentSharePopover
-        agentSlug={agent.slug}
-        agentName={agent.name}
-        membersOnly
-        trigger={(
-          <button
-            type="button"
-            data-testid={`agent-members-${agent.slug}`}
-            className="flex min-w-0 items-center gap-2 rounded-item px-1.5 py-1 text-left cursor-pointer hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {isError ? (
-              <span className="text-xs text-muted-foreground">Could not load members</span>
-            ) : !members ? null : sorted.length === 0 ? (
-              <span className="text-xs text-muted-foreground">{members.length ? 'Invited, not joined yet' : 'No members'}</span>
-            ) : (
-              <>
-                <UserAvatarStack users={sorted.slice(0, MEMBERS_SHOWN)} size="md" />
-                <span className="text-xs text-muted-foreground">{sorted.length} {sorted.length === 1 ? 'member' : 'members'}</span>
-              </>
-            )}
-          </button>
-        )}
-      />
-      <Button
-        variant="ghost"
-        size="sm"
-        className="h-6 w-6 p-0"
-        onClick={onDelete}
-        title="Delete agent"
-        aria-label={`Delete ${agent.name}`}
-        data-testid={`agent-delete-${agent.slug}`}
-      >
-        <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
-      </Button>
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <AgentSharePopover
+          agentSlug={agent.slug}
+          agentName={agent.name}
+          membersOnly
+          trigger={(
+            <button
+              type="button"
+              data-testid={`agent-members-${agent.slug}`}
+              className="flex min-w-0 items-center gap-2 rounded-item px-1.5 py-1 text-left cursor-pointer hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {isError ? (
+                <span className="text-xs text-muted-foreground">Could not load members</span>
+              ) : !members ? null : sorted.length === 0 ? (
+                <span className="text-xs text-muted-foreground">{members.length ? 'Invited, not joined yet' : 'No members'}</span>
+              ) : (
+                <>
+                  <UserAvatarStack users={sorted.slice(0, MEMBERS_SHOWN)} size="md" />
+                  <span className="text-xs text-muted-foreground">{sorted.length} {sorted.length === 1 ? 'member' : 'members'}</span>
+                </>
+              )}
+            </button>
+          )}
+        />
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-6 w-6 shrink-0 p-0"
+          onClick={onDelete}
+          title="Delete agent"
+          aria-label={`Delete ${agent.name}`}
+          data-testid={`agent-delete-${agent.slug}`}
+        >
+          <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
+        </Button>
+      </div>
     </div>
   )
 }
