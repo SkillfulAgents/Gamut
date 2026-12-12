@@ -147,6 +147,7 @@ export const apiKeySettingsPatchSchema = z.object({
   nangoSecretKey: z.string(),
   accountProviderUserId: z.string(),
   exaApiKey: z.string(),
+  contextApiKey: z.string(),
   ydcApiKey: z.string(),
   tavilyApiKey: z.string(),
   firecrawlApiKey: z.string(),

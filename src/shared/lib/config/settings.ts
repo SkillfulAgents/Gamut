@@ -93,6 +93,7 @@ export interface ApiKeySettings {
   nangoSecretKey?: string
   accountProviderUserId?: string
   exaApiKey?: string
+  contextApiKey?: string
   ydcApiKey?: string
   tavilyApiKey?: string
   firecrawlApiKey?: string
@@ -474,6 +475,7 @@ export interface GlobalSettingsResponse {
     deepgram: ApiKeyStatus
     openai: ApiKeyStatus
     exa: ApiKeyStatus
+    context: ApiKeyStatus
     youcom: ApiKeyStatus
     tavily: ApiKeyStatus
     firecrawl: ApiKeyStatus

@@ -33,6 +33,12 @@ const WEB_PROVIDERS: {
     docsUrl: 'https://docs.parallel.ai/integrations/mcp/search-mcp',
   },
   {
+    value: 'context',
+    label: 'Context.dev',
+    note: 'Web search with relevant Highlights. Requires a Context.dev API key. Agents read pages with native WebFetch.',
+    docsUrl: 'https://docs.context.dev/search/overview',
+  },
+  {
     value: 'youcom',
     label: 'You.com',
     note: 'Up to 100 searches a day without a key. Add an API key to use your You.com account’s billing and rate limits. Agents read pages with native WebFetch.',
@@ -119,7 +125,7 @@ export function WebTab() {
               >
                 {provider.value !== 'native' && (
                   <div className="space-y-4">
-                    {provider.value !== 'youcom' && (
+                    {provider.value !== 'youcom' && provider.value !== 'context' && (
                       <SettingField
                         name="Read pages with"
                         htmlFor="web-fetch-mode"
@@ -152,6 +158,18 @@ export function WebTab() {
                         envVarName="EXA_API_KEY"
                         placeholder="Enter your Exa API key"
                         showNotConfiguredAlert={false}
+                      />
+                    ) : provider.value === 'context' ? (
+                      <ProviderApiKeyInput
+                        providerId="context"
+                        label="Context.dev API Key"
+                        apiKeySettingsField="contextApiKey"
+                        apiKeyStatusKey="context"
+                        validationEndpoint="/api/settings/validate-web-key"
+                        validationBody={(apiKey) => ({ provider: 'context', apiKey })}
+                        envVarName="CONTEXT_DEV_API_KEY"
+                        helpText="Saving a key runs a search and uses Context credits."
+                        placeholder="Enter your Context.dev API key"
                       />
                     ) : provider.value === 'youcom' ? (
                       <ProviderApiKeyInput
