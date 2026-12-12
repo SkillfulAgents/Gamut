@@ -167,6 +167,7 @@ function SessionPresenceRow({ agentSlug, agentName, sessionId }: {
       testIds={{ trigger: 'session-presence', count: 'session-presence-count', list: 'session-presence-list' }}
       trigger={(
         <UserAvatarStack
+          peopleFirst
           users={row.flatMap(entry => entry.type === 'person' ? [entry.person] : [])}
           agents={row.flatMap(entry => entry.type === 'agent' ? [entry.agent] : [])}
           maxFaces={5}
