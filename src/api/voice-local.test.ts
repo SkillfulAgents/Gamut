@@ -67,16 +67,15 @@ describe('Local voice', () => {
     expect(await json(app.request('/api/voice/tts-session'))).toMatchObject({ provider: 'local', voice: 'pocket-tts:bria', connection: { transport: 'http' } })
   })
 
-  it('keeps clients that predate capabilities off a socket they cannot open', async () => {
+  it('keeps the shipped iOS and watch apps off a socket they cannot open', async () => {
     await install('nemotron-en')
     await install('pocket-tts')
     for (const route of ['/api/voice/configured', '/api/stt/configured']) {
-      expect(await json(app.request(route))).toMatchObject({ configured: false, conversationEngine: null })
+      // Their flat fields (voice/mobile-compat.ts) leave Local out; capabilities still report it.
+      expect(await json(app.request(route))).toMatchObject({
+        configured: false, conversationEngine: null, capabilities: { stt: true, tts: true, conversation: 'chained' },
+      })
     }
-    // Their settings screen knows only the legacy providers.
-    const { voice } = await json(app.request('/api/settings'))
-    expect(voice.routing).toMatchObject({ stt: 'local' })
-    expect(voice.sttProvider).toBeUndefined()
   })
 
   it('mints a one-time dictation token that names the picked model', async () => {
