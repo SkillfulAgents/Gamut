@@ -58,7 +58,7 @@ beforeAll(async () => {
   members = await import('@shared/lib/services/agent-members-service')
   feedRoute = await import('../lib/notifications-feed')
   const { Authenticated } = await import('../middleware/auth')
-  const { default: presenceReport, agentPresenceBatch } = await import('./agent-presence')
+  const { default: presence, agentPresenceBatch } = await import('./presence')
   // The route asks the agent whether a session is its own. These agents have
   // no actor here, so the reference answers for one known session.
   const { agents: catalog } = await import('@shared/lib/agent-actor')
@@ -70,7 +70,7 @@ beforeAll(async () => {
   app = new Hono()
   app.use('/api/agents/*', Authenticated())
   app.route('/api/agents/presence/batch', agentPresenceBatch)
-  app.route('/api/presence', presenceReport)
+  app.route('/api/presence', presence)
   // The first account of a fresh install is the admin.
   for (const name of ['admin', 'owner', 'user', 'viewer', 'outsider']) {
     const result = await (await authModule.getAuth()).api.signUpEmail({ body: { name, email: `${name}@example.test`, password: 'PresenceTesting123!' } })
@@ -187,7 +187,7 @@ describe('POST /api/presence', () => {
   })
 
   it('answers 429 once a person is past their reports for the minute, and still serves everyone else', async () => {
-    const { PRESENCE_REPORTS_PER_MINUTE } = await import('./agent-presence')
+    const { PRESENCE_REPORTS_PER_MINUTE } = await import('./presence')
     for (let i = 0; i < PRESENCE_REPORTS_PER_MINUTE; i++) expect((await hereIn('viewer')).status).toBe(200)
     const refused = await hereIn('viewer')
     expect(refused.status).toBe(429)

@@ -27,7 +27,7 @@ const PRESENCE_BODY_MAX_BYTES = 32 * 1024
  * make everyone reading an agent refetch, which is what a flood would cost.
  */
 export const PRESENCE_REPORTS_PER_MINUTE = 240
-export const presenceReports = defineFixedWindow({ name: 'rate:presence-report', limit: PRESENCE_REPORTS_PER_MINUTE, windowMs: 60_000 })
+const presenceReportRateLimit = defineFixedWindow({ name: 'rate:presence-report', limit: PRESENCE_REPORTS_PER_MINUTE, windowMs: 60_000 })
 
 type LocationCheck = { ok: true; location: PresenceLocation } | { ok: false; status: 403 | 404; error: string }
 
@@ -60,9 +60,9 @@ async function checkLocation(c: Context, location: PresenceLocation): Promise<Lo
  * Anyone who can open an agent is shown on it while they are there, Viewers
  * included. There is no way to be on an agent without being shown.
  */
-const presenceReport = new Hono()
-presenceReport.use('*', Authenticated())
-presenceReport.post('/',
+const presence = new Hono()
+presence.use('*', Authenticated())
+presence.post('/',
   bodyLimit({ maxSize: PRESENCE_BODY_MAX_BYTES }),
   async (c) => {
     // One principal and nobody to show it to: accepted and dropped, so the
@@ -73,7 +73,7 @@ presenceReport.post('/',
     if (!userId) return c.json({ error: 'Unauthorized' }, 401)
 
     // An AppState failure is thrown: the report fails rather than going through uncounted.
-    const hit = await presenceReports.hit(presenceReports.key(userId))
+    const hit = await presenceReportRateLimit.hit(presenceReportRateLimit.key(userId))
     if (!hit.admitted) return c.json({ error: 'Too many presence reports. Please slow down.' }, 429)
 
     const parsed = presenceReportSchema.safeParse(await c.req.json().catch(() => null))
@@ -100,7 +100,7 @@ presenceReport.post('/',
     return c.json({ ok: true })
   },
 )
-export default presenceReport
+export default presence
 
 /**
  * POST /api/agents/presence/batch: who is on each of the agents asked about,

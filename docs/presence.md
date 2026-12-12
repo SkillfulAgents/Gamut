@@ -1,6 +1,6 @@
 # Presence: who is here now
 
-Presence says where each signed-in person is in the app **right now**: which session, dashboard or other page of which agent, or a page outside every agent. The session header uses it to show who is in a session now, next to who took part in it earlier. It is a live hint: nothing is written to the database and a departed tab keeps only its ordering information for one TTL. The code is in `src/shared/lib/presence/` (schemas, the store, and whose records a read looks at), `src/api/routes/agent-presence.ts` (the two routes), `src/renderer/hooks/use-presence.ts` (the heartbeat and the read) and `src/renderer/hooks/use-presence-details.tsx` (what a page adds).
+Presence says where each signed-in person is in the app **right now**: which session, dashboard or other page of which agent, or a page outside every agent. The session header uses it to show who is in a session now, next to who took part in it earlier. It is a live hint: nothing is written to the database and a departed tab keeps only its ordering information for one TTL. The code is in `src/shared/lib/presence/` (schemas, the store, and whose records a read looks at), `src/api/routes/presence.ts` (the two routes), `src/renderer/hooks/use-presence.ts` (the heartbeat and the read) and `src/renderer/hooks/use-presence-details.tsx` (what a page adds).
 
 Auth mode only. Desktop sends and shows nothing.
 
@@ -17,7 +17,7 @@ Everyone is in exactly one group (`buildSessionRoster`, `src/renderer/lib/presen
 ## Rules
 
 - **Everyone who is on an agent is shown on it, Viewers included.** A location on an agent counts when the reporter can open it (`AgentRead`'s policy). There is no way to be there without being shown, and no personal off switch.
-- **A reader never learns of a location on an agent they cannot open.** A person's record says where they are everywhere; a read of agent X keeps only their tabs on X, and only for people who can open X. This is the one rule that must never be wrong, and tests pin it (`presence-store.test.ts`, `agent-presence.integration.test.ts`).
+- **A reader never learns of a location on an agent they cannot open.** A person's record says where they are everywhere; a read of agent X keeps only their tabs on X, and only for people who can open X. This is the one rule that must never be wrong, and tests pin it (`presence-store.test.ts`, `presence.integration.test.ts`).
 - **"Here" means the tab is visible, not merely open.** A hidden tab says "left" at once. Browsers slow timers in background tabs, so a hidden tab that kept renewing would flicker between here and away.
 - **The session's own agent is never in the row.** Other agents that wrote in the session took part.
 - **People can be here, and so can agents waiting on a session.** An agent whose session invoked this one and waits for it to finish (an open session wait, `src/shared/lib/session-waits`) is here in it. Nothing else reports for an agent.
