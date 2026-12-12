@@ -34,6 +34,6 @@ export async function transcribeVoiceMessage(audio: Buffer, mimeType: string) {
   const { stt } = voiceRouting(settings.voice)
   if (!stt) return null
   const provider: BaseVoiceProvider & SttProvider = getVoiceProvider(stt)
-  if (!provider.apiKeyStatusFrom(settings).isConfigured) return null
+  if (!provider.isReadyFor('stt', settings)) return null
   return provider.transcribe?.(audio, mimeType, settings) ?? null
 }
