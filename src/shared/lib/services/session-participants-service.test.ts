@@ -12,7 +12,8 @@ vi.mock('../db', () => ({
   get db() { return testDb },
 }))
 
-import { getSessionRosters, sessionRostersQuery, type SessionRoster } from './session-participants-service'
+import { getAgentsWaitingOnSessions, getSessionRosters, sessionRostersQuery, type SessionRoster } from './session-participants-service'
+import { sessionWaits } from '../session-waits'
 import { getUserSummaries } from './user-profile-service'
 
 /**
@@ -341,3 +342,87 @@ describe('getSessionRosters', () => {
   })
 })
 
+
+describe('getAgentsWaitingOnSessions', () => {
+  beforeEach(async () => {
+    handle = await createTestDatabase()
+    testDb = handle.db
+    const at = new Date(0)
+    await testDb.insert(schema.agents).values([
+      { slug: 'agent-a', name: 'Revenue', avatarColor: 'tonal-blue', avatarShape: 'circle', createdAt: at },
+      { slug: 'agent-b', name: 'Support Triage', avatarColor: 'tonal-brown', avatarShape: 'triangle', createdAt: at },
+      { slug: 'agent-c', name: 'Scout', avatarColor: 'tonal-red', avatarShape: 'circle', createdAt: at },
+    ]).run()
+  })
+
+  afterEach(async () => {
+    await handle.close()
+  })
+
+  /** A session of `waiterAgent` invoked agent-a's `sessionId` and waits for its answer. */
+  async function waitsOn(waiterAgent: string, waiterSession: string, sessionId = 's1') {
+    await sessionWaits.open({
+      waiter: { type: 'session', agentSlug: waiterAgent, sessionId: waiterSession },
+      on: { kind: 'agent-session', agentSlug: 'agent-a', sessionId },
+      since: 0, cardsBefore: [], noted: [],
+    })
+  }
+
+  it('names each agent waiting on the session once, in the order its first wait opened, as the thread draws it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(1000)
+      await waitsOn('agent-c', 'c1')
+      vi.setSystemTime(2000)
+      await waitsOn('agent-b', 'b1')
+      vi.setSystemTime(3000)
+      await waitsOn('agent-c', 'c2')
+    } finally {
+      vi.useRealTimers()
+    }
+    expect((await getAgentsWaitingOnSessions('agent-a', ['s1'])).get('s1')).toEqual([
+      { slug: 'agent-c', name: 'Scout', avatar: { color: 'tonal-red', shape: 'circle' } },
+      { slug: 'agent-b', name: 'Support Triage', avatar: { color: 'tonal-brown', shape: 'triangle' } },
+    ])
+  })
+
+  it('leaves out the session\'s own agent, a deleted agent, and waits on other sessions', async () => {
+    await waitsOn('agent-a', 'a2')
+    await waitsOn('agent-gone', 'g1')
+    await waitsOn('agent-b', 'b1', 's2')
+    const waiting = await getAgentsWaitingOnSessions('agent-a', ['s1', 's2'])
+    expect(waiting.has('s1')).toBe(false)
+    expect(waiting.get('s2')?.map(agent => agent.slug)).toEqual(['agent-b'])
+  })
+
+  it('answers several sessions apart, in two statements, leaving out sessions not asked for', async () => {
+    await waitsOn('agent-b', 'b1', 's1')
+    await waitsOn('agent-c', 'c1', 's2')
+    await waitsOn('agent-b', 'b2', 's3')
+    const prepare = vi.spyOn((testDb as unknown as { session: { prepareQuery(): unknown } }).session, 'prepareQuery')
+
+    const waiting = await getAgentsWaitingOnSessions('agent-a', ['s1', 's2', 'no-such-session'])
+
+    // The waits on the agent's sessions, then the waiting agents' names and faces.
+    expect(prepare.mock.calls.length).toBe(2)
+    expect([...waiting.keys()].sort()).toEqual(['s1', 's2'])
+    expect(waiting.get('s1')?.map(agent => agent.slug)).toEqual(['agent-b'])
+    expect(waiting.get('s2')?.map(agent => agent.slug)).toEqual(['agent-c'])
+  })
+
+  it('leaves out waits on another agent\'s session of the same id', async () => {
+    await sessionWaits.open({
+      waiter: { type: 'session', agentSlug: 'agent-b', sessionId: 'b1' },
+      on: { kind: 'agent-session', agentSlug: 'agent-c', sessionId: 's1' },
+      since: 0, cardsBefore: [], noted: [],
+    })
+    expect((await getAgentsWaitingOnSessions('agent-a', ['s1'])).size).toBe(0)
+  })
+
+  it('reads nothing for no sessions', async () => {
+    await waitsOn('agent-b', 'b1')
+    const prepare = vi.spyOn((testDb as unknown as { session: { prepareQuery(): unknown } }).session, 'prepareQuery')
+    expect((await getAgentsWaitingOnSessions('agent-a', [])).size).toBe(0)
+    expect(prepare).not.toHaveBeenCalled()
+  })
+})

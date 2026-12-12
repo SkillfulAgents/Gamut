@@ -31,7 +31,7 @@ test('a big team\'s session header shows four faces and how many more took part,
     await expect(page.getByTestId('session-presence-count')).toHaveText('+6')
     await expect(page.getByTestId('session-presence-count')).toHaveAttribute('title', '6 more')
     // A screen reader hears three of the ten names and a count of the rest.
-    await expect(row).toHaveAccessibleName(`Took part: ${team.writers.slice(0, 3).map(person => person.name).join(', ')} and 7 more. Show everyone`)
+    await expect(row).toHaveAccessibleName(`Nobody else is here. Took part: ${team.writers.slice(0, 3).map(person => person.name).join(', ')} and 7 more. Show everyone`)
 
     await row.click()
     const list = page.getByTestId('session-presence-list')

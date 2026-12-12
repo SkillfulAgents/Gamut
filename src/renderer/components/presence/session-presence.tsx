@@ -11,15 +11,25 @@ import { Button } from '@renderer/components/ui/button'
 import { UserAvatar } from '@renderer/components/ui/user-avatar'
 import { AVATAR_FACE_KIND_CLASS, UserAvatarStack, type AvatarFaceKind } from '@renderer/components/ui/user-avatar-stack'
 import { useUser } from '@renderer/context/user-context'
+import { getUserImage } from '@shared/lib/user-profile-schema'
+import { personColorOf } from '@shared/lib/person-color'
 import { useAgentMemberAgents } from '@renderer/hooks/use-agent-member-agents'
 import { useAgentMembers } from '@renderer/hooks/use-agent-members'
+import { useAgentPresence } from '@renderer/hooks/use-presence'
 import { useSession } from '@renderer/hooks/use-sessions'
 import {
   buildSessionRoster, rosterEntryName, rosterRowEntries, rosterSentence,
-  type RosterEntry,
+  type RosterEntry, type RosterGroup,
 } from '@renderer/lib/presence-roster'
 
 const NO_PEOPLE: never[] = []
+
+/** How a face of each group is drawn: here in full color, everyone else as away. */
+const FACE_KIND: Record<RosterGroup, AvatarFaceKind> = { here: 'here', tookPart: 'away', hasAccess: 'away' }
+/** What a row says under the name when the person has no last message here. */
+const NEVER_WROTE = 'Has not written here'
+/** A waiting agent's line: that is why it is here, so it wins over when it last wrote. */
+const WAITING = 'Waiting for an answer here'
 
 function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
@@ -39,8 +49,9 @@ function Group({ title, action, children }: { title: string; action?: ReactNode;
  * parameter the thread already lands on (a mention's click target), which
  * loads older pages of a long thread until the message is there.
  */
-function EntryRow({ entry, kind, detail }: { entry: RosterEntry; kind: AvatarFaceKind; detail: string }) {
+function EntryRow({ entry }: { entry: RosterEntry }) {
   const navigate = useNavigate()
+  const kind = FACE_KIND[entry.group]
   const name = rosterEntryName(entry)
   const wrote = entry.lastWrote ? `Last wrote ${formatCompactDistance(new Date(entry.lastWrote.at))}` : null
   const body = (
@@ -53,7 +64,7 @@ function EntryRow({ entry, kind, detail }: { entry: RosterEntry; kind: AvatarFac
           {name}
           {entry.type === 'person' && entry.isSelf && <span className="font-normal text-muted-foreground"> (you)</span>}
         </span>
-        <span className="block truncate text-[11px] text-muted-foreground">{wrote ?? detail}</span>
+        <span className="block truncate text-[11px] text-muted-foreground">{entry.type === 'agent' && entry.waiting ? WAITING : wrote ?? NEVER_WROTE}</span>
       </span>
       {entry.lastWrote && (
         <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 group-hover/entry:opacity-100 group-focus-visible/entry:opacity-100" aria-hidden="true" />
@@ -89,11 +100,13 @@ function EntryRow({ entry, kind, detail }: { entry: RosterEntry; kind: AvatarFac
 }
 
 /**
- * The session header's row of faces: who took part in this session, people
- * and other agents, and the list it opens (Took part, Has access). It shows
- * only for an agent more than one person can open, the rule the member stack
- * uses, so a desktop or unshared agent's header is unchanged. The session's
- * own agent is never in it: its state already shows by the composer.
+ * The session header's row of faces: who is in this session now (people who
+ * have it open, and other agents waiting on its answer) and who took part in
+ * it, people and other agents, and the list it opens (Here now, Took part,
+ * Has access). It shows only for an agent more than one person can
+ * open, the rule the member stack uses, so a desktop or unshared agent's
+ * header is unchanged. The session's own agent is never in it: its state
+ * already shows by the composer.
  *
  * This is only the gate. Everything that fetches or ticks is in the row it
  * mounts, so a header that can never show the row (desktop, an unshared
@@ -119,20 +132,28 @@ function SessionPresenceRow({ agentSlug, agentName, sessionId }: {
   const { data: session } = useSession(sessionId, agentSlug)
   const { data: members } = useAgentMembers(agentSlug)
   const memberAgents = useAgentMemberAgents(agentSlug)
+  const { data: presence } = useAgentPresence(agentSlug)
   // "Last wrote 5m ago" keeps moving while the list is open.
   useMinuteClock()
   if (!session) return null
 
+  const here = (presence ?? NO_PEOPLE).filter(person => person.place.kind === 'session' && person.place.sessionId === sessionId)
   const roster = buildSessionRoster({
     selfId: user?.id ?? null,
+    // The viewer is here by looking at this: their own report need not have come back yet.
+    here: user ? [{ id: user.id, name: user.name, email: user.email, image: getUserImage(user), avatarColor: personColorOf(user.avatarColor) }, ...here] : here,
+    // Agents waiting on this session's answer are here too. Refetched when a
+    // wait opens or closes: the feed's `session_updated` for this session.
+    agentsHere: session.agentsHere ?? NO_PEOPLE,
     participants: session.participants ?? NO_PEOPLE,
     agentParticipants: session.agentParticipants ?? NO_PEOPLE,
     members: members ?? NO_PEOPLE,
     memberAgents,
   })
   const row = rosterRowEntries(roster)
-  // Nobody but the viewer has written here: there is no one to show.
+  // Nobody but the viewer is here or has written here: there is no one to show.
   if (row.length === 0) return null
+  const groupOf = new Map(row.map(entry => [entry.key, entry.group]))
   const canInvite = isAdmin || canAdminAgent(agentSlug)
 
   return (
@@ -146,23 +167,26 @@ function SessionPresenceRow({ agentSlug, agentName, sessionId }: {
       testIds={{ trigger: 'session-presence', count: 'session-presence-count', list: 'session-presence-list' }}
       trigger={(
         <UserAvatarStack
+          presentPeopleFirst
           users={row.flatMap(entry => entry.type === 'person' ? [entry.person] : [])}
           agents={row.flatMap(entry => entry.type === 'agent' ? [entry.agent] : [])}
           maxFaces={5}
           size="md"
-          // Nobody is known to be here yet, so everyone who took part is away.
-          kindOf={() => 'away'}
+          kindOf={face => FACE_KIND[groupOf.get('userId' in face ? `user:${face.userId}` : `agent:${face.agentSlug}`) ?? 'tookPart']}
           overflowClassName="bg-[color-mix(in_srgb,hsl(var(--foreground))_10%,hsl(var(--background)))] text-foreground"
           overflowTestId="session-presence-count"
         />
       )}
     >
       <div className="max-h-[420px] overflow-y-auto">
-        <Group title="Took part">
-          {roster.tookPart.map(entry => (
-            <EntryRow key={entry.key} entry={entry} kind="away" detail="Wrote in this session" />
-          ))}
+        <Group title="Here now">
+          {roster.here.map(entry => <EntryRow key={entry.key} entry={entry} />)}
         </Group>
+        {roster.tookPart.length > 0 && (
+          <Group title="Took part">
+            {roster.tookPart.map(entry => <EntryRow key={entry.key} entry={entry} />)}
+          </Group>
+        )}
         {(roster.hasAccess.length > 0 || canInvite) && (
           <Group
             title="Has access"
@@ -179,7 +203,7 @@ function SessionPresenceRow({ agentSlug, agentName, sessionId }: {
               />
             )}
           >
-            {roster.hasAccess.map(entry => <EntryRow key={entry.key} entry={entry} kind="away" detail="Has not written here" />)}
+            {roster.hasAccess.map(entry => <EntryRow key={entry.key} entry={entry} />)}
           </Group>
         )}
       </div>

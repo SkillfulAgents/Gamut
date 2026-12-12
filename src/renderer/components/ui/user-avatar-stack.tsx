@@ -42,10 +42,12 @@ function cutout(face: number, overlap: number, next: number, gap: number) {
  * Overlapping faces, cut out rather than ringed so any row fill shows
  * between them. Decorative: the caller names the people.
  */
-export function UserAvatarStack({ users, agents = [], count = users.length + agents.length, maxFaces = 4, size = 'sm', kindOf, className, overflowClassName, overflowTestId }: {
+export function UserAvatarStack({ users, agents = [], presentPeopleFirst = false, count = users.length + agents.length, maxFaces = 4, size = 'sm', kindOf, className, overflowClassName, overflowTestId }: {
   /** At least the faces to show; more are ignored. */
   users: readonly UserSummary[]
   agents?: readonly StackAgent[]
+  /** Keep waiting agents after everyone currently viewing the place. */
+  presentPeopleFirst?: boolean
   /** Everyone the stack stands for, when that is more than the supplied faces. */
   count?: number
   /** Total circle limit, including the "+N" circle when not everyone fits. */
@@ -72,8 +74,9 @@ export function UserAvatarStack({ users, agents = [], count = users.length + age
     if (users[i]) everyone.push({ face: users[i], kind: kind(users[i]) })
     if (agents[i]) everyone.push({ face: agents[i], kind: kind(agents[i]) })
   }
-  // Stable, so within a kind the caller's order holds.
-  const faces = [...everyone.filter(entry => entry.kind === 'here'), ...everyone.filter(entry => entry.kind !== 'here')].slice(0, limit)
+  const here = everyone.filter(entry => entry.kind === 'here')
+  if (presentPeopleFirst) here.sort((a, b) => Number('slug' in a.face) - Number('slug' in b.face))
+  const faces = [...here, ...everyone.filter(entry => entry.kind !== 'here')].slice(0, limit)
   // Everyone the stack stands for and does not draw.
   const hidden = count - faces.length
   const moreInWords = faces.length > 0 ? `${hidden} more` : undefined

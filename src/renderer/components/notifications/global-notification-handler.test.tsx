@@ -161,11 +161,30 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
     simulateSSEMessage(getLatestEventSource(), { type: 'agent_members_changed', agentSlug: 'shared-agent' })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['agent-presence', 'shared-agent'] })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['agent-members', 'shared-agent'] })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['my-agent-roles'] })
     invalidate.mockClear()
     simulateSSEMessage(getLatestEventSource(), { type: 'agent_members_changed', agentSlug: 42 })
     expect(invalidate).not.toHaveBeenCalled()
+  })
+
+  it('reads an agent\'s presence again on its hint, once for a burst, and rejects malformed hints', () => {
+    vi.useFakeTimers()
+    try {
+      queryClient.setQueryData(['agent-presence', 'shared-agent'], [])
+      queryClient.setQueryData(['agent-presence', 'other-agent'], [])
+      const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+      render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
+      invalidate.mockClear()
+      for (let i = 0; i < 3; i++) simulateSSEMessage(getLatestEventSource(), { type: 'agent_presence_changed', agentSlug: 'shared-agent' })
+      simulateSSEMessage(getLatestEventSource(), { type: 'agent_presence_changed', agentSlug: 42 })
+      vi.advanceTimersByTime(1000)
+      expect(invalidate.mock.calls).toEqual([[{ queryKey: ['agent-presence', 'shared-agent'], exact: true }]])
+      expect(queryClient.getQueryState(['agent-presence', 'other-agent'])?.isInvalidated).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('drops revoked data, updates roles immediately, and leaves the active agent', async () => {

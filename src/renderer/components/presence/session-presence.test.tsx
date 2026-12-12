@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import type { AgentMember } from '@shared/lib/agent-members-schema'
 import type { ApiSession } from '@shared/lib/types/api'
 import type { MemberAgent } from '@shared/lib/types/agent-sharing'
+import type { PresentPerson } from '@shared/lib/presence/presence-schema'
+import { UserAvatar } from '@renderer/components/ui/user-avatar'
 import { AVATAR_FACE_KIND_CLASS } from '@renderer/components/ui/user-avatar-stack'
 import { SessionPresence } from './session-presence'
 
@@ -11,8 +13,10 @@ const state = vi.hoisted(() => ({
   session: undefined as Partial<ApiSession> | undefined,
   members: [] as AgentMember[],
   memberAgents: [] as MemberAgent[],
+  presence: [] as PresentPerson[],
+  presenceReads: [] as string[],
   user: {
-    isAuthMode: true, isAdmin: false, user: { id: 'maya' } as { id: string } | null,
+    isAuthMode: true, isAdmin: false, user: { id: 'maya', name: 'Maya Chen', email: 'maya@example.test' } as { id: string; name: string; email: string; avatarColor?: string } | null,
     canAdminAgent: (_slug: string): boolean => false, agentMemberCount: (_slug: string): number => 4,
   },
   sessionReads: [] as (string | null)[],
@@ -31,6 +35,9 @@ vi.mock('@renderer/hooks/use-agent-member-agents', () => ({
 const navigate = vi.hoisted(() => vi.fn())
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => navigate }))
 vi.mock('@renderer/hooks/use-minute-clock', () => ({ useMinuteClock: () => { state.clockSubscriptions++ } }))
+vi.mock('@renderer/hooks/use-presence', () => ({
+  useAgentPresence: (slug: string) => { state.presenceReads.push(slug); return { data: state.presence } },
+}))
 vi.mock('@renderer/hooks/use-mobile', () => ({ useIsMobile: () => false }))
 vi.mock('@renderer/lib/env', () => ({ getApiBaseUrl: () => '' }))
 vi.mock('@renderer/components/agents/agent-share-popover', () => ({ AgentSharePopover: ({ trigger }: { trigger: React.ReactNode }) => trigger }))
@@ -57,7 +64,9 @@ beforeEach(() => {
     { ...profile('priya', 'Priya Shah'), role: 'user' }, { ...profile('nora', 'Nora Patel'), role: 'viewer' },
   ]
   state.memberAgents = []
-  state.user = { isAuthMode: true, isAdmin: false, user: { id: 'maya' }, canAdminAgent: () => false, agentMemberCount: () => 4 }
+  state.presence = []
+  state.presenceReads = []
+  state.user = { isAuthMode: true, isAdmin: false, user: { id: 'maya', name: 'Maya Chen', email: 'maya@example.test' }, canAdminAgent: () => false, agentMemberCount: () => 4 }
   state.sessionReads = []
   state.memberAgentReads = 0
   state.clockSubscriptions = 0
@@ -65,6 +74,8 @@ beforeEach(() => {
 afterEach(cleanup)
 
 const row = () => screen.getByTestId('session-presence')
+/** Someone with this session, another session or a dashboard open. */
+const inSession = (id: string, name: string, sessionId = 's1'): PresentPerson => ({ ...profile(id, name), place: { kind: 'session', sessionId } })
 
 describe('SessionPresence', () => {
   it('draws everyone who took part except the viewer, people and agents, as away', () => {
@@ -78,7 +89,93 @@ describe('SessionPresence', () => {
 
   it('says the row in words for a screen reader', () => {
     render(<SessionPresence {...props} />)
-    expect(row()).toHaveAccessibleName('Took part: Sam Rivera, Priya Shah, Support Triage. Show everyone')
+    expect(row()).toHaveAccessibleName('Nobody else is here. Took part: Sam Rivera, Priya Shah, Support Triage. Show everyone')
+  })
+
+  it('draws who is here in full color and first, and who took part faded', () => {
+    state.presence = [inSession('priya', 'Priya Shah'), inSession('nora', 'Nora Patel'), inSession('maya', 'Maya Chen')]
+    render(<SessionPresence {...props} />)
+    const faces = within(row()).getAllByRole('img', { hidden: true })
+    // Here: Priya (wrote) and Nora (a viewer who never wrote). Then Sam, who took part. Never the viewer.
+    expect(faces.map(face => face.getAttribute('aria-label'))).toEqual(['Priya Shah', 'Nora Patel', 'Sam Rivera'])
+    expect(faces.map(face => face.classList.contains(AVATAR_FACE_KIND_CLASS.away))).toEqual([false, false, true])
+    expect(row()).toHaveAccessibleName('Here now: Priya Shah, Nora Patel. Took part: Sam Rivera, Support Triage. Show everyone')
+  })
+
+  it('draws each person in their stored color: someone who is here, someone who took part, and the viewer', () => {
+    const background = (element: Element) => (element as HTMLElement).style.background
+    const fill = (avatarColor: string) => {
+      const { container, unmount } = render(<UserAvatar user={{ id: 'sample', name: 'Sample', avatarColor }} />)
+      const value = background(container.firstElementChild!)
+      unmount()
+      return value
+    }
+    state.session!.participants = [{ ...profile('sam', 'Sam Rivera'), avatarColor: 'tonal-teal', ...wrote('m-sam', 5) }]
+    state.presence = [{ ...inSession('nora', 'Nora Patel'), avatarColor: 'tonal-pink' }]
+    state.user = { ...state.user, user: { id: 'maya', name: 'Maya Chen', email: 'maya@example.test', avatarColor: 'tonal-orange' } }
+    render(<SessionPresence {...props} />)
+    expect(within(row()).getAllByRole('img', { hidden: true }).map(background)).toEqual([fill('tonal-pink'), fill('tonal-teal')])
+    fireEvent.click(row())
+    const you = within(screen.getByTestId('session-presence-list')).getByRole('img', { name: 'Maya Chen' })
+    expect(background(you)).toBe(fill('tonal-orange'))
+  })
+
+  it('draws an agent waiting on this session as here, after the people, in full color', () => {
+    const scout = { slug: 'scout', name: 'Scout', avatar: { color: 'tonal-red', shape: 'circle' } } as const
+    state.session = { ...state.session, agentsHere: [triage, scout] }
+    state.presence = [inSession('priya', 'Priya Shah')]
+    render(<SessionPresence {...props} />)
+    expect(row()).toHaveAccessibleName('Here now: Priya Shah, Support Triage, Scout. Took part: Sam Rivera. Show everyone')
+    expect(row().querySelector('[data-agent-face="triage"]')).not.toHaveClass(AVATAR_FACE_KIND_CLASS.away)
+    expect(row().querySelector('[data-agent-face="scout"]')).not.toHaveClass(AVATAR_FACE_KIND_CLASS.away)
+    fireEvent.click(row())
+    const hereNow = within(screen.getByTestId('session-presence-list')).getByRole('region', { name: 'Here now' })
+    // A waiting agent's line says why it is here, whether or not it wrote.
+    expect(within(hereNow).getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'MCMaya Chen (you)Last wrote 1m agoowner',
+      'PSPriya ShahLast wrote 3h agouser',
+      'Support TriageWaiting for an answer hereAgent',
+      'ScoutWaiting for an answer hereAgent',
+    ])
+    // Support Triage also wrote here: its row still jumps to its last message.
+    expect(within(hereNow).getByRole('button', { name: /Support Triage/ })).toBeInTheDocument()
+  })
+
+  it('counts only people in this session as here', () => {
+    state.presence = [inSession('sam', 'Sam Rivera', 'another-session'), { ...profile('priya', 'Priya Shah'), place: { kind: 'dashboard', dashboardSlug: 'q3' } }]
+    render(<SessionPresence {...props} />)
+    expect(row()).toHaveAccessibleName('Nobody else is here. Took part: Sam Rivera, Priya Shah, Support Triage. Show everyone')
+  })
+
+  it('shows the row for someone who is here in a session nobody else wrote in', () => {
+    state.session = { id: 's1', participants: [{ ...profile('maya', 'Maya Chen'), ...wrote('m-maya', 1) }], agentParticipants: [] }
+    state.presence = [inSession('nora', 'Nora Patel')]
+    render(<SessionPresence {...props} />)
+    expect(row()).toHaveAccessibleName('Here now: Nora Patel. Show everyone')
+  })
+
+  it('lists here now, took part and has access, each person once', () => {
+    state.presence = [inSession('priya', 'Priya Shah')]
+    render(<SessionPresence {...props} />)
+    fireEvent.click(row())
+    const list = screen.getByTestId('session-presence-list')
+    // The viewer is here by looking, whether or not the read names them yet.
+    expect(within(within(list).getByRole('region', { name: 'Here now' })).getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'MCMaya Chen (you)Last wrote 1m agoowner',
+      'PSPriya ShahLast wrote 3h agouser',
+    ])
+    const tookPart = within(list).getByRole('region', { name: 'Took part' })
+    expect(within(tookPart).getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'SRSam RiveraLast wrote 5m agouser',
+      'Support TriageLast wrote 2d agoAgent',
+    ])
+    const hasAccess = within(list).getByRole('region', { name: 'Has access' })
+    expect(within(hasAccess).getAllByRole('listitem').map(item => item.textContent)).toEqual(['NPNora PatelHas not written hereviewer'])
+  })
+
+  it('reads the presence of this agent, and only when the row can show', () => {
+    render(<SessionPresence {...props} />)
+    expect(state.presenceReads.at(-1)).toBe('revenue')
   })
 
   it('opens a list with who took part and who has access', () => {
@@ -87,7 +184,6 @@ describe('SessionPresence', () => {
     const list = screen.getByTestId('session-presence-list')
     const tookPart = within(list).getByRole('region', { name: 'Took part' })
     expect(within(tookPart).getAllByRole('listitem').map(item => item.textContent)).toEqual([
-      'MCMaya Chen (you)Last wrote 1m agoowner',
       'SRSam RiveraLast wrote 5m agouser',
       'PSPriya ShahLast wrote 3h agouser',
       'Support TriageLast wrote 2d agoAgent',
@@ -139,7 +235,7 @@ describe('SessionPresence', () => {
     render(<SessionPresence {...props} />)
     expect(within(row()).getAllByRole('img', { hidden: true })).toHaveLength(4)
     expect(screen.getByTestId('session-presence-count')).toHaveTextContent('+4')
-    expect(row()).toHaveAccessibleName('Took part: Person 0, Person 1, Person 2 and 5 more. Show everyone')
+    expect(row()).toHaveAccessibleName('Nobody else is here. Took part: Person 0, Person 1, Person 2 and 5 more. Show everyone')
   })
 
   it.each([
@@ -167,9 +263,11 @@ describe('SessionPresence', () => {
     render(<SessionPresence {...props} />)
     expect(screen.queryByTestId('session-presence')).toBeNull()
     // Not one hook that fetches or ticks is mounted: no session read, no
-    // member-agents request (it has no `enabled` flag), no minute clock.
+    // member-agents request (it has no `enabled` flag), no presence read, no
+    // minute clock.
     expect(state.sessionReads).toEqual([])
     expect(state.memberAgentReads).toBe(0)
+    expect(state.presenceReads).toEqual([])
     expect(state.clockSubscriptions).toBe(0)
   })
 
@@ -177,6 +275,7 @@ describe('SessionPresence', () => {
     render(<SessionPresence {...props} />)
     expect(state.sessionReads).toContain('s1')
     expect(state.memberAgentReads).toBeGreaterThan(0)
+    expect(state.presenceReads).toContain('revenue')
     expect(state.clockSubscriptions).toBeGreaterThan(0)
   })
 })

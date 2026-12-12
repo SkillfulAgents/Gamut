@@ -4,6 +4,7 @@ import { inList } from '@shared/lib/db/bound-parameters'
 import { agents, messageAuthor, user } from '@shared/lib/db/schema'
 import { agentAvatarSchema, type AgentAvatar } from '@shared/lib/types/agent-avatar'
 import { toUserProfile, userProfileFields } from '@shared/lib/services/user-profile-service'
+import { onKey, sessionWaits } from '@shared/lib/session-waits'
 
 /**
  * The most session ids sent with the statement: a bounded list (`?limit=`, at
@@ -117,6 +118,50 @@ export async function getSessionRosters(
       if (!roster) bySession.set(sessionId, roster = { people: [], agents: [] })
       roster.people.push({ ...toUserProfile(row.profile), ...last })
     }
+  }
+  return bySession
+}
+
+/** Another agent shown with a session: its slug, and how its messages draw it. */
+export type SessionAgent = Omit<SessionAgentParticipant, keyof LastWrote>
+
+/**
+ * The other agents that are "here" in each of these sessions: those with a
+ * session of theirs waiting on its answer (an `invoke_agent` call whose wait
+ * is open, `src/shared/lib/session-waits`). Each agent once per session, in
+ * the order its first wait there opened. Never the session's own agent: its
+ * state already shows by the composer. A deleted agent is left out, as its
+ * rows go with it. A session nobody waits on is absent.
+ *
+ * The session read and the session list both answer from this, so a header
+ * and an agent home row say the same. Two statements however many sessions:
+ * the waits on the requested session keys, then the
+ * waiting agents' names and faces.
+ * Callers authorize the agent first.
+ */
+export async function getAgentsWaitingOnSessions(agentSlug: string, sessionIds: readonly string[]): Promise<Map<string, SessionAgent[]>> {
+  if (sessionIds.length === 0) return new Map()
+  const keys = sessionIds.map(sessionId => onKey({ kind: 'agent-session', agentSlug, sessionId }))
+  const waits = (await sessionWaits.waitingOn('agent-session', keys))
+    .filter(wait => wait.waiter.agentSlug !== agentSlug)
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+  const slugsBySession = new Map<string, Set<string>>()
+  for (const wait of waits) {
+    const slugs = slugsBySession.get(wait.on.sessionId) ?? new Set<string>()
+    slugsBySession.set(wait.on.sessionId, slugs.add(wait.waiter.agentSlug))
+  }
+  const allSlugs = [...new Set([...slugsBySession.values()].flatMap(slugs => [...slugs]))]
+  if (allSlugs.length === 0) return new Map()
+  const rows = await db.select({ slug: agents.slug, name: agents.name, color: agents.avatarColor, shape: agents.avatarShape })
+    .from(agents).where(inList(agents.slug, allSlugs)).all()
+  const faces = new Map(rows.flatMap((row) => {
+    const avatar = agentAvatarSchema.safeParse({ color: row.color, shape: row.shape }).data
+    return avatar ? [[row.slug, { slug: row.slug, name: row.name, avatar }] as const] : []
+  }))
+  const bySession = new Map<string, SessionAgent[]>()
+  for (const [sessionId, slugs] of slugsBySession) {
+    const here = [...slugs].flatMap(slug => faces.get(slug) ?? [])
+    if (here.length) bySession.set(sessionId, here)
   }
   return bySession
 }
