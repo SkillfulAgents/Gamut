@@ -130,13 +130,15 @@ describe('SessionPresenceRow', () => {
     expect(row().querySelector('[data-agent-face="scout"]')).not.toHaveClass(AVATAR_FACE_KIND_CLASS.away)
     fireEvent.click(row())
     const hereNow = within(screen.getByTestId('presence-row-session-list')).getByRole('region', { name: 'Here now' })
-    // Support Triage also wrote here: its row still jumps to its last message.
+    // A waiting agent's line says why it is here, whether or not it wrote.
     expect(within(hereNow).getAllByRole('listitem').map(item => item.textContent)).toEqual([
       'MCMaya Chen (you)Last wrote 1m agoowner',
       'PSPriya ShahLast wrote 3h agouser',
-      'Support TriageLast wrote 2d agoAgent',
-      'ScoutHas not written hereAgent',
+      'Support TriageWaiting for an answer hereAgent',
+      'ScoutWaiting for an answer hereAgent',
     ])
+    // Support Triage also wrote here: its row still jumps to its last message.
+    expect(within(hereNow).getByRole('button', { name: /Support Triage/ })).toBeInTheDocument()
   })
 
   it('counts only people in this session as here', () => {

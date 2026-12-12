@@ -47,6 +47,9 @@ const NO_LAST_MESSAGE_LINE: Record<PresenceRowPlace['kind'], (entry: RosterEntry
   dashboard: entry => entry.type === 'person' ? entry.person.email : 'Has access to this agent',
 }
 
+/** A waiting agent's line: that is why it is here, so it wins over when it last wrote. */
+const WAITING_LINE = 'Waiting for an answer here'
+
 function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section className="pt-1 first:pt-0" aria-label={title}>
@@ -84,7 +87,7 @@ function EntryRow({ entry, place, testId, onJump }: {
           {name}
           {entry.type === 'person' && entry.isSelf && <span className="font-normal text-muted-foreground"> (you)</span>}
         </span>
-        <span className="block truncate text-[11px] text-muted-foreground">{wrote ?? NO_LAST_MESSAGE_LINE[place](entry)}</span>
+        <span className="block truncate text-[11px] text-muted-foreground">{entry.type === 'agent' && entry.waiting ? WAITING_LINE : wrote ?? NO_LAST_MESSAGE_LINE[place](entry)}</span>
       </span>
       {entry.lastWrote && (
         <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 group-hover/entry:opacity-100 group-focus-visible/entry:opacity-100" aria-hidden="true" />

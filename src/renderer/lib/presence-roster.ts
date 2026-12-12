@@ -29,6 +29,8 @@ export interface RosterAgent {
   lastWrote: RosterLastWrote | null
   key: string
   agent: ApiSessionAgent
+  /** Here because a session of its own is waiting for this one's answer: the list says so instead of when it last wrote. */
+  waiting: boolean
 }
 
 export type RosterEntry = RosterPerson | RosterAgent
@@ -80,8 +82,8 @@ export function buildPresenceRoster({ selfId, here, agentsHere = [], participant
     role: roles.get(profile.id) ?? null, isSelf: profile.id === selfId,
   })
   const agentWrote = new Map(agentParticipants.map(from => [from.slug, lastWrote(from)]))
-  const agent = (from: ApiSessionAgent, group: RosterGroup): RosterAgent => ({
-    type: 'agent', group, key: `agent:${from.slug}`, lastWrote: agentWrote.get(from.slug) ?? null, agent: { slug: from.slug, name: from.name, avatar: from.avatar },
+  const agent = (from: ApiSessionAgent, group: RosterGroup, waiting = false): RosterAgent => ({
+    type: 'agent', group, key: `agent:${from.slug}`, lastWrote: agentWrote.get(from.slug) ?? null, agent: { slug: from.slug, name: from.name, avatar: from.avatar }, waiting,
   })
 
   const listed = new Set<string>()
@@ -90,7 +92,7 @@ export function buildPresenceRoster({ selfId, here, agentsHere = [], participant
   // The viewer first: the list opens on "you".
   const hereNow = fresh([
     ...[...here].sort((a, b) => Number(b.id === selfId) - Number(a.id === selfId)).map(profile => person(profile, 'here')),
-    ...agentsHere.map(from => agent(from, 'here')),
+    ...agentsHere.map(from => agent(from, 'here', true)),
   ])
   const tookPart = fresh([...participants.map(profile => person(profile, 'tookPart')), ...agentParticipants.map(from => agent(from, 'tookPart'))])
   const hasAccess = fresh([
