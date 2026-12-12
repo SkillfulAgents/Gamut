@@ -268,7 +268,7 @@ export function PresenceRow({ agentSlug, agentName, place, here, agentsHere = NO
         testIds={{ trigger: testId, count: `${testId}-count`, list: `${testId}-list` }}
         trigger={(
           <UserAvatarStack
-            peopleFirst
+            presentPeopleFirst
             users={row.flatMap(entry => entry.type === 'person' ? [entry.person] : [])}
             agents={row.flatMap(entry => entry.type === 'agent' ? [entry.agent] : [])}
             maxFaces={sized.maxFaces}
