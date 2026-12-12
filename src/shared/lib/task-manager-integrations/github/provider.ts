@@ -18,10 +18,11 @@ export const githubProvider: IntegrationProvider = {
     const { config: raw, ...fields } = record
     const config = parseGitHubConfig(raw)
     const hasCredentials = !!config.app && !!config.installation && !config.pending && !config.authorizationError
-    return { ...fields, hasCredentials,
-      authorizationPendingUntil: config.pending?.expiresAt, reconnectRequired: !!(config.connectedAt || config.installation) && (!!config.authorizationError || (record.status === 'disconnected' && !hasCredentials)),
+    const connectedBefore = !!(config.connectedAt || config.installation)
+    return { ...fields, hasCredentials, connectedBefore,
+      authorizationPendingUntil: config.pending?.expiresAt, reconnectRequired: connectedBefore && (!!config.authorizationError || (record.status === 'disconnected' && !hasCredentials)),
       healthMessage: config.authorizationError ?? (config.mcp?.available === false ? 'GitHub tools are temporarily unavailable. Incoming work will retry.' : undefined),
-      settings: { account: config.installation?.account, botLogin: config.app ? `${config.app.slug}[bot]` : undefined,
+      settings: { organization: config.organization, account: config.installation?.account, botLogin: config.app ? `${config.app.slug}[bot]` : undefined,
         appName: config.app?.name, appUrl: config.app ? `https://github.com/apps/${config.app.slug}` : undefined,
         installRequested: config.installationRequested } }
   },

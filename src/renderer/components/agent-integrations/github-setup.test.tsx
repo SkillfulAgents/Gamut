@@ -110,3 +110,14 @@ it('shows the connected bot identity and reuses the same authorization flow for 
   await waitFor(() => expect(fakeLoginWindow.navigate).toHaveBeenCalledWith(expect.stringContaining('/providers/github/launch')))
   expect(creates()).toHaveLength(0)
 })
+
+it('resumes a half-made setup at creating the app and authorizes the saved row', async () => {
+  render(<QueryClientProvider client={client}><Dialog open><DialogContent><GitHubSetupForm agentSlug="a" onClose={onClose} integration={{ ...integration(), name: 'Triage Bot', settings: { organization: 'team' } }} /></DialogContent></Dialog></QueryClientProvider>)
+  expect(screen.getByTestId('integration-setup-step')).toHaveAttribute('data-step', '2')
+  expect(screen.getByRole('textbox', { name: 'App name' })).toHaveValue('Triage Bot')
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Finish setup' })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: 'Finish setup' }))
+  await waitFor(() => expect(fakeLoginWindow.navigate).toHaveBeenCalled())
+  expect(mocks.request).toHaveBeenCalledWith('/api/agent-integrations/github-1/authorize', expect.anything())
+  expect(creates()).toHaveLength(0)
+})

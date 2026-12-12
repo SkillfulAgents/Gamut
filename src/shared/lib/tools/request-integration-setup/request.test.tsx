@@ -23,7 +23,6 @@ vi.mock('@renderer/hooks/use-agent-integrations', async (importOriginal) => ({
   useAgentIntegrations: () => ({ data: integrations, isLoading: !integrations }),
 }))
 vi.mock('@renderer/components/agent-integrations/agent-integration-setup-dialog', () => ({
-  DeferChannelButton: () => null,
   AgentIntegrationSetupDialog: ({ provider, initial }: { provider: { slug: string } | null; initial?: unknown }) =>
     provider ? <div data-testid="setup-dialog">{provider.slug} {JSON.stringify(initial)}</div> : null,
 }))

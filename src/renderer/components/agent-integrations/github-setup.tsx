@@ -18,18 +18,19 @@ const OWNERS = [
 ] as const
 type Owner = typeof OWNERS[number]['value']
 
-export function GitHubSetupForm({ agentSlug, onClose, initial }: IntegrationSetupProps) {
+export function GitHubSetupForm({ agentSlug, onClose, initial, integration: resumed }: IntegrationSetupProps) {
   const { data: agent } = useAgent(agentSlug)
   const setup = useAgentIntegrationSetup(agentSlug, 'github')
-  const name = useIntegrationSetupName(agent?.name || agentSlug, initial?.name, 34)
-  const [organization, setOrganization] = useState(initial?.organization ?? '')
-  const [owner, setOwner] = useState<Owner>(initial?.organization ? 'organization' : 'personal')
+  const name = useIntegrationSetupName(agent?.name || agentSlug, resumed?.name ?? initial?.name, 34)
+  const resumedOrg = resumed && isPublicGitHubIntegration(resumed) ? resumed.settings.organization : undefined
+  const [organization, setOrganization] = useState(resumedOrg ?? initial?.organization ?? '')
+  const [owner, setOwner] = useState<Owner>(resumedOrg ?? initial?.organization ? 'organization' : 'personal')
   // The name only counts while "An organization" is the choice; it is kept if they switch away and back.
   const org = owner === 'organization' ? organization.trim() : ''
   const orgMissing = owner === 'organization' && !org
-  const [id, setId] = useState<string | null>(null)
+  const [id, setId] = useState<string | null>(resumed?.id ?? null)
   const [error, setError] = useState<string | null>(null)
-  const [step, setStep] = useState(0)
+  const [step, setStep] = useState(resumed ? 1 : 0)
   const create = useCreateAgentIntegration()
   const authorize = useAuthorizeAgentIntegration()
   const login = useLoginWindow()
@@ -127,7 +128,7 @@ export function GitHubConnectionSettings({ integration }: { integration: PublicA
       {integration.settings.botLogin && <p>{integration.settings.botLogin}{integration.settings.account ? ` · ${integration.settings.account}` : ''}</p>}
       {integration.settings.appUrl && <a className="text-primary underline" href={integration.settings.appUrl} target="_blank" rel="noreferrer">View GitHub App</a>}
       <p className="text-xs text-muted-foreground">The app receives issue and pull request events through webhooks. Manage its repository access in GitHub.</p>
-      <Button size="sm" variant="outline" disabled={authorize.isPending} onClick={() => void connect()}>{integration.settings.installRequested ? 'Check again' : integration.hasCredentials || integration.reconnectRequired ? 'Reconnect GitHub' : 'Finish setup'}</Button>
+      <Button size="sm" variant="outline" disabled={authorize.isPending} onClick={() => void connect()}>{integration.settings.installRequested ? 'Check again' : 'Reconnect GitHub'}</Button>
       {pending && <IntegrationSetupFeedback state="pending">Finish installation in GitHub.</IntegrationSetupFeedback>}
       {!pending && integration.settings.installRequested && <IntegrationSetupFeedback state="pending">Waiting for an owner to approve the install on GitHub.</IntegrationSetupFeedback>}
       {(error || integration.healthMessage) && <IntegrationSetupFeedback state="error">{error ?? integration.healthMessage}</IntegrationSetupFeedback>}
