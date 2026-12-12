@@ -258,7 +258,7 @@ export async function serveAppShell(request: Request, assets: Fetcher): Promise<
  * sign-in, so it is answered before boot.
  */
 export async function serveAnthropicSdk(request: Request, assets: Fetcher): Promise<Response> {
-  const file = await assets.fetch(new URL(ANTHROPIC_SDK_FILE, request.url))
+  const file = await assets.fetch(new Request(new URL(ANTHROPIC_SDK_FILE, request.url)))
   if (!file.ok) return file
   return new Response(file.body, {
     headers: { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'public, max-age=86400' },

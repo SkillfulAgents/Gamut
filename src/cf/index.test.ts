@@ -135,8 +135,8 @@ describe('serveAnthropicSdk', () => {
   it("answers the API's path with the static file, as the API answers it", async () => {
     const asked: string[] = []
     const assets = {
-      fetch: async (url: URL) => {
-        asked.push(url.href)
+      fetch: async (file: Request) => {
+        asked.push(file.url)
         return new Response('window.__AnthropicSDK = {}', { headers: { 'content-type': 'text/javascript', etag: '"abc"' } })
       },
     } as unknown as Parameters<typeof serveAnthropicSdk>[1]
