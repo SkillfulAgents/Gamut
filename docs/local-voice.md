@@ -35,6 +35,7 @@ Things that are easy to get wrong:
 - **Node's IPC hands bytes over at odd offsets** in pooled buffers; copy before viewing them as `Int16Array`.
 - **The streaming encoder mangles a first word** that starts on the very first frame ("Hello there" heard as "There"). Every new stream is primed with 0.3 s of silence, and 0.8 s is fed after the last audio so the final chunk decodes.
 - **ONNX Runtime refuses external weights outside the model folder**, symlinks included.
+- **The native library is one npm package per platform** (`sherpa-onnx-win-arm64`, …), and npm installs only the build machine's. The Windows installer packages x64 and arm64 on one x64 runner, so electron-builder's `beforePack` re-installs each target's platform packages and `afterPack` fails the build if the packaged app holds the wrong ones (`scripts/electron-builder/platform-packages.cjs`, for every such dependency, not only sherpa). Without it the arm64 app shipped the x64 addon, the worker exited on load, and even a download failed ("the voice engine stopped unexpectedly"), since the worker unpacks archives.
 
 ## Downloads
 

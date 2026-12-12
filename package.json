@@ -270,6 +270,9 @@
     "directories": {
       "output": "release"
     },
+    "beforePack": "./scripts/electron-builder/before-pack.cjs",
+    "afterPack": "./scripts/electron-builder/after-pack.cjs",
+    "afterAllArtifactBuild": "./scripts/electron-builder/after-all-artifact-build.cjs",
     "fileAssociations": [
       {
         "ext": "agent",
