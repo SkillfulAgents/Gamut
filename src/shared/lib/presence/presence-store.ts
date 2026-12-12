@@ -23,8 +23,8 @@ import {
 
 /**
  * Key part: the user id. The record lives as long as one of the person's
- * tabs renews it (`reset`), and is gone 75 s after the last write, so a
- * person with no visible tab holds nothing.
+ * tabs renews it (`reset`). After the last tab leaves, only departure
+ * sequences remain until the record expires.
  */
 const presence = defineNamespace({
   name: 'presence:user',
@@ -82,8 +82,8 @@ export interface PresenceReportOutcome {
 }
 
 /**
- * Records that a tab of `userId` is somewhere, or has left. A renewal, and a
- * second tab in the same place, change nothing anyone can see.
+ * Records that a tab of `userId` is somewhere, or has left. A renewal can
+ * change which tab supplies the details readers see in that place.
  *
  * A person holds at most PRESENCE_TABS_PER_PERSON_MAX tabs: a new tab past
  * that takes the place of their tab that runs out soonest, because the tab id
