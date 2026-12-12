@@ -407,7 +407,7 @@ export function useMessageListScroll<T extends { id: string }>(options: MessageL
       rememberPosition()
       settle('landed')
     }
-  }, [target, isFetchingOlder, visibleMessages, windowSize, hasOlder, onTargetSettled, fetchOlder, capturePrepend, releaseFollow, engageFollow, writeScrollTop, bottomInset, rememberPosition, scrollRef, lastInputAtRef])
+  }, [target, isFetchingOlder, visibleMessages, windowSize, hasOlder, onTargetSettled, fetchOlder, capturePrepend, releaseFollow, engageFollow, writeScrollTop, bottomInset, rememberPosition, scrollRef, glideRef, lastInputAtRef])
 
   useLayoutEffect(() => {
     loadAboveIfShortRef.current = loadAboveIfShort
