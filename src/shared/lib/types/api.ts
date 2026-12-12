@@ -215,9 +215,9 @@ export interface ApiSession extends RuntimeOptions {
    */
   agentParticipants?: ApiSessionAgentParticipant[]
   /**
-   * Auth mode, on the single-session read only: the other agents that are
-   * here, because a session of theirs waits on this one's answer. Never the
-   * session's own agent.
+   * Auth mode: the other agents that are here, because a session of theirs
+   * waits on this one's answer. Never the session's own agent. The list
+   * leaves it out for a session nobody waits on.
    */
   agentsHere?: ApiSessionAgent[]
 }

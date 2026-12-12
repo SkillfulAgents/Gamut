@@ -46,7 +46,7 @@ Everyone is in exactly one group (`buildPresenceRoster`, `src/renderer/lib/prese
 
 ## Agents waiting on a session
 
-The single-session read returns `agentsHere` in auth mode: the other agents with a session waiting on this one's answer (`getAgentsWaitingOnSession`, from `sessionWaits.waitingOn`), each once, in the order its first wait opened. The session header lists them under Here now after the people. Opening or closing a wait publishes `session_updated` for both the waiting session and the one it waits on (`announceWaits` in `wait-notices.ts`), so both refetch without a reload.
+The session read and the session list both return `agentsHere` in auth mode: the other agents with a session waiting on this one's answer, each once, in the order its first wait opened. Both come from `getAgentsWaitingOnSessions`, so a session's header and its row on agent home always name the same agents. It is two statements however many sessions: the open waits on any of the agent's sessions (`sessionWaits.waitingOnSessionsOf`, through the `(kind, on_key)` index), then the waiting agents' names and faces. The list leaves `agentsHere` out for a session nobody waits on. The header lists them under Here now after the people. Opening or closing a wait publishes `session_updated` for both the waiting session and the one it waits on (`announceWaits` in `wait-notices.ts`); that refetches the session and the agent's session list, so both update without a reload.
 
 ## Details
 
