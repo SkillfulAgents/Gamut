@@ -34,7 +34,7 @@ describe('UserAvatarStack', () => {
 
   it('keeps present people ahead of waiting agents when presence faces overflow', () => {
     const people = ['Ann', 'Bob', 'Cal', 'Dee'].map(name => ({ id: name, name }))
-    const { container } = render(<UserAvatarStack users={people} agents={[agent('scout', 'tonal-red', 'circle')]} peopleFirst maxFaces={4} />)
+    const { container } = render(<UserAvatarStack users={people} agents={[agent('scout', 'tonal-red', 'circle')]} presentPeopleFirst kindOf={() => 'here'} maxFaces={4} />)
     expect([...container.firstElementChild!.children].slice(0, 3).map(face => face.getAttribute('aria-label'))).toEqual(['Ann', 'Bob', 'Cal'])
   })
 

@@ -1,8 +1,7 @@
 /**
  * Where each signed-in person is right now: one strong AppState record per
  * person, holding an entry per visible tab of theirs, wherever in the app it
- * is. Nothing is written to the database and nothing is kept after people
- * leave.
+ * is. Locations disappear on leave. Only the tab’s sequence survives for a TTL.
  *
  * A person writes only their own record, so the only writers that can meet
  * are that person's own tabs. Every change is still one conditional write
