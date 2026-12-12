@@ -1,49 +1,74 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { zValidator } from '@hono/zod-validator'
+import { agents } from '@shared/lib/agent-actor'
 import { resolveAgentSlugs } from '@shared/lib/agent-actor/agent-catalog'
 import { ReduceRecordExhaustedError } from '@shared/lib/app-state'
 import { defineFixedWindow } from '@shared/lib/app-state/fixed-window'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { getViewerUserId } from '@shared/lib/auth/ownership'
 import {
-  presenceBatchRequestSchema, presenceBatchResponseSchema, presenceReportSchema,
-  type PresentPerson,
+  presenceBatchRequestSchema, presenceBatchResponseSchema, presenceLocationAgent, presenceReportSchema,
+  type PresenceLocation, type PresentPerson,
 } from '@shared/lib/presence/presence-schema'
+import { peopleWhoCanOpen } from '@shared/lib/presence/presence-audience'
 import { announcePresenceChanged, readPresence, reportPresence, signalPresenceReportDropped } from '@shared/lib/presence/presence-store'
 import { getUserSummaries } from '@shared/lib/services/user-profile-service'
-import { AgentRead, getAgentId, getReadableAgentIds, getResolvedAgent } from '../middleware/auth'
+import { Authenticated, getMeetingParticipant, getReadableAgentIds } from '../middleware/auth'
 
-// A report is a place and a tab id; a batch is at most 100 slugs.
+// A report is a location, a tab id and at most 1 KB of details; a batch is at most 100 slugs.
 const PRESENCE_BODY_MAX_BYTES = 32 * 1024
 
 /**
- * Reports one person may post in a minute, over all their tabs and agents.
- * Honest use is far below it: a visible tab reports twice a minute, and a
- * change of place is two reports (left, here), so eight tabs leave room for
- * more than a hundred changes of place a minute. Each report is a
- * compare-and-set on a record every tab in the agent writes, which is what a
- * flood would cost the others.
+ * Reports one person may post in a minute, over all their tabs. Honest use is
+ * far below it: a visible tab reports twice a minute and once per change of
+ * route or details, so eight tabs leave room for more than a hundred changes
+ * a minute. Each report is a compare-and-set on the person's record and may
+ * make everyone reading an agent refetch, which is what a flood would cost.
  */
 export const PRESENCE_REPORTS_PER_MINUTE = 240
 export const presenceReports = defineFixedWindow({ name: 'rate:presence-report', limit: PRESENCE_REPORTS_PER_MINUTE, windowMs: 60_000 })
 
+type LocationCheck = { ok: true; location: PresenceLocation } | { ok: false; status: 403 | 404; error: string }
+
 /**
- * POST /api/agents/:id/presence: a visible tab says where in the agent it is,
- * renews that every 30 s, and says when it leaves. Mounted after
- * Authenticated() and ResolveAgent() in the agent router.
- *
- * AgentRead, not AgentUser: anyone who can open the agent is shown as here
- * while they have it open, Viewers included. There is no way to be here
- * without being shown.
+ * A location on an agent counts only where the reporter could be: an agent
+ * they can open (AgentRead, so Viewers too), and a session that is that
+ * agent's own. Otherwise a report would show the caller in someone else's
+ * agent, and announce on its channel. The slug is stored as the agent's id,
+ * which every read is keyed by. A dashboard slug is not checked: it would
+ * cost a workspace listing per heartbeat, and a slug no dashboard has is
+ * shown nowhere.
  */
-const agentPresence = new Hono().post('/',
-  AgentRead(),
+async function checkLocation(c: Context, location: PresenceLocation): Promise<LocationCheck> {
+  if (location.kind === 'app') return { ok: true, location }
+  const agentSlug = (await resolveAgentSlugs([location.agentSlug])).get(location.agentSlug)
+  if (!agentSlug) return { ok: false, status: 404, error: 'Agent not found' }
+  if (!(await getReadableAgentIds(c, [agentSlug])).has(agentSlug)) return { ok: false, status: 403, error: 'Forbidden' }
+  if (location.kind === 'session' && !(await (await agents.get(agentSlug))?.sessions.isKnown(location.sessionId))) {
+    return { ok: false, status: 404, error: 'Session not found' }
+  }
+  return { ok: true, location: { ...location, agentSlug } }
+}
+
+/**
+ * POST /api/presence: a visible tab says where in the app it is (any route,
+ * docs/presence.md), renews that every 30 s, reports again when its route or
+ * its page's details change, and says when it leaves. The person's own record
+ * is the only one written.
+ *
+ * Anyone who can open an agent is shown on it while they are there, Viewers
+ * included. There is no way to be on an agent without being shown.
+ */
+const presenceReport = new Hono()
+presenceReport.use('*', Authenticated())
+presenceReport.post('/',
   bodyLimit({ maxSize: PRESENCE_BODY_MAX_BYTES }),
   async (c) => {
     // One principal and nobody to show it to: accepted and dropped, so the
-    // client needs no second code path.
-    if (!isAuthMode()) return c.json({ ok: true })
+    // client needs no second code path. A meeting participant has no tab in
+    // the app to report.
+    if (!isAuthMode() || getMeetingParticipant(c)) return c.json({ ok: true })
     const userId = getViewerUserId(c)
     if (!userId) return c.json({ error: 'Unauthorized' }, 401)
 
@@ -53,40 +78,41 @@ const agentPresence = new Hono().post('/',
 
     const parsed = presenceReportSchema.safeParse(await c.req.json().catch(() => null))
     if (!parsed.success) return c.json({ error: 'Invalid presence report' }, 400)
-    const report = parsed.data
-
-    // Otherwise this shows the caller as present in a session of someone
-    // else's agent: the id is the caller's, so it counts only when it names
-    // one of this agent's sessions. A dashboard slug is not checked: it would
-    // cost a workspace listing per heartbeat, and a slug no dashboard has is
-    // shown nowhere.
-    if (report.state === 'here' && report.place.kind === 'session' && !(await getResolvedAgent(c).sessions.isKnown(report.place.sessionId))) {
-      return c.json({ error: 'Session not found' }, 404)
+    let report = parsed.data
+    if (report.state === 'here') {
+      const checked = await checkLocation(c, report.location)
+      if (!checked.ok) return c.json({ error: checked.error }, checked.status)
+      report = { ...report, location: checked.location }
     }
 
-    const agentSlug = getAgentId(c)
     try {
-      const { changed, dropped } = await reportPresence(agentSlug, userId, report)
-      if (dropped) signalPresenceReportDropped(agentSlug, 'record-full')
-      if (changed) announcePresenceChanged(agentSlug)
+      const { changedAgents } = await reportPresence(userId, report)
+      // The old agent and the new one when a tab moved between them; none for
+      // a page outside any agent, which nobody reads yet.
+      for (const agentSlug of changedAgents) announcePresenceChanged(agentSlug)
     } catch (error) {
-      // More tabs wrote to this agent's record at once than the write retries.
-      // The tab reports again within 30 s, so this is a report not kept, like
-      // one past the record's limit, and not an error to hand the browser.
+      // This person's own tabs wrote at once more often than the write
+      // retries. The tab reports again within 30 s, so this is a report not
+      // kept, and not an error to hand the browser.
       if (!(error instanceof ReduceRecordExhaustedError)) throw error
-      signalPresenceReportDropped(agentSlug, 'write-contended')
+      signalPresenceReportDropped('write-contended', report.state === 'here' ? presenceLocationAgent(report.location) : null)
     }
     return c.json({ ok: true })
   },
 )
-export default agentPresence
+export default presenceReport
 
 /**
- * POST /api/agents/presence/batch: who is in each of the agents asked about,
+ * POST /api/agents/presence/batch: who is on each of the agents asked about,
  * and where. Collection route, shaped like the members batch: mounted after
  * Authenticated(), before /:id/* resolution, and each slug answers for itself
  * (200, 403 or 404). Profiles come with it, so a person who is here without
  * being a member (an admin) still has a name and a face.
+ *
+ * One query for the people who can open the readable agents, then one read of
+ * their records. Of each record only the tabs on the agent asked about are
+ * kept (`readPresence`), so a reader of one agent never learns where its
+ * people are in another.
  */
 export const agentPresenceBatch = new Hono().post('/',
   bodyLimit({ maxSize: PRESENCE_BODY_MAX_BYTES }),
@@ -96,12 +122,14 @@ export const agentPresenceBatch = new Hono().post('/',
     const resolved = [...await resolveAgentSlugs(c.req.valid('json').agentSlugs)]
     const ids = [...new Set(resolved.flatMap(([, id]) => id ? [id] : []))]
     const readable = await getReadableAgentIds(c, ids)
-    const presence = await readPresence([...readable])
+    const presence = await readPresence(await peopleWhoCanOpen([...readable]))
     const profiles = await getUserSummaries([...presence.values()].flatMap(here => here.map(entry => entry.userId)))
-    const hereIn = (id: string): PresentPerson[] => (presence.get(id) ?? []).flatMap(({ userId, place }) => {
+    const hereIn = (id: string): PresentPerson[] => (presence.get(id) ?? []).flatMap(({ userId, place, details }) => {
       // A person deleted since their last report has no profile, and is not here.
       const profile = profiles.get(userId)
-      return profile ? [{ id: profile.id, name: profile.name, email: profile.email, image: profile.image, avatarColor: profile.avatarColor, place }] : []
+      return profile
+        ? [{ id: profile.id, name: profile.name, email: profile.email, image: profile.image, avatarColor: profile.avatarColor, place, ...(details ? { details } : {}) }]
+        : []
     })
     return c.json(presenceBatchResponseSchema.parse(Object.fromEntries(resolved.map(([slug, id]) => [
       slug,

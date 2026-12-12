@@ -120,6 +120,25 @@ describe('SessionPresenceRow', () => {
     expect(background(you)).toBe(fill('tonal-orange'))
   })
 
+  it('draws an agent waiting on this session as here, after the people, in full color', () => {
+    const scout = { slug: 'scout', name: 'Scout', avatar: { color: 'tonal-red', shape: 'circle' } } as const
+    state.session = { ...state.session, agentsHere: [triage, scout] }
+    state.presence = [inSession('priya', 'Priya Shah')]
+    render(<SessionPresenceRow {...props} />)
+    expect(row()).toHaveAccessibleName('Here now: Priya Shah, Support Triage, Scout. Took part: Sam Rivera. Show everyone')
+    expect(row().querySelector('[data-agent-face="triage"]')).not.toHaveClass(AVATAR_FACE_KIND_CLASS.away)
+    expect(row().querySelector('[data-agent-face="scout"]')).not.toHaveClass(AVATAR_FACE_KIND_CLASS.away)
+    fireEvent.click(row())
+    const hereNow = within(screen.getByTestId('presence-row-session-list')).getByRole('region', { name: 'Here now' })
+    // Support Triage also wrote here: its row still jumps to its last message.
+    expect(within(hereNow).getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'MCMaya Chen (you)Last wrote 1m agoowner',
+      'PSPriya ShahLast wrote 3h agouser',
+      'Support TriageLast wrote 2d agoAgent',
+      'ScoutHas not written hereAgent',
+    ])
+  })
+
   it('counts only people in this session as here', () => {
     state.presence = [inSession('sam', 'Sam Rivera', 'another-session'), { ...profile('priya', 'Priya Shah'), place: { kind: 'dashboard', dashboardSlug: 'q3' } }]
     render(<SessionPresenceRow {...props} />)

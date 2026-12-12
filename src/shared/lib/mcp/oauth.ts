@@ -3,6 +3,7 @@ import { db } from '@shared/lib/db'
 import { remoteMcpServers } from '@shared/lib/db/schema'
 import { eq } from 'drizzle-orm'
 import { mcpSafeFetch } from '@shared/lib/mcp/mcp-safe-fetch'
+import { statelessRequest } from '@shared/lib/mcp/discover-tools'
 import { validateMcpDiscoveryUrl } from '@shared/lib/utils/url-safety'
 import type { OAuthMetadata, OAuthTokenResponse } from './types'
 import { protectedResourceMetadataSchema } from './oauth-metadata-schema'
@@ -102,7 +103,8 @@ function generatePKCE(): { codeVerifier: string; codeChallenge: string } {
  * Discover OAuth metadata from an MCP server.
  *
  * Flow:
- * 1. Make an unauthenticated initialize request to the MCP URL
+ * 1. Make an unauthenticated initialize request to the MCP URL (a 2026-07-28
+ *    tools/list if the server refuses initialize itself)
  * 2. Use WWW-Authenticate resource_metadata or the resource's well-known URLs
  * 3. Fetch Protected Resource Metadata (RFC 9728)
  * 4. Fetch Authorization Server Metadata (RFC 8414 / OpenID Connect Discovery)
@@ -115,9 +117,10 @@ export async function discoverOAuthMetadata(mcpUrl: string): Promise<{
 } | null> {
   try {
     // Step 1: Probe with the same valid initialize shape used by tool discovery.
-    const probeResponse = await mcpSafeFetch(mcpUrl, {
+    const probeHeaders = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }
+    let probeResponse = await mcpSafeFetch(mcpUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      headers: probeHeaders,
       body: JSON.stringify({
         jsonrpc: '2.0', method: 'initialize', id: 1,
         params: {
@@ -130,6 +133,14 @@ export async function discoverOAuthMetadata(mcpUrl: string): Promise<{
     // Discovery only needs status and headers. A valid initialize can return an
     // SSE stream that stays open; release it before fetching OAuth metadata.
     await probeResponse.body?.cancel().catch(() => undefined)
+
+    // A server that only speaks MCP 2026-07-28 refuses `initialize` for its
+    // shape (400: it lacks that era's headers), which says nothing about
+    // credentials. Ask it in its own form, for what tool discovery asks.
+    if (probeResponse.status === 400) {
+      probeResponse = await mcpSafeFetch(mcpUrl, statelessRequest('tools/list', 1, probeHeaders))
+      await probeResponse.body?.cancel().catch(() => undefined)
+    }
 
     if (probeResponse.status !== 401 && !probeResponse.ok) {
       return null

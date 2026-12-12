@@ -173,6 +173,7 @@ vi.mock('@shared/lib/voice', () => ({
     getApiKeyStatus: () => mockVoiceGetApiKeyStatus(id),
     apiKeyStatusFrom: () => mockVoiceGetApiKeyStatus(id),
     validateKey: (...args: unknown[]) => mockVoiceValidateKey(id, ...args),
+    hasTtsVoice: (voice: string) => voice === (id === 'deepgram' ? 'luna' : 'marin'),
   }),
 }))
 
@@ -1292,7 +1293,25 @@ describe('settings route', () => {
 
       expect(res.status).toBe(200)
       const saved = mockUpdateSettings.mock.calls[0][0]
-      expect(saved.voice.sttProvider).toBe('openai')
+      expect(saved.voice.routing).toEqual({ stt: 'openai', tts: 'openai', conversation: 'openai' })
+      expect((await res.json()).voice.sttProvider).toBe('openai')
+    })
+
+    it('validates the workspace voice against the resulting TTS connection, including in the same write', async () => {
+      mockGetSettings.mockReturnValue({ ...defaultSettings(), voice: { sttProvider: 'deepgram', ttsVoice: 'luna' } })
+      const routing = { tts: 'openai' }
+      expect((await putSettings({ voice: { routing, ttsVoice: 'luna' } })).status).toBe(400)
+      expect((await putSettings({ voice: { routing: { conversation: 'deepgram' } } })).status).toBe(400)
+      expect(mockUpdateSettings).not.toHaveBeenCalled()
+      const res = await putSettings({ voice: { routing, ttsVoice: 'marin' } })
+      expect(res.status).toBe(200)
+      expect((await res.json()).voice).toEqual({
+        routing: { stt: 'deepgram', tts: 'openai', conversation: 'chained' },
+        sttProvider: 'deepgram', ttsVoice: 'marin',
+      })
+      expect(mockUpdateSettings.mock.calls[0][0].voice.connections).toEqual({
+        deepgram: { ttsVoice: 'luna' }, openai: { ttsVoice: 'marin' },
+      })
     })
 
     it('preserves voice settings when not provided', async () => {
@@ -2100,6 +2119,38 @@ describe('settings route', () => {
       expect(mockUpdateSettings.mock.calls[0][0].webProvider).toBe('platform')
     })
 
+    it('returns saved web site lists after editing and reopening settings', async () => {
+      const lists = { webAllowedSites: ['example.com'], webBlockedSites: ['*.example.net'] }
+      const saved = await putSettings(lists)
+      expect(saved.status).toBe(200)
+      expect(await saved.json()).toMatchObject(lists)
+
+      const reopened = await app.request('http://localhost/api/settings')
+      expect(await reopened.json()).toMatchObject(lists)
+    })
+
+    it('keeps the fetch preference across search providers and reports the effective mode', async () => {
+      mockGetSettings.mockReturnValue({ ...defaultSettings(), webProvider: 'exa' })
+      expect(await (await putSettings({ webFetchMode: 'native' })).json()).toMatchObject({
+        webProvider: 'exa', webFetchMode: 'native',
+      })
+      expect(await (await putSettings({ webProvider: 'parallel' })).json()).toMatchObject({
+        webProvider: 'parallel', webFetchMode: 'native',
+      })
+      expect(await (await putSettings({ webFetchMode: 'provider', webProvider: 'youcom' })).json()).toMatchObject({
+        webProvider: 'youcom', webFetchMode: 'native',
+      })
+      expect(await (await putSettings({ webProvider: 'exa' })).json()).toMatchObject({
+        webProvider: 'exa', webFetchMode: 'provider',
+      })
+    })
+
+    it('rejects an unknown fetch mode without writing', async () => {
+      const res = await putSettings({ webFetchMode: 'exa' })
+      expect(res.status).toBe(400)
+      expect(mockUpdateSettings).not.toHaveBeenCalled()
+    })
+
     it('clears webProvider to automatic (stored undefined) when sent null', async () => {
       mockGetSettings.mockReturnValue({ ...defaultSettings(), webProvider: 'exa' })
       const res = await putSettings({ webProvider: null })
@@ -2630,6 +2681,7 @@ describe('settings reads per request', () => {
   })
 
   it('answers the model picker from one settings read, which the connection listing reuses', async () => {
+    mockGetSettings.mockReturnValue({ ...defaultSettings(), webProvider: 'exa', webFetchMode: 'native' })
     vi.mocked(listConnectionsWithSelection).mockResolvedValueOnce({
       connections: [], defaultSelection: { llmProviderId: 'legacy-anthropic', model: 'opus' }, summarizerSelection: null,
     })
@@ -2638,8 +2690,20 @@ describe('settings reads per request', () => {
     expect(mockGetSettings).toHaveBeenCalledTimes(1)
     expect(listConnectionsWithSelection).toHaveBeenCalledWith(expect.anything(), mockGetSettings.mock.results[0]?.value)
     const body = await res.json()
+    expect(body).toMatchObject({ webProvider: 'exa', webFetchMode: 'native' })
     expect(body.defaultSelection).toEqual({ llmProviderId: 'legacy-anthropic', model: 'opus' })
     expect(body.models.agentModel).toBe('opus')
+  })
+
+  it('names the model an Auto default falls back to, for clients that know only models, and flags it', async () => {
+    const catalog = ['haiku', 'sonnet', 'opus'].map((family) => ({ id: `${family}-5`, label: family, family, isLatest: true, supportedEfforts: ['low'] }))
+    vi.mocked(listConnectionsWithSelection).mockResolvedValueOnce({
+      connections: [{ id: 'work', provider: 'anthropic', catalog, autoModels: { fast: 'haiku', balanced: 'sonnet', strongest: 'opus', fallback: 'balanced' } }] as never,
+      defaultSelection: { llmProviderId: 'work', model: 'gamut:auto' }, summarizerSelection: null,
+    })
+    const body = await (await app.request('http://localhost/api/settings/models')).json()
+    expect(body).toMatchObject({ defaultSelection: { llmProviderId: 'work', model: 'sonnet-5' }, defaultSelectionAuto: true, models: { agentModel: 'sonnet-5' } })
+    expect(JSON.stringify(body)).not.toContain('gamut:auto')
   })
 
   it('answers a PUT that syncs providers with the settings the sync left, without reading them again', async () => {

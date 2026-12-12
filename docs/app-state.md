@@ -158,7 +158,7 @@ The GitHub and Linear clients use it, each with a 30 s lease:
 
 ## Presence
 
-Who has a session or a dashboard open now (`src/shared/lib/presence/presence-store.ts`; [docs/presence.md](presence.md) has the rules). The strong namespace `presence:agent`, key part the agent's slug, holds one record per agent with an entry per visible tab: the user, a random tab id, the place and `expiresAt`. Every report goes through `reduceRecord` and drops the entries that have run out. An entry counts for 75 s from its last renewal by the reading process's clock; the record itself expires 75 s after its last write (`reset`), so an agent nobody is in holds nothing. A change of who-is-where is announced as `agent_presence_changed` on the agent's feed channel.
+Where each signed-in person is in the app now (`src/shared/lib/presence/presence-store.ts`; [docs/presence.md](presence.md) has the rules). The strong namespace `presence:user`, key part the user id, holds one record per person with an entry per visible tab: a random tab id, the location (any route), the page's details, when the tab came there (`since`) and `expiresAt`. Only that person's tabs write it, through `reduceRecord`, and each write drops their tabs that have run out. A tab counts for 75 s from its last renewal by the reading process's clock; the record itself expires 75 s after its last write (`reset`), so a person with no visible tab holds nothing. A read of an agent takes the agent's people from the database and reads their records with one `getMany`. A change is announced as `agent_presence_changed` on the channel of each agent whose readers would see it.
 
 ## Voice session admission
 
@@ -252,7 +252,7 @@ A manifest moves one way through three states:
 **Storing a chunk.**
 
 1. **Reserve.** A compare-and-set takes the write slot, for exactly the next chunk. Chunk 0 creates the manifest. Anything else is refused with 409 and changes nothing: a gap, a duplicate, an overlap with a write in flight, chunk N with no manifest, chunk 0 on an existing manifest, or a chunk that disagrees on the target, count or limit. A chunk that takes the upload over its limit gets 413, ends the attempt and removes its bytes.
-2. **Write.** The bytes go under a key no other attempt uses (`uploads/{owner}/{uploadId}/{startedAtMs}-{uuid}`), so a late write can touch nothing but its own bytes.
+2. **Write.** The bytes go under a key no other attempt uses (`uploads/{owner}/{uploadId}/{startedAtMs}-{uuid}`), so a late write can touch nothing but its own bytes. The store takes them as a stream of a stated size and writes them as they arrive, so a chunk is never whole in memory. A stream of another size fails the write.
 3. **Commit.** A compare-and-set adds the chunk and frees the slot, only while this attempt still holds it. A write that finds otherwise is refused and removes its bytes. It never creates a manifest.
 
 **The claim.** The commit of the last chunk moves the upload to `finalizing` in the same compare-and-set, and that request runs `finish`. Nobody else ever does: a request that finds `finalizing` or `ended` gets 409. Nothing lists bytes to decide completion.

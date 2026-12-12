@@ -9,8 +9,8 @@ import { seedBigTeam, stackFaces, type BigTeam, type BigTeamPerson } from '../fi
 /** What a visible tab of `person` posts when it shows the session, and when it leaves (docs/presence.md). */
 async function report(team: BigTeam, person: BigTeamPerson, state: 'here' | 'left'): Promise<void> {
   const tabId = `big-team-tab-${person.id}`
-  const response = await person.request.post(`${team.endpoint}/presence`, {
-    data: state === 'here' ? { state, tabId, place: { kind: 'session', sessionId: team.sessionId } } : { state, tabId },
+  const response = await person.request.post('/api/presence', {
+    data: state === 'here' ? { state, tabId, location: { kind: 'session', agentSlug: team.agentSlug, sessionId: team.sessionId } } : { state, tabId },
   })
   expect(response.ok()).toBeTruthy()
 }

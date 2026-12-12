@@ -4,6 +4,7 @@ import { inList } from '@shared/lib/db/bound-parameters'
 import { agents, messageAuthor, user } from '@shared/lib/db/schema'
 import { agentAvatarSchema, type AgentAvatar } from '@shared/lib/types/agent-avatar'
 import { toUserProfile, userProfileFields } from '@shared/lib/services/user-profile-service'
+import { onKey, sessionWaits } from '@shared/lib/session-waits'
 
 /**
  * The most session ids sent with the statement: a bounded list (`?limit=`, at
@@ -119,4 +120,32 @@ export async function getSessionRosters(
     }
   }
   return bySession
+}
+
+/** Another agent shown with a session: its slug, and how its messages draw it. */
+export type SessionAgent = Omit<SessionAgentParticipant, keyof LastWrote>
+
+/**
+ * The other agents that are "here" in a session: those with a session of
+ * theirs waiting on this one's answer (an `invoke_agent` call whose wait is
+ * open, `src/shared/lib/session-waits`). Each agent once, in the order its
+ * first wait opened. Never the session's own agent: its state already shows
+ * by the composer. A deleted agent is left out, as its rows go with it.
+ * Callers authorize the agent first.
+ */
+export async function getAgentsWaitingOnSession(agentSlug: string, sessionId: string): Promise<SessionAgent[]> {
+  const waits = await sessionWaits.waitingOn('agent-session', onKey({ kind: 'agent-session', agentSlug, sessionId }))
+  const slugs = [...new Set([...waits]
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+    .map(wait => wait.waiter.agentSlug)
+    .filter(slug => slug !== agentSlug))]
+  if (slugs.length === 0) return []
+  const rows = await db.select({ slug: agents.slug, name: agents.name, color: agents.avatarColor, shape: agents.avatarShape })
+    .from(agents).where(inList(agents.slug, slugs)).all()
+  const bySlug = new Map(rows.map(row => [row.slug, row]))
+  return slugs.flatMap((slug) => {
+    const row = bySlug.get(slug)
+    const avatar = row && agentAvatarSchema.safeParse({ color: row.color, shape: row.shape }).data
+    return row && avatar ? [{ slug, name: row.name, avatar }] : []
+  })
 }

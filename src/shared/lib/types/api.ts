@@ -151,6 +151,16 @@ export interface ApiDiscoverableAgent {
 // Session API Types
 // ============================================================================
 
+/** A session another session waits on. */
+export interface ApiWaitedOnSession {
+  agentSlug: string
+  sessionId: string
+  /** The wait itself, which the waiter's session can stop. */
+  waitId: string
+  /** When the wait opened (ISO). */
+  openedAt: string
+}
+
 /**
  * Session response from API
  */
@@ -195,6 +205,8 @@ export interface ApiSession extends RuntimeOptions {
   pendingWakeTaskId?: string
   pendingWakeNote?: string
   pendingWakeSummary?: string
+  /** The agents' sessions this one waits on, from its invokes. On the single-session read only. */
+  waitingOn?: ApiWaitedOnSession[]
   /** Auth mode: the people who wrote in it, in the order they first did. */
   participants?: ApiSessionParticipant[]
   /**
@@ -202,6 +214,12 @@ export interface ApiSession extends RuntimeOptions {
    * did. Never the session's own agent.
    */
   agentParticipants?: ApiSessionAgentParticipant[]
+  /**
+   * Auth mode, on the single-session read only: the other agents that are
+   * here, because a session of theirs waits on this one's answer. Never the
+   * session's own agent.
+   */
+  agentsHere?: ApiSessionAgent[]
 }
 
 /**
@@ -216,12 +234,15 @@ export interface ApiLastWrote {
 /** A person who wrote in a session. */
 export interface ApiSessionParticipant extends ApiMessageSender, ApiLastWrote {}
 
-/** Another agent that wrote in a session, as the thread shows it on its messages. */
-export interface ApiSessionAgentParticipant extends ApiLastWrote {
+/** Another agent shown with a session, as the thread shows it on its messages. */
+export interface ApiSessionAgent {
   slug: string
   name: string
   avatar: AgentAvatar
 }
+
+/** Another agent that wrote in a session. */
+export interface ApiSessionAgentParticipant extends ApiSessionAgent, ApiLastWrote {}
 
 // ============================================================================
 // Message API Types

@@ -2,18 +2,20 @@
  * The browser half of presence (docs/presence.md).
  *
  * `usePresenceHeartbeat` tells the server where this tab is while the page is
- * visible. `useAgentPresence` reads who is in an agent.
+ * visible: any route, with what the page added through `usePresenceDetails`.
+ * `useAgentPresence` reads who is on an agent.
  */
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useUser } from '@renderer/context/user-context'
 import { useResolvedAgentId } from '@renderer/hooks/use-agents'
+import { usePresenceDetailsStore } from '@renderer/hooks/use-presence-details'
 import { apiFetch } from '@renderer/lib/api'
 import { loadAgentPresence } from '@renderer/lib/presence-loader'
 import { useRouteLocation } from '@renderer/router/use-route-location'
 import {
-  PRESENCE_HEARTBEAT_MS, presencePlaceKey,
-  type PresencePlace, type PresenceReport, type PresentPerson,
+  PRESENCE_HEARTBEAT_MS, presenceDetailsKey, presenceLocationKey,
+  type PresenceDetails, type PresenceLocation, type PresenceReport, type PresentPerson,
 } from '@shared/lib/presence/presence-schema'
 
 export const agentPresenceQueryKey = (agentSlug: string) => ['agent-presence', agentSlug] as const
@@ -27,111 +29,152 @@ const TAB_ID = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.
 /**
  * This tab's reports go out one at a time, in the order they were made. Sent
  * side by side they can reach the server in any order, and a "left" that lands
- * after the "here" that followed it (a quick route change, a remount) removes
+ * after the "here" that followed it (a page hidden and shown again) removes
  * the tab until its next heartbeat.
  */
 let lastReport: Promise<unknown> = Promise.resolve()
-/** A "left" set aside by a place's cleanup until the same commit shows whether the tab moved within the agent. */
-let leaving: { agentSlug: string } | null = null
 /** Well under the heartbeat, so a stuck report costs at most one renewal. */
 const REPORT_TIMEOUT_MS = 10_000
 
-function post(agentSlug: string, report: PresenceReport, keepalive: boolean): Promise<unknown> {
-  // Presence is a hint. A failed report means the entry runs out by itself, so
+function post(report: PresenceReport, keepalive: boolean): Promise<unknown> {
+  // Presence is a hint. A failed report means the tab runs out by itself, so
   // there is nothing to retry or to tell the user.
-  return apiFetch(`/api/agents/${encodeURIComponent(agentSlug)}/presence`, {
+  return apiFetch('/api/presence', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(report), keepalive,
     // A report that never answers must not hold up the ones behind it.
     signal: AbortSignal.timeout(REPORT_TIMEOUT_MS),
   }).catch(() => {})
 }
 
-function send(agentSlug: string, report: PresenceReport): void {
-  lastReport = lastReport.then(() => post(agentSlug, report, false))
+function send(report: PresenceReport): void {
+  lastReport = lastReport.then(() => post(report, false))
 }
 
 /** The page is going away: the request cannot wait its turn, and has to outlive the page. */
-function sendNow(agentSlug: string, report: PresenceReport): void {
-  void post(agentSlug, report, true)
-}
-
-/** The place of an agent the route is on, or null for a view that is not reported (the agent's home, its settings). */
-export function presencePlaceOf(view: { kind: string; id?: string; slug?: string }): PresencePlace | null {
-  if (view.kind === 'session' && view.id) return { kind: 'session', sessionId: view.id }
-  if (view.kind === 'dashboard' && view.slug) return { kind: 'dashboard', dashboardSlug: view.slug }
-  return null
+function sendNow(report: PresenceReport): void {
+  void post(report, true)
 }
 
 /**
- * Reports this tab's place: on arrival, every 30 s while the page stays
- * visible, and "left" when the tab stops being anywhere: the page is hidden,
- * goes away, or moves to a view that is not a place. A move from one place to
- * another in the same agent is one report, the new place: the server moves
- * the tab in one write and announces it once. Mounted once, at the root.
+ * The route as a presence location: a session or a dashboard of an agent,
+ * another page of an agent (its home, its settings: `page` is the view's
+ * kind), or a page outside any agent. `agentSlug` is the agent's resolved id;
+ * null while the route names an agent that has not resolved yet, which is
+ * reported once it has.
+ */
+export function presenceLocationOf(
+  route: { selectedAgentSlug: string | null; view: { kind: string; id?: string; slug?: string } },
+  agentSlug: string | undefined,
+): PresenceLocation | null {
+  const { view } = route
+  if (!route.selectedAgentSlug) return { kind: 'app', page: view.kind }
+  if (!agentSlug) return null
+  if (view.kind === 'session' && view.id) return { kind: 'session', agentSlug, sessionId: view.id }
+  if (view.kind === 'dashboard' && view.slug) return { kind: 'dashboard', agentSlug, dashboardSlug: view.slug }
+  return { kind: 'agent', agentSlug, page: view.kind }
+}
+
+function hereReport(location: PresenceLocation, details: PresenceDetails | undefined): PresenceReport {
+  return { state: 'here', tabId: TAB_ID, location, ...(details ? { details } : {}) }
+}
+
+/**
+ * Reports where this tab is: on arrival, every 30 s while the page stays
+ * visible, at once when the route or the page's details change, and "left"
+ * when the page is hidden or goes away. The router is the one place that
+ * says where a tab is: this is mounted once, at the root, and follows it. A
+ * move is one report, the new location: the server moves the tab in the
+ * person's own record and announces it on the agents it left and reached.
  *
  * "Here" means visible, not merely open: a hidden tab stops reporting at once
  * instead of renewing on the slowed timers browsers give background tabs,
  * which would make a person flicker between here and away.
  *
- * Only for an agent a second person can open, the rule the row itself uses:
- * nobody else could see the report.
+ * Auth mode only: with one person there is nobody to show it to.
  */
 export function usePresenceHeartbeat(): void {
-  const { selectedAgentSlug, view } = useRouteLocation()
-  const { isAuthMode, agentMemberCount } = useUser()
-  const agentSlug = useResolvedAgentId(selectedAgentSlug ?? undefined)
-  const place = presencePlaceOf(view)
-  const placeKey = place ? presencePlaceKey(place) : null
-  const shared = isAuthMode && !!agentSlug && agentMemberCount(agentSlug) > 1
+  const route = useRouteLocation()
+  const { isAuthMode } = useUser()
+  const agentSlug = useResolvedAgentId(route.selectedAgentSlug ?? undefined)
+  const details = usePresenceDetailsStore()
+  const location = isAuthMode ? presenceLocationOf(route, agentSlug) : null
+  const locationKey = location ? presenceLocationKey(location) : null
+
+  // Where the tab is, kept current by the first effect of each commit, so the
+  // effects below and the timer always send the latest.
+  const latest = useRef<PresenceLocation | null>(null)
+  /** Sends a report if what this tab would say differs from what it last said. Set while reporting. */
+  const reportIfChanged = useRef<() => void>(() => {})
+  useEffect(() => {
+    latest.current = location
+  })
 
   useEffect(() => {
-    if (!shared || !agentSlug || !place) return
-    let reporting = false
+    if (!isAuthMode) return
+    /** The page is visible and this tab reports. */
+    let active = false
+    /** What this tab last said it was at; null when it has said nothing since it last left. */
+    let said: string | null = null
     let timer: ReturnType<typeof setInterval> | undefined
-    const here = () => send(agentSlug, { state: 'here', tabId: TAB_ID, place })
+    // The page's details are read when a report goes, not when this renders:
+    // a page sets them in its own effect, after this one in the same commit.
+    const now = () => {
+      const at = latest.current
+      if (!at) return null
+      const added = details?.get()
+      return { report: hereReport(at, added), key: `${presenceLocationKey(at)}\n${presenceDetailsKey(added)}` }
+    }
+    const renew = () => {
+      const next = now()
+      if (!next) return
+      said = next.key
+      send(next.report)
+    }
+    const changed = () => {
+      const next = now()
+      if (!active || !next || next.key === said) return
+      said = next.key
+      send(next.report)
+    }
+    // After the commit's other effects, so a page's details go with the first report.
+    // A route that names an agent not resolved yet has no location: nothing
+    // goes until it has one.
+    const changedSoon = () => queueMicrotask(changed)
     const start = () => {
-      if (reporting || document.hidden) return
-      reporting = true
-      // Arriving from another place of this agent: the "here" below says so by
-      // itself, so the "left" that place's cleanup set aside is not sent.
-      // From another agent, that "left" goes out now, ahead of this "here".
-      const left = leaving
-      leaving = null
-      if (left && left.agentSlug !== agentSlug) send(left.agentSlug, { state: 'left', tabId: TAB_ID })
-      here()
-      timer = setInterval(here, PRESENCE_HEARTBEAT_MS)
+      if (active || document.hidden) return
+      active = true
+      changedSoon()
+      timer = setInterval(renew, PRESENCE_HEARTBEAT_MS)
     }
     const stop = (pageIsGoing = false) => {
-      if (!reporting) return
-      reporting = false
+      if (!active) return
+      active = false
       clearInterval(timer)
-      ;(pageIsGoing ? sendNow : send)(agentSlug, { state: 'left', tabId: TAB_ID })
+      if (said === null) return
+      said = null
+      ;(pageIsGoing ? sendNow : send)({ state: 'left', tabId: TAB_ID })
     }
     const onVisibility = () => (document.hidden ? stop() : start())
     const onPageHide = () => stop(true)
+    reportIfChanged.current = changedSoon
+    const unsubscribe = details?.subscribe(changedSoon)
     start()
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('pagehide', onPageHide)
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', onPageHide)
-      if (!reporting) return
-      reporting = false
-      clearInterval(timer)
-      // Not sent yet: the next place's effect runs in this same commit, and
-      // takes this over if it is in the same agent. Otherwise it goes out
-      // right after (a microtask, so still ahead of anything else queued).
-      const mine = { agentSlug }
-      leaving = mine
-      queueMicrotask(() => {
-        if (leaving !== mine) return
-        leaving = null
-        send(agentSlug, { state: 'left', tabId: TAB_ID })
-      })
+      unsubscribe?.()
+      reportIfChanged.current = () => {}
+      stop()
     }
-    // `place` is fully described by `placeKey`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shared, agentSlug, placeKey])
+  }, [isAuthMode, details])
+
+  // A new route goes out at once, not at the next heartbeat. Nothing while
+  // the page is hidden: it says where it is when it shows again.
+  useEffect(() => {
+    reportIfChanged.current()
+  }, [locationKey])
 }
 
 /** Renders nothing: the heartbeat as a leaf, so route changes re-render only it. */
@@ -141,7 +184,7 @@ export function PresenceHeartbeat(): null {
 }
 
 /**
- * Who is in an agent now, and where. Kept current by the feed's
+ * Who is on an agent now, and where. Kept current by the feed's
  * `agent_presence_changed` hint. The slow refetch is for what no hint
  * announces: an entry that ran out (a closed laptop) in an agent nobody else
  * is reporting to.

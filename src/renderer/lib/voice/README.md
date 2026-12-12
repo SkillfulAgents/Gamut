@@ -16,6 +16,8 @@ A **conversation** (`contracts/conversation.ts`) is voice inside an agent sessio
 
 ## Registry entrypoints
 
+The host resolves `voice.routing` into independent dictation, read-aloud and conversation choices. A provider id names one connection. Chained mode uses the selected STT and TTS connections, while a Live call uses its own connection. The renderer reads `capabilities` from `/api/voice/configured` and falls back to the flat fields on older hosts. Those fields also keep older iOS clients from offering a chained call unless both sockets use Deepgram.
+
 There is one entrypoint per capability (`stt`, `tts`, `conversation`, `catalog`) rather than one per provider, so a consumer that only needs dictation or read-aloud never loads the Live session code. Each entrypoint is a `Record` over the provider or engine union checked with `satisfies`, so adding a member to the union without an implementation is a type error. TTS is selected by the connection transport the host reports; the websocket branch is the Deepgram speak protocol today. `catalog.ts` owns the platform option because which vendor backs it is the host's decision.
 
 ## Conversation contract
@@ -40,7 +42,7 @@ The shortcut is Control+M on every platform (`lib/dictation-shortcut.ts` says wh
 
 ## Extending a provider
 
-Implement the relevant contracts in the provider directory, add the provider to each registry record (the compiler lists the ones you missed), add its settings metadata to `catalog.ts`, and keep provider tests beside the implementation. Generic session and UI code should not need new protocol branches.
+List the provider only for the capabilities it implements in `src/shared/lib/voice/provider-types.ts`. The host registry type-checks those contracts. Add the corresponding renderer adapters and settings metadata in `catalog.ts`, and keep protocol tests beside their implementation.
 
 Tests sit beside what they exercise: the shared WebSocket STT lifecycle cases live in `shared/`, run against both vendor adapters; registry tests cover selection only; Live and TTS protocol tests live beside their implementations.
 

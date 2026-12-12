@@ -4,9 +4,24 @@ import { describe, expect, it, vi } from 'vitest'
 const state = vi.hoisted(() => ({ data: {} as Record<string, unknown> }))
 vi.mock('@tanstack/react-query', () => ({ useQuery: () => ({ data: state.data }) }))
 vi.mock('@renderer/context/analytics-context', () => ({ useAnalyticsTracking: () => ({ track: vi.fn() }) }))
-import { useCanUseVoiceMode, useIsTtsConfigured, useVoiceConversationEngine } from './use-voice-input'
+import { useIsVoiceConfigured, useCanUseVoiceMode, useIsTtsConfigured, useVoiceConversationEngine } from './use-voice-input'
 
 describe('conversation capability is independent of standalone read-aloud', () => {
+  it.each([
+    [true, true, 'chained'],
+    [false, false, 'openai-live'],
+    [true, true, null],
+    [false, true, null],
+  ])('uses explicit availability over legacy flags for STT %s TTS %s mode %s', (stt, tts, conversation) => {
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn() } })
+    state.data = { configured: true, supportsTts: false, capabilities: { stt, tts, conversation } }
+    const { result, unmount } = renderHook(() => ({
+      stt: useIsVoiceConfigured(), tts: useIsTtsConfigured(), available: useCanUseVoiceMode(), engine: useVoiceConversationEngine(),
+    }))
+    expect(result.current).toEqual({ stt, tts, available: !!conversation, engine: conversation })
+    unmount()
+  })
+
   it.each([
     ['openai-live', true, false, true],
     ['chained', true, true, true],

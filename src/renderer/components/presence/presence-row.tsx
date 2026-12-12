@@ -19,13 +19,20 @@ import { useAgentPresence } from '@renderer/hooks/use-presence'
 import { useSession } from '@renderer/hooks/use-sessions'
 import { presencePlaceKey, type PresencePlace, type PresentPerson } from '@shared/lib/presence/presence-schema'
 import { cn } from '@shared/lib/utils/cn'
-import type { ApiMessageSender, ApiSessionAgentParticipant, ApiSessionParticipant } from '@shared/lib/types/api'
+import type { ApiMessageSender, ApiSessionAgent, ApiSessionAgentParticipant, ApiSessionParticipant } from '@shared/lib/types/api'
 import {
   buildPresenceRoster, rosterEntryName, rosterRowEntries, rosterSentence,
   type PresenceRoster, type RosterEntry, type RosterGroup,
 } from '@renderer/lib/presence-roster'
 
 const NO_PEOPLE: never[] = []
+
+/**
+ * The places a row of faces stands for: the two kinds people can be in
+ * together. Presence also says when someone is on another page of an agent
+ * (its home, its settings); no row is drawn for those.
+ */
+export type PresenceRowPlace = Extract<PresencePlace, { kind: 'session' | 'dashboard' }>
 
 /** How a face of each group is drawn: here in full color, everyone else as away. */
 const FACE_KIND: Record<RosterGroup, AvatarFaceKind> = { here: 'here', tookPart: 'away', hasAccess: 'away' }
@@ -35,7 +42,7 @@ const FACE_KIND: Record<RosterGroup, AvatarFaceKind> = { here: 'here', tookPart:
  * messages, so it says who they are instead, as the member list does: a
  * person's email, and for an agent (which has none) that it has access.
  */
-const NO_LAST_MESSAGE_LINE: Record<PresencePlace['kind'], (entry: RosterEntry) => string> = {
+const NO_LAST_MESSAGE_LINE: Record<PresenceRowPlace['kind'], (entry: RosterEntry) => string> = {
   session: () => 'Has not written here',
   dashboard: entry => entry.type === 'person' ? entry.person.email : 'Has access to this agent',
 }
@@ -60,7 +67,7 @@ function Group({ title, action, children }: { title: string; action?: ReactNode;
  */
 function EntryRow({ entry, place, testId, onJump }: {
   entry: RosterEntry
-  place: PresencePlace['kind']
+  place: PresenceRowPlace['kind']
   testId: string
   onJump: (messageId: string) => void
 }) {
@@ -111,7 +118,7 @@ function EntryRow({ entry, place, testId, onJump }: {
 
 interface PresenceListProps {
   roster: PresenceRoster
-  place: PresencePlace['kind']
+  place: PresenceRowPlace['kind']
   testId: string
   onJump: (messageId: string) => void
   /** The Invite button, for someone who may share the agent. */
@@ -175,12 +182,18 @@ const keepToTheRow = {
  * the server nothing per row. The members behind "Has access" are read here,
  * from the agent's one cached roster that every row shares.
  */
-export function PresenceRow({ agentSlug, agentName, place, here, wrote, size, onItsOwnPage, testId, className }: {
+export function PresenceRow({ agentSlug, agentName, place, here, agentsHere = NO_PEOPLE, wrote, size, onItsOwnPage, testId, className }: {
   agentSlug: string
   agentName: string
-  place: PresencePlace
+  place: PresenceRowPlace
   /** Who has this place open now, without regard to the viewer (see `onItsOwnPage`). */
   here: readonly ApiMessageSender[]
+  /**
+   * Other agents that are here: those waiting on a session's answer. Only the
+   * single session read carries them, so only the session header passes them;
+   * agent home's rows leave them out rather than read each session.
+   */
+  agentsHere?: readonly ApiSessionAgent[]
   /** Who took part: a session's message authors, and nobody for a dashboard, which has none. */
   wrote: { people: readonly ApiSessionParticipant[]; agents: readonly ApiSessionAgentParticipant[] }
   size: PresenceRowSize
@@ -205,6 +218,7 @@ export function PresenceRow({ agentSlug, agentName, place, here, wrote, size, on
   const roster = buildPresenceRoster({
     selfId: user?.id ?? null,
     here: user && onItsOwnPage ? [{ id: user.id, name: user.name, email: user.email, image: getUserImage(user), avatarColor: personColorOf(user.avatarColor) }, ...here] : here,
+    agentsHere,
     participants: wrote.people,
     agentParticipants: wrote.agents,
     members: members ?? NO_PEOPLE,
@@ -285,8 +299,9 @@ function usePeopleHereAt(agentSlug: string, place: PresencePlace): PresentPerson
 }
 
 /**
- * The session header's row of faces: who is in this session now and who took
- * part in it, people and other agents. It shows only for an agent more than
+ * The session header's row of faces: who is in this session now (people who
+ * have it open, and other agents waiting on its answer) and who took part in
+ * it, people and other agents. It shows only for an agent more than
  * one person can open, so a desktop or unshared agent's header is unchanged.
  * The session's own agent is never in it: its state already shows by the
  * composer.
@@ -311,12 +326,14 @@ function SharedSessionPresenceRow({ agentSlug, agentName, sessionId }: {
 }) {
   // The header already reads the session; this is the same cache entry.
   const { data: session } = useSession(sessionId, agentSlug)
-  const place = useMemo((): PresencePlace => ({ kind: 'session', sessionId }), [sessionId])
+  const place = useMemo((): PresenceRowPlace => ({ kind: 'session', sessionId }), [sessionId])
   const here = usePeopleHereAt(agentSlug, place)
   if (!session) return null
   return (
     <PresenceRow
       agentSlug={agentSlug} agentName={agentName} place={place} here={here} size="md" onItsOwnPage testId="presence-row-session"
+      // Refetched when a wait opens or closes: the feed's `session_updated` for this session.
+      agentsHere={session.agentsHere ?? NO_PEOPLE}
       wrote={{ people: session.participants ?? NO_PEOPLE, agents: session.agentParticipants ?? NO_PEOPLE }}
     />
   )
@@ -343,7 +360,7 @@ function SharedDashboardPresenceRow({ agentSlug, agentName, dashboardSlug }: {
   agentName: string
   dashboardSlug: string
 }) {
-  const place = useMemo((): PresencePlace => ({ kind: 'dashboard', dashboardSlug }), [dashboardSlug])
+  const place = useMemo((): PresenceRowPlace => ({ kind: 'dashboard', dashboardSlug }), [dashboardSlug])
   const here = usePeopleHereAt(agentSlug, place)
   return <PresenceRow agentSlug={agentSlug} agentName={agentName} place={place} here={here} size="md" onItsOwnPage wrote={NOBODY_WROTE} testId="presence-row-dashboard" />
 }
