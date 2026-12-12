@@ -2920,6 +2920,29 @@ describe('useMessageStream', () => {
       ])
     })
 
+    it('updates a known writer’s last message in place, including on a repeated echo', async () => {
+      const { useMessageStream } = await getHookModule()
+      const wrapper = createWrapper()
+      const detail = ['session', 'known-writer', 'agent-1']
+      const before = { id: 'known-writer', participants: [{ id: 'u1', name: 'Sam', lastMessageId: 'older' }, { id: 'u2' }] }
+      const readDetail = vi.fn().mockResolvedValue(before)
+      renderHook(() => {
+        useMessageStream('known-writer', 'agent-1')
+        return useQuery({ queryKey: detail, queryFn: readDetail })
+      }, { wrapper })
+      await vi.waitFor(() => expect(wrapper.queryClient.getQueryData(detail)).toEqual(before))
+      const es = MockEventSource.instances[MockEventSource.instances.length - 1]
+      const event = { type: 'user_message', uuid: 'newer', content: 'Hello', sender: { id: 'u1' } }
+      act(() => es.simulateMessage(event))
+      const patched = wrapper.queryClient.getQueryData(detail)
+      expect(patched).toEqual({ ...before, participants: [
+        { ...before.participants[0], lastMessageId: 'newer', lastWroteAt: expect.stringMatching(/^\d{4}-/) }, before.participants[1],
+      ] })
+      act(() => es.simulateMessage(event))
+      expect(wrapper.queryClient.getQueryData(detail)).toBe(patched)
+      expect(readDetail).toHaveBeenCalledTimes(1)
+    })
+
     it('rereads the session when a teammate writes, so who took part and when is current', async () => {
       const { useMessageStream } = await getHookModule()
       const wrapper = createWrapper()
