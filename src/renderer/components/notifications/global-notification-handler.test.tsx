@@ -161,6 +161,7 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
     render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
     simulateSSEMessage(getLatestEventSource(), { type: 'agent_members_changed', agentSlug: 'shared-agent' })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['agent-presence', 'shared-agent'] })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['agent-members', 'shared-agent'] })
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['my-agent-roles'] })
     invalidate.mockClear()

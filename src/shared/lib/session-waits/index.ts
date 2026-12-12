@@ -85,20 +85,12 @@ export const sessionWaits = {
   },
 
   /** Lookup 2: who waits on this? Each resolver calls it with its own kind and key. */
-  async waitingOn(kind: WaitOn['kind'], key: string): Promise<SessionWait[]> {
-    return waitsOf(await db.select().from(table).where(and(eq(table.kind, kind), eq(table.onKey, key))))
+  async waitingOn(kind: WaitOn['kind'], key: string | readonly string[]): Promise<SessionWait[]> {
+    return waitsOf(await db.select().from(table).where(and(eq(table.kind, kind), typeof key === 'string' ? eq(table.onKey, key) : inList(table.onKey, key))))
   },
 
   async all(): Promise<SessionWait[]> {
     return waitsOf(await db.select().from(table))
-  },
-
-  /** The waits on any session of this agent: one read through the `(kind, on_key)` index, whatever the number of sessions. */
-  async waitingOnSessionsOf(agentSlug: string): Promise<SessionWait[]> {
-    return waitsOf(await db.select().from(table).where(and(
-      eq(table.kind, 'agent-session'),
-      startsWith(table.onKey, onKey({ kind: 'agent-session', agentSlug, sessionId: '' })),
-    )))
   },
 
   /** The waits with a session of this agent at either end. */

@@ -135,15 +135,15 @@ export type SessionAgent = Omit<SessionAgentParticipant, keyof LastWrote>
  *
  * The session read and the session list both answer from this, so a header
  * and an agent home row say the same. Two statements however many sessions:
- * the waits on any of the agent's sessions (few are open at once), then the
+ * the waits on the requested session keys, then the
  * waiting agents' names and faces.
  * Callers authorize the agent first.
  */
 export async function getAgentsWaitingOnSessions(agentSlug: string, sessionIds: readonly string[]): Promise<Map<string, SessionAgent[]>> {
-  const ids = new Set(sessionIds)
-  if (ids.size === 0) return new Map()
-  const waits = (await sessionWaits.waitingOnSessionsOf(agentSlug))
-    .filter(wait => wait.on.agentSlug === agentSlug && ids.has(wait.on.sessionId) && wait.waiter.agentSlug !== agentSlug)
+  if (sessionIds.length === 0) return new Map()
+  const keys = sessionIds.map(sessionId => onKey({ kind: 'agent-session', agentSlug, sessionId }))
+  const waits = (await sessionWaits.waitingOn('agent-session', keys))
+    .filter(wait => wait.waiter.agentSlug !== agentSlug)
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
   const slugsBySession = new Map<string, Set<string>>()
   for (const wait of waits) {

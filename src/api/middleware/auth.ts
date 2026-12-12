@@ -1,5 +1,6 @@
 import type { Context, Next, MiddlewareHandler } from 'hono'
-import { and, eq, inArray } from 'drizzle-orm'
+import { inList } from '@shared/lib/db/bound-parameters'
+import { and, eq } from 'drizzle-orm'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { SESSION_CHALLENGE } from '@shared/lib/auth/session-challenge'
 import { runWithOptionalUser, runWithRequestUser } from '@shared/lib/platform-attribution'
@@ -253,7 +254,7 @@ export async function getReadableAgentIds(c: Context, agentIds: readonly string[
   if (isAdmin(user)) return new Set(agentIds)
   if (!agentIds.length) return new Set()
   const rows = await db.select({ agentSlug: agentAcl.agentSlug, role: agentAcl.role }).from(agentAcl)
-    .where(and(eq(agentAcl.userId, user.id), inArray(agentAcl.agentSlug, [...agentIds]))).all()
+    .where(and(eq(agentAcl.userId, user.id), inList(agentAcl.agentSlug, agentIds))).all()
   return new Set(rows.filter(row => hasMinRole(row.role, 'viewer')).map(row => row.agentSlug))
 }
 

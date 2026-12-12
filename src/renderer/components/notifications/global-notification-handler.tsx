@@ -337,6 +337,7 @@ export function GlobalNotificationHandler() {
                 query.queryKey.includes(change.agentSlug) || (!!activeSlug && activeId === change.agentSlug && query.queryKey.includes(activeSlug)) }
               void queryClient.cancelQueries(revokedQueries).then(() => queryClient.removeQueries(revokedQueries))
             } else {
+              queryClient.invalidateQueries({ queryKey: agentPresenceQueryKey(change.agentSlug) })
               queryClient.invalidateQueries({ queryKey: ['agent-members', change.agentSlug] })
               queryClient.invalidateQueries({ queryKey: ['agent-invite-candidates', change.agentSlug] })
               queryClient.invalidateQueries({ queryKey: ['inbound-x-agent', change.agentSlug] })

@@ -117,6 +117,7 @@ export function presenceDetailsKey(details: PresenceDetails | undefined): string
   return JSON.stringify(Object.keys(details).sort().map(key => [key, details[key]]))
 }
 
+const sequenceSchema = z.number().int().nonnegative().optional()
 const tabIdSchema = z.string().min(8).max(64)
 
 /**
@@ -125,13 +126,14 @@ const tabIdSchema = z.string().min(8).max(64)
  * tab is in one place at a time.
  */
 export const presenceReportSchema = z.discriminatedUnion('state', [
-  z.object({ state: z.literal('here'), tabId: tabIdSchema, location: presenceLocationSchema, details: presenceDetailsSchema.optional() }),
-  z.object({ state: z.literal('left'), tabId: tabIdSchema }),
+  z.object({ state: z.literal('here'), tabId: tabIdSchema, sequence: sequenceSchema, location: presenceLocationSchema, details: presenceDetailsSchema.optional() }),
+  z.object({ state: z.literal('left'), tabId: tabIdSchema, sequence: sequenceSchema }),
 ])
 export type PresenceReport = z.infer<typeof presenceReportSchema>
 
 const presenceTabSchema = z.object({
   tabId: z.string().min(1),
+  sequence: sequenceSchema,
   location: presenceLocationSchema,
   details: presenceDetailsSchema.optional(),
   /** Epoch ms the tab came to this location, kept through renewals: readers list people in the order they arrived. */
@@ -142,7 +144,11 @@ const presenceTabSchema = z.object({
 export type PresenceTab = z.infer<typeof presenceTabSchema>
 
 /** One person's record in AppState: every visible tab of theirs, wherever it is. */
-export const presenceUserRecordSchema = z.object({ tabs: z.array(presenceTabSchema).max(PRESENCE_TABS_PER_PERSON_MAX) })
+export const presenceUserRecordSchema = z.object({
+  tabs: z.array(presenceTabSchema).max(PRESENCE_TABS_PER_PERSON_MAX),
+  // Retain leave order for one TTL so a delayed arrival cannot recreate the tab.
+  departures: z.array(z.object({ tabId: tabIdSchema, sequence: z.number().int(), expiresAt: z.number() })).optional(),
+})
 export type PresenceUserRecord = z.infer<typeof presenceUserRecordSchema>
 
 /** A person who is on an agent, with what a face needs, the place they are in and what that tab added. */

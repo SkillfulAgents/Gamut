@@ -178,24 +178,18 @@ describe('usePresenceHeartbeat', () => {
     answer(new Response('{}'))
   })
 
-  it('sends one report at a time, in order, so a "left" cannot overtake the "here" after it', async () => {
-    const answers: ((response: Response) => void)[] = []
-    apiFetch.mockImplementation(() => new Promise<Response>(resolve => { answers.push(resolve) }))
-    // Arrive, then hide and show again before the server has answered anything.
+  it('sends a keepalive leave on hide and numbers the return after it', async () => {
     render(<PresenceHeartbeat />)
     await sent()
     setHidden(true)
+    window.dispatchEvent(new Event('pagehide'))
     setHidden(false)
     await sent()
-    expect(reports()).toEqual(['here revenue/s1'])
-    answers[0]!(new Response('{}'))
-    await sent()
-    expect(reports()).toEqual(['here revenue/s1', 'left'])
-    answers[1]!(new Response('{}'))
-    await sent()
     expect(reports()).toEqual(['here revenue/s1', 'left', 'here revenue/s1'])
-    answers[2]!(new Response('{}'))
-    apiFetch.mockImplementation(async () => new Response('{"ok":true}'))
+    expect(apiFetch.mock.calls[1]![1]).toMatchObject({ keepalive: true })
+    const sequences = apiFetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).sequence)
+    expect(sequences[1]).toBeGreaterThan(sequences[0])
+    expect(sequences[2]).toBeGreaterThan(sequences[1])
   })
 
   it('leaves on unmount', async () => {

@@ -191,11 +191,7 @@ export function PresenceRow({ agentSlug, agentName, place, here, agentsHere = NO
   place: PresenceRowPlace
   /** Who has this place open now, without regard to the viewer (see `onItsOwnPage`). */
   here: readonly ApiMessageSender[]
-  /**
-   * Other agents that are here: those waiting on a session's answer. Only the
-   * single session read carries them, so only the session header passes them;
-   * agent home's rows leave them out rather than read each session.
-   */
+  /** Agents waiting on the session, supplied by the detail or session list read. */
   agentsHere?: readonly ApiSessionAgent[]
   /** Who took part: a session's message authors, and nobody for a dashboard, which has none. */
   wrote: { people: readonly ApiSessionParticipant[]; agents: readonly ApiSessionAgentParticipant[] }
@@ -272,6 +268,7 @@ export function PresenceRow({ agentSlug, agentName, place, here, agentsHere = NO
         testIds={{ trigger: testId, count: `${testId}-count`, list: `${testId}-list` }}
         trigger={(
           <UserAvatarStack
+            peopleFirst
             users={row.flatMap(entry => entry.type === 'person' ? [entry.person] : [])}
             agents={row.flatMap(entry => entry.type === 'agent' ? [entry.agent] : [])}
             maxFaces={sized.maxFaces}
