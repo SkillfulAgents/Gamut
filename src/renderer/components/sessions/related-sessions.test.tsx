@@ -105,10 +105,10 @@ describe('RelatedSessions', () => {
   it('draws the agents waiting on a session as here, after the people, as its header does', async () => {
     const scout = { slug: 'scout', name: 'Scout', avatar: { color: 'tonal-red', shape: 'circle' } } as const
     const waitedOn: SessionItem[] = [{ ...shared[0]!, agentsHere: [triage, scout] }, { ...shared[1]!, agentsHere: [scout] }]
-    render(<RelatedSessions sessions={waitedOn} formatDate={formatDate} agentSlug="agent-a" presence={presence([['a', [bob]]])} />)
+    render(<RelatedSessions sessions={waitedOn} formatDate={formatDate} agentSlug="agent-a" presence={presence([['a', [bob, cy]]])} />)
     // Triage wrote and waits: drawn once, as here, after the people.
-    expect(drawn('a')).toEqual([['Bob Roy', false], ['triage', false], ['scout', false], ['Ann Lee', true]])
-    expect(screen.getByTestId('presence-row-session-a')).toHaveAccessibleName('Here now: Bob Roy, Support Triage, Scout. Took part: Ann Lee. Show everyone')
+    expect(drawn('a')).toEqual([['Bob Roy', false], ['Cy Park', false], ['triage', false]])
+    expect(screen.getByTestId('presence-row-session-a')).toHaveAccessibleName('Here now: Bob Roy, Cy Park, Support Triage and 1 more. Took part: Ann Lee. Show everyone')
     // A session only an agent waits on still shows the row.
     expect(drawn('b')).toEqual([['scout', false]])
     await userEvent.click(screen.getByTestId('presence-row-session-a'))
