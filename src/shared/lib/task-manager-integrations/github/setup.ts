@@ -5,12 +5,13 @@ import { listAgentIntegrations } from '../../services/agent-integration-service'
 import { logAuditEvent } from '../../services/audit-log-service'
 import { githubAuthorizationInputSchema, githubConfigSchema, githubSetupInputSchema, parseGitHubConfig, type GitHubConfig } from './config-schema'
 import { githubAccountSchema, githubInstallationSchema, githubInstallCallbackSchema, githubManifestResultSchema } from './api-schema'
-import { githubAppJwt, githubRequest } from './client'
-import { deleteUnchangedGitHubIntegration, readGitHubIntegration, updateGitHubConfig } from './store'
+import { GitHubApiError, githubAppJwt, githubRequest } from './client'
+import { deleteUnchangedGitHubIntegration, readGitHubIntegration, updateGitHubConfig, updateUnpausedGitHubConfig } from './store'
 
 const hash = (state: string) => createHash('sha256').update(state).digest('hex')
 const EXPIRES_MS = 15 * 60 * 1000
 const expired = () => new IntegrationSetupError('This setup link expired or was already used. Start again in Gamut.')
+const UNFINISHED = 'GitHub setup could not finish. Start again to retry app installation.'
 
 async function attempt(state: string) {
   const id = state.split('.')[0]
@@ -26,6 +27,22 @@ function isAttempt(record: { config: string }) {
 }
 function installationUrl(app: NonNullable<GitHubConfig['app']>, state: string) {
   return `https://github.com/apps/${encodeURIComponent(app.slug)}/installations/new?state=${encodeURIComponent(state)}`
+}
+/** The installation, read as this app, is on the app's owning account with write access. The relay then checks GitHub's signature. */
+async function verifyInstallation(app: NonNullable<GitHubConfig['app']>, relay: NonNullable<GitHubConfig['relay']>, installation: z.infer<typeof githubInstallationSchema>) {
+  if (String(installation.app_id) !== app.id || installation.account.login.toLowerCase() !== app.owner.toLowerCase()) throw new IntegrationSetupError('Choose the account that owns this GitHub App')
+  if (installation.suspended_at) throw new IntegrationSetupError('Unsuspend this GitHub App installation before reconnecting')
+  for (const permission of ['contents', 'issues', 'pull_requests']) {
+    if (installation.permissions[permission] !== 'write') throw new IntegrationSetupError('Approve Contents, Issues and Pull requests write permissions in GitHub')
+  }
+  const bot = await githubRequest(`/users/${encodeURIComponent(`${app.slug}[bot]`)}`, githubAccountSchema)
+  if (bot.type !== 'Bot') throw new IntegrationSetupError('GitHub did not return the app bot identity')
+  // Provider registration must not initialize the relay and its runtime dependencies.
+  const { getWebhookRelay } = await import('../../webhook-relay')
+  await getWebhookRelay().updateEndpoint(relay.scope, relay.endpointId, { verification: {
+    algorithm: 'hmac-sha256', encoding: 'hex', header: 'x-hub-signature-256', prefix: 'sha256=', template: '{body}', secret: app.webhookSecret,
+  } })
+  return { id: installation.id, account: installation.account.login, botId: bot.id }
 }
 
 export const githubSetup: IntegrationProviderSetup = {
@@ -127,28 +144,40 @@ Do it yourself instead when the user asks you to, or your browser is already log
         })
         return { redirectUrl: installationUrl(config.app, state) }
       }
-      if (String(installation.app_id) !== config.app.id || installation.account.login.toLowerCase() !== config.app.owner.toLowerCase()) throw new IntegrationSetupError('Choose the account that owns this GitHub App')
-      if (installation.suspended_at) throw new IntegrationSetupError('Unsuspend this GitHub App installation before reconnecting')
-      for (const permission of ['contents', 'issues', 'pull_requests']) {
-        if (installation.permissions[permission] !== 'write') throw new IntegrationSetupError('Approve Contents, Issues and Pull requests write permissions in GitHub')
-      }
-      const bot = await githubRequest(`/users/${encodeURIComponent(`${config.app.slug}[bot]`)}`, githubAccountSchema)
-      if (bot.type !== 'Bot') throw new IntegrationSetupError('GitHub did not return the app bot identity')
-      // Provider registration must not initialize the relay and its runtime dependencies.
-      const { getWebhookRelay } = await import('../../webhook-relay')
-      await getWebhookRelay().updateEndpoint(config.relay.scope, config.relay.endpointId, { verification: {
-        algorithm: 'hmac-sha256', encoding: 'hex', header: 'x-hub-signature-256', prefix: 'sha256=', template: '{body}', secret: config.app.webhookSecret,
-      } })
+      const verified = await verifyInstallation(config.app, config.relay, installation)
       await updateGitHubConfig(row.id, latest => {
         if (latest.authorizationVersion !== config.authorizationVersion || latest.pending?.stateHash !== hash(state)) throw expired()
-        return { ...latest, installation: { id: installation.id, account: installation.account.login, botId: bot.id }, connectedAt: latest.connectedAt ?? Date.now(), pending: undefined, authorizationError: undefined, installationRequested: undefined, mcp: undefined }
+        return { ...latest, installation: verified, connectedAt: latest.connectedAt ?? Date.now(), pending: undefined, authorizationError: undefined, installationRequested: undefined, mcp: undefined }
       })
       // The shared callback resumes the integration and refreshes its MCP projection.
       return { integrationId: row.id }
     } catch (failure) {
       await updateGitHubConfig(row.id, latest => latest.authorizationVersion === config.authorizationVersion && latest.pending?.stateHash === hash(state)
-        ? { ...latest, pending: undefined, installationRequested: undefined, authorizationError: 'GitHub setup could not finish. Start again to retry app installation.' } : latest)
+        ? { ...latest, pending: undefined, authorizationError: UNFINISHED } : latest)
       throw failure
     }
+  },
+  async finish(row) {
+    let config
+    try { config = parseGitHubConfig(row.config) } catch { return 'waiting' }
+    if (!config.installationRequested || config.installation || !config.app || !config.relay || row.status === 'paused') return 'waiting'
+    let found
+    try {
+      [found] = await githubRequest('/app/installations', z.array(githubInstallationSchema), githubAppJwt(config.app))
+    } catch (failure) {
+      // The app was deleted or its key no longer works: nothing can approve it, so the wait ends as a failed callback does.
+      if (!(failure instanceof GitHubApiError) || ![401, 404].includes(failure.status)) throw failure
+      await updateUnpausedGitHubConfig(row.id, row.config, { ...config, installationRequested: undefined, authorizationError: UNFINISHED })
+      return 'waiting'
+    }
+    if (!found) return 'waiting'
+    let installation
+    try { installation = await verifyInstallation(config.app, config.relay, found) } catch (failure) {
+      // An owner may still fix the install's account or permissions.
+      if (failure instanceof IntegrationSetupError) return 'waiting'
+      throw failure
+    }
+    return await updateUnpausedGitHubConfig(row.id, row.config, { ...config, installation, connectedAt: config.connectedAt ?? Date.now(),
+      pending: undefined, authorizationError: undefined, installationRequested: undefined, mcp: undefined }) ? 'finished' : 'waiting'
   },
 }

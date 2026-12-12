@@ -37,10 +37,10 @@ it('hands the redirected address to the host and passes on a further step', asyn
   expect(result.content[0].text).toContain('https://github.com/apps/helper/installations/new?state=s1')
 })
 
-it('tells the agent to wait for an owner, then authorize again', async () => {
+it('tells the agent Gamut connects once an owner approves', async () => {
   host(200, { status: 'waiting' })
   const result = await (authorizeAgentIntegrationTool as unknown as Callable).execute({ integration_id: 'gh-1', redirect_url: 'http://x/api/agent-integrations/providers/github/callback?state=s1&setup_action=request' })
-  expect(result.content[0].text).toContain('call authorize_agent_integration again')
+  expect(result.content[0].text).toContain('Gamut connects it on its own')
 })
 
 it('reports the integration status once the callback completes', async () => {
