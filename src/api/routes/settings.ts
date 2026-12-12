@@ -372,6 +372,7 @@ async function buildSettingsResponse(
       deepgram: getVoiceProvider('deepgram').apiKeyStatusFrom(appSettings),
       openai: getVoiceProvider('openai').apiKeyStatusFrom(appSettings),
       exa: getWebProvider('exa').apiKeyStatusFrom(appSettings),
+      context: getWebProvider('context').apiKeyStatusFrom(appSettings),
       youcom: getWebProvider('youcom').apiKeyStatusFrom(appSettings),
       tavily: getWebProvider('tavily').apiKeyStatusFrom(appSettings),
       firecrawl: getWebProvider('firecrawl').apiKeyStatusFrom(appSettings),

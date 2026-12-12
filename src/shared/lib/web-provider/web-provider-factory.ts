@@ -1,5 +1,6 @@
 import { getSettings, type AppSettings } from '../config/settings'
 import type { BaseWebProvider } from './base-web-provider'
+import { ContextWebProvider } from './context-web-provider'
 import { ExaWebProvider } from './exa-web-provider'
 import { FirecrawlWebProvider } from './firecrawl-web-provider'
 import { ParallelWebProvider } from './parallel-web-provider'
@@ -15,6 +16,7 @@ const WEB_PROVIDERS: Record<WebVendorId, BaseWebProvider> = {
   exa: new ExaWebProvider(),
   parallel: new ParallelWebProvider(),
   platform: new PlatformWebProvider(),
+  context: new ContextWebProvider(),
   youcom: new YouComWebProvider(),
   tavily: new TavilyWebProvider(),
   firecrawl: new FirecrawlWebProvider(),

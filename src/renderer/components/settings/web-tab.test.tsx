@@ -307,4 +307,16 @@ describe('WebTab', () => {
     expect(screen.getByTestId('api-key-input')).toBeInTheDocument()
     expect(screen.getByTestId('api-key-input')).toHaveAttribute('data-layout', 'stacked')
   })
+
+  it('offers Context neutrally with a required key and leaves page reading Native', async () => {
+    setup({ webProvider: 'context', webProviderIsDefault: false, connected: false })
+    const user = userEvent.setup()
+    render(<WebTab />)
+    const card = screen.getByTestId('web-provider-card-context')
+    expect(card).toBeInTheDocument()
+    expect(screen.getByText(/Context.dev API Key/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Read pages with')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: /Context.dev/ }))
+    expect(mutateMock).toHaveBeenCalledWith({ webProvider: 'context' })
+  })
 })
