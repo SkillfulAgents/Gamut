@@ -22,7 +22,9 @@ import { useSaveVoiceConnection, useVoiceConnections } from '@renderer/hooks/use
 import type { VoiceProvider } from '@shared/lib/config/settings'
 import type { VoiceConnectionView } from '@shared/lib/voice/connection-types'
 import { STT_PROVIDERS, TTS_PROVIDERS, LIVE_PROVIDERS } from '@shared/lib/voice/provider-types'
-import { supportsLegacyChainedCall, voiceRouting, type VoiceRouting } from '@shared/lib/voice/routing'
+import { voiceRouting, type VoiceRouting } from '@shared/lib/voice/routing'
+// The one place settings mention the shipped iOS app's limits; it goes with the compat layer.
+import { supportsMobileChainedCall } from '@shared/lib/voice/mobile-compat'
 import { TTS_SPEEDS, resolveHoldSound, resolveTtsSpeed, resolveUserMusic, type TtsVoiceInfo } from '@shared/lib/voice/tts-preferences'
 import { userMusicSupported } from '@renderer/hooks/use-user-music'
 import { MicrophoneSettings } from './microphone-settings'
@@ -306,12 +308,11 @@ function unavailableByRole(connections: readonly VoiceConnectionView[]): Record<
   return { stt: reasons('stt'), tts: reasons('tts'), conversation: reasons('conversation') }
 }
 
-function ProviderRow({ role, routing, unavailable, disabled, legacy }: {
+function ProviderRow({ role, routing, unavailable, disabled }: {
   role: keyof VoiceRouting
   routing: VoiceRouting
   unavailable: UnavailableReasons
   disabled: boolean
-  legacy: boolean
 }) {
   const update = useUpdateSettings()
   const { label, providers, help } = routes[role]
@@ -320,24 +321,19 @@ function ProviderRow({ role, routing, unavailable, disabled, legacy }: {
   const selected = options.find(p => p.value === value)
   const id = `${role}-provider`
   const chained = value === 'chained'
-  let status: ReactNode = legacy ? selected?.note : undefined
+  let status: ReactNode
   if (value && unavailable[value]) {
     status = unavailable[value]
-  } else if (chained && !supportsLegacyChainedCall(routing)) {
+  } else if (chained && !supportsMobileChainedCall(routing)) {
     status = 'Chained calls on iOS require Deepgram for both speech providers.'
   } else if (role === 'stt' && selected?.docsUrl) {
-    status = (
-      <>
-        {legacy && selected.note}{' '}
-        <a href={selected.docsUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">Supported languages ↗</a>
-      </>
-    )
+    status = <a href={selected.docsUrl} target="_blank" rel="noopener noreferrer" className="hover:underline">Supported languages ↗</a>
   }
   return (
     <SettingRow
-      name={legacy ? 'Provider' : label}
+      name={label}
       htmlFor={id}
-      help={legacy ? undefined : help}
+      help={help}
       status={status}
       right={
         <Select
@@ -348,25 +344,21 @@ function ProviderRow({ role, routing, unavailable, disabled, legacy }: {
             const provider = options.find(p => p.value === choice)?.value
             const next = role === 'conversation' && choice === 'chained' ? 'chained' : provider
             if (choice !== 'off' && (!next || unavailable[next])) return
-            if (legacy) {
-              if (provider) update.mutate({ voice: { sttProvider: provider } }, { onSuccess: () => readAloud.resetConnection() })
-              return
-            }
             const voice = { routing: { [role]: next ?? null } }
             if (role === 'tts') update.mutate({ voice }, { onSuccess: () => readAloud.resetConnection() })
             else update.mutate({ voice })
           }}
         >
           <SelectTrigger id={id}>
-            <SelectValue>{chained ? 'Chained' : selected?.label ?? (legacy ? 'Select a provider' : 'Off')}</SelectValue>
+            <SelectValue>{chained ? 'Chained' : selected?.label ?? 'Off'}</SelectValue>
           </SelectTrigger>
           <SelectContent>
-            {!legacy && <SelectItem value="off">Off</SelectItem>}
+            <SelectItem value="off">Off</SelectItem>
             {options.map(p => (
               <SelectItem key={p.value} value={p.value} disabled={!!unavailable[p.value]}>
                 {p.label}
                 <span className="text-muted-foreground ml-2">
-                  {unavailable[p.value] ?? (legacy ? [p.models.stt, p.models.conversation].filter(Boolean).join(' · ') : p.models[role])}
+                  {unavailable[p.value] ?? p.models[role]}
                 </span>
               </SelectItem>
             ))}
@@ -394,7 +386,6 @@ export function VoiceTab() {
   const conversationEngine = useVoiceConversationEngine()
   const conversationNotice = getConversationNotice(conversationEngine)
   const routing = voiceRouting(settings?.voice)
-  const legacy = !settings?.voice?.routing
   // What each connection can take now is the host's answer; chained composes the two speech choices.
   const unavailableFor = unavailableByRole(connectionsData?.connections ?? [])
   if (!routing.stt || !routing.tts) unavailableFor.conversation.chained = 'Choose both speech providers to use this mode.'
@@ -405,11 +396,11 @@ export function VoiceTab() {
       <MicrophoneSettings />
 
       {showAdminFeatures && (
-        <SettingsSection title={legacy ? 'Voice provider' : 'Providers'}>
+        <SettingsSection title="Providers">
           <SettingsCard>
-            {(['stt', 'tts', 'conversation'] as const).map(role => (!legacy || role === 'stt') && (
+            {(['stt', 'tts', 'conversation'] as const).map(role => (
               // Until the host says what each connection can take, nothing is offered as ready.
-              <ProviderRow key={role} role={role} routing={routing} unavailable={unavailableFor[role]} disabled={isLoading || !connectionsData} legacy={legacy} />
+              <ProviderRow key={role} role={role} routing={routing} unavailable={unavailableFor[role]} disabled={isLoading || !connectionsData} />
             ))}
           </SettingsCard>
         </SettingsSection>

@@ -109,9 +109,9 @@ describe('voice connections', () => {
     expect((await getSettings()).voice?.connections).toEqual({ deepgram: { ttsVoice: 'aura-2-luna-en' }, openai: { ttsVoice: 'cedar' } })
   })
 
-  it('a default voice saved on a deployment set up before routing is not undone by the next routing edit', async () => {
+  it('a routing edit keeps each connection\'s default voice', async () => {
     vi.stubEnv('DEEPGRAM_API_KEY', 'dg-env')
-    await mutateSettings((settings) => { settings.voice = { sttProvider: 'deepgram', ttsVoice: 'aura-2-zeus-en' } })
+    await mutateSettings((settings) => { settings.voice = { routing: { stt: 'deepgram', tts: 'deepgram', conversation: 'chained' } } })
     expect((await save('deepgram', { ttsVoice: 'aura-2-luna-en' })).status).toBe(200)
 
     const routed = await app.request('/api/settings', {

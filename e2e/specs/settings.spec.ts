@@ -18,7 +18,6 @@ interface GlobalSettingsSnapshot {
   customEnvVars: Record<string, string>
   shareAnalytics: boolean
   voice?: {
-    sttProvider?: VoiceProvider
     routing?: { stt: VoiceProvider | null; tts: VoiceProvider | null; conversation: VoiceProvider | 'chained' | null }
   }
 }
@@ -325,8 +324,10 @@ test.describe('Settings persistence', () => {
     }
   })
 
+  const OPENAI_VOICE = { stt: 'openai', tts: 'openai', conversation: 'openai' } as const
+
   test('Voice tab: the three provider selections persist independently', async ({ page, request }) => {
-    await saveSettings(request, { voice: { sttProvider: 'openai' }, apiKeys: { openaiApiKey: 'sk-e2e-voice' } })
+    await saveSettings(request, { voice: { routing: OPENAI_VOICE }, apiKeys: { openaiApiKey: 'sk-e2e-voice' } })
     // The connection save tries a key with the vendor on the host, which the
     // browser cannot mock: stand in for an accepted save by storing the key as
     // it would (voice-connections.test.ts covers the save itself).
@@ -371,7 +372,6 @@ test.describe('Settings persistence', () => {
       await expect(deepgram).toContainText('API key saved')
 
       const persisted = await settings(request)
-      expect(persisted.voice?.sttProvider).toBe('deepgram')
       expect(persisted.voice?.routing).toEqual({ stt: 'deepgram', tts: 'openai', conversation: 'chained' })
       await expect(page.locator('#conversation-provider')).toContainText('Chained')
       await expect(page.locator('#tts-provider')).toContainText('OpenAI')
@@ -381,7 +381,7 @@ test.describe('Settings persistence', () => {
       expect((await settings(request)).voice?.routing).toEqual({ stt: 'deepgram', tts: null, conversation: 'chained' })
       await expect(page.getByText('Choose both speech providers to use this mode.')).toBeVisible()
     } finally {
-      await saveSettings(request, { voice: { sttProvider: 'openai' }, apiKeys: { openaiApiKey: '', deepgramApiKey: '' } })
+      await saveSettings(request, { voice: { routing: OPENAI_VOICE }, apiKeys: { openaiApiKey: '', deepgramApiKey: '' } })
     }
   })
 

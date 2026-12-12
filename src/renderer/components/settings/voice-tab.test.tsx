@@ -24,6 +24,11 @@ const VOICES = [
   { id: 'aura-2-luna-en', label: 'Luna', description: 'Friendly' },
   { id: 'aura-2-zeus-en', label: 'Zeus', description: 'Deep' },
 ]
+/** One provider for every role; a call is its own Live, Deepgram's chained. */
+function oneProvider(provider: string | undefined): VoiceRouting {
+  const p = provider as 'deepgram' | 'openai' | 'platform' | undefined
+  return p ? { stt: p, tts: p, conversation: p === 'deepgram' ? 'chained' : p } : { stt: null, tts: null, conversation: null }
+}
 const updateSettings = vi.fn()
 const updateUserSettings = vi.fn()
 const saveConnection = vi.fn()
@@ -51,7 +56,8 @@ vi.mock('@renderer/hooks/use-settings', () => ({
     if (options?.enabled === false) return { data: undefined, isLoading: false }
     return {
       data: {
-        voice: { routing: state.routing, sttProvider: state.sttProvider, ttsVoice: state.defaultVoice },
+        // Unless a test routes each role, every role is on the one provider it names.
+        voice: { routing: state.routing ?? oneProvider(state.sttProvider) },
       },
       isLoading: false,
     }
@@ -172,11 +178,12 @@ describe('VoiceTab', () => {
     expect(updateSettings).toHaveBeenCalledWith({ voice: { routing: { conversation: 'chained' } } })
   })
 
-  it('still sends the single selection to older hosts', () => {
+  it('always offers the three role selectors, never the single provider of before', () => {
+    state.routing = { stt: null, tts: null, conversation: null }
     renderWithProviders(<VoiceTab />)
-    fireEvent.click(screen.getByLabelText('Provider'))
-    fireEvent.click(screen.getByRole('option', { name: /OpenAI/ }))
-    expect(updateSettings).toHaveBeenCalledWith({ voice: { sttProvider: 'openai' } }, expect.anything())
+    expect(screen.getByText('Providers')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Provider')).toBeNull()
+    for (const role of ['Speech-to-text', 'Text-to-speech', 'Voice mode']) expect(screen.getByLabelText(role)).toHaveTextContent('Off')
   })
 
   it('drops cached speech credentials when the TTS connection changes', () => {
@@ -197,7 +204,7 @@ describe('VoiceTab', () => {
     expect(screen.getByTestId('personal-voice-section')).toBeInTheDocument()
     expect(screen.getByText('Your voice')).toBeInTheDocument()
     expect(screen.getByLabelText('Speed')).toBeInTheDocument()
-    expect(screen.queryByLabelText('Provider')).toBeNull()
+    expect(screen.queryByLabelText('Speech-to-text')).toBeNull()
     expect(screen.queryByText('Connections')).toBeNull()
     expect(screen.queryByTestId('default-voice-setting')).toBeNull()
     expect(screen.queryByText('Test')).toBeNull()
@@ -220,7 +227,7 @@ describe('VoiceTab', () => {
     state.isAdmin = true
     renderWithProviders(<VoiceTab />)
     expect(screen.getByTestId('personal-voice-section')).toBeInTheDocument()
-    expect(screen.getByLabelText('Provider')).toBeInTheDocument()
+    expect(screen.getByLabelText('Speech-to-text')).toBeInTheDocument()
     // The default voice is the reading connection's own setting, saved on it.
     expect(within(toggleConnection('openai')).queryByTestId('default-voice-setting')).toBeNull()
     const deepgram = toggleConnection('deepgram')
@@ -237,7 +244,7 @@ describe('VoiceTab', () => {
   it('a local install has one person, so there is no separate default voice', () => {
     renderWithProviders(<VoiceTab />)
     expect(screen.getByText('Playback')).toBeInTheDocument()
-    expect(screen.getByLabelText('Provider')).toBeInTheDocument()
+    expect(screen.getByLabelText('Speech-to-text')).toBeInTheDocument()
     toggleConnection('deepgram')
     expect(screen.queryByTestId('default-voice-setting')).toBeNull()
   })
@@ -272,15 +279,18 @@ describe('VoiceTab', () => {
     state.sttProvider = 'platform'
     state.platformConnected = true
     renderWithProviders(<VoiceTab />)
-    fireEvent.click(screen.getByLabelText('Provider'))
+    fireEvent.click(screen.getByLabelText('Speech-to-text'))
     expect(screen.getByRole('option', { name: /Platform/ })).toHaveTextContent('GPT-4o Mini Transcribe')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    fireEvent.click(screen.getByLabelText('Voice mode'))
     expect(screen.getByRole('option', { name: /Platform/ })).toHaveTextContent('GPT-Live')
-    expect(screen.getByText(/Uses OpenAI voice via your platform connection/)).toBeInTheDocument()
-    expect(screen.getByText(/No API key required/)).toBeInTheDocument()
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(connection('platform')).toHaveTextContent('Connected')
-    // Platform signs in under Account: its section has no key field.
-    expect(within(toggleConnection('platform')).queryByLabelText('API key')).toBeNull()
+    // Platform signs in under Account: its section explains itself, with no key field.
+    const platform = toggleConnection('platform')
+    expect(within(platform).getByText(/Uses OpenAI voice via your platform connection/)).toBeInTheDocument()
+    expect(within(platform).getByText(/No API key required/)).toBeInTheDocument()
+    expect(within(platform).queryByLabelText('API key')).toBeNull()
   })
 
   it('saves a key on its connection, which checks it, and says why one is refused', async () => {

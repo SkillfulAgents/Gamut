@@ -459,17 +459,6 @@ settings.put(
             getLlmProvider(provider).getDefaultModels(before.modelCatalog),
         })
 
-        // A default read-aloud voice must be one the (possibly just-picked)
-        // provider offers; the patch schema only knows it is a string.
-        const ttsVoice = body.voice?.ttsVoice
-        if (ttsVoice !== undefined) {
-          const providerId = voiceRouting(after.voice).tts
-          if (!providerId || !getVoiceProvider(providerId).hasTtsVoice(ttsVoice)) {
-            problem = { status: 400, message: 'Unknown text-to-speech voice for the selected voice provider' }
-            return false
-          }
-        }
-
         problem = validateSettingsTransition({
           before,
           after,

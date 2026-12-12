@@ -443,7 +443,9 @@ describe('settings route', () => {
       ['apiKeys', { apiKeys: { anthropicApiKey: 123 } }],
       ['agentLimits', { agentLimits: { maxTurns: 'many' } }],
       ['auth', { auth: { signupMode: 'sometimes' } }],
-      ['voice', { voice: { sttProvider: 'unknown' } }],
+      ['voice', { voice: { routing: { stt: 'unknown' } } }],
+      // The single-provider write from before routing.
+      ['voice', { voice: { sttProvider: 'deepgram' } }],
       ['analyticsTargets', { analyticsTargets: [{ type: 'amplitude', config: {}, enabled: 'yes' }] }],
       ['computerUse', { computerUse: { agentPermissions: { agent: { grants: [{ level: 'root', grantType: 'always' }] } } } }],
     ])('rejects a malformed %s patch', async (_name, request) => {
@@ -1278,43 +1280,26 @@ describe('settings route', () => {
       expect(saved.auth.signupMode).toBe('closed')
     })
 
-    it('merges voice settings with existing', async () => {
+    it('merges a routing edit with the routing stored, keeping each connection\'s settings', async () => {
       mockGetSettings.mockReturnValue({
         ...defaultSettings(),
-        voice: { sttProvider: 'deepgram' },
+        voice: { routing: { stt: 'deepgram', tts: 'deepgram', conversation: 'chained' }, connections: { deepgram: { ttsVoice: 'luna' } } },
       })
 
-      const res = await putSettings({
-        voice: { sttProvider: 'openai' },
-      })
+      const res = await putSettings({ voice: { routing: { tts: 'openai' } } })
 
       expect(res.status).toBe(200)
       const saved = mockUpdateSettings.mock.calls[0][0]
-      expect(saved.voice.routing).toEqual({ stt: 'openai', tts: 'openai', conversation: 'openai' })
-      expect((await res.json()).voice.sttProvider).toBe('openai')
-    })
-
-    it('validates the workspace voice against the resulting TTS connection, including in the same write', async () => {
-      mockGetSettings.mockReturnValue({ ...defaultSettings(), voice: { sttProvider: 'deepgram', ttsVoice: 'luna' } })
-      const routing = { tts: 'openai' }
-      expect((await putSettings({ voice: { routing, ttsVoice: 'luna' } })).status).toBe(400)
+      expect(saved.voice).toEqual({ routing: { stt: 'deepgram', tts: 'openai', conversation: 'chained' }, connections: { deepgram: { ttsVoice: 'luna' } } })
+      // The response carries the routing alone; each connection answers for itself.
+      expect((await res.json()).voice).toEqual({ routing: { stt: 'deepgram', tts: 'openai', conversation: 'chained' } })
       expect((await putSettings({ voice: { routing: { conversation: 'deepgram' } } })).status).toBe(400)
-      expect(mockUpdateSettings).not.toHaveBeenCalled()
-      const res = await putSettings({ voice: { routing, ttsVoice: 'marin' } })
-      expect(res.status).toBe(200)
-      expect((await res.json()).voice).toEqual({
-        routing: { stt: 'deepgram', tts: 'openai', conversation: 'chained' },
-        sttProvider: 'deepgram', ttsVoice: 'marin',
-      })
-      expect(mockUpdateSettings.mock.calls[0][0].voice.connections).toEqual({
-        deepgram: { ttsVoice: 'luna' }, openai: { ttsVoice: 'marin' },
-      })
     })
 
     it('preserves voice settings when not provided', async () => {
       mockGetSettings.mockReturnValue({
         ...defaultSettings(),
-        voice: { sttProvider: 'deepgram' },
+        voice: { routing: { stt: 'deepgram', tts: null, conversation: null } },
       })
 
       const res = await putSettings({
@@ -1323,7 +1308,7 @@ describe('settings route', () => {
 
       expect(res.status).toBe(200)
       const saved = mockUpdateSettings.mock.calls[0][0]
-      expect(saved.voice).toEqual({ sttProvider: 'deepgram' })
+      expect(saved.voice).toEqual({ routing: { stt: 'deepgram', tts: null, conversation: null } })
     })
   })
 
