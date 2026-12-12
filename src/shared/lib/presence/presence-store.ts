@@ -18,7 +18,7 @@ import { captureMessage } from '@shared/lib/error-reporting'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import {
   PRESENCE_CHANGED_EVENT, PRESENCE_MIN_RENEW_MS, PRESENCE_TABS_PER_PERSON_MAX, PRESENCE_TTL_MS,
-  presenceDetailsKey, presenceLocationAgent, presenceLocationKey, presencePlaceKey, presencePlaceOf, presenceUserRecordSchema,
+  presenceDetailsKey, presenceLocationAgent, presenceLocationKey, presencePlaceOf, presenceUserRecordSchema,
   type PresenceDetails, type PresencePlace, type PresenceReport, type PresenceTab,
 } from './presence-schema'
 
@@ -39,14 +39,29 @@ const presence = defineNamespace({
  * they are in and what each place's tab added. A second tab in the same place
  * with the same details adds nothing; a page outside any agent shows nowhere.
  */
+function visibleLocations(tabs: readonly PresenceTab[]): Map<string, PresenceTab> {
+  const places = new Map<string, PresenceTab>()
+  for (const tab of tabs) {
+    const key = presenceLocationKey(tab.location)
+    const previous = places.get(key)
+    if (!previous) places.set(key, tab)
+    else {
+      // Last renewal supplies details, first arrival determines list order.
+      const latest = tab.expiresAt >= previous.expiresAt ? tab : previous
+      places.set(key, { ...latest, since: Math.min(previous.since, tab.since) })
+    }
+  }
+  return places
+}
+
 function whatEachAgentShows(tabs: readonly PresenceTab[]): Map<string, Set<string>> {
   const byAgent = new Map<string, Set<string>>()
-  for (const tab of tabs) {
-    const agentSlug = presenceLocationAgent(tab.location)
-    if (!agentSlug) continue
-    let shown = byAgent.get(agentSlug)
-    if (!shown) byAgent.set(agentSlug, shown = new Set())
-    shown.add(`${presenceLocationKey(tab.location)}\n${presenceDetailsKey(tab.details)}`)
+  for (const [key, tab] of visibleLocations(tabs)) {
+    const slug = presenceLocationAgent(tab.location)
+    if (!slug) continue
+    let shown = byAgent.get(slug)
+    if (!shown) byAgent.set(slug, shown = new Set())
+    shown.add(JSON.stringify([key, tab.since, presenceDetailsKey(tab.details)]))
   }
   return byAgent
 }
@@ -86,6 +101,13 @@ export async function reportPresence(userId: string, report: PresenceReport): Pr
     const stored = current?.tabs ?? []
     const live = stored.filter(tab => tab.expiresAt > now)
     const mine = live.find(tab => tab.tabId === report.tabId)
+    let departures = (current?.departures ?? []).filter(entry => entry.expiresAt > now)
+    const lastLeave = departures.find(entry => entry.tabId === report.tabId)
+    if (report.sequence !== undefined) {
+      if (report.sequence <= Math.max(mine?.sequence ?? -1, lastLeave?.sequence ?? -1)) return { result: { changedAgents: [] } }
+      departures = departures.filter(entry => entry !== lastLeave)
+      if (report.state === 'left') departures.push({ tabId: report.tabId, sequence: report.sequence, expiresAt: now + PRESENCE_TTL_MS })
+    }
     const others = live.filter(tab => tab !== mine)
 
     let next: PresenceTab[]
@@ -95,6 +117,7 @@ export async function reportPresence(userId: string, report: PresenceReport): Pr
       const sameLocation = !!mine && presenceLocationKey(mine.location) === presenceLocationKey(report.location)
       const tab: PresenceTab = {
         tabId: report.tabId,
+        sequence: report.sequence,
         location: report.location,
         ...(report.details ? { details: report.details } : {}),
         // When the tab came to this location: a reader lists people in the order they arrived.
@@ -118,9 +141,9 @@ export async function reportPresence(userId: string, report: PresenceReport): Pr
       && presenceDetailsKey(mine.details) === presenceDetailsKey(report.details)
       && now - (mine.expiresAt - PRESENCE_TTL_MS) < PRESENCE_MIN_RENEW_MS
     const nothingToDo = (report.state === 'left' && !mine) || renewedJustNow
-    if (changedAgents.length === 0 && nothingToDo && live.length === stored.length) return { result: { changedAgents } }
-    if (next.length === 0) return { result: { changedAgents }, value: null }
-    return { result: { changedAgents }, value: { tabs: next } }
+    if (report.sequence === undefined && changedAgents.length === 0 && nothingToDo && live.length === stored.length) return { result: { changedAgents } }
+    if (next.length === 0 && departures.length === 0) return { result: { changedAgents }, value: null }
+    return { result: { changedAgents }, value: { tabs: next, ...(departures.length ? { departures } : {}) } }
   })
 }
 
@@ -148,21 +171,15 @@ export async function readPresence(audience: ReadonlyMap<string, readonly string
   const tabsOf = new Map(userIds.map((userId, index) => [userId, records[index]?.value.tabs ?? []]))
   const now = Date.now()
   return new Map([...audience].map(([agentSlug, people]) => {
-    // Per person and place: the tab renewed last, which carries the newest
-    // details, and the earliest arrival of any of their tabs there.
-    const found = new Map<string, { userId: string; place: PresencePlace; details?: PresenceDetails; since: number; renewedUntil: number }>()
+    const found: (PersonOnAgent & { since: number })[] = []
     for (const userId of new Set(people)) {
-      for (const tab of tabsOf.get(userId) ?? []) {
-        if (tab.expiresAt <= now || tab.location.kind === 'app' || tab.location.agentSlug !== agentSlug) continue
-        const place = presencePlaceOf(tab.location)
-        const key = `${userId}\n${presencePlaceKey(place)}`
-        const seen = found.get(key)
-        const since = Math.min(tab.since, seen?.since ?? tab.since)
-        if (!seen || tab.expiresAt > seen.renewedUntil) found.set(key, { userId, place, details: tab.details, since, renewedUntil: tab.expiresAt })
-        else seen.since = since
+      const live = (tabsOf.get(userId) ?? []).filter(tab => tab.expiresAt > now && presenceLocationAgent(tab.location) === agentSlug)
+      for (const tab of visibleLocations(live).values()) {
+        if (tab.location.kind === 'app') continue
+        found.push({ userId, place: presencePlaceOf(tab.location), details: tab.details, since: tab.since })
       }
     }
-    const here = [...found.values()]
+    const here = found
       .sort((a, b) => a.since - b.since || a.userId.localeCompare(b.userId))
       .map(({ userId, place, details }): PersonOnAgent => ({ userId, place, ...(details ? { details } : {}) }))
     return [agentSlug, here]

@@ -26,33 +26,17 @@ export const agentPresenceQueryKey = (agentSlug: string) => ['agent-presence', a
  */
 const TAB_ID = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `tab-${Math.random().toString(36).slice(2)}-${Date.now()}`
 
-/**
- * This tab's reports go out one at a time, in the order they were made. Sent
- * side by side they can reach the server in any order, and a "left" that lands
- * after the "here" that followed it (a page hidden and shown again) removes
- * the tab until its next heartbeat.
- */
-let lastReport: Promise<unknown> = Promise.resolve()
-/** Well under the heartbeat, so a stuck report costs at most one renewal. */
-const REPORT_TIMEOUT_MS = 10_000
-
-function post(report: PresenceReport, keepalive: boolean): Promise<unknown> {
-  // Presence is a hint. A failed report means the tab runs out by itself, so
-  // there is nothing to retry or to tell the user.
-  return apiFetch('/api/presence', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(report), keepalive,
-    // A report that never answers must not hold up the ones behind it.
-    signal: AbortSignal.timeout(REPORT_TIMEOUT_MS),
-  }).catch(() => {})
-}
+// Monotonic within TAB_ID, including across heartbeat remounts. A browser
+// may deliver the keepalive leave before an earlier arrival or renewal.
+let sequence = 0
 
 function send(report: PresenceReport): void {
-  lastReport = lastReport.then(() => post(report, false))
-}
-
-/** The page is going away: the request cannot wait its turn, and has to outlive the page. */
-function sendNow(report: PresenceReport): void {
-  void post(report, true)
+  void apiFetch('/api/presence', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...report, sequence: ++sequence }),
+    keepalive: report.state === 'left',
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => {}) // A missed report expires or is renewed at the next heartbeat.
 }
 
 /**
@@ -146,24 +130,23 @@ export function usePresenceHeartbeat(): void {
       changedSoon()
       timer = setInterval(renew, PRESENCE_HEARTBEAT_MS)
     }
-    const stop = (pageIsGoing = false) => {
+    const stop = () => {
       if (!active) return
       active = false
       clearInterval(timer)
       if (said === null) return
       said = null
-      ;(pageIsGoing ? sendNow : send)({ state: 'left', tabId: TAB_ID })
+      send({ state: 'left', tabId: TAB_ID })
     }
     const onVisibility = () => (document.hidden ? stop() : start())
-    const onPageHide = () => stop(true)
     reportIfChanged.current = changedSoon
     const unsubscribe = details?.subscribe(changedSoon)
     start()
     document.addEventListener('visibilitychange', onVisibility)
-    window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('pagehide', stop)
     return () => {
       document.removeEventListener('visibilitychange', onVisibility)
-      window.removeEventListener('pagehide', onPageHide)
+      window.removeEventListener('pagehide', stop)
       unsubscribe?.()
       reportIfChanged.current = () => {}
       stop()

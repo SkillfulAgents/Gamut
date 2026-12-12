@@ -40,6 +40,18 @@ describe('presence store: writing your own record', () => {
     expect(await present()).toEqual(['sam@s1'])
   })
 
+  it('ignores arrivals overtaken by a leave and leaves overtaken by a return', async () => {
+    const tab = tabId('1')
+    const arrive = (sequence: number) => reportPresence('sam', { state: 'here', tabId: tab, sequence, location: session('s1') })
+    const leave = () => reportPresence('sam', { state: 'left', tabId: tab, sequence: 2 })
+    await leave()
+    await arrive(1)
+    expect(await present()).toEqual([])
+    await arrive(3)
+    await leave()
+    expect(await present()).toEqual(['sam@s1'])
+  })
+
   it('keeps agents apart', async () => {
     await here('sam', '1', session('s1'))
     expect(await present('agent-b')).toEqual([])
@@ -172,6 +184,12 @@ describe('presence store: writing your own record', () => {
 })
 
 describe('presence store: reading an agent', () => {
+  it('breaks equal arrival times by user id', async () => {
+    await here('sam', '1', session('s1'))
+    await here('maya', '1', session('s1'))
+    expect(await present()).toEqual(['maya@s1', 'sam@s1'])
+  })
+
   it('lists people in the order they arrived at their place, kept through renewals', async () => {
     await here('maya', '1', session('s1'))
     vi.setSystemTime(T0 + 1000)
@@ -213,6 +231,14 @@ describe('presence store: reading an agent', () => {
     expect(read.get('agent-a')).toEqual([{ userId: 'sam', place: { kind: 'session', sessionId: 's1' } }])
     expect(read.get('agent-b')).toEqual([{ userId: 'maya', place: { kind: 'session', sessionId: 's9' } }])
     expect(read.get('agent-c')).toEqual([])
+  })
+
+  it('announces when a renewal changes which details readers see', async () => {
+    await here('sam', '1', session('s1'), { typing: false })
+    vi.setSystemTime(T0 + 1000)
+    await here('sam', '2', session('s1'), { typing: true })
+    vi.setSystemTime(T0 + PRESENCE_HEARTBEAT_MS)
+    expect(await here('sam', '1', session('s1'), { typing: false })).toEqual({ changedAgents: ['agent-a'] })
   })
 
   it('gives a place the details of the person\'s tab renewed last there', async () => {

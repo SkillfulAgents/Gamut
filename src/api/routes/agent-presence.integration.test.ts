@@ -238,7 +238,14 @@ describe('POST /api/agents/presence/batch', () => {
   })
 
   it('lists people in the order they arrived', async () => {
-    for (const name of ['viewer', 'owner', 'user']) await hereIn(name)
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now')
+    try {
+      for (const [index, name] of ['viewer', 'owner', 'user'].entries()) {
+        clock.mockReturnValue(now + index)
+        await hereIn(name)
+      }
+    } finally { clock.mockRestore() }
     expect((await hereOn('admin')).map(person => person.name)).toEqual(['viewer', 'owner', 'user'])
   })
 
