@@ -102,6 +102,23 @@ describe('RelatedSessions', () => {
     expect(drawn('b')).toEqual([['Cy Park', false]])
   })
 
+  it('draws the agents waiting on a session as here, after the people, as its header does', async () => {
+    const scout = { slug: 'scout', name: 'Scout', avatar: { color: 'tonal-red', shape: 'circle' } } as const
+    const waitedOn: SessionItem[] = [{ ...shared[0]!, agentsHere: [triage, scout] }, { ...shared[1]!, agentsHere: [scout] }]
+    render(<RelatedSessions sessions={waitedOn} formatDate={formatDate} agentSlug="agent-a" presence={presence([['a', [bob]]])} />)
+    // Triage wrote and waits: drawn once, as here, after the people.
+    expect(drawn('a')).toEqual([['Bob Roy', false], ['triage', false], ['scout', false], ['Ann Lee', true]])
+    expect(screen.getByTestId('presence-row-session-a')).toHaveAccessibleName('Here now: Bob Roy, Support Triage, Scout. Took part: Ann Lee. Show everyone')
+    // A session only an agent waits on still shows the row.
+    expect(drawn('b')).toEqual([['scout', false]])
+    await userEvent.click(screen.getByTestId('presence-row-session-a'))
+    const hereNow = within(screen.getByTestId('presence-row-session-a-list')).getByRole('region', { name: 'Here now' })
+    expect(within(hereNow).getAllByRole('listitem').map(item => item.textContent)).toEqual(expect.arrayContaining([
+      expect.stringContaining('Support TriageWaiting for an answer here'),
+      expect.stringContaining('ScoutWaiting for an answer here'),
+    ]))
+  })
+
   it('opens the list from the faces without opening the session, and asks the server nothing per row', async () => {
     navigate.mockClear()
     render(<RelatedSessions sessions={shared} formatDate={formatDate} agentSlug="agent-a" presence={presence([['a', [cy]]])} />)

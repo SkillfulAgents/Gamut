@@ -17,7 +17,7 @@ import { SessionContextMenu } from '@renderer/components/sessions/session-contex
 import { sortSessionsByActivity, type SessionSortOrder } from '@shared/lib/session-ordering'
 import { UnreadDot } from '@renderer/components/agents/status-indicators'
 import { PresenceRow } from '@renderer/components/presence/presence-row'
-import type { ApiMessageSender, ApiSession, ApiSessionAgentParticipant, ApiSessionParticipant } from '@shared/lib/types/api'
+import type { ApiMessageSender, ApiSession, ApiSessionAgent, ApiSessionAgentParticipant, ApiSessionParticipant } from '@shared/lib/types/api'
 
 export interface SessionItem {
   id: string
@@ -33,6 +33,8 @@ export interface SessionItem {
   participants?: ApiSessionParticipant[]
   /** The other agents that wrote in it, likewise. Never the session's own agent. */
   agentParticipants?: ApiSessionAgentParticipant[]
+  /** The other agents waiting on its answer, as its header shows them (auth mode). */
+  agentsHere?: ApiSessionAgent[]
 }
 
 /** A session from the API as a row. Its dates arrive as JSON strings, though typed as `Date`. */
@@ -49,6 +51,7 @@ export function toSessionItem(s: ApiSession): SessionItem {
     hasUnreadNotifications: s.hasUnreadNotifications,
     participants: s.participants,
     agentParticipants: s.agentParticipants,
+    agentsHere: s.agentsHere,
   }
 }
 
@@ -258,6 +261,7 @@ function SessionRow({ session, showIcon, formatDate, agentSlug: agentSlugProp, s
           agentName={presence.agentName}
           place={{ kind: 'session', sessionId: session.id }}
           here={presence.peopleHereBySession.get(session.id) ?? NOBODY}
+          agentsHere={session.agentsHere ?? NOBODY}
           wrote={{ people: session.participants ?? NOBODY, agents: session.agentParticipants ?? NOBODY }}
           size="sm"
           onItsOwnPage={false}
