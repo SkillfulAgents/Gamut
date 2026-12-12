@@ -132,7 +132,7 @@ describe('serveAppShell', () => {
 })
 
 describe('the server facts of a Worker', () => {
-  it('declare nothing on the host, so host git, folders and scripts are not offered', async () => {
+  it('declare nothing on the host, so host git, folders, scripts and local speech models are not offered', async () => {
     const { getServerCapabilities, getServerFacts } = await import('@shared/lib/facts/server-facts')
     expect(getServerCapabilities()).toEqual({
       canUseComputer: false,
@@ -141,6 +141,7 @@ describe('the server facts of a Worker', () => {
       canReadHostFoldersByPath: false,
       canFindHostApps: false,
       canRunHostGit: false,
+      canRunVoiceModels: false,
     })
     expect(getServerFacts().capabilities).toEqual(getServerCapabilities())
   })

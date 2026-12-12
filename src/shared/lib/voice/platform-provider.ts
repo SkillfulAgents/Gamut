@@ -22,7 +22,7 @@ export class PlatformVoiceProvider extends OpenaiVoiceProvider {
   }
 
   // The platform sign-in is its credential: it takes no key, and it is managed under Account.
-  override readonly connectionSaveSchema: z.ZodType<VoiceConnectionSave> = voiceConnectionSaveSchema.omit({ apiKey: true })
+  override readonly connectionSaveSchema: z.ZodType<VoiceConnectionSave> = voiceConnectionSaveSchema.pick({ ttsVoice: true })
 
   override availability(_role: VoiceRole, settings: VoiceProviderSettings): VoiceAvailability {
     return this.apiKeyStatusFrom(settings).isConfigured ? { ready: true } : { ready: false, reason: 'Sign in required' }

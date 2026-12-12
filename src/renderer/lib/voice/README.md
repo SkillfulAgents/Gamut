@@ -6,7 +6,7 @@ React hooks connect the UI and agent session to this package. Vendor protocols s
 | --- | --- | --- |
 | `contracts/` | STT, TTS and agent-conversation interfaces; settings metadata types | nothing in this package |
 | `shared/` | Leaf utilities: microphone capture, PCM conversion, WebSocket STT lifecycle, HTTP TTS, and `speech/` (playback, segmentation, highlighting data, hold sound, browser audio workarounds) | `contracts/` |
-| `providers/openai/`, `providers/deepgram/` | Vendor protocols: transcription, TTS, Live session/media and mapping, errors, settings metadata | `contracts/`, `shared/`, `services/` |
+| `providers/openai/`, `providers/deepgram/`, `providers/local/` | Provider protocols: transcription, TTS, Live session/media and mapping, errors, settings metadata. `local/` is the app's own dictation socket ([docs/local-voice.md](../../../../docs/local-voice.md)) | `contracts/`, `shared/`, `services/` |
 | `registry/` | Select implementations by provider or engine and expose settings metadata; the only place that imports provider code | everything |
 | `services/` | App-wide services that compose providers through the registry: the read-aloud singleton and the microphone listener | `contracts/`, `shared/`, `registry/` |
 | `conversation/` | In-session voice: the coordinator that owns the agent loop, and the provider-independent chained engine (listener + read-aloud) | `contracts/`, `services/` |

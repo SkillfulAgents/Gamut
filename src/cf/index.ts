@@ -80,6 +80,8 @@ declareServerCapabilities({
   canReadHostFoldersByPath: false,
   canFindHostApps: false,
   canRunHostGit: false,
+  // A Worker cannot start the process the models run in.
+  canRunVoiceModels: false,
 })
 
 const SERVICE_WORKER = '/sw.js'

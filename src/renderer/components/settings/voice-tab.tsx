@@ -299,11 +299,16 @@ const routes = {
 /** Why a provider cannot take a role now, by provider ('chained' for voice mode's composed engine). */
 type UnavailableReasons = Partial<Record<VoiceProvider | 'chained', string>>
 
-/** Each role's unavailable providers, as the host reports its connections. */
+/**
+ * Each role's unavailable providers, as the host reports its connections. A
+ * provider the host does not list (Local where it cannot run) is unavailable.
+ */
 function unavailableByRole(connections: readonly VoiceConnectionView[]): Record<keyof VoiceRouting, UnavailableReasons> {
-  const reasons = (role: keyof VoiceRouting): UnavailableReasons => Object.fromEntries(connections.flatMap(connection => {
+  const reasons = (role: keyof VoiceRouting): UnavailableReasons => Object.fromEntries(VOICE_PROVIDER_OPTIONS.flatMap(({ value }) => {
+    const connection = connections.find(entry => entry.id === value)
+    if (!connection) return [[value, 'Not available on this server']]
     const availability = connection.roles[role]
-    return availability && !availability.ready ? [[connection.id, availability.reason]] : []
+    return availability && !availability.ready ? [[value, availability.reason]] : []
   }))
   return { stt: reasons('stt'), tts: reasons('tts'), conversation: reasons('conversation') }
 }

@@ -28,6 +28,8 @@ export type VoiceSettingsPatch = z.infer<typeof voiceSettingsPatchSchema>
 export const voiceConnectionSettingsSchema = z.object({
   // Its default read-aloud voice, for when it is the one reading aloud.
   ttsVoice: z.string().optional(),
+  // A connection with models of its own (Local): the one dictation uses. Its save checks the id.
+  sttModel: z.string().optional(),
 })
 export type VoiceConnectionSettings = z.infer<typeof voiceConnectionSettingsSchema>
 

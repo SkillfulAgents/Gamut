@@ -3,6 +3,7 @@ import type { VoiceConversationEngine } from '../contracts/conversation'
 import type { VoiceProviderOption } from '../contracts/presentation'
 import { deepgramOption } from '../providers/deepgram/presentation'
 import { openaiOption, openaiConversationNotice } from '../providers/openai/presentation'
+import { localOption } from '../providers/local/presentation'
 
 // Which vendor backs the platform provider is the host's decision; the
 // renderer only labels the option, so it lives with the catalog, not a vendor.
@@ -18,6 +19,7 @@ const options = {
   platform: platformOption,
   deepgram: deepgramOption,
   openai: openaiOption,
+  local: localOption,
 } satisfies Record<VoiceProvider, VoiceProviderOption>
 /** In display order. Every provider must appear: the record above makes that a type error. */
 export const VOICE_PROVIDER_OPTIONS: readonly VoiceProviderOption[] = Object.values(options)

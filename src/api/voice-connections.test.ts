@@ -37,8 +37,9 @@ describe('voice connections', () => {
 
   it('lists every connection with what it can take, what it needs, and where its key comes from', async () => {
     vi.stubEnv('OPENAI_API_KEY', 'sk-from-env')
-    const { connections } = await json(app.request('/api/voice/connections'))
-    expect(connections).toEqual([
+    const { connections } = await json(app.request('/api/voice/connections')) as { connections: VoiceConnectionView[] }
+    // Local, which runs models of its own, has its own suite (voice-local.test.ts).
+    expect(connections.filter((connection) => connection.id !== 'local')).toEqual([
       {
         id: 'deepgram', name: 'Deepgram',
         roles: { stt: { ready: false, reason: 'Requires API key' }, tts: { ready: false, reason: 'Requires API key' } },
