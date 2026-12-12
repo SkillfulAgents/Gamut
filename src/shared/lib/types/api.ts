@@ -207,8 +207,32 @@ export interface ApiSession extends RuntimeOptions {
   pendingWakeSummary?: string
   /** The agents' sessions this one waits on, from its invokes. On the single-session read only. */
   waitingOn?: ApiWaitedOnSession[]
-  /** Auth mode, list only: the people who wrote in it, in the order they first did. */
-  participants?: ApiMessageSender[]
+  /** Auth mode: the people who wrote in it, in the order they first did. */
+  participants?: ApiSessionParticipant[]
+  /**
+   * Auth mode: the other agents that wrote in it, in the order they first
+   * did. Never the session's own agent.
+   */
+  agentParticipants?: ApiSessionAgentParticipant[]
+}
+
+/**
+ * When someone last wrote in a session and which message it was, so the
+ * thread can land on it.
+ */
+export interface ApiLastWrote {
+  lastWroteAt?: string
+  lastMessageId?: string
+}
+
+/** A person who wrote in a session. */
+export interface ApiSessionParticipant extends ApiMessageSender, ApiLastWrote {}
+
+/** Another agent that wrote in a session, as the thread shows it on its messages. */
+export interface ApiSessionAgentParticipant extends ApiLastWrote {
+  slug: string
+  name: string
+  avatar: AgentAvatar
 }
 
 // ============================================================================

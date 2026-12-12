@@ -32,7 +32,7 @@ import { getUserSettings, getUserSettingsForUsers } from '@shared/lib/services/u
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { getAgentRecord } from '@shared/lib/services/agent-service'
 import { isHiddenAutomatedSession } from '@shared/lib/services/session-visibility'
-import { getSessionParticipants } from '@shared/lib/services/session-participants-service'
+import { getSessionRosters } from '@shared/lib/services/session-participants-service'
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { getAgentOwnerUserId } from '@shared/lib/services/agent-owner'
@@ -264,7 +264,7 @@ class NotificationManager {
   private async participantsToTell(type: NotificationType, agentSlug: string, sessionId: string): Promise<string[] | null> {
     if (!isAuthMode() || !PARTICIPANT_TYPES.has(type)) return null
     try {
-      const wrote = (await getSessionParticipants(agentSlug, [sessionId])).get(sessionId) ?? []
+      const wrote = (await getSessionRosters(agentSlug, [sessionId])).get(sessionId)?.people ?? []
       const members = await this.membersAmong(agentSlug, wrote.map((person) => person.id))
       return members.length > 0 ? members : null
     } catch (error) {

@@ -134,6 +134,13 @@ vi.mock('@renderer/components/todo/todo-session-chrome', () => ({
   TodoSessionControls: () => null,
 }))
 
+// The row of who took part has its own tests (session-presence.test.tsx).
+vi.mock('@renderer/components/presence/session-presence', () => ({
+  SessionPresence: ({ agentSlug, sessionId }: { agentSlug: string; sessionId: string }) => (
+    <span data-testid="session-presence" data-agent-slug={agentSlug} data-session-id={sessionId} />
+  ),
+}))
+
 vi.mock('@renderer/components/agents/agent-context-menu', () => ({
   AgentContextMenu: ({ agent, children }: { agent: ApiAgent; children: ReactNode }) => (
     <span data-testid="agent-breadcrumb-context-menu" data-agent-slug={agent.slug}>{children}</span>
@@ -528,6 +535,10 @@ describe('AgentHeader breadcrumbs', () => {
     expect(screen.queryByTestId('agent-power-controls')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Stop Agent' })).toBeNull()
     expect(screen.getByTestId('header-tray-slot')).toBeInTheDocument()
+    // Who took part comes before the toggle, for this session.
+    const presence = screen.getByTestId('session-presence')
+    expect(presence).toHaveAttribute('data-session-id', 'session-1')
+    expect(presence.compareDocumentPosition(screen.getByTestId('header-tray-slot')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // The status itself is still there for assistive technology.
     expect(screen.getAllByTestId('agent-status')[0].closest('.sr-only')).not.toBeNull()
   })
@@ -536,6 +547,7 @@ describe('AgentHeader breadcrumbs', () => {
     mocks.routeView = { kind: 'dashboard', slug: 'nutrition' }
     const mutation = { mutate: vi.fn(), isPending: false }
     render(<AgentHeader slug="test-agent" isViewOnly={false} startAgent={mutation as never} stopAgent={mutation as never} />)
+    expect(screen.queryByTestId('session-presence')).toBeNull()
 
     expect(screen.getByTestId('agent-power-controls')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Stop Agent' })).toBeInTheDocument()
