@@ -28,6 +28,8 @@ const NO_PEOPLE: never[] = []
 const FACE_KIND: Record<RosterGroup, AvatarFaceKind> = { here: 'here', tookPart: 'away', hasAccess: 'away' }
 /** What a row says under the name when the person has no last message here. */
 const NEVER_WROTE = 'Has not written here'
+/** A waiting agent's line: that is why it is here, so it wins over when it last wrote. */
+const WAITING = 'Waiting for an answer here'
 
 function Group({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
@@ -62,7 +64,7 @@ function EntryRow({ entry }: { entry: RosterEntry }) {
           {name}
           {entry.type === 'person' && entry.isSelf && <span className="font-normal text-muted-foreground"> (you)</span>}
         </span>
-        <span className="block truncate text-[11px] text-muted-foreground">{wrote ?? NEVER_WROTE}</span>
+        <span className="block truncate text-[11px] text-muted-foreground">{entry.type === 'agent' && entry.waiting ? WAITING : wrote ?? NEVER_WROTE}</span>
       </span>
       {entry.lastWrote && (
         <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 group-hover/entry:opacity-100 group-focus-visible/entry:opacity-100" aria-hidden="true" />
