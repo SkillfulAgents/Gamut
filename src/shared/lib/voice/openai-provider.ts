@@ -130,7 +130,7 @@ export class OpenaiVoiceProvider extends BaseSpeechProvider implements LiveConve
         `${this.name} Live session failed (${res.status}). ${this.messages().liveSessionHint}`))
     }
     const answer = await res.json() as LiveSessionAnswer
-    if (!answer.session?.id || !answer.transport?.sdp) throw new Error(`${this.name} Live returned an invalid session answer.`)
+    if (!answer.session?.id || !answer.transport || !('sdp' in answer.transport) || !answer.transport.sdp) throw new Error(`${this.name} Live returned an invalid session answer.`)
     return { session: { id: answer.session.id }, transport: { type: 'webrtc', sdp: answer.transport.sdp } }
   }
 

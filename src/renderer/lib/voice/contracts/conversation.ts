@@ -45,6 +45,8 @@ export interface VoiceConversationSnapshot {
   assistantSpeaking: boolean
   utterance: string
   transcript?: VoiceTranscriptEntry[]
+  /** Remote video only. The adapter owns audio playback and track lifetimes. */
+  videoStream?: MediaStream
   /** Provider turn-taking policy; execution activity itself comes from the coordinator. */
   hold: { allowed: boolean; delayMs: number }
 }

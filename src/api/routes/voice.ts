@@ -41,20 +41,26 @@ voice.get('/configured', async (c) => {
     ? configuredProvider(routing.conversation, 'conversation', settings) : null
   const live = realtime?.getLiveConversation()
   const engine = chained && stt && tts ? 'chained' : realtime?.getConversationEngine() ?? null
+  // Older renderers only know the audio engines in capabilities.conversation.
+  const video = live?.transport === 'daily'
+  const audioEngine = video ? null : engine
 
   return c.json({
-    capabilities: { stt: !!stt, tts: !!tts, conversation: engine },
+    capabilities: {
+      stt: !!stt, tts: !!tts, conversation: audioEngine,
+      ...(video && { videoConversation: engine }),
+    },
     sttProvider: stt?.id,
     sttProtocol: stt?.getSttProtocol(),
     // What the shipped iOS and watch apps read instead of `capabilities`.
     ...mobileConfiguredFields({
-      routing, sttProtocol: stt?.getSttProtocol(), tts: !!tts, engine, live: !!live,
+      routing, sttProtocol: stt?.getSttProtocol(), tts: !!tts, engine: audioEngine, live: !!live && !video,
       watch: c.req.path.endsWith('/stt/configured'),
     }),
     voices: tts?.getTtsVoices() ?? [],
     defaultVoice: tts?.resolveTtsVoice(defaultTtsVoice(settings.voice)),
-    liveVoices: live?.getLiveVoices() ?? [],
-    liveDefaultVoice: live?.resolveLiveVoice(),
+    liveVoices: live?.getLiveVoices?.() ?? [],
+    liveDefaultVoice: live?.resolveLiveVoice?.(),
   })
 })
 
@@ -78,14 +84,20 @@ function ttsError(c: Context<LimitedJsonBodyEnv>, error: unknown, fallback: stri
 }
 // `sessionId` lets the host look up where the conversation is taking place (a
 // meeting); it never carries instructions of its own.
-const liveSessionSchema = z.object({ sdp: z.string().min(1).max(64000), history: voiceHistorySchema, sessionId: z.string().min(1).max(200).optional() })
+const liveSessionSchema = z.object({
+  history: voiceHistorySchema, sessionId: z.string().min(1).max(200).optional(),
+  transport: z.enum(['webrtc', 'daily']).default('webrtc'), sdp: z.string().min(1).max(64000).optional(),
+})
 async function createLiveSession(c: Context<LimitedJsonBodyEnv>) {
   const settings = await getSettings()
   const ready = requireLiveConversation(c, settings, 'Live session creation')
   if (ready instanceof Response) return ready
   const { provider, conversation } = ready
   const parsed = liveSessionSchema.safeParse(c.get('limitedJsonBody'))
-  if (!parsed.success) return c.json({ error: 'Invalid Live session request.' }, 400)
+  if (!parsed.success || parsed.data.transport !== (conversation.transport ?? 'webrtc')
+    || (parsed.data.transport === 'daily' ? !c.req.param('id') : !parsed.data.sdp)) {
+    return c.json({ error: 'Invalid Live session request.' }, 400)
+  }
   const owner = getCurrentUserId(c)
   // Pending and active sessions count together, in every process.
   const reservation = await liveSessions.reserve(owner, provider.id)
@@ -147,6 +159,7 @@ voice.post('/live/map', async (c) => {
   const settings = await getSettings()
   const ready = requireLiveConversation(c, settings, 'Live conversation mapping')
   if (ready instanceof Response) return ready
+  if (!ready.conversation.mapLiveConversation) return c.json({ error: 'This provider handles mapping directly.' }, 400)
   const parsed = liveMappingSchema.safeParse(c.get('limitedJsonBody'))
   if (!parsed.success) return c.json({ error: 'Invalid Live mapping request.' }, 400)
   try {

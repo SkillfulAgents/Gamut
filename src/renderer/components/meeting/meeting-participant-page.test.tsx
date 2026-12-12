@@ -143,6 +143,13 @@ describe('MeetingParticipantPage', () => {
     expect(state.setOutputMuted).toHaveBeenLastCalledWith(false)
   })
 
+  it('mutes silent meetings while the voice provider is still connecting', async () => {
+    state.voice.ready = false
+    state.bootstrap.body = { ...(state.bootstrap.body as object), meeting: { id: 'm1', botName: 'Ada (Gamut)', platform: 'zoom', mode: 'silent' } }
+    renderWithProviders(<MeetingParticipantPage meetingId="m1" token="t" />)
+    await waitFor(() => expect(state.setOutputMuted).toHaveBeenCalledWith(true))
+  })
+
   it('silent: mutes the call audio, captions the bot as silent and subtitles its written reply', async () => {
     state.bootstrap.body = { ...(state.bootstrap.body as object), meeting: { id: 'm1', botName: 'Ada (Gamut)', platform: 'zoom', mode: 'silent' } }
     state.messages = [{ type: 'assistant', content: { text: 'Q3 revenue was 4.2M.' }, toolCalls: [] }]

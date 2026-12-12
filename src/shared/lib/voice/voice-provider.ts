@@ -1,7 +1,7 @@
 import type { z } from 'zod'
 import { VoiceProviderError } from './provider-error'
-import { getSettings, type ApiKeySettings, type ApiKeyStatus, type AppSettings, type VoiceProvider } from '../config/settings'
-import { voiceConnectionSaveSchema, type VoiceAvailability, type VoiceConnectionSave, type VoiceConnectionView, type VoiceModelsView, type VoiceRole } from './connection-types'
+import { getSettings, type ApiKeySettings, type ApiKeyStatus, type AppSettings, type SettingsUpdate, type VoiceProvider } from '../config/settings'
+import { voiceConnectionSaveSchema, type VoiceAvailability, type VoiceAvatarCatalog, type VoiceAvatarSelection, type VoiceConnectionSave, type VoiceConnectionView, type VoiceModelsView, type VoiceRole } from './connection-types'
 import { patchVoiceConnection } from './routing'
 import type { TtsConnection, TtsSynthesisProvider } from './tts-types'
 import type { LiveConversationProvider } from './live-types'
@@ -32,6 +32,12 @@ export interface VoiceModelStore {
   /** Stop a running download, or dismiss a failed one. */
   cancelDownload(modelId: string): Promise<void>
   delete(modelId: string): Promise<void>
+}
+
+/** A video provider owns its remote catalog and any provisioning needed on save. */
+export interface VoiceAvatars {
+  catalog(settings: VoiceProviderSettings): Promise<VoiceAvatarCatalog>
+  save(selection: VoiceAvatarSelection): Promise<SettingsUpdate>
 }
 
 export interface SttProvider {
@@ -103,6 +109,7 @@ export abstract class BaseVoiceProvider {
 
   /** Models of its own to download, for a connection that runs them (Local). */
   readonly models?: VoiceModelStore
+  readonly avatars?: VoiceAvatars
 
   /** Whether this host can use the connection at all; one it cannot is left out of settings. */
   isOffered(): boolean {

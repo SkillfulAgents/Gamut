@@ -16,6 +16,17 @@ export type VoiceRole = keyof VoiceRouting
 /** Whether a connection can take a role now, and if not, what it needs (shown beside it). */
 export type VoiceAvailability = { ready: true } | { ready: false; reason: string }
 
+/** A video connection's public selection. Omitting the voice uses the avatar's own. */
+export const voiceAvatarSelectionSchema = z.object({
+  faceId: z.string().min(1).max(200),
+  voiceId: z.string().min(1).max(200).optional(),
+}).strict()
+export type VoiceAvatarSelection = z.infer<typeof voiceAvatarSelectionSchema>
+export interface VoiceAvatarCatalog {
+  faces: { id: string; name: string }[]
+  voices: { id: string; name: string }[]
+}
+
 /** One connection as settings show it. Never carries a secret. */
 export interface VoiceConnectionView {
   id: VoiceProvider
@@ -26,6 +37,8 @@ export interface VoiceConnectionView {
   credential?: { source: ApiKeySource; envVar: string }
   /** For a connection with models of its own to download (Local): what it has and is getting. */
   models?: VoiceModelsView
+  /** Present when an avatar can be chosen. Null until the first selection. */
+  avatar?: VoiceAvatarSelection | null
 }
 
 /** A model a connection can download and run itself. */
@@ -78,5 +91,6 @@ export const voiceConnectionSaveSchema = z.object({
   ttsVoice: z.string().min(1).max(200),
   /** For a connection with models of its own: the downloaded speech-to-text model dictation uses. */
   sttModel: z.string().min(1).max(200),
+  avatar: voiceAvatarSelectionSchema,
 }).partial().strict()
 export type VoiceConnectionSave = z.infer<typeof voiceConnectionSaveSchema>

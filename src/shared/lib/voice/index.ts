@@ -2,6 +2,7 @@ export { BaseVoiceProvider } from './voice-provider'
 export { DeepgramVoiceProvider } from './deepgram-provider'
 export { OpenaiVoiceProvider } from './openai-provider'
 export { PlatformVoiceProvider } from './platform-provider'
+export { TavusVoiceProvider } from './tavus-provider'
 export { LocalVoiceProvider } from './local/local-provider'
 
 import type { LIVE_PROVIDERS, STT_PROVIDERS, TTS_PROVIDERS, VoiceProvider } from './provider-types'
@@ -11,6 +12,7 @@ import type { BaseVoiceProvider, RealtimeProvider, SttProvider, TtsProvider } fr
 import { DeepgramVoiceProvider } from './deepgram-provider'
 import { OpenaiVoiceProvider } from './openai-provider'
 import { PlatformVoiceProvider } from './platform-provider'
+import { TavusVoiceProvider } from './tavus-provider'
 import { LocalVoiceProvider } from './local/local-provider'
 
 const providers = {
@@ -18,6 +20,7 @@ const providers = {
   openai: new OpenaiVoiceProvider(),
   platform: new PlatformVoiceProvider(),
   local: new LocalVoiceProvider(),
+  tavus: new TavusVoiceProvider(),
 } satisfies Record<VoiceProvider, BaseVoiceProvider>
   & Record<typeof STT_PROVIDERS[number], SttProvider>
   & Record<typeof TTS_PROVIDERS[number], TtsProvider>

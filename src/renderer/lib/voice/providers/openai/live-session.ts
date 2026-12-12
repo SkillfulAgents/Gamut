@@ -187,7 +187,7 @@ export class OpenAILiveConversation {
       })
       const answer = await res.json().catch(() => null) as (LiveSessionAnswer & { error?: string; handle: string; expiresAt?: number }) | null
       if (!res.ok) throw new Error(answer?.error || `Could not connect OpenAI Live (${res.status}).`)
-      if (!answer?.handle || !answer.transport?.sdp) throw new Error('OpenAI Live returned an invalid session answer.')
+      if (!answer?.handle || !answer.transport || !('sdp' in answer.transport) || !answer.transport.sdp) throw new Error('OpenAI Live returned an invalid session answer.')
       this.sessionId = answer.handle
       if (this.closed) { this.releaseSession(); return }
       if (answer.expiresAt) this.expiryWarningTimer = setTimeout(() => {
