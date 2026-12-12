@@ -24,6 +24,11 @@ export async function updateGitHubConfig(id: string, update: (config: GitHubConf
   throw new Error('GitHub configuration changed or this app already belongs to another integration. Try again with a separate app for each agent.')
 }
 
+/** Deletes the row only while its config is still the one read. */
+export async function deleteUnchangedGitHubIntegration(id: string, config: string): Promise<boolean> {
+  return !!await db.delete(chatIntegrations).where(and(eq(chatIntegrations.id, id), eq(chatIntegrations.config, config))).returning({ id: chatIntegrations.id }).get()
+}
+
 export async function revokeGitHubAuthorization(id: string, version: string | undefined): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const { row, config } = await readGitHubIntegration(id)
