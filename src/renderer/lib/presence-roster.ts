@@ -2,7 +2,7 @@ import type { AgentMember } from '@shared/lib/agent-members-schema'
 import type { ApiLastWrote, ApiMessageSender, ApiSessionAgent, ApiSessionAgentParticipant, ApiSessionParticipant } from '@shared/lib/types/api'
 import type { MemberAgent } from '@shared/lib/types/agent-sharing'
 
-/** A writer's last message in the session; null for someone who never wrote here. */
+/** A writer's last message in the place (a session); null for someone who never wrote there, and for everyone on a dashboard. */
 export interface RosterLastWrote {
   at: string
   messageId: string
@@ -11,7 +11,7 @@ export interface RosterLastWrote {
 /** The list's groups. Everyone is in exactly one. */
 export type RosterGroup = 'here' | 'tookPart' | 'hasAccess'
 
-/** A person in a session's roster. `role` is null for someone who is not a member (wrote and lost access, or an admin looking in). */
+/** A person in a place's roster. `role` is null for someone who is not a member (wrote and lost access, or an admin looking in). */
 export interface RosterPerson {
   type: 'person'
   group: RosterGroup
@@ -22,7 +22,7 @@ export interface RosterPerson {
   isSelf: boolean
 }
 
-/** Another agent in a session's roster. Never the session's own agent. */
+/** Another agent in a place's roster. Never the agent the place belongs to. */
 export interface RosterAgent {
   type: 'agent'
   group: RosterGroup
@@ -36,12 +36,12 @@ export interface RosterAgent {
 export type RosterEntry = RosterPerson | RosterAgent
 
 /**
- * Everyone a session's list names, each in exactly one group. The row of
- * faces draws `here` and `tookPart`; `hasAccess` (members who never wrote
- * here and are not here) is in the list only: access belongs to the agent,
- * and already shows on its own row.
+ * Everyone a place's list names (a session's or a dashboard's), each in
+ * exactly one group. The row of faces draws `here` and `tookPart`;
+ * `hasAccess` (members who never wrote there and are not there) is in the
+ * list only: access belongs to the agent, and already shows on its own row.
  */
-export interface SessionRoster {
+export interface PresenceRoster {
   here: RosterEntry[]
   tookPart: RosterEntry[]
   hasAccess: RosterEntry[]
@@ -52,16 +52,18 @@ export function rosterEntryName(entry: RosterEntry): string {
 }
 
 /**
- * Sorts a session's people and agents into the list's groups.
- * - Here now: the people who have the session open in a visible tab, then
- *   the other agents waiting on the session's answer (`agentsHere`: a session
- *   of theirs invoked this one and waits for it to finish).
+ * Sorts the people and agents of a place into the list's groups. A
+ * dashboard has no messages, so its caller passes no participants and its
+ * took part group stays empty.
+ * - Here now: the people who have the place open in a visible tab, then the
+ *   other agents waiting on a session's answer (`agentsHere`: a session of
+ *   theirs invoked this one and waits for it to finish).
  * - Took part: who wrote and is not here, in the order they first wrote. From
  *   the session's message authors, so other agents are among them.
  * - Has access: the agent's remaining members. Invited members have no
  *   account yet and are left out, as the member stack leaves them out.
  */
-export function buildSessionRoster({ selfId, here, agentsHere = [], participants, agentParticipants, members, memberAgents }: {
+export function buildPresenceRoster({ selfId, here, agentsHere = [], participants, agentParticipants, members, memberAgents }: {
   selfId: string | null
   here: readonly ApiMessageSender[]
   agentsHere?: readonly ApiSessionAgent[]
@@ -69,7 +71,7 @@ export function buildSessionRoster({ selfId, here, agentsHere = [], participants
   agentParticipants: readonly ApiSessionAgentParticipant[]
   members: readonly AgentMember[]
   memberAgents: readonly MemberAgent[]
-}): SessionRoster {
+}): PresenceRoster {
   const roles = new Map(members.map(member => [member.id, member.role]))
   const lastWrote = ({ lastWroteAt, lastMessageId }: ApiLastWrote): RosterLastWrote | null =>
     lastWroteAt && lastMessageId ? { at: lastWroteAt, messageId: lastMessageId } : null
@@ -101,11 +103,17 @@ export function buildSessionRoster({ selfId, here, agentsHere = [], participants
 }
 
 /**
- * The faces of the row: who is here, then who took part. Never the viewer,
- * who knows they are there.
+ * Whether the row draws the viewer. On the place's own page it does not: they
+ * know they are there. Elsewhere (agent home's session rows) it does, like
+ * anyone else: they are here only when another tab of theirs is.
  */
-export function rosterRowEntries(roster: SessionRoster): RosterEntry[] {
-  return [...roster.here, ...roster.tookPart].filter(entry => !(entry.type === 'person' && entry.isSelf))
+export interface RosterViewer {
+  withViewer: boolean
+}
+
+/** The faces of the row: who is here, then who took part. */
+export function rosterRowEntries(roster: PresenceRoster, { withViewer }: RosterViewer = { withViewer: false }): RosterEntry[] {
+  return [...roster.here, ...roster.tookPart].filter(entry => withViewer || !(entry.type === 'person' && entry.isSelf))
 }
 
 /** How many people a group names before it counts the rest. */
@@ -123,12 +131,16 @@ export function nameAFewAndCountTheRest(names: readonly string[]): string {
   return rest > 0 ? `${said} and ${rest} more` : said
 }
 
-/** The row in words, for a screen reader: the faces themselves are decoration. Each group counts its own rest. */
-export function rosterSentence(roster: SessionRoster): string {
-  const names = (group: RosterGroup) => rosterRowEntries(roster).filter(entry => entry.group === group).map(rosterEntryName)
+/**
+ * The row in words, for a screen reader: the faces themselves are decoration.
+ * Each group counts its own rest. With nobody here it says so: "nobody else"
+ * where the viewer is (their own page), "nobody" where they are not.
+ */
+export function rosterSentence(roster: PresenceRoster, viewer: RosterViewer = { withViewer: false }): string {
+  const names = (group: RosterGroup) => rosterRowEntries(roster, viewer).filter(entry => entry.group === group).map(rosterEntryName)
   const here = names('here')
   const tookPart = names('tookPart')
-  const parts = [here.length ? `Here now: ${nameAFewAndCountTheRest(here)}` : 'Nobody else is here']
+  const parts = [here.length ? `Here now: ${nameAFewAndCountTheRest(here)}` : viewer.withViewer ? 'Nobody is here' : 'Nobody else is here']
   if (tookPart.length) parts.push(`Took part: ${nameAFewAndCountTheRest(tookPart)}`)
   return `${parts.join('. ')}. Show everyone`
 }

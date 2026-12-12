@@ -1,18 +1,30 @@
 # Presence: who is here now
 
-Presence says where each signed-in person is in the app **right now**: which session, dashboard or other page of which agent, or a page outside every agent. The session header uses it to show who is in a session now, next to who took part in it earlier. It is a live hint: nothing is written to the database and a departed tab keeps only its ordering information for one TTL. The code is in `src/shared/lib/presence/` (schemas, the store, and whose records a read looks at), `src/api/routes/presence.ts` (the two routes), `src/renderer/hooks/use-presence.ts` (the heartbeat and the read) and `src/renderer/hooks/use-presence-details.tsx` (what a page adds).
+Presence says where each signed-in person is in the app **right now**: which session, dashboard or other page of which agent, or a page outside every agent. The session and dashboard headers and the session rows on an agent's home use it to show who is in a place now, next to who took part in a session earlier. It is a live hint: nothing is written to the database and a departed tab keeps only its ordering information for one TTL. The code is in `src/shared/lib/presence/` (schemas, the store, and whose records a read looks at), `src/api/routes/presence.ts` (the two routes), `src/renderer/hooks/use-presence.ts` (the heartbeat and the read) and `src/renderer/hooks/use-presence-details.tsx` (what a page adds).
 
-Auth mode only. Desktop sends and shows nothing.
+Auth mode only. Desktop sends and shows nothing. The rows below show only for an agent a second person can open (the rule the member stack uses).
+
+## Where it shows
+
+| Surface | What it shows | Reads |
+|---|---|---|
+| A session's header (`SessionPresenceRow`; the row is `PresenceRow` in `presence-row.tsx`) | Who is in the session now (people, then agents waiting on its answer), who took part, and a list of everyone | Presence, the session, the members |
+| A dashboard's header (`DashboardPresenceRow`) | Who has the dashboard open now, and a list with who has access | Presence, the members |
+| The session rows on an agent's home (`RelatedSessions`, the same `PresenceRow` at `sm`) | Who is in each session now (people, then agents waiting on its answer, as the header shows them), then who wrote in it | Presence, once for the whole list (`usePeopleHereBySession`), and the session list (who wrote, and who waits) |
+
+Nothing else shows presence. The sidebar does not: an agent's member faces there and on its home say who has access, and its session and dashboard rows carry no faces.
+
+The header rows leave the viewer out, who knows they are there. The rows on an agent's home draw the viewer like anyone else: that page is not the session, so they are here only when another tab of theirs is. A row fades everyone who is away, as the session's header does, so a session nobody is in shows every face faded.
 
 ## The three states
 
 | State | Comes from | Where it shows |
 |---|---|---|
-| **Here now** | Presence (this document), and the agents waiting on the session's answer | The row of faces, in full color; the list's first group |
+| **Here now** | Presence (this document), and the agents waiting on the session's answer | The row of faces, in full color and first; the list's first group |
 | **Took part** | `message_author`: who wrote in the session, people and other agents (`getSessionRosters`) | The row, faded; the list's second group, with when they last wrote |
 | **Has access** | The agent's members and member agents | The list's third group only |
 
-Everyone is in exactly one group (`buildSessionRoster`, `src/renderer/lib/presence-roster.ts`). How a face of each kind is drawn is one table, `AVATAR_FACE_KIND_CLASS` in `user-avatar-stack.tsx`: change the drawing there.
+Everyone is in exactly one group (`buildPresenceRoster`, `src/renderer/lib/presence-roster.ts`). How a face of each kind is drawn is one table, `AVATAR_FACE_KIND_CLASS` in `user-avatar-stack.tsx`: change the drawing there.
 
 ## Rules
 
@@ -34,7 +46,7 @@ Everyone is in exactly one group (`buildSessionRoster`, `src/renderer/lib/presen
 
 ## Agents waiting on a session
 
-The session read and the session list both return `agentsHere` in auth mode: the other agents with a session waiting on this one's answer, each once, in the order its first wait opened. Both come from `getAgentsWaitingOnSessions`, so a session's header and its row on agent home always name the same agents. It is two statements however many sessions: the waits on the requested session keys (`sessionWaits.waitingOn`, through both columns of the `(kind, on_key)` index), then the waiting agents' names and faces. The list leaves `agentsHere` out for a session nobody waits on. The header lists them under Here now after the people. Opening or closing a wait publishes `session_updated` for both the waiting session and the one it waits on (`announceWaits` in `wait-notices.ts`); that refetches the session and the agent's session list, so both update without a reload.
+The session read and the session list both return `agentsHere` in auth mode: the other agents with a session waiting on this one's answer, each once, in the order its first wait opened. Both come from `getAgentsWaitingOnSessions`, so a session's header and its row on agent home always name the same agents. It is two statements however many sessions: the waits on the requested session keys (`sessionWaits.waitingOn`, through both columns of the `(kind, on_key)` index), then the waiting agents' names and faces. The list leaves `agentsHere` out for a session nobody waits on. The session header and agent home rows list them under Here now after the people. Opening or closing a wait publishes `session_updated` for both the waiting session and the one it waits on (`announceWaits` in `wait-notices.ts`); that refetches the session and the agent's session list, so both update without a reload.
 
 ## Details
 
@@ -56,8 +68,9 @@ Every change of details is a report, a write and a refetch by everyone reading t
 - A read of an agent costs one query for its people and one `getMany` of their records, whatever they are doing. Fine at team size; an agent shared with thousands reads thousands of keys per read.
 - Every signed-in visible tab reports, wherever it is, every 30 s: one small write to the person's own key.
 - Entry expiry is judged by the clock of the process that reads, against a time another process may have written.
-- Every change makes the browsers that are showing that agent's presence refetch (a session of it open, here). A member with nothing of the agent open reads nothing. The client coalesces a burst into one read.
-- A dashboard slug in a report is not checked against the agent's dashboards: that would cost a workspace listing per heartbeat, and a slug no dashboard has is shown nowhere.
+- Every change makes the browsers that are showing that agent's presence refetch (a session, a dashboard or the agent's home open). A member with nothing of the agent open reads nothing. Fine at team size; the client coalesces a burst into one read.
+- A dashboard slug in a report is not checked against the agent's dashboards: that would cost a workspace listing per heartbeat. Two people on the same mistyped dashboard URL therefore show to each other in that page's header, and to nobody else.
+- A dashboard opened outside the app's own page (its own window in the desktop app, or a new browser tab) has no header and reports nothing: the people looking at it there are not shown as here.
 - The iOS app sends no heartbeat, so its users are never shown as here.
 
 ## What is signaled
