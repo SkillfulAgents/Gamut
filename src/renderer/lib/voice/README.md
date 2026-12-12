@@ -44,7 +44,7 @@ The shortcut is Control+M on every platform (`lib/dictation-shortcut.ts` says wh
 
 Settings → Voice treats each provider as a connection, as Model Providers does for LLM connections. `GET /api/voice/connections` (admin) lists every connection with the roles it can take and, for each, whether it can take it now or what it needs (`VoiceAvailability`), plus where its key comes from. `PUT /api/voice/connections/:id` is the one save: the provider's own `connectionSaveSchema` says which fields it takes (a key, its default voice), and `prepareConnectionSave` checks them before the settings write, trying a new key with the vendor. A refused save stores nothing. The contract types are in `src/shared/lib/voice/connection-types.ts`; the routes only carry `src/shared/lib/voice/connections.ts`.
 
-The renderer branches on what the host reports, never on provider names: a connection with a `credential` gets the key field, one whose presentation names `managedIn` gets a button to where it is set up, and the selectors disable a provider for a role from its `roles` availability. `POST /api/settings/validate-stt-key` stays for older renderers only.
+The renderer branches on what the host reports, never on provider names: a connection with a `credential` gets the key field, one whose presentation names `managedIn` gets a button to where it is set up, and the selectors disable a provider for a role from its `roles` availability. There is no separate validation endpoint: a key is checked only as part of its connection's save.
 
 ## Extending a provider
 

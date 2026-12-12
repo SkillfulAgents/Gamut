@@ -938,26 +938,6 @@ settings.post('/validate-nango-key', async (c) => {
   }
 })
 
-// POST /api/settings/validate-stt-key - Validate a voice provider API key. Kept for older
-// renderers: current ones save through PUT /api/voice/connections/:id, which checks the key itself.
-settings.post('/validate-stt-key', async (c) => {
-  try {
-    const { provider, apiKey } = await c.req.json()
-    if (!apiKey || typeof apiKey !== 'string') {
-      return c.json({ valid: false, error: 'API key is required' }, 400)
-    }
-    if (!provider || (provider !== 'deepgram' && provider !== 'openai')) {
-      return c.json({ valid: false, error: 'Invalid provider' }, 400)
-    }
-
-    const result = await getVoiceProvider(provider).validateKey(apiKey)
-    return c.json(result)
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Validation failed'
-    return c.json({ valid: false, error: message })
-  }
-})
-
 // POST /api/settings/validate-web-key - Validate a web vendor API key. One endpoint for the seam:
 // a vendor uses one key for both search and fetch. Dispatches by `provider` through the registry,
 // so a new vendor needs zero changes here.
