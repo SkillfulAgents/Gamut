@@ -1,11 +1,13 @@
 import { useState } from 'react'
 import { z } from 'zod'
-import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, ChevronUp, Loader2, Search } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronDown, ChevronUp, Loader2, Search, Trash2 } from 'lucide-react'
+import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
 import { UserAvatarStack } from '@renderer/components/ui/user-avatar-stack'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
 import { AgentSharePopover } from '@renderer/components/agents/agent-share-popover'
+import { DeleteAgentConfirmDialog } from '@renderer/components/agents/delete-agent-confirm-dialog'
 import { useAgentMembers } from '@renderer/hooks/use-agent-members'
 import { apiFetch } from '@renderer/lib/api'
 import type { AgentMember } from '@shared/lib/agent-members-schema'
@@ -20,10 +22,14 @@ type AdminAgent = z.infer<typeof adminAgentsSchema>[number]
 
 const ROLE_ORDER: Record<AgentMember['role'], number> = { owner: 0, user: 1, viewer: 2 }
 const MEMBERS_SHOWN = 4
+const ROW_GRID = 'grid grid-cols-[minmax(0,1fr)_110px_minmax(0,1.6fr)_24px] gap-2'
 
 export function AgentsTab() {
   const [search, setSearch] = useState('')
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc')
+  const [deleteTarget, setDeleteTarget] = useState<AdminAgent | null>(null)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const queryClient = useQueryClient()
 
   const { data: agents, isLoading, error } = useQuery({
     queryKey: ['admin-agents'],
@@ -67,7 +73,7 @@ export function AgentsTab() {
         </div>
       ) : (
         <div className="space-y-1">
-          <div className="grid grid-cols-[minmax(0,1fr)_110px_minmax(0,1.6fr)] gap-2 px-2 py-1 text-xs font-medium text-muted-foreground">
+          <div className={`${ROW_GRID} px-2 py-1 text-xs font-medium text-muted-foreground`}>
             <button
               className="flex items-center hover:text-foreground transition-colors cursor-pointer"
               onClick={() => setSortDirection(d => (d === 'asc' ? 'desc' : 'asc'))}
@@ -77,8 +83,15 @@ export function AgentsTab() {
             </button>
             <span>ID</span>
             <span>Members</span>
+            <span />
           </div>
-          {shown.map(agent => <AgentRow key={agent.slug} agent={agent} />)}
+          {shown.map(agent => (
+            <AgentRow
+              key={agent.slug}
+              agent={agent}
+              onDelete={() => { setDeleteTarget(agent); setDeleteOpen(true) }}
+            />
+          ))}
         </div>
       )}
 
@@ -87,18 +100,28 @@ export function AgentsTab() {
           {agents.length} agent{agents.length !== 1 ? 's' : ''} total
         </p>
       )}
+
+      {deleteTarget && (
+        <DeleteAgentConfirmDialog
+          agentSlug={deleteTarget.slug}
+          agentName={deleteTarget.name}
+          open={deleteOpen}
+          onOpenChange={setDeleteOpen}
+          onDeleted={() => void queryClient.invalidateQueries({ queryKey: ['admin-agents'] })}
+        />
+      )}
     </div>
   )
 }
 
-function AgentRow({ agent }: { agent: AdminAgent }) {
+function AgentRow({ agent, onDelete }: { agent: AdminAgent, onDelete: () => void }) {
   const { data: members, isError } = useAgentMembers(agent.slug)
   const sorted = (members ?? []).filter(member => !member.invited).sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role])
 
   return (
     <div
       data-testid={`agent-row-${agent.slug}`}
-      className="grid grid-cols-[minmax(0,1fr)_110px_minmax(0,1.6fr)] gap-2 items-center px-2 py-1.5 rounded-item text-sm"
+      className={`${ROW_GRID} items-center px-2 py-1.5 rounded-item text-sm`}
     >
       <div className="flex min-w-0 items-center gap-2">
         <AgentAvatar agent={agent} size={20} state="idle" still />
@@ -128,6 +151,17 @@ function AgentRow({ agent }: { agent: AdminAgent }) {
           </button>
         )}
       />
+      <Button
+        variant="ghost"
+        size="sm"
+        className="h-6 w-6 p-0"
+        onClick={onDelete}
+        title="Delete agent"
+        aria-label={`Delete ${agent.name}`}
+        data-testid={`agent-delete-${agent.slug}`}
+      >
+        <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
+      </Button>
     </div>
   )
 }
