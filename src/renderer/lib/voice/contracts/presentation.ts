@@ -5,10 +5,9 @@ export type ApiKeyProvider = Exclude<VoiceProvider, 'platform'>
 export interface VoiceProviderOption {
   value: VoiceProvider
   label: string
-  model: string
+  models: { stt?: string; tts?: string; conversation?: string }
   docsUrl?: string
   note: string
-  platformOnly?: boolean
 }
 
 export interface VoiceProviderKeyConfig {

@@ -572,6 +572,7 @@ export function GlobalNotificationHandler() {
             // Automation session lists show isActive status — refresh them
             confirmations.invalidate(['webhook-trigger-sessions'])
             confirmations.invalidate(['scheduled-task-sessions'])
+            confirmations.invalidate(['chat-integration-sessions'])
 
             break
           }

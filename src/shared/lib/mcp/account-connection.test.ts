@@ -113,4 +113,21 @@ describe('refreshing an expired remote MCP token', () => {
     expect(await connection.authorization()).toEqual({ ok: false })
     expect(await server()).toMatchObject({ status: 'auth_required', refreshToken: 'refresh-1' })
   })
+
+  it.each([
+    ['a network error', () => Promise.reject(new TypeError('fetch failed'))],
+    ['a server error', () => Promise.resolve(Response.json({ error: 'server_error' }, { status: 503 }))],
+  ])('stays connected after %s and refreshes on the next request', async (_failure, unanswered) => {
+    tokenEndpoint.mockImplementationOnce(unanswered)
+    const first = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+    expect(await first.authorization()).toEqual({ ok: false, reason: 'refresh_unavailable' })
+    expect(await server()).toMatchObject({ status: 'active', accessToken: 'access-1', refreshToken: 'refresh-1' })
+
+    tokenEndpoint.mockResolvedValueOnce(Response.json({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 }))
+    const next = (await resolveAccountMcpConnection('support-desk', 'mcp-1'))!
+    expect(await next.authorization()).toEqual({ ok: true, accessToken: 'access-2' })
+    expect(tokenEndpoint).toHaveBeenCalledTimes(2)
+    expect(tokenEndpoint.mock.calls[1][0].get('refresh_token')).toBe('refresh-1')
+    expect(await server()).toMatchObject({ status: 'active', accessToken: 'access-2', refreshToken: 'refresh-2' })
+  })
 })

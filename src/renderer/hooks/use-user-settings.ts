@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import { apiFetch } from '@renderer/lib/api'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type { UserSettingsData, UserSettingsWrite } from '@shared/lib/services/user-settings-service'
@@ -30,6 +31,12 @@ export function useUserSettings() {
     // Back online is read again as before, without waiting out the window.
     refetchOnReconnect: 'always',
   })
+}
+
+/** Read the settings again now, in a window that may have missed a change made in another. */
+export function useRefreshUserSettings(): () => void {
+  const queryClient = useQueryClient()
+  return useCallback(() => void queryClient.invalidateQueries({ queryKey: USER_SETTINGS_QUERY_KEY }), [queryClient])
 }
 
 /**

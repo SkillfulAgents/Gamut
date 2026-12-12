@@ -269,7 +269,7 @@ describe('useVoiceInput error reports', () => {
     stt.acquireMicStream.mockRejectedValue(new DOMException('Permission denied', 'NotAllowedError'))
     await start(hook)
 
-    expect(hook.result.current.error).toBeTruthy()
+    expect(hook.result.current.error).toEqual({ kind: 'microphone-permission' })
     expect(hook.result.current.isRecording).toBe(false)
     expect(reporting.captureRendererException).not.toHaveBeenCalled()
     expect(reporting.addRendererBreadcrumb).toHaveBeenCalledWith('dictation', 'microphone permission refused', { stage: 'capture' })
