@@ -1,11 +1,13 @@
 import { useState } from 'react'
 import { z } from 'zod'
-import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, ChevronUp, Loader2, Search } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronDown, ChevronUp, Loader2, Search, Trash2 } from 'lucide-react'
+import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
 import { UserAvatarStack } from '@renderer/components/ui/user-avatar-stack'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
 import { AgentSharePopover } from '@renderer/components/agents/agent-share-popover'
+import { DeleteAgentConfirmDialog } from '@renderer/components/agents/delete-agent-confirm-dialog'
 import { useAgentMembers } from '@renderer/hooks/use-agent-members'
 import { apiFetch } from '@renderer/lib/api'
 import type { AgentMember } from '@shared/lib/agent-members-schema'
@@ -24,6 +26,9 @@ const MEMBERS_SHOWN = 4
 export function AgentsTab() {
   const [search, setSearch] = useState('')
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc')
+  const [deleteTarget, setDeleteTarget] = useState<AdminAgent | null>(null)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const queryClient = useQueryClient()
 
   const { data: agents, isLoading, error } = useQuery({
     queryKey: ['admin-agents'],
@@ -78,7 +83,13 @@ export function AgentsTab() {
             <span>ID</span>
             <span>Members</span>
           </div>
-          {shown.map(agent => <AgentRow key={agent.slug} agent={agent} />)}
+          {shown.map(agent => (
+            <AgentRow
+              key={agent.slug}
+              agent={agent}
+              onDelete={() => { setDeleteTarget(agent); setDeleteOpen(true) }}
+            />
+          ))}
         </div>
       )}
 
@@ -87,11 +98,21 @@ export function AgentsTab() {
           {agents.length} agent{agents.length !== 1 ? 's' : ''} total
         </p>
       )}
+
+      {deleteTarget && (
+        <DeleteAgentConfirmDialog
+          agentSlug={deleteTarget.slug}
+          agentName={deleteTarget.name}
+          open={deleteOpen}
+          onOpenChange={setDeleteOpen}
+          onDeleted={() => void queryClient.invalidateQueries({ queryKey: ['admin-agents'] })}
+        />
+      )}
     </div>
   )
 }
 
-function AgentRow({ agent }: { agent: AdminAgent }) {
+function AgentRow({ agent, onDelete }: { agent: AdminAgent, onDelete: () => void }) {
   const { data: members, isError } = useAgentMembers(agent.slug)
   const sorted = (members ?? []).filter(member => !member.invited).sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role])
 
@@ -105,29 +126,42 @@ function AgentRow({ agent }: { agent: AdminAgent }) {
         <span className="truncate">{agent.name}</span>
       </div>
       <span className="truncate font-mono text-xs text-muted-foreground">{agent.slug}</span>
-      <AgentSharePopover
-        agentSlug={agent.slug}
-        agentName={agent.name}
-        membersOnly
-        trigger={(
-          <button
-            type="button"
-            data-testid={`agent-members-${agent.slug}`}
-            className="flex min-w-0 items-center gap-2 rounded-item px-1.5 py-1 text-left cursor-pointer hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {isError ? (
-              <span className="text-xs text-muted-foreground">Could not load members</span>
-            ) : !members ? null : sorted.length === 0 ? (
-              <span className="text-xs text-muted-foreground">{members.length ? 'Invited, not joined yet' : 'No members'}</span>
-            ) : (
-              <>
-                <UserAvatarStack users={sorted.slice(0, MEMBERS_SHOWN)} size="md" />
-                <span className="text-xs text-muted-foreground">{sorted.length} {sorted.length === 1 ? 'member' : 'members'}</span>
-              </>
-            )}
-          </button>
-        )}
-      />
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <AgentSharePopover
+          agentSlug={agent.slug}
+          agentName={agent.name}
+          membersOnly
+          trigger={(
+            <button
+              type="button"
+              data-testid={`agent-members-${agent.slug}`}
+              className="flex min-w-0 items-center gap-2 rounded-item px-1.5 py-1 text-left cursor-pointer hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {isError ? (
+                <span className="text-xs text-muted-foreground">Could not load members</span>
+              ) : !members ? null : sorted.length === 0 ? (
+                <span className="text-xs text-muted-foreground">{members.length ? 'Invited, not joined yet' : 'No members'}</span>
+              ) : (
+                <>
+                  <UserAvatarStack users={sorted.slice(0, MEMBERS_SHOWN)} size="md" />
+                  <span className="text-xs text-muted-foreground">{sorted.length} {sorted.length === 1 ? 'member' : 'members'}</span>
+                </>
+              )}
+            </button>
+          )}
+        />
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-6 w-6 shrink-0 p-0"
+          onClick={onDelete}
+          title="Delete agent"
+          aria-label={`Delete ${agent.name}`}
+          data-testid={`agent-delete-${agent.slug}`}
+        >
+          <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
+        </Button>
+      </div>
     </div>
   )
 }

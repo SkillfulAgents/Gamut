@@ -3,6 +3,8 @@ import { offersComputerUseSettings } from '@renderer/lib/capabilities'
 import type { AnimatedNavIconName } from '@renderer/components/ui/animated-nav-icon'
 import type { SettingsTab } from '@renderer/router/search-schemas'
 
+export const DEFAULT_AGENT_MODEL_ANCHOR = 'default-model-for-agents'
+
 /**
  * Every global settings page: its name, icon and group in the settings nav,
  * who has it, and what else someone might type to find it. The settings nav
