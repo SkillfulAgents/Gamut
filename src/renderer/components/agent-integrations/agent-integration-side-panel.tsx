@@ -46,7 +46,7 @@ function FinishSetupCard({ label, onFinish }: { label: string; onFinish: () => v
   return <DetailCard label="Setup">
     <div className="space-y-3 text-sm">
       <p>{label} setup isn’t finished yet.</p>
-      <Button size="sm" onClick={onFinish}>Finish setup</Button>
+      <Button size="sm" variant="outline" onClick={onFinish}>Finish setup</Button>
     </div>
   </DetailCard>
 }

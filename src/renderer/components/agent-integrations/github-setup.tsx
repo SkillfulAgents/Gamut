@@ -65,6 +65,7 @@ export function GitHubSetupForm({ agentSlug, onClose, initial, integration: resu
   const failure = error ?? setup.error?.message ?? refreshError?.message ?? integration?.healthMessage
   const waiting = login.waiting && !failure
   const requested = !!integration && isPublicGitHubIntegration(integration) && !!integration.settings.installRequested
+  const connectLabel = requested ? 'Check again' : id ? 'Finish setup' : 'Connect GitHub'
   return <IntegrationSetupWizard provider="github" label="GitHub"
     description="Give this agent access to your selected GitHub repositories."
     step={step} onStepChange={setStep} complete={connected}
@@ -85,9 +86,9 @@ export function GitHubSetupForm({ agentSlug, onClose, initial, integration: resu
       },
       {
         label: 'Create the app',
-        subtitle: <><strong>Connect GitHub</strong> opens GitHub with the app’s settings filled in. Create it, install it and choose the repositories it can access.</>,
+        subtitle: <><strong>{connectLabel}</strong> opens GitHub with the app’s settings filled in. Create it, install it and choose the repositories it can access.</>,
         content: <IntegrationSetupField id="github-app-name" label="App name" {...name.input} disabled={busy || !!id} />,
-        action: connected ? undefined : { label: requested ? 'Check again' : id ? 'Finish setup' : 'Connect GitHub', busy, disabled: !displayName || !setup.data, onClick: () => void connect(), external: true },
+        action: connected ? undefined : { label: connectLabel, busy, disabled: !displayName || !setup.data, onClick: () => void connect(), external: true },
       },
       {
         label: 'Using GitHub',
