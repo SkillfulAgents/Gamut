@@ -17,7 +17,7 @@ type Place = { kind: 'session'; sessionId: string } | { kind: 'dashboard'; dashb
 
 /** What a visible tab of `person` posts when it shows a place of the agent (docs/presence.md). */
 async function reportHere(team: BigTeam, person: BigTeamPerson, place: Place): Promise<void> {
-  const response = await person.request.post(`${team.endpoint}/presence`, { data: { state: 'here', tabId: `big-team-tab-${person.id}`, place } })
+  const response = await person.request.post('/api/presence', { data: { state: 'here', tabId: `big-team-tab-${person.id}`, location: { ...place, agentSlug: team.agentSlug } } })
   expect(response.ok()).toBeTruthy()
 }
 

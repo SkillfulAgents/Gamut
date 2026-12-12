@@ -229,12 +229,17 @@ test('agent home\'s session rows and a dashboard\'s header show who is where, an
     fs.writeFileSync(path.join(dashboardDir, 'index.html'), '<!doctype html><title>Q3 Revenue</title><h1>Q3 revenue</h1>')
     await page.request.post(`${endpoint}/start`)
 
-    // What the owner's browser asks about presence: reads of who is here, and reports of where it is.
-    const asked = { reads: 0, reports: 0 }
+    // What the owner's browser asks about presence: reads of who is here, and
+    // where its reports put it. Every page reports where it is; none of these
+    // is a session or a dashboard until the owner opens the dashboard.
+    const asked = { reads: 0, reportedIn: new Set<string>() }
     page.on('request', request => {
       const pathname = new URL(request.url()).pathname
       if (pathname === '/api/agents/presence/batch') asked.reads++
-      else if (pathname.endsWith('/presence')) asked.reports++
+      else if (pathname === '/api/presence') {
+        const location = (request.postDataJSON() as { location?: { kind: string } }).location
+        if (location) asked.reportedIn.add(location.kind)
+      }
     })
 
     // The app's home, with the shared agent in the sidebar: nothing shows presence, so nothing is asked.
@@ -246,16 +251,17 @@ test('agent home\'s session rows and a dashboard\'s header show who is where, an
     await expect(sidebar.getByTestId(`agent-item-${slug}`)).toBeVisible({ timeout: 20_000 })
     await membersRead
     await expect(page.getByTestId(`sidebar-members-${slug}`)).toBeVisible()
-    expect(asked).toEqual({ reads: 0, reports: 0 })
+    expect(asked.reads).toBe(0)
+    expect([...asked.reportedIn]).toEqual(['app'])
 
     // The agent's home. Its row for the session: the member wrote and is away.
     await page.goto(`/agents/${slug}`)
     const rowFaces = page.getByTestId(`presence-row-session-${sessionId}`)
     await expect(rowFaces).toHaveAccessibleName('Nobody is here. Took part: Mark Member. Show everyone', { timeout: 20_000 })
     expect(await stackFaces(rowFaces)).toEqual([{ name: 'Mark Member', faded: true }])
-    // One read for the whole list. The agent's home is not a place, so the page reports nothing.
+    // One read for the whole list. The page reports it is on the agent, in no session or dashboard.
     await expect.poll(() => asked.reads).toBe(1)
-    expect(asked.reports).toBe(0)
+    await expect.poll(() => [...asked.reportedIn]).toEqual(['app', 'agent'])
 
     // The sidebar is as it was: no faces on the session's row or the
     // dashboard's, and the agent's member faces say who has access and nothing more.
@@ -295,12 +301,16 @@ test('agent home\'s session rows and a dashboard\'s header show who is where, an
     await memberHome.goto(`/agents/${slug}`)
     await expect(memberHome.getByTestId(`presence-row-session-${sessionId}`)).toHaveAccessibleName('Here now: Mark Member, Vera Viewer. Show everyone', { timeout: 15_000 })
     await memberHome.close()
-    // None of it reaches the sidebar or the member faces, and the owner's page still reports nothing.
+    // None of it reaches the sidebar or the member faces, and the owner's page is still in no session or dashboard.
     await expectSidebarAsItWas()
     await expectMembersAsTheyWere(homeMembers)
-    expect(asked.reports).toBe(0)
-    // One read on arrival and one for each change of who is where since (two people came, one tab of theirs came and went on a page that is not a place).
-    expect(asked.reads).toBe(3)
+    expect([...asked.reportedIn]).toEqual(['app', 'agent'])
+    // One read on arrival and one per announced change since: two people came
+    // into the session, and the member's second tab came to the agent's home
+    // and went (a place on the agent now, so announced; two changes that land
+    // in one tick are read once). Never a read per row, and no polling here.
+    expect(asked.reads).toBeGreaterThanOrEqual(3)
+    expect(asked.reads).toBeLessThanOrEqual(5)
 
     // The viewer moves to the dashboard: she is no longer in the session.
     await viewerPage.goto(`/agents/${slug}/dashboards/revenue`)
