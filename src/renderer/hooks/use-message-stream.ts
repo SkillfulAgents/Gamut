@@ -2,7 +2,7 @@ import { publishSubagentSnapshot } from './use-session-subagents'
 import { receiveAgentInvocation } from './use-invocations'
 
 import { invalidatePendingUserRequests } from '@renderer/lib/pending-request-cache'
-import { invalidateSnapshot } from '@renderer/lib/query-snapshot'
+import { invalidateSnapshot, writeSnapshotPatch } from '@renderer/lib/query-snapshot'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useQueryClient, QueryClient } from '@tanstack/react-query'
 import { getApiBaseUrl } from '@renderer/lib/env'
@@ -10,7 +10,7 @@ import { noteTurnStarted } from '@renderer/lib/session-turns'
 import { sessionTurnOutcomeSchema, type SessionTurnOutcome } from '@shared/lib/container/session-turn-outcome-schema'
 import type { SessionUsage } from '@shared/lib/types/agent'
 import type { SlashCommandInfo } from '@shared/lib/container/types'
-import type { ApiMessage, ApiMessageOrBoundary } from '@shared/lib/types/api'
+import type { ApiMessage, ApiMessageOrBoundary, ApiSession } from '@shared/lib/types/api'
 import type { WorkflowAgentNode } from '@shared/lib/workflows/workflow-schemas'
 import type { BackgroundTaskRef } from '@renderer/lib/background-task-label'
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
@@ -485,6 +485,28 @@ async function reconcileMessagesUntil(
     if (idleReconcileOwners.get(sessionId) === token) {
       idleReconcileOwners.delete(sessionId)
     }
+  }
+}
+
+function updateSessionWriter(queryClient: QueryClient, sessionId: string, senderId: string, messageId: string | undefined) {
+  const receivedAt = new Date().toISOString()
+  for (const query of queryClient.getQueryCache().findAll({ queryKey: ['session', sessionId] })) {
+    const session = query.state.data as ApiSession | undefined
+    const participants = session?.participants
+    const writer = participants?.find(person => person.id === senderId)
+    // A new writer needs their profile. A pending read may predate this event
+    // and overwrite a local patch, so let the snapshot helper restart it.
+    if (!session || !participants || !writer || !messageId || query.state.fetchStatus !== 'idle') {
+      void invalidateSnapshot(queryClient, query.queryKey)
+      continue
+    }
+    if (writer.lastMessageId === messageId) continue
+    writeSnapshotPatch(queryClient, query, {
+      ...session,
+      participants: participants.map(person => person === writer
+        ? { ...person, lastMessageId: messageId, lastWroteAt: receivedAt }
+        : person),
+    })
   }
 }
 
@@ -1136,13 +1158,7 @@ function getOrCreateEventSource(
         }
         // Refetch to pick up the persisted message shortly
         invalidateMessagesThrottled(queryClient, sessionId)
-        // The session read lists who wrote here and when, and only a person's
-        // message changes that: an integration's message or one the host
-        // sends carries no sender, and rereading for those would cost every
-        // install a request per message for a row most never see. The author
-        // row is stored before this echo is sent, so the read already has the
-        // sender.
-        if (data.sender?.id) void invalidateSnapshot(queryClient, ['session', sessionId])
+        if (data.sender?.id) updateSessionWriter(queryClient, sessionId, data.sender.id, data.uuid)
       }
       else if (data.type === 'user_typing') {
         // Someone is typing in this shared session.
