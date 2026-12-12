@@ -1100,7 +1100,7 @@ function ModelSetupWarning({ from }: { from: string }) {
             params={{ tab: 'llm' }}
             search={{ from }}
             hash={missingDefault ? DEFAULT_AGENT_MODEL_ANCHOR : undefined}
-            className="underline after:absolute after:inset-0"
+            className={cn('underline after:absolute after:inset-0', missingDefault && 'block')}
           >
             {missingDefault ? 'Choose a model' : 'Click to set up'}
           </AppLink>
