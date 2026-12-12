@@ -39,7 +39,7 @@ vi.mock('@shared/lib/voice', () => ({
     effectiveApiKeyFrom: () => 'session-token',
     // The hangup's key: the provider's as configured when it hangs up.
     getEffectiveApiKey: async () => 'session-token',
-    apiKeyStatusFrom: () => ({ isConfigured: true }), supportsTts: () => true, getTtsVoices: () => OPENAI_TTS_VOICES, resolveTtsVoice: () => 'marin', getConversationEngine: () => 'openai-live', getSttProtocol: () => 'openai-realtime',
+    apiKeyStatusFrom: () => ({ isConfigured: true }), isReadyFor: () => true, supportsTts: () => true, getTtsVoices: () => OPENAI_TTS_VOICES, resolveTtsVoice: () => 'marin', getConversationEngine: () => 'openai-live', getSttProtocol: () => 'openai-realtime',
   }),
 }))
 vi.mock('@shared/lib/auth/config', () => ({ getCurrentUserId: () => mocks.user }))

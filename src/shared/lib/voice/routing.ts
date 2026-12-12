@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { LEGACY_VOICE_PROVIDERS, STT_PROVIDERS, TTS_PROVIDERS, LIVE_PROVIDERS, VOICE_PROVIDERS } from './provider-types'
+import { LEGACY_VOICE_PROVIDERS, STT_PROVIDERS, TTS_PROVIDERS, LIVE_PROVIDERS, VOICE_PROVIDERS, type VoiceProvider } from './provider-types'
 
 // Connection ids are the existing provider ids. Each has one credential source.
 // Chained is an engine in the app, composing the two selected speech services.
@@ -18,9 +18,16 @@ export const voiceSettingsPatchSchema = z.object({
   ttsVoice: z.string().min(1),
 }).partial().strict()
 
+/** What one connection keeps besides its key (`PUT /api/voice/connections/:id` writes it). */
+export const voiceConnectionSettingsSchema = z.object({
+  // Its default read-aloud voice, for when it is the one reading aloud.
+  ttsVoice: z.string().optional(),
+})
+export type VoiceConnectionSettings = z.infer<typeof voiceConnectionSettingsSchema>
+
 export const voiceSettingsSchema = z.object({
   routing: voiceRoutingSchema,
-  connections: z.partialRecord(z.enum(VOICE_PROVIDERS), z.object({ ttsVoice: z.string().optional() })),
+  connections: z.partialRecord(z.enum(VOICE_PROVIDERS), voiceConnectionSettingsSchema),
   // Original owner of personal picks stored before connection-specific voices.
   legacyTtsProvider: z.enum(TTS_PROVIDERS),
   // Pre-routing settings, also projected for clients that only know these fields.
@@ -52,12 +59,22 @@ export function patchVoiceSettings(current: VoiceSettings = {}, patch: z.infer<t
     ? voiceRouting({ sttProvider: patch.sttProvider })
     : { ...previous, ...patch.routing }
   const connections = { ...current.connections }
-  if (previous.tts && current.ttsVoice) connections[previous.tts] = { ttsVoice: current.ttsVoice }
+  if (previous.tts && current.ttsVoice) connections[previous.tts] = { ...connections[previous.tts], ttsVoice: current.ttsVoice }
   if (routing.tts && patch.ttsVoice) connections[routing.tts] = { ...connections[routing.tts], ttsVoice: patch.ttsVoice }
   return {
     routing, connections,
     legacyTtsProvider: current.legacyTtsProvider ?? previous.tts ?? undefined,
   }
+}
+
+/**
+ * One connection's own settings changed. The stored settings are brought to
+ * the routed shape first, as a routing edit does, so the legacy flat voice
+ * cannot later overwrite what this save wrote.
+ */
+export function patchVoiceConnection(current: VoiceSettings | undefined, id: VoiceProvider, patch: VoiceConnectionSettings): VoiceSettings {
+  const next = patchVoiceSettings(current, {})
+  return { ...next, connections: { ...next.connections, [id]: { ...next.connections?.[id], ...patch } } }
 }
 
 /** Keep the wire projection flat for existing admin clients. */

@@ -40,9 +40,15 @@ The mic shows "connecting" until the microphone is heard, then "recording": the 
 
 The shortcut is Control+M on every platform (`lib/dictation-shortcut.ts` says why, and which mic it means when several are mounted). While dictating, the same shortcut stops and keeps the text, and Enter stops and sends on a surface that passes `onSend` to `VoiceInputButton`; the button shows both as a hint.
 
+## Connections in settings
+
+Settings → Voice treats each provider as a connection, as Model Providers does for LLM connections. `GET /api/voice/connections` (admin) lists every connection with the roles it can take and, for each, whether it can take it now or what it needs (`VoiceAvailability`), plus where its key comes from. `PUT /api/voice/connections/:id` is the one save: the provider's own `connectionSaveSchema` says which fields it takes (a key, its default voice), and `prepareConnectionSave` checks them before the settings write, trying a new key with the vendor. A refused save stores nothing. The contract types are in `src/shared/lib/voice/connection-types.ts`; the routes only carry `src/shared/lib/voice/connections.ts`.
+
+The renderer branches on what the host reports, never on provider names: a connection with a `credential` gets the key field, one whose presentation names `managedIn` gets a button to where it is set up, and the selectors disable a provider for a role from its `roles` availability. `POST /api/settings/validate-stt-key` stays for older renderers only.
+
 ## Extending a provider
 
-List the provider only for the capabilities it implements in `src/shared/lib/voice/provider-types.ts`. The host registry type-checks those contracts. Add the corresponding renderer adapters and settings metadata in `catalog.ts`, and keep protocol tests beside their implementation.
+List the provider only for the capabilities it implements in `src/shared/lib/voice/provider-types.ts`. The host registry type-checks those contracts. Give it what settings need: `availability` per role if it is not simply "has a key", a narrower `connectionSaveSchema` if it takes fewer fields, and its own checks in `prepareConnectionSave` for any field it adds. Add the corresponding renderer adapters and settings metadata in `catalog.ts` (`keyEntry` for where its key comes from), and keep protocol tests beside their implementation.
 
 Tests sit beside what they exercise: the shared WebSocket STT lifecycle cases live in `shared/`, run against both vendor adapters; registry tests cover selection only; Live and TTS protocol tests live beside their implementations.
 

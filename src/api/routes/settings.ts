@@ -938,7 +938,8 @@ settings.post('/validate-nango-key', async (c) => {
   }
 })
 
-// POST /api/settings/validate-stt-key - Validate an STT provider API key
+// POST /api/settings/validate-stt-key - Validate a voice provider API key. Kept for older
+// renderers: current ones save through PUT /api/voice/connections/:id, which checks the key itself.
 settings.post('/validate-stt-key', async (c) => {
   try {
     const { provider, apiKey } = await c.req.json()
