@@ -14,6 +14,7 @@ import {
   type WebhookRelayService,
 } from '../webhook-relay'
 import { WebhookEndpointsApiError } from '../webhook-relay/platform-endpoints-client'
+import { webhookRelayAccess } from '../webhook-relay/relay-access'
 import type { VerificationProfile } from '../services/webhook-endpoint-schema'
 import { IntegrationSetupError } from './setup-types'
 import {
@@ -48,7 +49,7 @@ export function integrationRelayName(providerName: string, agentSlug: string): s
 export async function provisionIntegrationRelay(name: string, userId?: string, verification?: VerificationProfile): Promise<IntegrationRelayBinding> {
   const scope = await integrationRelayScope(userId)
   try {
-    const endpoint = await getWebhookRelay().createEndpoint(scope, { name: name.slice(0, 200), ...(verification ? { verification } : {}) })
+    const endpoint = await webhookRelayAccess().createEndpoint(scope, { name: name.slice(0, 200), ...(verification ? { verification } : {}) })
     return integrationRelayBindingSchema.parse({ endpointId: endpoint.id, url: endpoint.url, scope })
   } catch (error) {
     if (error instanceof WebhookRelayUnavailableError) throw new IntegrationSetupError(error.message)
@@ -62,11 +63,11 @@ export async function provisionIntegrationRelay(name: string, userId?: string, v
 /** The URL stops accepting deliveries. */
 /** The endpoint checks posts with this from now on: a secret known only once the app behind it exists. */
 export async function updateIntegrationRelayVerification(binding: IntegrationRelayBinding, verification: VerificationProfile): Promise<void> {
-  await getWebhookRelay().updateEndpoint(binding.scope, binding.endpointId, { verification })
+  await webhookRelayAccess().updateEndpoint(binding.scope, binding.endpointId, { verification })
 }
 
 export async function disableIntegrationRelay(binding: IntegrationRelayBinding): Promise<void> {
-  await getWebhookRelay().disableEndpoint(binding.scope, binding.endpointId)
+  await webhookRelayAccess().disableEndpoint(binding.scope, binding.endpointId)
 }
 
 /** Another installation receives through this endpoint too (Email's mailboxes share one per scope). */
