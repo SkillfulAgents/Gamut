@@ -13,6 +13,7 @@ import { deliverFileDef } from '@shared/lib/tools/deliver-file/definition'
 import { useVoiceMode } from '@renderer/hooks/use-voice-mode'
 import { useVoiceConversationProblem } from '@renderer/hooks/use-voice-input'
 import { VoiceOrb } from '@renderer/components/messages/voice-orb'
+import { VoiceVideo } from '@renderer/components/messages/voice-video'
 import { AgentCallOrb, callOrbState } from '@renderer/components/messages/agent-call-orb'
 import { VoiceBars } from '@renderer/components/messages/voice-bars'
 import { cn } from '@shared/lib/utils'
@@ -124,9 +125,9 @@ function Participant({ agentSlug, agentAvatar, sessionId, meeting, token }: Part
   const voiceProblem = useVoiceConversationProblem()
   const fault = voiceProblem ?? voice.error ?? sendError
   // A silent or listening bot plays nothing into the call, whatever the voice model does.
-  // The mute is per engine run, so it is applied again after every reconnect.
+  // Set it before the first remote audio track can start playback.
   const setOutputMuted = voice.setOutputMuted
-  useEffect(() => { if (voice.ready) setOutputMuted(!spoken) }, [voice.ready, spoken, setOutputMuted])
+  useEffect(() => { setOutputMuted(!spoken) }, [spoken, setOutputMuted])
   // Tell the voice model who is in the room whenever that changes, and again
   // after a reconnect (the host also puts the roster in the prompt at mint time,
   // so this only has to cover changes during one engine run).
@@ -165,6 +166,12 @@ function Participant({ agentSlug, agentAvatar, sessionId, meeting, token }: Part
     <p className="text-center text-white/50" style={{ fontSize: Math.round(size * 0.075), marginTop: size * 0.06 }} data-testid="meeting-status">{caption}</p>
   )
   const orb = (size: number) => {
+    if (voice.videoStream) return (
+      <div style={{ width: size, height: size }}>
+        <VoiceVideo stream={voice.videoStream} />
+        {status(size)}
+      </div>
+    )
     if (agentAvatar) {
       // The iOS call screen's orb and bars, sized to the camera: the room is the person's row.
       return (

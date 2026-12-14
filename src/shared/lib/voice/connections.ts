@@ -2,7 +2,7 @@ import { updateSettings, type AppSettings, type SettingsUpdate } from '../config
 import type { VoiceConnectionView, VoiceRole } from './connection-types'
 import { getVoiceProvider } from './index'
 import { VoiceProviderError } from './provider-error'
-import type { VoiceModelStore } from './voice-provider'
+import type { VoiceAvatars, VoiceModelStore } from './voice-provider'
 import { LIVE_PROVIDERS, STT_PROVIDERS, TTS_PROVIDERS, VOICE_PROVIDERS, type VoiceProvider } from './provider-types'
 
 /**
@@ -33,6 +33,12 @@ export async function voiceConnectionViews(settings: AppSettings): Promise<Voice
   return Promise.all(VOICE_PROVIDERS.filter((id) => getVoiceProvider(id).isOffered()).map((id) => voiceConnectionView(id, settings)))
 }
 
+export function voiceAvatars(id: VoiceProvider): VoiceAvatars {
+  const provider = getVoiceProvider(id)
+  if (!provider.avatars || !provider.isOffered()) throw new VoiceProviderError(`${provider.name} does not offer avatars.`, 400)
+  return provider.avatars
+}
+
 /** A connection with models of its own, or a refusal for one without. */
 export function voiceModelStore(id: VoiceProvider): VoiceModelStore {
   const provider = getVoiceProvider(id)
@@ -50,6 +56,8 @@ export async function saveVoiceConnection(id: VoiceProvider, raw: unknown): Prom
   if (!provider.isOffered()) throw new VoiceProviderError(`${provider.name} is not available on this server.`, 400)
   const input = provider.connectionSaveSchema.safeParse(raw)
   if (!input.success) throw new VoiceProviderError(`Those settings do not apply to ${provider.name}.`, 400)
+  // Provisioning can require a lease held through the write and rollback on failure.
+  if (input.data.avatar) return voiceAvatars(id).save(input.data.avatar)
   const write = await provider.prepareConnectionSave(input.data)
   let problem: string | undefined
   const update = await updateSettings((draft) => {

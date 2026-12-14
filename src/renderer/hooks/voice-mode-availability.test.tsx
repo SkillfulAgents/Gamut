@@ -23,6 +23,16 @@ describe('conversation capability is independent of standalone read-aloud', () =
     unmount()
   })
 
+  it('offers a video call even without standalone speech or a mobile audio engine', () => {
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn() } })
+    state.data = { capabilities: { stt: false, tts: false, conversation: null, videoConversation: 'tavus' } }
+    const { result, unmount } = renderHook(() => ({
+      stt: useIsVoiceConfigured(), tts: useIsTtsConfigured(), available: useCanUseVoiceMode(), engine: useVoiceConversationEngine(),
+    }))
+    expect(result.current).toEqual({ stt: false, tts: false, available: true, engine: 'tavus' })
+    unmount()
+  })
+
   it('treats a host too old to report capabilities as voice not set up', () => {
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn() } })
     state.data = { configured: true, supportsTts: true, conversationEngine: 'chained' }

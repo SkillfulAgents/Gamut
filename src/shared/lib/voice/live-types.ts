@@ -56,6 +56,7 @@ export type LegacyLiveRequest = z.infer<typeof legacyLiveRequestSchema>
 export interface LiveSessionAnswer {
   session: { id: string }
   transport: { type: 'webrtc'; sdp: string }
+    | { type: 'daily'; url: string; token: string; toolName: string }
 }
 
 /**
@@ -83,11 +84,7 @@ export interface LiveAgentContext {
   setting?: LiveConversationSetting
 }
 
-/**
- * What the request creating a Live session already resolved: the settings it
- * read, and the key it keeps to close the session with. The session is
- * created with that same key, so cleanup never uses a different credential.
- */
+/** Credentials resolved for creation. The session registry keeps no secrets. */
 export interface LiveSessionCredentials {
   settings?: AppSettings
   apiKey?: string
@@ -95,12 +92,13 @@ export interface LiveSessionCredentials {
 
 /** Optional provider capability for delegated WebRTC conversations. */
 export interface LiveConversationProvider {
-  createLiveSession(sdp: string, history: VoiceHistory, agent?: LiveAgentContext, credentials?: LiveSessionCredentials): Promise<LiveSessionAnswer>
+  readonly transport?: 'webrtc' | 'daily'
+  createLiveSession(sdp: string | undefined, history: VoiceHistory, agent?: LiveAgentContext, credentials?: LiveSessionCredentials): Promise<LiveSessionAnswer>
   /** `settings`: the request's settings, for the summarizer; read when absent. */
-  mapLiveConversation(input: LiveMappingInput, signal?: AbortSignal, settings?: AppSettings): Promise<LiveRequest | LegacyLiveRequest | { text: string }>
+  mapLiveConversation?(input: LiveMappingInput, signal?: AbortSignal, settings?: AppSettings): Promise<LiveRequest | LegacyLiveRequest | { text: string }>
   closeLiveSession(id: string, apiKey?: string): Promise<void>
   /** The voices a Live session can speak with; the first is the default. Distinct from read-aloud voices. */
-  getLiveVoices(): readonly TtsVoiceInfo[]
+  getLiveVoices?(): readonly TtsVoiceInfo[]
   /** The voice a session is created with: the requested one when offered, else the default. */
-  resolveLiveVoice(requested?: string | null): string
+  resolveLiveVoice?(requested?: string | null): string
 }

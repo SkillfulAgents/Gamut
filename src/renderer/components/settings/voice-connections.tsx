@@ -11,6 +11,7 @@ import type { VoiceConnectionView, VoiceRole } from '@shared/lib/voice/connectio
 import type { VoiceRouting } from '@shared/lib/voice/routing'
 import { cn } from '@shared/lib/utils/cn'
 import { ProviderApiKeyInput } from './provider-api-key-input'
+import { VoiceConnectionAvatar } from './voice-connection-avatar'
 import { VoiceConnectionModels } from './voice-connection-models'
 import { SettingField, SettingsSection } from './setting-row'
 
@@ -93,6 +94,7 @@ function ApiKeyField({ connection, option, routing, disabled }: {
       envVarName={credential.envVar}
       placeholder={entry?.placeholder}
       status={{ isConfigured: credential.source !== 'none', source: credential.source }}
+      showSourceIndicator={false}
       showNotConfiguredAlert={false}
       showRemoveConfirm={false}
       disabled={disabled}
@@ -156,6 +158,7 @@ export function VoiceConnections({ connections, routing, disabled, ttsSettings }
               <ConnectionSection key={connection.id} connection={connection} roles={roles} attention={attention} status={connectionStatus(connection)}>
                 {option?.note && <p className="text-[11px] text-muted-foreground">{option.note}</p>}
                 {credential && <ApiKeyField connection={{ ...connection, credential }} option={option} routing={routing} disabled={disabled} />}
+                {connection.avatar !== undefined && <VoiceConnectionAvatar id={connection.id} selection={connection.avatar} disabled={disabled} />}
                 {models && <VoiceConnectionModels connection={{ ...connection, models }} />}
                 {option?.managedIn && (
                   <SettingField

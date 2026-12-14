@@ -46,6 +46,10 @@ Settings → Voice treats each provider as a connection, as Model Providers does
 
 The renderer branches on what the host reports, never on provider names: a connection with a `credential` gets the key field, one whose presentation names `managedIn` gets a button to where it is set up, and the selectors disable a provider for a role from its `roles` availability. There is no separate validation endpoint: a key is checked only as part of its connection's save.
 
+A video connection exposes `avatar` when the account can choose one. A null selection means setup is incomplete. Expanding the card loads `GET /api/voice/connections/:id/avatars` on demand. The normal connection PUT accepts either a key or an avatar selection. The provider's `avatars.save` holds any provisioning lease through the settings write and can undo remote changes if the write fails. The connection view contains only the selected face and optional voice. Tavus keeps its PAL id on the host.
+
+The host reports a ready video engine in `capabilities.videoConversation`, leaving the audio engine empty so older clients never try to open a video call. The conversation adapter publishes the optional remote `videoStream` in its snapshot. The composer and meeting tile fall back to their normal avatar when the track ends.
+
 ## Extending a provider
 
 List the provider only for the capabilities it implements in `src/shared/lib/voice/provider-types.ts`. The host registry type-checks those contracts. Give it what settings need: `availability` per role if it is not simply "has a key", a narrower `connectionSaveSchema` if it takes fewer fields, and its own checks in `prepareConnectionSave` for any field it adds. Add the corresponding renderer adapters and settings metadata in `catalog.ts` (`keyEntry` for where its key comes from), and keep protocol tests beside their implementation.

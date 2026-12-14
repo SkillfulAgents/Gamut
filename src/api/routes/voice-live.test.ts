@@ -35,7 +35,9 @@ vi.mock('@shared/lib/voice', () => ({
   getVoiceProvider: (id: string) => ({
     id,
     name:{ openai: 'OpenAI', deepgram: 'Deepgram', platform: 'Platform' }[id],
-    getLiveConversation: () => (id === 'openai' || (id === 'platform' && !mocks.alternateEnabled))
+    getLiveConversation: () => id === 'tavus'
+      ? { transport: 'daily', createLiveSession: mocks.create, closeLiveSession: mocks.close }
+      : (id === 'openai' || (id === 'platform' && !mocks.alternateEnabled))
       ? { createLiveSession: mocks.create, mapLiveConversation: mocks.map, closeLiveSession: mocks.close, getLiveVoices: () => LIVE_VOICES, resolveLiveVoice: () => 'marin' }
       : mocks.alternateEnabled
         ? { createLiveSession: mocks.alternateCreate, mapLiveConversation: mocks.alternateMap, closeLiveSession: mocks.alternateClose, getLiveVoices: () => [], resolveLiveVoice: () => 'other' }
@@ -104,6 +106,25 @@ beforeEach(() => {
 const credentials = expect.objectContaining({ settings: expect.anything() })
 
 describe('Live voice routes', () => {
+  it('restricts private video rooms to the agent route and releases through the original provider', async () => {
+    getSettings.mockResolvedValue({ voice: { routing: { stt: null, tts: null, conversation: 'tavus' } } })
+    const body = { transport: 'daily', history: [] }
+    expect((await request('/live/session', body)).status).toBe(400)
+    expect((await request('/live/agents/ada/session', { sdp: 'offer', history: [] })).status).toBe(400)
+    mocks.agentRole = 'none'
+    expect((await request('/live/agents/ada/session', body)).status).toBe(403)
+    expect(mocks.create).not.toHaveBeenCalled()
+    mocks.agentRole = 'user'
+    mocks.create.mockResolvedValue({ session: { id: 'c1' }, transport: { type: 'daily', token: 'private' } })
+    const started = await request('/live/agents/ada/session', body)
+    expect(started.status).toBe(201)
+    expect(mocks.create).toHaveBeenCalledWith(undefined, [], expect.objectContaining({ name: 'Ada' }), credentials)
+    const { handle } = await started.json()
+    getSettings.mockResolvedValue({ voice: routedTo('deepgram') })
+    expect((await app.request('/api/voice/live/session/' + handle, { method: 'DELETE' })).status).toBe(200)
+    expect(mocks.close).toHaveBeenCalledWith('c1', 'session-token')
+  })
+
   it.each(['openai', 'platform'] as const)('loads authorized agent context on the server for %s', async (provider) => {
     mocks.providerName = provider
     const response = await request('/live/agents/ada-display-slug/session', {

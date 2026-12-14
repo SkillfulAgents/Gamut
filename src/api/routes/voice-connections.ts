@@ -4,7 +4,7 @@ import { getSettings } from '@shared/lib/config/settings'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
 import { buildSettingsAuditDetails } from '@shared/lib/services/settings-audit'
-import { saveVoiceConnection, voiceConnectionView, voiceConnectionViews, voiceModelStore } from '@shared/lib/voice/connections'
+import { saveVoiceConnection, voiceAvatars, voiceConnectionView, voiceConnectionViews, voiceModelStore } from '@shared/lib/voice/connections'
 import type { VoiceConnectionsResponse } from '@shared/lib/voice/connection-types'
 import { VoiceProviderError } from '@shared/lib/voice/provider-error'
 import { VOICE_PROVIDERS } from '@shared/lib/voice/provider-types'
@@ -22,6 +22,19 @@ const connectionId = z.enum(VOICE_PROVIDERS)
 voiceConnections.get('/', async (c) => {
   c.header('Cache-Control', 'no-store')
   return c.json({ connections: await voiceConnectionViews(await getSettings()) } satisfies VoiceConnectionsResponse)
+})
+
+// Only the expanded connection needs its remote catalog.
+voiceConnections.get('/:id/avatars', async (c) => {
+  const id = connectionId.safeParse(c.req.param('id'))
+  if (!id.success) return c.json({ error: 'Unknown voice connection' }, 404)
+  c.header('Cache-Control', 'no-store')
+  try {
+    return c.json(await voiceAvatars(id.data).catalog(await getSettings()))
+  } catch (error) {
+    if (error instanceof VoiceProviderError) return c.json({ error: error.message }, error.status)
+    return c.json({ error: 'Could not load avatars.' }, 502)
+  }
 })
 
 // One save per connection: its provider checks the fields it takes (a new key

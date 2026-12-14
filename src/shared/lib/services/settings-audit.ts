@@ -60,6 +60,7 @@ const SECTION_RULES: Array<[prefix: string, label: string]> = [
   ['apiKeys.tabtender', 'Browser Use'],
   ['apiKeys.deepgramApiKey', 'Voice'],
   ['apiKeys.openaiApiKey', 'Voice'],
+  ['apiKeys.tavusApiKey', 'Voice'],
   ['apiKeys.exaApiKey', 'Web Search'],
   ['apiKeys.ydcApiKey', 'Web Search'],
   ['apiKeys.tavilyApiKey', 'Web Search'],

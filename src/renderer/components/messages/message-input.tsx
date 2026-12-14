@@ -583,6 +583,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
         waitingForInput={(inputRequests?.length ?? 0) > 0}
         userSpeaking={voice.userSpeaking}
         utterance={voice.utterance}
+        videoStream={voice.videoStream}
         transcript={voice.transcript}
         error={voice.error}
         onClearError={voice.clearError}

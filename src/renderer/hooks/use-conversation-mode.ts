@@ -111,6 +111,7 @@ export function useConversationMode(args: UseVoiceModeArgs, engine: VoiceConvers
         speechActive = talking
         setSnapshot(previous => previous.phase === next.phase && previous.ready === next.ready
           && previous.userSpeaking === next.userSpeaking && previous.assistantSpeaking === next.assistantSpeaking
+          && previous.videoStream === next.videoStream
           && previous.utterance === next.utterance && previous.transcript === next.transcript
           && previous.hold.allowed === next.hold.allowed && previous.hold.delayMs === next.hold.delayMs
           ? previous : next)

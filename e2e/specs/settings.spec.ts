@@ -326,6 +326,91 @@ test.describe('Settings persistence', () => {
 
   const OPENAI_VOICE = { stt: 'openai', tts: 'openai', conversation: 'openai' } as const
 
+  test('Voice tab: video setup uses its own connection and only enables Voice mode', async ({ page }) => {
+    let hasKey = false
+    let avatar: { faceId: string; voiceId?: string } | null = null
+    let reads = 0
+    const view = () => ({
+      id: 'tavus', name: 'Tavus', credential: { source: hasKey ? 'settings' : 'none', envVar: 'TAVUS_API_KEY' },
+      roles: { conversation: avatar ? { ready: true } : { ready: false, reason: hasKey ? 'Set up an avatar' : 'Requires API key' } },
+      avatar: hasKey ? avatar : undefined,
+    })
+    await page.route('**/api/voice/connections', async route => {
+      const response = await route.fetch()
+      const data = await response.json()
+      data.connections = data.connections.map((c: { id: string }) => c.id === 'tavus' ? view() : c)
+      await route.fulfill({ json: data })
+    })
+    await page.route('**/api/voice/connections/tavus', route => {
+      expect(route.request().method()).toBe('PUT')
+      const save = route.request().postDataJSON()
+      if (save.apiKey) {
+        expect(save).toEqual({ apiKey: hasKey ? 'replacement-key' : 'test-key' })
+        hasKey = true
+        avatar = null
+      } else {
+        expect(Object.keys(save)).toEqual(['avatar'])
+        avatar = save.avatar
+      }
+      return route.fulfill({ json: view() })
+    })
+    await page.route('**/api/voice/connections/tavus/avatars', route => {
+      reads++
+      return route.fulfill({ json: { faces: [{ id: 'r1', name: 'Ada' }, { id: 'r2', name: 'Mateo' }], voices: [{ id: 'v1', name: 'Ivy' }] } })
+    })
+    await appPage.reload()
+    await openSettings(page)
+    await goToTab(page, 'voice')
+    for (const role of ['stt', 'tts']) {
+      await page.locator('#' + role + '-provider').click()
+      await expect(page.getByRole('option', { name: /Tavus/ })).toHaveCount(0)
+      await page.keyboard.press('Escape')
+    }
+    const mode = page.locator('#conversation-provider')
+    const option = page.getByRole('option', { name: /Tavus/ })
+    await mode.click()
+    await expect(option).toBeDisabled()
+    await expect(option).toContainText('Requires API key')
+    await page.keyboard.press('Escape')
+    expect(reads).toBe(0)
+    const card = page.getByTestId('voice-connection-tavus')
+    await card.locator('> button').click()
+    const saveKey = async (key: string) => {
+      await card.locator('#tavus-api-key').fill(key)
+      await card.getByRole('button', { name: 'Save', exact: true }).click()
+    }
+    await saveKey('test-key')
+    await expect(card.locator('#tavus-avatar')).toBeVisible()
+    await mode.click()
+    await expect(option).toBeDisabled()
+    await expect(option).toContainText('Set up an avatar')
+    await page.keyboard.press('Escape')
+
+    const save = card.getByRole('button', { name: 'Save avatar' })
+    await expect(save).toBeDisabled()
+    await pickSelectOption(page, 'tavus-avatar', 'Ada')
+    await pickSelectOption(page, 'tavus-voice', 'Ivy')
+    await save.click()
+    await expect(card.getByText('Saved', { exact: true })).toBeVisible()
+    expect(avatar).toEqual({ faceId: 'r1', voiceId: 'v1' })
+    await pickSelectOption(page, 'tavus-avatar', 'Mateo')
+    await save.click()
+    await expect(card.getByText('Saved', { exact: true })).toBeVisible()
+    expect(avatar).toEqual({ faceId: 'r2', voiceId: 'v1' })
+    await pickSelectOption(page, 'tavus-voice', 'Avatar default')
+    await save.click()
+    await expect(card.getByText('Saved', { exact: true })).toBeVisible()
+    expect(avatar).toEqual({ faceId: 'r2' })
+    expect(reads).toBe(1)
+    await mode.click()
+    await expect(option).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await pickSelectOption(page, 'tavus-avatar', 'Ada')
+    await saveKey('replacement-key')
+    await expect(card.locator('#tavus-avatar')).toHaveText('Choose avatar')
+    await expect(save).toBeDisabled()
+  })
+
   test('Voice tab: the three provider selections persist independently', async ({ page, request }) => {
     await saveSettings(request, { voice: { routing: OPENAI_VOICE }, apiKeys: { openaiApiKey: 'sk-e2e-voice' } })
     // The connection save tries a key with the vendor on the host, which the

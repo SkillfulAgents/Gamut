@@ -9,6 +9,7 @@ import { VoiceToggleButton } from './voice-mode-controls'
 import type { VoiceTranscriptEntry } from '@shared/lib/voice/conversation-types'
 import { cn } from '@shared/lib/utils'
 import type { VoiceModePhase } from '@renderer/hooks/use-voice-mode'
+import { VoiceVideo } from './voice-video'
 import { VoiceOrb } from './voice-orb'
 import type { DotOrbState } from '@renderer/lib/voice/orb/dot-orb'
 import { avatarSource } from '@renderer/components/agents/agent-avatar/avatar-source'
@@ -32,6 +33,7 @@ interface VoiceModeComposerProps {
   utterance: string
   /** Spoken conversation subtitles for providers with separate voice output. */
   transcript?: VoiceTranscriptEntry[]
+  videoStream?: MediaStream
   error: string | null
   onClearError: () => void
   onPressMic: () => void
@@ -82,6 +84,7 @@ export function VoiceModeComposer({
   userSpeaking,
   utterance,
   transcript,
+  videoStream,
   error,
   onClearError,
   onPressMic,
@@ -135,7 +138,12 @@ export function VoiceModeComposer({
             )}
           </div>
           <div className="relative shrink-0">
-            {agent?.avatar ? (
+            {videoStream ? (
+              <button type="button" data-testid="voice-mode-mic" aria-label="Interrupt and talk"
+                className="mb-2 block aspect-square w-[min(36vw,12rem)] rounded-xl" onClick={onPressMic}>
+                <VoiceVideo stream={videoStream} />
+              </button>
+            ) : agent?.avatar ? (
               <VoiceAgentOrb
                 agent={agent}
                 phase={phase}

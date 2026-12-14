@@ -20,4 +20,4 @@ export interface VoiceTranscriptEntry {
   text: string
 }
 
-export type VoiceConversationEngine = 'chained' | 'openai-live'
+export type VoiceConversationEngine = 'chained' | 'openai-live' | 'tavus'

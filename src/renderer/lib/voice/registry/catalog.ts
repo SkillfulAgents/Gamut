@@ -3,6 +3,7 @@ import type { VoiceConversationEngine } from '../contracts/conversation'
 import type { VoiceProviderOption } from '../contracts/presentation'
 import { deepgramOption } from '../providers/deepgram/presentation'
 import { openaiOption, openaiConversationNotice } from '../providers/openai/presentation'
+import { tavusOption } from '../providers/tavus/presentation'
 import { localOption } from '../providers/local/presentation'
 
 // Which vendor backs the platform provider is the host's decision; the
@@ -20,9 +21,11 @@ const options = {
   deepgram: deepgramOption,
   openai: openaiOption,
   local: localOption,
+  tavus: tavusOption,
 } satisfies Record<VoiceProvider, VoiceProviderOption>
 /** In display order. Every provider must appear: the record above makes that a type error. */
 export const VOICE_PROVIDER_OPTIONS: readonly VoiceProviderOption[] = Object.values(options)
 export function getConversationNotice(engine: VoiceConversationEngine | null): string | null {
+  if (engine === 'tavus') return tavusOption.note
   return engine === 'openai-live' ? openaiConversationNotice : null
 }

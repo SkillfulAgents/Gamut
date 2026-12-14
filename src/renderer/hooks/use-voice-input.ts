@@ -165,7 +165,7 @@ type SttCredentials = VoiceTokenResponse
  * shipped iOS and watch apps' (`voice/mobile-compat.ts`).
  */
 interface VoiceConfiguredStatus {
-  capabilities: { stt: boolean; tts: boolean; conversation: VoiceConversationEngine | null }
+  capabilities: { stt: boolean; tts: boolean; conversation: VoiceConversationEngine | null; videoConversation?: VoiceConversationEngine }
   /** The dictation provider and its wire protocol, when dictation is ready. */
   sttProvider?: VoiceProvider
   sttProtocol?: SttProtocol
@@ -180,6 +180,10 @@ interface VoiceConfiguredStatus {
 
 const NOT_CONFIGURED: VoiceConfiguredStatus = { capabilities: { stt: false, tts: false, conversation: null }, voices: [] }
 const NO_VOICES: TtsVoiceInfo[] = []
+
+function conversationEngine({ capabilities }: VoiceConfiguredStatus) {
+  return capabilities?.videoConversation ?? capabilities?.conversation ?? null
+}
 
 function useVoiceConfiguredQuery() {
   return useQuery<VoiceConfiguredStatus>({
@@ -241,12 +245,12 @@ export function useLiveVoices(): { voices: TtsVoiceInfo[]; defaultVoice: string 
 export function useCanUseVoiceMode(): boolean {
   const status = useVoiceConfiguredStatus()
   const hasMic = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
-  return hasMic && !!status.capabilities.conversation
+  return hasMic && !!conversationEngine(status)
 }
 
 /** The transport for in-session voice, separate from dictation and read-aloud. */
 export function useVoiceConversationEngine(): VoiceConversationEngine | null {
-  return useVoiceConfiguredStatus().capabilities.conversation
+  return conversationEngine(useVoiceConfiguredStatus())
 }
 
 /**
@@ -256,7 +260,7 @@ export function useVoiceConversationEngine(): VoiceConversationEngine | null {
  */
 export function useVoiceConversationProblem(): string | null {
   const { data, error } = useVoiceConfiguredQuery()
-  if (data) return data.capabilities.conversation ? null : 'Voice is not set up on this host (Settings → Voice).'
+  if (data) return conversationEngine(data) ? null : 'Voice is not set up on this host (Settings → Voice).'
   return error?.message ?? null
 }
 

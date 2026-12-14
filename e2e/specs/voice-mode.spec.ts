@@ -34,6 +34,80 @@ test.describe('voice mode', () => {
     expect(reset.ok()).toBe(true)
   })
 
+  test('Tavus video replaces the avatar and delivers one tool result through the agent loop', async ({ page }, testInfo) => {
+    test.setTimeout(90_000)
+    const speech = await mockSpeech(page)
+    await page.route('**/api/voice/configured', route => route.fulfill({ json: {
+      configured: false, supportsTts: false, conversationEngine: null,
+      capabilities: { stt: false, tts: false, conversation: null, videoConversation: 'tavus' },
+    } }))
+    await page.route('**/api/voice/live/agents/*/session', route => {
+      expect(route.request().postDataJSON()).toMatchObject({ transport: 'daily', sessionId: expect.any(String) })
+      return route.fulfill({ json: {
+        handle: 'handle', session: { id: 'c1' },
+        transport: { type: 'daily', url: 'https://tavus.daily.co/c1', token: 'token', toolName: 'gamut_agent_p1' },
+      } })
+    })
+    let released = false
+    await page.route('**/api/voice/live/session/handle', route => {
+      released = route.request().method() === 'DELETE'
+      return route.fulfill({ json: { closed: true } })
+    })
+    // Replace only the lazy-loaded SDK. Real MediaStream tracks reach the composer.
+    await page.route(/daily-js.*\.js/, route => route.fulfill({ contentType: 'text/javascript', body: `
+      export default { createCallObject({ audioSource, videoSource }) {
+        if (videoSource !== false || audioSource.kind !== 'audio') throw new Error('Expected microphone only')
+        const handlers = {}
+        const participant = { local: false }
+        window.results = []
+        return {
+          participants: () => ({ pal: participant }),
+          on: (event, fn) => { handlers[event] = fn },
+          async join({ token }) {
+            if (token !== 'token') throw new Error('Expected room token')
+            const canvas = document.createElement('canvas')
+            const video = canvas.captureStream().getVideoTracks()[0]
+            handlers['track-started']({ participant, type: 'video', track: video })
+            canvas.getContext('2d').fillRect(0, 0, 300, 150)
+            handlers['track-started']({ participant, type: 'audio', track: new AudioContext().createMediaStreamDestination().stream.getAudioTracks()[0] })
+            handlers['app-message']({ fromId: 'pal', data: {
+              message_type: 'conversation', conversation_id: 'c1', event_type: 'conversation.utterance',
+              properties: { role: 'user', speech: 'check my notes' }
+            } })
+            window.ask = () => handlers['app-message']({ fromId: 'pal', data: {
+              message_type: 'conversation', conversation_id: 'c1', event_type: 'conversation.tool_call',
+              properties: { name: 'gamut_agent_p1', tool_call_id: 'call1', arguments: JSON.stringify({ request: 'check my notes' }) }
+            } })
+            window.stopVideo = () => handlers['track-stopped']({ participant, type: 'video', track: video })
+          },
+          sendAppMessage(message) { window.results.push(message) },
+          async destroy() {},
+        }
+      } }
+    ` }))
+    await appPage.goto()
+    await appPage.waitForAgentsLoaded()
+    await agentPage.createAgent(`Tavus ${testInfo.workerIndex}-${Date.now()}`)
+    await sessionPage.sendMessage('hello before voice')
+    await sessionPage.waitForAssistantMessageCount(1)
+    await page.getByTestId('voice-mode-button').click()
+    const video = page.getByTestId('voice-mode-video')
+    await expect(video).toBeVisible()
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.videoWidth)).toBe(300)
+    await page.evaluate(() => { Reflect.get(window, 'ask')(); Reflect.get(window, 'ask')() })
+    await expect(sessionPage.getUserMessages().filter({ hasText: 'check my notes' })).toHaveCount(1)
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, 'results')), { timeout: 15_000 }).toEqual([
+      expect.objectContaining({ event_type: 'conversation.tool_result', conversation_id: 'c1',
+        properties: { tool_call_id: 'call1', status: 'success', output: expect.stringContaining('mock response') } }),
+    ])
+    await page.evaluate(() => Reflect.get(window, 'stopVideo')())
+    await expect(video).toHaveCount(0)
+    await expect(page.getByTestId('voice-mode-mic')).toBeVisible()
+    await page.getByTestId('voice-mode-exit').click()
+    await expect.poll(() => released).toBe(true)
+    await expect.poll(speech.micLive).toBe(false)
+  })
+
   test('requires both speech services for a chained call on a legacy host', async ({ page }, testInfo) => {
     await mockSpeech(page, { supportsTts: false })
     await appPage.goto()
