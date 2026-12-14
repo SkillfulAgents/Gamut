@@ -1,5 +1,5 @@
 import { getAgentIntegration } from '../services/agent-integration-service'
-import { agentIntegrationManager } from './agent-integration-manager'
+import { agentIntegrationManager, type OutboundReceipt, type OutboundSender } from './agent-integration-manager'
 import { integrationRelays } from './relay-transport'
 import type { IntegrationTransport } from './transport'
 import type { IntegrationToolInvocation } from './types'
@@ -23,6 +23,14 @@ export interface IntegrationConnections {
   clearSessionById(sessionId: string): Promise<void>
   notifyAccessApproved(integrationId: string, externalId: string): Promise<void>
   releaseExternalSession(integrationId: string, externalId: string): Promise<void>
+  /** The chat whose session gets the replies to a message sent on `chatId`. */
+  outboundSessionDestination(integrationId: string, chatId: string, messageId?: string): Promise<string>
+  /**
+   * Records a message sent on the agent's behalf in the session of the chat `externalId`.
+   * `sentBy` is the integration row as read before the send: the receipt is dropped when the
+   * integration's identity changed since.
+   */
+  recordOutboundMessage(sentBy: OutboundSender, externalId: string, receipt: OutboundReceipt): Promise<void>
   /** A deleted integration's registration with the webhook relay ends: what was already claimed for it is discarded. */
   removeRelayRegistration(id: string): Promise<void>
   isIntegrationConnected(id: string): Promise<boolean>
@@ -57,6 +65,15 @@ export const localIntegrationConnections: IntegrationConnections = {
   notifyAccessApproved: (integrationId, externalId) => agentIntegrationManager.notifyAccessApproved(integrationId, externalId),
   releaseExternalSession: (integrationId, externalId) => agentIntegrationManager.releaseExternalSession(integrationId, externalId),
   removeRelayRegistration: async (id) => integrationRelays.remove(id),
+
+  async outboundSessionDestination(integrationId, chatId, messageId) {
+    const connector = agentIntegrationManager.getConnector(integrationId)
+    const integration = connector ? await getAgentIntegration(integrationId) : null
+    if (!connector || !integration) return chatId
+    return connector.outboundSessionDestination({ integration, externalId: chatId }, messageId)
+  },
+
+  recordOutboundMessage: (sentBy, externalId, receipt) => agentIntegrationManager.recordOutboundMessage(sentBy, externalId, receipt),
   isIntegrationConnected: async (id) => agentIntegrationManager.isIntegrationConnected(id),
   integrationTransport: async (id) => agentIntegrationManager.integrationTransport(id),
 

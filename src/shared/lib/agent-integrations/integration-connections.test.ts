@@ -5,16 +5,21 @@ const manager = vi.hoisted(() => ({
   pauseIntegration: vi.fn(async (_id: string) => {}),
   addIntegration: vi.fn(async (_id: string) => {}),
   join: vi.fn(async (_input: unknown, _invocation?: unknown) => ({ joined: true })),
+  recordOutboundMessage: vi.fn(async (_integration: unknown, _externalId: string, _receipt: unknown) => {}),
 }))
 vi.mock('./agent-integration-manager', () => ({ agentIntegrationManager: {
   isIntegrationConnected: () => manager.connected,
   pauseIntegration: manager.pauseIntegration,
   addIntegration: manager.addIntegration,
-  getConnector: () => (manager.connected ? { getTools: () => [
-    { name: 'join', exposure: 'both', description: '', inputSchema: {}, execute: manager.join },
-    { name: 'note', description: '', inputSchema: {}, execute: manager.join },
-    { name: 'recording', exposure: 'management', description: '', inputSchema: {}, execute: manager.join },
-  ] } : undefined),
+  recordOutboundMessage: manager.recordOutboundMessage,
+  getConnector: () => (manager.connected ? {
+    outboundSessionDestination: async ({ externalId }: { externalId: string }, messageId?: string) => `${externalId}:${messageId}`,
+    getTools: () => [
+      { name: 'join', exposure: 'both', description: '', inputSchema: {}, execute: manager.join },
+      { name: 'note', description: '', inputSchema: {}, execute: manager.join },
+      { name: 'recording', exposure: 'management', description: '', inputSchema: {}, execute: manager.join },
+    ],
+  } : undefined),
 } }))
 vi.mock('../services/agent-integration-service', () => ({ getAgentIntegration: async (id: string) => ({ id }) }))
 const relays = vi.hoisted(() => ({ remove: vi.fn((_id: string) => {}) }))
@@ -73,4 +78,15 @@ it('finds for each caller only the tools exposed to it, and runs them as that ca
 it('finds no tool of an integration with no live connection', async () => {
   manager.connected = false
   expect(await integrationConnections().findTool('int_1', 'join', { source: 'agent' })).toBeNull()
+})
+
+it('records a sent message in the session of the chat that gets its replies', async () => {
+  const connections = integrationConnections()
+  expect(await connections.outboundSessionDestination('int_1', 'chat_1', 'msg_1')).toBe('chat_1:msg_1')
+  const sentBy = { id: 'int_1', agentSlug: 'sales', provider: 'slack', config: '{"botToken":"xoxb-A"}', createdByUserId: 'user_1' }
+  await connections.recordOutboundMessage(sentBy, 'chat_1:msg_1', { message: 'Hello' })
+  expect(manager.recordOutboundMessage).toHaveBeenCalledExactlyOnceWith(sentBy, 'chat_1:msg_1', { message: 'Hello' })
+
+  manager.connected = false
+  expect(await connections.outboundSessionDestination('int_1', 'chat_1', 'msg_1')).toBe('chat_1')
 })
