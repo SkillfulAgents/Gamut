@@ -66,6 +66,7 @@ describe('LocalMountableVolume', () => {
   })
 
   afterEach(async () => {
+    vi.restoreAllMocks()
     await fs.promises.rm(parent, { recursive: true, force: true })
   })
 
@@ -470,6 +471,50 @@ describe('LocalMountableVolume', () => {
     await fs.promises.symlink(outside, path.join(folder, 'escape'))
     expect(await codeOf(volume.move('a.txt', 'escape/a.txt'))).toBe('outside-workspace')
     expect(fs.existsSync(path.join(outside, 'a.txt'))).toBe(false)
+  })
+
+  it("refuses a path in another app's data folder unread, so a macOS consent prompt cannot hold it", async () => {
+    vi.spyOn(os, 'homedir').mockReturnValue(folder)
+    await fs.promises.mkdir(path.join(folder, 'Library', 'Containers', 'com.example.notes', 'Data'), { recursive: true })
+    await fs.promises.mkdir(path.join(folder, 'Library', 'Group Containers', 'group.example.notes'), { recursive: true })
+    const readdir = vi.spyOn(fs.promises, 'readdir')
+    expect((await volume.list('Library/Containers')).map((entry) => entry.name)).toEqual(['com.example.notes'])
+    expect(await codeOf(volume.list('Library/Containers/com.example.notes/Data'))).toBe('not-accessible')
+    expect(await codeOf(volume.stat('Library/Containers/com.example.notes'))).toBe('not-accessible')
+    expect(await codeOf(volume.list('Library/Group Containers/group.example.notes'))).toBe('not-accessible')
+    expect(readdir).toHaveBeenCalledTimes(1)
+  })
+
+  it("reads a volume picked inside an app's data folder", async () => {
+    vi.spyOn(os, 'homedir').mockReturnValue(parent)
+    const data = path.join(parent, 'Library', 'Containers', 'com.example.notes', 'Data')
+    await fs.promises.mkdir(path.join(data, 'notes'), { recursive: true })
+    const picked = new LocalMountableVolume('picked', 'Data', { path: data })
+    expect((await picked.list('')).map((entry) => entry.name)).toEqual(['notes'])
+  })
+
+  it('runs at most 2 operations of a volume at once, so a read held by macOS cannot take every threadpool worker', async () => {
+    await fs.promises.mkdir(path.join(folder, 'held'))
+    const readdir = fs.promises.readdir
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    vi.spyOn(fs.promises, 'readdir').mockImplementation((async (dir: fs.PathLike) => {
+      if (String(dir) === path.join(folder, 'held')) await held
+      return readdir(dir)
+    }) as typeof fs.promises.readdir)
+    const lists = [volume.list('held'), volume.list('held')]
+    let statDone = false
+    const stat = volume.stat('held').then(() => { statDone = true })
+    const waiting = Array.from({ length: 31 }, () => volume.stat('held'))
+    await expect(volume.stat('held')).rejects.toMatchObject({ status: 503 })
+    await tick(50)
+    expect(statDone).toBe(false)
+    // Another volume still runs.
+    const other = new LocalMountableVolume('other', 'outside', { path: outside })
+    expect((await other.list('')).map((entry) => entry.name)).toEqual(['secret.txt'])
+    release()
+    await Promise.all([...lists, stat, ...waiting])
+    expect(statDone).toBe(true)
   })
 
   it('writes a whole file, then reads it back whole and by range', async () => {
