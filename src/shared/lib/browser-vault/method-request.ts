@@ -1,9 +1,12 @@
 import { randomUUID } from 'crypto'
+import { z } from 'zod'
 import { agents } from '@shared/lib/agent-actor'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { background } from '@shared/lib/background'
+import { Task, taskManager, type TaskContext, type TaskResult } from '@shared/lib/background-work'
 import { db } from '@shared/lib/db'
 import { messageAuthor } from '@shared/lib/db/schema'
+import { getRequestUserId, runWithOptionalUser } from '@shared/lib/platform-attribution/request-context'
 import { buildSignInMethodRequestMessage } from '@shared/lib/utils/sign-in-method-request'
 import { recordPasskeyFor } from './passkey-capture'
 import { getAccount, markSignInMethodAsked, type VaultAccount } from './vault-service'
@@ -28,10 +31,14 @@ import { getAccount, markSignInMethodAsked, type VaultAccount } from './vault-se
  * you, and a repeat at the next step did not help. As a turn of its own it
  * was acted on 8 of 9. So when the turn it joined ends with nothing added, it
  * goes again, as a turn of its own.
+ *
+ * What waits for the turn to end is a task (`AFTER_TURN_TASK`), so the wait
+ * does not end with the request that started it.
  */
 
 /** How long the request waits for the turn it joined to end; past that, the next sign-in with the account asks again. */
 const TURN_WAIT_MS = 30 * 60 * 1000
+const AFTER_TURN_TASK = 'browser-vault.ask-after-turn'
 
 type Asking = {
   agentSlug: string
@@ -45,20 +52,55 @@ export async function askForSignInMethod(input: Asking): Promise<boolean> {
   if (!(await markSignInMethodAsked(account.id, sessionId))) return false
   await recordPasskeyFor({ agentSlug, sessionId, account, asked: { request: true } })
   const delivery = await deliverRequest({ ...input, again: false })
-  if (delivery.status === 'sent' && delivery.queued) background(askAgainAfterTurn(input), { name: 'browser-vault.ask-again-after-turn' })
+  if (delivery.status === 'sent' && delivery.queued) await askAfterTurn({ agentSlug, sessionId, accountId: account.id, askedFrom: input.from })
   return true
 }
 
-/** The turn the request joined ended with it still open: asked again, as a turn of its own. */
-async function askAgainAfterTurn(input: Asking): Promise<void> {
-  const { agentSlug, sessionId } = input
-  if ((await (await agents.require(agentSlug)).sessions.waitForIdle(sessionId, { timeoutMs: TURN_WAIT_MS })) === 'timeout') return
-  // Answered meanwhile (a method added, none to add) or taken back: nothing to ask.
-  const account = await getAccount(input.account.id)
-  if (!account?.signInMethods.requested) return
-  await recordPasskeyFor({ agentSlug, sessionId, account, asked: { request: true } })
-  await deliverRequest({ ...input, again: true })
+const afterTurnSchema = z.object({
+  agentSlug: z.string(),
+  sessionId: z.string(),
+  accountId: z.string(),
+  /** Where the request came from, when it already went to the agent in the turn waited for: it goes again. Null: it has not gone yet. */
+  askedFrom: z.enum(['card', 'logins']).nullable(),
+  /** When the wait gives up. */
+  until: z.number(),
+  /** The user whose request started the wait: the turn the ask starts is theirs. */
+  userId: z.string().nullable(),
+}).strict()
+type AfterTurn = z.infer<typeof afterTurnSchema>
+
+function askAfterTurn(wait: Pick<AfterTurn, 'agentSlug' | 'sessionId' | 'accountId' | 'askedFrom'>): Promise<void> {
+  const { agentSlug, sessionId, accountId, askedFrom } = wait
+  return taskManager().at(Date.now(), `${AFTER_TURN_TASK}:${agentSlug}:${sessionId}:${accountId}:${askedFrom ? 'again' : 'first'}`, {
+    taskType: AFTER_TURN_TASK,
+    payload: { ...wait, until: Date.now() + TURN_WAIT_MS, userId: getRequestUserId() ?? null },
+  })
 }
+
+/** The turn ended with the account's request still open: the agent is asked, as a turn of its own. */
+class AskAfterTurnTask extends Task<AfterTurn> {
+  readonly type = AFTER_TURN_TASK
+  readonly payloadSchema = afterTurnSchema
+
+  async execute(wait: AfterTurn, ctx: TaskContext): Promise<TaskResult<AfterTurn>> {
+    await runWithOptionalUser(wait.userId, async () => {
+      const { agentSlug, sessionId, askedFrom } = wait
+      if ((await (await agents.require(agentSlug)).sessions.waitForIdle(sessionId, { timeoutMs: wait.until - ctx.now() })) === 'timeout') return
+      // Answered meanwhile (a method added, none to add) or taken back: nothing to ask.
+      const account = await getAccount(wait.accountId)
+      const requested = account?.signInMethods.requested
+      if (!account || !requested) return
+      if (askedFrom) {
+        await recordPasskeyFor({ agentSlug, sessionId, account, asked: { request: true } })
+        await deliverRequest({ agentSlug, sessionId, account, from: askedFrom, again: true })
+      } else if (requested.askedIn !== sessionId) {
+        await askForSignInMethod({ agentSlug, sessionId, account, from: requested.from })
+      }
+    })
+    return { kind: 'done' }
+  }
+}
+export const askAfterTurnTask = new AskAfterTurnTask()
 
 async function deliverRequest(input: Asking & { again: boolean }) {
   const { agentSlug, sessionId, account } = input
@@ -92,13 +134,7 @@ async function deliverRequest(input: Asking & { again: boolean }) {
 export async function requestedOnCard(input: { agentSlug: string; sessionId: string; account: Asking['account'] }): Promise<void> {
   const { agentSlug, sessionId, account } = input
   await recordPasskeyFor({ agentSlug, sessionId, account, asked: { request: true } })
-  background((async () => {
-    if ((await (await agents.require(agentSlug)).sessions.waitForIdle(sessionId, { timeoutMs: TURN_WAIT_MS })) === 'timeout') return
-    const current = await getAccount(account.id)
-    const requested = current?.signInMethods.requested
-    if (!current || !requested || requested.askedIn === sessionId) return
-    await askForSignInMethod({ agentSlug, sessionId, account: current, from: requested.from })
-  })(), { name: 'browser-vault.ask-after-card' })
+  await askAfterTurn({ agentSlug, sessionId, accountId: account.id, askedFrom: null })
 }
 
 /**

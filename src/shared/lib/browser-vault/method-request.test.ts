@@ -49,8 +49,14 @@ vi.mock('./vault-service', () => ({
   getAccount: async (id: string) => ({ id, site: 'github.com', origin: 'https://github.com', username: 'octocat', ownerId: null, signInMethods: vault.open ? { requested: { at: 1, from: 'card', askedIn: vault.askedIn } } : {} }),
 }))
 
-const { askForSignInMethod, requestedOnCard } = await import('./method-request')
-const { backgroundSettled } = await import('@shared/lib/background')
+const { askAfterTurnTask, askForSignInMethod, requestedOnCard } = await import('./method-request')
+const { taskManager } = await import('@shared/lib/background-work')
+type LocalTaskManager = import('@shared/lib/background-work/local-task-manager').LocalTaskManager
+
+/** Every wait for a turn's end ran to its end. */
+async function waitsEnded(): Promise<void> {
+  while ((taskManager() as LocalTaskManager).scheduled().length > 0) await new Promise((resolve) => setTimeout(resolve, 5))
+}
 
 const account = { id: 'acc-1', site: 'github.com', origin: 'https://github.com', username: 'octocat', ownerId: null }
 const ask = () => askForSignInMethod({ agentSlug: 'agent-a', sessionId: 's-1', account, from: 'card' })
@@ -65,11 +71,12 @@ describe('askForSignInMethod', () => {
     vault.open = false
     vault.askedIn = undefined
     recording.recordPasskeyFor.mockClear()
+    taskManager().register(askAfterTurnTask)
   })
 
   it('arms the tab, then queues the user\'s request into the session at once, once per session', async () => {
     expect(await ask()).toBe(true)
-    await backgroundSettled()
+    await waitsEnded()
     expect(actor.order).toEqual(['mark', 'arm', 'deliver s-1', 'wait s-1'])
     expect(recording.recordPasskeyFor).toHaveBeenCalledWith({ agentSlug: 'agent-a', sessionId: 's-1', account, asked: { request: true } })
     const [message] = actor.delivered
@@ -88,7 +95,7 @@ describe('askForSignInMethod', () => {
   it('asks again, as a turn of its own, when the turn it joined ends with the request still open', async () => {
     vault.open = true
     await ask()
-    await backgroundSettled()
+    await waitsEnded()
     expect(actor.order).toEqual(['mark', 'arm', 'deliver s-1', 'wait s-1', 'arm', 'deliver s-1'])
     expect(parseSignInMethodRequestMessage(String(actor.delivered[1].content))).toEqual({ username: 'octocat', site: 'github.com', from: 'card', again: true })
   })
@@ -97,7 +104,7 @@ describe('askForSignInMethod', () => {
     vault.open = true
     actor.queued = false
     await ask()
-    await backgroundSettled()
+    await waitsEnded()
     expect(actor.order).toEqual(['mark', 'arm', 'deliver s-1'])
 
     vault.first = true
@@ -105,7 +112,7 @@ describe('askForSignInMethod', () => {
     actor.queued = true
     actor.idle = 'timeout'
     await ask()
-    await backgroundSettled()
+    await waitsEnded()
     expect(actor.order).toEqual(['mark', 'arm', 'deliver s-1', 'wait s-1'])
   })
 
@@ -113,7 +120,7 @@ describe('askForSignInMethod', () => {
     vault.open = true
     actor.queued = false
     await requestedOnCard({ agentSlug: 'agent-a', sessionId: 's-1', account })
-    await backgroundSettled()
+    await waitsEnded()
     // The card was answered with no sign-in step: asked once the turn ended.
     expect(actor.order).toEqual(['arm', 'wait s-1', 'mark', 'arm', 'deliver s-1'])
 
@@ -122,7 +129,7 @@ describe('askForSignInMethod', () => {
     actor.delivered = []
     vault.askedIn = 's-1'
     await requestedOnCard({ agentSlug: 'agent-a', sessionId: 's-1', account })
-    await backgroundSettled()
+    await waitsEnded()
     expect(actor.order).toEqual(['arm', 'wait s-1'])
     expect(actor.delivered).toEqual([])
   })
