@@ -2,11 +2,10 @@ import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { requireAgentCaller } from '../middleware/agent-caller'
 import { agentIntegrationRegistry } from '@shared/lib/agent-integrations/registry'
-import { agentIntegrationManager } from '@shared/lib/agent-integrations/agent-integration-manager'
+import { integrationConnections } from '@shared/lib/agent-integrations/integration-connections'
 import { IntegrationPolicyError } from '@shared/lib/agent-integrations/errors'
 import { integrationSetupContext, prepareIntegrationSetup, setupError } from '@shared/lib/agent-integrations/setup'
 import type { AgentIntegrationRecord } from '@shared/lib/agent-integrations/types'
-import type { AgentIntegration } from '@shared/lib/agent-integrations/agent-integration'
 import {
   createAgentIntegration, getAgentIntegration, listAgentIntegrations, updateAgentIntegrationStatus,
 } from '@shared/lib/services/agent-integration-service'
@@ -70,35 +69,24 @@ async function ensureMeetingIntegration(callerSlug: string, request: Request): P
     throw error
   }
   try {
-    await agentIntegrationManager.addIntegration(id)
+    await integrationConnections().addIntegration(id)
   } catch (error) {
     await updateAgentIntegrationStatus(id, 'error', error instanceof Error ? error.message : String(error))
   }
-  background(agentIntegrationManager.integrationCreated(id), { name: 'x-agent-meetings-route.integration-created' })
+  background(integrationConnections().integrationCreated(id), { name: 'x-agent-meetings-route.integration-created' })
   const integration = await getAgentIntegration(id)
   if (!integration) throw new Error('Meeting integration created but could not be retrieved')
   return { integration, created: true }
 }
 
-async function liveConnector(integration: AgentIntegrationRecord): Promise<AgentIntegration | undefined> {
-  if (integration.status === 'paused') return undefined
-  let connector = agentIntegrationManager.getConnector(integration.id)
-  if (!connector) {
-    try {
-      await agentIntegrationManager.addIntegration(integration.id)
-      connector = agentIntegrationManager.getConnector(integration.id)
-    } catch { /* reported by the manager */ }
-  }
-  return connector
-}
-
 /** Run one of the family's agent-exposed tools on the caller's installation. */
 async function invokeMeetingTool(integration: AgentIntegrationRecord, name: string, input: unknown): Promise<unknown> {
-  const connector = await liveConnector(integration)
-  if (!connector) throw new IntegrationPolicyError('The meeting integration is not connected.')
-  const tool = connector.getTools({ integration, externalId: '' }).find(tool => tool.name === name)
-  if (!tool || tool.exposure === 'management') throw new IntegrationPolicyError(`The ${integration.provider} provider does not support ${name}.`)
-  return tool.execute(input, { source: 'agent' })
+  // A paused installation is the owner's decision: its connection is not brought back for a tool.
+  const connected = integration.status !== 'paused' && await integrationConnections().ensureConnected(integration.id)
+  if (!connected) throw new IntegrationPolicyError('The meeting integration is not connected.')
+  const tool = await integrationConnections().findTool(integration.id, name, { source: 'agent' })
+  if (!tool) throw new IntegrationPolicyError(`The ${integration.provider} provider does not support ${name}.`)
+  return tool.execute(input)
 }
 
 /** A meeting of the caller's, with its installation; anyone else's meeting is unknown. */

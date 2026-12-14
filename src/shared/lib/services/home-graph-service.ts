@@ -37,7 +37,7 @@ export interface HomeGraphScope {
   /** Scopes usage counts to the caller's accounts/servers; null outside auth mode */
   userId: string | null
   /** Live chat transport state (injected — the manager imports this service's siblings) */
-  isIntegrationConnected: (integrationId: string) => boolean
+  isIntegrationConnected: (integrationId: string) => boolean | Promise<boolean>
 }
 
 /**
@@ -188,15 +188,15 @@ export async function buildHomeGraph(scope: HomeGraphScope): Promise<HomeGraphDa
       countSessionsPerIntegration(agentSlugs),
     ])
 
-  const chats: HomeGraphData['chats'] = [...chatsByAgent.values()].flat().map((chat) => ({
+  const chats: HomeGraphData['chats'] = await Promise.all([...chatsByAgent.values()].flat().map(async (chat) => ({
     id: chat.id,
     agentSlug: chat.agentSlug,
     provider: chat.provider,
     name: chat.name,
     status: chat.status,
-    connected: scope.isIntegrationConnected(chat.id),
+    connected: await scope.isIntegrationConnected(chat.id),
     sessionCount: sessionCounts[chat.id] ?? 0,
-  }))
+  })))
 
   const webhooks: HomeGraphData['webhooks'] = [...webhooksByAgent.values()].flat().map((row) => ({
     id: row.id,

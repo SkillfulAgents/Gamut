@@ -1,14 +1,14 @@
 import { listAgentIntegrations } from '../services/agent-integration-service'
 import { captureException } from '../error-reporting'
 import { agentIntegrationRegistry } from './registry'
-import { agentIntegrationManager } from './agent-integration-manager'
+import { integrationConnections } from './integration-connections'
 import { releaseIntegrationTransport } from './relay-transport'
 import { deleteAgentApp, provisionedAppOf } from '../team-directory/provisioning'
 import type { AgentIntegrationRecord } from './types'
 
 /** Stop the local runtime before deletion; unavailable remote services cannot block it. */
 export async function cleanupIntegrationResource(integration: AgentIntegrationRecord): Promise<void> {
-  await agentIntegrationManager.pauseIntegration(integration.id)
+  await integrationConnections().pauseIntegration(integration.id)
   try {
     await agentIntegrationRegistry.cleanup(integration)
   } catch (error) {

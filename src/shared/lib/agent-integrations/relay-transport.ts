@@ -83,7 +83,17 @@ async function endpointSharedWith(endpointId: string, integrationId: string): Pr
  * must not block deletion.
  */
 export async function releaseIntegrationTransport(record: AgentIntegrationRecord): Promise<void> {
-  integrationRelays.remove(record.id)
+  try {
+    // The registration is where the live connections are. Imported here: the local connections import this module.
+    const { integrationConnections } = await import('./integration-connections')
+    await integrationConnections().removeRelayRegistration(record.id)
+  } catch (error) {
+    // The registration stays until its process restarts; the URL is still disabled below.
+    captureException(error, {
+      tags: { component: 'agent-integration', operation: 'remove-relay-registration' },
+      extra: { integrationId: record.id, provider: record.provider },
+    })
+  }
   let relay: IntegrationRelayBinding | undefined
   try {
     relay = readIntegrationRelay(record.config)
