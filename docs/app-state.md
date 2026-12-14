@@ -212,6 +212,14 @@ Which account an agent's tab records a passkey for (`src/shared/lib/browser-vaul
 
 - Arming for the account already recorded keeps the recording and its id. Arming for another account writes a new id.
 - The watch is the `browser-vault.record-passkey` task ([background-work.md](background-work.md#sign-in-method-requests)). Each run reads the record first and stops when the id is no longer its own. A run that keeps a passkey, or finds the tab no longer recording, removes the record while it still holds that id.
+
+## Sign-in watches
+
+The sign-ins watched or remembered in an agent's browser (`src/shared/lib/browser-vault/session-host.ts`; [docs/browser-vault.md](browser-vault.md) has the flow). The strong namespace `vault:sign-ins` has key part the agent's slug: one record per agent, listing its watches (one per session and site) and each session's last sign-in. It is kept 30 minutes from its last write (`reset`), as long as a last sign-in is remembered, and removed when it lists nothing.
+
+- Every change goes through `reduceRecord`: a sign-in step ends the agent's other sign-ins, a watch starts in place of the one on its session and site, a look notes what it saw.
+- Each watch has an id, new for each start. A look is one run of the `browser-vault.session-watch` task ([background-work.md](background-work.md#sign-in-watches)). It reads the record first and does nothing when its watch is gone. After it reads the site it notes the look on the watch, and saves the session only while the watch is still listed.
+- Deleting an account, forgetting its sessions or revoking it from an agent removes the account's sign-ins from the records of the agents the account is granted to.
 ## Proxy session grants
 
 "Allow for this session" on an API or MCP review card (`src/shared/lib/proxy/session-grants.ts`). The strong namespace `proxy:session-grants` has key parts agent slug and session id: one record per session, listing what it was granted, each grant a scope (API) or a tool (MCP) on one connected account or MCP server. A record holds at most 200 grants, expires 24 hours after its latest one (`reset`), and is deleted with its session (`session-deletion.ts`).
