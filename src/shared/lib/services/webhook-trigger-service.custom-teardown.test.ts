@@ -1,9 +1,8 @@
 /**
- * Custom-endpoint teardown must be gated on platform auth, not on the Composio
- * key mode: a user who configures their own Composio API key flips
- * `isPlatformComposioActive()` to false, but the platform proxy (where custom
- * endpoints live) is still reachable — cancelling must still disable the
- * public URL. Also covers the poll-set fallback for triggers with no derivable
+ * Custom-endpoint teardown is not gated on the Composio key mode, nor on the
+ * running relay's state: a user who configures their own Composio API key
+ * flips `isPlatformComposioActive()` to false, but the endpoint's relay can
+ * still take its public URL down, and the relay decides whether it can. Also covers the poll-set fallback for triggers with no derivable
  * member (minted from automated sessions, no connected account).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
@@ -12,6 +11,7 @@ import Database from 'better-sqlite3'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import * as schema from '../db/schema'
+import { WebhookRelayUnavailableError } from '@shared/lib/webhook-relay/errors'
 
 let testDb: ReturnType<typeof drizzle>
 let testSqlite: InstanceType<typeof Database>
@@ -138,16 +138,20 @@ describe('custom-endpoint teardown and poll scoping', () => {
     expect(mockDisableRelayEndpoint).toHaveBeenCalledWith('sub_stored', 'whep_11111111-2222-4333-8444-555555555555')
   })
 
-  it('skips the relay call while the platform is disconnected', async () => {
+  it('still asks the relay to take the endpoint down while the platform is disconnected, and cancels when it cannot', async () => {
     mockIsPlatformComposioActive.mockReturnValue(false)
     mockGetPlatformAccessToken.mockReturnValue(null)
     mockRelayUnavailableReason.mockReturnValue('platform_disconnected')
+    // The relay decides: a local endpoint is disabled in this host's database
+    // whichever relay runs; a platform one can't be reached until it reconnects.
+    mockDisableRelayEndpoint.mockRejectedValueOnce(new WebhookRelayUnavailableError('platform_disconnected'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
 
     const triggerId = await createCustomTrigger()
     const cancelled = await cancelWebhookTriggerWithCleanup(triggerId)
 
     expect(cancelled).toBe(true)
-    expect(mockDisableRelayEndpoint).not.toHaveBeenCalled()
+    expect(mockDisableRelayEndpoint).toHaveBeenCalledTimes(1)
   })
 
   it('still gates composio-kind teardown on isPlatformComposioActive', async () => {
