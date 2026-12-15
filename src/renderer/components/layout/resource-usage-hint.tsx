@@ -16,7 +16,8 @@ export function memoryToneClass(percent: number): string | undefined {
 
 /**
  * "Resource Usage" and a ring of the agent's memory, next to Context Usage.
- * Shown while the agent runs, to those who may use it. Opens the Resources tab.
+ * Always shown: the ring stays empty while there is no reading (the agent is
+ * stopped, or its container predates the reading), and the Resources tab says why.
  */
 export function ResourceUsageHint({ agentSlug }: { agentSlug: string }) {
   const tray = useRequiredTray()
@@ -24,26 +25,24 @@ export function ResourceUsageHint({ agentSlug }: { agentSlug: string }) {
   const { data: agent } = useAgent(agentSlug)
   const enabled = canUseAgent(agentSlug) && agent?.status === 'running'
   const { data: usage } = useResourceUsage(agentSlug, enabled)
-  if (!enabled || !usage) return null
-
-  const percent = usagePercent(usage)
+  const percent = enabled && usage ? usagePercent(usage) : null
   return (
     <TooltipProvider delayDuration={0}>
       <Tooltip>
         <TooltipTrigger asChild>
           <button
             type="button"
-            aria-label={`Open Resource Usage, ${percent}% of memory used`}
+            aria-label={percent === null ? 'Open Resource Usage' : `Open Resource Usage, ${percent}% of memory used`}
             onClick={() => tray.openUtility('resources')}
             data-testid="resource-usage-hint"
             className={cn(
               'relative z-10 flex items-center gap-1.5 whitespace-nowrap rounded-icon py-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-              memoryToneClass(percent),
+              percent !== null && memoryToneClass(percent),
             )}
           >
             <span>Resource Usage</span>
             <DonutChart
-              percent={percent}
+              percent={percent ?? 0}
               thresholds={[MEMORY_WARNING_PERCENT, MEMORY_CRITICAL_PERCENT]}
               size="sm"
               showLabel={false}
@@ -51,7 +50,7 @@ export function ResourceUsageHint({ agentSlug }: { agentSlug: string }) {
           </button>
         </TooltipTrigger>
         <TooltipContent>
-          <p>{percent}% of memory</p>
+          <p>{percent === null ? 'No reading' : `${percent}% of memory`}</p>
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
