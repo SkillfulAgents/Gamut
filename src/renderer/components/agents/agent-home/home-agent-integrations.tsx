@@ -1,5 +1,5 @@
 import { isPublicChatIntegration } from '@shared/lib/chat-integrations/public'
-import { channelSetupComplete } from '@shared/lib/agent-integrations/public'
+import { isPublicAtlassianIntegration } from '@shared/lib/task-manager-integrations/atlassian/public'
 import { useState } from 'react'
 import { Plus } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
@@ -8,11 +8,10 @@ import { useAvailableAgentIntegrationProviders, useAgentIntegrations, useAgentIn
 import { deriveAgentIntegrationState, formatProviderName } from '@shared/lib/agent-integrations/presentation'
 import { AgentIntegrationPill } from '@renderer/components/agent-integrations/agent-integration-pill'
 import { integrationSetupProviders } from '@renderer/components/agent-integrations/setup-providers'
-import type { IntegrationSetupProvider } from '@renderer/components/agent-integrations/setup-types'
 import { IntegrationRow } from '@renderer/components/connections/integration-row'
 import { useAgent } from '@renderer/hooks/use-agents'
 import { ServiceIcon } from '@renderer/components/ui/service-icon'
-import { AgentIntegrationSetupDialog } from '@renderer/components/agent-integrations/agent-integration-setup-dialog'
+import { ChannelSetupDialog, channelSetupTarget, type ChannelSetupTarget } from '@renderer/components/agent-integrations/channel-setup-dialog'
 import { useNavigate } from '@tanstack/react-router'
 import { useUser } from '@renderer/context/user-context'
 import { HomeCollapsible, HomeEmptyState } from './home-collapsible'
@@ -26,9 +25,11 @@ interface HomeAgentIntegrationsProps {
 // the app already polls. Lives in its own component so the access query (one per
 // integration) obeys the rules of hooks inside the integration list.
 function IntegrationNameBadges({ integration, showPending }: { integration: AgentIntegrationListItem; showPending: boolean }) {
-  // Approval gating is Telegram-only (see chat-integration-access-service); other
+  // Approval gating is Telegram and Atlassian only (see chat-integration-access-service); other
   // providers always forward, so there are never pending requests to badge.
-  const enabled = showPending && isPublicChatIntegration(integration) && integration.provider === 'telegram' && !!integration.requireApproval
+  const gated = isPublicChatIntegration(integration) ? integration.provider === 'telegram' && !!integration.requireApproval
+    : isPublicAtlassianIntegration(integration) && integration.settings.requireApproval
+  const enabled = showPending && gated
   const { data: access } = useAgentIntegrationAccess(enabled ? integration.id : null)
   const pending = enabled ? (access?.filter((a) => a.status === 'pending').length ?? 0) : 0
   return (
@@ -49,7 +50,7 @@ export function HomeAgentIntegrations({ agentSlug, className }: HomeAgentIntegra
 
   return (
     <HomeCollapsible id="integrations" title="External Integrations" count={integrations ? rows.length : undefined} className={className}>
-      <HomeAgentIntegrationsBody agentSlug={agentSlug} rows={rows} />
+      {integrations && <HomeAgentIntegrationsBody agentSlug={agentSlug} rows={rows} />}
     </HomeCollapsible>
   )
 }
@@ -65,7 +66,7 @@ function HomeAgentIntegrationsBody({ agentSlug, rows }: { agentSlug: string; row
     .filter(provider => provider.managementAccess === 'owner' ? canManageApproval : canUseAgent(agentSlug))
   const { data: agent } = useAgent(agentSlug)
   const agentName = agent?.name ?? agentSlug
-  const [setupProvider, setSetupProvider] = useState<IntegrationSetupProvider | null>(null)
+  const [setup, setSetup] = useState<ChannelSetupTarget | null>(null)
 
   return (
     <>
@@ -110,7 +111,7 @@ function HomeAgentIntegrationsBody({ agentSlug, rows }: { agentSlug: string; row
               <button
                 key={tile.slug}
                 type="button"
-                onClick={() => setSetupProvider(tile)}
+                onClick={() => setSetup(channelSetupTarget(tile, rows))}
                 aria-label={`Set up ${tile.label}`}
                 className="flex items-center gap-2.5 rounded-lg bg-muted/60 p-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -139,7 +140,7 @@ function HomeAgentIntegrationsBody({ agentSlug, rows }: { agentSlug: string; row
                     key={tile.slug}
                     aria-label={tile.label}
                     className="flex w-full items-center gap-2.5 rounded-item px-2 py-1.5 text-left text-xs hover:bg-muted transition-colors"
-                    onClick={() => setSetupProvider(tile)}
+                    onClick={() => setSetup(channelSetupTarget(tile, rows))}
                   >
                     <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-control border border-border bg-background dark:bg-zinc-200">
                       <ServiceIcon slug={tile.slug} fallback="mcp" className="h-3.5 w-3.5" />
@@ -155,12 +156,8 @@ function HomeAgentIntegrationsBody({ agentSlug, rows }: { agentSlug: string; row
           </div>
         </div>
       )}
-      <AgentIntegrationSetupDialog
-        agentSlug={agentSlug}
-        provider={setupProvider}
-        allowDefer={!rows.some(row => row.provider === setupProvider?.slug && channelSetupComplete(row))}
-        onOpenChange={(open) => { if (!open) setSetupProvider(null) }}
-      />
+      {setup && <ChannelSetupDialog agentSlug={agentSlug} target={setup} integrations={rows} onClose={() => setSetup(null)}
+        onIntegrationCreated={integrationId => void navigate({ to: '/agents/$slug/chat/$integrationId', params: { slug: agentSlug, integrationId } })} />}
     </>
   )
 }

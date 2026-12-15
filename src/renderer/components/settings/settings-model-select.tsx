@@ -16,10 +16,10 @@ import { EFFORT_LABELS, EffortSection, useEffortClamp } from '@renderer/componen
 import { SPEED_LABELS, SpeedSection, availableSpeeds, useSpeedClamp } from '@renderer/components/messages/speed-section'
 import { ModelTooltip } from '@renderer/components/messages/model-tooltip'
 import { EFFORT_LEVELS, SPEED_LEVELS, type EffortLevel, type SpeedLevel } from '@shared/lib/container/types'
-import type { LlmProviderId } from '@shared/lib/config/settings'
+import type { LlmProviderId, WebFetchMode } from '@shared/lib/config/settings'
 import type { ModelDefinition } from '@shared/lib/llm-provider'
 
-interface SettingsModelSelectProps extends Omit<ModelPickerPopoverProps, 'catalog' | 'onPick' | 'webProvider' | 'header' | 'connection' | 'emptyLabel' | 'modelLock' | 'auto' | 'autoTierModels'> {
+interface SettingsModelSelectProps extends Omit<ModelPickerPopoverProps, 'catalog' | 'onPick' | 'webProvider' | 'webFetchMode' | 'header' | 'connection' | 'emptyLabel' | 'modelLock' | 'auto' | 'autoTierModels'> {
   agentSlug?: string
   /** Offer Auto: for the defaults new chats start from, with the experiment on. Otherwise a saved Auto shows as the model it runs on. */
   offerAuto?: boolean
@@ -37,6 +37,7 @@ interface ModelPickerPopoverProps {
   /** Receives a concrete id, a bare family alias, or '' for the empty row. */
   onPick: (model: string) => void
   webProvider?: string
+  webFetchMode?: WebFetchMode
   /** Rendered above the model list (e.g. a connection switcher). */
   header?: ReactNode
   /** The connection the selection runs on, named in the trigger's tooltip. */
@@ -148,6 +149,7 @@ function SettingsModelSelectImpl({
       model={selectedModel}
       onPick={m => onSelectionChange && selectedConnection ? onSelectionChange({ llmProviderId: selectedConnection.id, model: m }) : onModelChange(m)}
       webProvider={settings?.webProvider}
+      webFetchMode={settings?.webFetchMode}
       modelLock={modelLock}
       auto={offerAuto && onSelectionChange && selectedConnection && (autoSelected || offersAutoModel(selectedConnection))
         ? {
@@ -174,6 +176,7 @@ export function ModelPickerPopover({
   model,
   onPick,
   webProvider,
+  webFetchMode,
   header,
   connection,
   emptyLabel,
@@ -281,6 +284,7 @@ export function ModelPickerPopover({
             onPick={onPick}
             offerLatest
             webProvider={webProvider}
+            webFetchMode={webFetchMode}
             modelLock={modelLock}
             auto={auto}
           />
@@ -364,7 +368,15 @@ function AppDefaultFooter({ isOverride, onUseAppDefault, label = 'Reset to Globa
 export const SettingsModelSelect = memo(SettingsModelSelectImpl)
 
 /** {@link ModelPickerPopover} over one connection's catalog and availability. */
-export function ProviderModelPickerPopover({ connection, ...props }: Omit<ModelPickerPopoverProps, 'modelLock'> & { connection?: ConnectionInfo }) {
+export function ProviderModelPickerPopover({ connection, ...props }: Omit<ModelPickerPopoverProps, 'modelLock' | 'webProvider' | 'webFetchMode'>) {
+  const { data: settings } = useModelSettings()
   const modelLock = useModelLock(connection)
-  return <ModelPickerPopover {...props} modelLock={modelLock} />
+  return (
+    <ModelPickerPopover
+      {...props}
+      modelLock={modelLock}
+      webProvider={settings?.webProvider}
+      webFetchMode={settings?.webFetchMode}
+    />
+  )
 }

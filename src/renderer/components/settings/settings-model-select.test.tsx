@@ -16,7 +16,7 @@ vi.mock('@renderer/context/user-context', () => ({
   useUser: () => useUserMock(),
 }))
 
-import { ModelPickerPopover, SettingsModelSelect } from './settings-model-select'
+import { ModelPickerPopover, ProviderModelPickerPopover, SettingsModelSelect } from './settings-model-select'
 import { DialogContext, type DialogContextType } from '@renderer/context/dialog-context'
 import type { EffortLevel } from '@shared/lib/container/types'
 import type { ModelDefinition } from '@shared/lib/llm-provider'
@@ -31,11 +31,10 @@ const CATALOG: ModelDefinition[] = [
   { id: 'claude-opus-4-6', label: 'Opus 4.6', family: 'opus', icon: 'anthropic', supportedEfforts: ALL },
   { id: 'claude-opus-4-7', label: 'Opus 4.7', family: 'opus', icon: 'anthropic', supportedEfforts: ALL },
   { id: 'claude-opus-4-8', label: 'Opus 4.8', family: 'opus', isLatest: true, icon: 'anthropic', supportedEfforts: ALL },
-  // A model with no native web tools: the only shape that surfaces the web-tools warning.
-  { id: 'glm-4-6', label: 'GLM 4.6', family: 'glm', icon: 'anthropic', supportedEfforts: STD, supportsWebSearch: false },
+  { id: 'glm-4-6', label: 'GLM 4.6', family: 'glm', icon: 'anthropic', supportedEfforts: STD, supportsWebSearch: false, supportsWebFetch: false },
 ]
 
-function settingsWith(web: { webProvider: string; webProviderIsDefault?: boolean }) {
+function settingsWith(web: { webProvider: string; webProviderIsDefault?: boolean; webFetchMode?: 'provider' | 'native' }) {
   return {
     data: {
       llmProvider: 'anthropic',
@@ -311,6 +310,15 @@ describe('SettingsModelSelect (flat picker)', () => {
       await user.click(screen.getByTestId('settings-model-trigger'))
       expect(await screen.findByTestId('model-no-websearch-warning')).toBeInTheDocument()
     })
+
+    it('warns only about fetch when the provider handles search and native fetch is unavailable', async () => {
+      useSettingsMock.mockReturnValue(settingsWith({ webProvider: 'exa', webFetchMode: 'native' }))
+      const user = userEvent.setup()
+      render(<SettingsModelSelect model="glm-4-6" onModelChange={vi.fn()} />)
+
+      await user.click(screen.getByTestId('settings-model-trigger'))
+      expect(screen.getByTestId('model-no-websearch-warning')).toHaveTextContent(/Native web fetch.*search still works/)
+    })
   })
 
   it.each([1, 2])('only implicitly binds a non-summarizer picker with a single connection (%i available)', async count => {
@@ -347,6 +355,21 @@ describe('SettingsModelSelect (flat picker)', () => {
     expect(screen.getByRole('combobox')).toHaveTextContent('API 0')
     await userEvent.click(screen.getByRole('combobox'))
     expect(screen.getByRole('option', { name: 'Subscription' })).toHaveAttribute('aria-disabled', 'true')
+  })
+})
+
+describe('ProviderModelPickerPopover', () => {
+  it('uses the configured page reader when showing web warnings in the connection editor', async () => {
+    const props = { catalog: CATALOG, model: 'glm-4-6', onPick: vi.fn() }
+    useSettingsMock.mockReturnValue(settingsWith({ webProvider: 'exa', webFetchMode: 'native' }))
+    const { rerender } = render(<ProviderModelPickerPopover {...props} />)
+
+    await userEvent.click(screen.getByTestId('settings-model-trigger'))
+    expect(screen.getByTestId('model-no-websearch-warning')).toHaveTextContent(/Native web fetch.*search still works/)
+
+    useSettingsMock.mockReturnValue(settingsWith({ webProvider: 'exa', webFetchMode: 'provider' }))
+    rerender(<ProviderModelPickerPopover {...props} />)
+    expect(screen.queryByTestId('model-no-websearch-warning')).not.toBeInTheDocument()
   })
 })
 

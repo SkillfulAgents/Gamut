@@ -8,6 +8,7 @@ import {
   TooltipTrigger,
 } from '@renderer/components/ui/tooltip'
 import { cn } from '@shared/lib/utils'
+import type { WebFetchMode } from '@shared/lib/config/settings'
 import type { ModelDefinition } from '@shared/lib/llm-provider'
 import { isFamilyAlias } from '@shared/lib/llm-provider/model-catalog-schema'
 import { familyDisplayName } from '@shared/lib/llm-provider/model-family-names'
@@ -181,17 +182,22 @@ export function formatTokenThreshold(tokens: number): string {
   return String(tokens)
 }
 
-// Picker banner for missing native web tools. A host vendor (Exa) covers both; omit/undefined fetch follows search.
+// The SDK can fetch a URL even when the model provider has no native search backend.
 export function webToolsWarning(
   model: ModelDefinition | undefined,
   webVendorSet: boolean,
+  webFetchMode?: WebFetchMode,
 ): string | null {
-  if (!model || webVendorSet) return null
-  if (model.supportsWebSearch === false) {
-    return 'Web search and fetch aren’t available on this model. Set a provider under Settings → Web Search to use them on any model.'
+  const missingSearch = !webVendorSet && model?.supportsWebSearch === false
+  const missingFetch = (!webVendorSet || webFetchMode === 'native') && model?.supportsWebFetch === false
+  if (missingSearch && missingFetch) {
+    return 'Native web search and fetch aren’t available on this model. Set a provider under Settings → Web Search to use them on any model.'
   }
-  if (model.supportsWebFetch === false) {
-    return 'Native web fetch isn’t available on this model. Set a provider under Settings → Web Search to use fetch (search still works).'
+  if (missingSearch) {
+    return 'Native web search isn’t available on this model. Choose a search provider in Settings → Web Search.'
+  }
+  if (missingFetch) {
+    return 'Native web fetch isn’t available on this model. Choose a provider for page reading in Settings → Web Search (search still works).'
   }
   return null
 }
@@ -288,11 +294,9 @@ interface ModelFamilyListProps {
    * latest-vs-pinned has no meaning — you pick a concrete version to send now.
    */
   offerLatest?: boolean
-  /**
-   * Active host web-provider id. Native gaps come from supportsWebSearch / supportsWebFetch;
-   * a vendor (Exa) clears the warning. Undefined / 'native' = no host vendor.
-   */
+  /** Effective search provider and page-reading mode from settings. */
   webProvider?: string
+  webFetchMode?: WebFetchMode
   /** Models the connection's provider says cannot run; unset = nothing is locked. */
   modelLock?: ModelLock
   /** Offer Auto above the models. While selected no model is marked: `value` is only what it stands for now. */
@@ -573,6 +577,7 @@ export function ModelFamilyList({
   onPick,
   offerLatest = false,
   webProvider,
+  webFetchMode,
   modelLock,
   auto,
 }: ModelFamilyListProps) {
@@ -625,9 +630,8 @@ export function ModelFamilyList({
   const isLatestSelected = offerLatest && !!marked?.isLatest && value !== marked.id
   const selectedFamily = marked?.family
 
-  // `native`/undefined means no host vendor — only then surface the model's native gap.
   const webVendorSet = !!webProvider && webProvider !== 'native'
-  const webWarning = webToolsWarning(resolved, webVendorSet)
+  const webWarning = webToolsWarning(resolved, webVendorSet, webFetchMode)
   const dataWarning = dataUseWarning(resolved)
 
   return (

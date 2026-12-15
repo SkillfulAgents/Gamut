@@ -59,6 +59,11 @@ vi.mock('@shared/lib/mcp/oauth', () => ({
   discoverOAuthMetadata: (...args: unknown[]) => mockDiscoverOAuthMetadata(...args),
 }))
 
+const mockRevokeMcpTokens = vi.hoisted(() => vi.fn(async () => {}))
+vi.mock('@shared/lib/mcp/oauth-revocation', () => ({ revokeMcpTokens: mockRevokeMcpTokens }))
+const mockReplaceOAuthGrant = vi.hoisted(() => vi.fn(async () => {}))
+vi.mock('@shared/lib/mcp/oauth-grant', () => ({ replaceOAuthGrant: mockReplaceOAuthGrant }))
+
 vi.mock('@shared/lib/services/connection-sync-service', () => ({
   findAgentsAssignedRemoteMcp: (...args: unknown[]) =>
     mockFindAgentsAssignedRemoteMcp(...args),
@@ -441,8 +446,8 @@ describe('discoverTools (via POST /)', () => {
 
     expect(res.status).toBe(201)
 
-    // Verify the 4 fetch calls
-    expect(mockFetch).toHaveBeenCalledTimes(4)
+    // Verify the 5 fetch calls
+    expect(mockFetch).toHaveBeenCalledTimes(5)
 
     // Call 1: server/discover, rejected, so the classic handshake follows
     expect(new Headers(mockFetch.mock.calls[0][1].headers).get('Mcp-Method')).toBe('server/discover')
@@ -465,6 +470,10 @@ describe('discoverTools (via POST /)', () => {
     const toolsBody = JSON.parse(toolsCall[1].body)
     expect(toolsBody.method).toBe('tools/list')
     expect(new Headers(toolsCall[1].headers).get('Mcp-Session-Id')).toBe('sess-abc')
+
+    // Call 5: DELETE closes discovery's session
+    expect(mockFetch.mock.calls[4][1].method).toBe('DELETE')
+    expect(new Headers(mockFetch.mock.calls[4][1].headers).get('Mcp-Session-Id')).toBe('sess-abc')
   })
 
   it('sends bearer token in Authorization header when provided', async () => {
@@ -696,6 +705,69 @@ describe('discoverTools (via POST /)', () => {
     expect(res.status).toBe(502)
     expect((await res.json()).error).toContain('Unsupported protocol version')
     expect(mockInsertValues).not.toHaveBeenCalled()
+  })
+
+  it('reads a 401 from the status, not from an error message that happens to hold one', async () => {
+    mockFetch.mockResolvedValueOnce(legacyProbe())
+    mockFetch.mockResolvedValueOnce(rpcResponse({
+      jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'Workspace 401 is not enabled for MCP' },
+    }))
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Broken MCP', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(502)
+    expect((await res.json()).error).toContain('Workspace 401 is not enabled')
+    expect(mockDiscoverOAuthMetadata).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an UnsupportedProtocolVersionError', () => new Response(JSON.stringify({
+      jsonrpc: '2.0', id: 1,
+      error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2027-03-01'], requested: '2026-07-28' } },
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } })],
+    ['its server/discover result', () => rpcResponse({ jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2027-03-01', '2027-09-15'] } })],
+  ])('says so, without initialize, when a server names only later revisions in %s', async (_where, probe) => {
+    mockFetch.mockResolvedValueOnce(probe())
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Future MCP', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(502)
+    const { error } = await res.json()
+    expect(error).toContain('2027-03-01')
+    expect(error).toContain('newer than this app supports (2026-07-28)')
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(mockInsertValues).not.toHaveBeenCalled()
+  })
+
+  it('uses initialize when an UnsupportedProtocolVersionError names an older revision', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      jsonrpc: '2.0', id: 1,
+      error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2025-11-25', '2027-03-01'] } },
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 1, result: {} }))
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 200 }))
+    mockFetch.mockResolvedValueOnce(rpcResponse({ jsonrpc: '2.0', id: 2, result: { tools: [{ name: 'search' }] } }))
+    mockInsertValues.mockResolvedValue(undefined)
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([{ id: 'mcp-both', name: 'Both', url: 'https://mcp.example.com', toolsJson: '[]' }])
+
+    const res = await app.request('http://localhost/api/remote-mcps', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Both', url: 'https://mcp.example.com' }),
+    })
+
+    expect(res.status).toBe(201)
+    expect(JSON.parse(mockFetch.mock.calls[1][1].body).method).toBe('initialize')
   })
 
   it('returns 502 when tools/list answers with a JSON-RPC error', async () => {
@@ -1355,7 +1427,7 @@ describe('remote MCP runtime propagation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     app = createApp()
-    mockDeleteWhere.mockResolvedValue(undefined)
+    mockDeleteWhere.mockReturnValue({ returning: vi.fn().mockResolvedValue([{ id: 'mcp-1' }]) })
   })
 
   it('refreshes previously assigned agents after deleting the MCP row', async () => {
@@ -1381,6 +1453,60 @@ describe('remote MCP runtime propagation', () => {
     expect(
       mockDeleteWhere.mock.invocationCallOrder[0],
     ).toBeLessThan(mockSyncRemoteMcpAgents.mock.invocationCallOrder[0])
+  })
+
+  it('revokes the grant the delete removed, not the one read before it (SUP-2027)', async () => {
+    const read = { id: 'mcp-1', name: 'Calendar', url: 'https://mcp.example.com', authType: 'oauth', refreshToken: 'refresh-1' }
+    // A refresh landed between the read and the delete.
+    const deleted = { ...read, refreshToken: 'refresh-2' }
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([read])
+    mockDeleteWhere.mockReturnValue({ returning: vi.fn().mockResolvedValue([deleted]) })
+
+    const res = await app.request('http://localhost/api/remote-mcps/mcp-1', { method: 'DELETE' })
+
+    expect(res.status).toBe(200)
+    await vi.waitFor(() => expect(mockRevokeMcpTokens).toHaveBeenCalledExactlyOnceWith(deleted))
+  })
+
+  it('revokes nothing when another request deleted the row first', async () => {
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([{ id: 'mcp-1', name: 'Calendar', authType: 'oauth' }])
+    mockDeleteWhere.mockReturnValue({ returning: vi.fn().mockResolvedValue([]) })
+
+    expect((await app.request('http://localhost/api/remote-mcps/mcp-1', { method: 'DELETE' })).status).toBe(200)
+    expect(mockRevokeMcpTokens).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a manual token', { authType: 'bearer', accessToken: 'manual-token' }, true],
+    ['no auth', { authType: 'none' }, true],
+    ['a new token on the OAuth row', { accessToken: 'manual-token' }, true],
+    ['a different server', { url: 'https://other.example.com' }, true],
+    ['a rename', { name: 'Renamed' }, false],
+  ] as const)('on PATCH with %s, replaces the OAuth grant only when its target, token or auth type changes', async (_name, patch, replaces) => {
+    const existing = { id: 'mcp-1', name: 'Calendar', url: 'https://mcp.example.com', authType: 'oauth', refreshToken: 'refresh-1' }
+    mockDbFrom.mockReturnValue({ where: mockWhere })
+    mockWhere.mockReturnValue({ limit: mockLimit })
+    mockLimit.mockResolvedValue([existing])
+    mockSet.mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) })
+
+    const res = await app.request('http://localhost/api/remote-mcps/mcp-1', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    })
+
+    expect(res.status).toBe(200)
+    if (replaces) {
+      expect(mockReplaceOAuthGrant).toHaveBeenCalledExactlyOnceWith('mcp-1', expect.objectContaining(patch), existing)
+      expect(mockSet).not.toHaveBeenCalled()
+    } else {
+      expect(mockReplaceOAuthGrant).not.toHaveBeenCalled()
+      expect(mockSet.mock.calls.at(-1)![0]).not.toHaveProperty('refreshToken')
+    }
   })
 })
 

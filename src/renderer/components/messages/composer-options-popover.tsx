@@ -121,6 +121,7 @@ function ComposerOptionsPopoverImpl({ state, disabled, includeEffort = true, foo
               value={model}
               onPick={(picked) => { onUserChange?.(); setModel(picked) }}
               webProvider={webProvider}
+              webFetchMode={state.webFetchMode}
               modelLock={state.modelLock}
               auto={auto?.offered ? { selected: auto.selected, ready: auto.ready, onPick: () => { onUserChange?.(); setModel(AUTO_MODEL) } } : undefined}
             />

@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { IsAgent } from '../middleware/auth'
-import { activeWebProviderFrom } from '@shared/lib/web-provider'
+import { activeWebFetchProviderFrom } from '@shared/lib/web-provider'
 import { isUrlAllowed } from '@shared/lib/web-provider/allowed-sites'
 import { PageUnreadableError } from '@shared/lib/web-provider/page-unreadable-error'
 import { WebFetchRequestSchema } from '@shared/lib/web-provider/web-fetch-request-schema'
@@ -18,8 +18,9 @@ const webFetch = new Hono()
 webFetch.use('*', IsAgent())
 
 // POST /fetch — allow/deny on the TARGET host before dispatch. Host egress is the fixed vendor
-// host (api.exa.ai / mcp.exa.ai / platform proxy / search.parallel.ai / api.tavily.com), so the
-// internal-range SSRF guard is deferred until a direct/in-container fetch backend lands.
+// host (api.exa.ai / mcp.exa.ai / platform proxy / search.parallel.ai / api.tavily.com /
+// api.firecrawl.dev / api.keenable.ai), so the internal-range SSRF guard is deferred until a
+// direct/in-container fetch backend lands.
 webFetch.post('/fetch', async (c) => {
   let raw: unknown
   try {
@@ -35,7 +36,7 @@ webFetch.post('/fetch', async (c) => {
 
   // One read for the request: the vendor, its credential and the site policy.
   const settings = await getSettings()
-  const provider = activeWebProviderFrom(settings)
+  const provider = activeWebFetchProviderFrom(settings)
   if (!provider?.fetch) {
     return c.json({ error: 'No web fetch vendor configured' }, 400)
   }

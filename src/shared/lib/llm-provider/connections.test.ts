@@ -532,6 +532,7 @@ it('a first key save leaves the default and summarizer another writer chose mean
   state.settings.llmLegacyProviderId = undefined
   await runDataMigrations(handle.db, [importLlmConnections])
   const other = await add('Other')
+  delete state.settings.llmDefault
   state.settings.apiKeys = { anthropicApiKey: 'first-key' }
   expect(state.settings.llmDefault).toBeUndefined()
   state.beforeNextWrite = () => {
@@ -545,6 +546,16 @@ it('a first key save leaves the default and summarizer another writer chose mean
   expect(state.beforeNextWrite).toBeUndefined()
   expect(state.settings.llmDefault).toEqual({ llmProviderId: other, model: 'a' })
   expect(state.settings.llmSummarizer).toEqual({ llmProviderId: other, model: 'a' })
+})
+
+it('initializing the app default leaves a selection another writer made meanwhile', async () => {
+  const selection = { llmProviderId: 'concurrently-configured', model: 'opus' }
+  state.beforeNextWrite = () => {
+    state.settings = { ...state.settings, llmDefault: selection }
+  }
+  await add()
+  expect(state.beforeNextWrite).toBeUndefined()
+  expect(state.settings.llmDefault).toEqual(selection)
 })
 
 it('legacy model updates preserve explicit pins without replacing connection-local catalog edits', async () => {
@@ -1034,6 +1045,27 @@ describe('a model the provider says cannot run counts as unset (SUP-1124)', () =
     expect(await resolveHelperSelection()).toMatchObject({ wireModel: 'model-a' })
     locked.add('model-a')
     expect(await resolveHelperSelection()).toMatchObject({ wireModel: 'model-b' })
+  })
+
+  it('uses the active provider’s summarizer for SDK background calls independently of the global selection', async () => {
+    const id = await saveConnection({ name: 'Claude', provider: 'anthropic', config: { apiKeys: { anthropicApiKey: 'claude-key' } } }, admin)
+    const other = await add('Other')
+    const chat = await resolveExecutionSelection({ llmProviderId: id, model: 'opus' })
+    const haiku = await resolveExecutionSelection({ llmProviderId: id, model: 'haiku' })
+
+    for (const global of [{ llmProviderId: id, model: 'sonnet' }, { llmProviderId: other, model: 'a' }]) {
+      await setGlobalSelection('summarizer', global)
+      expect(await connectionRuntime(chat, 'agent')).toMatchObject({
+        llmProviderId: id, model: chat.wireModel,
+        env: { ANTHROPIC_API_KEY: 'claude-key', ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku.wireModel },
+      })
+    }
+
+    locked.add(haiku.wireModel)
+    expect(await connectionRuntime(chat, 'agent')).toMatchObject({
+      llmProviderId: id, model: chat.wireModel,
+      env: { ANTHROPIC_API_KEY: 'claude-key', ANTHROPIC_DEFAULT_HAIKU_MODEL: chat.wireModel },
+    })
   })
 
   it('gives the container a runnable browser model and offers subagents only runnable models', async () => {

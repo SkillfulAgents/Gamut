@@ -28,6 +28,7 @@ const MODEL_CATALOG_SETTINGS = [
   'modelPricing',
   'models',
   'webProvider',
+  'webFetchMode',
 ] as const satisfies readonly (keyof SettingsPatch)[]
 
 /** Whether a settings save touched anything the models response carries. */

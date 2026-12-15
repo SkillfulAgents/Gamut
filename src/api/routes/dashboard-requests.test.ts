@@ -65,7 +65,7 @@ import { Authenticated, ResolveAgent } from '../middleware/auth'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import { registerDashboardRequestRoutes } from './dashboard-requests'
 import { eq } from 'drizzle-orm'
-import { markDashboardChange } from '@shared/lib/dashboard-requests/service'
+import { approveDashboardRequest, markDashboardChange } from '@shared/lib/dashboard-requests/service'
 import { dashboardWorkEnded, memberLeftAgent } from '@shared/lib/dashboard-requests/lifecycle'
 
 const AGENT = 'a1b2c3d4e5'
@@ -75,6 +75,7 @@ const SECRET_TEXT = 'Split each bar by region please'
 
 /** What the fake agent says is running, and the sessions it has. */
 let activeSessionIds: string[]
+const readLive = vi.fn(async () => ({ activeSessionIds }))
 let sessions: Set<string>
 /** Who started a session, where that was recorded. */
 let sessionStarters: Map<string, string>
@@ -91,7 +92,7 @@ function app(): Hono {
     c.set('agentRecord' as never, {
       slug: AGENT,
       name: 'Revenue Analyst',
-      live: async () => ({ activeSessionIds }),
+      live: readLive,
       sessions: {
         get: async (id: string) => (sessions.has(id) ? { id } : null),
         metadata: async (id: string) => (sessions.has(id) ? { createdByUserId: sessionStarters.get(id) } : null),
@@ -127,6 +128,7 @@ async function listed(user: string) {
 
 beforeEach(async () => {
   authMode = true
+  readLive.mockClear()
   activeSessionIds = []
   sessions = new Set()
   sessionStarters = new Map()
@@ -380,10 +382,28 @@ describe('withdrawing', () => {
 })
 
 describe('reading', () => {
+  it('reads empty and pending dashboards without session state or recovery writes', async () => {
+    const update = vi.spyOn(testDb, 'update')
+    expect((await listed('viewer')).requests).toEqual([])
+    await raise()
+    expect((await listed('owner')).requests).toHaveLength(1)
+    expect(readLive).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('recovers an approval that never got its session without reading the actor', async () => {
+    const id = await raise()
+    await approveDashboardRequest({ agentSlug: AGENT, dashboardSlug: 'revenue' }, id, 'owner', 1)
+    expect((await listed('viewer')).requests[0]).toMatchObject({ id, status: 'pending' })
+    expect(readLive).not.toHaveBeenCalled()
+  })
+
   it('turns work whose session is no longer running to done, and tells the Viewer who asked', async () => {
     const id = await raise()
     await call('POST', `${BASE}/${id}/decision`, 'owner', { decision: 'approve' })
+    const update = vi.spyOn(testDb, 'update')
     expect((await listed('viewer')).requests[0].status).toBe('approved')
+    expect(update).not.toHaveBeenCalled()
     mocks.notified.length = 0
     mocks.published.length = 0
     activeSessionIds = []

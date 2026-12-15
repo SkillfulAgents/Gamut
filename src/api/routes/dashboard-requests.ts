@@ -83,18 +83,31 @@ export function registerDashboardRequestRoutes(agents: Hono, { startSession }: D
     const ref = dashboardRef(c)
     if (!ref) return c.json({ error: 'Invalid dashboard' }, 400)
     try {
-      // Work whose session is no longer running is over, whether or not the
-      // host saw its turn end (see the service's header).
-      const live = await getResolvedAgent(c).live()
-      await announceClosedDashboardWork(ref.agentSlug, await closeDashboardWork(ref.agentSlug, { stillActive: live.activeSessionIds, dashboardSlug: ref.dashboardSlug }))
-
-      // An approval cut off before its session existed waits again, so it can be decided or withdrawn.
-      if (await returnStalledApprovalsToPending(ref)) publishDashboardRequestsChanged(ref)
-
       const canDecide = getAuthorizedAgentRole(c) === 'owner'
       const userId = getCurrentUserId(c)
+      const read = () => listDashboardRequests(ref, { userId, canDecide })
+      let requests = await read()
+      // Approved rows are visible to every reader. Only they can need recovery
+      // after a missed turn end or a restart during approval.
+      const approved = requests.filter(row => row.status === 'approved')
+      let reconcile = false
+      if (approved.some(row => row.sessionId !== null)) {
+        const { activeSessionIds } = await getResolvedAgent(c).live()
+        const active = new Set(activeSessionIds)
+        if (approved.some(row => row.sessionId !== null && !active.has(row.sessionId))) {
+          const closed = await closeDashboardWork(ref.agentSlug, { stillActive: activeSessionIds, dashboardSlug: ref.dashboardSlug })
+          await announceClosedDashboardWork(ref.agentSlug, closed)
+          // Another reader may have won the update. Either way our list is stale.
+          reconcile = true
+        }
+      }
+      if (approved.some(row => row.sessionId === null)) {
+        if (await returnStalledApprovalsToPending(ref)) publishDashboardRequestsChanged(ref)
+        reconcile = true
+      }
+      if (reconcile) requests = await read()
       const list: DashboardRequestList = {
-        requests: await listDashboardRequests(ref, { userId, canDecide }),
+        requests,
         canDecide,
         seenThrough: await dashboardWorkSeenThrough(ref, userId),
       }

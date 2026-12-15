@@ -53,11 +53,14 @@ import { getTenantId } from '@shared/lib/analytics/tenant-id'
 import { deleteRecord } from '@shared/lib/app-records/records'
 import { PLATFORM_CLIENT_INSTANCE_ID_RECORD_KEY, SETTINGS_RECORD_KEY } from '@shared/lib/app-records/record-schemas'
 import { getVoiceProvider } from '@shared/lib/voice'
+import { publicVoiceSettings, voiceRouting } from '@shared/lib/voice/routing'
 import { DECISION_PROVIDER_IDS, configuredDecisionProviderFrom, getDecisionProvider } from '@shared/lib/decision'
 import { cloudflareAccountIdFrom } from '@shared/lib/decision/cloudflare-provider'
 import {
+  activeWebFetchProviderFrom,
   findWebProvider,
-  getWebProvider,
+  hasWebProviderKey,
+  webProviderKeyStatusesFrom,
   resolveEffectiveWebVendorFrom,
 } from '@shared/lib/web-provider'
 import { containerHost, hasRunningAgents as anyAgentRunning, runningAgentSlugs, stopAllAgents } from '@shared/lib/agent-actor'
@@ -73,6 +76,7 @@ import { stopAgentsAndRemoveWorkspaces } from '@shared/lib/services/agent-servic
 import fs from 'fs'
 import { credentialBroker } from '../credentials/credential-broker'
 import { CredentialBrokerError } from '../credentials/types'
+import { releaseAllHeldRoots } from '@shared/lib/workspace-confinement'
 
 const settings = new Hono()
 
@@ -171,6 +175,7 @@ settings.get('/models', Authenticated(), async (c) => {
       llmProviderStatus: allProviderInfoFrom(appSettings).map(p => root?.provider === p.id ? { ...p, catalog: root.catalog } : p),
       models: { ...effectiveModelsFrom(appSettings), ...(defaultSelection ? { agentModel: defaultSelection.model } : {}) },
       webProvider: resolveEffectiveWebVendorFrom(appSettings),
+      webFetchMode: activeWebFetchProviderFrom(appSettings) ? 'provider' : 'native',
     }
     return c.json(response)
   } catch (error) {
@@ -351,6 +356,9 @@ async function buildSettingsResponse(
     modelPricing: appSettings.modelPricing ?? {},
     webProvider: resolveEffectiveWebVendorFrom(appSettings),
     webProviderIsDefault: appSettings.webProvider == null,
+    webFetchMode: activeWebFetchProviderFrom(appSettings) ? 'provider' : 'native',
+    webAllowedSites: appSettings.webAllowedSites ?? [],
+    webBlockedSites: appSettings.webBlockedSites ?? [],
     apiKeyStatus: {
       anthropic: getLlmProvider('anthropic').apiKeyStatusFrom(appSettings),
       openrouter: getLlmProvider('openrouter').apiKeyStatusFrom(appSettings),
@@ -364,9 +372,7 @@ async function buildSettingsResponse(
       nango: nangoApiKeyStatusFrom(appSettings),
       deepgram: getVoiceProvider('deepgram').apiKeyStatusFrom(appSettings),
       openai: getVoiceProvider('openai').apiKeyStatusFrom(appSettings),
-      exa: getWebProvider('exa').apiKeyStatusFrom(appSettings),
-      youcom: getWebProvider('youcom').apiKeyStatusFrom(appSettings),
-      tavily: getWebProvider('tavily').apiKeyStatusFrom(appSettings),
+      ...webProviderKeyStatusesFrom(appSettings),
       openaiDecision: getDecisionProvider('openai').apiKeyStatusFrom(appSettings),
       typesafe: getDecisionProvider('typesafe').apiKeyStatusFrom(appSettings),
       cloudflare: getDecisionProvider('cloudflare').apiKeyStatusFrom(appSettings),
@@ -382,7 +388,7 @@ async function buildSettingsResponse(
     hostBrowserStatus: { providers: await detectAllProviders() },
     runtimeReadiness: containerHost.getReadiness(),
     auth: appSettings.auth,
-    voice: appSettings.voice ?? {},
+    voice: publicVoiceSettings(appSettings.voice),
     decision: appSettings.decision,
     cloudflareAccountId: cloudflareAccountIdFrom(appSettings),
     tenantId: await getTenantId(),
@@ -444,19 +450,9 @@ settings.put(
       const { before: currentSettings, after: newSettings } = await updateSettings((draft, before) => {
         problem = undefined
 
-        // A default read-aloud voice must be one the (possibly just-picked)
-        // provider offers; the patch schema only knows it is a string.
-        const ttsVoice = body.voice?.ttsVoice
-        if (ttsVoice !== undefined) {
-          const providerId = body.voice?.sttProvider ?? before.voice?.sttProvider
-          if (!providerId || !getVoiceProvider(providerId).hasTtsVoice(ttsVoice)) {
-            problem = { status: 400, message: 'Unknown text-to-speech voice for the selected voice provider' }
-            return false
-          }
-        }
-
         const after = applySettingsPatch(draft, body, {
           now,
+          hasWebProviderKey,
           getProviderDefaultModels: (provider) =>
             getLlmProvider(provider).getDefaultModels(before.modelCatalog),
         })
@@ -466,6 +462,7 @@ settings.put(
           after,
           patch: body,
           context: {
+            hasWebProviderKey,
             hasRunningAgents: running.length > 0,
             hostTotalMemoryBytes: os.totalmem(),
             supportsCustomAgentImage: (runner: ContainerRunner) =>
@@ -582,6 +579,16 @@ settings.put(
     }
   },
 )
+
+// The resource levels of a runner (the configured one unless named), for the picker of the default level.
+settings.get('/resource-levels', async (c) => {
+  const current = await getSettings()
+  const runner = (c.req.query('runner') ?? current.container.containerRunner) as ContainerRunner
+  if (!SUPPORTED_RUNNERS.includes(runner)) {
+    return c.json({ error: `Invalid runner. Must be one of: ${SUPPORTED_RUNNERS.join(', ')}` }, 400)
+  }
+  return c.json(await containerHost.describeResourceLevels(current, runner))
+})
 
 // POST /api/settings/start-runner - Start a container runtime
 settings.post('/start-runner', async (c) => {
@@ -929,25 +936,6 @@ settings.post('/validate-nango-key', async (c) => {
   }
 })
 
-// POST /api/settings/validate-stt-key - Validate an STT provider API key
-settings.post('/validate-stt-key', async (c) => {
-  try {
-    const { provider, apiKey } = await c.req.json()
-    if (!apiKey || typeof apiKey !== 'string') {
-      return c.json({ valid: false, error: 'API key is required' }, 400)
-    }
-    if (!provider || (provider !== 'deepgram' && provider !== 'openai')) {
-      return c.json({ valid: false, error: 'Invalid provider' }, 400)
-    }
-
-    const result = await getVoiceProvider(provider).validateKey(apiKey)
-    return c.json(result)
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Validation failed'
-    return c.json({ valid: false, error: message })
-  }
-})
-
 // POST /api/settings/validate-web-key - Validate a web vendor API key. One endpoint for the seam:
 // a vendor uses one key for both search and fetch. Dispatches by `provider` through the registry,
 // so a new vendor needs zero changes here.
@@ -1018,6 +1006,8 @@ settings.post('/factory-reset', async (c) => {
     await stopAllAgents()
     containerHost.clearRuntimes()
     await removeIfPresent(getAgentsDataDir())
+    // Every workspace folder is gone; the ones held open for file operations are let go.
+    releaseAllHeldRoots()
 
     // Clear every agent/app-owned relational table (children before parents).
     // Better Auth tables (user/session/account/verification) are preserved.

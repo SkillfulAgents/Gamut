@@ -50,6 +50,10 @@ no longer active: the host closes it when the turn ends (`session_idle` / `sessi
 turn that ended before the row was written). A closed row leaves the list 24 hours after
 `closed_at`; on the dashboard, finished work leaves much sooner (see below). Rows go with their session and their agent.
 
+The request list checks for approved work before loading live sessions or attempting recovery.
+An approval without a session uses the existing startup grace period. Active session IDs share
+one JSON bind parameter so a large set stays within the D1 statement limit.
+
 ## Who may do what
 
 | | Viewer | User | Owner, instance admin |

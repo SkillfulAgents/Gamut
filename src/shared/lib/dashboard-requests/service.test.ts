@@ -264,6 +264,20 @@ describe('the end of the work', () => {
     expect(await statusOf(approved)).toBe('approved')
   })
 
+  it('keeps active sessions past the D1 bind limit with a single list parameter', async () => {
+    const stillActive = Array.from({ length: 500 }, (_, i) => `active-${i}`)
+    for (const sessionId of ['ended', 'active-499']) {
+      await recordDashboardComment({ ...REF, userId: 'maya', anchor: ANCHOR, sessionId, now: T0 })
+    }
+    // Observe the executed statement, including the non-list parameters.
+    const { session } = testDb as unknown as { session: { logger: { logQuery(sql: string, params: unknown[]): void } } }
+    const queries = vi.spyOn(session.logger, 'logQuery')
+    const closed = await closeDashboardWork(REF.agentSlug, { stillActive, dashboardSlug: REF.dashboardSlug })
+    expect(closed.map(row => row.sessionId)).toEqual(['ended'])
+    expect(queries.mock.calls).toHaveLength(1)
+    expect(queries.mock.calls[0][1].length).toBeLessThanOrEqual(100)
+  })
+
   it('on a read, closes work whose session is no longer active and leaves the rest', async () => {
     const waitingForSession = await raise('approved, session still starting')
     await approveDashboardRequest(REF, waitingForSession, 'maya', T0)

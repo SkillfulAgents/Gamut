@@ -174,6 +174,7 @@ export const SETTINGS_TABS = [
   'audit-log',
   'admin',
   'users',
+  'agents',
   'team-directory',
   'auth',
 ] as const
