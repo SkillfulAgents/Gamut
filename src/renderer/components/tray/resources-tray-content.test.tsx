@@ -21,7 +21,9 @@ vi.mock('@renderer/hooks/use-resource-usage', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@renderer/hooks/use-resource-usage')>()),
   useResourceUsage: () => ({ data: state.usage, isLoading: false, isError: false }),
 }))
-vi.mock('@renderer/components/agents/agent-home/home-resource-level', () => ({ HomeResourceLevel: () => null }))
+vi.mock('@renderer/components/agents/agent-home/home-resource-level', () => ({
+  HomeResourceLevel: () => <div data-testid="resource-level" />,
+}))
 
 import { ResourcesTrayContent, formatMemoryBytes } from './resources-tray-content'
 
@@ -98,5 +100,7 @@ describe('ResourcesTrayContent', () => {
     state.usage = null
     rerender(<ResourcesTrayContent agentSlug="sales-agent" sessionId="s-report" />)
     expect(screen.getByTestId('resources-unavailable').textContent).toBe('Restart the agent to see its resource usage.')
+    // The level menu, with its Restart agent button, stays reachable without a reading.
+    expect(screen.getByTestId('resource-level')).toBeTruthy()
   })
 })

@@ -94,7 +94,8 @@ function Row({ row, swatch, agentSlug, currentSessionId }: { row: UsageRow; swat
 /**
  * The drawer's Resources tab: the agent's memory in use against its limit,
  * what each session (with its background tasks), the browser and each
- * dashboard holds, and the agent's resource level for owners to change.
+ * dashboard holds, and the agent's resource level for owners to change
+ * (shown also without a reading, so an owner can restart from there).
  */
 export function ResourcesTrayContent({ agentSlug, sessionId }: { agentSlug: string; sessionId: string }) {
   const { canUseAgent } = useUser()
@@ -140,11 +141,11 @@ export function ResourcesTrayContent({ agentSlug, sessionId }: { agentSlug: stri
                 <Row key={row.key} row={row} swatch={swatchOf(row, index)} agentSlug={agentSlug} currentSessionId={sessionId} />
               ))}
             </ul>
-            <div className="-mx-4 mt-6 border-t border-border/60 pt-2">
-              <HomeResourceLevel agentSlug={agentSlug} />
-            </div>
           </>
         )}
+        <div className="-mx-4 mt-6 border-t border-border/60 pt-2 empty:hidden">
+          <HomeResourceLevel agentSlug={agentSlug} />
+        </div>
       </div>
     </div>
   )
