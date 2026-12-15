@@ -15,7 +15,7 @@ import {
   SlashCommand,
 } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import type { UUID } from 'crypto';
+import { randomUUID, type UUID } from 'crypto';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -34,6 +34,7 @@ import { mountedDrives, mountedVolumeIndexes, type VolumeIndex } from './volume-
 import { prepareResumeDiagnostics } from './resume-diagnostics';
 import { contextBreakdownSchema, type ContextBreakdown } from './context-breakdown-schema';
 import { ContextUsageReporter, contextUsageChange } from './context-usage-reporter';
+import { RESOURCE_TAG_ENV } from './resource-usage';
 
 /**
  * `Query` plus the `cancel_async_message` control request, which drops a queued
@@ -614,6 +615,12 @@ export interface ClaudeCodeProcessOptions {
 }
 
 export class ClaudeCodeProcess extends EventEmitter {
+  /**
+   * Fixed for this instance's life, unlike `sessionId` (a temporary id until
+   * the first init). Every CLI it spawns carries it, so /resource-usage can
+   * count their memory for the session.
+   */
+  readonly resourceTag: string = randomUUID();
   private queryInstance: Query | null = null;
   private messageQueue: MessageQueue | null = null;
   private abortController: AbortController | null = null;
@@ -1347,6 +1354,7 @@ export class ClaudeCodeProcess extends EventEmitter {
         // in and reading it back as prior work (seen live). Pinned after the
         // customEnvVars spread so an agent-set value cannot mask it.
         GAMUT_SESSION_ID: this.claudeSessionId || this.sessionId,
+        [RESOURCE_TAG_ENV]: this.resourceTag,
         // Names this session in every proxied call, so a re-auth or API review
         // card the call raises shows in this session only. Pinned for the
         // same reason as GAMUT_SESSION_ID.
