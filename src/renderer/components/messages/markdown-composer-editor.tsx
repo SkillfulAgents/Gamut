@@ -78,7 +78,7 @@ const chipNodeSpec: NodeSpec = {
   selectable: false,
   attrs: { kind: {}, referent: {}, label: {} },
   parseDOM: [{
-    tag: 'span[data-chip]',
+    tag: ':is(span,button)[data-chip]',
     getAttrs: (dom) => {
       const marker = (dom as HTMLElement).dataset.chip ?? ''
       const found = chipAt(marker)
@@ -869,6 +869,13 @@ const composerDecorationsKey = new PluginKey<DecorationSet>('composer-decoration
 const composerDecorationsMeta = 'composer-decorations:update'
 const editorViews = new WeakMap<HTMLElement, EditorView>()
 
+export function insertComposerChip(element: HTMLElement, chip: Chip) {
+  const view = editorViews.get(element)
+  if (!view?.editable) return
+  view.dispatch(view.state.tr.replaceSelectionWith(markdownSchema.nodes.chip.create(chip)).scrollIntoView())
+  view.focus()
+}
+
 /** Programmatic selection for composer integrations that insert text and tests
  * that need to exercise editing at an exact document position. Positions use
  * ProseMirror's document coordinate space. */
@@ -1024,6 +1031,7 @@ export function MarkdownComposerEditor({
     const chipView: NodeViewConstructor = (node) => {
       const { dom } = DOMSerializer.renderSpec(document, chipNodeSpec.toDOM!(node))
       const slot = (dom as HTMLElement).querySelector<HTMLElement>('[data-chip-icon]')
+      if (slot && chipOf(node).kind === 'citation') slot.replaceChildren()
       if (slot && getChipKind(chipOf(node))?.Icon) setIconSlots((slots) => new Map(slots).set(slot, chipOf(node)))
       return {
         dom,
@@ -1043,9 +1051,24 @@ export function MarkdownComposerEditor({
     const view = new EditorView(hostRef.current, {
       state,
       nodeViews: { chip: chipView },
+      clipboardTextSerializer: slice => slice.content.textBetween(0, slice.content.size, '\n\n', node => {
+        if (node.type === markdownSchema.nodes.chip && node.attrs.kind === 'citation') return '“' + chipOf(node).label + '”'
+        return node.type.spec.leafText?.(node) ?? ''
+      }),
+      decorations: ({ doc, selection }) => {
+        if (selection.empty) return null
+        const selected: Decoration[] = []
+        doc.nodesBetween(selection.from, selection.to, (node, pos) => {
+          if (node.type === markdownSchema.nodes.chip && node.attrs.kind === 'citation') {
+            selected.push(Decoration.node(pos, pos + 1, { class: '[&_[data-citation]]:bg-foreground [&_[data-citation]]:text-background' }))
+          }
+        })
+        return DecorationSet.create(doc, selected)
+      },
       editable: () => !latestRef.current.disabled,
       attributes: {
         role: 'textbox',
+        'data-composer-input': '',
         'aria-multiline': 'true',
         dir: 'auto',
         placeholder,
@@ -1088,11 +1111,39 @@ export function MarkdownComposerEditor({
             event.stopPropagation()
           }
 
+          // The citation is one character. Pause on it in either direction
+          // so Enter, delete and cut work without a separate cycling shortcut.
+          const { selection, doc } = editorView.state
+          if (!event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey
+            && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+            const left = event.key === 'ArrowLeft'
+            if (selection.to === selection.from + 1 && doc.nodeAt(selection.from)?.attrs.kind === 'citation') {
+              event.preventDefault()
+              editorView.dispatch(editorView.state.tr.setSelection(TextSelection.create(doc, left ? selection.from : selection.to)))
+              return true
+            }
+            const neighbor = left ? selection.$from.nodeBefore : selection.$from.nodeAfter
+            if (selection.empty && neighbor?.type === markdownSchema.nodes.chip && neighbor.attrs.kind === 'citation') {
+              const head = selection.from + (left ? -1 : 1)
+              event.preventDefault()
+              editorView.dispatch(editorView.state.tr.setSelection(TextSelection.create(doc, selection.from, head)))
+              return true
+            }
+          }
           const isUnmodifiedEnter = event.key === 'Enter'
             && !event.shiftKey
             && !event.metaKey
             && !event.ctrlKey
             && !event.altKey
+          if (isUnmodifiedEnter) {
+            const { from, to } = editorView.state.selection
+            const quote = to === from + 1 && editorView.state.doc.nodeAt(from)?.attrs.kind === 'citation'
+            if (quote || event.repeat) {
+              event.preventDefault()
+              if (!event.repeat) (editorView.nodeDOM(from) as HTMLElement)?.querySelector('button')?.click()
+              return true
+            }
+          }
           if (isUnmodifiedEnter && codeFenceCommand(
             editorView.state,
             (tr) => editorView.dispatch(tr)

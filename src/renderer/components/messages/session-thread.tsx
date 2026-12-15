@@ -1,6 +1,7 @@
 import { SessionBackgroundTasksProvider } from '@renderer/context/session-background-tasks-context'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@shared/lib/utils'
+import { QuoteAction } from './quote-action'
 import { MessageList } from '@renderer/components/messages/message-list'
 import { AgentActivityIndicator } from '@renderer/components/messages/agent-activity-indicator'
 import { TrayManager } from '@renderer/components/tray/tray-manager'
@@ -126,6 +127,7 @@ function SessionThreadContent({
         >
           {sessionId && <AgentActivityIndicator sessionId={sessionId} agentSlug={agentSlug} />}
           {footer}
+          {sessionId && !readOnly && <QuoteAction footer={footerRef} />}
         </div>
       </div>
       {/* Side tray (browser, file preview) */}

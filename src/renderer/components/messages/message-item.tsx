@@ -19,6 +19,8 @@ import { AttachedImages } from './attached-images'
 import { isPreviewableImage } from '@renderer/lib/file-types'
 import type { MarkdownProps } from '@renderer/components/ui/markdown'
 import { AgentMarkdown, type AgentMarkdownProps } from './agent-markdown'
+import { rehypeCitations } from './citation-chip'
+import { readableCitations, type Citation } from '@shared/lib/utils/citations'
 import { rehypeSentSecrets, SENT_SECRET_REFERENCE } from '@renderer/lib/rehype-sent-secrets'
 import { splitStreamingMarkdown } from '@shared/lib/split-streaming-markdown'
 import { isProviderFacingError } from '@shared/lib/types/api'
@@ -65,6 +67,7 @@ interface MarkdownBlockProps {
   mentions?: readonly Mention[]
   /** Render the composer's saved-key placeholders in a person's message. */
   userMessage?: boolean
+  citations?: Citation[]
 }
 
 function spokenPlugins(spoken: boolean | undefined, offset: number | undefined): MarkdownProps['rehypePlugins'] {
@@ -73,7 +76,7 @@ function spokenPlugins(spoken: boolean | undefined, offset: number | undefined):
 
 const NO_MENTIONS: readonly Mention[] = []
 
-export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, streaming, htmlPreview, imageFrame, mentions = NO_MENTIONS, userMessage }: MarkdownBlockProps) {
+export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, streaming, htmlPreview, imageFrame, mentions = NO_MENTIONS, userMessage, citations }: MarkdownBlockProps) {
   const previousTextRef = useRef('')
   const batchStartsRef = useRef<number[]>([0])
   const previousText = previousTextRef.current
@@ -93,10 +96,15 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAl
   const batchStarts = batchStartsRef.current
   const hasSecrets = userMessage && SENT_SECRET_REFERENCE.test(text)
   const rehypePlugins = useMemo<MarkdownProps['rehypePlugins']>(() => {
-    if (hasSecrets) return [[rehypeSentSecrets, { agentSlug }]]
+    if (hasSecrets || citations) {
+      const plugins: NonNullable<MarkdownProps['rehypePlugins']> = []
+      if (hasSecrets) plugins.push([rehypeSentSecrets, { agentSlug }])
+      if (citations) plugins.push([rehypeCitations, { citations }])
+      return plugins
+    }
     const spokenWords = spokenPlugins(spoken, spokenOffset)
     return streaming ? [[rehypeStreamingWordReveal, { batchStarts }], ...(spokenWords ?? [])] : spokenWords
-  }, [hasSecrets, agentSlug, streaming, batchStarts, spoken, spokenOffset])
+  }, [hasSecrets, citations, agentSlug, streaming, batchStarts, spoken, spokenOffset])
 
   return (
     <AgentMarkdown
@@ -401,7 +409,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
         <SenderAvatarGroup sender={avatarSender}>
           {/* Message bubble - only show if there's text content */}
           {showMessageBubble && !bareUserRender && (
-            <MessageContextMenu text={text || ''} onRemove={onRemoveMessage ? () => onRemoveMessage(message.id) : undefined} readAloud={readAloudMenu}>
+            <MessageContextMenu text={readableCitations(text || '', userParts?.citations)} onRemove={onRemoveMessage ? () => onRemoveMessage(message.id) : undefined} readAloud={readAloudMenu}>
               <div
                 dir="auto"
                 // Assistant bubbles opt into table breakout and must not clip it.
@@ -432,7 +440,8 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
 
                 {/* Text content */}
                 {hasText && !CustomUserRender && !isProviderErrorMessage && (
-                  <div ref={proseRef} dir="auto" className={cn(PROSE_CLASS, isBeingRead && 'read-aloud-prose')}>
+                  <div ref={proseRef} data-quote-source={isAssistant && !isStreaming ? message.id : undefined}
+                    data-session={sessionId} data-agent={agentSlug} dir="auto" className={cn(PROSE_CLASS, isBeingRead && 'read-aloud-prose')}>
                     {streamingSplit ? (
                       [...streamingSplit.settled, streamingSplit.tail].map((block, i) => (
                         <MarkdownBlock
@@ -458,6 +467,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
                         imageFrame={isAssistant}
                         mentions={mentions}
                         userMessage={isUser}
+                        citations={userParts?.citations}
                       />
                     )}
                     {isStreaming && (

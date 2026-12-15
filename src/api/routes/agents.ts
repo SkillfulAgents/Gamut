@@ -11,6 +11,7 @@ import agentMembers, { agentMembersBatch, agentShareStacks, agentShares } from '
 import { notifySessionMentions, readSessionMentions } from './session-mentions'
 import { deleteMessageAuthorBestEffort, insertMessageAuthorBestEffort } from '@shared/lib/services/message-author'
 import { parseMentions } from '@shared/lib/utils/mentions'
+import { parseCitations, readableCitations } from '@shared/lib/utils/citations'
 import { parseDictationNote } from '@shared/lib/utils/dictation-note'
 import { parseDashboardCommentContext } from '@shared/lib/utils/dashboard-comment'
 import { parseComputerUseNote } from '@shared/lib/utils/computer-use-note'
@@ -1416,7 +1417,9 @@ async function generateAndUpdateSessionNameAsync(
 ): Promise<void> {
   // Named from what the person wrote, without the notes that tell the agent who it tags, that it was
   // dictated, that it may use the computer, or what a dashboard comment was looking at.
-  const message = parseDashboardCommentContext(parseMentions(parseDictationNote(parseComputerUseNote(firstMessage).cleanText).cleanText).cleanText).cleanText
+  const body = parseMentions(parseDictationNote(parseComputerUseNote(firstMessage).cleanText).cleanText).cleanText
+  const { cleanText, citations } = parseCitations(body)
+  const message = readableCitations(parseDashboardCommentContext(cleanText).cleanText, citations)
   let sessionName: string | null = null
   // The E2E mock avoids all real provider calls — but this host-direct SDK
   // call bypassed it, so every test session made a doomed HTTPS round trip

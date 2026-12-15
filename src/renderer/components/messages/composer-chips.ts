@@ -6,7 +6,11 @@ import { appendMentions, parseMentions, type Mention } from '@shared/lib/utils/m
 import { parseComputerUseNote } from '@shared/lib/utils/computer-use-note'
 import { parseDictationNote } from '@shared/lib/utils/dictation-note'
 import { CHIP_MARKER, CHIP_MARKER_STICKY, chipFromMatch, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
+import { appendCitations, citationToken, parseCitations, type Citation } from '@shared/lib/utils/citations'
+import { CitationChip } from './citation-chip'
+import { citationChipFor, readCitation } from './citation'
 import { secretChip } from './secret-chip'
+import { agentForSlug } from './mention-chip'
 import { agentChip, mentionTrigger, userChip } from './mention-chips'
 
 /** Someone who can open the agent. */
@@ -106,7 +110,14 @@ export interface ComposerChipKind {
   opensSilently?: boolean
 }
 
-export const COMPOSER_CHIP_KINDS: readonly ComposerChipKind[] = [secretChip, userChip, agentChip]
+const citationChip: ComposerChipKind = {
+  kind: 'citation',
+  referent: /^%7B.+%7D$/,
+  Icon: CitationChip,
+  render: chip => ['span', { 'data-chip-icon': '', class: 'inline-block max-w-full align-middle select-none' }, chip.label],
+}
+
+export const COMPOSER_CHIP_KINDS: readonly ComposerChipKind[] = [secretChip, userChip, agentChip, citationChip]
 
 /** What a trigger's picker receives. It shows at the caret while the query is typed. */
 export interface ChipPickerProps {
@@ -146,6 +157,7 @@ const kindsByName = new Map(COMPOSER_CHIP_KINDS.map((kind) => [kind.kind, kind])
 /** The chip a marker match stands for, or null when no registered kind accepts it. */
 export function registeredChip(match: readonly string[]): Chip | null {
   const chip = chipFromMatch(match)
+  if (chip?.kind === 'citation' && !readCitation(chip)) return null
   return chip && kindsByName.get(chip.kind)?.referent.test(chip.referent) ? chip : null
 }
 
@@ -199,16 +211,22 @@ export async function checkBeforeSend(text: string, send: ChipSend): Promise<Chi
  * tells the agent the message only notified the teammates it tags.
  */
 export function chipsToAgentText(text: string, context: ChipContext, { silent = false } = {}): string {
+  const citations: Citation[] = []
   const mentions = new Map<string, Mention>()
   const body = text.replace(CHIP_MARKER, (marker: string, kind: string, referent: string, label: string) => {
     const chip = registeredChip([marker, kind, referent, label])
     if (!chip || !isChipBacked(chip, context)) return marker
+    const citation = readCitation(chip)
+    if (citation) return citationToken(citations.push(citation) - 1)
     const chipKind = getChipKind(chip)
     const mention = chipKind?.mention?.(chip, context)
     if (mention) mentions.set(`${chip.kind}:${chip.referent}`, mention)
     return chipKind?.toAgentText?.(chip) ?? marker
   })
-  return appendMentions(body, [...mentions.values()], { silent })
+  const agentId = (slug: string) => agentForSlug(context.agents, slug)?.slug ?? slug
+  const recipient = context.agentSlug && agentId(context.agentSlug)
+  const isOwn = recipient ? (slug: string) => agentId(slug) === recipient : undefined
+  return appendMentions(appendCitations(body, citations, isOwn), [...mentions.values()], { silent })
 }
 
 export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -221,13 +239,18 @@ export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g
  */
 export function draftFromAgentText(text: string, agentId: (slug: string) => string): string {
   const { cleanText: sent } = parseDictationNote(parseComputerUseNote(text).cleanText)
-  const { cleanText, mentions } = parseMentions(sent)
-  if (mentions.length === 0) return sent
+  const { cleanText: body, mentions } = parseMentions(sent)
+  const { cleanText, citations } = parseCitations(body)
+  const restoreQuotes = (value: string) => citations ? value.replace(/〔quote-(\d+)〕/g, (token, n) => {
+    const citation = citations[Number(n) - 1]
+    return citation ? formatChipMarker(citationChipFor(citation)) : token
+  }) : value
+  if (mentions.length === 0) return restoreQuotes(cleanText)
   const markers = new Map(mentions.map((mention) => [mention.name, formatChipMarker(mention.kind === 'user'
     ? { kind: userChip.kind, referent: mention.id, label: mention.name }
     : { kind: agentChip.kind, referent: agentId(mention.slug), label: mention.name })]))
   // Longer names first, so `@Ann Lee` is not read as `@Ann`.
   const names = [...markers.keys()].sort((a, b) => b.length - a.length)
   const pattern = new RegExp(`@(${names.map(escapeRegExp).join('|')})`, 'g')
-  return cleanText.replace(pattern, (_match, name: string) => markers.get(name)!)
+  return restoreQuotes(cleanText.replace(pattern, (_match, name: string) => markers.get(name)!))
 }

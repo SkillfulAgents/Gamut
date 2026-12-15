@@ -789,7 +789,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   const onTargetSettled = useCallback((outcome: LocateOutcome) => {
     if (outcome === 'landed' && messageTarget) {
       if (locatingTurnId) setExpandedTurnIds((current) => new Set(current).add(locatingTurnId))
-      setRingId(messageTarget.id)
+      if (!messageTarget.excerpt) setRingId(messageTarget.id)
     }
     messageTarget?.onSettled(outcome)
   }, [messageTarget, locatingTurnId])

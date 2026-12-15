@@ -8,6 +8,7 @@
 import type { ContentBlock, JsonlMessageEntry, JsonlSystemEntry } from '@shared/lib/types/agent'
 import { isTaskNotificationMessage, isToolResultOnlyMessage, parseCommandMessage } from './message-transform'
 import { isSystemMessageText } from './system-message'
+import { readableCitations } from './citations'
 import { parseUserMessageParts } from './user-message-parts'
 
 export function userRequestText(
@@ -47,6 +48,7 @@ export function userRequestText(
   }
 
   // Same peel as the transcript bubble.
-  text = parseUserMessageParts(text).text
+  const parts = parseUserMessageParts(text)
+  text = readableCitations(parts.text, parts.citations)
   return text.trim() || null
 }
