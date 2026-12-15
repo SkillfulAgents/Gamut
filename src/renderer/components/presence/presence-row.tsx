@@ -15,9 +15,9 @@ import { getUserImage } from '@shared/lib/user-profile-schema'
 import { personColorOf } from '@shared/lib/person-color'
 import { useAgentMemberAgents } from '@renderer/hooks/use-agent-member-agents'
 import { useAgentMembers } from '@renderer/hooks/use-agent-members'
-import { useAgentPresence } from '@renderer/hooks/use-presence'
+import { usePeopleHereAt } from '@renderer/hooks/use-people-here-at'
 import { useSession } from '@renderer/hooks/use-sessions'
-import { presencePlaceKey, type PresencePlace, type PresentPerson } from '@shared/lib/presence/presence-schema'
+import type { PresencePlace } from '@shared/lib/presence/presence-schema'
 import { cn } from '@shared/lib/utils/cn'
 import type { ApiMessageSender, ApiSessionAgent, ApiSessionAgentParticipant, ApiSessionParticipant } from '@shared/lib/types/api'
 import {
@@ -289,13 +289,6 @@ export function PresenceRow({ agentSlug, agentName, place, here, agentsHere = NO
 function useIsShared(agentSlug: string): boolean {
   const { isAuthMode, agentMemberCount } = useUser()
   return isAuthMode && agentMemberCount(agentSlug) > 1
-}
-
-/** Who has this place of the agent open now, from the agent's presence. */
-function usePeopleHereAt(agentSlug: string, place: PresencePlace): PresentPerson[] {
-  const { data: presence } = useAgentPresence(agentSlug)
-  const placeKey = presencePlaceKey(place)
-  return (presence ?? NO_PEOPLE).filter(person => presencePlaceKey(person.place) === placeKey)
 }
 
 /**

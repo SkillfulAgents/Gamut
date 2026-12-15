@@ -1,0 +1,119 @@
+/* Teammates' cursors over a dashboard. The layer takes no pointer events, so the dashboard under it works as if it were not there.
+   One step under what the app pins to the page (.dashboard-point-layer, z-index 5): a teammate's arrow passes behind a
+   request's card or the agent, never over something you are reading or about to press. */
+.dashboard-cursor-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Placed by a transform, so a new position glides: ten positions a second read as one movement. */
+.dashboard-cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: flex-start;
+  pointer-events: none;
+  transition: transform 120ms linear, opacity 300ms;
+}
+/* Back from idle: full color at once, not faded in. */
+.dashboard-cursor:not(.dashboard-cursor-idle) { transition: transform 120ms linear; }
+.dashboard-cursor-idle { opacity: 0.4; }
+
+/* A white edge (on the path) and a soft shadow: the arrow sits on a page the agent built, light or dark, whatever the app's theme. */
+.dashboard-cursor-arrow { filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.35)); flex-shrink: 0; }
+
+/* The name is neutral: the arrow carries the color. It is up for a few seconds from when it is drawn (the duration is
+   set inline, CURSOR_NAME_ON_ARRIVAL_MS), then gone until the arrow is hovered or arrives again. */
+.dashboard-cursor-label {
+  display: inline-flex;
+  align-items: center;
+  margin: 12px 0 0 -4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.22);
+  opacity: 0;
+  animation: dashboard-cursor-name linear forwards;
+  transition: opacity 200ms;
+}
+@keyframes dashboard-cursor-name {
+  from, 93% { opacity: 1; }
+  to { opacity: 0; }
+}
+/* Over the animation's last word: !important is what outranks a running or finished animation. */
+.dashboard-cursor-label-hovered { opacity: 1 !important; transition: opacity 120ms; }
+
+/* A teammate pointing at something scrolled out of your view. The one thing in the layer that takes a click. */
+.dashboard-cursor-edge-chip {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px 0 3px;
+  transform: translateX(-50%);
+  border-radius: 9999px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  font-size: 11px;
+  font-weight: 500;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.dashboard-cursor-edge-chip-below { bottom: 10px; }
+.dashboard-cursor-edge-chip-above { top: 10px; }
+.dashboard-cursor-edge-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  color: #fff;
+  box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.95);
+}
+
+/* "Look here": one ring that spreads and fades once, then is removed. */
+.dashboard-cursor-look { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+.dashboard-cursor-look > span {
+  position: absolute;
+  left: -43px;
+  top: -43px;
+  width: 86px;
+  height: 86px;
+  border: 3px solid;
+  border-radius: 9999px;
+  animation: dashboard-cursor-look 1200ms ease-out forwards;
+}
+@keyframes dashboard-cursor-look {
+  from { transform: scale(0.2); opacity: 0.95; }
+  to { transform: scale(1); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-cursor,
+  .dashboard-cursor:not(.dashboard-cursor-idle),
+  .dashboard-cursor-label,
+  .dashboard-cursor-label-hovered { transition: none; }
+  /* The same few seconds, ending at once. */
+  .dashboard-cursor-label { animation-timing-function: step-end; }
+  /* Still shown, at one size: it fades without spreading. */
+  .dashboard-cursor-look > span { animation-name: dashboard-cursor-look-still; }
+}
+@keyframes dashboard-cursor-look-still {
+  from { transform: scale(0.6); opacity: 0.95; }
+  to { transform: scale(0.6); opacity: 0; }
+}

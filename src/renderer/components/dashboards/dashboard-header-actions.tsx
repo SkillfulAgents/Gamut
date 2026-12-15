@@ -30,6 +30,9 @@ export function DashboardHeaderActions({
     ? { enter: 'Request a change', exit: 'Stop requesting a change', tip: 'Request a change: the agent’s owner approves it first', exitTip: 'Stop requesting a change (Esc)' }
     : { enter: 'Add comment', exit: 'Exit comment mode', tip: 'Comment on this dashboard: an agent makes the change', exitTip: 'Exit comment mode (Esc)' }
   const agentOnDashboard = actions.agentOnDashboard
+  const teammateCursors = actions.teammateCursors
+  // The eye is crossed out only when everything it offers is hidden.
+  const allHidden = (agentOnDashboard?.hidden ?? true) && (teammateCursors?.hidden ?? true)
 
   return (
     <TooltipProvider delayDuration={0}>
@@ -59,30 +62,49 @@ export function DashboardHeaderActions({
             </TooltipContent>
           </Tooltip>
         )}
-        {agentOnDashboard && (
+        {(agentOnDashboard || teammateCursors) && (
           <Popover>
             <PopoverTrigger asChild>
               <Button
                 variant="ghost"
                 size="icon"
                 aria-label="What to show on this dashboard"
-                className={cn(agentOnDashboard.hidden && 'text-muted-foreground')}
+                className={cn(allHidden && 'text-muted-foreground')}
                 data-testid="dashboard-show-menu"
               >
-                {agentOnDashboard.hidden ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                {allHidden ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </Button>
             </PopoverTrigger>
             <PopoverContent align="end" className="w-72 space-y-3 p-3" data-testid="dashboard-show-menu-content">
-              <div className="flex items-center gap-3 text-sm">
-                <span className="flex-1">The agent on the dashboard</span>
-                <Switch
-                  checked={!agentOnDashboard.hidden}
-                  onCheckedChange={agentOnDashboard.onToggle}
-                  aria-label="Show the agent on the dashboard"
-                  data-testid="dashboard-show-agent-switch"
-                />
-              </div>
-              <p className="text-xs leading-snug text-muted-foreground">Where it is working and what it changed. Only changes what you see, in this browser.</p>
+              {agentOnDashboard && (
+                <div className="space-y-1">
+                  <div className="flex items-center gap-3 text-sm">
+                    <span className="flex-1">The agent on the dashboard</span>
+                    <Switch
+                      checked={!agentOnDashboard.hidden}
+                      onCheckedChange={agentOnDashboard.onToggle}
+                      aria-label="Show the agent on the dashboard"
+                      data-testid="dashboard-show-agent-switch"
+                    />
+                  </div>
+                  <p className="text-xs leading-snug text-muted-foreground">Where it is working and what it changed.</p>
+                </div>
+              )}
+              {teammateCursors && (
+                <div className="space-y-1">
+                  <div className="flex items-center gap-3 text-sm">
+                    <span className="flex-1">Teammates’ cursors</span>
+                    <Switch
+                      checked={!teammateCursors.hidden}
+                      onCheckedChange={teammateCursors.onToggle}
+                      aria-label="Show teammates’ cursors on the dashboard"
+                      data-testid="dashboard-show-cursors-switch"
+                    />
+                  </div>
+                  <p className="text-xs leading-snug text-muted-foreground">Where others are pointing. Yours is still shown to them.</p>
+                </div>
+              )}
+              <p className="text-xs leading-snug text-muted-foreground">Only changes what you see, in this browser.</p>
             </PopoverContent>
           </Popover>
         )}

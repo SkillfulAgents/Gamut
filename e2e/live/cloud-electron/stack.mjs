@@ -21,6 +21,12 @@ export const STACK = {
   orgId: process.env.LIVE_ORG_ID ?? 'org_11111111-1111-1111-1111-111111111111',
   orgName: 'E2E Org',
   email: process.env.LIVE_EMAIL ?? 'e2e-owner@test.io',
+  /**
+   * A second member's access key, for checks that need two people on the
+   * workspace (shared cursors). Unset against a stack that has only one: those
+   * checks are then left out, and the run says so.
+   */
+  teammatePlatformToken: process.env.LIVE_TEAMMATE_PLATFORM_TOKEN ?? '',
 }
 
 /**

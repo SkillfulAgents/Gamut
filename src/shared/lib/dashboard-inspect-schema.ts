@@ -21,6 +21,11 @@ import { z } from 'zod'
  * its layout moved so the host can ask again. This is how the app draws over
  * a dashboard it cannot read: in the desktop app the frame is another origin.
  *
+ * It also says where the person's own pointer is, once the host says it shares
+ * cursors (`pointer: true`): the anchor under the pointer as it moves, a press
+ * held still (a "look here"), and, asked by the host, it scrolls an element
+ * into view. A page whose host shares no cursors listens to no pointer.
+ *
  * Every message crosses frames, so both sides check the sender's window and
  * the host validates each reply here. A frame that never answers (a dashboard
  * served before the inspector existed) is waited on for a moment, then the
@@ -35,6 +40,9 @@ export const DASHBOARD_LOCATE_REQUEST_TYPE = 'gamut:dashboard-locate-request'
 export const DASHBOARD_LOCATE_RESULT_TYPE = 'gamut:dashboard-locate-result'
 export const DASHBOARD_LAYOUT_CHANGED_TYPE = 'gamut:dashboard-layout-changed'
 export const DASHBOARD_POINTER_DOWN_TYPE = 'gamut:dashboard-pointer-down'
+export const DASHBOARD_POINTER_TYPE = 'gamut:dashboard-pointer'
+export const DASHBOARD_LOOK_TYPE = 'gamut:dashboard-look'
+export const DASHBOARD_SCROLL_TO_TYPE = 'gamut:dashboard-scroll-to'
 
 /** Characters of a selector. A deeper element gets none, and so no anchor. */
 export const DASHBOARD_SELECTOR_MAX = 600
@@ -42,6 +50,12 @@ export const DASHBOARD_SELECTOR_MAX = 600
 export const DASHBOARD_LOCATE_MAX = 100
 /** The frame says "layout changed" at most this often, in milliseconds. */
 export const DASHBOARD_LAYOUT_CHANGED_INTERVAL_MS = 100
+/** The frame says where the pointer is at most this often, in milliseconds. The last move is always said. */
+export const DASHBOARD_POINTER_INTERVAL_MS = 100
+/** A press held this long without moving is a "look here". */
+export const DASHBOARD_LOOK_HOLD_MS = 400
+/** How far a held press may drift and still count, in CSS pixels. */
+export const DASHBOARD_LOOK_HOLD_SLOP_PX = 4
 
 /** Entries the frame keeps; older ones fall off. */
 export const DASHBOARD_LOG_CAPACITY = 200
@@ -159,6 +173,30 @@ export const dashboardLayoutChangedSchema = z.object({ type: z.literal(DASHBOARD
  * only that it happened: where, and on what, stays the page's business.
  */
 export const dashboardPointerDownSchema = z.object({ type: z.literal(DASHBOARD_POINTER_DOWN_TYPE) })
+
+/** What the pointer is over, and which page of the dashboard that is. */
+const dashboardPointedSchema = z.object({
+  anchor: dashboardAnchorPointSchema,
+  /** As in a locate result: the route is `dashboardRoute(url, basePath)`. */
+  url: z.string().max(4000),
+  basePath: z.string().max(1000).optional(),
+})
+
+/**
+ * Where the person's pointer is on the page, to a host that shares cursors.
+ * `at: null`: it left the page, or is over nothing the page can name. `x` and
+ * `y` are the pointer itself in the frame's CSS pixels, which the host compares
+ * with what it has drawn there (a teammate's arrow under your pointer).
+ */
+export const dashboardPointerSchema = z.object({
+  type: z.literal(DASHBOARD_POINTER_TYPE),
+  at: dashboardPointedSchema.extend({ x: z.number(), y: z.number() }).nullable(),
+})
+export type DashboardPointerMessage = z.infer<typeof dashboardPointerSchema>
+
+/** A press held still on the page: a deliberate "look here". The click that ends the press is still the page's. */
+export const dashboardLookSchema = dashboardPointedSchema.extend({ type: z.literal(DASHBOARD_LOOK_TYPE) })
+export type DashboardLookMessage = z.infer<typeof dashboardLookSchema>
 
 /** The dashboard's own route: the URL past its mount. Two windows on the same route show the same page. */
 export function dashboardRoute(url: string, basePath?: string): string {

@@ -42,6 +42,8 @@ const mocks = vi.hoisted(() => ({
   trackIdentity: 0,
   pointing: { drawsAtAnchors: false } as Record<string, unknown>,
   pointingOptions: null as Record<string, unknown> | null,
+  cursors: { sharesPointer: false, drawsAtAnchors: false } as Record<string, unknown>,
+  cursorsOptions: null as Record<string, unknown> | null,
   closeRequest: vi.fn(),
   recordAnchor: vi.fn(),
 }))
@@ -83,6 +85,13 @@ vi.mock('./pointing/use-dashboard-pointing', () => ({
   useDashboardPointing: (options: Record<string, unknown>) => {
     mocks.pointingOptions = options
     return { ...mocks.pointing, closeRequest: mocks.closeRequest, overlays: null }
+  },
+}))
+// Teammates' cursors have their own tests too (./cursors); here they are off, as in a one-person install.
+vi.mock('./cursors/use-dashboard-cursors', () => ({
+  useDashboardCursors: (options: Record<string, unknown>) => {
+    mocks.cursorsOptions = options
+    return { overlay: null, ...mocks.cursors }
   },
 }))
 vi.mock('./pointing/use-dashboard-requests', () => ({
@@ -719,6 +728,7 @@ describe('DashboardView comments', () => {
     mocks.inspect.mockResolvedValue(null)
     mocks.createSession.mutateAsync.mockResolvedValue({ id: 'session-1' })
     mocks.pointing = { drawsAtAnchors: false }
+    mocks.cursors = { sharesPointer: false, drawsAtAnchors: false }
   })
 
   afterEach(() => {
@@ -819,6 +829,69 @@ describe('DashboardView comments', () => {
     await user.click(await screen.findByRole('switch', { name: 'Show the agent on the dashboard' }))
     expect(onToggle).toHaveBeenCalledOnce()
     expect(mocks.pointingOptions).toMatchObject({ canInstruct: true })
+  })
+
+  it('offers the switch that hides teammates\' cursors while cursors are shared, with or without the agent\'s', async () => {
+    const user = userEvent.setup()
+    const onToggle = vi.fn()
+    mocks.cursors = { sharesPointer: true, drawsAtAnchors: false, teammateCursors: { hidden: false, onToggle } }
+    const { unmount } = renderDashboard()
+    const menu = screen.getByRole('button', { name: 'What to show on this dashboard' })
+    await user.click(menu)
+    // Nothing of the agent is on this dashboard: its switch is not offered.
+    expect(screen.queryByRole('switch', { name: 'Show the agent on the dashboard' })).toBeNull()
+    const cursorsSwitch = await screen.findByTestId('dashboard-show-cursors-switch')
+    expect(cursorsSwitch).toHaveAccessibleName('Show teammates’ cursors on the dashboard')
+    expect(cursorsSwitch).toBeChecked()
+    await user.click(cursorsSwitch)
+    expect(onToggle).toHaveBeenCalledOnce()
+    unmount()
+
+    mocks.pointing = { drawsAtAnchors: true, agentOnDashboard: { hidden: true, onToggle: vi.fn() } }
+    renderDashboard()
+    await user.click(screen.getByRole('button', { name: 'What to show on this dashboard' }))
+    expect(await screen.findByRole('switch', { name: 'Show the agent on the dashboard' })).not.toBeChecked()
+    expect(screen.getByTestId('dashboard-show-cursors-switch')).toBeChecked()
+  })
+
+  it('crosses out the eye only when everything it offers is hidden', () => {
+    const crossedOut = () => screen.getByTestId('dashboard-show-menu').classList.contains('text-muted-foreground')
+    const offered = (agentHidden: boolean | null, cursorsHidden: boolean | null) => {
+      mocks.pointing = { drawsAtAnchors: false, ...(agentHidden === null ? {} : { agentOnDashboard: { hidden: agentHidden, onToggle: vi.fn() } }) }
+      mocks.cursors = { sharesPointer: true, drawsAtAnchors: false, ...(cursorsHidden === null ? {} : { teammateCursors: { hidden: cursorsHidden, onToggle: vi.fn() } }) }
+      const view = renderDashboard()
+      const result = crossedOut()
+      view.unmount()
+      return result
+    }
+    expect(offered(false, false)).toBe(false)
+    expect(offered(true, false)).toBe(false)
+    expect(offered(false, true)).toBe(false)
+    expect(offered(true, true)).toBe(true)
+    // Alone, each decides for itself.
+    expect(offered(null, true)).toBe(true)
+    expect(offered(null, false)).toBe(false)
+    expect(offered(true, null)).toBe(true)
+  })
+
+  it('tells the page it shares cursors, and to watch its layout for a teammate\'s arrow as for the agent', async () => {
+    const features = (frame: HTMLIFrameElement) => {
+      const posted = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {})
+      fireEvent.load(frame)
+      return posted.mock.calls.map(([message]) => message as Record<string, unknown>).filter(message => message.type === 'gamut:dashboard-host-features').at(-1)
+    }
+    const alone = renderDashboard()
+    expect(features(document.querySelector('iframe')!)).toEqual({ type: 'gamut:dashboard-host-features', comments: true, anchors: false, pointer: false })
+    await act(async () => {})
+    alone.unmount()
+
+    mocks.cursors = { sharesPointer: true, drawsAtAnchors: true }
+    renderDashboard()
+    expect(features(document.querySelector('iframe')!)).toEqual({ type: 'gamut:dashboard-host-features', comments: true, anchors: true, pointer: true })
+    await act(async () => {})
+    // The cursors are for the same dashboard, of the same agent, on the same frame as everything else drawn on it.
+    expect(mocks.cursorsOptions).toMatchObject({ agentSlug: 'agent', dashboardSlug: 'dashboard', active: true, frameLoads: 1 })
+    expect(mocks.cursorsOptions?.frameRef).toBe(mocks.pointingOptions?.frameRef)
   })
 
   it('keeps the comment and says why when the session does not start', async () => {

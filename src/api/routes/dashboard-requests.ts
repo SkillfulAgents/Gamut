@@ -15,7 +15,8 @@
  */
 import type { Context, Hono } from 'hono'
 import { z } from 'zod'
-import { AgentAdmin, AgentRead, getAgentId, getAuthorizedAgentRole, getResolvedAgent } from '../middleware/auth'
+import { dashboardRef } from '../lib/dashboard-ref'
+import { AgentAdmin, AgentRead, getAuthorizedAgentRole, getResolvedAgent } from '../middleware/auth'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { getUserAgentRole } from '@shared/lib/services/agent-acl-role'
@@ -45,7 +46,6 @@ import {
   returnStalledApprovalsToPending,
   withdrawDashboardRequest,
   withdrawRequestsOfFormerMember,
-  type DashboardRef,
 } from '@shared/lib/dashboard-requests/service'
 import {
   announceClosedDashboardWork,
@@ -56,7 +56,6 @@ import {
 import { buildApprovedRequestMessage } from '@shared/lib/dashboard-requests/request-message'
 import { getUserSummaries } from '@shared/lib/services/user-profile-service'
 
-const dashboardSlugSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/).max(200)
 const startedSessionSchema = z.object({ id: z.string().min(1) })
 
 export interface DashboardRequestRouteDeps {
@@ -66,12 +65,6 @@ export interface DashboardRequestRouteDeps {
    * naming and failure handling are that route's. 201 with the session on success.
    */
   startSession: (c: Context, message: string) => Promise<Response>
-}
-
-/** The route's dashboard, or null when the slug is not one. */
-function dashboardRef(c: Context): DashboardRef | null {
-  const dashboardSlug = dashboardSlugSchema.safeParse(c.req.param('dashboardSlug'))
-  return dashboardSlug.success ? { agentSlug: getAgentId(c), dashboardSlug: dashboardSlug.data } : null
 }
 
 async function nameOf(userId: string): Promise<string> {
