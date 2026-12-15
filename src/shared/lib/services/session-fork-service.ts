@@ -91,6 +91,10 @@ export async function forkSession(
   const initialMetadata: Partial<SessionMetadata> = {
     forkedFromSessionId: sourceId,
     ...choices,
+    // The fork starts with a copy of the source's transcript, so it holds
+    // the same provider data (YouTube) and falls under the same retention
+    // rule (SUP-1877). Without this the copy would outlive the rule.
+    ...(metadata?.providerData ? { providerData: metadata.providerData } : {}),
     ...(opts.createdByUserId ? { createdByUserId: opts.createdByUserId } : {}),
     ...(opts.createdByDeviceId ? { createdByDeviceId: opts.createdByDeviceId } : {}),
   }

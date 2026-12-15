@@ -410,6 +410,12 @@ export interface SessionOps {
   ingestMetadataFile(): Promise<void>
   /** Record a delivered call on its parent session, atomically merging concurrent calls. */
   recordInvocation(sessionId: string, invocation: import('@shared/lib/services/x-agent/invoked-session-schema').InvokedSession): Promise<void>
+  /**
+   * Note that the session read data from `accountId`, an account of a toolkit
+   * with a data retention rule. Atomic, and no write when it is already noted
+   * or the session is unknown.
+   */
+  recordProviderData(sessionId: string, toolkitSlug: string, accountId: string): Promise<void>
   /** `updateSessionMetadata` */
   updateMetadata(sessionId: string, updates: Partial<SessionMetadata>): Promise<SessionMetadata | undefined>
   /** `sessionFileRealPathWithinAgent` — the transcript's real location is inside the workspace, links followed. */

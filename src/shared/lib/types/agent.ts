@@ -157,6 +157,10 @@ export interface SessionMetadata extends RuntimeOptions {
   // Fork lineage: the session this one was copied from (Fork Session). Provenance
   // only — a fork stays interactive; do not add it to the automated-hide list.
   forkedFromSessionId?: string
+  // Provider data retention (SUP-1877): the accounts of a toolkit with a
+  // retention rule (YouTube) this session read data from through the proxy,
+  // by toolkit slug. The session auto-delete sweep applies the rule to it.
+  providerData?: Record<string, { accountIds: string[] }>
 }
 
 /**

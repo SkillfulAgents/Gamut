@@ -2,10 +2,14 @@ import { Check, RotateCcw } from 'lucide-react'
 import { PickerTrigger } from '@renderer/components/ui/picker-trigger'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Separator } from '@renderer/components/ui/separator'
+import { ServiceIcon } from '@renderer/components/ui/service-icon'
 import { cn } from '@shared/lib/utils/cn'
 import { useHomeCardLook } from './home-collapsible'
 import { useSettings } from '@renderer/hooks/use-settings'
 import { useAgentPreferences, useUpdateAgentPreferences } from '@renderer/hooks/use-agent-preferences'
+import { useAgentConnectedAccounts } from '@renderer/hooks/use-connected-accounts'
+import type { AgentConnectedAccountDto } from '@shared/lib/agent-connections/public'
+import { providerDataRetentionRule } from '@shared/lib/provider-data-retention/rules'
 import {
   AUTO_DELETE_OPTIONS,
   formatAutoDeleteLabel,
@@ -34,6 +38,28 @@ export function HomeRetention({ agentSlug }: HomeRetentionProps) {
   const { data: settings } = useSettings()
   const { data: prefs } = useAgentPreferences(agentSlug)
   const updatePreferences = useUpdateAgentPreferences(agentSlug)
+  const { data: agentAccounts } = useAgentConnectedAccounts(agentSlug)
+
+  // YouTube and the like: sessions that read their data are held to the
+  // provider's rule by the sweep, whatever this setting says, while the
+  // agent's other sessions follow it. So the trigger keeps showing the
+  // setting, with the provider's own limit beside it when that limit is the
+  // shorter one, and the popover says what applies to those sessions.
+  const sessionSettingDays = prefs?.autoDeleteInactiveDays ?? settings?.app?.autoDeleteInactiveDays ?? 0
+  const sessionProviderRules: ProviderRuleNote[] = heldProviderDataRetentionToolkits(agentAccounts?.accounts)
+    .flatMap((toolkitSlug) => {
+      const rule = providerDataRetentionRule(toolkitSlug)
+      if (!rule) return []
+      return [{
+        toolkitSlug,
+        displayName: rule.displayName,
+        days: rule.maxInactiveDays,
+        // A setting already at or under the limit deletes those sessions
+        // sooner anyway, so there is nothing out of the ordinary to flag.
+        shortensSetting: sessionSettingDays === 0 || sessionSettingDays > rule.maxInactiveDays,
+        sentence: `Sessions that used ${rule.displayName} are deleted after ${rule.maxInactiveDays} days without activity at most, as ${rule.displayName}'s policies require.`,
+      }]
+    })
 
   const sessionOptions = [
     { value: 0, label: 'Never' },
@@ -61,6 +87,7 @@ export function HomeRetention({ agentSlug }: HomeRetentionProps) {
         value={prefs?.autoDeleteInactiveDays}
         appDefaultLabel={capitalize(formatAutoDeleteLabel(settings?.app?.autoDeleteInactiveDays))}
         appDefaultShortLabel={shortLabel(settings?.app?.autoDeleteInactiveDays ?? 0)}
+        providerRules={sessionProviderRules}
         disabled={updatePreferences.isPending}
         onChange={(days) => updatePreferences.mutate({ autoDeleteInactiveDays: days })}
       />
@@ -78,6 +105,17 @@ export function HomeRetention({ agentSlug }: HomeRetentionProps) {
   )
 }
 
+/** Rule-bound toolkits among the agent's accounts, leaving out those the provider revoked (the sweep's own reading of "assigned"). */
+function heldProviderDataRetentionToolkits(accounts: AgentConnectedAccountDto[] | undefined): string[] {
+  const held = new Set<string>()
+  for (const account of accounts ?? []) {
+    if (!providerDataRetentionRule(account.toolkitSlug)) continue
+    if ('status' in account && account.status === 'revoked') continue
+    held.add(account.toolkitSlug)
+  }
+  return [...held]
+}
+
 function capitalize(label: string): string {
   return `${label.charAt(0).toUpperCase()}${label.slice(1)}`
 }
@@ -86,6 +124,16 @@ function shortLabel(days: number): string {
   if (days === 0) return 'Never'
   if (days === 365) return '1y'
   return `${days}d`
+}
+
+/** A provider's limit on the sessions that read its data, as the row shows it. */
+interface ProviderRuleNote {
+  toolkitSlug: string
+  displayName: string
+  days: number
+  /** The limit is shorter than the row's setting, so the trigger shows it too. */
+  shortensSetting: boolean
+  sentence: string
 }
 
 interface RetentionRowProps {
@@ -98,6 +146,8 @@ interface RetentionRowProps {
   appDefaultLabel: string
   /** Compact form for the trigger ("30d"). */
   appDefaultShortLabel: string
+  /** Rules that override the choice for some sessions: flagged on the trigger, explained in the popover. */
+  providerRules?: ProviderRuleNote[]
   disabled?: boolean
   /** A number picks an override; null clears it back to the app default. */
   onChange: (days: number | null) => void
@@ -110,6 +160,7 @@ function RetentionRow({
   value,
   appDefaultLabel,
   appDefaultShortLabel,
+  providerRules = [],
   disabled,
   onChange,
 }: RetentionRowProps) {
@@ -118,6 +169,10 @@ function RetentionRow({
   // The trigger is narrow, so it shows the compact form ("30d", "1y"); the
   // popover options keep their full labels.
   const triggerLabel = isOverride ? shortLabel(value) : appDefaultShortLabel
+  const flaggedRules = providerRules.filter((rule) => rule.shortensSetting)
+  const flaggedRulesSpoken = flaggedRules
+    .map((rule) => ` ${rule.displayName} sessions: ${shortLabel(rule.days)}.`)
+    .join('')
 
   return (
     <div className="flex items-center justify-between gap-2 py-2 px-4" data-testid={`${testId}-card`}>
@@ -129,10 +184,22 @@ function RetentionRow({
             variant={look.grouped ? 'row' : 'outline'}
             disabled={disabled}
             className={look.grouped ? look.value : 'w-20 justify-between'}
-            aria-label={`${label}: ${triggerLabel}. Click to change.`}
+            aria-label={`${label}: ${triggerLabel}.${flaggedRulesSpoken} Click to change.`}
             data-testid={`${testId}-trigger`}
           >
             <span className="truncate">{triggerLabel}</span>
+            {flaggedRules.map((rule) => (
+              <span
+                key={rule.toolkitSlug}
+                className="flex shrink-0 items-center gap-1"
+                aria-hidden="true"
+                data-testid={`${testId}-provider-rule-${rule.toolkitSlug}`}
+              >
+                <span className="opacity-50">·</span>
+                <ServiceIcon slug={rule.toolkitSlug} className="size-3.5" />
+                {shortLabel(rule.days)}
+              </span>
+            ))}
           </PickerTrigger>
         </PopoverTrigger>
         <PopoverContent
@@ -163,6 +230,16 @@ function RetentionRow({
               )
             })}
           </div>
+          {providerRules.length > 0 && (
+            <div className="flex flex-col gap-1.5 px-2 pt-2 text-xs text-muted-foreground" data-testid={`${testId}-note`}>
+              {providerRules.map((rule) => (
+                <p key={rule.toolkitSlug} className="flex gap-1.5">
+                  <ServiceIcon slug={rule.toolkitSlug} className="mt-px size-3.5 shrink-0" />
+                  <span>{rule.sentence}</span>
+                </p>
+              ))}
+            </div>
+          )}
           <Separator className="my-2 bg-border/50" />
           {/* Disabled = the agent already follows the app-wide default. */}
           <button
