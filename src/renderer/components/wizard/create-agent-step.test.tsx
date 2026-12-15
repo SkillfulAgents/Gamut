@@ -5,8 +5,9 @@ import userEvent from '@testing-library/user-event'
 import type { CreateAgentFormProps } from '@renderer/components/agents/create-agent-form'
 import type { SignupHandoff } from '@renderer/context/nav-transient-context'
 
-const { track, handoff, formProps, formSubmit, create, rename, setAvatar, remove, start, navigate } = vi.hoisted(() => ({
+const { track, setHandoff, handoff, formProps, formSubmit, create, rename, setAvatar, remove, start, navigate, importDialog, handOff } = vi.hoisted(() => ({
   track: vi.fn(),
+  setHandoff: vi.fn(),
   create: vi.fn(async ({ name }: { name: string }) => ({ name, slug: 'scout', displaySlug: 'scout-id', replayed: false })),
   rename: vi.fn(async () => ({ slug: 'scout', displaySlug: 'scouty-id' })),
   setAvatar: vi.fn(async () => {}),
@@ -16,6 +17,8 @@ const { track, handoff, formProps, formSubmit, create, rename, setAvatar, remove
   handoff: { current: null as SignupHandoff | null },
   formProps: { current: null as CreateAgentFormProps | null },
   formSubmit: vi.fn(async () => {}),
+  importDialog: { current: null as null | { open: boolean; name?: string; onComplete: (agent: { slug: string; displaySlug: string }) => Promise<void> | void } },
+  handOff: vi.fn(async ({ openAgent }: { openAgent: () => void }) => { openAgent() }),
 }))
 
 vi.mock('@renderer/hooks/use-agents', () => ({
@@ -34,8 +37,15 @@ vi.mock('@renderer/components/agents/agent-addons-step', () => ({
   AgentAddonsStep: ({ header }: { header: React.ReactNode }) => <div>{header}</div>,
 }))
 
+vi.mock('@renderer/components/agents/import-agent-dialog', () => ({
+  ImportAgentDialog: (props: NonNullable<typeof importDialog.current>) => { importDialog.current = props; return null },
+}))
+vi.mock('@renderer/lib/agent-template-handoff', () => ({ completeAgentTemplateHandoff: handOff }))
+vi.mock('@renderer/context/drafts-context', () => ({ useDraftsStore: () => ({ update: vi.fn() }) }))
+vi.mock('@renderer/hooks/use-start-onboarding-session', () => ({ useStartOnboardingSession: () => vi.fn() }))
+
 vi.mock('@renderer/context/nav-transient-context', () => ({
-  useNavTransient: () => ({ signupHandoff: handoff.current }),
+  useNavTransient: () => ({ signupHandoff: handoff.current, setSignupHandoff: setHandoff }),
 }))
 // The form is covered by its own tests; here only what the steps hand it.
 vi.mock('@renderer/components/agents/create-agent-form', () => ({
@@ -50,6 +60,7 @@ vi.mock('@renderer/components/agents/create-agent-form', () => ({
 
 import { CreateAgentContinueButton, CreateAgentSkipButton, CreateAgentStep } from './create-agent-step'
 import { useCreateAgentFlow, type CreationOptions } from '@renderer/hooks/use-create-agent-flow'
+import { UNTITLED_AGENT_NAME } from '@renderer/lib/untitled-agent'
 
 /** The step plus the corner's Skip and the bottom row's Continue, as the create screen and wizard lay them out. */
 function Harness(options: CreationOptions) {
@@ -66,6 +77,7 @@ function Harness(options: CreationOptions) {
 beforeEach(() => {
   handoff.current = null
   formProps.current = null
+  importDialog.current = null
   vi.clearAllMocks()
 })
 
@@ -97,48 +109,68 @@ describe('CreateAgentStep', () => {
     await waitFor(() => expect(track).toHaveBeenCalledWith('agent_creation_finished', { skipped_first_job: true, dream_selected: false, surface: 'nav' }))
   })
 
-  it('asks for a name first and only continues once one is typed', async () => {
+  it('asks for a name first, with Next ready before one is typed', () => {
     render(<Harness />)
     expect(screen.getByRole('heading', { name: 'Name your first AI teammate' })).toBeInTheDocument()
     expect(screen.queryByTestId('create-agent-form')).toBeNull()
-    expect(screen.getByTestId('agent-identity-continue')).toBeDisabled()
-
-    await userEvent.type(screen.getByTestId('agent-identity-name'), '   ')
-    expect(screen.getByTestId('agent-identity-continue')).toBeDisabled()
+    expect(screen.getByTestId('agent-identity-continue')).toBeEnabled()
   })
 
-  it('asks only for a name and an orb on the name step', () => {
+  it('offers Import beside the orb on the name step, and no template browser', async () => {
     render(<Harness />)
     expect(screen.queryByRole('button', { name: 'Browse Templates' })).toBeNull()
-    expect(screen.queryByRole('button', { name: /import an agent/i })).toBeNull()
+    expect(importDialog.current?.open).toBe(false)
+    await userEvent.click(screen.getByTestId('create-agent-import'))
+    expect(importDialog.current?.open).toBe(true)
   })
 
-  it('offers an import on the job step, under the chosen name', async () => {
+  it('continues on Enter with an empty name as the untitled agent, never importing, and its first job renames it', async () => {
     render(<Harness />)
-    await userEvent.type(screen.getByTestId('agent-identity-name'), '  Scout  {Enter}')
-    expect(formProps.current?.importAs?.name).toBe('Scout')
+    await userEvent.type(screen.getByTestId('agent-identity-name'), '{Enter}')
+    expect(importDialog.current?.open).toBe(false)
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: UNTITLED_AGENT_NAME }))
+    expect(formProps.current?.existingAgent).toMatchObject({ slug: 'scout', name: UNTITLED_AGENT_NAME })
   })
 
-  it('puts an imported agent in the named one’s place: its orb, its section, and the empty one deleted', async () => {
+  it('imports under the typed name, or the package’s own name when none was typed, making no empty agent', async () => {
+    render(<Harness />)
+    expect(importDialog.current?.name).toBeUndefined()
+    await userEvent.type(screen.getByTestId('agent-identity-name'), '  Scout  ')
+    expect(importDialog.current?.name).toBe('Scout')
+
+    await act(async () => { await importDialog.current?.onComplete({ slug: 'imported', displaySlug: 'imported-id' }) })
+    expect(create).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+    expect(track).toHaveBeenCalledWith('agent_created', expect.objectContaining({ source: 'import' }))
+    expect(navigate).toHaveBeenCalledWith({ to: '/agents/$slug', params: { slug: 'imported-id' } })
+    // The job form never mounted to consume a signup's prompt: it does not carry over to the next agent.
+    expect(setHandoff).toHaveBeenCalledWith(null)
+  })
+
+  it('puts an agent imported after going back in the named one’s place: its orb, its section, and the empty one deleted', async () => {
     const onIdentityCreated = vi.fn()
     render(<Harness onIdentityCreated={onIdentityCreated} />)
     await userEvent.type(screen.getByTestId('agent-identity-name'), 'Scout')
     await userEvent.click(screen.getByRole('button', { name: 'Hexagon' }))
     await userEvent.click(screen.getByTestId('agent-identity-continue'))
+    await userEvent.click(screen.getByTestId('agent-identity-edit'))
     onIdentityCreated.mockClear()
 
-    await act(async () => { await formProps.current?.importAs?.onImported({ slug: 'imported' }) })
+    await act(async () => { await importDialog.current?.onComplete({ slug: 'imported', displaySlug: 'imported-id' }) })
     expect(setAvatar).toHaveBeenCalledWith({ slug: 'imported', avatar: expect.objectContaining({ shape: 'hexagon' }) })
-    expect(onIdentityCreated).toHaveBeenCalledWith({ slug: 'imported' })
+    expect(onIdentityCreated).toHaveBeenCalledWith(expect.objectContaining({ slug: 'imported' }))
     expect(remove).toHaveBeenCalledWith('scout')
   })
 
-  it('still hands over an imported agent when the empty one cannot be deleted', async () => {
+  it('still opens an imported agent when the empty one cannot be deleted', async () => {
     remove.mockRejectedValueOnce(new Error('container is busy'))
     render(<Harness />)
     await userEvent.type(screen.getByTestId('agent-identity-name'), 'Scout{Enter}')
-    await act(async () => { await formProps.current?.importAs?.onImported({ slug: 'imported' }) })
+    await userEvent.click(screen.getByTestId('agent-identity-edit'))
+    await act(async () => { await importDialog.current?.onComplete({ slug: 'imported', displaySlug: 'imported-id' }) })
     expect(remove).toHaveBeenCalledWith('scout')
+    expect(navigate).toHaveBeenCalledWith({ to: '/agents/$slug', params: { slug: 'imported-id' } })
   })
 
   it('offers Skip on the job step only', async () => {
@@ -168,12 +200,6 @@ describe('CreateAgentStep', () => {
     expect(create).toHaveBeenCalledWith({ name: 'Scout', avatar: expect.objectContaining({ shape: 'hexagon' }), requestId: expect.any(String) })
   })
 
-  it('continues on Enter in the name field', async () => {
-    render(<Harness />)
-    await userEvent.type(screen.getByTestId('agent-identity-name'), 'Scout{Enter}')
-    expect(screen.getByTestId('create-agent-form')).toBeVisible()
-  })
-
   it('goes back to the name step from the describe step without unmounting the form', async () => {
     render(<Harness />)
     await userEvent.type(screen.getByTestId('agent-identity-name'), 'Scout{Enter}')
@@ -193,8 +219,6 @@ describe('CreateAgentStep', () => {
     render(<Harness />)
     expect(screen.getByTestId('create-agent-form')).toBeVisible()
     expect(formProps.current?.existingAgent).toBeUndefined()
-    // Unnamed, the form keeps its roster, whose last tile is the import.
-    expect(formProps.current?.importAs).toBeUndefined()
     expect(screen.getByRole('heading', { name: 'Describe your first AI teammate' })).toBeInTheDocument()
   })
 

@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from 'react'
-import { ArrowRight, Loader2, Pencil, X } from 'lucide-react'
+import { ArrowDownToLine, ArrowRight, Loader2, Pencil, X } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
 import { CreateAgentForm, type CreateAgentFormProps } from '@renderer/components/agents/create-agent-form'
 import { AGENT_IDENTITY_FORM_ID, AgentIdentityStep } from '@renderer/components/agents/agent-identity-step'
 import { AvatarView, orbRestingPhi } from '@renderer/components/agents/agent-avatar/agent-avatar'
 import { avatarSource } from '@renderer/components/agents/agent-avatar/avatar-source'
 import { AgentAddonsStep } from '@renderer/components/agents/agent-addons-step'
+import { ImportAgentDialog } from '@renderer/components/agents/import-agent-dialog'
 import { useCreateAgentFlow, type CreateAgentFlow, type CreationOptions } from '@renderer/hooks/use-create-agent-flow'
 import type { ChosenAgentIdentity } from '@renderer/components/agents/creation-draft'
 import { CREATE_AGENT_ORB_TRANSITION } from '@renderer/components/agents/create-agent-layout'
@@ -111,6 +112,7 @@ export function CreateAgentStep({
   // changes. The add-ons footer submits this same composer.
   const [describeVisited, setDescribeVisited] = useState(stage === 'describe' || stage === 'addons')
   if (stage === 'describe' && !describeVisited) setDescribeVisited(true)
+  const [importing, setImporting] = useState(false)
 
   return (
     <>
@@ -121,6 +123,13 @@ export function CreateAgentStep({
           onChange={flow.setIdentity}
           onContinue={() => void flow.confirmIdentity()}
           returning={named}
+          aside={(
+            // type="button": it sits inside the name form, where Enter must mean Next, not Import.
+            <Button type="button" variant="outline" disabled={flow.saving} onClick={() => setImporting(true)} data-testid="create-agent-import">
+              <ArrowDownToLine className="h-4 w-4 mr-1" />
+              Import an agent
+            </Button>
+          )}
         />
       )}
       {describeVisited && (
@@ -138,7 +147,7 @@ export function CreateAgentStep({
               )}
             namedFlow={named}
             dreamSelected={flow.dreamSelected}
-            existingAgent={flow.agent}
+            existingAgent={flow.agent && { ...flow.agent, name: identity.name }}
             sessionRequestId={flow.sessionRequestId}
             initialPrompt={flow.prompt}
             onPromptChange={flow.setPrompt}
@@ -147,7 +156,6 @@ export function CreateAgentStep({
             onContinue={named ? flow.continueToAddons : undefined}
             continueRef={flow.continueRef}
             submitRef={flow.submitRef}
-            importAs={named ? { name: identity.name.trim(), onImported: flow.replaceWithImported } : undefined}
             onAgentCreated={flow.complete}
             onNavigateAway={onNavigateAway}
             surface={surface}
@@ -163,6 +171,7 @@ export function CreateAgentStep({
           onDreamChange={flow.setDreamSelected}
         />
       )}
+      <ImportAgentDialog open={importing} onClose={() => setImporting(false)} onComplete={flow.finishImport} name={flow.importName} />
     </>
   )
 }
@@ -181,7 +190,6 @@ export function CreateAgentContinueButton({ flow }: { flow: CreateAgentFlow }) {
       <Button
         type="submit"
         form={AGENT_IDENTITY_FORM_ID}
-        disabled={!flow.identity.name.trim()}
         data-testid="agent-identity-continue"
       >
         Next
