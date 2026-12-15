@@ -76,7 +76,7 @@ export function QuoteAction({ footer }: { footer: RefObject<HTMLDivElement> }) {
   return action && createPortal(
     <button type="button" className="fixed z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-lg border bg-popover px-2.5 py-1.5 text-xs font-medium text-popover-foreground shadow-md hover:bg-accent"
       style={{ top: action.y, left: action.x }} onMouseDown={e => e.preventDefault()} onClick={insert}>
-      <Quote className="size-3.5" /> Quote <kbd className="text-muted-foreground">Enter</kbd>
+      <Quote className="size-3.5" /> Quote <kbd className="font-sans text-muted-foreground">Enter</kbd>
     </button>, document.body)
 }
 
