@@ -3950,11 +3950,12 @@ West</textarea></label>
    * every line) and register a cold session so the fork is sendable.
    */
   async forkSession(sessionId: string, options: ForkSessionOptions = {}): Promise<{ id: string } | null> {
-    const source = this.sessions.get(sessionId)
-    if (!source) throw new ContainerNotFoundError('Session not found')
-
     const agentSlug = this.config.agentId
     const sourcePath = getSessionJsonlPath(agentSlug, sessionId)
+    // Like the SDK, a fork reads the transcript on disk: a session this
+    // container never held in memory (one from before a restart) forks too.
+    const source = this.sessions.get(sessionId)
+    if (!source && !fs.existsSync(sourcePath)) throw new ContainerNotFoundError('Session not found')
     const newId = `session_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`
     const allEntries = (await readJsonlFile(sourcePath)).flatMap((raw) => {
       const parsed = mockJsonlLineSchema.safeParse(raw)
@@ -3984,8 +3985,8 @@ West</textarea></label>
       id: newId,
       createdAt: now,
       lastActivity: now,
-      workingDirectory: source.workingDirectory,
-      slashCommands: source.slashCommands ? [...source.slashCommands] : [],
+      workingDirectory: source?.workingDirectory ?? '/workspace',
+      slashCommands: source?.slashCommands ? [...source.slashCommands] : [],
     })
     this.streamCallbacks.set(newId, new Set())
     console.log(`[MockContainerClient] Forked session ${sessionId} -> ${newId}`)

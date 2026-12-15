@@ -32,7 +32,7 @@ import {
   storeAgentSlashCommands,
   updateSessionMetadata,
 } from '@shared/lib/services/session-service'
-import { isAgentIntegrationSession, isHiddenAutomatedSession } from '@shared/lib/services/session-visibility'
+import { isAgentIntegrationSession, isHiddenAutomatedSession, isHiddenFromLists } from '@shared/lib/services/session-visibility'
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import type { LlmProviderId } from '@shared/lib/llm-provider/provider-types'
@@ -518,7 +518,7 @@ export class LiveSessions {
           state.applyStreamPolicy({
             releaseStreamWhenIdle: isHiddenAutomatedSession(meta),
             retainStateOnStreamRelease: isAgentIntegrationSession(meta),
-            hiddenFromLists: isHiddenAutomatedSession(meta),
+            hiddenFromLists: isHiddenFromLists(meta),
           })
           this.releaseIfIdle(sessionId)
         })

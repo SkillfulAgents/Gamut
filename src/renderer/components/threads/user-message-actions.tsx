@@ -89,13 +89,13 @@ function ActionsRow({ tray, message, agentSlug, sessionId, isSessionActive = fal
 }
 
 /** The icons under a message name themselves almost at once on hover. */
-const ICON_TOOLTIP_DELAY_MS = 50
+export const ICON_TOOLTIP_DELAY_MS = 50
 
 /**
  * An icon under a message, named by a tooltip. The trigger is a span so a
  * disabled icon still says why (a disabled button gets no pointer events).
  */
-function IconAction({ label, tooltip = label, onClick, disabled = false, testId, opensThread = false, children }: {
+export function IconAction({ label, tooltip = label, onClick, disabled = false, testId, opensThread = false, children }: {
   label: string
   tooltip?: string
   onClick: () => void

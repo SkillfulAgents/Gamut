@@ -40,6 +40,7 @@ import { useMinuteClock } from '@renderer/hooks/use-minute-clock'
 import { format } from 'date-fns'
 import { parseUserTags, plainUserTags, type Mention } from '@shared/lib/utils/mentions'
 import { UserMessageActions } from '@renderer/components/threads/user-message-actions'
+import { AnswerSideChats } from '@renderer/components/side-chats/answer-side-chats'
 
 // Re-export for use by other components
 export type { ApiToolCall }
@@ -604,6 +605,11 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
               )
             })}
           </div>
+        )}
+
+        {/* Under an agent's answer (its text, once it has finished): its side chats, or start one on hover */}
+        {isAssistant && !isStreaming && toolCalls.length === 0 && text.trim() && agentSlug && sessionId && (
+          <AnswerSideChats message={message} agentSlug={agentSlug} sessionId={sessionId} />
         )}
       </div>
     </div>

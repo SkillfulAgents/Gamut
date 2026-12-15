@@ -12,6 +12,7 @@ import { agentPresenceBatch } from './presence'
 import { notifySessionMentions, readSessionMentions } from './session-mentions'
 import { deleteMessageAuthorBestEffort, insertMessageAuthorBestEffort } from '@shared/lib/services/message-author'
 import sessionThreadRoutes from './session-threads'
+import sideChatRoutes from './side-chats'
 import { parseMentions } from '@shared/lib/utils/mentions'
 import { parseDictationNote } from '@shared/lib/utils/dictation-note'
 import { parseDashboardCommentContext } from '@shared/lib/utils/dashboard-comment'
@@ -270,7 +271,7 @@ import { notificationManager } from '@shared/lib/notifications/notification-mana
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents } from '@shared/lib/services/session-unread-service'
 import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
 import { annotateMessageAuthors } from '@shared/lib/services/message-author-annotation-service'
-import { isHiddenAutomatedSession } from '@shared/lib/services/session-visibility'
+import { isHiddenFromLists } from '@shared/lib/services/session-visibility'
 import { withSessionStatus } from '@shared/lib/session-status'
 import { getInboundXAgentDetails } from '@shared/lib/services/inbound-x-agent-service'
 import { isValidApiScope } from '@shared/lib/proxy/scope-matcher'
@@ -638,7 +639,7 @@ function attentionSessionCountsOutsideLatest(
   // unresolved (for example a just-created or stale attention source). Only a
   // metadata-confirmed hidden automation is safe to ignore. Unknown ordinary
   // and promoted sessions conservatively count as outside.
-  return !isHiddenAutomatedSession(sessionMetadata[sessionId])
+  return !isHiddenFromLists(sessionMetadata[sessionId])
 }
 
 async function getAttentionOutsideLatest(
@@ -880,7 +881,7 @@ async function enrichAgentsWithSummary(
       // An unread notification that tags the viewer: drawn as an @, not a dot.
       let hasUnreadMention = false
       for (const sessionId of sessionSummary.sessionIds) {
-        if (unreadSessionIds.has(sessionId) && !isHiddenAutomatedSession(sessionMetadata[sessionId])) {
+        if (unreadSessionIds.has(sessionId) && !isHiddenFromLists(sessionMetadata[sessionId])) {
           hasUnreadNotifications = true
           if (mentionedIds.has(sessionId)) hasUnreadMention = true
         }
@@ -908,7 +909,7 @@ async function enrichAgentsWithSummary(
         hasUnreadNotifications,
         hasUnreadMention,
         ...preview,
-        markedUnreadSessionIds: sessionSummary.sessionIds.filter(id => markedIds.has(id) && !isHiddenAutomatedSession(sessionMetadata[id])),
+        markedUnreadSessionIds: sessionSummary.sessionIds.filter(id => markedIds.has(id) && !isHiddenFromLists(sessionMetadata[id])),
         sessionCount: sessionSummary.sessionCount,
         lastActivityAt: sessionSummary.lastActivityAt,
         dashboards: artifacts.map((a) => ({
@@ -1754,6 +1755,7 @@ agents.put('/:id/preferences', AgentAdmin(), async (c) => {
 agents.route('/:id/members', agentMembers)
 agents.route('/:id/member-agents', agentShares)
 agents.route('/:id/sessions/:sessionId/threads', sessionThreadRoutes)
+agents.route('/:id/sessions/:sessionId/side-chats', sideChatRoutes)
 
 // GET /api/agents/:id/access - List users with roles on this agent
 agents.get('/:id/access', AgentAdmin(), async (c) => {

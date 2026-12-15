@@ -10,7 +10,7 @@ import {
   getUnreadNotificationsByAgents, getUnreadMentionsByAgents, getUnreadNotificationPreviewsByAgents,
 } from './notification-service'
 import { getSessionIdsMarkedUnreadByAgents } from './session-unread-service'
-import { isHiddenAutomatedSession } from './session-visibility'
+import { isHiddenFromLists } from './session-visibility'
 
 /** Resolve affected agents on the server; never trust a client's list of slugs. */
 export async function notificationReadAgentSlugs(target: NotificationReadTarget, viewerId?: string): Promise<string[]> {
@@ -41,7 +41,7 @@ export async function notificationReadState(slugs: string[], viewerId?: string):
     const markedIds = marked.get(slug) ?? new Set<string>()
     const unreadIds = new Set([...(unread.get(slug) ?? []), ...markedIds])
     const mentionIds = mentioned.get(slug) ?? new Set<string>()
-    const visible = summary.sessionIds.filter(id => !isHiddenAutomatedSession(metadata[id]))
+    const visible = summary.sessionIds.filter(id => !isHiddenFromLists(metadata[id]))
     const hasUnreadNotifications = visible.some(id => unreadIds.has(id))
     const hasUnreadMention = visible.some(id => unreadIds.has(id) && mentionIds.has(id))
     return {

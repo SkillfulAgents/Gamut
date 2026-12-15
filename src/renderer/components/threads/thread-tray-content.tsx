@@ -9,6 +9,7 @@ import { THREAD_REPLY_MAX, type ThreadPerson } from '@shared/lib/session-threads
 import { formatThreadForAgent } from '@shared/lib/session-threads/thread-share'
 import { MarkdownBlock, PROSE_CLASS } from '@renderer/components/messages/message-item'
 import { ChatComposerBox } from '@renderer/components/messages/chat-composer-box'
+import { ThreadList } from './thread-list'
 import { fillSessionComposer } from '@renderer/components/messages/composer-focus'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -86,14 +87,14 @@ function ThreadEntry({ person, createdAt, text, files = NO_FILES, mentions = NO_
 }
 
 /** How soon the header buttons name themselves on hover. */
-const HEADER_TOOLTIP_DELAY_MS = 150
+export const HEADER_TOOLTIP_DELAY_MS = 150
 
 /**
  * A 28px icon button in the drawer header, named by a tooltip that shows
  * quickly. The trigger is a span so a disabled button still explains itself
  * (a disabled button gets no pointer events).
  */
-function HeaderIconButton({ icon, label, tooltip = label, onClick, disabled = false, testId }: {
+export function HeaderIconButton({ icon, label, tooltip = label, onClick, disabled = false, testId }: {
   icon: ReactNode
   label: string
   /** When it differs from the label, e.g. why it is disabled. */
@@ -140,8 +141,9 @@ function replyParts(text: string) {
  * The thread resident's panel: one tab per thread in the session drawer. The
  * tab strip names it and closes it; the panel holds the thread.
  */
-export function ThreadTrayPanel({ agentSlug, sessionId, target }: TrayPanelProps<ApiMessage | null>) {
-  if (!target) return null
+export function ThreadTrayPanel({ agentSlug, sessionId, target, openDetail }: TrayPanelProps<ApiMessage | null>) {
+  // Opened without a message (from the drawer's + menu): every thread in the session, each opening in its own tab.
+  if (!target) return <ThreadList agentSlug={agentSlug} sessionId={sessionId} onOpen={openDetail} />
   return <ThreadPane key={target.id} parent={target} agentSlug={agentSlug} sessionId={sessionId} />
 }
 

@@ -137,6 +137,24 @@ async function main() {
   await reply(slug, launch.id, rollout, 'iddo', 'Same. I can own the throttle change.')
   await reply(slug, launch.id, rollout, 'maya', 'Great, writing it up as the plan of record.')
 
+  // Side chats on the agent's first answer: two conversations beside the
+  // session, one with a teammate in it, and one on the launch email answer.
+  const answers = (await call<{ messages: Array<{ id: string; type: string }> }>(west, 'GET', `/api/agents/${slug}/sessions/${launch.id}/messages?limit=100`))
+    .messages.filter((message) => message.type === 'assistant')
+  const sideChat = async (answerId: string, who: Key, name: string, turns: Array<[Key, string]>) => {
+    const chat = await call<{ id: string }>(people[who], 'POST', `/api/agents/${slug}/sessions/${launch.id}/side-chats`, { messageId: answerId })
+    await call(people[who], 'PATCH', `/api/agents/${slug}/sessions/${chat.id}`, { name })
+    for (const [speaker, text] of turns) await say(slug, chat.id, speaker, text)
+  }
+  if (answers[0]) {
+    await sideChat(answers[0].id, 'west', 'Trial length', [
+      ['west', 'What if the trial were 21 days instead of 14?'],
+      ['maya', 'And how would that change the waitlist batches?'],
+    ])
+    await sideChat(answers[0].id, 'graham', 'Shorter plan', [['graham', 'Can you shorten this plan to five bullets?']])
+  }
+  if (answers[1]) await sideChat(answers[1].id, 'maya', 'Subject lines', [['maya', 'Give me five more subject lines in a warmer tone']])
+
   // ── Session 2: a quieter one, with a viewer tagged ─────────────────────────
   const hiring = await call<{ id: string }>(west, 'POST', `/api/agents/${slug}/sessions`, { message: 'Summarize the candidate notes for the design role' })
   await sleep(3000)

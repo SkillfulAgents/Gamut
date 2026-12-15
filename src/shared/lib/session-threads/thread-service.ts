@@ -63,6 +63,7 @@ export async function listThreadSummaries(agentSlug: string, sessionId: string):
       parentMessageUuid: sessionThreadReplies.parentMessageUuid,
       userId: sessionThreadReplies.userId,
       createdAt: sessionThreadReplies.createdAt,
+      text: sessionThreadReplies.text,
     })
     .from(sessionThreadReplies)
     .where(and(eq(sessionThreadReplies.agentSlug, agentSlug), eq(sessionThreadReplies.sessionId, sessionId)))
@@ -70,11 +71,11 @@ export async function listThreadSummaries(agentSlug: string, sessionId: string):
     .all()
   if (rows.length === 0) return []
 
-  const threads = new Map<string, { replyCount: number; lastReplyAt: Date; repliers: string[] }>()
+  const threads = new Map<string, { replyCount: number; lastReplyAt: Date; lastReplyText: string; repliers: string[] }>()
   for (const row of rows) {
     const thread = threads.get(row.parentMessageUuid)
     if (!thread) {
-      threads.set(row.parentMessageUuid, { replyCount: 1, lastReplyAt: row.createdAt, repliers: [row.userId] })
+      threads.set(row.parentMessageUuid, { replyCount: 1, lastReplyAt: row.createdAt, lastReplyText: row.text, repliers: [row.userId] })
       continue
     }
     thread.replyCount++
@@ -85,6 +86,7 @@ export async function listThreadSummaries(agentSlug: string, sessionId: string):
     parentMessageUuid,
     replyCount: thread.replyCount,
     lastReplyAt: thread.lastReplyAt.toISOString(),
+    lastReplyText: thread.lastReplyText,
     repliers: thread.repliers.flatMap((id) => person(profiles.get(id)) ?? []),
   }))
 }

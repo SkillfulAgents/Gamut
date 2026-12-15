@@ -24,6 +24,23 @@ export function isHiddenAutomatedSession(meta: SessionMetadata | null | undefine
   return !meta?.promotedToInteractive && sessionOrigin(meta) !== 'user'
 }
 
+/**
+ * A side chat lives under the answer it was forked from, not in session
+ * lists: those lists leave it out with the automated ones.
+ */
+export function isSideChatSession(meta: SessionMetadata | null | undefined): boolean {
+  return !!meta?.sideChatOf
+}
+
+/**
+ * Left out of every user-facing session list: hidden automation and side
+ * chats. Per-session signals (unread flags, activity dots) skip these too,
+ * since they would point at nothing in the list.
+ */
+export function isHiddenFromLists(meta: SessionMetadata | null | undefined): boolean {
+  return isHiddenAutomatedSession(meta) || isSideChatSession(meta)
+}
+
 /** Legacy family flags remain readable so existing sessions need no migration. */
 export function isAgentIntegrationSession(meta: SessionMetadata | null | undefined): boolean {
   return !!(meta?.isAgentIntegrationSession || meta?.agentIntegrationId || meta?.isChatIntegrationSession || meta?.chatIntegrationId)

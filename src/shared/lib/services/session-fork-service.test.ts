@@ -13,6 +13,7 @@ const {
   registerSession,
   deleteSession,
   sessionIsKnown,
+  getSessionMessagesWithCompact,
 } = vi.hoisted(() => ({
   readSessionMetadata: vi.fn(),
   getSession: vi.fn(),
@@ -20,6 +21,7 @@ const {
   registerSession: vi.fn(),
   deleteSession: vi.fn(),
   sessionIsKnown: vi.fn(),
+  getSessionMessagesWithCompact: vi.fn(),
 }))
 
 const { isSessionActive, ensureRunning, forkInContainer, releaseInContainer, deleteInContainer } = vi.hoisted(() => ({
@@ -53,6 +55,7 @@ vi.mock('./session-service', () => ({
   registerSession,
   deleteSession,
   sessionIsKnown,
+  getSessionMessagesWithCompact,
 }))
 
 vi.mock('@shared/lib/container/container-host', async () => {
@@ -248,6 +251,22 @@ describe('forkSession', () => {
       'fork-1',
       'Pricing (fork)',
       expect.objectContaining({ model: 'claude-sonnet-5', effort: 'high', speed: 'fast' }),
+    )
+  })
+
+  it('forks a side chat from an answer: named as one, anchored to it, through the end of that reply', async () => {
+    getSessionMessagesWithCompact.mockResolvedValue([
+      { type: 'user', uuid: 'u1', parentUuid: null, timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: 'Plan it' } },
+      { type: 'assistant', uuid: 'a1', parentUuid: 'u1', timestamp: '2026-01-01T00:00:01Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Here is the plan' }] } },
+      { type: 'user', uuid: 'u2', parentUuid: 'a1', timestamp: '2026-01-01T00:00:02Z', message: { role: 'user', content: 'Next' } },
+    ])
+    await forkSession('test-agent', 'src-1', { fromMessageId: 'a1', sideChat: true })
+    expect(forkInContainer).toHaveBeenCalledWith('src-1', { upToMessageId: 'a1' })
+    expect(registerSession).toHaveBeenCalledWith(
+      expect.objectContaining({ slug: 'test-agent' }),
+      'fork-1',
+      'Side chat',
+      expect.objectContaining({ forkedFromSessionId: 'src-1', sideChatOf: { sessionId: 'src-1', messageId: 'a1' } }),
     )
   })
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isHiddenAutomatedSession } from './session-visibility'
+import { isHiddenAutomatedSession, isSideChatSession } from './session-visibility'
 
 describe('isHiddenAutomatedSession', () => {
   it.each([
@@ -44,5 +44,13 @@ describe('isHiddenAutomatedSession', () => {
         isChatIntegrationSession: false,
       }),
     ).toBe(false)
+  })
+})
+
+describe('isSideChatSession', () => {
+  it('is true only for a fork anchored to an answer', () => {
+    expect(isSideChatSession({ name: 'Side chat', createdAt: '', sideChatOf: { sessionId: 's', messageId: 'm' } })).toBe(true)
+    expect(isSideChatSession({ name: 'Plan (fork)', createdAt: '', forkedFromSessionId: 's' })).toBe(false)
+    expect(isSideChatSession(null)).toBe(false)
   })
 })

@@ -28,6 +28,11 @@ export type ForkSessionOpts = {
   createdByUserId?: string
   createdByDeviceId?: string
   copyAttribution?: boolean
+  /**
+   * A side chat on the answer `fromMessageId`: named as one and kept out of
+   * session lists, shown under that answer instead.
+   */
+  sideChat?: boolean
 }
 
 export type ForkedSession = SessionInfo & {
@@ -99,10 +104,11 @@ export async function forkSession(
   }
 
   const newId = forked.id
-  const name = `${source.name} (fork)`
+  const name = opts.sideChat ? 'Side chat' : `${source.name} (fork)`
   const choices = runtimeChoices(metadata)
   const initialMetadata: Partial<SessionMetadata> = {
     forkedFromSessionId: sourceId,
+    ...(opts.sideChat && opts.fromMessageId ? { sideChatOf: { sessionId: sourceId, messageId: opts.fromMessageId } } : {}),
     ...choices,
     ...(opts.createdByUserId ? { createdByUserId: opts.createdByUserId } : {}),
     ...(opts.createdByDeviceId ? { createdByDeviceId: opts.createdByDeviceId } : {}),

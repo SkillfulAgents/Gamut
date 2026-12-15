@@ -157,6 +157,9 @@ export interface SessionMetadata extends RuntimeOptions {
   // Fork lineage: the session this one was copied from (Fork Session). Provenance
   // only — a fork stays interactive; do not add it to the automated-hide list.
   forkedFromSessionId?: string
+  // Side chat: a fork from one agent answer, held beside that session rather
+  // than listed on its own. `messageId` is the answer it hangs off.
+  sideChatOf?: { sessionId: string; messageId: string }
 }
 
 /**

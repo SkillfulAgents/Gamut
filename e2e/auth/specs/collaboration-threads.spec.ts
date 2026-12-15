@@ -114,6 +114,37 @@ test('a mention can be answered in a thread that tells everyone in it, stays out
     expect(await transcript()).toContain('Looks good, but the annual price is off by $10')
     await expect(page.getByTestId('message-assistant')).toHaveCount(assistantReplies + 1, { timeout: 30_000 })
 
+    // A side chat on the agent's first answer: a conversation with the agent
+    // beside the session, which the main transcript and session list never see.
+    const firstAnswer = page.getByTestId('message-assistant').first()
+    await firstAnswer.getByTestId('start-side-chat').focus()
+    await page.keyboard.press('Enter')
+    const sideChat = page.getByTestId('side-chat')
+    await expect(sideChat).toBeVisible({ timeout: 15_000 })
+    await expect(sideChat.getByTestId('side-chat-source')).toContainText('This is a mock response')
+    const sideInput = sideChat.getByTestId('message-input')
+    await sideInput.click()
+    await sideInput.pressSequentially('What if the trial were 21 days?')
+    await page.keyboard.press('Enter')
+    const sideTranscript = sideChat.getByTestId('side-chat-transcript')
+    await expect(sideTranscript).toContainText('What if the trial were 21 days?')
+    await expect(sideTranscript.getByTestId('message-assistant')).toHaveCount(1, { timeout: 30_000 })
+    // Only what was said in it: the history it was forked with stays out of view.
+    await expect(sideTranscript).not.toContainText('Draft the launch plan')
+    await expect(sideChat.getByTestId('side-chat-name')).toHaveText('What if the trial were 21 days?', { timeout: 15_000 })
+    await expect(firstAnswer.getByTestId('side-chat-count')).toHaveText(/1 side chat/)
+    expect(await transcript()).not.toContain('What if the trial were 21 days?')
+    const listed = await (await page.request.get(`${endpoint}/sessions`)).json() as Array<{ name: string }>
+    expect(listed.map((listedSession) => listedSession.name)).not.toContain('What if the trial were 21 days?')
+
+    // Reply in main puts the side chat in the session's draft, unsent.
+    await sideChat.getByTestId('side-chat-reply-in-main').click()
+    const mainInput = page.getByTestId('message-input').first()
+    await expect(mainInput).toContainText(`${west.name} asked about this in a side chat`)
+    await expect(mainInput).toContainText('What if the trial were 21 days?')
+    expect(await transcript()).not.toContain('asked about this in a side chat')
+    await page.screenshot({ path: test.info().outputPath('side-chat-drawer.png') })
+
     // Forking from the first message copies it and the agent's reply, and
     // nothing after: the mention and the thread's hand-off stay behind.
     const first = page.getByTestId('message-user').filter({ hasText: 'Draft the launch plan' })

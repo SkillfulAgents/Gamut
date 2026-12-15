@@ -179,6 +179,8 @@ interface MessageListProps {
   onPendingMessageAppeared?: (localId: string) => void
   /** Read-only mirror (chat-integration replay): suppress edit/delete actions. */
   readOnly?: boolean
+  /** Leave out what a fork copied from its source: a side chat shows only what was said in it. */
+  hideForkedHistory?: boolean
   /** Hide the scroll affordance while a footer popover overlaps it. */
   suppressScrollToBottom?: boolean
   /** Height of an overlaid footer that the live edge must remain above. */
@@ -186,7 +188,7 @@ interface MessageListProps {
   messageTarget?: MessageTarget
 }
 
-export function MessageList({ sessionId, agentSlug, pendingUserMessages, pendingRequestCount = 0, onPendingMessageAppeared, readOnly, suppressScrollToBottom = false, bottomInset = 0, messageTarget }: MessageListProps) {
+export function MessageList({ sessionId, agentSlug, pendingUserMessages, pendingRequestCount = 0, onPendingMessageAppeared, readOnly, hideForkedHistory = false, suppressScrollToBottom = false, bottomInset = 0, messageTarget }: MessageListProps) {
   useRenderTracker('MessageList')
   const { data: messages, isLoading, error, fetchOlder, hasOlder, isFetchingOlder } = useMessages(sessionId, agentSlug)
   // useMutation returns a new object every render; only `mutate` is stable, and the
@@ -420,7 +422,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // window slots: windowing operates on what the user can see.
   const visibleMessages = useMemo(() => {
     if (!messages) return []
-    const visible = messages.filter((item) => !classifyUserMessage(item).hidden)
+    const visible = messages.filter((item) => !classifyUserMessage(item).hidden && !(hideForkedHistory && item.forked))
     // The replacement notice explains its preceding interrupt. Keep the raw
     // transcript intact for turn bookkeeping; only omit the redundant badge
     // from display, before windowing. Other user stops remain visible.
@@ -429,7 +431,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       visible[index + 1] &&
       classifyUserMessage(visible[index + 1]).kind === 'connection-replacement'
     ))
-  }, [messages])
+  }, [messages, hideForkedHistory])
 
   // Safety net: if isCompacting is true but a NEW compact boundary appears in fetched
   // messages, compaction is done and the SSE compact_complete event was missed.

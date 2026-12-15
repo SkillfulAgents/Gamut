@@ -124,6 +124,19 @@ describe('listSessions visible-list contract', () => {
     expect(ids(latest)).toEqual(['visible-old'])
   })
 
+  it('leaves side chats out of user lists, even the newest', async () => {
+    await writeTranscript('agent-a', 'visible-old', { activityAt: '2026-01-01T00:00:00.000Z' })
+    await writeTranscript('agent-a', 'side-chat-new', { activityAt: '2026-01-05T00:00:00.000Z' })
+    await writeMetadata('agent-a', {
+      'side-chat-new': { name: 'Side chat', createdAt: '2026-01-05T00:00:00.000Z', sideChatOf: { sessionId: 'visible-old', messageId: 'm1' } },
+    })
+
+    const latest = await list(createLocalSessionStore('agent-a'), { excludeAutomated: true, sortBy: 'last_activity_at', limit: 1 })
+    expect(ids(latest)).toEqual(['visible-old'])
+    const all = await list(createLocalSessionStore('agent-a'), { sortBy: 'last_activity_at' })
+    expect(ids(all)).toContain('side-chat-new')
+  })
+
   it('lets a promoted automated transcript be latest', async () => {
     await writeTranscript('agent-a', 'visible-old', { activityAt: '2026-01-01T00:00:00.000Z' })
     await writeTranscript('agent-a', 'promoted-new', { activityAt: '2026-01-05T00:00:00.000Z' })

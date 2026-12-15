@@ -47,6 +47,8 @@ export const threadSummarySchema = z.object({
   parentMessageUuid: z.string(),
   replyCount: z.number().int().nonnegative(),
   lastReplyAt: z.string(),
+  /** The latest reply's text, as written: the thread list's preview. */
+  lastReplyText: z.string(),
   /** The latest people to reply, newest first, at most THREAD_SUMMARY_FACES. */
   repliers: z.array(threadPersonSchema),
 })

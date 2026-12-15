@@ -53,7 +53,7 @@ import {
 import { replaceInlineMediaWithRefs } from './session-media'
 import { formatPageCursor, parsePageCursor } from './session-page-cursor'
 import { sessionMetadataHolds } from './session-metadata-holds'
-import { isHiddenAutomatedSession, sessionOrigin } from './session-visibility'
+import { isHiddenFromLists, sessionOrigin } from './session-visibility'
 import type { SlashCommandInfo } from '@shared/lib/container/types'
 import {
   SessionInfo,
@@ -539,7 +539,7 @@ export async function listSessions(
   for (const entry of await store.index.entries()) {
     const session = sessionOfEntry(store.slug, entry, now)
     if (session === 'orphaned') orphaned.push(entry.sessionId)
-    else if (session && !(options?.excludeAutomated && isHiddenAutomatedSession(entry.meta))) sessions.push(session)
+    else if (session && !(options?.excludeAutomated && isHiddenFromLists(entry.meta))) sessions.push(session)
   }
   pruneOrphanedSessions(store, orphaned)
 
@@ -568,7 +568,7 @@ export async function listSessionsByIds(
         if (!isSessionIdWellFormed(sessionId)) return null
         const entry = await store.index.entry(sessionId)
         const meta = entry?.meta ?? undefined
-        if (options?.excludeAutomated && isHiddenAutomatedSession(meta)) return null
+        if (options?.excludeAutomated && isHiddenFromLists(meta)) return null
         let stat: Awaited<ReturnType<typeof store.files.stat>>
         try {
           stat = await store.files.stat(transcriptPath(store, sessionId))
