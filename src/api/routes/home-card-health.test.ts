@@ -2,6 +2,10 @@ import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
 import '@shared/lib/agent-actor/local-agent-registry'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
+import { perTestDatabase } from '@shared/lib/db/testing/per-test-database'
+
+const database = perTestDatabase()
+vi.mock('@shared/lib/db', () => ({ get db() { return database.db } }))
 
 const mockBuildHomeCardHealth = vi.fn()
 const mockGetHomeAgents = vi.fn()
