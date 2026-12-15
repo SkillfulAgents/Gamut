@@ -5,6 +5,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UseComposerOptionsArgs } from '@renderer/components/messages/composer-options'
 import type { Attachment } from '@renderer/components/messages/attachment-preview'
 import { DraftsProvider, useDraftsStore, type ComposerDraft, type DraftsStore } from '@renderer/context/drafts-context'
+import { captureExcerpt, citationChipFor } from '@renderer/components/messages/citation'
+import { formatChipMarker } from '@renderer/lib/chip-marker'
+import { parseCitations } from '@shared/lib/utils/citations'
 import { useNewSessionComposer } from './use-new-session-composer'
 
 const mocks = vi.hoisted(() => ({
@@ -240,6 +243,33 @@ describe('useNewSessionComposer', () => {
       expect(mocks.judged).toHaveBeenLastCalledWith({ agentSlug: 'writer', message: 'Plan the launch', attachments: [], enabled: true, hold: false })
       expect(setTier).toHaveBeenLastCalledWith('strongest')
       expect(result.current.composerOptions.auto).toMatchObject({ selected: true, deciding: true })
+    })
+
+    const quote = (text: string) => captureExcerpt({
+      agentSlug: 'piper', sessionId: 'session-456', messageId: 'message-789', threadId: 'thread-123',
+    }, text, 0, text.length)
+
+    it('judges readable quotes while typing and sending, then gives only the agent the complete citation', async () => {
+      const { result } = mount()
+      const excerpt = quote('Monday at noon')
+      const marker = formatChipMarker(citationChipFor(excerpt))
+      act(() => result.current.composer.setMessage('Check ' + marker))
+      expect(mocks.judged).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'Check “Monday at noon”', enabled: true }))
+      await act(async () => { await result.current.composer.submitMessage('Final ' + marker) })
+      expect(mocks.judge.decide).toHaveBeenCalledWith('Final “Monday at noon”')
+      const sent = mocks.createSession.mutateAsync.mock.calls[0][0].message
+      expect(parseCitations(sent).citations?.get('〔quote-1〕')).toEqual(excerpt)
+    })
+
+    it('holds both draft and final Auto decisions for a credential in a quote', async () => {
+      const { result } = mount()
+      const key = ['sk-', 'proj-TestOnly0123456789ABCdefGHI'].join('')
+      const marker = formatChipMarker(citationChipFor(quote('Use ' + key + ' here')))
+      act(() => result.current.composer.setMessage('Check ' + marker))
+      expect(mocks.judged).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false }))
+      expect(result.current.composer.potentialSecrets[0]).toMatchObject({ value: key, start: 6, end: 6 + marker.length })
+      await act(async () => { await result.current.composer.submitMessage('Updated ' + marker) })
+      expect(mocks.judge.decide).not.toHaveBeenCalled()
     })
 
     it('holds its judging while the agent may still change', () => {

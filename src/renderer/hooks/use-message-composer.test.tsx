@@ -5,6 +5,7 @@ import { createElement } from 'react'
 import type { Attachment } from '@renderer/components/messages/attachment-preview'
 import type { FolderGroup } from '@renderer/lib/file-utils'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { captureExcerpt, citationChipFor } from '@renderer/components/messages/citation'
 import { secretMarker } from '@renderer/components/messages/secret-chip'
 import type { ChipContext } from '@renderer/components/messages/composer-chips'
 import { formatChipMarker } from '@renderer/lib/chip-marker'
@@ -244,6 +245,30 @@ describe('useMessageComposer', () => {
     act(() => result.current.setMessage(''))
     act(() => result.current.setMessage(key))
     expect(result.current.potentialSecrets).toHaveLength(1)
+  })
+
+  it('dismisses decoded keys individually and replaces only the complete matching chip when secured', () => {
+    const { result } = renderHook(() => useMessageComposer(defaultOptions()), { wrapper: createWrapper() })
+    const key = ['sk-', 'TestOnly0123456789ABCDE+fGHIjklmnop'].join('')
+    const second = ['sk-', 'SecondTestOnly0123456789ABCdefGHI'].join('')
+    const text = 'Examples ' + key + ' and [[secret:ENV|' + second + ']]'
+    const source = { agentSlug: 'piper', sessionId: 's', messageId: 'm' }
+    const marker = formatChipMarker(citationChipFor(captureExcerpt(source, text, 0, text.length)))
+    act(() => result.current.setMessage('Use ' + marker + ' here'))
+    expect(result.current.potentialSecrets.map(c => c.value)).toEqual([key, second])
+    act(() => result.current.dismissPotentialSecret(result.current.potentialSecrets[0]))
+    const [remaining] = result.current.potentialSecrets
+    expect(result.current.potentialSecrets.map(c => c.value)).toEqual([second])
+    expect(remaining.id).not.toContain(second)
+    const saved = { key: 'Test Key', envVar: 'TEST_KEY' }
+    act(() => result.current.setMessage('Use ' + marker.replace('Examples', 'Examples'.toUpperCase()) + ' here'))
+    act(() => result.current.securePotentialSecret(remaining, saved))
+    expect(result.current.message).toContain('EXAMPLES')
+    act(() => result.current.setMessage('Use ' + marker + ' here'))
+    act(() => result.current.securePotentialSecret(remaining, saved))
+    expect(result.current.message).toBe('Use ' + secretMarker(saved) + ' here')
+    act(() => result.current.setMessage(marker))
+    expect(result.current.potentialSecrets).toHaveLength(2)
   })
 
   it('replaces a secured key with a masked pill and submits only the .env placeholder', async () => {

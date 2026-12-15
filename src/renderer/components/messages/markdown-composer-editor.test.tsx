@@ -12,7 +12,9 @@ import {
   setMarkdownComposerSelection,
 } from './markdown-composer-editor'
 import { findPotentialSecrets } from '@renderer/lib/secret-detection'
-import type { ChipContext } from './composer-chips'
+import { captureExcerpt, citationChipFor } from '@renderer/components/messages/citation'
+import { formatChipMarker } from '@renderer/lib/chip-marker'
+import { inspectComposerDraft, type ChipContext } from './composer-chips'
 import { secretMarker } from './secret-chip'
 
 function ControlledEditor({ initialValue = '', chipContext }: { initialValue?: string; chipContext?: ChipContext }) {
@@ -32,6 +34,15 @@ function ControlledEditor({ initialValue = '', chipContext }: { initialValue?: s
 }
 
 describe('MarkdownComposerEditor', () => {
+  it('marks the whole quote even when the detected key is beyond its visible preview', () => {
+    const text = 'This text runs well past the preview before ' + ['sk-', 'TestOnly0123456789ABCDEfGHIjklmnop'].join('')
+    const source = { agentSlug: 'piper', sessionId: 's', messageId: 'm' }
+    const marker = formatChipMarker(citationChipFor(captureExcerpt(source, text, 0, text.length)))
+    const { potentialSecrets } = inspectComposerDraft(marker)
+    render(<MarkdownComposerEditor value={marker} placeholder="Message" onChange={() => {}} potentialSecrets={potentialSecrets} />)
+    expect(screen.getByTestId('potential-secret')).toHaveAttribute('data-chip', marker)
+  })
+
   it('renders Markdown blocks and inline marks from its controlled value', () => {
     render(<ControlledEditor initialValue={'# Heading\n\n> [docs](https://example.com) with *emphasis* and `code`\n\n**bold** and ~~gone~~\n\n- one\n- two'} />)
 

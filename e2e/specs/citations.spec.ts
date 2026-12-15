@@ -73,7 +73,11 @@ test('a quote survives the clipboard, a send and a reload, then selects its sour
   const chip = input.locator('[data-citation]')
   await expect(chip).toHaveCount(1)
   await page.keyboard.press('Shift+ArrowLeft')
+  await expect(input.locator('[data-chip-selected] [data-citation]')).toHaveCount(1)
   await page.keyboard.press('ControlOrMeta+x')
+  if (browserName === 'chromium') {
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('“' + text + '”')
+  }
   await expect(chip).toHaveCount(0)
   await page.keyboard.press('ControlOrMeta+v')
   await expect(chip).toHaveCount(1)
@@ -116,4 +120,32 @@ test('a quote survives the clipboard, a send and a reload, then selects its sour
   await page.getByRole('button', { name: 'Open source' }).click()
   await expect(source).toHaveAttribute('data-session', sessionId!)
   await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe(text)
+})
+
+test('securing a key inside a quote replaces the whole chip and keeps the surrounding draft', async ({ page }) => {
+  test.setTimeout(60000)
+  const { input } = await openConversation(page, 'Quoted key ' + Date.now())
+  const key = ['sk-', 'SyntheticOnly0123456789ABCDEfGHIjklmnop'].join('')
+  const text = 'This key is beyond the end of the visible chip, here it is ' + key
+  const source = { version: 1, agentSlug: 'piper', sessionId: 's', messageId: 'm', start: 0, end: text.length, before: 0, after: 0 }
+  const marker = '[[citation:' + encodeURIComponent(JSON.stringify(source)) + '|' + encodeURIComponent(text) + ']]'
+  await input.fill('Check this ')
+  await input.press('End')
+  await input.evaluate((element, { marker, text }) => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/html', '<span data-chip="' + marker + '">' + text + '</span>')
+    clipboardData.setData('text/plain', text)
+    element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+  }, { marker, text })
+  const chip = input.getByTestId('potential-secret').locator('[data-citation]')
+  await expect(chip).toHaveCSS('outline-style', 'dotted')
+  await page.getByRole('button', { name: 'Replace quote with saved key' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Send key securely' })
+  await expect(dialog.getByLabel('Secret value')).toHaveValue(key)
+  await dialog.getByLabel('Key name').fill('Pilot key')
+  await dialog.getByRole('button', { name: 'Save securely' }).click()
+  await expect(input.getByTestId('secured-secret')).toBeVisible()
+  await expect(input).toContainText('Check this')
+  await expect(input).not.toContainText(key)
+  await expect(input.locator('[data-citation]')).toHaveCount(0)
 })

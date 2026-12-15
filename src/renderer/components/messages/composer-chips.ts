@@ -6,6 +6,7 @@ import { appendMentions, type Mention } from '@shared/lib/utils/mentions'
 import { parseComposerMessage } from '@shared/lib/utils/user-message-parts'
 import { CHIP_MARKER, CHIP_MARKER_STICKY, chipFromMatch, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
 import { appendCitations, citationPattern, type Citation } from '@shared/lib/utils/citations'
+import { findPotentialSecrets } from '@renderer/lib/secret-detection'
 import { CitationChip } from './citation-chip'
 import { citationChipFor, readCitation } from './citation'
 import { secretChip } from './secret-chip'
@@ -78,13 +79,15 @@ export interface ComposerChipKind {
   kind: string
   /** The referents this kind accepts. Any other marker of this kind stays text. */
   referent: RegExp
-  /**
-   * The chip's contents in the composer. An element carrying `data-chip-icon`
-   * is where the editor draws the kind's `Icon`.
-   */
+  /** Additional checks when the label and referent must agree. */
+  validate?: (chip: Chip) => boolean
+  /** Static HTML for copying. The live editor replaces the data-chip-content slot with Content. */
   render: (chip: Chip) => DOMOutputSpec
-  /** Drawn into the chip's `data-chip-icon` element: React, so it can be an avatar. */
-  Icon?: ComponentType<{ chip: Chip; context: ChipContext }>
+  Content?: ComponentType<{ chip: Chip; context: ChipContext }>
+  /** User text carried by the atom, for clipboard, draft decisions and key detection. */
+  plainText?: (chip: Chip) => string
+  /** Opt into keyboard selection and activation with Enter. */
+  activate?: (element: HTMLElement) => void
   /** What the agent receives in place of the marker. Omitted, the marker itself. */
   toAgentText?: (chip: Chip) => string
   /** Who the chip names, listed for the agent after the message (see `appendMentions`). */
@@ -112,9 +115,12 @@ export interface ComposerChipKind {
 const citationChip: ComposerChipKind = {
   kind: 'citation',
   referent: /^%7B.+%7D$/,
-  Icon: CitationChip,
+  validate: chip => !!readCitation(chip),
+  Content: CitationChip,
+  plainText: chip => '“' + chip.label + '”',
+  activate: element => element.querySelector<HTMLButtonElement>('[data-citation]')?.click(),
   // Keep the portal inline so only the truncated button sets the chip's width.
-  render: chip => ['span', { 'data-chip-icon': '', class: 'select-none' }, chip.label],
+  render: chip => ['span', { 'data-chip-content': '', class: 'select-none' }, chip.label],
 }
 
 export const COMPOSER_CHIP_KINDS: readonly ComposerChipKind[] = [secretChip, userChip, agentChip, citationChip]
@@ -157,8 +163,9 @@ const kindsByName = new Map(COMPOSER_CHIP_KINDS.map((kind) => [kind.kind, kind])
 /** The chip a marker match stands for, or null when no registered kind accepts it. */
 export function registeredChip(match: readonly string[]): Chip | null {
   const chip = chipFromMatch(match)
-  if (chip?.kind === 'citation' && !readCitation(chip)) return null
-  return chip && kindsByName.get(chip.kind)?.referent.test(chip.referent) ? chip : null
+  if (!chip) return null
+  const kind = getChipKind(chip)
+  return kind?.referent.test(chip.referent) && kind.validate?.(chip) !== false ? chip : null
 }
 
 /** The registered chip whose marker starts at `pos`, and the marker's length. */
@@ -175,6 +182,26 @@ export function getChipKind(chip: Chip): ComposerChipKind | undefined {
 
 export function isChipBacked(chip: Chip, context: ChipContext): boolean {
   return getChipKind(chip)?.isBacked?.(chip, context) ?? true
+}
+
+// Draft decisions see the quoted words. Only the receiving agent needs source
+// IDs and lookup instructions. A key in those words belongs to the whole atom.
+export function inspectComposerDraft(text: string) {
+  const potentialSecrets = findPotentialSecrets(text)
+  const plainText = text.replace(CHIP_MARKER, (marker, kind, referent, label, start: number) => {
+    const chip = registeredChip([marker, kind, referent, label])
+    if (!chip) return marker
+    const definition = getChipKind(chip)
+    const excerpt = definition?.plainText?.(chip)
+    if (excerpt === undefined) return definition?.toAgentText?.(chip) ?? marker
+    for (const match of findPotentialSecrets(excerpt, { literal: true })) {
+      const end = start + marker.length
+      potentialSecrets.push({ id: start + ':' + end + ':' + match.start, start, end, value: match.value, chipMarker: marker })
+    }
+    return excerpt
+  })
+  potentialSecrets.sort((a, b) => a.start - b.start)
+  return { plainText, potentialSecrets }
 }
 
 /** The registered chips in a draft, in order. */

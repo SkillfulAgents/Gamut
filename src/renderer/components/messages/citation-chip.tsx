@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { cn } from '@shared/lib/utils'
 import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { ArrowUpRight, Check, Copy, Quote } from 'lucide-react'
@@ -74,7 +75,11 @@ export function CitationChip({ chip, sent }: { chip: Chip; sent?: boolean }) {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button type="button" tabIndex={sent ? 0 : -1} data-citation="" data-chip={sent ? formatChipMarker(chip) : undefined}
-          className="not-prose mx-0.5 inline-flex h-[18px] max-w-[min(224px,100%_-_4px)] cursor-pointer select-none items-center gap-1 rounded-[6px] border border-foreground/10 bg-muted px-1.5 align-middle text-xs font-medium text-foreground hover:bg-accent data-[state=open]:border-foreground/40">
+          className={cn(
+            'not-prose mx-0.5 inline-flex h-[18px] max-w-[min(224px,100%_-_4px)] cursor-pointer select-none items-center gap-1 rounded-[6px] border border-foreground/10 bg-muted px-1.5 align-middle text-xs font-medium text-foreground hover:bg-accent data-[state=open]:border-foreground/40',
+            '[[data-chip-selected]_&]:bg-foreground [[data-chip-selected]_&]:text-background',
+            '[[data-chip-warning]_&]:outline [[data-chip-warning]_&]:outline-1 [[data-chip-warning]_&]:outline-dotted [[data-chip-warning]_&]:outline-amber-500/90',
+          )}>
           <Quote className="size-3 shrink-0 fill-current" /><span className="truncate">{quote.text}</span>
           <ArrowUpRight className="size-3 shrink-0 opacity-60" />
         </button>
