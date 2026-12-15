@@ -1,3 +1,4 @@
+import { AtlassianSetup, AtlassianConnectionSettings, AtlassianDeliverySettings, AtlassianPeopleSettings } from './atlassian-setup'
 import { GitHubSetupForm, GitHubConnectionSettings } from './github-setup'
 import { EmailIntegrationMessage } from './messages/email-message'
 import { EmailIntegrationSetupForm } from './email-integration-setup-form'
@@ -18,7 +19,7 @@ import { IMessageIntegrationMessage } from './messages/imessage-message'
 import { IMessageDeliveryCard } from './imessage-delivery-card'
 import { TelegramDeliveryCard } from './telegram-delivery-card'
 import { SlackDeliveryCard } from './slack-delivery-card'
-import { SlackConnectionSettings, SlackSetup } from './slack-setup'
+import { SlackSetup } from './slack-setup'
 import { SlackAppAppearanceCard } from './slack-app-appearance'
 import { LinearIntegrationMessage } from './messages/linear-message'
 import { RecallSetupForm } from './recall-setup-form'
@@ -45,13 +46,18 @@ export const integrationSetupProviders: readonly IntegrationSetupProvider[] = [
     <ChatIntegrationSettingsCard {...props} />
     <SlackDeliveryCard integration={props.integration} />
     <SlackAppAppearanceCard integration={props.integration} />
-  </>), Setup: SlackSetup, ConnectionSettings: SlackConnectionSettings },
+  </>), Setup: SlackSetup },
   { slug: 'teams', label: 'Microsoft Teams', description: 'Talk to this agent in Microsoft Teams.',
     Setup: TeamsSetup, Settings: ChatIntegrationSettingsCard, ConnectionSettings: TeamsConnectionSettings, Message: TeamsIntegrationMessage },
   chatProvider('imessage', 'iMessage', IMessageIntegrationMessage, props => <>
     <ChatIntegrationSettingsCard {...props} />
     <IMessageDeliveryCard integration={props.integration} />
   </>),
+  { slug: 'atlassian', label: 'Atlassian (Jira + Confluence)', description: 'Assign Jira issues to this agent, and let it work in Confluence.',
+    managementAccess: 'owner', Setup: AtlassianSetup, ConnectionSettings: AtlassianConnectionSettings, Settings: props => <>
+    <AtlassianDeliverySettings integration={props.integration} />
+    <AtlassianPeopleSettings {...props} />
+  </> },
   { slug: 'github', label: 'GitHub', description: 'Mention this agent in issues and pull requests.',
     unavailableReason: 'GitHub requires a connected Gamut account and an available webhook relay.',
     managementAccess: 'owner', iconClassName: 'dark:invert', Setup: GitHubSetupForm, ConnectionSettings: GitHubConnectionSettings },

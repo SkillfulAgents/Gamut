@@ -30,8 +30,8 @@ export const POINTER_TAB_ID = typeof crypto !== 'undefined' && 'randomUUID' in c
   ? crypto.randomUUID()
   : `tab-${Math.random().toString(36).slice(2)}-${Date.now()}`
 
-/** Other tabs remembered as heard. Far above an honest dashboard; it bounds a member posting under many tab ids. */
-const TEAMMATES_HEARD_MAX = 64
+// A fast series of exits and reentries must leave room for ten moves and a look per second.
+const LEAVE_INTERVAL_MS = 250
 
 /** The longest quiet a `Retry-After` can ask for: the header is the server's word, and a timer has a ceiling. */
 const REPORT_QUIET_MAX_MS = 60_000
@@ -52,11 +52,11 @@ export interface DashboardPointerSender {
   /** A deliberate "look here": sent at its turn, ahead of anything waiting. False when it is not sent: one came just before it, or the server asked for quiet. */
   look: (anchor: DashboardPointerAnchor) => boolean
   /**
-   * Another tab was heard on this dashboard (`key`: its cursor's key). While
+   * Another tab was heard on this dashboard. While
    * none has been heard lately this tab is alone and sends slowly. `hello`: it
    * asked where everyone is, and is answered with what this tab last said.
    */
-  heardTeammate: (key: string, hello?: boolean) => void
+  heardTeammate: (hello?: boolean) => void
   /**
    * Asks the others where they are, and says where this tab is ("no cursor"
    * included), so that they stop sending slowly. Called each time this tab's
@@ -108,22 +108,14 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
   let unheard = false
   /** The next position report asks the others to say where they are. */
   let helloDue = false
-  /** When each other tab was last heard, oldest first. A key is the sender's word, so the map is capped. */
-  const teammates = new Map<string, number>()
+  let lastHeardAt = -Infinity
+  let lastLeftAt = -Infinity
   let sendTimer: ReturnType<typeof setTimeout> | null = null
   let keepaliveTimer: ReturnType<typeof setTimeout> | null = null
   let answerTimer: ReturnType<typeof setTimeout> | null = null
   let disposed = false
 
-  const alone = () => {
-    const now = Date.now()
-    // Oldest first (a key heard again moves to the end), so the first one still fresh ends the search.
-    for (const [key, heardAt] of teammates) {
-      if (now - heardAt < DASHBOARD_POINTER_EXPIRY_MS) return false
-      teammates.delete(key)
-    }
-    return true
-  }
+  const alone = () => Date.now() - lastHeardAt >= DASHBOARD_POINTER_EXPIRY_MS
 
   /** Says again what the others last heard, "no cursor" included. Something newer already waiting says it as well. */
   const sayAgain = () => {
@@ -172,12 +164,11 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
     const { repeat } = pending
     // A repeat says what the others last heard when it is sent, not when it was asked for: a look may have gone between.
     const anchor = repeat ? said : pending.anchor
-    // "Left" does not wait for the interval or for a quiet the server asked for: it is one request, and without
-    // it the others keep an arrow nobody is behind. A repeated "no cursor" is not that, and waits like the rest.
+    // The first exit bypasses the movement interval and backoff. Coalesce repeated crossings.
     const left = anchor === null && !repeat
     // A repeat or a hello is one request whoever is there; a move is paced by whether anyone is there to see it.
     const interval = repeat || helloDue || !alone() ? DASHBOARD_POINTER_SEND_INTERVAL_MS : DASHBOARD_POINTER_ALONE_INTERVAL_MS
-    const wait = left ? 0 : Math.max(lastSentAt + interval, quietUntil) - Date.now()
+    const wait = (left ? lastLeftAt + LEAVE_INTERVAL_MS : Math.max(lastSentAt + interval, quietUntil)) - Date.now()
     if (wait > 0) {
       sendTimer = setTimeout(() => { sendTimer = null; flush() }, wait)
       return
@@ -190,7 +181,8 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
     said = anchor
     unheard = false
     inFlight = true
-    if (!left) lastSentAt = Date.now()
+    if (left) lastLeftAt = Date.now()
+    else lastSentAt = Date.now()
     armKeepalive()
     void post({ kind: 'position', tabId, anchor, ...(hello ? { hello: true as const } : {}) }, false).then((quietMs) => {
       inFlight = false
@@ -226,12 +218,10 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
   }
 
   return {
-    heardTeammate(key, hello = false) {
+    heardTeammate(hello = false) {
       if (disposed) return
       const wasAlone = alone()
-      teammates.delete(key)
-      teammates.set(key, Date.now())
-      if (teammates.size > TEAMMATES_HEARD_MAX) teammates.delete(teammates.keys().next().value as string)
+      lastHeardAt = Date.now()
       // No longer alone: a move waiting out the slow interval goes at the usual pace.
       if (wasAlone && sendTimer !== null) {
         clearTimeout(sendTimer)
@@ -250,6 +240,10 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
     },
     position(anchor) {
       if (disposed) return
+      if (pending?.anchor === null && sendTimer !== null) {
+        clearTimeout(sendTimer)
+        sendTimer = null
+      }
       pending = { anchor, repeat: false }
       flush()
     },
@@ -285,7 +279,6 @@ export function createDashboardPointerSender(post: PostPointerReport, tabId: str
     dispose() {
       disposed = true
       pending = pendingLook = null
-      teammates.clear()
       for (const timer of [sendTimer, keepaliveTimer, answerTimer]) if (timer !== null) clearTimeout(timer)
       sendTimer = keepaliveTimer = answerTimer = null
     },
@@ -336,7 +329,7 @@ export function useDashboardPointerSender({ agentSlug, dashboardSlug, frameRef, 
   onLook?: () => void
 }): Pick<DashboardPointerSender, 'heardTeammate' | 'hello'> {
   const sender = useRef<DashboardPointerSender | null>(null)
-  const heardTeammate = useCallback((key: string, hello?: boolean) => sender.current?.heardTeammate(key, hello), [])
+  const heardTeammate = useCallback((hello?: boolean) => sender.current?.heardTeammate(hello), [])
   const hello = useCallback(() => sender.current?.hello(), [])
 
   useEffect(() => {

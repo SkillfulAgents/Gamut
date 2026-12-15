@@ -29,6 +29,7 @@ afterEach(async () => {
 it('serves a saved keyless choice through the authenticated host route with the operator policy applied', async () => {
   await mutateSettings((s) => {
     s.webProvider = 'parallel'
+    s.webFetchMode = 'native'
     s.apiKeys = {}
     s.webBlockedSites = ['blocked.test']
   })
@@ -113,4 +114,10 @@ it('reads pages through the authenticated host route with the operator policy ap
   expect((await read('https://moved.test/guide')).status).toBe(403)
   expect((await read('https://blocked.test/page')).status).toBe(403)
   expect(asked).toEqual(['https://example.com/guide', 'https://example.com/missing', 'https://moved.test/guide'])
+
+  // A session with a stale vendor tool cannot send URLs to Parallel after opting into native fetch.
+  await mutateSettings(s => { s.webFetchMode = 'native' })
+  vi.mocked(globalThis.fetch).mockClear()
+  expect(await read('https://example.com/guide')).toEqual({ status: 400, body: { error: 'No web fetch vendor configured' } })
+  expect(globalThis.fetch).not.toHaveBeenCalled()
 })

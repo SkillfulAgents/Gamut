@@ -54,6 +54,10 @@ no longer active: the host closes it when the turn ends (`session_idle` / `sessi
 turn that ended before the row was written). A closed row leaves the list 24 hours after
 `closed_at`; on the dashboard, finished work leaves much sooner (see below). Rows go with their session and their agent.
 
+The request list checks for approved work before loading live sessions or attempting recovery.
+An approval without a session uses the existing startup grace period. Active session IDs share
+one JSON bind parameter so a large set stays within the D1 statement limit.
+
 ## Who may do what
 
 | | Viewer | User | Owner, instance admin |
@@ -158,7 +162,7 @@ data: nothing is stored, nothing is replayed.
 | The page says what is under the pointer (`pointer`, `look`) | `src/api/dashboard-inspector.ts` |
 | The app checks the anchor and posts it, at most ten a second, the latest winning | `cursors/use-dashboard-pointer-sender.ts` → `POST /api/agents/:id/dashboards/:slug/pointer` |
 | The server adds who it is from (the session, never the body) and publishes it | `routes/dashboard-pointer.ts`, an AppState topic per agent and dashboard (`dashboard-pointer/pointer-feed.ts`) |
-| Every open dashboard follows the topic | `GET …/dashboards/:slug/live` (SSE) → `cursors/use-dashboard-pointer-stream.ts` |
+| Each eligible visible tab follows the topic | `GET …/dashboards/:slug/live` (SSE) → `cursors/use-dashboard-pointer-stream.ts` |
 | The roster of cursors, folded from the events | `cursors/cursor-roster.ts` (pure) |
 | The arrows, drawn where the page says each anchor is now | `cursors/dashboard-cursor-overlay.tsx` |
 
@@ -183,15 +187,22 @@ Rules that are easy to break:
   second and a "look here" at most once a second, whatever the page says, and after a refused
   report sends nothing but "left" for 5 s (or the `Retry-After`, up to a minute). A receiver keeps at most 3 cursors per
   person (tabs), and starts from nothing each time its stream opens.
-- **Alone, a tab sends slowly.** Until a tab has heard another tab on the dashboard (within 50 s),
+- **When presence is ahead of the stream, a tab sends slowly.** Until a tab has heard another tab on the dashboard (within 50 s),
   its moving pointer is posted every 5 s, not ten times a second. So that tabs can hear each
   other, one with no pointer on the dashboard repeats "no cursor" every 20 s, and each time a
   tab's stream opens it says where it is with `hello: true`, which every other tab answers with
   what it last said (at most once a second: a teammate's browser decides how often it says hello).
-- **The gate is one function**, `shouldShareCursors`: sign-in is on, the agent has a second
-  member, the tab is visible (and the dashboard is up). While it is false nothing is sent, no
-  stream is open and the page is not asked for the pointer. It is looser than it should be: it
-  becomes "presence shows someone else on this dashboard" when presence has merged.
+- **Sharing starts with another person.** A visible signed-in tab on a shared agent observes
+  the header's existing presence query. A different user must be on this same agent and dashboard.
+  Another tab of your own is insufficient. Solo browsing has no pointer capture, posts or cursor
+  stream. Stopping may send one final clear. After a silent disconnect the roster can lag by a
+  75 s expiry plus a 60 s poll. Movement never writes presence or invalidates the header.
+- **Access can change while listening.** Each stream follows the viewer's membership hints
+  before checking their current account and role. Revocation ends the stream. Other changes
+  on this agent and the 60 s fallback trigger one indexed check. The stream drops movement
+  during that check and closes on failure. A missed hint leaves a window until the next check.
+- **Repeated exits** coalesce within 250 ms. Page exit still clears immediately. Tabs share
+  the server allowance, so several moving at once can still receive a 429.
 - **Outside sign-in** there is nobody to show a cursor to: a report is accepted and dropped, and
   the stream answers 204. The desktop app has accounts only on a cloud workspace; two people's
   cursors there are checked by `e2e/live/cloud-electron/` (C7 to C9).

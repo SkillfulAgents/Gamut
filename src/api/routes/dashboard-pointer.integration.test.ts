@@ -50,7 +50,7 @@ beforeAll(async () => {
   registerDashboardPointerRoutes(agents)
   app = new Hono()
   app.route('/api/agents', agents)
-  // The first account is the instance admin; it is not used here.
+  // The first account is the instance admin and has no explicit membership.
   for (const name of ['admin', 'owner', 'user', 'viewer', 'outsider']) {
     const result = await (await authModule.getAuth()).api.signUpEmail({ body: { name, email: `${name}@example.test`, password: 'PointerTesting123!' } })
     people[name] = { id: result.user.id, token: result.token! }
@@ -97,6 +97,13 @@ function reading(response: Response) {
   const decoder = new TextDecoder()
   let text = ''
   return {
+    async ended() {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) return true
+        if (!decoder.decode(value).includes('event: ping')) return false
+      }
+    },
     async until(done: (text: string) => boolean): Promise<string> {
       while (!done(text)) {
         const { value, done: ended } = await reader.read()
@@ -204,7 +211,8 @@ describe('POST /:id/dashboards/:dashboardSlug/pointer', () => {
 
 describe('GET /:id/dashboards/:dashboardSlug/live', () => {
   it('delivers every "look here" when several people send one at the same moment', async () => {
-    const response = await live('viewer')
+    const leaving = new AbortController()
+    const response = await live('viewer', { signal: leaving.signal })
     const stream = reading(response)
     await stream.until((text) => text.includes('event: ready'))
     // Together, not one after another: the same spot from two people, and a second tab of one of them.
@@ -220,6 +228,83 @@ describe('GET /:id/dashboards/:dashboardSlug/live', () => {
       ['look', people.owner.id, 'tab-00000003'],
       ['look', people.user.id, 'tab-00000001'],
     ].sort())
+    leaving.abort()
+  })
+
+  it('fails closed if the current role cannot be checked', async () => {
+    const acl = await import('@shared/lib/services/agent-acl-role')
+    const check = vi.spyOn(acl, 'canStillReadAgent').mockRejectedValueOnce(new Error('check failed'))
+    try {
+      expect(await reading(await live('viewer')).ended()).toBe(true)
+    } finally {
+      check.mockRestore()
+    }
+  })
+
+  it('keeps admin access after a membership change and never rechecks per frame', async () => {
+    const acl = await import('@shared/lib/services/agent-acl-role')
+    const { notifyAgentMembersChanged } = await import('@shared/lib/services/agent-members-service')
+    const check = vi.spyOn(acl, 'canStillReadAgent')
+    const leaving = new AbortController()
+    try {
+      const stream = reading(await live('admin', { signal: leaving.signal }))
+      await stream.until(text => text.includes('event: ready'))
+      await notifyAgentMembersChanged(otherAgent, people.admin.id)
+      await backgroundSettled()
+      expect(check).toHaveBeenCalledTimes(1)
+      await notifyAgentMembersChanged(agentSlug, people.admin.id)
+      await backgroundSettled()
+      for (let i = 1; i <= 10; i++) {
+        await post('owner', position)
+        await stream.until(text => pointerEvents(text).length === i)
+      }
+      expect(check).toHaveBeenCalledTimes(2)
+    } finally {
+      leaving.abort()
+      check.mockRestore()
+    }
+  })
+
+  it('closes before ready when access changes during setup', async () => {
+    const acl = await import('@shared/lib/services/agent-acl-role')
+    const { publishCollaborationEvent } = await import('@shared/lib/services/collaboration-events')
+    const check = vi.spyOn(acl, 'canStillReadAgent').mockImplementationOnce(async () => {
+      publishCollaborationEvent([people.viewer.id], { type: 'agent_members_changed', agentSlug })
+      await backgroundSettled()
+      return true
+    }).mockResolvedValueOnce(false)
+    try {
+      expect(await reading(await live('viewer')).ended()).toBe(true)
+      expect(check).toHaveBeenCalledTimes(2)
+    } finally {
+      check.mockRestore()
+    }
+  })
+
+  it.each(['hint', 'missed hint'])('ends an open viewer stream on removal (%s)', async (change) => {
+    const { eq } = await import('drizzle-orm')
+    const { agentAcl } = await import('@shared/lib/db/schema')
+    const { notifyAgentMembersChanged } = await import('@shared/lib/services/agent-members-service')
+    const { ACCESS_RECHECK_MS } = await import('../lib/agent-access-gate')
+    const viewer = people.viewer.id
+    const leaving = new AbortController()
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const stream = reading(await live('viewer', { signal: leaving.signal }))
+    await stream.until(text => text.includes('event: ready'))
+    const [removed] = await db.db.delete(agentAcl).where(eq(agentAcl.userId, viewer)).returning()
+    try {
+      if (change === 'hint') await notifyAgentMembersChanged(agentSlug, viewer)
+      else await vi.advanceTimersByTimeAsync(ACCESS_RECHECK_MS)
+      const ended = stream.ended()
+      await backgroundSettled()
+      expect((await live('viewer')).status).toBe(403)
+      await post('owner', position)
+      expect(await ended).toBe(true)
+    } finally {
+      leaving.abort()
+      vi.useRealTimers()
+      await db.db.insert(agentAcl).values(removed).run()
+    }
   })
 
   it('streams to a Viewer what the others on the dashboard post, and stops following once the client is gone', async () => {
@@ -249,9 +334,9 @@ describe('GET /:id/dashboards/:dashboardSlug/live', () => {
       { kind: 'look', tabId: 'tab-00000002', anchor, sender: { id: people.owner.id, name: 'owner', avatarColor: expect.any(String) } },
     ])
 
-    expect(subscriptions).toHaveLength(1)
+    expect(subscriptions).toHaveLength(2)
     leaving.abort()
-    await vi.waitFor(() => expect(subscriptions[0].unsubscribe).toHaveBeenCalled())
+    await vi.waitFor(() => subscriptions.forEach(sub => expect(sub.unsubscribe).toHaveBeenCalled()))
     await backgroundSettled()
     // With nobody following, a report still succeeds: it has nowhere to go.
     expect((await post('user', position)).status).toBe(200)

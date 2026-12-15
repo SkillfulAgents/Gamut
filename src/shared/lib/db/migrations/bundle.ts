@@ -961,6 +961,54 @@ export const migrationBundle: readonly MigrationMeta[] = [
   },
   {
     "sql": [
+      "CREATE TABLE `session_waits` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`kind` text NOT NULL,\n\t`waiter_key` text NOT NULL,\n\t`on_key` text NOT NULL,\n\t`data` text NOT NULL,\n\t`created_at` integer NOT NULL\n);\n",
+      "\nCREATE INDEX `session_waits_on_idx` ON `session_waits` (`kind`,`on_key`);",
+      "\nCREATE UNIQUE INDEX `session_waits_edge_unique` ON `session_waits` (`waiter_key`,`kind`,`on_key`);"
+    ],
+    "bps": true,
+    "folderMillis": 1796938863684,
+    "hash": "b98b2248649a5b99f6557a80cc3682db29b8362482c59b490457a0da2b7d3641"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `remote_mcp_servers` ADD `oauth_token_auth_method` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_revocation_endpoint` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_revocation_auth_method` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_issuer` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_pending_flow_id` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1797214955834,
+    "hash": "cef34247c03f42e5c55c5ab208715d39f65b986c548866430fe51ac56c0df1cd"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `remote_mcp_servers` ADD `oauth_step_up_scope` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_requested_scope` text;",
+      "\nALTER TABLE `remote_mcp_servers` ADD `oauth_granted_scope` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1797271509600,
+    "hash": "f128fe33b3e489bdfd1a75909d0a51fc98389dd52c82168fee9dc4360fa687ec"
+  },
+  {
+    "sql": [
+      "CREATE INDEX `message_author_writer_latest_idx` ON `message_author` (`agent_slug`,`session_id`,`user_id`,`author_agent_slug`,\"created_at\" desc,\"id\" desc);"
+    ],
+    "bps": true,
+    "folderMillis": 1797303762570,
+    "hash": "850de8ac056f068be4022cec8f70a82f7b6d56376c114c9851576c512acdd788"
+  },
+  {
+    "sql": [
+      "ALTER TABLE `agents` ADD `resource_level` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1797368211595,
+    "hash": "e4fadad35c864c767bdc500e0ce3cda9955534684f46f91362f9dc68b27b2f93"
+  },
+  {
+    "sql": [
       "CREATE TABLE `dashboard_requests` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`agent_slug` text NOT NULL,\n\t`dashboard_slug` text NOT NULL,\n\t`kind` text NOT NULL,\n\t`requester_user_id` text,\n\t`body` text DEFAULT '' NOT NULL,\n\t`anchor` text,\n\t`status` text NOT NULL,\n\t`decided_by_user_id` text,\n\t`decided_at` integer,\n\t`decline_reason` text,\n\t`session_id` text,\n\t`changed` text,\n\t`created_at` integer NOT NULL,\n\t`closed_at` integer\n);\n",
       "\nCREATE INDEX `dashboard_requests_dashboard_idx` ON `dashboard_requests` (`agent_slug`,`dashboard_slug`,`closed_at`);",
       "\nCREATE UNIQUE INDEX `dashboard_requests_session_idx` ON `dashboard_requests` (`agent_slug`,`session_id`);",
@@ -969,7 +1017,7 @@ export const migrationBundle: readonly MigrationMeta[] = [
       "\nALTER TABLE `notifications` ADD `dashboard_request_id` text;"
     ],
     "bps": true,
-    "folderMillis": 1796933663689,
+    "folderMillis": 1797371040826,
     "hash": "c51066966c80fc80b28658261a67ec6ad3ee1c75904886c9e365718ee4813bb1"
   }
 ]

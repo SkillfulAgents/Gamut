@@ -61,6 +61,7 @@ export interface Env {
   CONTAINER_SNAPSHOT?: string
   /** The instance type of each agent's container; unset: the one cloudflare-agent.ts names. */
   AGENT_INSTANCE_TYPE?: string
+  AGENT_RESOURCE_CATALOG?: string
   /** How long, in ms, a start may spend copying an agent's files to its disk (at most 3000); unset: 2000 (cloudflare-agent.ts coldFiles). */
   RESTORE_BUDGET_MS?: string
   /** The settings a new org starts from, as JSON: its deployment's choice (seed-settings.ts). */
@@ -80,6 +81,8 @@ declareServerCapabilities({
   canReadHostFoldersByPath: false,
   canFindHostApps: false,
   canRunHostGit: false,
+  // A Worker cannot start the process the models run in.
+  canRunVoiceModels: false,
 })
 
 const SERVICE_WORKER = '/sw.js'
@@ -91,6 +94,9 @@ const ARTIFACT_STREAM_PATH = /^\/api\/agents\/[^/]+\/artifacts\/[^/]+(\/|$)/
 const MEETING_FRAMES_PATH = /^\/api\/meeting-participant\/([^/]+)\/frames\/?$/
 /** What the deploy step calls right after an upload (wrangler.jsonc). */
 const DEPLOY_PATH = '/_deploy/prepare'
+/** The dashboards' Anthropic SDK, which the API answers elsewhere (src/api/index.ts), and the static file it is here (build-worker.mjs). */
+const ANTHROPIC_SDK_PATH = '/api/llm/anthropic-sdk.js'
+const ANTHROPIC_SDK_FILE = '/llm/anthropic-sdk.js'
 let deployPrepared = false
 
 export default {
@@ -108,6 +114,7 @@ export default {
       }
       return Response.json({ version: env.VERSION?.id ?? null })
     }
+    if (pathname === ANTHROPIC_SDK_PATH) return serveAnthropicSdk(request, env.ASSETS)
     if (!servedByApi(pathname)) return serveAppShell(request, env.ASSETS)
     try {
       // Before this isolate boots: the task manager object serves the request whole.
@@ -246,4 +253,17 @@ export async function serveAppShell(request: Request, assets: Fetcher): Promise<
     for (const [name, value] of Object.entries(CONSENT_PAGE_HEADERS)) headers.set(name, value)
   }
   return new Response(body, { status: response.status, headers })
+}
+
+/**
+ * The dashboards' Anthropic SDK from the static files, with the headers the API answers it with. The
+ * script leaves the 0.4 MB SDK out (build/shims/llm-sdk-bundle.ts), and a dashboard loads it with no
+ * sign-in, so it is answered before boot.
+ */
+export async function serveAnthropicSdk(request: Request, assets: Fetcher): Promise<Response> {
+  const file = await assets.fetch(new Request(new URL(ANTHROPIC_SDK_FILE, request.url)))
+  if (!file.ok) return file
+  return new Response(file.body, {
+    headers: { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'public, max-age=86400' },
+  })
 }

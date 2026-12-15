@@ -1,6 +1,6 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, ne, sql } from 'drizzle-orm'
 import { db } from '../../db'
-import { chatIntegrations, integrationDeliveries } from '../../db/schema'
+import { chatIntegrations } from '../../db/schema'
 import { requireIntegrationReconnect } from '../../agent-integrations/lifecycle'
 import { githubConfigSchema, parseGitHubConfig, type GitHubConfig } from './config-schema'
 
@@ -24,6 +24,17 @@ export async function updateGitHubConfig(id: string, update: (config: GitHubConf
   throw new Error('GitHub configuration changed or this app already belongs to another integration. Try again with a separate app for each agent.')
 }
 
+/** Writes only while the config is still the one read, and never over a user pause. */
+export async function updateUnpausedGitHubConfig(id: string, expectedConfig: string, config: GitHubConfig): Promise<boolean> {
+  return !!await db.update(chatIntegrations).set({ config: JSON.stringify(githubConfigSchema.parse(config)), updatedAt: new Date() })
+    .where(and(eq(chatIntegrations.id, id), eq(chatIntegrations.config, expectedConfig), ne(chatIntegrations.status, 'paused'))).returning({ id: chatIntegrations.id }).get()
+}
+
+/** Deletes the row only while its config is still the one read. */
+export async function deleteUnchangedGitHubIntegration(id: string, config: string): Promise<boolean> {
+  return !!await db.delete(chatIntegrations).where(and(eq(chatIntegrations.id, id), eq(chatIntegrations.config, config))).returning({ id: chatIntegrations.id }).get()
+}
+
 export async function revokeGitHubAuthorization(id: string, version: string | undefined): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const { row, config } = await readGitHubIntegration(id)
@@ -32,11 +43,4 @@ export async function revokeGitHubAuthorization(id: string, version: string | un
     if (await requireIntegrationReconnect({ integrationId: id, expectedConfig: row.config,
       config: githubConfigSchema.parse({ ...config, authorizationError: message, mcp: undefined }), message })) return
   }
-}
-
-/** The first input may be accepted before the manager creates its session mapping. */
-export async function hasPendingGitHubInput(integrationId: string, taskId: string): Promise<boolean> {
-  return !!await db.select({ id: integrationDeliveries.id }).from(integrationDeliveries)
-    .where(and(eq(integrationDeliveries.integrationId, integrationId), eq(integrationDeliveries.externalId, taskId),
-      inArray(integrationDeliveries.state, ['pending', 'preparing', 'sending']))).limit(1).get()
 }

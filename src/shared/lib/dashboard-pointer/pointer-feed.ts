@@ -7,6 +7,7 @@
  * reach every member of the agent and mean "refetch"; a position is the data
  * itself and only matters to people who have this dashboard open.
  */
+import type { DashboardRef } from '../dashboard-requests/service'
 import { appState, defineTopic, type Channel, type Subscription } from '../app-state'
 import { defineFixedWindow, type FixedWindowHit } from '../app-state/fixed-window'
 import {
@@ -16,12 +17,6 @@ import {
   type DashboardPointerEvent,
 } from './pointer-schema'
 
-/** One dashboard of one agent: what a cursor is on. `agentSlug` is the agent's canonical id. */
-export interface DashboardPointerRef {
-  agentSlug: string
-  dashboardSlug: string
-}
-
 const dashboardPointerEvents = defineTopic({
   name: 'events:dashboard:pointer',
   schema: dashboardPointerEventSchema,
@@ -29,7 +24,7 @@ const dashboardPointerEvents = defineTopic({
 
 /**
  * Reports one person may post to one agent's dashboards. The browser already
- * sends at most ten a second; this bounds a client that does not, since every
+ * paces movement at ten a second; this bounds a client that does not, since every
  * report is sent on to everyone who has the dashboard open. Per agent, not per
  * dashboard: a person has one pointer, and a slug is the caller's word, so a
  * window per slug would be a new allowance for every name made up.
@@ -41,12 +36,12 @@ const dashboardPointerReports = defineFixedWindow({
 })
 
 /** Where one dashboard's cursor events are published, for tests and diagnostics. */
-export function dashboardPointerChannel(ref: DashboardPointerRef): Channel<DashboardPointerEvent> {
+export function dashboardPointerChannel(ref: DashboardRef): Channel<DashboardPointerEvent> {
   return dashboardPointerEvents.channel(ref.agentSlug, ref.dashboardSlug)
 }
 
 /** Sends one event to everyone following this dashboard. Rejects an event the schema refuses. */
-export async function publishDashboardPointer(ref: DashboardPointerRef, event: DashboardPointerEvent): Promise<void> {
+export async function publishDashboardPointer(ref: DashboardRef, event: DashboardPointerEvent): Promise<void> {
   await appState().publish(dashboardPointerChannel(ref), event)
 }
 
@@ -55,7 +50,7 @@ export async function publishDashboardPointer(ref: DashboardPointerRef, event: D
  * subscription is ended. Nothing published before this resolves is replayed.
  */
 export function subscribeToDashboardPointer(
-  ref: DashboardPointerRef,
+  ref: DashboardRef,
   listener: (event: DashboardPointerEvent) => void,
   options: { signal?: AbortSignal } = {},
 ): Promise<Subscription> {

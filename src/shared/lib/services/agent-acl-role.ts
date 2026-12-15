@@ -1,6 +1,6 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, isNull, or } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
-import { agentAcl } from '@shared/lib/db/schema'
+import { agentAcl, agents, user } from '@shared/lib/db/schema'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { hasMinRole, type AgentRole } from '@shared/lib/types/agent'
 
@@ -28,4 +28,15 @@ export async function userHasMinRoleOnAgent(
   if (user.isAdmin) return true
   const role = await getUserAgentRole(user.id, agentSlug)
   return !!role && hasMinRole(role, minRole)
+}
+
+/** A live stream outlasts its request. Check the current account and agent, including admin demotion. */
+export async function canStillReadAgent(userId: string, agentSlug: string): Promise<boolean> {
+  const row = await db.select({ accountRole: user.role, role: agentAcl.role })
+    .from(agents)
+    .innerJoin(user, eq(user.id, userId))
+    .leftJoin(agentAcl, and(eq(agentAcl.agentSlug, agents.slug), eq(agentAcl.userId, user.id)))
+    .where(and(eq(agents.slug, agentSlug), eq(user.status, 'active'), or(isNull(user.banned), eq(user.banned, false))))
+    .get()
+  return row?.accountRole === 'admin' || (!!row?.role && hasMinRole(row.role, 'viewer'))
 }

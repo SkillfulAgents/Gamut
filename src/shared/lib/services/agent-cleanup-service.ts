@@ -23,6 +23,8 @@ import { unlinkAgentStatements } from '@shared/lib/services/todo-service'
 import { invalidateRuleCache } from '@shared/lib/proxy/rules/store'
 import { auditRuleChange, rulesAboutToBeRemoved } from '@shared/lib/proxy/rules/audit-events'
 import { agents } from '@shared/lib/agent-actor'
+import { closeWaitsOf } from '@shared/lib/services/x-agent/wait-notices'
+import { deleteAgentWaitsStatement } from '@shared/lib/session-waits'
 
 export async function cleanupAgentData(agentSlug: string): Promise<void> {
   await cleanupWebhookTriggers(agentSlug)
@@ -52,7 +54,13 @@ export async function cleanupAgentData(agentSlug: string): Promise<void> {
     db.delete(dashboardWorkSeen).where(eq(dashboardWorkSeen.agentSlug, agentSlug)),
     // Todo board items outlive the agent: they let go of it instead.
     ...unlinkAgentStatements(agentSlug),
+    // The waits its sessions held; a later agent reusing the slug must not inherit them.
+    deleteAgentWaitsStatement(agentSlug),
   ])
+  // A session of another agent waiting on one of its sessions hears that it was deleted.
+  await closeWaitsOf(agentSlug).catch((error) => {
+    console.error('Failed to tell the sessions waiting on a deleted agent:', error)
+  })
   // A later agent that gets the same slug must not inherit its "always" grants.
   await (await agents.require(agentSlug)).inputs.computerUse.revokeAll()
   // ACL rows are gone too, so an agent-scoped hint could be filtered out.

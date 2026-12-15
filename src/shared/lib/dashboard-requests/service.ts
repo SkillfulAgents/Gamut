@@ -11,7 +11,7 @@
  * reading its list, which catches a turn whose end the host never saw (a
  * restart) or that ended before the row was written (a comment's quick turn).
  */
-import { and, desc, eq, gt, isNotNull, isNull, lt, ne, notInArray, or, sql, type SQL } from 'drizzle-orm'
+import { and, desc, eq, gt, isNotNull, isNull, lt, ne, not, or, sql, type SQL } from 'drizzle-orm'
 import type { z } from 'zod'
 import { db } from '@shared/lib/db'
 import { changesOf, insertWhere } from '@shared/lib/db/batch'
@@ -230,7 +230,7 @@ export async function closeDashboardWork(
     : and(
         eq(dashboardRequests.dashboardSlug, which.dashboardSlug),
         isNotNull(dashboardRequests.sessionId),
-        which.stillActive.length > 0 ? notInArray(dashboardRequests.sessionId, [...which.stillActive]) : undefined,
+        which.stillActive.length > 0 ? not(inList(dashboardRequests.sessionId, which.stillActive)) : undefined,
       )
   const closed = await db.update(dashboardRequests)
     .set({ status: 'done', closedAt: new Date(now) })
@@ -377,4 +377,3 @@ export async function deleteDashboardRequestsBySessionIds(agentSlug: string, ses
     .returning({ dashboardSlug: dashboardRequests.dashboardSlug })
   for (const dashboardSlug of new Set(removed.map((row) => row.dashboardSlug))) publishDashboardRequestsChanged({ agentSlug, dashboardSlug })
 }
-

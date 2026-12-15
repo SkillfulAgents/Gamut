@@ -237,6 +237,8 @@ describe('generateSystemPrompt rendering', () => {
     expect(out.includes('## Built-in Exa search')).toBe(webhook)
     expect(out.includes('/opt/gamut/docs/exa.md')).toBe(webhook)
     expect(out.includes('Prefer the normal web-search tool')).toBe(webhook)
+    // Decisions go through the app, so they do not need platform services.
+    expect(out).toContain('/opt/gamut/docs/decisions.md')
     expect(out).not.toContain('v1/deepgram')
     expect(out).not.toContain('v1/openai')
     expect(out).not.toContain('v1/exa')
@@ -330,6 +332,18 @@ describe('generateSystemPrompt rendering', () => {
     expect(guide).toContain('25 MB')
   })
 
+  it('teaches the app decide route contract in the guide', () => {
+    const guide = readFileSync(join(__dirname, '..', 'docs', 'decisions.md'), 'utf8')
+    expect(guide).toContain('/opt/gamut/bin/decide.py')
+    expect(guide).toContain('from gamut_host import HostError, decide')
+    for (const type of ['`yesno`', '`choice`', '`score`']) expect(guide).toContain(type)
+    expect(guide).toContain('{"type": "refused"}')
+    // Limits mirror src/api/routes/x-agent-decide.ts.
+    expect(guide).toContain('20,000')
+    expect(guide).toContain('1 to 5 questions')
+    expect(guide).not.toContain('PLATFORM_AUTH_TOKEN')
+  })
+
   it('teaches Exa script usage and bounded search fallback in the guide', () => {
     const guide = readFileSync(join(__dirname, '..', 'docs', 'exa.md'), 'utf8')
     expect(guide).toContain('$PLATFORM_BASE_URL/v1/exa')
@@ -362,6 +376,7 @@ describe('generateSystemPrompt rendering', () => {
       'audio.md',
       'exa.md',
       'in-app-links.md',
+      'decisions.md',
     ]
 
     for (const guide of guides) {
@@ -409,11 +424,14 @@ describe('generateSystemPrompt rendering', () => {
   })
 
   // Same failure as a missing guide, one step worse: the agent runs the command
-  // and gets "No such file". The prompt, the guide, and bin/ must name the same
+  // and gets "No such file". The prompt, the guides, and bin/ must name the same
   // scripts, in every gate combination.
   it('never names an /opt/gamut/bin script the image does not ship', () => {
     const referenced = new Set<string>()
-    const sources = [readFileSync(join(__dirname, '..', 'docs', 'session-history.md'), 'utf8')]
+    const docsDir = join(__dirname, '..', 'docs')
+    const sources = readdirSync(docsDir)
+      .filter((name) => name.endsWith('.md'))
+      .map((name) => readFileSync(join(docsDir, name), 'utf8'))
     for (const subagents of ['allow', 'block'] as const) {
       process.env.PLATFORM_AUTH_ACTIVE = 'true'
       process.env.WEBHOOK_RELAY_AVAILABLE = 'true'

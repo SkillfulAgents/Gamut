@@ -26,6 +26,7 @@ import { findDeliveredFile, readTranscriptView } from '@shared/lib/services/x-ag
 import { createSessionDelivery, notAcceptedError, type SessionDelivery } from './delivery'
 import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
 import { createAgentState, releaseAgentState, releaseSessionState, settleStoppedSession, type AgentState, type AgentStateHooks } from './agent-state'
+import { agents } from './agent-catalog'
 import { exportSessionMetadata, ingestSessionMetadataFile } from '@shared/lib/services/session-metadata-file'
 import { transcriptPath, type SessionStore } from './session-store'
 import { readSessionContext } from './session-context'
@@ -162,7 +163,7 @@ export abstract class BaseAgentActor implements AgentActor {
           cancelWake: () => this.cancelIdleWake(),
         },
         watch: createContainerWatchHooks(slug, () => this.state),
-        runtime: (agent) => containers.createRuntime(slug, { ...agent, sessionOwner: this }),
+        runtime: (agent) => containers.createRuntime(slug, { ...agent, sessionOwner: this, resourceLevel: () => agents.resourceLevel(slug) }),
       })
     survivingStates?.set(slug, this.state)
     this.firstRead = survived ? Promise.resolve() : this.state.containerWatch.readNow()
@@ -477,7 +478,7 @@ function createSessionOps(
       state.runtime().noteSessionActivity()
       live.markIdle(sessionId)
     },
-    stopTask: async (sessionId, taskId) => (await client()).stopTask(sessionId, taskId),
+    stopTask: (sessionId, taskId) => delivery.stopTask(sessionId, taskId),
     contextBreakdown: (sessionId, refresh) => readSessionContext(store, sessionId, refresh, async () => {
       if (state.runtime().getCachedInfo().status !== 'running') return { breakdown: null }
       return (await client()).getContextBreakdown(sessionId)

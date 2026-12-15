@@ -1,7 +1,8 @@
 # Tavily web search
 
-Choose **Settings → Web Search → Tavily** and start a new agent session. Gamut
-uses Tavily for web search and for reading full pages, with every model.
+Choose **Settings → Web Search → Tavily** to search with Tavily on any model.
+Tavily also reads pages by default. To have the agent read URLs directly, set
+**Read pages with** to **Native WebFetch**. The choice takes effect on the next chat turn.
 
 Without a key, the host uses Tavily's free
 [keyless access](https://docs.tavily.com/documentation/keyless), which Tavily
@@ -18,8 +19,9 @@ Native otherwise.
 
 ## What is sent
 
-Search queries, their filters and the addresses of the pages agents read go to
-`https://api.tavily.com` with the standard Gamut User-Agent. Tavily's
+Gamut sends search queries and their filters to `https://api.tavily.com` with
+the standard Gamut User-Agent. When Tavily is the page reader, it also receives
+the URLs agents ask it to read. Tavily's
 [privacy policy](https://www.tavily.com/privacy) covers what it keeps. It says
 that parts of query data may be used to improve its responses, and that a query
 may be passed to another search index when its own has no answer.
@@ -38,7 +40,7 @@ Tavily returns at most 20 results.
 The publication date is Tavily's estimate of when a page was published or last
 updated. Results without one are kept.
 
-## Page reading
+## Page reading with Tavily
 
 Pages come back as markdown. Tavily returns some pages as their HTML source,
 whichever options are asked for. The host turns those into plain text

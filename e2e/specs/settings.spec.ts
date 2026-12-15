@@ -18,7 +18,7 @@ interface GlobalSettingsSnapshot {
   customEnvVars: Record<string, string>
   shareAnalytics: boolean
   voice?: {
-    sttProvider?: VoiceProvider
+    routing?: { stt: VoiceProvider | null; tts: VoiceProvider | null; conversation: VoiceProvider | 'chained' | null }
   }
 }
 
@@ -197,8 +197,7 @@ test.describe('Settings Page', () => {
 
     await expect(page.locator('#container-runner')).toBeVisible()
     await expect(page.locator('#agent-image')).toBeVisible()
-    await expect(page.locator('#cpu-limit')).toBeVisible()
-    await expect(page.locator('#memory-limit')).toBeVisible()
+    await expect(page.locator('#default-resources')).toBeVisible()
     await expect(page.locator('#auto-sleep-timeout')).toBeVisible()
     await expect(page.locator('#data-location')).toBeVisible()
   })
@@ -324,14 +323,32 @@ test.describe('Settings persistence', () => {
     }
   })
 
-  test('Voice tab: STT provider selection persists', async ({ page, request }) => {
-    await saveSettings(request, { voice: { sttProvider: 'openai' } })
+  const OPENAI_VOICE = { stt: 'openai', tts: 'openai', conversation: 'openai' } as const
+
+  test('Voice tab: the three provider selections persist independently', async ({ page, request }) => {
+    await saveSettings(request, { voice: { routing: OPENAI_VOICE }, apiKeys: { openaiApiKey: 'sk-e2e-voice' } })
+    // The connection save tries a key with the vendor on the host, which the
+    // browser cannot mock: stand in for an accepted save by storing the key as
+    // it would (voice-connections.test.ts covers the save itself).
+    await page.route('**/api/voice/connections/deepgram', async (route) => {
+      if (route.request().method() !== 'PUT') return route.continue()
+      await saveSettings(request, { apiKeys: { deepgramApiKey: 'deepgram-e2e-voice' } })
+      await route.fulfill({ json: { id: 'deepgram', name: 'Deepgram', roles: { stt: { ready: true }, tts: { ready: true } }, credential: { source: 'settings', envVar: 'DEEPGRAM_API_KEY' } } })
+    })
     await appPage.reload()
+    const deepgram = page.locator('[data-testid="voice-connection-deepgram"]')
 
     try {
       await openSettings(page)
       await goToTab(page, 'voice')
 
+      await expect(page.locator('#stt-provider')).toContainText('OpenAI')
+      // Connect the second provider before selecting it, in its own section. Saving a key keeps all three choices.
+      await expect(deepgram).toContainText('No API key')
+      await page.locator('[data-testid="voice-connection-deepgram"] > button').click()
+      await page.locator('#deepgram-api-key').fill('deepgram-e2e-voice')
+      await deepgram.getByRole('button', { name: 'Save' }).click()
+      await expect(deepgram).toContainText('API key saved')
       await expect(page.locator('#stt-provider')).toContainText('OpenAI')
 
       const savePromise = waitForSettingsSave(page)
@@ -339,18 +356,31 @@ test.describe('Settings persistence', () => {
       await savePromise
 
       await expect(page.locator('#stt-provider')).toContainText('Deepgram')
-      await expect(page.locator('#deepgram-api-key')).toBeVisible()
+      // Its section names the role it now serves.
+      await expect(deepgram).toContainText('Speech-to-text')
+      await expect(page.locator('#tts-provider')).toContainText('OpenAI')
+      await expect(page.locator('#conversation-provider')).toContainText('OpenAI')
+      const modeSave = waitForSettingsSave(page)
+      await pickSelectOption(page, 'conversation-provider', 'Chained')
+      await modeSave
 
       await closeSettings(page)
       await openSettings(page)
       await goToTab(page, 'voice')
       await expect(page.locator('#stt-provider')).toContainText('Deepgram')
-      await expect(page.locator('#deepgram-api-key')).toBeVisible()
+      await expect(deepgram).toContainText('API key saved')
 
       const persisted = await settings(request)
-      expect(persisted.voice?.sttProvider).toBe('deepgram')
+      expect(persisted.voice?.routing).toEqual({ stt: 'deepgram', tts: 'openai', conversation: 'chained' })
+      await expect(page.locator('#conversation-provider')).toContainText('Chained')
+      await expect(page.locator('#tts-provider')).toContainText('OpenAI')
+      const ttsSave = waitForSettingsSave(page)
+      await pickSelectOption(page, 'tts-provider', 'Off')
+      await ttsSave
+      expect((await settings(request)).voice?.routing).toEqual({ stt: 'deepgram', tts: null, conversation: 'chained' })
+      await expect(page.getByText('Choose both speech providers to use this mode.')).toBeVisible()
     } finally {
-      await saveSettings(request, { voice: { sttProvider: 'openai' } })
+      await saveSettings(request, { voice: { routing: OPENAI_VOICE }, apiKeys: { openaiApiKey: '', deepgramApiKey: '' } })
     }
   })
 
@@ -568,20 +598,19 @@ test.describe('Settings validation errors', () => {
     await appPage.waitForAgentsLoaded()
   })
 
-  test('Runtime tab: memory dropdown does not offer values below 512m', async ({ page }) => {
+  test('Runtime tab: default resources offers the sizes of the runtime', async ({ page }) => {
     await openSettings(page)
     await goToTab(page, 'runtime')
 
-    const memoryTrigger = page.locator('#memory-limit')
+    const resourcesTrigger = page.locator('#default-resources')
     await skipIfAgentsRunning(page)
 
-    await memoryTrigger.click()
+    await resourcesTrigger.click()
 
-    // The smallest option must be 512 MB — no sub-minimum values like 128 MB / 256 MB.
-    const options = page.getByRole('option')
-    await expect(options.first()).toHaveText('512 MB')
-    await expect(page.getByRole('option', { name: '128 MB' })).toHaveCount(0)
-    await expect(page.getByRole('option', { name: '256 MB' })).toHaveCount(0)
+    // Docker's sizes, from the host app: the smallest is 2 GB, and no memory value is offered on its own.
+    await expect(page.getByRole('option', { name: '1 CPU · 2 GB' })).toBeVisible()
+    await expect(page.getByRole('option', { name: '8 CPUs · 16 GB' })).toBeVisible()
+    await expect(page.getByRole('option', { name: '512 MB', exact: true })).toHaveCount(0)
   })
 
   test('Runtime tab: shows error for empty agent image', async ({ page }) => {
@@ -605,18 +634,18 @@ test.describe('Settings validation errors', () => {
     await openSettings(page)
     await goToTab(page, 'runtime')
 
-    const cpuTrigger = page.locator('#cpu-limit')
+    const resourcesTrigger = page.locator('#default-resources')
     await skipIfAgentsRunning(page)
 
     // Initially no save button (no changes)
     await expect(page.getByRole('button', { name: 'Apply' })).not.toBeVisible()
 
-    // Capture the current selection text ("1 core", "2 cores", etc.) and pick
-    // a different option from the dropdown.
-    const originalText = (await cpuTrigger.textContent())?.trim() ?? ''
-    const targetOption = originalText.startsWith('4') ? '2 cores' : '4 cores'
+    // Capture the current selection text ("2 CPUs · 4 GB", etc.) and pick
+    // a different size from the dropdown.
+    const originalText = (await resourcesTrigger.textContent())?.trim() ?? ''
+    const targetOption = originalText === '4 CPUs · 8 GB' ? '2 CPUs · 4 GB' : '4 CPUs · 8 GB'
 
-    await cpuTrigger.click()
+    await resourcesTrigger.click()
     await page.getByRole('option', { name: targetOption }).click()
 
     // Save and Reset buttons should now appear
@@ -625,7 +654,7 @@ test.describe('Settings validation errors', () => {
 
     // Click Reset — buttons should disappear, value restored
     await page.getByRole('button', { name: 'Reset' }).click()
-    await expect(cpuTrigger).toHaveText(originalText)
+    await expect(resourcesTrigger).toHaveText(originalText)
     await expect(page.getByRole('button', { name: 'Apply' })).not.toBeVisible()
   })
 
@@ -633,13 +662,13 @@ test.describe('Settings validation errors', () => {
     await openSettings(page)
     await goToTab(page, 'runtime')
 
-    const cpuTrigger = page.locator('#cpu-limit')
+    const resourcesTrigger = page.locator('#default-resources')
     await skipIfAgentsRunning(page)
 
-    // Make a change so Save button appears — pick an option different from the current one
-    const originalText = (await cpuTrigger.textContent())?.trim() ?? ''
-    const targetOption = originalText.startsWith('4') ? '2 cores' : '4 cores'
-    await cpuTrigger.click()
+    // Make a change so Save button appears — pick a size different from the current one
+    const originalText = (await resourcesTrigger.textContent())?.trim() ?? ''
+    const targetOption = originalText === '4 CPUs · 8 GB' ? '2 CPUs · 4 GB' : '4 CPUs · 8 GB'
+    await resourcesTrigger.click()
     await page.getByRole('option', { name: targetOption }).click()
     await expect(page.getByRole('button', { name: 'Apply' })).toBeVisible()
 
@@ -736,13 +765,18 @@ test.describe('Settings deep-link reset', () => {
       })
       agent = await createRes.json() as { slug: string; displaySlug: string }
 
+      // Voice unconfigured, whatever a test running beside this one sets up on
+      // the shared server (the Voice tab tests save keys and providers).
+      await page.route('**/api/voice/configured', (route) => route.fulfill({
+        json: { capabilities: { stt: false, tts: false, conversation: null }, configured: false, voices: [], liveVoices: [] },
+      }))
       const appPage = new AppPage(page)
       await appPage.goto()
       await appPage.waitForAgentsLoaded()
       await page.locator(`[data-testid="agent-item-${agent.slug}"]`).click()
       await expect(page.locator('[data-testid="home-message-input"]')).toBeVisible()
 
-      // Voice provider is unconfigured in mock mode → clicking the mic deep-links to the Voice section.
+      // Voice provider is unconfigured → clicking the mic deep-links to the Voice section.
       await page.locator('[data-testid="voice-input-button"]').click()
       await expect(page.locator('[data-testid="global-settings-page"]')).toBeVisible()
       await expect(page.locator('[data-testid="settings-nav-voice"]')).toHaveAttribute('data-active', 'true')

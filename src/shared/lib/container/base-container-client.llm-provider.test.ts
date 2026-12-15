@@ -254,3 +254,21 @@ it.each([
   const { webSearchProvider, webFetchProvider } = requests[0]
   expect({ webSearchProvider, webFetchProvider }).toEqual(expected)
 })
+
+it('keeps vendor search with native fetch and refreshes the tools on the next normal turn', async () => {
+  state.settings = { ...state.settings, webProvider: 'exa', webFetchMode: 'native' }
+  const client = new Client({ agentId: 'agent' })
+  await client.createSession({ initialMessage: 'hello' })
+  expect(requests[0].webSearchProvider).toBe('exa')
+  expect(requests[0]).not.toHaveProperty('webFetchProvider')
+
+  state.settings.webFetchMode = 'provider'
+  await client.sendMessage('created-session', 'queue this', undefined, { preserveRuntime: true })
+  expect(requests[1]).not.toHaveProperty('webProviders')
+  await client.sendMessage('created-session', 'continue')
+  expect(requests[2].webProviders).toEqual({ webSearchProvider: 'exa', webFetchProvider: 'exa' })
+
+  state.settings.webFetchMode = 'native'
+  await client.sendMessage('created-session', 'continue with native fetch')
+  expect(requests[3].webProviders).toEqual({ webSearchProvider: 'exa' })
+})

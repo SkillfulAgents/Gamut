@@ -19,17 +19,20 @@ import {
 } from '@shared/lib/dashboard-pointer/pointer-schema'
 import { shouldShareCursors, useDashboardCursors, type DashboardCursors } from './use-dashboard-cursors'
 import { POINTER_TAB_ID } from './use-dashboard-pointer-sender'
-import { _resetHideTeammateCursorsForTest, TEAMMATE_CURSORS_HIDDEN_KEY } from './use-hide-teammate-cursors'
 
 const mocks = vi.hoisted(() => ({
   isAuthMode: true,
   memberCount: 2,
+  self: 'me',
+  presence: vi.fn(),
+
   apiFetch: vi.fn((_path: string, _init?: RequestInit) => Promise.resolve(new Response('{}'))),
   track: vi.fn(),
 }))
 vi.mock('@renderer/context/user-context', () => ({
-  useUser: () => ({ isAuthMode: mocks.isAuthMode, agentMemberCount: () => mocks.memberCount }),
+  useUser: () => ({ user: { id: mocks.self }, isAuthMode: mocks.isAuthMode, agentMemberCount: () => mocks.memberCount }),
 }))
+vi.mock('@renderer/hooks/use-presence', () => ({ useAgentPresence: mocks.presence }))
 vi.mock('@renderer/context/analytics-context', () => ({ useAnalyticsTracking: () => ({ track: mocks.track }) }))
 vi.mock('@renderer/lib/env', () => ({ getApiBaseUrl: () => 'http://api.test' }))
 vi.mock('@renderer/lib/api', () => ({ apiFetch: mocks.apiFetch }))
@@ -124,7 +127,11 @@ async function withTeammate() {
   mocks.apiFetch.mockClear()
 }
 
+const peer = { id: 'sam', place: { kind: 'dashboard', dashboardSlug: 'sales' } }
+
 beforeEach(() => {
+  mocks.self = 'me'
+  mocks.presence.mockReturnValue({ data: [peer] })
   vi.useFakeTimers({ now: START })
   FakeEventSource.opened = []
   vi.stubGlobal('EventSource', FakeEventSource)
@@ -132,7 +139,6 @@ beforeEach(() => {
   mocks.memberCount = 2
   mocks.apiFetch.mockClear()
   mocks.track.mockClear()
-  _resetHideTeammateCursorsForTest()
   window.localStorage.clear()
   frame = document.createElement('iframe')
   frame.src = `http://localhost:3000${BASE}`
@@ -150,15 +156,52 @@ afterEach(() => {
 })
 
 describe('shouldShareCursors', () => {
-  it('is on only with accounts, a second member and a visible tab', () => {
-    expect(shouldShareCursors({ isAuthMode: true, agentMemberCount: 2, tabVisible: true })).toBe(true)
-    expect(shouldShareCursors({ isAuthMode: false, agentMemberCount: 2, tabVisible: true })).toBe(false)
-    expect(shouldShareCursors({ isAuthMode: true, agentMemberCount: 1, tabVisible: true })).toBe(false)
-    expect(shouldShareCursors({ isAuthMode: true, agentMemberCount: 2, tabVisible: false })).toBe(false)
+  it('requires a teammate on the same dashboard, accounts, a shared agent and a visible tab', () => {
+    expect(shouldShareCursors({ hasTeammate: false, isAuthMode: true, agentMemberCount: 2, tabVisible: true })).toBe(false)
+    expect(shouldShareCursors({ hasTeammate: true, isAuthMode: true, agentMemberCount: 2, tabVisible: true })).toBe(true)
+    expect(shouldShareCursors({ hasTeammate: true, isAuthMode: false, agentMemberCount: 2, tabVisible: true })).toBe(false)
+    expect(shouldShareCursors({ hasTeammate: true, isAuthMode: true, agentMemberCount: 1, tabVisible: true })).toBe(false)
+    expect(shouldShareCursors({ hasTeammate: true, isAuthMode: true, agentMemberCount: 2, tabVisible: false })).toBe(false)
   })
 })
 
 describe('useDashboardCursors', () => {
+  it('observes the header cache and shares only while another person is on this dashboard', async () => {
+    mocks.presence.mockReturnValue({ data: [
+      { ...peer, id: 'me' },
+      { ...peer, place: { kind: 'session', sessionId: 'sales' } },
+      { ...peer, place: { kind: 'dashboard', dashboardSlug: 'expenses' } },
+    ] })
+    const { result, rerender } = renderCursors()
+    const refresh = () => rerender({ frameLoads: 1, frameReady: true, active: true })
+    pagePointer('#card')
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000) })
+    expect(FakeEventSource.opened).toHaveLength(0)
+    expect(reports()).toEqual([])
+    expect(mocks.presence).toHaveBeenCalledWith('agent one', false)
+
+    mocks.self = ''
+    mocks.presence.mockReturnValue({ data: [peer] })
+    refresh()
+    expect(result.current.sharesPointer).toBe(false)
+    mocks.self = 'me'
+    refresh()
+    refresh()
+    expect(FakeEventSource.opened).toHaveLength(1)
+    pagePointer('#card')
+    await settle()
+    expect(reports()).toHaveLength(1)
+
+    mocks.presence.mockReturnValue({ data: [] })
+    refresh()
+    expect(FakeEventSource.opened[0].closed).toBe(true)
+    expect(result.current.teammateCursors).toBeUndefined()
+    const sent = reports().length
+    pagePointer('#card')
+    await act(async () => { await vi.advanceTimersByTimeAsync(61_000) })
+    expect(reports()).toHaveLength(sent)
+  })
+
   it('opens no stream, asks the page for no pointer and sends nothing for an agent nobody else can open', () => {
     mocks.memberCount = 1
     const { result } = renderCursors()
@@ -271,6 +314,7 @@ describe('useDashboardCursors', () => {
     pagePointer('#card')
     await settle()
     rerender({ frameLoads: 3, frameReady: true, active: true })
+    await settle()
     expect(reports().map(report => report.body.anchor === null)).toEqual([false, true, false, true])
   })
 
@@ -418,14 +462,13 @@ describe('useDashboardCursors', () => {
     act(() => result.current.teammateCursors!.onToggle())
     expect(result.current).toMatchObject({ sharesPointer: true, drawsAtAnchors: false, teammateCursors: { hidden: true } })
     expect(layer()).toBeNull()
-    expect(window.localStorage.getItem(TEAMMATE_CURSORS_HIDDEN_KEY)).toBe('true')
-    expect(TEAMMATE_CURSORS_HIDDEN_KEY).toBe('gamut:dashboard-teammate-cursors-hidden')
+    expect(window.localStorage.getItem('gamut:dashboard-teammate-cursors-hidden')).toBe('true')
     expect(mocks.track).toHaveBeenCalledWith('dashboard_teammate_cursors_toggled', { agent_key: 'agent one', hidden: true })
     pagePointer('#card')
     expect(reports()).toHaveLength(1)
 
     act(() => result.current.teammateCursors!.onToggle())
-    expect(window.localStorage.getItem(TEAMMATE_CURSORS_HIDDEN_KEY)).toBe('false')
+    expect(window.localStorage.getItem('gamut:dashboard-teammate-cursors-hidden')).toBe('false')
     expect(result.current).toMatchObject({ drawsAtAnchors: true, teammateCursors: { hidden: false } })
   })
 

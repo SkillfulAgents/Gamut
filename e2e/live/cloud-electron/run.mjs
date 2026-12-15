@@ -440,6 +440,17 @@ try {
       ...init,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${teammate.token}`, ...(init.headers ?? {}) },
     })
+  let sequence = 0
+  const reportPresence = async (state) => {
+    const response = await asTeammate('/api/presence', {
+      method: 'POST',
+      body: JSON.stringify({
+        state, tabId: 'desktop-test-peer', sequence: ++sequence,
+        ...(state === 'here' ? { location: { kind: 'dashboard', agentSlug: cloudAgentSlug, dashboardSlug: 'revenue' } } : {}),
+      }),
+    })
+    expect(response.ok, `teammate presence failed (${response.status})`)
+  }
   const pointerPath = () => `/api/agents/${cloudAgentSlug}/dashboards/revenue`
   const anchorOn = (selector) => ({ selector, fx: 0.5, fy: 0.5, route: '/' })
 
@@ -481,6 +492,7 @@ try {
     })
     expectEqual(granted.status, 201, `access failed: ${JSON.stringify(granted.body)}`)
 
+    await reportPresence('here')
     // The teammate follows the dashboard's cursors, as their browser would.
     teammate.stream = new AbortController()
     const live = await asTeammate(`${pointerPath()}/live`, { signal: teammate.stream.signal })
@@ -533,6 +545,7 @@ try {
   })
 
   await check('C9 this window\'s pointer and "look here" reach the teammate through the proxy', async () => {
+    await reportPresence('here')
     const notes = page.frameLocator('iframe').locator('#notes')
     const box = await notes.boundingBox()
     await page.mouse.move(box.x + box.width / 2 - 3, box.y + box.height / 2 - 3)
@@ -548,6 +561,7 @@ try {
 
   // Whatever the checks above made of it: the next group starts from the shell, with nobody following.
   teammate.stream?.abort()
+  if (teammate.token) await reportPresence('left')
   await page.evaluate(() => { window.location.hash = '#/' })
   await waitForAppReady(page)
 

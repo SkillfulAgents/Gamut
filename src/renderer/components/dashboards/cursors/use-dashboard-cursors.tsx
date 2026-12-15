@@ -1,30 +1,22 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import { useUser } from '@renderer/context/user-context'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
-import { dashboardPointerKey, type DashboardPointerEvent } from '@shared/lib/dashboard-pointer/pointer-schema'
+import { usePeopleHereAt } from '@renderer/hooks/use-people-here-at'
+import type { DashboardPointerEvent } from '@shared/lib/dashboard-pointer/pointer-schema'
 import { applyPointerEvent, EMPTY_CURSOR_ROSTER, nextRosterChangeAt, pruneCursorRoster, type CursorRoster } from './cursor-roster'
 import { DashboardCursorOverlay } from './dashboard-cursor-overlay'
 import { POINTER_TAB_ID, useDashboardPointerSender } from './use-dashboard-pointer-sender'
 import { useDashboardPointerStream } from './use-dashboard-pointer-stream'
-import { useHideTeammateCursors } from './use-hide-teammate-cursors'
+import { useHideTeammateCursors } from '../use-dashboard-visibility'
 
-/**
- * The one gate on cursors: while it is false nothing is sent, no stream is
- * open and the page is not asked for the pointer, so a dashboard of an agent
- * nobody else is on costs nothing. While it is true and nobody else has the
- * dashboard open, the sender finds that out by hearing no one and sends slowly.
- *
- * Today "someone else could be here" is the nearest answer there is: accounts
- * are on, and the agent has a second member. Once presence is merged (#2459,
- * #2462) this becomes "presence shows someone else on this dashboard", which
- * is narrower: a teammate who has it open now, not one who could.
- */
-export function shouldShareCursors({ isAuthMode, agentMemberCount, tabVisible }: {
+/** A cached roster can outlive the account, shared agent or visible tab that loaded it. */
+export function shouldShareCursors({ isAuthMode, agentMemberCount, tabVisible, hasTeammate }: {
   isAuthMode: boolean
   agentMemberCount: number
   tabVisible: boolean
+  hasTeammate: boolean
 }): boolean {
-  return isAuthMode && agentMemberCount > 1 && tabVisible
+  return isAuthMode && agentMemberCount > 1 && tabVisible && hasTeammate
 }
 
 function useTabVisible(): boolean {
@@ -60,8 +52,8 @@ interface TeammateCursorsProps {
   shown: boolean
   /** There is (or no longer is) a cursor drawn at an anchor. */
   onDrawing: (drawing: boolean) => void
-  /** Another tab said something, a cursor or "no cursor": someone is there (the key is its cursor's). `hello`: it asked where everyone is. */
-  onHeard: (key: string, hello: boolean) => void
+  /** Another tab said something, a cursor or "no cursor": someone is there. `hello`: it asked where everyone is. */
+  onHeard: (hello: boolean) => void
   /** The stream is open (again): what others say from now on is heard. */
   onListening: () => void
   onFollowed: () => void
@@ -76,7 +68,7 @@ function TeammateCursors({ frameRef, frameLoads, agentSlug, dashboardSlug, shown
   const [roster, setRoster] = useState<CursorRoster>(EMPTY_CURSOR_ROSTER)
   const onEvent = useCallback((event: DashboardPointerEvent) => {
     const now = Date.now()
-    if (event.tabId !== POINTER_TAB_ID) onHeard(dashboardPointerKey(event), event.kind === 'position' && event.hello === true)
+    if (event.tabId !== POINTER_TAB_ID) onHeard(event.kind === 'position' && event.hello === true)
     setRoster(previous => pruneCursorRoster(applyPointerEvent(previous, event, now, POINTER_TAB_ID), now))
   }, [onHeard])
   // Nothing is replayed after a gap: a cursor that left during it would stay until it ran out.
@@ -131,10 +123,15 @@ export interface DashboardCursors {
  * over the frame. Does nothing while `shouldShareCursors` says no.
  */
 export function useDashboardCursors({ frameRef, frameLoads, frameReady, agentSlug, dashboardSlug, active }: DashboardCursorsOptions): DashboardCursors {
-  const { isAuthMode, agentMemberCount } = useUser()
+  const { user, isAuthMode, agentMemberCount } = useUser()
   const { track } = useAnalyticsTracking()
   const tabVisible = useTabVisible()
-  const sharing = active && shouldShareCursors({ isAuthMode, agentMemberCount: agentMemberCount(agentSlug), tabVisible })
+  // Observe the header's cache without a second fetch or polling interval.
+  const here = usePeopleHereAt(agentSlug, { kind: 'dashboard', dashboardSlug }, false)
+  const sharing = active && shouldShareCursors({
+    isAuthMode, agentMemberCount: agentMemberCount(agentSlug), tabVisible,
+    hasTeammate: !!user?.id && here.some(person => person.id !== user.id),
+  })
   const [hidden, setHidden] = useHideTeammateCursors()
   const [drawing, setDrawing] = useState(false)
 

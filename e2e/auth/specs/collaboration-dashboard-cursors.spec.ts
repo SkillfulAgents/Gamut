@@ -133,13 +133,47 @@ test('teammates see each other’s cursors on a shared dashboard, at the same el
 
     const samPage = await sam.context.newPage()
     const noraPage = await nora.context.newPage()
+    const traffic: string[] = []
+    const soloRoster = page.waitForResponse(response => response.url().endsWith('/agents/presence/batch') && response.ok(), { timeout: 60_000 })
+    page.context().on('request', request => {
+      if (/\/dashboards\/revenue\/(live|pointer)$/.test(request.url())) traffic.push(request.url())
+    })
     for (const opened of [page, samPage, noraPage]) {
       // A refused pointer report (a bad anchor, the rate limit) is a bug wherever it happens.
       opened.on('response', (response) => {
         if (response.url().includes('/pointer') && !response.ok()) refused.push(`${response.status()} ${response.url()}`)
       })
       await openDashboard(opened, agent.slug)
+      if (opened === page) {
+        await soloRoster
+        await expect(page.getByTestId('presence-row-dashboard')).toHaveCount(0)
+        await pointAt(page, '#amer h2', 0.1, 0.5)
+        await page.mouse.move(5, 5)
+        await expect(page.getByTestId('dashboard-show-menu')).toHaveCount(0)
+        expect(traffic).toEqual([])
+
+        // A second visible tab belonging to Maya is still one person.
+        const duplicate = await page.context().newPage()
+        await Promise.all([
+          duplicate.waitForResponse(response => response.url().endsWith('/agents/presence/batch') && response.ok()),
+          openDashboard(duplicate, agent.slug),
+        ])
+        await pointAt(duplicate, '#amer h2', 0.2, 0.5)
+        await expect(duplicate.getByTestId('dashboard-show-menu')).toHaveCount(0)
+        await duplicate.close()
+        expect(traffic).toEqual([])
+      }
     }
+    for (const opened of [page, samPage, noraPage]) {
+      await expect(opened.getByTestId('presence-row-dashboard')).toBeVisible({ timeout: 15_000 })
+      await expect(opened.getByTestId('dashboard-show-menu')).toBeVisible({ timeout: 15_000 })
+    }
+    await noraPage.setViewportSize({ width: 820, height: 680 })
+    await noraPage.getByTestId('dashboard-request-button').click({ trial: true })
+    await noraPage.getByTestId('dashboard-show-menu').click({ trial: true })
+    await noraPage.getByTestId('presence-row-dashboard').click({ trial: true })
+    await noraPage.setViewportSize(sizes[2])
+    await expect(page.getByTestId('dashboard-comment-button')).toBeVisible()
 
     // Sam points at the EMEA figure: Maya and Nora see his arrow at that point of the figure, with his name.
     await pointAt(samPage, '[data-testid="emea-value"]', 0.25, 0.75)
@@ -211,6 +245,7 @@ test('teammates see each other’s cursors on a shared dashboard, at the same el
     await expect(cursorOf(page, 'Sam')).toHaveCount(0)
     // The chip takes her there, and the arrow is on the notes. Nora, still at the top, is now the one out of view.
     await chip.click()
+    await expect(page.frameLocator('iframe').locator('#notes')).toBeInViewport({ timeout: 15_000 })
     await expectCursorAt(page, 'Sam', '#notes', 0.5, 0.5)
     await expect(chip).toHaveCount(0)
     await expect(chipOf(page, 'Nora')).toBeVisible()
@@ -249,6 +284,10 @@ test('teammates see each other’s cursors on a shared dashboard, at the same el
     await expect(page.getByTestId('dashboard-cursor-edge-chip')).toHaveCount(0, { timeout: 15_000 })
     await expect(page.getByTestId('dashboard-cursor')).toHaveCount(0)
 
+    // With the last teammate gone, cursor capture stops but solo comments still work.
+    await noraPage.goto('/')
+    await expect(page.getByTestId('dashboard-show-menu')).toHaveCount(0, { timeout: 15_000 })
+    await expect(page.getByTestId('dashboard-comment-button')).toBeVisible()
     expect(refused).toEqual([])
   } finally {
     for (const context of contexts) await context.close()

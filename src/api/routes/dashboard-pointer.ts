@@ -13,7 +13,11 @@
  */
 import type { Context, Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
-import { z } from 'zod'
+import { getCurrentUserId } from '@shared/lib/auth/config'
+import { globalFeed, userFeedChannel } from '@shared/lib/notifications/global-feed'
+import { canStillReadAgent } from '@shared/lib/services/agent-acl-role'
+import { ACCESS_RECHECK_MS } from '../lib/agent-access-gate'
+import { dashboardRef } from '../lib/dashboard-ref'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import type { Subscription } from '@shared/lib/app-state'
 import { background } from '@shared/lib/background'
@@ -22,7 +26,6 @@ import {
   admitDashboardPointerReport,
   publishDashboardPointer,
   subscribeToDashboardPointer,
-  type DashboardPointerRef,
 } from '@shared/lib/dashboard-pointer/pointer-feed'
 import {
   DASHBOARD_POINTER_BODY_MAX_BYTES,
@@ -33,12 +36,10 @@ import {
   type DashboardPointerSender,
 } from '@shared/lib/dashboard-pointer/pointer-schema'
 import { toUserSender, type UserSenderSource } from '@shared/lib/services/user-profile-service'
-import { AgentRead, getAgentId } from '../middleware/auth'
+import { AgentRead } from '../middleware/auth'
 import { JsonBodyTooLargeError, readLimitedJsonBody } from '../lib/read-limited-json-body'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
 
-/** A dashboard's slug is its folder name under `artifacts/` (`WIDGET_SLUG_REGEX` in artifact-scan.ts). */
-const dashboardSlugSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/).max(200)
 /** The schema's own bound on a name; a longer one is cut, not refused, so a long name never silences a cursor. */
 const SENDER_NAME_MAX = 200
 const LIVE_PING_MS = 15_000
@@ -49,11 +50,6 @@ const LIVE_PING_MS = 15_000
  * it bounds a member who posts under many tab ids.
  */
 const LIVE_WAITING_MAX = 256
-
-function dashboardRef(c: Context): DashboardPointerRef | null {
-  const slug = dashboardSlugSchema.safeParse(c.req.param('dashboardSlug'))
-  return slug.success ? { agentSlug: getAgentId(c), dashboardSlug: slug.data } : null
-}
 
 function senderOf(c: Context): DashboardPointerSender {
   const { id, name, avatarColor } = toUserSender(c.get('user' as never) as UserSenderSource)
@@ -148,23 +144,66 @@ export function registerDashboardPointerRoutes(agents: Hono): void {
     // EventSource not to reconnect.
     if (!isAuthMode()) return c.body(null, 204)
 
+    const userId = getCurrentUserId(c)
     return streamSSE(c, async (stream) => {
       // The client left while it was being authorized: nothing to set up for it.
       if (clientSignal.aborted) return
       // Ends the subscription the moment the client is gone, also one still being set up then.
       const following = new AbortController()
       const finished = waitForClientGone(clientSignal, stream).then(() => following.abort())
+      // A membership change during a read needs another read before forwarding resumes.
+      // Discard transient frames while checking, including any still queued for a slow reader.
+      let checking = false
+      let changed = false
+      const recheck = async () => {
+        if (checking) {
+          changed = true
+          return
+        }
+        checking = true
+        try {
+          do {
+            changed = false
+            if (!await canStillReadAgent(userId, ref.agentSlug)) stream.abort()
+          } while (changed && !stream.aborted)
+        } catch (error) {
+          stream.abort()
+          captureException(error, { tags: { service: 'dashboard-pointer', operation: 'access' } })
+        } finally {
+          checking = false
+        }
+      }
+      const refresh = () => background(recheck(), { name: 'dashboard-pointer-route.check-access' })
       const frames = createLiveFrames(async (event) => {
-        if (!stream.aborted) await stream.writeSSE({ event: DASHBOARD_POINTER_STREAM_EVENT, data: JSON.stringify(event) })
+        if (!checking && !stream.aborted) await stream.writeSSE({ event: DASHBOARD_POINTER_STREAM_EVENT, data: JSON.stringify(event) })
       })
       let ping: ReturnType<typeof setInterval> | null = null
-      let subscription: Subscription | null = null
+      let access: Subscription | undefined
+      let subscription: Subscription | undefined
       try {
+        // Follow before checking to close the gap after AgentRead.
+        access = await globalFeed.subscribe([userFeedChannel(userId)], event => {
+          if (event.agentSlug !== ref.agentSlug) return
+          if (event.type === 'agent_access_revoked') stream.abort()
+          else if (event.type === 'agent_members_changed' && access) refresh()
+        }, { signal: following.signal })
+        if (stream.aborted) return
+        await recheck()
+        if (stream.aborted) return
         subscription = await subscribeToDashboardPointer(ref, (event) => frames.push(event), { signal: following.signal })
         // The first bytes: they tell the client the stream is open, and that
         // events published from now on reach it.
         if (!stream.aborted) await stream.writeSSE({ event: 'ready', data: '' })
-        ping = setInterval(() => { if (!stream.aborted) background(stream.writeSSE({ event: 'ping', data: '' }), { name: 'dashboard-pointer-route.write-ping' }) }, LIVE_PING_MS)
+        let elapsed = 0
+        ping = setInterval(() => {
+          if (stream.aborted) return
+          elapsed += LIVE_PING_MS
+          if (elapsed >= ACCESS_RECHECK_MS) {
+            elapsed = 0
+            refresh()
+          }
+          background(stream.writeSSE({ event: 'ping', data: '' }), { name: 'dashboard-pointer-route.write-ping' })
+        }, LIVE_PING_MS)
         await finished
       } catch (error) {
         // The channel could not be followed; the client reconnects.
@@ -173,7 +212,7 @@ export function registerDashboardPointerRoutes(agents: Hono): void {
         if (ping) clearInterval(ping)
         following.abort()
         frames.close()
-        await subscription?.unsubscribe()
+        await Promise.all([access?.unsubscribe(), subscription?.unsubscribe()])
       }
     })
   })
