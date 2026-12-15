@@ -12,16 +12,19 @@ import { changesOf } from '@shared/lib/db/batch'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { sessionWaits as table, type SessionWaitRow } from '@shared/lib/db/schema'
 import {
+  ofKind,
   onKey,
+  reopenPolicy,
   sessionWaitDataSchema,
   waiterKey,
   waitOnSchema,
+  type AnySessionWait,
   type PauseCause,
   type SessionWait,
   type SessionWaitData,
   type SessionWaiter,
   type Settle,
-  type WaitOn,
+  type WaitKind,
   type WaitOutcome,
 } from './session-wait-schema'
 
@@ -39,8 +42,8 @@ const KNOWN_KINDS: ReadonlySet<string> = new Set(waitOnSchema.options.map((optio
  * is deleted and reported: nothing could answer it. A kind it does not know
  * is left for the build that does.
  */
-async function waitsOf(rows: SessionWaitRow[]): Promise<SessionWait[]> {
-  const waits: SessionWait[] = []
+async function waitsOf(rows: SessionWaitRow[]): Promise<AnySessionWait[]> {
+  const waits: AnySessionWait[] = []
   for (const row of rows) {
     if (!KNOWN_KINDS.has(row.kind)) continue
     const data = sessionWaitDataSchema.safeParse(row.data)
@@ -64,37 +67,46 @@ export const sessionWaits = {
   /**
    * Opens the wait, or replaces the one the waiter already holds on the same
    * thing. The replacement is a new row with a new id: a delivery of the old
-   * row's notice already in flight finds its row gone and sends nothing.
+   * row's notice already in flight finds its row gone and sends nothing. A
+   * request's wait is kept instead: the answer already stored on it is not lost.
    */
-  async open(data: SessionWaitData): Promise<SessionWait> {
+  async open(data: SessionWaitData<WaitKind>): Promise<AnySessionWait> {
     const parsed = sessionWaitDataSchema.parse(data)
     const row = { id: randomUUID(), kind: data.on.kind, waiterKey: waiterKey(data.waiter), onKey: onKey(data.on), data: parsed, createdAt: new Date() }
-    await db.insert(table)
-      .values(row)
-      .onConflictDoUpdate({ target: [table.waiterKey, table.kind, table.onKey], set: { id: row.id, data: row.data, createdAt: row.createdAt } })
+    const insert = db.insert(table).values(row)
+    if (reopenPolicy[parsed.on.kind] === 'keep') {
+      await insert.onConflictDoNothing()
+      const kept = (await waitsOf(await db.select().from(table).where(and(eq(table.waiterKey, row.waiterKey), eq(table.kind, row.kind), eq(table.onKey, row.onKey)))))[0]
+      if (kept) return kept
+      // Closed between the insert and the read: no row holds it, and the caller must not act as if one did.
+      throw new Error(`The ${parsed.on.kind} wait closed as it opened`)
+    } else {
+      await insert.onConflictDoUpdate({ target: [table.waiterKey, table.kind, table.onKey], set: { id: row.id, data: row.data, createdAt: row.createdAt } })
+    }
     return { ...parsed, id: row.id, createdAt: row.createdAt }
   },
 
-  async get(id: string): Promise<SessionWait | null> {
-    return (await waitsOf(await db.select().from(table).where(eq(table.id, id))))[0] ?? null
+  /** The row, when it is of this kind. */
+  async get<K extends WaitKind>(id: string, kind: K): Promise<SessionWait<K> | null> {
+    return ofKind(await waitsOf(await db.select().from(table).where(eq(table.id, id))), kind)[0] ?? null
   },
 
   /** Lookup 1: what is this session waiting on? */
-  async heldBy(waiter: SessionWaiter): Promise<SessionWait[]> {
+  async heldBy(waiter: SessionWaiter): Promise<AnySessionWait[]> {
     return waitsOf(await db.select().from(table).where(eq(table.waiterKey, waiterKey(waiter))))
   },
 
   /** Lookup 2: who waits on this? Each resolver calls it with its own kind and key. */
-  async waitingOn(kind: WaitOn['kind'], key: string | readonly string[]): Promise<SessionWait[]> {
-    return waitsOf(await db.select().from(table).where(and(eq(table.kind, kind), typeof key === 'string' ? eq(table.onKey, key) : inList(table.onKey, key))))
+  async waitingOn<K extends WaitKind>(kind: K, key: string | readonly string[]): Promise<SessionWait<K>[]> {
+    return ofKind(await waitsOf(await db.select().from(table).where(and(eq(table.kind, kind), typeof key === 'string' ? eq(table.onKey, key) : inList(table.onKey, key)))), kind)
   },
 
-  async all(): Promise<SessionWait[]> {
+  async all(): Promise<AnySessionWait[]> {
     return waitsOf(await db.select().from(table))
   },
 
   /** The waits with a session of this agent at either end. */
-  async touching(agentSlug: string): Promise<SessionWait[]> {
+  async touching(agentSlug: string): Promise<AnySessionWait[]> {
     return waitsOf(await db.select().from(table).where(or(
       startsWith(table.waiterKey, waiterKey({ type: 'session', agentSlug, sessionId: '' })),
       and(eq(table.kind, 'agent-session'), startsWith(table.onKey, onKey({ kind: 'agent-session', agentSlug, sessionId: '' }))),
@@ -107,7 +119,7 @@ export const sessionWaits = {
   },
 
   /** True when the row was still there to update. */
-  async update(id: string, data: SessionWaitData): Promise<boolean> {
+  async update(id: string, data: SessionWaitData<WaitKind>): Promise<boolean> {
     return changesOf(await db.update(table).set({ data: sessionWaitDataSchema.parse(data) }).where(eq(table.id, id))) > 0
   },
 
@@ -122,10 +134,10 @@ export function deleteAgentWaitsStatement(agentSlug: string) {
   return db.delete(table).where(startsWith(table.waiterKey, waiterKey({ type: 'session', agentSlug, sessionId: '' })))
 }
 
-/** This agent's sessions at either end of a wait: cleanup must not delete them. */
+/** This agent's sessions at either end of a wait on a session: cleanup must not delete them. A request to a person keeps none. */
 export async function sessionIdsInWaits(agentSlug: string): Promise<Set<string>> {
   const ids = new Set<string>()
-  for (const wait of await sessionWaits.touching(agentSlug)) {
+  for (const wait of ofKind(await sessionWaits.touching(agentSlug), 'agent-session')) {
     for (const end of [wait.waiter, wait.on]) if (end.agentSlug === agentSlug) ids.add(end.sessionId)
   }
   return ids
@@ -138,8 +150,8 @@ export interface CalleeLook {
   /** While its turn is held on a person, the requests it has open: a question or approval it waits for. */
   asks: string[]
   lastActivityAt: number
-  /** Its pending wake and its own waits, with when each opened (epoch ms), and when a wake fires. */
-  waits: Array<{ cause: 'wake' | 'wait'; openedAt: number; resumesAt?: number }>
+  /** Its pending wake, its own waits and its requests to a person, with when each opened (epoch ms), and when a wake fires. */
+  waits: Array<{ cause: 'wake' | 'wait' | 'person'; openedAt: number; resumesAt?: number }>
   /** The cards its calls are held on. */
   cards: string[]
 }

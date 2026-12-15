@@ -197,7 +197,7 @@ describe('deliver_file tool_result_ready', () => {
 
 describe('remote MCP request tool handling', () => {
   // Helper to simulate a complete tool_use block for request_remote_mcp
-  function simulateRemoteMcpToolUse(toolId: string, input: Record<string, unknown>) {
+  async function simulateRemoteMcpToolUse(toolId: string, input: Record<string, unknown>) {
     mockClient.emit({
       type: 'stream_event',
       event: {
@@ -216,12 +216,14 @@ describe('remote MCP request tool handling', () => {
       type: 'stream_event',
       event: { type: 'content_block_stop' },
     })
+    // A request a person answers later registers once the host has opened its row.
+    await new Promise((resolve) => setTimeout(resolve, 0))
   }
 
-  it('registers a remote_mcp request on tool_use completion', () => {
+  it('registers a remote_mcp request on tool_use completion', async () => {
     sseEvents.length = 0
 
-    simulateRemoteMcpToolUse('mcp-tool-1', {
+    await simulateRemoteMcpToolUse('mcp-tool-1', {
       url: 'https://mcp.example.com/mcp',
       name: 'Example MCP',
       reason: 'Need weather data',
@@ -238,10 +240,10 @@ describe('remote MCP request tool handling', () => {
     })
   })
 
-  it('registers a remote_mcp request with only url (name and reason optional)', () => {
+  it('registers a remote_mcp request with only url (name and reason optional)', async () => {
     sseEvents.length = 0
 
-    simulateRemoteMcpToolUse('mcp-tool-2', {
+    await simulateRemoteMcpToolUse('mcp-tool-2', {
       url: 'https://other.mcp.io/api',
     })
 
@@ -278,10 +280,10 @@ describe('remote MCP request tool handling', () => {
     expect(mcpRequests).toHaveLength(0)
   })
 
-  it('registers nothing when url is missing', () => {
+  it('registers nothing when url is missing', async () => {
     sseEvents.length = 0
 
-    simulateRemoteMcpToolUse('mcp-no-url', { name: 'No URL MCP' })
+    await simulateRemoteMcpToolUse('mcp-no-url', { name: 'No URL MCP' })
 
     const mcpRequests = requestCards('remote_mcp')
     expect(mcpRequests).toHaveLength(0)
@@ -296,7 +298,7 @@ describe('remote MCP request tool handling', () => {
     live.host.sends.length = 0
 
     // SSE client IS attached — trigger should still fire.
-    simulateRemoteMcpToolUse('mcp-notify', {
+    await simulateRemoteMcpToolUse('mcp-notify', {
       url: 'https://mcp.example.com/mcp',
     })
 
@@ -308,10 +310,10 @@ describe('remote MCP request tool handling', () => {
     })
   })
 
-  it('still broadcasts tool_use_ready alongside the registration', () => {
+  it('still broadcasts tool_use_ready alongside the registration', async () => {
     sseEvents.length = 0
 
-    simulateRemoteMcpToolUse('mcp-tool-ready', {
+    await simulateRemoteMcpToolUse('mcp-tool-ready', {
       url: 'https://mcp.example.com/mcp',
     })
 
@@ -554,7 +556,7 @@ describe('awaiting input status tracking', () => {
   })
 
   // Helper to simulate a complete tool_use block
-  function simulateToolUse(toolName: string, toolId: string, input: Record<string, unknown>) {
+  async function simulateToolUse(toolName: string, toolId: string, input: Record<string, unknown>) {
     mockClient.emit({
       type: 'stream_event',
       event: {
@@ -573,14 +575,16 @@ describe('awaiting input status tracking', () => {
       type: 'stream_event',
       event: { type: 'content_block_stop' },
     })
+    // A request a person answers later registers once the host has opened its row.
+    await new Promise((resolve) => setTimeout(resolve, 0))
   }
 
   it('isSessionAwaitingInput returns false initially', () => {
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(false)
   })
 
-  it('sets isAwaitingInput after request_secret tool fires', () => {
-    simulateToolUse('mcp__user-input__request_secret', 'tool-1', {
+  it('sets isAwaitingInput after request_secret tool fires', async () => {
+    await simulateToolUse('mcp__user-input__request_secret', 'tool-1', {
       secretName: 'API_KEY',
       reason: 'Need it',
     })
@@ -590,7 +594,7 @@ describe('awaiting input status tracking', () => {
 
   it('preserves initial-turn active and awaiting flags across stream subscription', async () => {
     sessions().markActive(SESSION_ID)
-    simulateToolUse('mcp__user-input__request_secret', 'tool-1', {
+    await simulateToolUse('mcp__user-input__request_secret', 'tool-1', {
       secretName: 'API_KEY',
       reason: 'Need it',
     })
@@ -634,14 +638,14 @@ describe('awaiting input status tracking', () => {
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(false)
   })
 
-  it('dispatches and recovers request tools by their registered kind, including aliases', () => {
+  it('dispatches and recovers request tools by their registered kind, including aliases', async () => {
     const originalLookup = toolRegistry.getToolDefinition
     const definition = originalLookup('mcp__user-input__request_secret')
     const lookup = vi.spyOn(toolRegistry, 'getToolDefinition').mockImplementation((name) =>
       name === 'SecretAlias' ? definition : originalLookup(name),
     )
     try {
-      simulateToolUse('SecretAlias', 'alias-live', { secretName: 'API_KEY' })
+      await simulateToolUse('SecretAlias', 'alias-live', { secretName: 'API_KEY' })
       expect(requestCards('secret')).toHaveLength(1)
       expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
 
@@ -677,16 +681,16 @@ describe('awaiting input status tracking', () => {
     expect(sessions().isAwaitingInput('inactive-session-1')).toBe(false)
   })
 
-  it('sets isAwaitingInput after AskUserQuestion tool fires', () => {
-    simulateToolUse('AskUserQuestion', 'tool-1', {
+  it('sets isAwaitingInput after AskUserQuestion tool fires', async () => {
+    await simulateToolUse('AskUserQuestion', 'tool-1', {
       questions: [{ question: 'Pick DB', header: 'DB', options: [], multiSelect: false }],
     })
 
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
   })
 
-  it('sets isAwaitingInput after request_connected_account tool fires', () => {
-    simulateToolUse('mcp__user-input__request_connected_account', 'tool-1', {
+  it('sets isAwaitingInput after request_connected_account tool fires', async () => {
+    await simulateToolUse('mcp__user-input__request_connected_account', 'tool-1', {
       toolkit: 'github',
       reason: 'Need access',
     })
@@ -694,24 +698,24 @@ describe('awaiting input status tracking', () => {
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
   })
 
-  it('sets isAwaitingInput after request_file tool fires', () => {
-    simulateToolUse('mcp__user-input__request_file', 'tool-1', {
+  it('sets isAwaitingInput after request_file tool fires', async () => {
+    await simulateToolUse('mcp__user-input__request_file', 'tool-1', {
       description: 'Upload a CSV',
     })
 
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
   })
 
-  it('sets isAwaitingInput after request_remote_mcp tool fires', () => {
-    simulateToolUse('mcp__user-input__request_remote_mcp', 'tool-1', {
+  it('sets isAwaitingInput after request_remote_mcp tool fires', async () => {
+    await simulateToolUse('mcp__user-input__request_remote_mcp', 'tool-1', {
       url: 'https://example.com/mcp',
     })
 
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
   })
 
-  it('sets isAwaitingInput after request_browser_input tool fires', () => {
-    simulateToolUse('mcp__user-input__request_browser_input', 'tool-1', {
+  it('sets isAwaitingInput after request_browser_input tool fires', async () => {
+    await simulateToolUse('mcp__user-input__request_browser_input', 'tool-1', {
       message: 'Please log in',
       requirements: ['Enter credentials'],
     })
@@ -857,9 +861,9 @@ describe('awaiting input status tracking', () => {
       expect(openStreamRequestIds()).toHaveLength(1)
     })
 
-    it('keeps awaiting when another input request is still open after the sidechain result', () => {
+    it('keeps awaiting when another input request is still open after the sidechain result', async () => {
       // Main-agent question open in parallel with the subagent's browser input
-      simulateToolUse('AskUserQuestion', 'main-q-1', {
+      await simulateToolUse('AskUserQuestion', 'main-q-1', {
         questions: [{ question: 'Pick DB', header: 'DB', options: [], multiSelect: false }],
       })
       sendSidechainBrowserInputRequest('agent-tool-5', 'sub-tool-5')
@@ -881,10 +885,10 @@ describe('awaiting input status tracking', () => {
     })
   })
 
-  it('does NOT set isAwaitingInput for schedule_task tool', () => {
+  it('does NOT set isAwaitingInput for schedule_task tool', async () => {
     // A host tool: the host runs it, and nobody is asked.
     live.host.answer('hostTool', { status: 'resolved', value: 'Scheduled.' })
-    simulateToolUse('mcp__user-input__schedule_task', 'tool-1', {
+    await simulateToolUse('mcp__user-input__schedule_task', 'tool-1', {
       scheduleType: 'at',
       scheduleExpression: '2026-03-20T10:00:00Z',
       prompt: 'Do something',
@@ -893,8 +897,8 @@ describe('awaiting input status tracking', () => {
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(false)
   })
 
-  it('does NOT set isAwaitingInput for deliver_file tool', () => {
-    simulateToolUse('mcp__user-input__deliver_file', 'tool-1', {
+  it('does NOT set isAwaitingInput for deliver_file tool', async () => {
+    await simulateToolUse('mcp__user-input__deliver_file', 'tool-1', {
       filePath: '/tmp/output.csv',
       description: 'Results',
     })
@@ -902,16 +906,16 @@ describe('awaiting input status tracking', () => {
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(false)
   })
 
-  it('does NOT set isAwaitingInput for non-user-input tools', () => {
-    simulateToolUse('Bash', 'tool-1', { command: 'ls' })
+  it('does NOT set isAwaitingInput for non-user-input tools', async () => {
+    await simulateToolUse('Bash', 'tool-1', { command: 'ls' })
 
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(false)
   })
 
-  it('broadcasts session_awaiting_input globally when status transitions', () => {
+  it('broadcasts session_awaiting_input globally when status transitions', async () => {
     const globalEvents = collectGlobalEvents()
 
-    simulateToolUse('mcp__user-input__request_secret', 'tool-1', {
+    await simulateToolUse('mcp__user-input__request_secret', 'tool-1', {
       secretName: 'KEY',
     })
 
@@ -921,22 +925,22 @@ describe('awaiting input status tracking', () => {
     expect(awaitingEvents[0].agentSlug).toBe(AGENT_SLUG)
   })
 
-  it('does not double-broadcast when already awaiting input', () => {
+  it('does not double-broadcast when already awaiting input', async () => {
     const globalEvents = collectGlobalEvents()
 
     // Fire two user-input tools in sequence
-    simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY1' })
-    simulateToolUse('mcp__user-input__request_file', 'tool-2', { description: 'CSV' })
+    await simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY1' })
+    await simulateToolUse('mcp__user-input__request_file', 'tool-2', { description: 'CSV' })
 
     const awaitingEvents = globalEvents().filter(e => e.type === 'session_awaiting_input')
     // Should only broadcast once (first transition)
     expect(awaitingEvents).toHaveLength(1)
   })
 
-  it('clears isAwaitingInput when tool result arrives (user message)', () => {
+  it('clears isAwaitingInput when tool result arrives (user message)', async () => {
     sessions().markActive(SESSION_ID)
 
-    simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY' })
+    await simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY' })
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
 
     // Simulate tool result arriving as a user message
@@ -952,7 +956,7 @@ describe('awaiting input status tracking', () => {
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(false)
   })
 
-  it('keeps isAwaitingInput on tool result while a parked review is open', () => {
+  it('keeps isAwaitingInput on tool result while a parked review is open', async () => {
     sessions().markActive(SESSION_ID)
 
     // A parked proxy/x-agent review keeps the agent awaiting even as an
@@ -971,7 +975,7 @@ describe('awaiting input status tracking', () => {
     })
 
     try {
-      simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY' })
+      await simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY' })
       expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
 
       // User answers the secret; its tool result arrives while the review is still up.
@@ -996,10 +1000,10 @@ describe('awaiting input status tracking', () => {
     }
   })
 
-  it('broadcasts session_input_provided globally when input is received', () => {
+  it('broadcasts session_input_provided globally when input is received', async () => {
     sessions().markActive(SESSION_ID)
 
-    simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY' })
+    await simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY' })
 
     const globalEvents = collectGlobalEvents()
 
@@ -1019,10 +1023,10 @@ describe('awaiting input status tracking', () => {
     expect(providedEvents[0].agentSlug).toBe(AGENT_SLUG)
   })
 
-  it('clears isAwaitingInput when session goes idle (result event)', () => {
+  it('clears isAwaitingInput when session goes idle (result event)', async () => {
     sessions().markActive(SESSION_ID)
 
-    simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY' })
+    await simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY' })
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
 
     // Simulate session completing
@@ -1037,7 +1041,7 @@ describe('awaiting input status tracking', () => {
   it('clears isAwaitingInput when session is interrupted', async () => {
     sessions().markActive(SESSION_ID)
 
-    simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY' })
+    await simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY' })
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
 
     sessions().markInterrupted(SESSION_ID)
@@ -1045,8 +1049,8 @@ describe('awaiting input status tracking', () => {
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(false)
   })
 
-  it('clears isAwaitingInput when new user message starts (markSessionActive)', () => {
-    simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY' })
+  it('clears isAwaitingInput when new user message starts (markSessionActive)', async () => {
+    await simulateToolUse('mcp__user-input__request_secret', 'tool-1', { secretName: 'KEY' })
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
 
     // New message starts a new turn
@@ -1075,7 +1079,7 @@ describe('awaiting input status tracking', () => {
 
     it('interrupts a top-level AskUserQuestion BEFORE cleanup-rejecting it (aborted turn cannot resume into a filler reply)', async () => {
       sessions().markActive(SESSION_ID)
-      simulateToolUse('AskUserQuestion', 'q-1', {
+      await simulateToolUse('AskUserQuestion', 'q-1', {
         questions: [{ question: 'Pick DB', header: 'DB', options: [], multiSelect: false }],
       })
       expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
@@ -1097,7 +1101,7 @@ describe('awaiting input status tracking', () => {
 
     it('rejects AND interrupts for a subagent browser_input request', async () => {
       sessions().markActive(SESSION_ID)
-      simulateToolUse('mcp__user-input__request_browser_input', 'bi-1', {
+      await simulateToolUse('mcp__user-input__request_browser_input', 'bi-1', {
         message: 'Please log in',
         requirements: ['Enter credentials'],
       })
@@ -1116,7 +1120,7 @@ describe('awaiting input status tracking', () => {
       vi.stubEnv('E2E_MOCK', 'true') // skip the host platform gate so the request goes pending
       try {
         sessions().markActive(SESSION_ID)
-        simulateToolUse('mcp__computer-use__computer_click', 'cu-1', { ref: 'win:1' })
+        await simulateToolUse('mcp__computer-use__computer_click', 'cu-1', { ref: 'win:1' })
         // The request parks once the grant check (a settings read) lands.
         await new Promise((resolve) => setTimeout(resolve, 0))
         expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
@@ -1137,8 +1141,8 @@ describe('awaiting input status tracking', () => {
 
     it('rejects every pending request when several are open', async () => {
       sessions().markActive(SESSION_ID)
-      simulateToolUse('mcp__user-input__request_secret', 's-1', { secretName: 'KEY1' })
-      simulateToolUse('mcp__user-input__request_file', 'f-1', { description: 'CSV' })
+      await simulateToolUse('mcp__user-input__request_secret', 's-1', { secretName: 'KEY1' })
+      await simulateToolUse('mcp__user-input__request_file', 'f-1', { description: 'CSV' })
       live.runtime.containerFetch.mockClear()
 
       await sessions().cancelAwaitingInput(SESSION_ID)
@@ -1179,7 +1183,7 @@ describe('awaiting input status tracking', () => {
       // container's background tasks live on, so the host keeps their rows.
       sessions().markActive(SESSION_ID)
       startBackgroundTask('bg-1')
-      simulateToolUse('AskUserQuestion', 'q-bg', {
+      await simulateToolUse('AskUserQuestion', 'q-bg', {
         questions: [{ question: 'Pick DB', header: 'DB', options: [], multiSelect: false }],
       })
       live.runtime.containerFetch.mockClear()
@@ -1206,7 +1210,7 @@ describe('awaiting input status tracking', () => {
         subtype: 'background_tasks_changed',
         tasks: [{ task_id: 'nested-1', task_type: 'local_bash', description: 'Serve local assets' }],
       })
-      simulateToolUse('AskUserQuestion', 'q-untracked', {
+      await simulateToolUse('AskUserQuestion', 'q-untracked', {
         questions: [{ question: 'Pick DB', header: 'DB', options: [], multiSelect: false }],
       })
       live.runtime.containerFetch.mockClear()
@@ -1232,7 +1236,7 @@ describe('awaiting input status tracking', () => {
         subtype: 'background_tasks_changed',
         tasks: [{ task_id: 'watcher', task_type: 'local_bash', description: 'Watch for updates', ambient: true }],
       })
-      simulateToolUse('AskUserQuestion', 'q-ambient', {
+      await simulateToolUse('AskUserQuestion', 'q-ambient', {
         questions: [{ question: 'Pick DB', header: 'DB', options: [], multiSelect: false }],
       })
       live.runtime.containerFetch.mockClear()
@@ -1250,7 +1254,7 @@ describe('awaiting input status tracking', () => {
     it('drops background tasks when the container had to restart the process', async () => {
       sessions().markActive(SESSION_ID)
       startBackgroundTask('bg-1')
-      simulateToolUse('AskUserQuestion', 'q-restart', {
+      await simulateToolUse('AskUserQuestion', 'q-restart', {
         questions: [{ question: 'Pick DB', header: 'DB', options: [], multiSelect: false }],
       })
       answerInterruptWith(false)
@@ -1266,7 +1270,7 @@ describe('awaiting input status tracking', () => {
 
     it('swallows reject/interrupt failures so a best-effort cancel never throws', async () => {
       sessions().markActive(SESSION_ID)
-      simulateToolUse('mcp__user-input__request_browser_input', 'bi-err', {
+      await simulateToolUse('mcp__user-input__request_browser_input', 'bi-err', {
         message: 'Please log in',
         requirements: ['Enter credentials'],
       })

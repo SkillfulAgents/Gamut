@@ -76,9 +76,10 @@ test.describe('Mixed Pending Requests (cross-store)', () => {
     await sessionPage.answerQuestion('PostgreSQL')
     await expect(sessionPage.getQuestionRequests()).toHaveCount(0, { timeout: 10000 })
 
+    // Each answer reaches the agent as its own message, and the agent replies to each.
     await expect(
-      page.getByText('Thank you for providing the information.')
-    ).toBeVisible({ timeout: 15000 })
+      sessionPage.getAssistantMessages().filter({ hasText: 'This is a mock response from the E2E test container.' })
+    ).toHaveCount(2, { timeout: 15000 })
     await expect(agentPage.getStatus()).not.toHaveAttribute('data-status', 'awaiting_input', {
       timeout: 15000,
     })
@@ -112,8 +113,9 @@ test.describe('Mixed Pending Requests (cross-store)', () => {
     await sessionPage.answerQuestion('MongoDB')
     await expect(sessionPage.getQuestionRequests()).toHaveCount(0, { timeout: 10000 })
 
+    // Each answer reaches the agent as its own message, and the agent replies to each.
     await expect(
-      page.getByText('Thank you for providing the information.')
-    ).toBeVisible({ timeout: 15000 })
+      sessionPage.getAssistantMessages().filter({ hasText: 'This is a mock response from the E2E test container.' })
+    ).toHaveCount(2, { timeout: 15000 })
   })
 })

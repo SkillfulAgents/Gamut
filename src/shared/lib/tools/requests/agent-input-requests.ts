@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto'
 import type { AgentSlug } from '@shared/lib/agent-actor/types'
 import {
   PARKED_CALL_KINDS,
+  isDetachedRequest,
   pendingUserInputRequestSchema,
   storeForKind,
   type PendingUserInputRequest,
@@ -115,6 +116,8 @@ export class AgentInputRequests {
   private settleListeners = new Map<string, Array<() => void>>()
 
   private mismatchCount = 0
+  /** Detached requests whose answer is on its way as a message, by id, with their session: not open, but their session is not done. */
+  private delivering = new Map<string, string | undefined>()
 
   constructor(
     readonly slug: AgentSlug,
@@ -136,7 +139,7 @@ export class AgentInputRequests {
    * Never throws — a malformed envelope is logged and dropped so shadow-mode
    * registration can never break a production delivery path.
    */
-  register(input: PendingUserInputRequestInput): PendingUserInputRequest | null {
+  register(input: PendingUserInputRequestInput, options: { quiet?: boolean } = {}): PendingUserInputRequest | null {
     const existing = this.requests.get(input.id)
     if (existing && !AgentInputRequests.isRecoveredSynthetic(existing)) return existing
     const parsed = pendingUserInputRequestSchema.safeParse({
@@ -153,7 +156,7 @@ export class AgentInputRequests {
     }
     if (existing && AgentInputRequests.isRecoveredSynthetic(parsed.data)) return existing
     this.requests.set(parsed.data.id, parsed.data)
-    this.emitTransition({ type: 'created', request: parsed.data })
+    if (!options.quiet) this.emitTransition({ type: 'created', request: parsed.data })
     return parsed.data
   }
 
@@ -228,6 +231,8 @@ export class AgentInputRequests {
   ): PendingUserInputRequest | null {
     const request = this.requests.get(id)
     if (!request || storeForKind(request.kind) !== store) return null
+    // A detached request outlives its call's result, unless the call failed: then nothing will take the answer.
+    if (isDetachedRequest(request)) return outcome === 'declined' ? this.resolve(id, 'invalidated') : null
     return this.resolve(id, outcome)
   }
 
@@ -243,7 +248,7 @@ export class AgentInputRequests {
   clearSessionStreamRequests(sessionId: string, outcome: UserInputRequestOutcome): void {
     for (const request of [...this.requests.values()]) {
       if (!this.isForSession(request, sessionId)) continue
-      if (storeForKind(request.kind) !== 'stream') continue
+      if (storeForKind(request.kind) !== 'stream' || isDetachedRequest(request)) continue
       this.resolve(request.id, outcome)
     }
   }
@@ -259,7 +264,7 @@ export class AgentInputRequests {
   ): PendingUserInputRequest[] {
     const settled: PendingUserInputRequest[] = []
     for (const request of [...this.requests.values()]) {
-      if (request.parentToolUseId !== parentToolUseId) continue
+      if (request.parentToolUseId !== parentToolUseId || isDetachedRequest(request)) continue
       const resolved = this.resolve(request.id, outcome)
       if (resolved) settled.push(resolved)
     }
@@ -269,9 +274,60 @@ export class AgentInputRequests {
   /** Mirror of `streamingStates.delete` — every session-scoped entry dies with the state. */
   dropSessionRequests(sessionId: string, outcome: UserInputRequestOutcome = 'invalidated'): void {
     for (const request of [...this.requests.values()]) {
-      if (!this.isForSession(request, sessionId)) continue
+      if (!this.isForSession(request, sessionId) || isDetachedRequest(request)) continue
       this.resolve(request.id, outcome)
     }
+  }
+
+  /**
+   * Settle a detached request (its answer, a Stop, a delete). `delivering`:
+   * the answer is composed and on its way, so the card goes while the session
+   * stays not done until a later call drops it.
+   */
+  closeDetached(id: string, outcome: UserInputRequestOutcome, options: { delivering?: boolean } = {}): void {
+    const request = this.requests.get(id)
+    if (request && isDetachedRequest(request)) this.resolve(id, outcome)
+    if (options.delivering && request) this.delivering.set(id, request.scope.sessionId)
+    else if (!options.delivering) this.delivering.delete(id)
+  }
+
+  /**
+   * The agent's request rows, loaded back: an unanswered one is open again,
+   * quietly; an answered one holds its session until the answer is sent.
+   * One settled here since the rows were read stays settled.
+   */
+  syncDetached(rows: Array<{ request: PendingUserInputRequestInput; answered: boolean }>): PendingUserInputRequest[] {
+    const opened: PendingUserInputRequest[] = []
+    for (const { request, answered } of rows) {
+      if (!request.id || this.getRecentResolution(request.id)) continue
+      if (answered) this.delivering.set(request.id, request.scope.sessionId)
+      else {
+        const registered = this.register(request, { quiet: true })
+        if (registered) opened.push(registered)
+      }
+    }
+    return opened
+  }
+
+  /** The session was deleted: its detached requests close, and its answers on their way are dropped (their rows went with it). */
+  forgetSession(sessionId: string): void {
+    for (const id of this.personRequestIds(sessionId)) this.closeDetached(id, 'cancelled')
+  }
+
+  /** A detached request nobody answered yet holds the session: the card, the orange dot, the answer gates. */
+  waitsOnPerson(sessionId: string): boolean {
+    return [...this.requests.values()].some((request) => this.isForSession(request, sessionId) && isDetachedRequest(request))
+  }
+
+  /** The session's requests to a person: detached ones open, and answers on their way. */
+  personRequestIds(sessionId: string): string[] {
+    const open = [...this.requests.values()].filter((request) => this.isForSession(request, sessionId) && isDetachedRequest(request)).map((request) => request.id)
+    return [...open, ...[...this.delivering].filter(([, of]) => of === sessionId).map(([id]) => id)]
+  }
+
+  /** The session waits on a person's answer, or on one being delivered: it is not done. */
+  holdsPersonRequest(sessionId: string): boolean {
+    return this.waitsOnPerson(sessionId) || [...this.delivering.values()].includes(sessionId)
   }
 
   /** Look up a single open request by id. */
@@ -383,12 +439,13 @@ export class AgentInputRequests {
 
   getStoreIdsForSession(sessionId: string, store: UserInputRequestStore): string[] {
     return [...this.requests.values()]
-      .filter((r) => this.isForSession(r, sessionId) && storeForKind(r.kind) === store)
+      .filter((r) => this.isForSession(r, sessionId) && storeForKind(r.kind) === store && !isDetachedRequest(r))
       .map((r) => r.id)
   }
 
+  /** A wait that holds the turn. A detached request holds no turn: its call already returned. */
   private isRealWait(request: PendingUserInputRequest): boolean {
-    return request.blocking && !request.autoApproved
+    return request.blocking && !request.autoApproved && !isDetachedRequest(request)
   }
 
   /**
@@ -466,7 +523,8 @@ export class AgentInputRequests {
    * hear the end of it, then forget everything.
    */
   dispose(outcome: UserInputRequestOutcome = 'invalidated'): void {
-    for (const id of [...this.requests.keys()]) this.resolve(id, outcome)
+    // A detached request is not settled: its row keeps it, and the next start loads it again.
+    for (const request of [...this.requests.values()]) if (!isDetachedRequest(request)) this.resolve(request.id, outcome)
     this.reset()
   }
 
@@ -474,6 +532,7 @@ export class AgentInputRequests {
   reset(): void {
     this.requests.clear()
     this.claimed.clear()
+    this.delivering.clear()
     // Nothing is open any more: whoever waited on a request stops waiting.
     for (const id of [...this.settleListeners.keys()]) this.notifySettled(id)
     this.recentResolutions = []

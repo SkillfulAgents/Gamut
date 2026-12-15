@@ -192,6 +192,7 @@ vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
     isActive: (agentSlug, sessionId) => mockIsSessionActive(agentSlug, sessionId),
     activeIds: (agentSlug) => mockActiveIds(agentSlug),
     isAwaitingInput: (agentSlug, sessionId) => mockIsSessionAwaitingInput(agentSlug, sessionId),
+    isPublishedAwaiting: (agentSlug, sessionId) => mockIsSessionAwaitingInput(agentSlug, sessionId),
     waitForIdle: (...args) => mockWaitForIdle(...args),
     subscribe: (...args) => mockSubscribeToSession(...args),
     markActive: (...args) => mockMarkSessionActive(...args),

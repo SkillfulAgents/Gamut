@@ -4,6 +4,7 @@ import type { ToolRendererProps } from '../renderer-types'
 import { askUserQuestionDef, type AskUserQuestionInput } from './definition'
 import { InlineMarkdown } from '../requests/inline-markdown'
 import type { UnansweredReason } from '../types'
+import { WAITING_LABEL, WAITING_NOTE } from '../requests/answer-notice'
 
 const UNANSWERED_LABELS: Record<UnansweredReason, string> = {
   skipped: 'Skipped',
@@ -33,9 +34,25 @@ function parseAnswers(result: string): Record<string, string> {
 }
 
 function ExpandedView({ input, result, isError, unansweredQuestions, unansweredNotes }: ToolRendererProps) {
-  const { questions } = parseInput(input)
-  const answers = result && !isError ? parseAnswers(result) : {}
+  return (
+    <QuestionAnswers
+      questions={parseInput(input).questions}
+      answers={result && !isError ? parseAnswers(result) : {}}
+      unansweredQuestions={unansweredQuestions}
+      unansweredNotes={unansweredNotes}
+      error={isError ? result ?? undefined : undefined}
+    />
+  )
+}
 
+/** Each question with its answer and its options, the chosen one ticked. */
+export function QuestionAnswers({ questions, answers, unansweredQuestions, unansweredNotes, error }: {
+  questions: AskUserQuestionInput['questions']
+  answers: Record<string, string>
+  unansweredQuestions?: ToolRendererProps['unansweredQuestions']
+  unansweredNotes?: ToolRendererProps['unansweredNotes']
+  error?: string
+}) {
   const reasonFor = (question: string) => unansweredNotes?.[question] ?? answers[question]
 
   return (
@@ -64,6 +81,8 @@ function ExpandedView({ input, result, isError, unansweredQuestions, unansweredN
               <span className="font-medium">{UNANSWERED_LABELS[unansweredQuestions[q.question]]}</span>
               {reasonFor(q.question) && <span> · {reasonFor(q.question)}</span>}
             </div>
+          ) : answers[q.question] === WAITING_NOTE ? (
+            <div className="bg-background text-muted-foreground rounded-item px-2 py-1 text-xs">{WAITING_LABEL}</div>
           ) : answers[q.question] && (
             <div className="bg-background text-green-800 dark:text-green-200 rounded-item px-2 py-1 text-xs">
               {/* An answer that is one of the options is agent text and is drawn like the
@@ -100,9 +119,9 @@ function ExpandedView({ input, result, isError, unansweredQuestions, unansweredN
       ))}
 
       {/* Error case */}
-      {isError && result && (
+      {error && (
         <div className="bg-background text-red-800 dark:text-red-200 rounded-item p-2 text-xs">
-          {result}
+          {error}
         </div>
       )}
     </div>

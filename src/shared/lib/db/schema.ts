@@ -573,12 +573,13 @@ export const scheduledTasks = sqliteTable('scheduled_tasks', {
   agentStatusIdx: index('scheduled_tasks_agent_slug_status_idx').on(table.agentSlug, table.status),
 }))
 
-// Session waits - one row per wait a session holds: here, an agent's session
-// waiting on a session it invoked. Deleted when the wait resolves, so there is
-// no status column. Keys are `session:<agentSlug>/<sessionId>`.
+// Session waits - one row per wait a session holds: an agent's session
+// waiting on a session it invoked, or on a person's answer to its request.
+// Deleted when the wait resolves, so there is no status column. Keys are
+// `session:<agentSlug>/<sessionId>`, and `<agentSlug>/<requestId>` for a request.
 export const sessionWaits = sqliteTable('session_waits', {
   id: text('id').primaryKey(),
-  kind: text('kind', { enum: ['agent-session'] }).notNull(),
+  kind: text('kind', { enum: ['agent-session', 'user-request'] }).notNull(),
   waiterKey: text('waiter_key').notNull(),
   onKey: text('on_key').notNull(),
   // Validated on read (session-waits/session-wait-schema.ts).

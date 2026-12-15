@@ -4,6 +4,7 @@ import { Check, X, Ban, ChevronDown, ChevronRight, FileText, Loader2, Search } f
 import { useState, useRef, useMemo, useEffect, memo } from 'react'
 import { getToolPresentation } from '@shared/lib/tools/registry'
 import { getToolRenderer } from '@shared/lib/tools/renderers'
+import { WAITING_LABEL, isWaitingResult } from '@shared/lib/tools/requests/answer-notice'
 import { parseToolResult, type ParsedToolResultDocument, type ToolResultMediaContext } from '@renderer/lib/parse-tool-result'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { LoadingImage } from '@renderer/components/ui/loading-image'
@@ -267,6 +268,10 @@ function ToolCallItemComponent({ toolCall, messageCreatedAt, agentSlug, sessionI
           </span>
         </span>
       </button>}
+
+      {isWaitingResult(resultStr) && (
+        <div className="border-t border-border/70 px-3 py-1.5 text-xs text-muted-foreground" data-testid="tool-call-waiting">{WAITING_LABEL}</div>
+      )}
 
       {expanded && (
         <div className="border-t border-border/70 bg-muted/50 px-3 py-3">

@@ -18,7 +18,8 @@
  */
 import type { SessionTurnOutcome } from '@shared/lib/container/session-turn-outcome-schema'
 import type { GlobalFeedEvent } from '@shared/lib/notifications/global-feed'
-import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
+import type { PendingUserInputRequest, PendingUserInputRequestInput } from '@shared/lib/tools/requests/request-schema'
+import type { StoppedRequest } from '@shared/lib/types/agent'
 
 export interface HostCalls {
   /** Run a host tool for a session. The actor delivers the outcome to the container. */
@@ -62,6 +63,36 @@ export interface HostCalls {
   loginRequest: { request: LoginRequestCall; response: LoginDecision }
   /** Close the session's waits, or one wait by id. True when a wait was closed. */
   stopSessionWaits: { request: { agentSlug: string; sessionId: string; waitId?: string }; response: boolean }
+  /**
+   * Open the row of a request a person answers later, before its card
+   * registers: 'open' when its row is open (one already open is kept),
+   * 'answered' when that row holds an answer already, null when no row could
+   * be saved (the card then blocks, as for a kind that does not detach).
+   */
+  openUserRequest: { request: { agentSlug: string; request: PendingUserInputRequestInput }; response: 'open' | 'answered' | null }
+  /** Close the session's requests to a person (`UserRequestsClosed`): their rows and cards go, with no message. */
+  /** Answers the requests it closed. */
+  closeUserRequests: { request: { agentSlug: string; sessionId: string } & UserRequestsClosed; response: StoppedRequest[] }
+  /**
+   * A person answered a detached request (its call already returned): the
+   * host keeps the answer and sends it to the session as a message. The
+   * caller holds the request's claim. 'not-open' when no wait holds it.
+   */
+  deliverUserAnswer: { request: UserAnswer; response: 'answered' | 'not-open' }
+}
+
+/**
+ * Which of a session's requests to a person close: all of them, or a Stop's: `requestIds`, and
+ * the rows opened before `openedBefore` (epoch ms).
+ */
+export type UserRequestsClosed = { all: true } | { requestIds: string[]; openedBefore?: number }
+
+/** A person's answer to one of an agent's detached requests, as its message will read. */
+export interface UserAnswer {
+  agentSlug: string
+  requestId: string
+  outcome: 'answered' | 'declined'
+  notice: string
 }
 
 /** A request_login call, with its raw streamed input. */

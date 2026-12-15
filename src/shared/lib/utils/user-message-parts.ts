@@ -4,6 +4,7 @@ import { parseDashboardCommentContext } from './dashboard-comment'
 import { parseDictationNote } from './dictation-note'
 import { parseMentions, type Mention } from './mentions'
 import { parseSenderPrefix } from './sender-prefix'
+import { parseStopNote } from './stop-note'
 
 export interface UserMessageParts {
   /** Sender lifted from an escaped "\[sender]: " attribution prefix. */
@@ -21,14 +22,15 @@ export interface UserMessageParts {
 }
 
 /**
- * Peel the structured blocks the app appends to a user message out of its
- * text: the sender prefix, then the computer-use and dictation notes (which
- * are only for the agent), then the mentions block, then the attached-files
- * block, then the mounted-folders block, then a dashboard comment's context.
+ * Peel the structured blocks the app adds to a user message out of its
+ * text: the stop note, then the sender prefix, then the computer-use and
+ * dictation notes (the three notes are only for the agent), then the mentions
+ * block, then the attached-files block, then the mounted-folders block, then
+ * a dashboard comment's context.
  * Both the bubble and the notification summary render the leftover text.
  */
 export function parseUserMessageParts(rawText: string): UserMessageParts {
-  const { sender, cleanText: afterSender } = parseSenderPrefix(rawText)
+  const { sender, cleanText: afterSender } = parseSenderPrefix(parseStopNote(rawText).cleanText)
   const { cleanText: afterComputerUse } = parseComputerUseNote(afterSender)
   const { cleanText: afterNote } = parseDictationNote(afterComputerUse)
   const { cleanText: afterMentions, mentions, silent } = parseMentions(afterNote)

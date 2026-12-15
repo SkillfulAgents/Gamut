@@ -1,14 +1,15 @@
 /**
  * Request Connected Account Tool - Allows agents to request access to external services
  *
- * This tool creates a pending request that blocks until the user provides
- * access to connected accounts (via OAuth) or declines.
- * The access tokens are then made available as environment variables.
+ * This tool creates a pending request. The call returns once the host saved
+ * it, with a note that the user answers later, and their answer (access to
+ * connected accounts via OAuth, or a decline) arrives as a message. The
+ * access tokens are made available as environment variables.
  */
 
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
-import { inputManager } from '../input-manager'
+import { inputManager, pendingNote } from '../input-manager'
 
 // The host lists the toolkits its account provider offers this agent, the same
 // ones search_connection_options shows; an empty or missing list offers none.
@@ -80,13 +81,15 @@ Common toolkits include gmail, slack, github, notion, linear, salesforce, and ma
     console.log(`[request_connected_account] Using toolUseId: ${toolUseId}`)
 
     try {
-      // This blocks until the user provides or declines access
+      // Parked until the host releases it: the answer, a decline, or a pending note when a person answers later
       // The access tokens are set via /env endpoint before resolving
-      await inputManager.createPendingWithType<string>(
+      const answered = await inputManager.createPendingWithType<string>(
         toolUseId,
         'connected_account',
         { toolkit: toolkitLower, reason: args.reason }
       )
+      const note = pendingNote(answered)
+      if (note !== null) return { content: [{ type: 'text' as const, text: note }] }
 
       // If we get here, the user provided access
       console.log(`[request_connected_account] Access to ${toolkitLower} granted`)

@@ -275,6 +275,20 @@ export function isReplayableUserInputRequest(request: PendingUserInputRequest): 
   return (request.payload as Record<string, unknown>).recovered !== true
 }
 
+/** The kinds a person answers later: their call returns at once. The rest need the person now (a screen, a browser) and stay parked. */
+export const DETACHED_KINDS: ReadonlySet<UserInputRequestKind> = new Set([
+  'question', 'secret', 'connected_account', 'file', 'remote_mcp', 'integration_setup', 'script_run',
+])
+
+/**
+ * A request whose call the host answered at once with a waiting note: the
+ * person's answer reaches the agent later as a message, and a session wait row
+ * (user-request) keeps it open across turns and restarts.
+ */
+export function isDetachedRequest(request: PendingUserInputRequest): boolean {
+  return request.payload.detached === true
+}
+
 export function storeForKind(kind: UserInputRequestKind): UserInputRequestStore {
   if (kind === 'computer_use') return 'computer_use'
   if (

@@ -1,14 +1,14 @@
 /**
  * Request Secret Tool - Allows agents to request secrets from users
  *
- * This tool creates a pending request that blocks until the user provides
- * or declines to provide the secret. The secret is then made available
- * as an environment variable.
+ * This tool creates a pending request. The call returns once the host saved
+ * it, with a note that the user answers later, and their answer arrives as a
+ * message. A provided secret is made available as an environment variable.
  */
 
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
-import { inputManager } from '../input-manager'
+import { inputManager, pendingNote } from '../input-manager'
 
 export const requestSecretTool = tool(
   'request_secret',
@@ -56,14 +56,16 @@ Always check your available environment variables first (listed at the start of 
     console.log(`[request_secret] Using toolUseId: ${toolUseId}`)
 
     try {
-      // This blocks until the user provides or declines the secret
+      // Parked until the host releases it: the answer, a decline, or a pending note when a person answers later
       // The request is keyed by toolUseId (captured via PreToolUse hook)
       // Wait for the user to provide the secret (value is set via /env endpoint)
-      await inputManager.createPending(
+      const answered = await inputManager.createPending(
         toolUseId,
         args.secretName,
         args.reason
       )
+      const note = pendingNote(answered)
+      if (note !== null) return { content: [{ type: 'text' as const, text: note }] }
 
       // If we get here, the user provided the secret and it's now in process.env
       // (set by the server before resolving)

@@ -14,11 +14,12 @@
  */
 import { z } from 'zod'
 
-const questionsSchema = z.object({ questions: z.array(z.object({
+export const requestQuestionSchema = z.object({
   question: z.string().min(1), header: z.string().optional(),
   options: z.array(z.object({ label: z.string().min(1), description: z.string().optional() })).default([]),
   multiSelect: z.boolean().default(false),
-})).min(1) })
+})
+const questionsSchema = z.object({ questions: z.array(requestQuestionSchema).min(1) })
 export type RequestQuestion = z.infer<typeof questionsSchema>['questions'][number]
 
 /** What these helpers read of a request: its kind and its payload as stored. */

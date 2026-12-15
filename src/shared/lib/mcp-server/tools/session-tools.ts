@@ -5,7 +5,10 @@
  * agent.
  */
 import { z } from 'zod'
+import { background } from '@shared/lib/background'
 import { getTargetSessions, getTargetTranscript, type XAgentFailure } from '@shared/lib/services/x-agent/operations'
+import { retryFailedAnswers } from '@shared/lib/services/user-requests'
+import { userRequestWaits } from '@shared/lib/session-waits/user-request-waits'
 import { transcriptMessageSchema } from '@shared/lib/services/x-agent-transcript-schema'
 import { xAgentCallerFor } from '../context'
 import { defineTool, READ_ONLY_ANNOTATIONS } from '../tool-definition'
@@ -112,6 +115,7 @@ export const readSession = defineTool({
   async handler({ agent, session_id: sessionId, offset = 0, limit = MESSAGES_PAGE_SIZE }, ctx) {
     const result = await getTargetTranscript(xAgentCallerFor(ctx), { slug: agent, sessionId, fullTranscript: true })
     if (!result.ok) throw refusal(result)
+    background(userRequestWaits.heldBy(agent, sessionId).then(retryFailedAnswers), { name: 'mcp.read-session.retry-user-answers' })
     const { status, messages: all, deliveredFiles } = result.value
     if (offset > 0 && offset >= all.length) {
       throw new McpToolError(`offset ${offset} is past the end of the transcript (${all.length} messages).`)

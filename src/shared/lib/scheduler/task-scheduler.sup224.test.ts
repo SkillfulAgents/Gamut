@@ -27,12 +27,15 @@ vi.mock('@shared/lib/services/scheduled-task-service', () => ({
 vi.mock('@shared/lib/services/x-agent/wait-notices', () => ({ SESSION_WAITS_SWEEP_TASK: 'agent.session-waits-sweep', sweepWaits: vi.fn(async () => {}), lookAgainSoon: vi.fn(async () => {}), cancelSweep: vi.fn(async () => {}) }))
 
 const mockCaptureException = vi.fn()
+vi.mock('@shared/lib/services/user-requests', () => ({ loadUserRequests: vi.fn(async () => {}), retryUserAnswers: vi.fn(async () => {}) }))
 vi.mock('@shared/lib/error-reporting', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
 }))
 
 // Import after mocks
 import { taskScheduler } from './task-scheduler'
+import { lookAgainSoon, sweepWaits } from '@shared/lib/services/x-agent/wait-notices'
+import { retryUserAnswers } from '@shared/lib/services/user-requests'
 import { registerTasks } from '@shared/lib/background-work/testing/register-tasks'
 
 const RECHECK_MS = 60000
@@ -74,6 +77,18 @@ describe('TaskScheduler startup resilience (SUP-224)', () => {
     await vi.advanceTimersByTimeAsync(RECHECK_MS)
     expect(mockSyncScheduleWakeup).toHaveBeenCalledExactlyOnceWith('schedule-1')
     expect(mockCaptureException).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends again the answers kept on rows though the waits\' sweep failed, and tries both again', async () => {
+    mockListPendingScheduledTaskIds.mockResolvedValue([])
+    await taskScheduler.start()
+    vi.mocked(sweepWaits).mockRejectedValueOnce(new Error('a callee could not be looked up'))
+    vi.mocked(retryUserAnswers).mockClear()
+    vi.mocked(lookAgainSoon).mockClear()
+
+    await (taskScheduler as unknown as { sweepSessionWaits: () => Promise<void> }).sweepSessionWaits()
+    expect(retryUserAnswers).toHaveBeenCalledOnce()
+    expect(lookAgainSoon).toHaveBeenCalledOnce()
   })
 
   it('keeps trying for as long as the read keeps failing', async () => {

@@ -61,6 +61,7 @@ const mockSubscribeToSession = vi.fn()
 const mockMarkSessionActive = vi.fn()
 const mockIsSessionActive = vi.fn()
 const mockIsSessionAwaitingInput = vi.fn()
+const mockIsPublishedAwaiting = vi.fn(() => false)
 
 vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
   LiveSessions: (await import('@shared/lib/agent-actor/testing/live-sessions-double')).liveSessionsDouble({
@@ -68,6 +69,8 @@ vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
     markActive: (...args) => mockMarkSessionActive(...args),
     isActive: (...args) => mockIsSessionActive(...args),
     isAwaitingInput: (...args) => mockIsSessionAwaitingInput(...args),
+    activity: (...args) => (mockIsSessionAwaitingInput(...args) ? 'awaiting' : 'idle'),
+    isPublishedAwaiting: () => mockIsPublishedAwaiting(),
   }),
 }))
 
@@ -190,6 +193,7 @@ describe('TaskScheduler overlap guard', () => {
     // Default: the previous run has settled, so tasks fire.
     mockIsSessionActive.mockReturnValue(false)
     mockIsSessionAwaitingInput.mockReturnValue(false)
+    mockIsPublishedAwaiting.mockReturnValue(false)
   })
 
   afterEach(() => {
@@ -198,9 +202,10 @@ describe('TaskScheduler overlap guard', () => {
     consoleLogSpy.mockRestore()
   })
 
-  it('holds a recurring task whose previous run is still busy', async () => {
+  it('holds a recurring task whose previous run is still busy, even with a request a person answers later open', async () => {
     mockGetDueTasks.mockResolvedValue([createRecurringTask()])
     mockIsSessionActive.mockReturnValue(true)
+    mockIsPublishedAwaiting.mockReturnValue(true)
 
     await taskScheduler.triggerExecution()
 
