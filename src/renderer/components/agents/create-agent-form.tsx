@@ -102,20 +102,11 @@ export interface CreateAgentFormProps {
   initialRuntimeOptions?: RuntimeOptions
   onRuntimeOptionsChange?: (options: RuntimeOptions) => void
   /**
-   * Makes the form a step rather than the end: once a prompt is typed,
-   * Cmd+Enter (or the host's own Continue, through `continueRef`) calls this
-   * instead of creating, and the composer has no button of its own. The host
-   * creates later through `submitRef` (the create screen's add-ons step).
-   */
-  onContinue?: (prompt: string, options: RuntimeOptions) => void | Promise<void>
-  /** Filled with the form's continue action, for the host's Continue button (`onContinue`). */
-  continueRef?: React.MutableRefObject<(() => Promise<void>) | null>
-  /**
    * The template roster under the composer (default on). Off on the
    * from-scratch page: templates have a page of their own there.
    */
   showTemplates?: boolean
-  /** Filled with the form's create action, for a host that defers it (`onContinue`). */
+  /** Filled with the form's create action, for the host's own button (the named flow's Create). */
   submitRef?: React.MutableRefObject<(() => Promise<void>) | null>
   /**
    * Offers an import button in the composer, beside the mic, for a host without the
@@ -124,13 +115,17 @@ export interface CreateAgentFormProps {
    * agent opens: there it takes the place of the agent the name step made.
    */
   importAs?: { name: string; onImported: (agent: { slug: string }) => Promise<void> | void }
+  /** The host's Create, which Cmd+Enter and the mic's send run too, so all three pass the host's checks. */
+  onCreate?: () => void
+  /** The host shows the form now: a return to it focuses the job field, as mounting it does. */
+  active?: boolean
   /** Form max width in the layout. Defaults to no cap (wrapper decides). */
   className?: string
   /** When true, play the reverse (exit) animation on the same items. */
   exiting?: boolean
 }
 
-export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surface, dreamSelected, namedFlow, existingAgent, sessionRequestId, initialPrompt, onPromptChange, initialRuntimeOptions, onRuntimeOptionsChange, onContinue, continueRef, submitRef, importAs, showTemplates = true, className, exiting = false }: CreateAgentFormProps) {
+export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surface, dreamSelected, namedFlow, existingAgent, sessionRequestId, initialPrompt, onPromptChange, initialRuntimeOptions, onRuntimeOptionsChange, submitRef, onCreate, active, importAs, showTemplates = true, className, exiting = false }: CreateAgentFormProps) {
   // Staggered reveal: items start hidden on first render, flip to visible on the next frame,
   // then flip back to hidden when `exiting` becomes true. Reverse the stagger on exit.
   const [revealed, setRevealed] = useState(false)
@@ -453,36 +448,26 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
     [forfeitHandoffTemplate],
   )
 
-  // As a step (`onContinue`): move on once there is a prompt to create from.
-  // A dictation still running is finished first, as a submit would.
-  const handleContinue = async () => {
-    let text = composer.message
-    if (composer.voiceInput.isRecording || composer.voiceInput.isConnecting) {
-      const spoken = await composer.voiceInput.stopRecording()
-      if (spoken !== undefined) {
-        composer.setMessage(spoken)
-        text = spoken
-      }
-    }
-    if (!text.trim()) {
-      textareaRef.current?.focus()
-      return
-    }
-    await onContinue?.(text, composerOptions.toRuntimeOptions())
-  }
-  const handleSubmitOrContinue = (e: Pick<React.FormEvent, 'preventDefault'>) => {
+  const handleSubmit = (e: Pick<React.FormEvent, 'preventDefault'>) => {
     e.preventDefault()
-    if (onContinue) void handleContinue()
+    if (onCreate) onCreate()
     else void composer.handleSubmit(e)
   }
-  // The deferred continue and create, for the host's own buttons.
+  // The host's Create. With no job yet it points at the field.
   useEffect(() => {
-    if (continueRef) continueRef.current = handleContinue
-    if (submitRef) submitRef.current = () => composer.handleSubmit({ preventDefault() {} })
+    if (submitRef) submitRef.current = async () => {
+      if (!composer.message.trim() && !composer.voiceInput.isRecording) {
+        textareaRef.current?.focus()
+        return
+      }
+      await composer.handleSubmit({ preventDefault() {} })
+    }
   })
+  // Mounted on the first visit, the field focuses itself; coming back after Back, this does.
+  useEffect(() => { if (active) textareaRef.current?.focus() }, [active])
 
   const handleKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) handleSubmitOrContinue(e)
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) handleSubmit(e)
   }
 
   const isDisabled = isSubmitting
@@ -528,7 +513,7 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
 
       <form
         ref={composerBlockRef}
-        onSubmit={handleSubmitOrContinue}
+        onSubmit={handleSubmit}
         // The -glass reveal variant: the plain item's filter/will-change
         // would make this a backdrop root and blind the composer's
         // backdrop-blur to the roster behind it (see globals.css). z-10: the
@@ -606,9 +591,9 @@ export function CreateAgentForm({ header, onAgentCreated, onNavigateAway, surfac
                   </Tooltip>
                 </TooltipProvider>
               )}
-              <VoiceInputButton voiceInput={composer.voiceInput} message={composer.message} disabled={isDisabled} size="compact" onSend={() => handleSubmitOrContinue({ preventDefault() {} })} />
-              {/* As a step, the host's bottom row carries Continue. */}
-              {!onContinue && (
+              <VoiceInputButton voiceInput={composer.voiceInput} message={composer.message} disabled={isDisabled} size="compact" onSend={() => handleSubmit({ preventDefault() {} })} />
+              {/* In the named flow, the host's bottom row carries Create. */}
+              {!namedFlow && (
                 <Button
                   type="submit"
                   size="sm"

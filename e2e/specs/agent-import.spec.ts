@@ -46,6 +46,7 @@ test.describe('Agent Import Onboarding', () => {
   async function openImportDialog(page: Page, agentName: string) {
     await agentPage.clickCreateAgent()
     await agentPage.nameNewAgent(agentName)
+    await agentPage.toJobStep()
     await page.getByRole('button', { name: 'Import an agent' }).click()
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
