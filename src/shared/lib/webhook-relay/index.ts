@@ -16,6 +16,8 @@ import { describeWebhookRelayUnavailable } from './errors'
 import type { WebhookRelayService } from './types'
 import { UnavailableWebhookRelayService } from './unavailable-webhook-relay-service'
 import { createLocalWebhookRelay } from './local'
+import { appRecordEndpointStore, disableLocalEndpoint } from './local/endpoint-store'
+import { LOCAL_ENDPOINT_ID } from './local/endpoint-schema'
 import { resolveWebhookRelay, type ResolvedWebhookRelay, type WebhookRelaySelection } from './selection'
 import { SwitchableWebhookRelay } from './switchable-webhook-relay'
 import { taskManager } from '@shared/lib/background-work'
@@ -61,6 +63,7 @@ function createWebhookRelay(): SwitchableWebhookRelay {
     resolve: resolveCurrentWebhookRelay,
     fallback: () => resolveWebhookRelay(process.env, undefined),
     build: buildWebhookRelay,
+    disableLocal: async (id) => LOCAL_ENDPOINT_ID.test(id) && disableLocalEndpoint(appRecordEndpointStore(), id, new Date().toISOString()),
     registerTasks: (tasks) => {
       for (const task of tasks) taskManager().register(task)
     },

@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
+import { webhookTriggers } from '@shared/lib/db/schema'
 import type { WebhookRelaySettingsResponse } from '@shared/lib/webhook-relay/settings-schema'
 import type { SwitchableWebhookRelay } from '@shared/lib/webhook-relay'
 
@@ -23,7 +24,6 @@ vi.mock('../middleware/auth', async (original) => ({
   },
 }))
 vi.mock('@shared/lib/services/platform-auth-service', () => ({ getPlatformAccessToken: async () => null }))
-vi.mock('@shared/lib/services/webhook-trigger-service', () => ({ countRelayEndpointTriggers: async () => 3 }))
 vi.mock('@shared/lib/agent-integrations/relay-transport', () => ({ countIntegrationsWithWebhooks: async () => 2 }))
 
 const relays = vi.hoisted(() => ({ front: null as SwitchableWebhookRelay | null }))
@@ -71,6 +71,7 @@ function localRelay(config: { publicUrl: string; port: number; host: string }): 
 function newFront(): SwitchableWebhookRelay {
   return new Switchable({
     resolve: resolveCurrentWebhookRelay,
+    disableLocal: async () => false,
     fallback: () => ({ source: 'default', selection: { provider: 'platform' } }),
     build: (selection) => {
       if (selection.provider === 'local') return localRelay(selection.config)
@@ -132,11 +133,27 @@ describe('Settings → Webhook Relay', () => {
       source: 'default',
       configError: null,
       status: { kind: 'platform', available: true },
-      local: { publicUrl: null, port: 47892, host: '0.0.0.0' },
+      local: { publicUrl: null, port: 47901, host: '0.0.0.0' },
       listener: { mode: 'port', address: null },
       platform: { connected: false },
-      dependents: { webhookTriggers: 3, integrations: 2 },
+      dependents: { webhookTriggers: 0, integrations: 2 },
     })
+  })
+
+  it('counts active and paused Composio triggers only when leaving the platform relay', async () => {
+    const base = { agentSlug: 'agent', prompt: 'Handle the event', createdAt: new Date() }
+    const email = { ...base, triggerType: 'GMAIL_NEW_EMAIL', connectedAccountId: 'account' }
+    await handle.db.insert(webhookTriggers).values([
+      { ...email, id: 'active', composioTriggerId: 'ti_active' },
+      { ...email, id: 'paused', composioTriggerId: 'ti_paused', status: 'paused' },
+      { ...email, id: 'cancelled', composioTriggerId: 'ti_cancelled', status: 'cancelled' },
+      { ...email, id: 'failed', composioTriggerId: 'ti_failed', status: 'failed' },
+      { ...base, id: 'custom', kind: 'custom', triggerType: 'CUSTOM_WEBHOOK', composioTriggerId: 'whep_custom' },
+    ])
+
+    expect((await settings()).dependents.webhookTriggers).toBe(3)
+    expect((await put({ provider: 'local', publicUrl: 'https://hooks.example.test' })).status).toBe(200)
+    expect((await settings()).dependents.webhookTriggers).toBe(1)
   })
 
   it('switches to this host receiving webhooks, saving the URL as endpoints will carry it', async () => {
@@ -166,6 +183,16 @@ describe('Settings → Webhook Relay', () => {
       status: { kind: 'unavailable', unavailableReason: 'not_configured' },
       local: { publicUrl: 'https://hooks.example.test' },
     })
+  })
+
+  it('rejects a failed listener and restores the previous choice', async () => {
+    const listen = vi.spyOn(LocalWebhookRelayService.prototype, 'snapshot')
+    listen.mockReturnValue({ available: false, unavailableReason: 'listener_unavailable', transport: 'idle', lastError: 'Port in use', lastClaimAt: null })
+    const res = await put({ provider: 'local', publicUrl: 'https://hooks.example.test' })
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'Port in use' })
+    expect((await settings()).provider).toBe('platform')
+    expect((await getSettings()).webhookRelay).toBeUndefined()
   })
 
   it('refuses this host without a usable public URL, changing nothing', async () => {

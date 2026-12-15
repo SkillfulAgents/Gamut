@@ -181,35 +181,48 @@ function StatusCard({ settings }: { settings: WebhookRelaySettingsResponse }) {
 function ChoiceCard({ settings }: { settings: WebhookRelaySettingsResponse }) {
   const save = useSaveWebhookRelaySettings()
   const origin = typeof window === 'undefined' ? '' : window.location.origin
-  const [draft, setDraft] = useState<Draft>(() => draftOf(settings, origin))
-  const [confirming, setConfirming] = useState(false)
+  const [edits, setEdits] = useState<Draft | null>(null)
+  const [pending, setPending] = useState<{
+    request: WebhookRelaySettings
+    dependents: WebhookRelaySettingsResponse['dependents']
+  } | null>(null)
   const locked = settings.source === 'environment'
   const mounted = settings.listener.mode === 'mounted'
   const saved = draftOf(settings, origin)
-  // What the server has changed (another admin, or the environment) replaces an untouched draft.
-  useEffect(() => setDraft(draftOf(settings, origin)), [settings, origin])
-
+  const draft = edits ?? saved
   const request = requestOf(draft, mounted)
   const dirty = JSON.stringify(request) !== JSON.stringify(requestOf(saved, mounted))
+  // Follow refetches again when the user reverts the edits or the server catches up.
+  useEffect(() => {
+    if (edits && (locked || (!dirty && !pending))) setEdits(null)
+    if (locked) setPending(null)
+  }, [edits, dirty, locked, pending])
+
   // Endpoints are the relay's, and a local relay's are under its URL: either change cuts them off.
   const cutsOff = draft.provider !== settings.provider
     || (draft.provider === 'local' && draft.publicUrl.trim().replace(/\/+$/, '') !== (settings.local.publicUrl ?? ''))
-  const { webhookTriggers, integrations } = settings.dependents
+  const { webhookTriggers, integrations } = pending?.dependents ?? settings.dependents
   const affected = webhookTriggers + integrations
 
-  const submit = () => {
-    save.mutate(request, {
-      onSuccess: (next) => toast.success(next.status.available
-        ? `Webhooks now arrive through ${PROVIDER_NAME[next.provider]}.`
-        : 'Saved. Webhooks are not arriving yet: see Status.'),
+  const submit = (choice: WebhookRelaySettings) => {
+    save.mutate(choice, {
+      onSuccess: (next) => {
+        setEdits(null)
+        toast.success(next.status.available
+          ? `Webhooks now arrive through ${PROVIDER_NAME[next.provider]}.`
+          : 'Saved. Webhooks are not arriving yet: see Status.')
+      },
       onError: (error) => toast.error(error.message),
     })
   }
-  const onSave = () => (cutsOff && affected > 0 ? setConfirming(true) : submit())
+  const onSave = () => {
+    if (cutsOff && affected > 0) setPending({ request, dependents: settings.dependents })
+    else submit(request)
+  }
 
   const field = (key: 'publicUrl' | 'port' | 'host') => ({
     value: draft[key],
-    onChange: (event: React.ChangeEvent<HTMLInputElement>) => setDraft({ ...draft, [key]: event.target.value }),
+    onChange: (event: React.ChangeEvent<HTMLInputElement>) => setEdits({ ...draft, [key]: event.target.value }),
     disabled: locked || save.isPending,
   })
 
@@ -227,7 +240,7 @@ function ChoiceCard({ settings }: { settings: WebhookRelaySettingsResponse }) {
             aria-labelledby="webhook-relay-provider-label"
             value={draft.provider}
             options={PROVIDER_OPTIONS}
-            onChange={(provider) => setDraft({ ...draft, provider })}
+            onChange={(provider) => setEdits({ ...draft, provider })}
             disabled={locked || save.isPending}
           />
           <div className="text-[11px] leading-relaxed text-muted-foreground" data-testid="webhook-relay-provider-help">
@@ -272,7 +285,7 @@ function ChoiceCard({ settings }: { settings: WebhookRelaySettingsResponse }) {
         {!locked && (
           <div className="flex items-center justify-end gap-2 px-4 py-3">
             {dirty && (
-              <Button variant="soft" size="sm" onClick={() => setDraft(saved)} disabled={save.isPending} data-testid="webhook-relay-cancel">
+              <Button variant="soft" size="sm" onClick={() => setEdits(null)} disabled={save.isPending} data-testid="webhook-relay-cancel">
                 Cancel
               </Button>
             )}
@@ -283,7 +296,7 @@ function ChoiceCard({ settings }: { settings: WebhookRelaySettingsResponse }) {
           </div>
         )}
       </SettingsCard>
-      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+      <AlertDialog open={pending !== null && !locked} onOpenChange={(open) => { if (!open) setPending(null) }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Switch how webhooks arrive?</AlertDialogTitle>
@@ -298,7 +311,7 @@ function ChoiceCard({ settings }: { settings: WebhookRelaySettingsResponse }) {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={submit} data-testid="webhook-relay-confirm">Switch</AlertDialogAction>
+            <AlertDialogAction onClick={() => { if (pending) submit(pending.request) }} data-testid="webhook-relay-confirm">Switch</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

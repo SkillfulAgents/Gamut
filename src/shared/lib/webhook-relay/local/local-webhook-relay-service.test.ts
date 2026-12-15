@@ -505,6 +505,28 @@ describe('LocalWebhookRelayService', () => {
       expect((await post(id, { n: 4 })).status).toBe(200)
     })
 
+    it('shares a byte budget across endpoints until settlement or expiry', async () => {
+      await startRelay({ maxQueuedBytes: 6_000, pendingTtlMs: 60_000 })
+      const a = await relay.createEndpoint('local', { name: 'First' })
+      const b = await relay.createEndpoint('local', { name: 'Second' })
+      const body = 'x'.repeat(2_000)
+      expect((await post(a.id, body)).status).toBe(200)
+      expect((await post(b.id, body)).status).toBe(503)
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      relay.register(consumer([a.id], async () => {
+        await gate
+        return 'accepted'
+      }))
+      await settle()
+      expect((await post(a.id, body)).status).toBe(503)
+      release()
+      await settle()
+      expect((await post(b.id, body)).status).toBe(200)
+      await vi.advanceTimersByTimeAsync(61_000)
+      expect((await post(a.id, body)).status).toBe(200)
+    })
+
     it('drops deliveries no consumer took within the pending lifetime', async () => {
       await startRelay({ pendingTtlMs: 60_000 })
       const { id } = await relay.createEndpoint('local', { name: 'a' })

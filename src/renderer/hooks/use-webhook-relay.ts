@@ -58,6 +58,8 @@ export function useSaveWebhookRelaySettings() {
     onSuccess: (next) => {
       queryClient.setQueryData(WEBHOOK_RELAY_SETTINGS_QUERY_KEY, next)
       queryClient.setQueryData(WEBHOOK_RELAY_QUERY_KEY, next.status)
+      void queryClient.invalidateQueries({ queryKey: ['webhook-trigger'] })
+      void queryClient.invalidateQueries({ queryKey: ['webhook-triggers'] })
     },
   })
 }

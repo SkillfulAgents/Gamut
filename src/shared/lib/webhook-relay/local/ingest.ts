@@ -19,6 +19,7 @@
  * 5xx only means this host could not take the delivery now.
  */
 
+import { trimTrailing } from './trim-trailing'
 import type { WebhookEnvelope } from '@shared/lib/services/webhook-endpoint-schema'
 import { evaluateFilter, filterContextFromEnvelope } from './filter'
 import { TEAMS_ALGORITHM, usesTeamsVerification, verifyTeamsActivity, type TeamsAcknowledgement, type TeamsSigningKeys } from './microsoft-teams'
@@ -262,7 +263,7 @@ export async function handleIngest(request: Request, rawId: string, deps: Ingest
 
   let id: string
   try {
-    id = decodeURIComponent(rawId.replace(/\/+$/, ''))
+    id = decodeURIComponent(trimTrailing(rawId, '/'))
   } catch {
     return result(jsonMessage('Not found', 404), 'not_found')
   }

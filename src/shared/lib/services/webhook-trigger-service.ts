@@ -24,6 +24,8 @@ import { deleteComposioTrigger } from '@shared/lib/composio/triggers'
 import { isPlatformComposioActive } from '@shared/lib/composio/client'
 import { attribution, runWithAttribution } from '@shared/lib/platform-attribution'
 import { getWebhookRelay } from '@shared/lib/webhook-relay'
+import { resolveWebhookRelay } from '@shared/lib/webhook-relay/selection'
+import { localEndpointIds } from '@shared/lib/webhook-relay/local/endpoint-store'
 import { getStoredPlatformMemberId } from '@shared/lib/services/platform-auth-service'
 
 const PLATFORM_PROVIDER_ID = 'platform'
@@ -102,12 +104,15 @@ export async function getDistinctPlatformMemberIdsForActiveTriggers(): Promise<s
   return [...ids]
 }
 
-/** Custom webhook endpoints still in use (active or paused): each one's URL belongs to the relay that minted it. */
+/** Active and paused triggers affected by switching away from the current relay. */
 export async function countRelayEndpointTriggers(): Promise<number> {
   const row = await db
     .select({ total: count() })
     .from(webhookTriggers)
-    .where(and(eq(webhookTriggers.kind, 'custom'), inArray(webhookTriggers.status, ['active', 'paused'])))
+    .where(and(
+      inArray(webhookTriggers.status, ['active', 'paused']),
+      getWebhookRelay().receivesComposioTriggers ? undefined : eq(webhookTriggers.kind, 'custom'),
+    ))
     .get()
   return row?.total ?? 0
 }
@@ -237,13 +242,27 @@ export async function createWebhookTrigger(params: CreateWebhookTriggerParams): 
 // Read Operations
 // ============================================================================
 
+async function withCurrentEndpointUrls(rows: WebhookTrigger[]): Promise<WebhookTrigger[]> {
+  const ids = rows.flatMap((row) => row.kind === 'custom' && row.composioTriggerId ? [row.composioTriggerId] : [])
+  if (!ids.length) return rows
+  const { selection } = resolveWebhookRelay(process.env, (await getSettings()).webhookRelay)
+  if (selection.provider !== 'local') return rows
+  const local = await localEndpointIds(ids)
+  return rows.map((row) => {
+    const endpointId = row.composioTriggerId
+    if (row.kind !== 'custom' || !endpointId || !local.has(endpointId)) return row
+    const url = `${selection.config.publicUrl}/hooks/${endpointId}`
+    return { ...row, triggerConfig: JSON.stringify({ url, endpointId }) }
+  })
+}
+
 export async function getWebhookTrigger(triggerId: string): Promise<WebhookTrigger | null> {
   const results = await db
     .select()
     .from(webhookTriggers)
     .where(eq(webhookTriggers.id, triggerId))
 
-  return results[0] || null
+  return (await withCurrentEndpointUrls(results))[0] ?? null
 }
 
 export async function getWebhookTriggerByComposioId(composioTriggerId: string): Promise<WebhookTrigger | null> {
@@ -304,10 +323,11 @@ export async function countActiveTriggersPerAccount(accountIds?: string[]): Prom
 }
 
 export async function listWebhookTriggers(agentSlug: string): Promise<WebhookTrigger[]> {
-  return db
+  const rows = await db
     .select()
     .from(webhookTriggers)
     .where(eq(webhookTriggers.agentSlug, agentSlug))
+  return withCurrentEndpointUrls(rows)
 }
 
 export async function listCancelledWebhookTriggers(agentSlug: string): Promise<WebhookTrigger[]> {
@@ -328,7 +348,7 @@ export async function listCancelledWebhookTriggers(agentSlug: string): Promise<W
  */
 export async function listActiveWebhookTriggers(agentSlug?: string): Promise<WebhookTrigger[]> {
   if (agentSlug) {
-    return db
+    const rows = await db
       .select()
       .from(webhookTriggers)
       .where(
@@ -337,6 +357,7 @@ export async function listActiveWebhookTriggers(agentSlug?: string): Promise<Web
           inArray(webhookTriggers.status, ['active', 'paused'])
         )
       )
+    return withCurrentEndpointUrls(rows)
   }
   return db
     .select()
@@ -508,13 +529,9 @@ export async function cancelWebhookTriggerWithCleanup(
   return true
 }
 
-// Custom endpoints live on the webhook relay regardless of Composio key mode,
-// so gate on the relay or a user-supplied Composio key leaves the URL live. A
-// relay that hasn't started yet, or whose listener is down, can still take one down.
+// Disabling a custom endpoint does not require its relay to be running.
 async function canReachUpstream(kind: WebhookTrigger['kind']): Promise<boolean> {
-  if (kind !== 'custom') return isPlatformComposioActive()
-  const { unavailableReason } = getWebhookRelay().snapshot()
-  return unavailableReason === null || unavailableReason === 'stopped' || unavailableReason === 'listener_unavailable'
+  return kind === 'custom' || isPlatformComposioActive()
 }
 
 // One place that speaks both upstream vocabularies (relay endpoint disable

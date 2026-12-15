@@ -35,10 +35,12 @@ export interface DeliveryLogOptions {
 
 const ENTRY_OVERHEAD_BYTES = 512
 
-function sizeOf(envelope: WebhookEnvelope): number {
-  let bytes = ENTRY_OVERHEAD_BYTES + (envelope.body?.length ?? 0)
-  for (const [key, value] of Object.entries(envelope.headers ?? {})) bytes += key.length + value.length
-  return bytes
+export function deliveryBytes(envelope: WebhookEnvelope): number {
+  let units = (envelope.body?.length ?? 0) + (envelope.url?.length ?? 0) + (envelope.content_type?.length ?? 0)
+  for (const fields of [envelope.headers, envelope.query]) {
+    for (const [key, value] of Object.entries(fields ?? {})) units += key.length + value.length
+  }
+  return ENTRY_OVERHEAD_BYTES + 2 * units
 }
 
 export class DeliveryLog {
@@ -55,7 +57,7 @@ export class DeliveryLog {
   }
 
   add(entry: Omit<LoggedDelivery, 'bytes'>): void {
-    const logged: LoggedDelivery = { ...entry, bytes: sizeOf(entry.envelope) }
+    const logged: LoggedDelivery = { ...entry, bytes: deliveryBytes(entry.envelope) }
     this.entries.set(logged.id, logged)
     const list = this.byEndpoint.get(logged.endpointId) ?? []
     list.push(logged)

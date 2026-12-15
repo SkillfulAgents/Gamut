@@ -36,6 +36,7 @@ export interface SwitchableWebhookRelayDeps {
   resolve(): Promise<ResolvedWebhookRelay>
   /** What to run when `resolve` fails: the environment's choice, or the default. */
   fallback(): ResolvedWebhookRelay
+  disableLocal(endpointId: string): Promise<boolean>
   /** The relay for a selection. An invalid one gets a relay that receives nothing. */
   build(selection: WebhookRelaySelection): WebhookRelayService
   /** Hands a relay's tasks to the task manager, whose later registration of a type replaces the earlier one. */
@@ -128,6 +129,7 @@ export class SwitchableWebhookRelay implements WebhookRelayService {
     } catch (error) {
       // The relay is critical to boot: an unreadable setting must not stop it.
       captureException(error, { level: 'warning', tags: { area: 'webhook-relay', op: 'resolve' } })
+      if (this.resolved) throw error
       console.warn('[WebhookRelay] Could not read the relay setting; using the environment or the default:', error)
       resolved = this.deps.fallback()
     }
@@ -242,8 +244,11 @@ export class SwitchableWebhookRelay implements WebhookRelayService {
     return this.inner.updateEndpoint(scope, endpointId, changes)
   }
 
-  disableEndpoint(scope: RelayScope, endpointId: string): Promise<void> {
-    return this.inner.disableEndpoint(scope, endpointId)
+  async disableEndpoint(scope: RelayScope, endpointId: string): Promise<void> {
+    // Local records survive provider changes. Only the minting provider can disable the URL.
+    if (await this.deps.disableLocal(endpointId)) return
+    const platform = this.inner.kind === 'platform' ? this.inner : this.deps.build({ provider: 'platform' })
+    await platform.disableEndpoint(scope, endpointId)
   }
 
   listEndpointEvents(scope: RelayScope, endpointId: string, limit?: number): Promise<RelayEndpointEvents> {

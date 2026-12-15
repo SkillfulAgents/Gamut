@@ -95,6 +95,10 @@ describe("validateVerificationProfile", () => {
 });
 
 describe("parseSignatureHeader", () => {
+  it("trims trailing separators without changing the signature", () => {
+    expect(parseSignatureHeader("abc,,, def,,")).toEqual({ candidates: ["abc", "def"] });
+  });
+
   it("parses a raw value", () => {
     expect(parseSignatureHeader("abc123")).toEqual({ candidates: ["abc123"] });
   });

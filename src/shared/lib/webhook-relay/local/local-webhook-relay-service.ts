@@ -41,9 +41,9 @@ import type {
   WebhookRelaySnapshot,
 } from '../types'
 import type { LocalWebhookRelayConfig } from './config'
-import { DeliveryLog, type DeliveryLogOptions, type LoggedDelivery } from './delivery-log'
+import { deliveryBytes, DeliveryLog, type DeliveryLogOptions, type LoggedDelivery } from './delivery-log'
 import { LOCAL_ENDPOINT_ID, MAX_ENDPOINT_NAME_LENGTH, type LocalWebhookEndpoint, type StoredVerificationProfile } from './endpoint-schema'
-import type { LocalEndpointStore } from './endpoint-store'
+import { disableLocalEndpoint, type LocalEndpointStore } from './endpoint-store'
 import { evaluateFilter, filterContextFromEnvelope, validateFilterExpression } from './filter'
 import { CUSTOM_WEBHOOK_TRIGGER_TYPE, handleIngest, jsonMessage, type IngestDelivery } from './ingest'
 import type { WebhookInbound } from './inbound'
@@ -72,6 +72,7 @@ export interface LocalWebhookRelayOptions {
   maxConsumerBacklog?: number
   /** Events waiting for a consumer, in all; past this, senders are told to retry. */
   maxPending?: number
+  maxQueuedBytes?: number
   /** How long an event waits for a consumer before it is dropped. */
   pendingTtlMs?: number
   /** Active endpoints at once, as on the platform. */
@@ -126,6 +127,10 @@ export class LocalWebhookRelayService implements WebhookRelayService {
   /** Events waiting for a consumer to own their endpoint, or for room in its queue; oldest first per endpoint. */
   private readonly pending = new Map<string, PendingEvent[]>()
   private pendingCount = 0
+  // Reserve once, from admission through handoff and retries until settlement or expiry.
+  private readonly reservations = new Map<string, number>()
+  private readonly maxQueuedBytes: number
+  private queuedBytes = 0
   /** Endpoint ids a consumer registered that this relay was checked to know, so each is reported once. */
   private readonly audited = new Set<string>()
 
@@ -151,6 +156,7 @@ export class LocalWebhookRelayService implements WebhookRelayService {
   ) {
     this.maxConsumerBacklog = options.maxConsumerBacklog ?? 200
     this.maxPending = options.maxPending ?? 2000
+    this.maxQueuedBytes = options.maxQueuedBytes ?? 32 * 1024 * 1024
     this.pendingTtlMs = options.pendingTtlMs ?? 24 * 60 * 60_000
     this.maxActiveEndpoints = options.maxActiveEndpoints ?? 100
     this.listenRetryDelaysMs = options.listenRetryDelaysMs ?? [5_000, 30_000, 2 * 60_000, 10 * 60_000]
@@ -166,7 +172,10 @@ export class LocalWebhookRelayService implements WebhookRelayService {
           this.emit()
         },
         settled: (events) => {
-          for (const { event } of events) this.log.setStatus(event.id, 'consumed')
+          for (const { event } of events) {
+            this.release(event.id)
+            this.log.setStatus(event.id, 'consumed')
+          }
         },
         roomFreed: () => this.wake(),
         detach: (fn) => this.deps.detach(fn),
@@ -389,12 +398,17 @@ export class LocalWebhookRelayService implements WebhookRelayService {
     const waiting = this.pending.get(endpoint.id)
     const owner = this.delivery.owner(endpoint.scope, endpoint.id)
     // Behind whatever already waits for this endpoint, so it keeps its order.
-    if (!waiting && owner && this.delivery.hasRoom(owner)) {
+    const direct = !waiting && owner && this.delivery.hasRoom(owner)
+    if (!direct && (this.pendingCount >= this.maxPending || (waiting?.length ?? 0) >= this.maxConsumerBacklog)) return false
+    const bytes = deliveryBytes(envelope)
+    if (this.queuedBytes + bytes > this.maxQueuedBytes) return false
+    this.reservations.set(event.id, bytes)
+    this.queuedBytes += bytes
+    if (direct) {
       this.log.add({ ...logged, status: 'claimed' })
       this.handOver(endpoint.scope, [event])
       return true
     }
-    if (this.pendingCount >= this.maxPending || (waiting?.length ?? 0) >= this.maxConsumerBacklog) return false
     this.log.add({ ...logged, status: 'pending' })
     this.pending.set(endpoint.id, [...(waiting ?? []), { scope: endpoint.scope, event, receivedAt: this.now() }])
     this.pendingCount++
@@ -425,10 +439,21 @@ export class LocalWebhookRelayService implements WebhookRelayService {
     }
   }
 
+  private release(id: string): void {
+    const bytes = this.reservations.get(id)
+    if (bytes === undefined) throw new Error('Missing webhook delivery reservation')
+    this.reservations.delete(id)
+    this.queuedBytes -= bytes
+  }
+
   private dropExpired(): void {
     const cutoff = this.now() - this.pendingTtlMs
     for (const [endpointId, waiting] of this.pending) {
-      const kept = waiting.filter((pending) => pending.receivedAt > cutoff)
+      const kept = waiting.filter((pending) => {
+        if (pending.receivedAt > cutoff) return true
+        this.release(pending.event.id)
+        return false
+      })
       const dropped = waiting.length - kept.length
       if (dropped === 0) continue
       console.warn(`[WebhookRelay] Dropping ${dropped} event(s) for ${endpointId}: no consumer took them within ${this.pendingTtlMs}ms`)
@@ -565,11 +590,8 @@ export class LocalWebhookRelayService implements WebhookRelayService {
   // Endpoints live in this host's database, so one can be taken down whether
   // or not the listener is up.
   async disableEndpoint(_scope: RelayScope, endpointId: string): Promise<void> {
-    await this.existing(endpointId)
-    const disabledAt = new Date(this.now()).toISOString()
-    const updated = await this.deps.store.update(endpointId, (current) => current.status === 'disabled'
-      ? current
-      : { ...current, status: 'disabled', disabledAt })
+    const updated = LOCAL_ENDPOINT_ID.test(endpointId) &&
+      await disableLocalEndpoint(this.deps.store, endpointId, new Date(this.now()).toISOString())
     if (!updated) throw new WebhookEndpointError('Webhook endpoint not found', 404)
     console.log(`[WebhookRelay] Disabled endpoint ${endpointId}`)
   }

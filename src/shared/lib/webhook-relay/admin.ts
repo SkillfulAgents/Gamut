@@ -77,11 +77,27 @@ export async function saveWebhookRelaySettings(next: WebhookRelaySettings): Prom
   const stored: WebhookRelaySettings = selection.provider === 'local'
     ? { ...setting, publicUrl: selection.config.publicUrl }
     : setting
-  const { written } = await updateSettings((draft, before) => {
+  const { written, before: previous } = await updateSettings((draft, before) => {
     if (JSON.stringify(before.webhookRelay ?? null) === JSON.stringify(stored)) return false
     draft.webhookRelay = stored
   })
-  await switchableWebhookRelay().reconfigure()
+  const relay = switchableWebhookRelay()
+  try {
+    await relay.reconfigure()
+    const status = relay.snapshot()
+    if (status.unavailableReason === 'listener_unavailable') {
+      throw new WebhookRelaySettingError(status.lastError ?? 'Cannot open the webhook listener.', 409)
+    }
+  } catch (error) {
+    if (written) {
+      const rollback = await updateSettings((draft, current) => {
+        if (JSON.stringify(current.webhookRelay) !== JSON.stringify(stored)) return false
+        draft.webhookRelay = previous.webhookRelay
+      })
+      if (rollback.written) await relay.reconfigure()
+    }
+    throw error
+  }
   return { changed: written }
 }
 

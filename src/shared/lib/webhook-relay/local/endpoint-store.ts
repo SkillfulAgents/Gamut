@@ -13,6 +13,9 @@ import {
   serializeRecordValue,
 } from '@shared/lib/app-records/records'
 import { LOCAL_WEBHOOK_ENDPOINT_KEY_PREFIX, localWebhookEndpointKey } from '@shared/lib/app-records/record-schemas'
+import { db } from '@shared/lib/db'
+import { appRecords } from '@shared/lib/db/schema'
+import { inArray } from 'drizzle-orm'
 import { captureException } from '@shared/lib/error-reporting'
 import { localWebhookEndpointSchema, type LocalWebhookEndpoint } from './endpoint-schema'
 
@@ -64,4 +67,22 @@ export function appRecordEndpointStore(): LocalEndpointStore {
       return active
     },
   }
+}
+
+export async function disableLocalEndpoint(store: LocalEndpointStore, id: string, disabledAt: string): Promise<boolean> {
+  const updated = await store.update(id, (current) => current.status === 'disabled'
+    ? current
+    : { ...current, status: 'disabled', disabledAt })
+  return updated !== null
+}
+
+export async function localEndpointIds(ids: string[]): Promise<Set<string>> {
+  const local = new Set<string>()
+  // D1 allows at most 100 bound parameters per statement.
+  for (let i = 0; i < ids.length; i += 100) {
+    const keys = ids.slice(i, i + 100).map(localWebhookEndpointKey)
+    const rows = await db.select({ key: appRecords.key }).from(appRecords).where(inArray(appRecords.key, keys))
+    for (const row of rows) local.add(row.key.slice(LOCAL_WEBHOOK_ENDPOINT_KEY_PREFIX.length))
+  }
+  return local
 }

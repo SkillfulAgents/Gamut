@@ -135,6 +135,8 @@ const LIVE_CONNECTION_ROUTES = [
 const LIVE_CONNECTION_DELETES = [
   // Deleting an agent pauses its integrations and cancels its webhook triggers before it removes their rows.
   /^\/api\/agents\/[^/]+$/,
+  // Cancelling a trigger updates the live registrations and can disable its relay endpoint.
+  /^\/api\/webhook-triggers\/[^/]+$/,
   // Deleting a saved account, forgetting its sessions or revoking it from an agent ends the watches that save to it.
   /^\/api\/browser-accounts\/[^/]+(\/sessions|\/agents\/[^/]+)?$/,
 ]

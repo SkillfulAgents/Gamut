@@ -122,7 +122,7 @@ In Settings → Webhook Relay ("This host"), or in the environment:
 | -- | -- | -- |
 | `WEBHOOK_RELAY_PROVIDER` | (unset) | `local` selects it, and locks the choice in Settings |
 | `WEBHOOK_RELAY_PUBLIC_URL` | (required) | The public URL that reaches the listener, e.g. `https://hooks.example.com` or `https://example.com/gamut`. Endpoints are `<public URL>/hooks/<id>`. |
-| `WEBHOOK_RELAY_PORT` | `47892` | The listener's port |
+| `WEBHOOK_RELAY_PORT` | `47901` | The listener's port |
 | `WEBHOOK_RELAY_HOST` | `0.0.0.0` | The address it binds |
 
 By default the listener is a separate HTTP server, not a route on the app's API. Expose
@@ -143,7 +143,7 @@ Settings then offers no port or address. Cloudflare does this; see
 [cloudflare.md](cloudflare.md).
 
 For development, a Cloudflare quick tunnel gives a public URL with no account:
-`docker run --rm cloudflare/cloudflared:latest tunnel --no-autoupdate --url http://host.docker.internal:47892`.
+`docker run --rm cloudflare/cloudflared:latest tunnel --no-autoupdate --url http://host.docker.internal:47901`.
 Enter the `https://….trycloudflare.com` URL it prints in Settings → Webhook
 Relay, then use "Test public URL". `e2e/live/local-webhook-relay/run.mjs`
 runs the whole relay through such a tunnel against a mock-agent app. It
@@ -208,7 +208,7 @@ A kept event goes straight to the consumer that owns its endpoint in the
 endpoint's scope (the scope that minted it), as a platform claim would.
 Otherwise it waits in memory for one to register, or for room in its queue,
 and is handed over in order. A wait is bounded by 200 events per endpoint,
-2,000 in all and 24 hours. When it can't wait, the sender gets 503 with
+2,000 in all and 24 hours. Waiting and claimed deliveries share a 32 MiB budget. When it can't wait, the sender gets 503 with
 `retry-after` and sends it again later. Handshakes are still answered when
 the relay is full.
 

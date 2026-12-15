@@ -10,6 +10,7 @@
  * this same HTTP request, so the result says what to answer Microsoft with.
  */
 
+import { trimTrailing } from './trim-trailing'
 import {
   createRemoteJWKSet,
   customFetch,
@@ -112,7 +113,7 @@ function serviceUrl(raw: unknown): string | null {
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash ||
       !(url.hostname === 'smba.trafficmanager.net' || url.hostname.endsWith('.msg.teams.microsoft.com') ||
         url.hostname === 'smba.infra.gcc.teams.microsoft.com')) return null
-  return url.href.replace(/\/+$/, '')
+  return trimTrailing(url.href, '/')
 }
 
 function activityMatches(activity: Record<string, unknown>, profile: TeamsProfile): boolean {

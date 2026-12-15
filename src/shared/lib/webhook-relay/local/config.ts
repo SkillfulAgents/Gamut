@@ -1,6 +1,6 @@
 /** The local relay's configuration; which relay a host runs is decided in selection.ts. */
 
-export const DEFAULT_LOCAL_RELAY_PORT = 47892
+export const DEFAULT_LOCAL_RELAY_PORT = 47901
 export const DEFAULT_LOCAL_RELAY_HOST = '0.0.0.0'
 
 export interface LocalWebhookRelayConfig {

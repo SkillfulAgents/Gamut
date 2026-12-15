@@ -14,6 +14,7 @@ function relayOf(kind: WebhookRelayKind, name: string, journal: string[]): FakeW
   Object.assign(relay, {
     kind,
     tasks: [{ type: `${name}.task` }],
+    disableEndpoint: async () => { journal.push(`disable ${name}`) },
     start: async () => { journal.push(`start ${name}`) },
     stop: async () => { journal.push(`stop ${name}`) },
     createEndpoint: async () => ({ id: `whep_${name}`, url: `https://${name}.test/hooks/whep_${name}`, name, status: 'active' }),
@@ -32,6 +33,7 @@ let relay: SwitchableWebhookRelay
 
 function create() {
   relay = new SwitchableWebhookRelay({
+    disableLocal: async (id) => id === 'local-id',
     resolve: async () => {
       if (resolveError) throw resolveError
       return resolved
@@ -160,6 +162,27 @@ describe('SwitchableWebhookRelay', () => {
     await relay.stop()
     expect(journal.at(-1)).toBe('stop local2')
     expect(journal.filter((line) => line === 'stop local2')).toHaveLength(1)
+  })
+
+  it('disables endpoints at their original provider after switching', async () => {
+    await relay.start()
+    await relay.disableEndpoint('local', 'local-id')
+    expect(journal).toEqual(['start platform1'])
+    resolved = { source: 'settings', selection: LOCAL }
+    await relay.reconfigure()
+    await relay.disableEndpoint('local', 'platform-id')
+    expect(journal.at(-1)).toBe('disable platform3')
+    expect(relay.kind).toBe('local')
+  })
+
+  it('keeps the running relay when settings cannot be read during a switch', async () => {
+    resolved = { source: 'settings', selection: LOCAL }
+    await relay.start()
+    const running = relay.current()
+    resolveError = new Error('Settings unavailable')
+    await expect(relay.reconfigure()).rejects.toThrow('Settings unavailable')
+    expect(relay.current()).toBe(running)
+    expect(relay.resolution()).toEqual(resolved)
   })
 
   it('starts with the fallback when the setting can\'t be read, rather than failing boot', async () => {

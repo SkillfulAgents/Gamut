@@ -16,6 +16,7 @@
  *               speak (soft-fail: ingest keeps the event as verified:false)
  */
 
+import { trimTrailing } from './trim-trailing'
 import { usesTeamsVerification, validateTeamsProfile } from './microsoft-teams'
 
 const SUPPORTED_ALGORITHMS = ['hmac-sha256', 'hmac-sha1'] as const
@@ -192,7 +193,7 @@ export function parseSignatureHeader(raw: string, prefix?: string): { candidates
     .map((item) => {
       // A duplicated header arrives joined as "sig1, sig2": drop the comma the
       // join leaves on each item (any-of semantics still apply).
-      const cleaned = item.replace(/,+$/, '')
+      const cleaned = trimTrailing(item, ',')
       const svix = cleaned.match(/^v\d+,(.+)$/)
       let candidate = svix ? svix[1] : cleaned
       if (prefix && candidate.startsWith(prefix)) candidate = candidate.slice(prefix.length)

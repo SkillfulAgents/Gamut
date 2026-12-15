@@ -19,7 +19,7 @@ describe('resolveWebhookRelay', () => {
     const env = { WEBHOOK_RELAY_PROVIDER: 'local', WEBHOOK_RELAY_PUBLIC_URL: 'https://env.example.com' }
     expect(resolveWebhookRelay(env, { provider: 'none' })).toEqual({
       source: 'environment',
-      selection: { provider: 'local', config: { publicUrl: 'https://env.example.com', port: 47892, host: '0.0.0.0' } },
+      selection: { provider: 'local', config: { publicUrl: 'https://env.example.com', port: 47901, host: '0.0.0.0' } },
     })
     expect(resolveWebhookRelay({ WEBHOOK_RELAY_PROVIDER: 'platform' }, { provider: 'local', publicUrl: 'https://x.test' }))
       .toEqual({ source: 'environment', selection: { provider: 'platform' } })

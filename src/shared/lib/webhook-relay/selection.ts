@@ -5,11 +5,12 @@
  *
  *   WEBHOOK_RELAY_PROVIDER    platform | local | none; set, it overrides the setting whole
  *   WEBHOOK_RELAY_PUBLIC_URL  local: the public URL that reaches the listener
- *   WEBHOOK_RELAY_PORT        local: the listener's port (default 47892)
+ *   WEBHOOK_RELAY_PORT        local: the listener's port (default 47901)
  *   WEBHOOK_RELAY_HOST        local: the address it binds (default 0.0.0.0)
  */
 
 import { z } from 'zod'
+import { getPlatformProxyBaseUrl } from '@shared/lib/platform-auth/config'
 import { DEFAULT_LOCAL_RELAY_HOST, DEFAULT_LOCAL_RELAY_PORT, parsePublicUrl, type LocalWebhookRelayConfig } from './local/config'
 import { webhookRelayProviderSchema, type WebhookRelayProvider, type WebhookRelaySettings, type WebhookRelaySource } from './settings-schema'
 
@@ -88,6 +89,12 @@ export function resolveWebhookRelay(env: Record<string, string | undefined>, set
   if (fromEnv) return { source: 'environment', selection: fromEnv }
   if (settings) return { source: 'settings', selection: webhookRelaySelectionFromSettings(settings) }
   return { source: 'default', selection: { provider: 'platform' } }
+}
+
+/** Whether this selection builds a relay, independent of its connection or listener status. */
+export function webhookRelayConfiguredFrom(settings: WebhookRelaySettings | undefined): boolean {
+  const { selection } = resolveWebhookRelay(process.env, settings)
+  return selection.provider === 'local' || (selection.provider === 'platform' && !!getPlatformProxyBaseUrl())
 }
 
 /** Whether two selections build the same relay, so a change between them needs no switch. */

@@ -23,8 +23,8 @@ describe('DeliveryLog', () => {
   })
 
   it('evicts the oldest deliveries of any endpoint once the byte budget is spent, never the one just added', () => {
-    // Each entry counts its body plus 512 bytes, so two of these fit and a third doesn't.
-    const log = new DeliveryLog({ maxBytes: 6_000 })
+    // Each entry counts two bytes per character plus 512 bytes, so two of these fit and a third doesn't.
+    const log = new DeliveryLog({ maxBytes: 10_000 })
     log.add({ id: 'a1', endpointId: 'a', createdAt: '1', status: 'pending', envelope: envelope('x'.repeat(2_000)) })
     log.add({ id: 'b1', endpointId: 'b', createdAt: '2', status: 'pending', envelope: envelope('x'.repeat(2_000)) })
     log.add({ id: 'c1', endpointId: 'c', createdAt: '3', status: 'pending', envelope: envelope('x'.repeat(2_000)) })
