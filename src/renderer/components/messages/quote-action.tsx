@@ -3,14 +3,14 @@ import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { resolveRouteAgentId, type ApiAgent } from '@renderer/hooks/use-agents'
 import { Quote } from 'lucide-react'
-import { citationSchema, type Citation } from '@shared/lib/utils/citations'
-import { captureExcerpt, citationChipFor } from './citation'
-import { isSourceJump } from './citation-selection'
+import { citationSchema } from '@shared/lib/utils/citations'
+import { citationChipFor } from './citation'
+import { captureSelection, isSourceJump } from './citation-selection'
 import { insertComposerChip } from './markdown-composer-editor'
 
 export function QuoteAction({ footer }: { footer: RefObject<HTMLDivElement> }) {
   const queryClient = useQueryClient()
-  const [action, setAction] = useState<{ quote: Citation; x: number; y: number } | null>(null)
+  const [action, setAction] = useState<{ root: HTMLElement; range: Range; x: number; y: number } | null>(null)
 
   useEffect(() => {
     const column = footer.current?.parentElement
@@ -25,24 +25,9 @@ export function QuoteAction({ footer }: { footer: RefObject<HTMLDivElement> }) {
       const node = range.commonAncestorContainer
       const root = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('[data-quote-source]')
       if (!root || !column?.contains(root) || !composer(footer)?.getClientRects().length) return
-      const { agent, session, quoteSource } = root.dataset
-      if (!agent || !session || !quoteSource) return
-      const selected = range.toString()
-      if (!selected.trim()) return
-      const prefix = document.createRange()
-      prefix.selectNodeContents(root)
-      prefix.setEnd(range.startContainer, range.startOffset)
-      const start = prefix.toString().length
-      const agents = queryClient.getQueryData<ApiAgent[]>(['agents'])
-      const id = resolveRouteAgentId(agent, agents)
-      const agentName = agents?.find(item => item.slug === id)?.name
-      const quote = citationSchema.safeParse(captureExcerpt(
-        { agentSlug: agent, agentName, sessionId: session, messageId: quoteSource },
-        root.textContent ?? '', start, start + selected.length,
-      ))
-      if (!quote.success) return
+      if (!range.toString().trim()) return
       const rect = range.getBoundingClientRect()
-      setAction({ quote: quote.data, x: Math.min(innerWidth - 65, Math.max(65, rect.left + rect.width / 2)), y: Math.max(5, rect.top - 40) })
+      setAction({ root, range: range.cloneRange(), x: Math.min(innerWidth - 65, Math.max(65, rect.left + rect.width / 2)), y: Math.max(5, rect.top - 40) })
     }
     document.addEventListener('selectionchange', update)
     window.addEventListener('scroll', clear, true)
@@ -52,13 +37,23 @@ export function QuoteAction({ footer }: { footer: RefObject<HTMLDivElement> }) {
       window.removeEventListener('scroll', clear, true)
       window.removeEventListener('resize', clear)
     }
-  }, [footer, queryClient])
+  }, [footer])
 
   const insert = useCallback(() => {
     const editor = composer(footer)
-    if (editor && action) insertComposerChip(editor, citationChipFor(action.quote))
     setAction(null)
-  }, [action, footer])
+    if (!editor || !action?.root.isConnected) return
+    const { root, range } = action
+    const { agent, session, quoteSource } = root.dataset
+    if (!agent || !session || !quoteSource) return
+    const agents = queryClient.getQueryData<ApiAgent[]>(['agents'])
+    const id = resolveRouteAgentId(agent, agents)
+    const agentName = agents?.find(item => item.slug === id)?.name
+    const quote = citationSchema.safeParse(captureSelection(
+      { agentSlug: agent, agentName, sessionId: session, messageId: quoteSource }, root, range,
+    ))
+    if (quote.success) insertComposerChip(editor, citationChipFor(quote.data))
+  }, [action, footer, queryClient])
 
   useLayoutEffect(() => {
     if (!action) return

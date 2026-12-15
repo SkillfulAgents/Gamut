@@ -8,7 +8,9 @@ function fingerprint(text: string) {
   return hash
 }
 
-export function captureExcerpt(source: Pick<Citation, 'agentSlug' | 'agentName' | 'sessionId' | 'messageId' | 'threadId'>,
+export type CitationSource = Pick<Citation, 'agentSlug' | 'agentName' | 'sessionId' | 'messageId' | 'threadId'>
+
+export function captureExcerpt(source: CitationSource,
   prose: string, start: number, end: number): Citation {
   return {
     ...source, version: 1, start, end, text: prose.slice(start, end),
