@@ -1,23 +1,19 @@
 import { test, expect, type Page } from '@playwright/test'
-import { AppPage } from '../pages/app.page'
-import { AgentPage } from '../pages/agent.page'
+import { createAgent, createSession, gotoAgentSession } from '../helpers/agents'
 import { SessionPage } from '../pages/session.page'
 import { mockRecorder } from '../helpers/mock-recorder'
 
 async function openConversation(page: Page, name: string) {
-  const app = new AppPage(page)
-  const agent = new AgentPage(page)
+  const agent = await createAgent(page.request, name)
+  const conversation = await createSession(page.request, agent, 'Suggest a pilot rollout plan')
+  await gotoAgentSession(page, agent, conversation)
   const session = new SessionPage(page)
-  await app.goto()
-  await app.waitForAgentsLoaded()
-  await agent.createAgent(name)
-  await session.selectFirstSessionInSidebar(agent.getAgentLi(name))
   await session.waitForResponse(15000)
   await session.waitForInputEnabled()
   return { session, input: page.getByTestId('message-input') }
 }
 
-test('adjacent quotes and the text after them use only the visible chip widths', async ({ page }) => {
+test('adjacent quotes fit the normal text line and leave the caret beside the last chip', async ({ page }) => {
   test.setTimeout(60000)
   const { input } = await openConversation(page, 'Quote spacing ' + Date.now())
   const source = page.locator('[data-quote-source] p').first()
@@ -33,14 +29,18 @@ test('adjacent quotes and the text after them use only the visible chip widths',
   await page.keyboard.type('next')
   await expect(input.locator('[data-citation]')).toHaveCount(2)
   const spacing = await input.evaluate(el => {
+    const line = el.querySelector('p')!
     const [first, second] = Array.from(el.querySelectorAll('[data-citation]'), chip => chip.getBoundingClientRect())
     const typed = document.createRange()
     typed.selectNodeContents(window.getSelection()!.focusNode!)
     return {
+      height: line.getBoundingClientRect().height,
+      lineHeight: parseFloat(getComputedStyle(line).lineHeight),
       between: second.left - first.right,
       after: typed.getBoundingClientRect().left - second.right,
     }
   })
+  expect(spacing.height).toBeCloseTo(spacing.lineHeight, 1)
   expect(spacing.between).toBeGreaterThanOrEqual(0)
   expect(spacing.between).toBeLessThanOrEqual(6)
   expect(spacing.after).toBeGreaterThanOrEqual(0)
