@@ -2940,6 +2940,11 @@ West</textarea></label>
       '<a href="#notes">Notes</a><p id="notes">Report notes</p>\n' +
       '<script>document.querySelector("a").click()</script>\n```'
     )],
+    // Pictures the app writes into the preview: one it serves, one missing, one corrupt, and ones off the network.
+    ['html preview pictures', new SimpleTextResponseScenario(
+      '```html\n<img src="/workspace/pic.png" alt="Drawn"><img src="/workspace/missing.png" alt="Missing"><img src="/workspace/corrupt.png" alt="Corrupt"><img srcset="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Inline">' +
+      '<img src="https://example.test/remote.png" alt="Remote"><img srcset="https://example.test/remote.png" alt="Remote set">\n```'
+    )],
     // Wide, many-column markdown table to exercise table breakout (SUP-319).
     ['wide table', new SimpleTextResponseScenario(
       'Here is the quarterly breakdown:\n\n' +

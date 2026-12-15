@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup, act } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, act, waitFor } from '@testing-library/react'
 import { DraftsProvider, sessionDraftKey, useDraftsStore, type DraftsStore } from '@renderer/context/drafts-context'
 import { AnalyticsContext } from '@renderer/context/analytics-context'
 import { openExternalUrl } from '@renderer/lib/open-external'
@@ -8,6 +8,8 @@ import { HtmlBlock, HtmlFormTargetProvider, formText } from './html-block'
 import { PREVIEW_READY } from './html-preview-channel'
 
 vi.mock('@renderer/lib/open-external', () => ({ openExternalUrl: vi.fn() }))
+const apiFetch = vi.fn()
+vi.mock('@renderer/lib/api', () => ({ apiFetch: (path: string) => apiFetch(path) }))
 const mutate = vi.fn()
 let sendPending = false
 vi.mock('@renderer/hooks/use-messages', () => ({ useSendMessage: () => ({ mutate, isPending: sendPending }) }))
@@ -15,6 +17,21 @@ let agentActive = false
 vi.mock('@renderer/hooks/use-message-stream', () => ({ useMessageStream: () => ({ isActive: agentActive }) }))
 
 describe('HtmlBlock', () => {
+  it('stays the read-only preview until the agent’s pictures load, then draws them in place', async () => {
+    let send = (_: Response) => {}
+    apiFetch.mockReturnValue(new Promise((resolve) => { send = resolve }))
+    vi.stubGlobal('Image', class { src = ''; decode = async () => {} })
+    render(<HtmlBlock source={'<img src="/workspace/a.png"><input>'} fallback={<pre>source</pre>} agentSlug="tokyo" />)
+    const frame = screen.getByTitle('HTML preview') as HTMLIFrameElement
+    expect(frame.tabIndex).toBe(-1)
+    expect(frame.srcdoc).toContain('<body inert>')
+
+    send(new Response('png', { headers: { 'content-type': 'image/png' } }))
+    await waitFor(() => expect(frame.srcdoc).toContain('src="data:image/png;base64,cG5n"'))
+    expect(frame.tabIndex).toBe(0)
+    vi.unstubAllGlobals()
+  })
+
   it('keeps the preview when its document changes and changes back before the new one loads', () => {
     const fallback = <pre>source</pre>
     const { rerender } = render(<HtmlBlock source="<p>Light</p>" fallback={fallback} />)

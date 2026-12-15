@@ -9,6 +9,7 @@ import { Button } from '@renderer/components/ui/button'
 import { cn } from '@shared/lib/utils/cn'
 import { focusSessionComposer } from './composer-focus'
 import { PREVIEW_READY, useHtmlPreviewChannel } from './html-preview-channel'
+import { usePreviewPictures, withPictures } from './html-preview-pictures'
 import { htmlPreviewBodyStyle, htmlPreviewControlStyle, htmlPreviewDocument } from '@shared/lib/html-preview'
 
 const HEIGHT_MESSAGE = 'superagent:html-block-height'
@@ -52,6 +53,8 @@ function themeStyle(): string {
     ':focus-visible{outline:2px solid hsl(var(--ring))!important;outline-offset:2px}' +
     ':focus:not(:focus-visible){outline:none!important}' +
     htmlPreviewControlStyle() +
+    // The page loads nothing, so only a picture the app wrote in as data draws. Any other src stays hidden.
+    ':where(img:not([src^="data:" i],:not([src])[srcset^="data:" i])){visibility:hidden}' +
     // A field shows focus on every click, so its ring is Input's: one pixel, on the border.
     ':where(input:not([type=checkbox],[type=radio],[type=range]),select,textarea):focus-visible{outline-width:1px!important;outline-offset:-1px!important}'
   )
@@ -283,12 +286,15 @@ function renderHtmlBlockDocument(source: string | undefined, scheme: 'light' | '
   return { srcDoc: htmlPreviewDocument(source, scheme, style + script), nonce }
 }
 
-export function HtmlBlock({ source, fallback, streaming = false }: { source: string; fallback: ReactNode; streaming?: boolean }) {
+export function HtmlBlock({ source, fallback, streaming = false, agentSlug }: { source: string; fallback: ReactNode; streaming?: boolean; agentSlug?: string }) {
   const scheme = useIsDark() ? 'dark' : 'light'
-  const savedSource = streaming ? undefined : source
+  const pictures = usePreviewPictures(streaming ? undefined : source, agentSlug)
+  // Until its pictures load, a settled preview stays the read-only one it streamed as, so nothing typed into it is lost.
+  const savedSource = useMemo(() => streaming || pictures === undefined ? undefined : withPictures(source, pictures), [streaming, source, pictures])
+  const live = savedSource === undefined
   const { srcDoc, nonce } = useMemo(() => renderHtmlBlockDocument(savedSource, scheme), [savedSource, scheme])
   const frameRef = useRef<HTMLIFrameElement>(null)
-  useHtmlPreviewChannel(frameRef, nonce, streaming ? source : undefined)
+  useHtmlPreviewChannel(frameRef, nonce, live ? source : undefined)
   const [height, setHeight] = useState(() => streaming ? 1 : measuredHeights.get(source) ?? INITIAL_HEIGHT)
   const heightRef = useRef(height)
   const loadedDoc = useRef<string | null>(null)
@@ -329,13 +335,15 @@ export function HtmlBlock({ source, fallback, streaming = false }: { source: str
       if (data?.type !== HEIGHT_MESSAGE || typeof data.height !== 'number' || !Number.isFinite(data.height)) return
       const next = Math.min(Math.max(Math.ceil(data.height), 1), MAX_HEIGHT)
       if (data.followsFrame === true && next > heightRef.current) return
+      // A reopened reply's read-only frame hides its pictures, so it measures short until they draw.
+      if (live && !streaming && next < (measuredHeights.get(source) ?? 0)) return
       heightRef.current = next
-      if (savedSource !== undefined) rememberHeight(savedSource, next)
+      if (!live) rememberHeight(source, next)
       setHeight(next)
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [savedSource])
+  }, [live, source, streaming])
 
   if (navigatedAway) return fallback
 
@@ -347,14 +355,14 @@ export function HtmlBlock({ source, fallback, streaming = false }: { source: str
         srcDoc={srcDoc}
         title="HTML preview"
         onLoad={onLoad}
-        tabIndex={streaming ? -1 : undefined}
+        tabIndex={live ? -1 : undefined}
         // Scripts run in an opaque origin: no app cookies, storage, or same-origin APIs.
         sandbox="allow-scripts"
         // Matching the document's color-scheme keeps the frame transparent instead of a default canvas.
         style={{ height, colorScheme: scheme }}
-        className={`block w-full border-0 bg-transparent${streaming ? ' pointer-events-none' : ''}`}
+        className={`block w-full border-0 bg-transparent${live ? ' pointer-events-none' : ''}`}
       />
-      {!streaming && hasForm && target && <HtmlFormBar frameRef={frameRef} target={target} />}
+      {!live && hasForm && target && <HtmlFormBar frameRef={frameRef} target={target} />}
     </div>
   )
 }

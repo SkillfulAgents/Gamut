@@ -30,3 +30,23 @@ test('only user clicks open HTML table links in a new tab and the preview stays 
   await expect(table).toHaveAttribute('data-original', 'yes')
   await expect(page.locator('pre code.language-html')).toHaveCount(0)
 })
+
+test('an html preview draws the agent\'s pictures the app sends, hides the rest', async ({ page, request }, testInfo) => {
+  const agent = await createAgent(request, `Picture Preview ${testInfo.workerIndex}-${Date.now()}`)
+  const session = await createSession(request, agent, 'html preview pictures')
+  await waitForSessionIdle(request, agent, session)
+
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  await page.route(/\/files\/pic\.png/, route => route.fulfill({ contentType: 'application/octet-stream', body: png }))
+  await page.route(/\/files\/missing\.png/, route => route.fulfill({ status: 404 }))
+  await page.route(/\/files\/corrupt\.png/, route => route.fulfill({ contentType: 'image/png', body: 'x' }))
+  await gotoAgentSession(page, agent, session)
+
+  const preview = page.frameLocator('iframe[title="HTML preview"]')
+  await expect.poll(() => preview.getByAltText('Drawn').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(1)
+  await expect(preview.getByAltText('Missing')).toBeHidden()
+  await expect(preview.getByAltText('Corrupt')).toBeHidden()
+  await expect(preview.getByAltText('Inline')).toBeVisible()
+  await expect(preview.getByAltText('Remote', { exact: true })).toBeHidden()
+  await expect(preview.getByAltText('Remote set')).toBeHidden()
+})
