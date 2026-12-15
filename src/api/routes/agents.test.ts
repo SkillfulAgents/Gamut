@@ -309,7 +309,6 @@ const mockLiveSessions = vi.hoisted(() => {
   emit: vi.fn<LiveAnswer<'emit'>>(),
   isActive,
   isAwaitingInput,
-  isPublishedAwaiting: vi.fn<LiveAnswer<'isPublishedAwaiting'>>((slug, id) => isAwaitingInput(slug, id)),
   recoverAwaitingInput,
   // The live sessions' own step (LiveSessions.reconcileTranscript), over this
   // double's answers: the routes' recovery is what these tests drive.
@@ -447,6 +446,7 @@ vi.mock('@shared/lib/services/user-requests', async (importOriginal) => ({
   ...await importOriginal<typeof import('@shared/lib/services/user-requests')>(),
   retryUserAnswers: vi.fn(async () => {}),
   closeUserRequestsOf: vi.fn(async () => {}),
+  userRequestRows: vi.fn(async () => []),
 }))
 
 vi.mock('@shared/lib/db/schema', () => ({

@@ -926,7 +926,7 @@ export class AgentIntegrationManager implements Service {
           if (!(await this.isAllowed(integration.id, event.externalId))) return
           await this.deliveries.cancel(integration.id, event.externalId)
           const session = await getIntegrationSession(integration.id, event.externalId)
-          // A cancelled task closes what its session asked the person, with no message.
+          // A cancelled task closes what its session asked the person, as a Stop does.
           if (session && (await (await agents.require(integration.agentSlug)).messages.stop(session.sessionId, { scope: 'turn', closeRequests: true })).interrupted) event.onInterrupted?.()
         }
         else if (event.type === 'response') await this.handleInteractiveResponse(integration.id, event)
@@ -1128,7 +1128,7 @@ export class AgentIntegrationManager implements Service {
   private async observation(session: ManagedSession): Promise<IntegrationSessionContext> {
     const { context } = session
     if (!context.sessionId || session.sessionId !== context.sessionId) return { ...context, activity: 'unknown' }
-    const { activity } = await (await this.sessionAgent(session)).sessions.live(context.sessionId)
+    const { activity } = await (await this.sessionAgent(session)).sessions.live(context.sessionId, { rows: false })
     // Busy is already proven by the host; default idle is not proof after restart.
     return { ...context, activity: session.recovered || activity !== 'idle' ? activity : 'unknown' }
   }
@@ -1654,7 +1654,6 @@ export class AgentIntegrationManager implements Service {
         sessionId: targetSession,
         content: input.text,
         uuid: attempt.id,
-        noteStops: !input.automatic,
         ...(display ? { echo: { content: input.text, integration: display } } : {}),
       }), check)
     }

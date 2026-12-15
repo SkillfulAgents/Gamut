@@ -24,7 +24,7 @@ import { background } from '@shared/lib/background'
 export interface HostRunActor {
   /** The agent the runs are for: its computer-use commands run in its sessions, under its cursor. */
   readonly slug: string
-  readonly inputs: Pick<InputOps, 'claim' | 'releaseClaim' | 'resolve' | 'complete' | 'closeDetached'> & {
+  readonly inputs: Pick<InputOps, 'claim' | 'releaseClaim' | 'resolve' | 'complete'> & {
     readonly computerUse: Pick<ComputerUseOps, 'grant' | 'consumeOnce' | 'setActiveApp' | 'clearActiveApp' | 'clearPending'>
   }
   readonly container: Pick<ContainerOps, 'fetch'>
@@ -169,10 +169,7 @@ export async function runScript(actor: HostRunActor, host: HostPort, run: Script
     if (isDetachedRequest(request)) {
       // Its call already returned: the output goes to the agent as a message.
       const notice = answerNotice(request, { outcome: 'answered', value: result, text: quoteLines(formatScriptOutput(result)) })
-      // A card whose row is gone (a Stop closed it) goes too, as cancelled.
-      if ((await host.call('deliverUserAnswer', { agentSlug: actor.slug, requestId: toolUseId, outcome: 'answered', notice })) === 'answered') {
-        await actor.inputs.closeDetached(toolUseId, 'answered', { delivering: true })
-      } else await actor.inputs.closeDetached(toolUseId, 'cancelled')
+      await host.call('deliverUserAnswer', { agentSlug: actor.slug, requestId: toolUseId, outcome: 'answered', notice })
     } else {
       const undelivered = await resolveInput(actor, toolUseId, formatScriptOutput(result))
       if (undelivered !== null) return { status: 'undeliverable', detail: undelivered }

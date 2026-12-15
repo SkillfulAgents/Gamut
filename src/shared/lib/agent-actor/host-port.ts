@@ -19,7 +19,6 @@
 import type { SessionTurnOutcome } from '@shared/lib/container/session-turn-outcome-schema'
 import type { GlobalFeedEvent } from '@shared/lib/notifications/global-feed'
 import type { PendingUserInputRequest, PendingUserInputRequestInput } from '@shared/lib/tools/requests/request-schema'
-import type { StoppedRequest } from '@shared/lib/types/agent'
 
 export interface HostCalls {
   /** Run a host tool for a session. The actor delivers the outcome to the container. */
@@ -64,15 +63,18 @@ export interface HostCalls {
   /** Close the session's waits, or one wait by id. True when a wait was closed. */
   stopSessionWaits: { request: { agentSlug: string; sessionId: string; waitId?: string }; response: boolean }
   /**
-   * Open the row of a request a person answers later, before its card
-   * registers: 'open' when its row is open (one already open is kept),
-   * 'answered' when that row holds an answer already, null when no row could
-   * be saved (the card then blocks, as for a kind that does not detach).
+   * Open the row of a request a person answers later, which is the request:
+   * its card shows from it. 'open' when its row is open (one already open is
+   * kept), 'answered' when that row holds an answer already, null when no row
+   * could be saved (the card then blocks, as for a kind that does not detach).
    */
   openUserRequest: { request: { agentSlug: string; request: PendingUserInputRequestInput }; response: 'open' | 'answered' | null }
-  /** Close the session's requests to a person (`UserRequestsClosed`): their rows and cards go, with no message. */
-  /** Answers the requests it closed. */
-  closeUserRequests: { request: { agentSlug: string; sessionId: string } & UserRequestsClosed; response: StoppedRequest[] }
+  /** The agent's request rows, the session's, or one request's: every read of its open requests adds these. */
+  userRequests: { request: { agentSlug: string; sessionId?: string; requestId?: string }; response: UserRequestRow[] }
+  /** Close the session's requests to a person (`UserRequestsClosed`). */
+  closeUserRequests: { request: { agentSlug: string; sessionId: string } & UserRequestsClosed; response: void }
+  /** Send the session's Stop notices its rows kept while the machine was not running: a turn starting reads them first. */
+  sendClosedNotices: { request: { agentSlug: string; sessionId: string }; response: void }
   /**
    * A person answered a detached request (its call already returned): the
    * host keeps the answer and sends it to the session as a message. The
@@ -82,10 +84,20 @@ export interface HostCalls {
 }
 
 /**
- * Which of a session's requests to a person close: all of them, or a Stop's: `requestIds`, and
- * the rows opened before `openedBefore` (epoch ms).
+ * Which of a session's requests to a person close. `all` (its session or agent went) and `dropped`
+ * (their call failed, or ended as it opened) close with no message, `dropped` only unanswered ones. A Stop's, `requestIds` and the
+ * rows opened before `openedBefore` (epoch ms), tell the agent each one it closed unanswered.
  */
-export type UserRequestsClosed = { all: true } | { requestIds: string[]; openedBefore?: number }
+export type UserRequestsClosed = { all: true } | { dropped: string[] } | { requestIds: string[]; openedBefore?: number }
+
+/** A request row: `answer` once a person answered it, or a Stop closed it (`closed`), until that message is sent. */
+export interface UserRequestRow {
+  request: PendingUserInputRequest
+  answer?: 'answered' | 'declined' | 'closed'
+}
+
+/** A row nobody answered or closed: its request still waits on a person. */
+export const isUnanswered = (row: UserRequestRow): boolean => !row.answer
 
 /** A person's answer to one of an agent's detached requests, as its message will read. */
 export interface UserAnswer {

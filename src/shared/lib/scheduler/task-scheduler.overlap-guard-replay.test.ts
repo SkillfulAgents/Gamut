@@ -101,6 +101,7 @@ vi.mock('@shared/lib/platform-attribution', () => ({
   runWithOptionalUser: (_u: string | null | undefined, fn: () => unknown) => fn(),
 }))
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
+vi.mock('@shared/lib/services/user-requests', async (original) => ({ ...(await original<object>()), userRequestRows: async () => [] }))
 
 // ----- Live-sessions-side mocks (mirrors the container replay suites) -----
 

@@ -475,6 +475,20 @@ describe('a session waiting on the session it invoked', () => {
     expect(await agentWaitsHeldBy(waiter(A))).toHaveLength(1)
   })
 
+  it('gets the finish when the callee settles holding only a request a Stop closed', async () => {
+    await openWait()
+    const row = await userRequestWaits.open({
+      waiter: waiter(B),
+      request: { id: 'call-1', kind: 'secret', scope: { sessionId: 's9' }, blocking: true, autoApproved: false, payload: { secretName: 'API_KEY', detached: true } },
+    })
+    await sessionWaits.setNotice(row!.id, { ...row!, notice: { text: 'closed', uuid: 'u1', outcome: 'closed' } })
+    calleeRunning = false
+    await settled(B, 'completed')
+
+    expect(deliver).toHaveBeenCalledOnce()
+    expect(sent().content).toContain('finished: completed')
+  })
+
   it('hears the outcome heard during a pause once the pause ends with no new turn, and lost once a turn started since', async () => {
     await openWait()
     calleeRunning = false

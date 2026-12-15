@@ -98,6 +98,25 @@ describe('deliver', () => {
     })
   })
 
+  it('sends a message that must not start the machine only to one known running, and starts nothing', async () => {
+    running = false
+    await expect(delivery().deliver({ sessionId: SESSION, content: 'closed', uuid: 'n1', options: { shouldQuery: false }, ifRunning: true }))
+      .rejects.toMatchObject({ code: 'unavailable' })
+    expect(runtime.ensureRunning).not.toHaveBeenCalled()
+    expect(send()).not.toHaveBeenCalled()
+  })
+
+  it('sends the Stop notices kept on the session\'s rows before a message that starts a turn', async () => {
+    const closed = { id: 'call-1', kind: 'secret', scope: { agentSlug: SLUG, sessionId: SESSION }, blocking: true, autoApproved: false, payload: { secretName: 'K', detached: true } } as const
+    const order: string[] = []
+    live.host.answer('userRequests', [{ request: closed, answer: 'closed' }])
+    live.host.answer('sendClosedNotices', () => { order.push('notices') })
+    send().mockImplementation(async () => { order.push('message'); return {} })
+
+    await delivery().deliver({ sessionId: SESSION, content: 'hi', uuid: 'm1' })
+    expect(order).toEqual(['notices', 'message'])
+  })
+
   it('reports the provider the session\'s turns run on, as the send resolved it', async () => {
     send().mockImplementation(async () => {
       // The container resolves the turn's runtime while it takes the message.
@@ -630,7 +649,7 @@ describe('stop', () => {
     await delivery().attach(SESSION)
     sessions().markActive(SESSION)
     live.host.answer('stopSessionWaits', false)
-    live.host.answer('closeUserRequests', () => [])
+    live.host.answer('closeUserRequests', () => {})
     vi.mocked(client.interruptSession).mockResolvedValue({ interrupted: true, processKept: false })
   })
 
@@ -656,7 +675,7 @@ describe('stop', () => {
   })
 
   it('closes the session\'s requests to the person after a confirmed interrupt, leaving its other waits', async () => {
-    const closed = vi.fn(async () => [])
+    const closed = vi.fn(async () => {})
     live.host.answer('closeUserRequests', closed)
 
     await delivery().stop(SESSION, { scope: 'turn', closeRequests: true })
@@ -667,19 +686,19 @@ describe('stop', () => {
   })
 
   it('closes only the requests it noted when a newer turn started during the interrupt', async () => {
-    vi.spyOn(sessions(), 'personRequestIds').mockReturnValue(['call-stopped'])
+    vi.spyOn(sessions(), 'openingRequestIds').mockReturnValue(['call-stopped'])
     const cancel = vi.spyOn(sessions(), 'cancelRequestOpens')
     vi.spyOn(sessions(), 'turnGeneration').mockReturnValueOnce(3).mockReturnValue(4)
 
     await delivery().stop(SESSION, { scope: 'turn', closeRequests: true })
 
-    expect(requestCloses()).toEqual([{ agentSlug: SLUG, sessionId: SESSION, requestIds: ['call-stopped'] }])
+    expect(requestCloses()).toEqual([{ agentSlug: SLUG, sessionId: SESSION, requestIds: ['call-stopped'], openedBefore: expect.any(Number) }])
     expect(cancel).toHaveBeenCalledWith(SESSION, ['call-stopped'])
   })
 
   it('closes what the stopped turn had open once the interrupt is confirmed, a request it opened meanwhile included, and nothing opened after', async () => {
     let interrupted = false
-    vi.spyOn(sessions(), 'personRequestIds').mockImplementation(() => (interrupted ? ['call-open', 'call-during'] : ['call-open']))
+    vi.spyOn(sessions(), 'openingRequestIds').mockImplementation(() => (interrupted ? ['call-open', 'call-during'] : ['call-open']))
     let interruptedAt = 0
     vi.mocked(client.interruptSession).mockImplementationOnce(async () => {
       interrupted = true
@@ -733,51 +752,6 @@ describe('stop', () => {
     await stops.stop(SESSION, { scope: 'turn', closeRequests: true })
     await stops.stop(SESSION, { scope: 'turn', closeRequests: true })
     expect(requestCloses()).toEqual([])
-  })
-
-  describe('what it closed, told to the agent', () => {
-    const stopClosing = (closed: Array<{ id: string; label: string }>) => {
-      live.host.answer('closeUserRequests', () => closed)
-      sessions().markActive(SESSION)
-      return delivery().stop(SESSION, { scope: 'turn', closeRequests: true })
-    }
-    const NOTE = '[Stopped: You were stopped. The user closed these requests:'
-
-    it('rides in front of the person\'s next message, once, and starts no turn by itself', async () => {
-      await stopClosing([{ id: 'call-1', label: 'question "Which?"' }])
-      expect(send()).not.toHaveBeenCalled()
-      expect(sessions().isActive(SESSION)).toBe(false)
-
-      await delivery().deliver({ sessionId: SESSION, content: 'why?', uuid: 'm1', noteStops: true, echo: { content: 'why?' } })
-      expect(send().mock.calls[0][1]).toBe(`${NOTE} your question "Which?" (call call-1). Ask again if you still need them.]\n\nwhy?`)
-      await delivery().deliver({ sessionId: SESSION, content: 'and?', uuid: 'm2', noteStops: true })
-      expect(send().mock.calls[1][1]).toBe('and?')
-    })
-
-    it('gathers what each Stop before the message closed', async () => {
-      await stopClosing([{ id: 'call-1', label: 'question "Which?"' }])
-      await stopClosing([{ id: 'call-2', label: 'request for the secret API_KEY' }, { id: 'call-1', label: 'question "Which?"' }])
-
-      await delivery().deliver({ sessionId: SESSION, content: 'why?', uuid: 'm1', noteStops: true })
-      expect(send().mock.calls[0][1]).toBe(`${NOTE} your question "Which?" (call call-1), your request for the secret API_KEY (call call-2). Ask again if you still need them.]\n\nwhy?`)
-    })
-
-    it('adds nothing after a Stop that closed no request', async () => {
-      await stopClosing([])
-      await delivery().deliver({ sessionId: SESSION, content: 'why?', uuid: 'm1', noteStops: true })
-      expect(send().mock.calls[0][1]).toBe('why?')
-    })
-
-    it('waits for the person: a host notice, an append and a slash command go without it', async () => {
-      await stopClosing([{ id: 'call-1', label: 'question "Which?"' }])
-      await delivery().deliver({ sessionId: SESSION, content: '[SYSTEM] Agent b finished.', uuid: 'm1' })
-      await delivery().deliver({ sessionId: SESSION, content: 'note', uuid: 'm2', options: { shouldQuery: false }, noteStops: true })
-      await delivery().deliver({ sessionId: SESSION, content: '/compact', uuid: 'm3', noteStops: true })
-      expect(send().mock.calls.map(([, content]) => content)).toEqual(['[SYSTEM] Agent b finished.', 'note', '/compact'])
-
-      await delivery().deliver({ sessionId: SESSION, content: 'why?', uuid: 'm4', noteStops: true })
-      expect(send().mock.calls[3][1]).toMatch(/^\[Stopped: .*\(call call-1\)\. Ask again if you still need them\.\]\n\nwhy\?$/)
-    })
   })
 
   it('closes every request of a session with no turn running, and of a stopped machine only when it is known stopped', async () => {

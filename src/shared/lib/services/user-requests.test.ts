@@ -9,18 +9,13 @@ let handle: TestDatabase
 vi.mock('@shared/lib/db', () => ({ get db() { return testDb } }))
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
 
-// One agent `a` with session s1: its request store, machine and transcript.
+// One agent `a` with session s1: its blocking cards, machine and transcript.
 const open = new Map<string, PendingUserInputRequest>()
-const sessions = new Set<string>()
 const actor = {
   slug: 'a',
   inputs: {
     get: vi.fn(async (id: string) => open.get(id) ?? null),
-    recentResolution: vi.fn(async (_id: string): Promise<unknown> => undefined),
-    closeDetached: vi.fn(async (id: string) => { if (open.get(id)?.payload.detached) open.delete(id) }),
-    syncDetached: vi.fn(async (rows: Array<{ request: PendingUserInputRequest; answered: boolean }>) => {
-      for (const { request, answered } of rows) if (!answered) open.set(request.id, request)
-    }),
+    announce: vi.fn(async (_change: { type: 'created' | 'resolved'; request: PendingUserInputRequest; outcome?: string }) => {}),
   },
   container: {
     status: vi.fn(async () => ({ status: 'running' as 'running' | 'stopped', port: 1 })),
@@ -31,10 +26,9 @@ const actor = {
   sessions: {
     live: vi.fn(async () => ({ streamAttached: true })),
     attach: vi.fn(async () => {}),
-    metadata: vi.fn(async (sessionId: string) => (sessions.has(sessionId) ? { name: sessionId } : null)),
   },
   messages: {
-    deliver: vi.fn(async (_request: { content: string; uuid: string }) => ({ status: 'sent' })),
+    deliver: vi.fn(async (_request: { content: string; uuid: string; options?: { shouldQuery?: boolean } }) => ({ status: 'sent' })),
     findLastEntry: vi.fn(async (): Promise<unknown> => null),
   },
 }
@@ -63,13 +57,13 @@ vi.mock('@shared/lib/scheduler/wake-delivery', () => ({
   },
 }))
 
-import { WAITING_NOTE, answerNotice, type PersonAnswer } from '@shared/lib/tools/requests/answer-notice'
+import { WAITING_NOTE, answerNotice, closedNotice, type PersonAnswer } from '@shared/lib/tools/requests/answer-notice'
 import { DeliveryError } from '@shared/lib/agent-actor/delivery-errors'
 import { backgroundSettled } from '@shared/lib/background'
 import { sessionWaits } from '@shared/lib/session-waits'
 import { userRequestWaits } from '@shared/lib/session-waits/user-request-waits'
 import { WAKE_RETRY_WINDOW_MS } from '@shared/lib/scheduler/agent-cron-schema'
-import { closeRequestRow, closeUserRequestsOf, deliverUserAnswer, freeOpenedCall, loadUserRequests, openUserRequest, retryFailedAnswers, retryUserAnswers } from './user-requests'
+import { closeUserRequestsOf, deliverUserAnswer, freeOpenedCall, openUserRequest, retryFailedAnswers, retryUserAnswers } from './user-requests'
 
 const request = (fields: Record<string, unknown> = {}) => pendingUserInputRequestSchema.parse({
   id: 'call-1', kind: 'secret', scope: { sessionId: 's1' }, blocking: true, payload: { secretName: 'API_KEY', detached: true }, ...fields,
@@ -81,8 +75,6 @@ beforeEach(async () => {
   handle = await createTestDatabase()
   testDb = handle.db
   open.clear()
-  sessions.clear()
-  sessions.add('s1')
   contended.length = 0
   held.clear()
   agentGone = false
@@ -93,12 +85,12 @@ afterEach(async () => {
   await handle.close()
 })
 
-/** The agent asked: the stream had the host open the row, registered the card detached, and the host freed the call. */
+/** The agent asked: the host opened the row, which announced its card, and freed the call. */
 async function asked(): Promise<void> {
   expect(await openUserRequest('a', request())).toBe('open')
-  open.set('call-1', request())
   await freeOpenedCall('a', request())
 }
+const announced = () => actor.inputs.announce.mock.calls.map(([{ type, request: { id }, outcome }]) => ({ type, id, outcome }))
 
 /** The person's decision, as the actor hands it on, and its send. */
 async function answer(decision: PersonAnswer) {
@@ -108,9 +100,10 @@ async function answer(decision: PersonAnswer) {
 }
 
 describe('opening a request a person answers later', () => {
-  it('saves its row before the card, and frees the call with the waiting note once the card registered', async () => {
+  it('saves its row, shows its card from the row, and frees the call with the waiting note', async () => {
     await asked()
     expect(await userRequestWaits.get('a', 'call-1')).toMatchObject({ waiter: { agentSlug: 'a', sessionId: 's1' }, request: { payload: { detached: true } } })
+    expect(announced()).toEqual([{ type: 'created', id: 'call-1', outcome: undefined }])
     expect(freed()).toEqual([{ value: { pending: WAITING_NOTE } }])
   })
 
@@ -122,6 +115,12 @@ describe('opening a request a person answers later', () => {
 
     await freeOpenedCall('a', blocking())
     expect(freed()).toEqual([])
+  })
+
+  it('asks the sweep to free the call when its row opened but the agent could not be told', async () => {
+    actor.inputs.announce.mockRejectedValueOnce(new Error('actor unavailable'))
+    expect(await openUserRequest('a', request())).toBe('open')
+    expect(lookAgainSoon).toHaveBeenCalled()
   })
 
   it('keeps a row already open, with the answer on it', async () => {
@@ -218,19 +217,43 @@ describe('sending an answer', () => {
     expect((await userRequestWaits.get('a', 'call-1'))?.firstFailedAt).toEqual(expect.any(Number))
   })
 
-  it('keeps an answered row when its call fails, and closes an unanswered one', async () => {
+  it('keeps only the first of two decisions made at once: its card goes once, and the other finds it not open', async () => {
+    await asked()
+    actor.inputs.announce.mockClear()
+    const decide = (outcome: 'answered' | 'declined') => deliverUserAnswer({ agentSlug: 'a', requestId: 'call-1', outcome, notice: outcome })
+    expect((await Promise.all([decide('answered'), decide('declined')])).sort()).toEqual(['answered', 'not-open'])
+    expect(announced()).toEqual([{ type: 'resolved', id: 'call-1', outcome: 'answered' }])
+    await backgroundSettled()
+    expect(actor.messages.deliver.mock.calls.map(([sent]) => sent.content)).toEqual(['answered'])
+  })
+
+  it('keeps an answered row when its call fails, and closes an unanswered one with its card', async () => {
     await asked()
     actor.messages.deliver.mockRejectedValueOnce(new Error('connection reset'))
     await answer({ outcome: 'answered', value: 'x' })
-    await closeRequestRow('a', 'call-1')
+    await closeUserRequestsOf('a', 's1', { dropped: ['call-1'] })
     expect((await userRequestWaits.get('a', 'call-1'))?.notice).toBeDefined()
 
     await userRequestWaits.open({ waiter: { type: 'session', agentSlug: 'a', sessionId: 's1' }, request: request({ id: 'call-2' }) })
-    await closeRequestRow('a', 'call-2')
+    actor.inputs.announce.mockClear()
+    await closeUserRequestsOf('a', 's1', { dropped: ['call-2'] })
     expect(await userRequestWaits.get('a', 'call-2')).toBeNull()
+    expect(announced()).toEqual([{ type: 'resolved', id: 'call-2', outcome: 'cancelled' }])
   })
 
-  it('sends nothing when Stop closes the row while the call is freed', async () => {
+  it('does not send again a kept answer that landed', async () => {
+    await asked()
+    actor.messages.deliver.mockRejectedValueOnce(new Error('connection reset'))
+    await answer({ outcome: 'declined', reason: 'Not now' })
+    const kept = await userRequestWaits.get('a', 'call-1')
+
+    actor.messages.findLastEntry.mockResolvedValueOnce({ uuid: kept?.notice?.uuid })
+    await retryUserAnswers('a', 's1')
+    expect(actor.messages.deliver).toHaveBeenCalledOnce()
+    expect(await userRequestWaits.get('a', 'call-1')).toBeNull()
+  })
+
+  it('sends nothing when the session is deleted while the call is freed', async () => {
     await asked()
     actor.container.fetch.mockImplementationOnce(async () => {
       await closeUserRequestsOf('a', 's1', { all: true })
@@ -306,36 +329,15 @@ describe('the sweep', () => {
     expect(open.get('call-1')).toBeDefined()
   })
 
-  it('closes an unanswered row whose card already settled, and frees nothing', async () => {
-    expect(await openUserRequest('a', request())).toBe('open')
-    actor.inputs.recentResolution.mockResolvedValueOnce({ id: 'call-1', outcome: 'answered' })
-    await retryUserAnswers()
-    expect(await userRequestWaits.get('a', 'call-1')).toBeNull()
-    expect(freed()).toEqual([])
-  })
-
-  it('registers a row its store does not hold, as a load does, then frees its call', async () => {
+  it('frees the call of an open row', async () => {
     expect(await openUserRequest('a', request())).toBe('open')
     await retryUserAnswers()
-    expect(actor.inputs.syncDetached).toHaveBeenCalledWith([{ request: expect.objectContaining({ id: 'call-1' }), answered: false }])
-    expect(open.get('call-1')?.payload.detached).toBe(true)
     expect(freed()).toEqual([{ value: { pending: WAITING_NOTE } }])
   })
 
-  it('frees nothing, and drops the card, for a row Stop closed while the sweep registered it', async () => {
+  it('looks again when the agent\'s cards could not be read', async () => {
     expect(await openUserRequest('a', request())).toBe('open')
-    actor.inputs.syncDetached.mockImplementationOnce(async (rows) => {
-      await closeUserRequestsOf('a', 's1', { all: true })
-      for (const { request: row } of rows) open.set(row.id, row)
-    })
-    await retryUserAnswers()
-    expect(freed()).toEqual([])
-    expect(open.get('call-1')).toBeUndefined()
-  })
-
-  it('looks again when its store could not take a row', async () => {
-    expect(await openUserRequest('a', request())).toBe('open')
-    actor.inputs.syncDetached.mockRejectedValueOnce(new Error('actor unavailable'))
+    actor.inputs.get.mockRejectedValueOnce(new Error('actor unavailable'))
     await retryUserAnswers()
     expect(lookAgainSoon).toHaveBeenCalled()
   })
@@ -360,8 +362,6 @@ describe('the sweep', () => {
       expect(await openUserRequest('a', request({ id: 'old' }))).toBe('open')
       vi.setSystemTime(WAKE_RETRY_WINDOW_MS + 1)
       expect(await openUserRequest('a', request())).toBe('open')
-      open.set('old', request({ id: 'old' }))
-      open.set('call-1', request())
       // Each free fails: only the young row's failure asks.
       actor.container.fetch.mockRejectedValueOnce(new Error('connection reset')).mockRejectedValueOnce(new Error('connection reset'))
       await retryUserAnswers()
@@ -371,105 +371,87 @@ describe('the sweep', () => {
     }
     expect(lookAgainSoon).toHaveBeenCalledOnce()
   })
-
-  it('leaves a row whose open is still in flight to that open', async () => {
-    expect(await openUserRequest('a', request())).toBe('open')
-    // The actor's syncDetached skips a request its stream is opening.
-    actor.inputs.syncDetached.mockImplementationOnce(async () => {})
-    await retryUserAnswers()
-    expect(freed()).toEqual([])
-    expect(await userRequestWaits.get('a', 'call-1')).not.toBeNull()
-  })
-
-  it('loads again when a load failed', async () => {
-    await asked()
-    open.clear()
-    actor.inputs.syncDetached.mockRejectedValueOnce(new Error('database is locked'))
-    await loadUserRequests()
-    expect([...open.keys()]).toEqual([])
-
-    await retryUserAnswers()
-    expect([...open.keys()]).toEqual(['call-1'])
-  })
 })
 
-describe('a load', () => {
-  it('puts back every row, answered or not, and asks the sweep to look', async () => {
+describe('Stop and delete', () => {
+  it('a delete closes every row of the session, answered or not, with no message, and the cards of unanswered ones go', async () => {
     await asked()
     await userRequestWaits.open({ waiter: { type: 'session', agentSlug: 'a', sessionId: 's1' }, request: request({ id: 'call-2' }) })
     actor.messages.deliver.mockRejectedValueOnce(new Error('connection reset'))
-    await answer({ outcome: 'declined', reason: 'Not now' })
-    open.clear()
-    await loadUserRequests()
+    await answer({ outcome: 'answered', value: 'x' })
+    actor.messages.deliver.mockClear()
+    actor.inputs.announce.mockClear()
 
-    expect(actor.inputs.syncDetached).toHaveBeenCalledWith(expect.arrayContaining([
-      { request: expect.objectContaining({ id: 'call-1' }), answered: true },
-      { request: expect.objectContaining({ id: 'call-2' }), answered: false },
-    ]))
-    expect(lookAgainSoon).toHaveBeenCalled()
+    await closeUserRequestsOf('a', 's1', { all: true })
+    await backgroundSettled()
+    expect(await userRequestWaits.heldBy('a', 's1')).toEqual([])
+    expect(announced()).toEqual([{ type: 'resolved', id: 'call-2', outcome: 'cancelled' }])
+    expect(actor.messages.deliver).not.toHaveBeenCalled()
   })
 
-  it('closes a row whose session or agent is gone', async () => {
+  it('a Stop tells the agent once of each request it closed unanswered, in the transcript alone, and leaves an answered one to be sent', async () => {
     await asked()
-    sessions.clear()
-    await loadUserRequests()
+    await userRequestWaits.open({ waiter: { type: 'session', agentSlug: 'a', sessionId: 's1' }, request: request({ id: 'call-2' }) })
+    const answered = await userRequestWaits.get('a', 'call-2')
+    await sessionWaits.update(answered!.id, { ...answered!, notice: { text: 'answer', uuid: 'u2', outcome: 'answered' }, firstFailedAt: 0 })
+    actor.inputs.announce.mockClear()
+
+    const stop = () => closeUserRequestsOf('a', 's1', { requestIds: [], openedBefore: Date.now() + 1 })
+    await stop()
+    await backgroundSettled()
+    await stop()
+    await backgroundSettled()
+
+    expect(announced()).toEqual([{ type: 'resolved', id: 'call-1', outcome: 'cancelled' }])
+    expect(actor.messages.deliver.mock.calls.map(([sent]) => sent)).toEqual([
+      expect.objectContaining({ sessionId: 's1', content: closedNotice(request()), options: { shouldQuery: false } }),
+    ])
+    expect(actor.container.start).not.toHaveBeenCalled()
     expect(await userRequestWaits.get('a', 'call-1')).toBeNull()
-    expect(actor.inputs.syncDetached).toHaveBeenCalledWith([])
-
-    await asked()
-    agentGone = true
-    await loadUserRequests()
-    expect(await userRequestWaits.get('a', 'call-1')).toBeNull()
+    expect((await userRequestWaits.get('a', 'call-2'))?.notice).toMatchObject({ text: 'answer', outcome: 'answered' })
   })
 
-  it('loads the other agents when one agent\'s load fails', async () => {
+  it('a Stop\'s notice waits on its row while the machine is not running, starting nothing, and a later send delivers it', async () => {
     await asked()
-    await userRequestWaits.open({ waiter: { type: 'session', agentSlug: 'b', sessionId: 's1' }, request: request({ id: 'call-2' }) })
-    open.clear()
-    actor.inputs.syncDetached.mockRejectedValueOnce(new Error('database is locked'))
-    await loadUserRequests()
-    expect(actor.inputs.syncDetached).toHaveBeenCalledTimes(2)
-  })
+    actor.container.status.mockResolvedValue({ status: 'stopped', port: 1 })
+    await closeUserRequestsOf('a', 's1', { requestIds: ['call-1'] })
+    await backgroundSettled()
+    expect(actor.messages.deliver).not.toHaveBeenCalled()
+    expect(actor.container.start).not.toHaveBeenCalled()
+    expect((await userRequestWaits.get('a', 'call-1'))?.notice?.outcome).toBe('closed')
 
-  it('does not wait for the sweep to be scheduled', async () => {
-    await asked()
-    const sweep = Promise.withResolvers<void>()
-    lookAgainSoon.mockReturnValueOnce(sweep.promise)
-    await loadUserRequests()
-    expect(lookAgainSoon).toHaveBeenCalled()
-    sweep.resolve()
-  })
-
-  it('does not send again a kept answer that landed', async () => {
-    await asked()
-    actor.messages.deliver.mockRejectedValueOnce(new Error('connection reset'))
-    await answer({ outcome: 'declined', reason: 'Not now' })
-    const kept = await userRequestWaits.get('a', 'call-1')
-    await loadUserRequests()
-
-    actor.messages.findLastEntry.mockResolvedValueOnce({ uuid: kept?.notice?.uuid })
+    actor.container.status.mockResolvedValue({ status: 'running', port: 1 })
     await retryUserAnswers('a', 's1')
     expect(actor.messages.deliver).toHaveBeenCalledOnce()
     expect(await userRequestWaits.get('a', 'call-1')).toBeNull()
   })
-})
 
-describe('Stop and delete', () => {
-  it('close the session\'s rows and cards, all or only the ones named, with no message, and answer what closed, labelled as the agent asked', async () => {
+  it('a Stop\'s notice kept on a stopped machine goes with the session\'s next read once the machine runs', async () => {
     await asked()
-    await userRequestWaits.open({ waiter: { type: 'session', agentSlug: 'a', sessionId: 's1' }, request: request({ id: 'call-2' }) })
-    expect(await closeUserRequestsOf('a', 's1', { requestIds: ['call-2'] })).toEqual([{ id: 'call-2', label: 'request for the secret API_KEY' }])
-    expect(await userRequestWaits.get('a', 'call-1')).not.toBeNull()
-    expect(await userRequestWaits.get('a', 'call-2')).toBeNull()
-
-    expect(await closeUserRequestsOf('a', 's1', { all: true })).toEqual([{ id: 'call-1', label: 'request for the secret API_KEY' }])
+    actor.container.status.mockResolvedValue({ status: 'stopped', port: 1 })
+    await closeUserRequestsOf('a', 's1', { requestIds: ['call-1'] })
+    await backgroundSettled()
+    actor.container.status.mockResolvedValue({ status: 'running', port: 1 })
+    await retryFailedAnswers(await userRequestWaits.heldBy('a', 's1'))
+    expect(actor.messages.deliver).toHaveBeenCalledOnce()
     expect(await userRequestWaits.get('a', 'call-1')).toBeNull()
-    expect(actor.inputs.closeDetached).toHaveBeenCalledWith('call-1', 'cancelled')
-    expect(actor.messages.deliver).not.toHaveBeenCalled()
-    expect(await closeUserRequestsOf('a', 's1', { all: true })).toEqual([])
   })
 
-  it('close only the rows a Stop noted or that were open before it, not one opened after', async () => {
+  it('keeps a row answered after the close of its failed call read it unanswered', async () => {
+    await asked()
+    const stale = await userRequestWaits.heldBy('a', 's1')
+    actor.messages.deliver.mockRejectedValueOnce(new Error('connection reset'))
+    await answer({ outcome: 'answered', value: 'x' })
+    const read = vi.spyOn(userRequestWaits, 'heldBy').mockResolvedValueOnce(stale)
+    try {
+      await closeUserRequestsOf('a', 's1', { dropped: ['call-1'] })
+    } finally {
+      read.mockRestore()
+    }
+    expect((await userRequestWaits.get('a', 'call-1'))?.notice?.outcome).toBe('answered')
+  })
+
+  it('a Stop closes only the rows it noted or that were open before it, not one opened after', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
       vi.setSystemTime(1000)
@@ -478,6 +460,7 @@ describe('Stop and delete', () => {
       await userRequestWaits.open({ waiter: { type: 'session', agentSlug: 'a', sessionId: 's1' }, request: request({ id: 'noted' }) })
       await userRequestWaits.open({ waiter: { type: 'session', agentSlug: 'a', sessionId: 's1' }, request: request({ id: 'after' }) })
       await closeUserRequestsOf('a', 's1', { requestIds: ['noted'], openedBefore: 1500 })
+      await backgroundSettled()
     } finally {
       vi.useRealTimers()
     }

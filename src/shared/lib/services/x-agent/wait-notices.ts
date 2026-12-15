@@ -244,7 +244,8 @@ async function calleeLook(on: SessionRef, attach: boolean): Promise<CalleeLook |
     sessionWaits.heldBy(waiterOf(on)),
   ])
   const ownWaits = ofKind(held, 'agent-session')
-  const personRequests = ofKind(held, 'user-request')
+  // A request a Stop closed waits on nobody: its notice is the agent's.
+  const personRequests = ofKind(held, 'user-request').filter((request) => request.notice?.outcome !== 'closed')
   return {
     running: live.isActive,
     asks: live.isActive && live.isAwaitingInput ? openAsks(live, on.sessionId) : [],
@@ -388,9 +389,12 @@ export function afterContention(run: () => Promise<void>, name: string): void {
   }, { name })
 }
 
-/** A host notice joins the waiter's turn without settling the asks it has open. */
-export function deliverNotice(actor: AgentReference, sessionId: string, content: string, uuid: string = randomUUID()): Promise<unknown> {
-  return actor.messages.deliver({ sessionId, content, uuid, options: { shouldQuery: true }, cancelAwaiting: false, keepOpenRequests: true })
+/**
+ * A host notice joins the waiter's turn without settling the asks it has open. `transcriptOnly`
+ * adds it to a running machine's transcript, starting no turn and never starting the machine.
+ */
+export function deliverNotice(actor: AgentReference, sessionId: string, content: string, uuid: string = randomUUID(), { transcriptOnly = false } = {}): Promise<unknown> {
+  return actor.messages.deliver({ sessionId, content, uuid, options: { shouldQuery: !transcriptOnly }, cancelAwaiting: false, keepOpenRequests: true, ...(transcriptOnly && { ifRunning: true }) })
 }
 
 /** Under the claim: what a failed send leaves, by what the delivery says about it. */

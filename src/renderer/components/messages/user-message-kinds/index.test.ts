@@ -5,7 +5,6 @@ import { WAIT_OUTCOMES } from '@shared/lib/session-waits/session-wait-schema'
 import { buildConnectionReplacementMessage } from '@shared/lib/utils/connection-replacement-message'
 import { SlashCommandBubble } from './slash-command'
 import type { ApiMessage } from '@shared/lib/types/api'
-import { prependStopNote } from '@shared/lib/utils/stop-note'
 
 const kindOf = (text: string) => classifyUserText(text).kind
 
@@ -15,10 +14,6 @@ describe('classifyUserText', () => {
     expect(spec.kind).toBe('system')
     expect(spec.hidden).toBe(true)
     expect(spec.Render).toBeUndefined()
-  })
-
-  it('keeps a person\'s message that carries a Stop\'s note in the transcript', () => {
-    expect(classifyUserText(prependStopNote('why did you stop?', [{ id: 'call-1', label: 'question "Which?"' }]))).toBe(plainMessage)
   })
 
   it('classifies an interrupt marker as a visible bare chip', () => {

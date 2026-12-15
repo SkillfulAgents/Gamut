@@ -101,25 +101,10 @@ export function serve(request: Request, env: Env, ctx: ExecutionContext): Promis
  * The agent's actor inside its own object (cloudflare-agent.ts), made on the object's first call
  * in this isolate. Everything else reaches the agent as a `CloudflareAgentActor`.
  */
-export async function ownAgentActor(slug: AgentSlug, object: AgentDurableObject): Promise<CloudflareAgentActorDO> {
+export function ownAgentActor(slug: AgentSlug, object: AgentDurableObject): CloudflareAgentActorDO {
   if (servingAgentObject(slug) !== object || !wired) throw new Error(`The actor of agent ${slug} is used directly only inside its own object`)
   const { env, host } = wired
-  const actor = objectActor(slug, object, () => new CloudflareAgentActorDO(slug, { containers: containerHost, host, object, env }))
-  await requestsLoaded(slug, actor)
-  return actor
-}
-
-const loads = new WeakMap<CloudflareAgentActorDO, Promise<void>>()
-
-/** A new actor's store starts empty: its request rows go back in before its first call. A failed load is tried again on the next. */
-function requestsLoaded(slug: AgentSlug, actor: CloudflareAgentActorDO): Promise<void> {
-  let load = loads.get(actor)
-  if (!load) {
-    load = import('@shared/lib/services/user-requests').then((requests) => requests.loadAgentRequests(slug, actor))
-    loads.set(actor, load)
-    load.catch(() => loads.delete(actor))
-  }
-  return load
+  return objectActor(slug, object, () => new CloudflareAgentActorDO(slug, { containers: containerHost, host, object, env }))
 }
 
 /** The agent auto-sleep timeout in the org's settings; 0 when auto-sleep is off. */

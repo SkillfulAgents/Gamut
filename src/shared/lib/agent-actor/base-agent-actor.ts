@@ -25,13 +25,13 @@ import { matchesTranscriptQuery } from './transcript-query'
 import { findDeliveredFile, readTranscriptView } from '@shared/lib/services/x-agent-transcript-view'
 import { createSessionDelivery, notAcceptedError, type SessionDelivery } from './delivery'
 import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
-import { createAgentState, releaseAgentState, releaseSessionState, settleStoppedSession, type AgentState, type AgentStateHooks } from './agent-state'
+import { createAgentState, releaseAgentState, releaseSessionState, settleStoppedSession, unansweredRows, type AgentState, type AgentStateHooks } from './agent-state'
 import { agents } from './agent-catalog'
 import { exportSessionMetadata, ingestSessionMetadataFile } from '@shared/lib/services/session-metadata-file'
 import { transcriptPath, type SessionStore } from './session-store'
 import { readSessionContext } from './session-context'
 import { sessionEvents, sessionFrames } from './session-streams'
-import { isDetachedRequest, type UserInputRequestOutcome } from '@shared/lib/tools/requests/request-schema'
+import type { PendingUserInputRequest, UserInputRequestOutcome } from '@shared/lib/tools/requests/request-schema'
 import { answerNotice, type PersonAnswer } from '@shared/lib/tools/requests/answer-notice'
 import type {
   AccountReauthOps,
@@ -173,7 +173,7 @@ export abstract class BaseAgentActor implements AgentActor {
     this.files = this.store.files
     this.memories = createMemoryOps(this.store.files)
     this.config = this.store.config
-    this.live = async () => liveSummary(slug, this.state)
+    this.live = () => liveSummary(slug, this.state, host)
     this.container = createContainerOps(slug, runtime)
     const delivery = createSessionDelivery(slug, this.store, this.state.sessions, runtime, {
       sessionService,
@@ -295,7 +295,14 @@ function createContainerWatchHooks(slug: AgentSlug, self: () => AgentState): Age
   }
 }
 
-function liveSummary(slug: AgentSlug, state: AgentState): AgentLiveSummary {
+/** The store's requests, with the rows the store holds no card for: a row beside its call's blocking card is that card's. */
+function withRows(held: PendingUserInputRequest[], rows: PendingUserInputRequest[]): PendingUserInputRequest[] {
+  const ids = new Set(held.map((request) => request.id))
+  return [...held, ...rows.filter((row) => !ids.has(row.id))]
+}
+
+async function liveSummary(slug: AgentSlug, state: AgentState, host: HostPort): Promise<AgentLiveSummary> {
+  const rows = await unansweredRows(host, slug)
   const runtime = state.runtime()
   return {
     container: {
@@ -306,8 +313,8 @@ function liveSummary(slug: AgentSlug, state: AgentState): AgentLiveSummary {
       idleSince: runtime.idleSince(),
     },
     activeSessionIds: state.sessions.activeIds(),
-    awaitingSessionIds: state.sessions.awaitingIds(),
-    openRequests: state.inputRequests.getOpenRequests().map(({ id, kind, blocking, autoApproved, scope }) => ({
+    awaitingSessionIds: state.sessions.awaitingIds(rows.flatMap((request) => request.scope.sessionId ?? [])),
+    openRequests: withRows(state.inputRequests.getOpenRequests(), rows).map(({ id, kind, blocking, autoApproved, scope }) => ({
       id, kind, blocking, autoApproved, ...(scope.sessionId !== undefined ? { sessionId: scope.sessionId } : {}),
     })),
     pendingReviews: state.reviews.pending().map(({ id, displayText }) => ({ id, displayText })),
@@ -382,9 +389,6 @@ function createSessionOps(
   }
   const forget = async (sessionId: string) => {
     live.endStreams(sessionId)
-    // Its request rows go with the session's records: their cards, and answers on their way, go here.
-    state.inputRequests.forgetSession(sessionId)
-    live.syncAwaiting()
     // The files are gone. A lost cleanup response must not turn a successful
     // delete into a failure; the container refuses to resume a released
     // record whose transcript is absent, including after a container restart.
@@ -470,14 +474,17 @@ function createSessionOps(
     deleteLive: async (sessionId) => (await client()).deleteSession(sessionId),
     warm: async (sessionId) => (await client()).warmSession(sessionId),
 
-    live: async (sessionId) => ({
-      activity: live.activity(sessionId),
-      isActive: live.isActive(sessionId),
-      isAwaitingInput: live.isPublishedAwaiting(sessionId),
-      streamAttached: live.isSubscribed(sessionId),
-      openRequests: state.inputRequests.getOpenRequestsForSession(sessionId),
-      runtime: live.runtime(sessionId) ?? null,
-    }),
+    live: async (sessionId, options) => {
+      const rows = options?.rows === false ? [] : await unansweredRows(host, slug, { sessionId })
+      return {
+        activity: live.activity(sessionId),
+        isActive: live.isActive(sessionId),
+        isAwaitingInput: live.isAwaitingInput(sessionId) || rows.length > 0,
+        streamAttached: live.isSubscribed(sessionId),
+        openRequests: withRows(state.inputRequests.getOpenRequestsForSession(sessionId), rows),
+        runtime: live.runtime(sessionId) ?? null,
+      }
+    },
     markActive: async (sessionId) => live.markActive(sessionId),
     markIdle: async (sessionId) => {
       // Going idle is the last moment the session was busy.
@@ -563,24 +570,15 @@ function createInputOps(slug: AgentSlug, state: AgentState, host: HostPort): Inp
   return {
     register: async (input, options) =>
       options?.unlessRecentlyResolved && input.id && requests.getRecentResolution(input.id) ? null : requests.register(input),
-    syncDetached: async (rows) => {
-      // A row its stream is opening registers when that open lands.
-      const notOpening = rows.filter(({ request }) => !(request.scope.sessionId && request.id && state.sessions.isOpeningRequest(request.scope.sessionId, request.id)))
-      // No transition announced them: each session's waiting state is told here.
-      for (const sessionId of new Set(requests.syncDetached(notOpening).flatMap((request) => request.scope.sessionId ?? []))) state.sessions.announceAwaiting(sessionId)
-    },
-    get: async (id) => requests.getOpenRequest(id),
-    claim: async (id, options) => requests.claimRequest(id, options?.leaseMs),
+    get: async (id) => requests.getOpenRequest(id) ?? (await unansweredRows(host, slug, { requestId: id }))[0] ?? null,
+    claim: (id, options) => state.hostRuns.inputs.claim(id, options),
     releaseClaim: async (id, token) => requests.releaseClaim(id, token),
     answer: (id, value, text) => decideRequest(slug, state, host, id, { outcome: 'answered', value, text }),
     decline: (id, reason, unanswered) => decideRequest(slug, state, host, id, { outcome: 'declined', reason, unanswered }),
     resolve: async (id, outcome) => resolve(id, outcome),
-    closeDetached: async (id, outcome, options) => {
-      requests.closeDetached(id, outcome, options)
-      state.sessions.syncAwaiting()
-    },
+    announce: async (transition) => state.sessions.announceRow(transition),
     recentResolution: async (id) => requests.getRecentResolution(id),
-    snapshot: async (sessionId) => requests.getSnapshotForScope(sessionId),
+    snapshot: async (sessionId) => withRows(requests.getSnapshotForScope(sessionId), await unansweredRows(host, slug, { sessionId })),
     enrich: async (id, kind, enrichment) => requests.enrichOpenRequestPayload(id, kind, enrichment),
 
     complete: async (sessionId, toolUseId, outcome) => state.sessions.completeRequest(sessionId, toolUseId, outcome),
@@ -598,21 +596,25 @@ function createInputOps(slug: AgentSlug, state: AgentState, host: HostPort): Inp
 /** `inputs.answer` and `inputs.decline`: one decision's whole run, holding the request's claim (see `InputOps.answer`). */
 async function decideRequest(slug: AgentSlug, state: AgentState, host: HostPort, id: string, decision: PersonAnswer): ReturnType<InputOps['answer']> {
   const requests = state.inputRequests
-  if (!requests.getOpenRequest(id)) return 'not-open'
+  if (!requests.getOpenRequest(id)) {
+    // Its call already returned: the answer goes to the agent as a message. The row keeps the first
+    // decision only. A script run's approval may hold the row while its script runs: wait for it.
+    const [row] = await unansweredRows(host, slug, { requestId: id })
+    if (!row) return 'not-open'
+    const deliver = () => host.call('deliverUserAnswer', { agentSlug: slug, requestId: id, outcome: decision.outcome, notice: answerNotice(row, decision) })
+    if (row.kind !== 'script_run') return deliver()
+    const held = await state.hostRuns.inputs.claim(id)
+    if (!held) return 'claimed'
+    try {
+      return await deliver()
+    } finally {
+      await state.hostRuns.inputs.releaseClaim(id, held.token)
+    }
+  }
   const claim = requests.claimRequest(id)
   if (!claim) return 'claimed'
   try {
-    // Its call already returned: the answer goes to the agent as a message.
     const { request } = claim
-    if (isDetachedRequest(request)) {
-      const delivered = await host.call('deliverUserAnswer', { agentSlug: slug, requestId: id, outcome: decision.outcome, notice: answerNotice(request, decision) })
-      // Its card goes here, in the store that took the claim: the session holds until the answer is sent.
-      // A card whose row is gone (a Stop closed it) goes too, as cancelled.
-      if (delivered === 'answered') requests.closeDetached(id, decision.outcome, { delivering: true })
-      else requests.closeDetached(id, 'cancelled')
-      state.sessions.syncAwaiting()
-      return delivered
-    }
     const runtime = state.runtime()
     await runtime.ensureRunning()
     // A decision on another surface settles the request without the claim.

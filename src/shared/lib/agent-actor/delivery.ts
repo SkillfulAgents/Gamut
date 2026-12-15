@@ -14,8 +14,7 @@ import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-
 import type { ContainerClient, ContainerSession, SendMessageOptions, SendMessageResult } from '@shared/lib/container/types'
 import { captureException } from '@shared/lib/error-reporting'
 import { sessionMetadataHolds } from '@shared/lib/services/session-metadata-holds'
-import type { SessionMetadata, StoppedRequest } from '@shared/lib/types/agent'
-import { canCarryStopNote, prependStopNote } from '@shared/lib/utils/stop-note'
+import type { SessionMetadata } from '@shared/lib/types/agent'
 import { DeliveryError, StartError, type DeliveryErrorCode } from './delivery-errors'
 import type { LiveSessions } from './live/live-sessions'
 import type { HostPort } from './host-port'
@@ -122,17 +121,25 @@ export function createSessionDelivery(
     }
   }
 
-  /** Best effort: the message went, and at worst a later one repeats the note. */
-  const clearStopped = async (sessionId: string, told: StoppedRequest[]) => {
+  /**
+   * The session's Stop notices its rows kept while the machine was not running go before a turn
+   * starts, so the turn reads them. Each is sent as an append of its own, outside this send's turn.
+   */
+  const sendClosedNotices = async (sessionId: string) => {
     try {
-      await deps.sessionService.clearStoppedRequests(store, sessionId, told)
+      if (!(await deps.host.call('userRequests', { agentSlug: slug, sessionId })).some((row) => row.answer === 'closed')) return
+      // The turn starts the machine anyway: started first, the notices reach it.
+      await runtime().ensureRunning()
+      await deps.host.call('sendClosedNotices', { agentSlug: slug, sessionId })
     } catch (error) {
-      captureException(error, { tags: { component: 'session-delivery', operation: 'clear-stopped-requests' }, extra: { agentSlug: slug, sessionId } })
+      // The message goes regardless: a notice not sent stays on its row.
+      console.error(`[SessionDelivery] Could not send the Stop notices of session ${sessionId}:`, error)
     }
   }
 
-  const deliver: SessionDelivery['deliver'] = (request) => {
-    const { sessionId, uuid } = request
+  const deliver: SessionDelivery['deliver'] = async (request) => {
+    const { sessionId, content, uuid } = request
+    if (request.options?.shouldQuery !== false) await sendClosedNotices(sessionId)
     return live.inDeliveryTurn(sessionId, async (): Promise<DeliverResult> => {
       const options = { ...request.options }
       const append = options.shouldQuery === false
@@ -153,21 +160,18 @@ export function createSessionDelivery(
       if (request.requireStoredProvider && !append && options.llmProviderId !== metadata?.llmProviderId) {
         throw new DeliveryError('provider-not-attached', 'The session no longer holds the selected provider connection')
       }
-      // A held message can still be dropped (a failed recovery, a Stop), so it goes without the stop note, which stays stored.
-      if (request.coalesce && uuid && live.coalesceIfRecovering(sessionId, { uuid, text: request.content, ...(append ? { shouldQuery: false as const } : {}) })) {
+
+      if (request.coalesce && uuid && live.coalesceIfRecovering(sessionId, { uuid, text: content, ...(append ? { shouldQuery: false as const } : {}) })) {
         echo(sessionId, uuid, true, request.echo)
         return { status: 'coalesced' }
       }
-
-      // A Stop starts no turn: the agent learns which requests it closed with the person's next message.
-      const told = request.noteStops && !append && canCarryStopNote(request.content) ? metadata?.stoppedRequests ?? [] : []
-      const content = told.length ? prependStopNote(request.content, told) : request.content
 
       try {
         // Cheap while the container is known to run; a cached status gone
         // stale is checked with one health probe, so a container that died
         // behind it is started again instead of failing the send.
-        await runtime().ensureRunning()
+        if (!request.ifRunning) await runtime().ensureRunning()
+        else if (runtime().getCachedInfo().status !== 'running') throw new Error('The container is not running')
         await attach(sessionId, { metadata })
       } catch (error) {
         throw notSent('unavailable', error)
@@ -210,7 +214,6 @@ export function createSessionDelivery(
         metadataUpdates: fields,
       }, mark)
       await storeSelection(sessionId, metadata, fields, options, mark.queued, sent)
-      if (told.length) await clearStopped(sessionId, told)
       return { status: 'sent', queued: mark.queued }
     }).then((result) => {
       const provider = live.runtime(sessionId)?.provider
@@ -358,19 +361,16 @@ export function createSessionDelivery(
     deps.host.call('stopSessionWaits', { agentSlug: slug, sessionId, ...(waitId !== undefined && { waitId }) })
 
   /**
-   * A Stop closes the session's requests to a person, with no message: the
-   * ones it `noted`, and, unless a newer turn started, every row opened before
-   * its check (`openedBefore`). A request opened after it stays.
-   * Its noted opens in flight close the row they make when they land; the
-   * host closes the rows and their cards, and the session keeps what closed
-   * for the person's next message to tell the agent.
+   * A Stop closes the session's requests to a person: the opens in flight it
+   * `noted`, which close the row they make when they land, and every row
+   * opened before `openedBefore` (epoch ms). A request opened after it stays.
+   * The host closes the rows and their cards, and tells the agent of each one
+   * it closed unanswered, with a message that starts no turn.
    */
-  const closeRequests = async (sessionId: string, noted: string[], openedBefore?: number) => {
+  const closeRequests = async (sessionId: string, noted: string[], openedBefore: number) => {
     live.cancelRequestOpens(sessionId, noted)
     try {
-      const closed = await deps.host.call('closeUserRequests', { agentSlug: slug, sessionId, requestIds: noted, ...(openedBefore !== undefined && { openedBefore }) })
-      // Never a turn of its own: the person's next message tells the agent.
-      if (closed.length) await deps.sessionService.noteStoppedRequests(store, sessionId, closed)
+      await deps.host.call('closeUserRequests', { agentSlug: slug, sessionId, requestIds: noted, openedBefore })
     } catch (error) {
       captureException(error, { tags: { component: 'session-delivery', operation: 'close-requests' }, extra: { agentSlug: slug, sessionId } })
     }
@@ -396,7 +396,7 @@ export function createSessionDelivery(
     const idle = idleConfirmed(sessionId)
     // What a close on a way out before the interrupt covers: what is open now.
     const checkedAt = Date.now()
-    const openNow = closesRequests ? live.personRequestIds(sessionId) : []
+    const openNow = closesRequests ? live.openingRequestIds(sessionId) : []
     if (options.ifActive && idle) {
       if (closesRequests) await closeRequests(sessionId, openNow, checkedAt)
       return { path: 'skipped-idle', interrupted: false, processKept: false, escalated: false }
@@ -447,7 +447,8 @@ export function createSessionDelivery(
     const turnGenerationBefore = live.turnGeneration(sessionId)
     // Noted with the turn number: a turn started after it keeps its own requests.
     const turnRan = !idleConfirmed(sessionId)
-    const noted = closesRequests ? live.personRequestIds(sessionId) : []
+    const noted = closesRequests ? live.openingRequestIds(sessionId) : []
+    const notedAt = Date.now()
     // The stop owns the session's end until it is back (see `LiveSessions.stopping`).
     const back = live.stopping(sessionId)
     let result: StopSessionResult
@@ -470,8 +471,8 @@ export function createSessionDelivery(
     if (closesRequests && (result.interrupted || !turnRan)) {
       // A newer turn keeps its own requests. Otherwise what is open now is the stopped
       // turn's, a request it opened during the interrupt included: read in this step.
-      if (live.turnGeneration(sessionId) > turnGenerationBefore) await closeRequests(sessionId, noted)
-      else await closeRequests(sessionId, [...new Set([...noted, ...live.personRequestIds(sessionId)])], Date.now())
+      if (live.turnGeneration(sessionId) > turnGenerationBefore) await closeRequests(sessionId, noted, notedAt)
+      else await closeRequests(sessionId, [...new Set([...noted, ...live.openingRequestIds(sessionId)])], Date.now())
     }
     return finish(result)
   }

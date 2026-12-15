@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vite
 import type { AgentStoreDirectory } from '@shared/lib/agent-actor/testing/routers/store-directory'
 import { AgentInputRequests, CLAIM_LEASE_MS, type UserInputRequestTransition } from './agent-input-requests'
 import { UserInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
-import { DETACHED_KINDS, storeForKind, type PendingUserInputRequestInput } from './request-schema'
+import type { PendingUserInputRequestInput } from './request-schema'
 
 /**
  * The actors' stores without the actors: one per slug, created on first use,
@@ -191,51 +191,6 @@ describe('UserInputRequestManager', () => {
       expect(manager.stats.open).toBe(1)
       expect(manager.resolveIfInStore('agent-a', 'cu-1', 'computer_use', 'answered')).not.toBeNull()
       expect(manager.stats.open).toBe(0)
-    })
-  })
-
-  describe('a detached request', () => {
-    it('settles from its call\'s result only when the call failed and no answer is on its way, for every kind a person answers later, and survives the agent being dropped', () => {
-      // Every such kind lives on the store its call's result reaches.
-      expect([...DETACHED_KINDS].filter((kind) => storeForKind(kind) !== 'stream')).toEqual([])
-      const transitions: UserInputRequestTransition[] = []
-      const store = new AgentInputRequests('agent-a', { report: (transition) => transitions.push(transition) })
-      store.register(secretRequest({ id: 'failed', payload: { secretName: 'API_KEY', reason: 'Need it', detached: true } }))
-      store.register(secretRequest({ id: 'kept', payload: { secretName: 'TOKEN', reason: 'Need it', detached: true } }))
-
-      expect(store.resolveIfInStore('failed', 'stream', 'answered')).toBeNull()
-      expect(store.resolveIfInStore('failed', 'stream', 'declined')).not.toBeNull()
-      expect(transitions.at(-1)).toMatchObject({ type: 'resolved', outcome: 'invalidated' })
-
-      // Answered: its answer is sent whatever the call does.
-      store.register(secretRequest({ id: 'answered', payload: { secretName: 'KEY', reason: 'Need it', detached: true } }))
-      store.closeDetached('answered', 'answered', { delivering: true })
-      expect(store.resolveIfInStore('answered', 'stream', 'declined')).toBeNull()
-      expect(store.personRequestIds('session-1')).toContain('answered')
-
-      store.dispose()
-      expect(transitions.filter((transition) => transition.type === 'resolved' && transition.request.id === 'kept')).toEqual([])
-    })
-
-    it('loads back from rows quietly, holds the session of an answered one, and never reopens one settled since the rows were read', () => {
-      const transitions: UserInputRequestTransition[] = []
-      const store = new AgentInputRequests('agent-a', { report: (transition) => transitions.push(transition) })
-      const detached = (id: string, sessionId: string) => secretRequest({ id, scope: { agentSlug: 'agent-a', sessionId }, payload: { secretName: 'API_KEY', detached: true } })
-      store.register(detached('closed', 'session-3'))
-      store.closeDetached('closed', 'cancelled')
-      transitions.length = 0
-
-      store.syncDetached([
-        { request: detached('open', 'session-1'), answered: false },
-        { request: detached('answered', 'session-2'), answered: true },
-        { request: detached('closed', 'session-3'), answered: false },
-      ])
-
-      expect(store.getOpenRequest('open')).not.toBeNull()
-      expect(store.getOpenRequest('closed')).toBeNull()
-      expect(store.holdsPersonRequest('session-2')).toBe(true)
-      expect(store.holdsPersonRequest('session-3')).toBe(false)
-      expect(transitions).toEqual([])
     })
   })
 

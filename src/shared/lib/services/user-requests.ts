@@ -1,13 +1,13 @@
 import { randomUUID } from 'crypto'
 import { agents, type AgentReference } from '@shared/lib/agent-actor'
 import { deliveryFailure } from '@shared/lib/agent-actor/delivery-errors'
-import type { UserAnswer, UserRequestsClosed } from '@shared/lib/agent-actor/host-port'
+import type { UserAnswer, UserRequestRow, UserRequestsClosed } from '@shared/lib/agent-actor/host-port'
 import { background } from '@shared/lib/background'
 import { captureException } from '@shared/lib/error-reporting'
 import { WAKE_RETRY_WINDOW_MS } from '@shared/lib/scheduler/agent-cron-schema'
 import { withClaim } from '@shared/lib/scheduler/wake-delivery'
-import { asked, waitingValue } from '@shared/lib/tools/requests/answer-notice'
-import type { StoppedRequest } from '@shared/lib/types/agent'
+import { closedNotice, waitingValue } from '@shared/lib/tools/requests/answer-notice'
+import type { UserInputRequestTransition } from '@shared/lib/tools/requests/agent-input-requests'
 import {
   isDetachedRequest,
   isReplayableUserInputRequest,
@@ -20,20 +20,45 @@ import { userRequestWaits, type UserRequestWait } from '@shared/lib/session-wait
 import { afterContention, deliverNotice, lookAgainSoon, retryInWindow } from './x-agent/wait-notices'
 
 /**
- * Opens the row of a request a person answers later, before its card registers: no decision can
- * reach a card without a row. A row already open is kept, with any answer on it. Null when no row
- * could be saved: the card then blocks, as for a kind that does not detach.
+ * Opens the row of a request a person answers later. The row is the request: its card shows from
+ * it. A row already open is kept, with any answer on it. Null when no row could be saved: the card
+ * then blocks, as for a kind that does not detach.
  */
 export async function openUserRequest(agentSlug: string, opened: PendingUserInputRequestInput): Promise<'open' | 'answered' | null> {
   const parsed = pendingUserInputRequestSchema.safeParse(opened)
   if (!parsed.success || !parsed.data.scope.sessionId) return null
+  let row: UserRequestWait | null
   try {
-    const row = await userRequestWaits.open({ waiter: { type: 'session', agentSlug, sessionId: parsed.data.scope.sessionId }, request: parsed.data })
-    return row?.notice ? 'answered' : 'open'
+    row = await userRequestWaits.open({ waiter: { type: 'session', agentSlug, sessionId: parsed.data.scope.sessionId }, request: parsed.data })
   } catch (error) {
     captureException(error, { tags: { area: 'user-requests', op: 'open' }, extra: { requestId: parsed.data.id } })
     return null
   }
+  if (!row) return null
+  if (row.notice) return 'answered'
+  await announce(agentSlug, { type: 'created', request: row.request })
+  return 'open'
+}
+
+/**
+ * Tells the agent a row opened or closed: its card shows or goes, the session's dot is read again
+ * from the rows, and a created one's call is freed. Lost, every read still reads the rows, and the
+ * sweep frees the call.
+ */
+async function announce(agentSlug: string, transition: UserInputRequestTransition): Promise<void> {
+  try {
+    await (await agents.get(agentSlug))?.inputs.announce(transition)
+  } catch (error) {
+    captureException(error, { tags: { area: 'user-requests', op: 'announce' }, extra: { requestId: transition.request.id } })
+    // The sweep repairs a row nobody heard open. A closed row's dot is read again on the session's next frame.
+    if (transition.type === 'created') lookAgainLater()
+  }
+}
+
+/** The agent's request rows, the session's, or one request's, with the answer each holds. */
+export async function userRequestRows(agentSlug: string, { sessionId, requestId }: { sessionId?: string; requestId?: string }): Promise<UserRequestRow[]> {
+  const rows = requestId ? [await userRequestWaits.get(agentSlug, requestId)] : await userRequestWaits.heldBy(agentSlug, sessionId)
+  return rows.flatMap((row) => !row || (sessionId && row.waiter.sessionId !== sessionId) ? [] : [{ request: row.request, ...(row.notice && { answer: row.notice.outcome }) }])
 }
 
 /** A request registered detached, its row saved: its parked call returns now. A blocking one is left parked. */
@@ -82,20 +107,15 @@ function lookAgainLater(): void {
   background(lookAgainSoon(), { name: 'user-requests.look-again' })
 }
 
-/** Its call failed: an unanswered row closes. An answered one stays, and its answer is still sent. */
-export async function closeRequestRow(agentSlug: string, requestId: string): Promise<void> {
-  const row = await userRequestWaits.get(agentSlug, requestId)
-  if (row && !row.notice) await sessionWaits.close(row.id)
-}
-
 /**
- * Keeps a person's answer on its row, composed once, then sends it. The caller holds the request's
- * claim in the agent's store, and closes its card once this answers 'answered'.
+ * Keeps a person's answer on its row, composed once, then sends it. The first decision alone keeps
+ * one: the notice is set only where the row holds none. Its card goes now; the session holds until
+ * the answer is sent.
  */
 export async function deliverUserAnswer({ agentSlug, requestId, outcome, notice }: UserAnswer): Promise<'answered' | 'not-open'> {
   const row = await userRequestWaits.get(agentSlug, requestId)
-  if (!row) return 'not-open'
-  if (!row.notice && !(await sessionWaits.update(row.id, { ...row, notice: { text: notice, uuid: randomUUID(), outcome } }))) return 'not-open'
+  if (!row || row.notice || !(await sessionWaits.setNotice(row.id, { ...row, notice: { text: notice, uuid: randomUUID(), outcome } }))) return 'not-open'
+  await announce(agentSlug, { type: 'resolved', request: row.request, outcome })
   // Not waited for: the person's click does not wait on an asleep machine's start.
   background(sendAnswer(agentSlug, requestId), { name: 'user-requests.send-answer' })
   return 'answered'
@@ -103,8 +123,10 @@ export async function deliverUserAnswer({ agentSlug, requestId, outcome, notice 
 
 /**
  * Sends a kept answer once, under the request's claim, as a wait's notice is sent: the call is
- * freed first, so the answer never queues behind it. Refused: the row closes. Otherwise, a failed
- * free included, it is retried, and kept past the window: an answer is never dropped.
+ * freed first, so the answer never queues behind it. A Stop's notice goes into the transcript
+ * only, starting no turn, and waits on its row while the machine is not running. Refused: the row
+ * closes. Otherwise, a failed free included, it is retried, and kept past the window: an answer
+ * is never dropped.
  */
 async function sendAnswer(agentSlug: string, requestId: string): Promise<void> {
   try {
@@ -118,23 +140,28 @@ async function sendAnswer(agentSlug: string, requestId: string): Promise<void> {
       try {
         // A send that may have landed (an unclear failure, a crash before the row went) is not sent twice.
         if (await actor.messages.findLastEntry(sessionId, { kind: 'user', uuid: row.notice.uuid })) {
-          await closeRow(actor, row)
+          await sessionWaits.close(row.id)
           return
         }
-        await actor.container.start()
-        if (!(await freeCall(actor, row.request, 'send'))) return retry()
-        // Stop deletes the row outside this claim: a request it closed meanwhile sends nothing.
-        if (!(await userRequestWaits.get(agentSlug, requestId))) return
-        await deliverNotice(actor, sessionId, row.notice.text, row.notice.uuid)
+        if (row.notice.outcome === 'closed') {
+          if ((await actor.container.status()).status !== 'running') return
+          await deliverNotice(actor, sessionId, row.notice.text, row.notice.uuid, { transcriptOnly: true })
+        } else {
+          await actor.container.start()
+          if (!(await freeCall(actor, row.request, 'send'))) return retry()
+          // A session or agent deleted meanwhile took the row: nothing is sent.
+          if (!(await userRequestWaits.get(agentSlug, requestId))) return
+          await deliverNotice(actor, sessionId, row.notice.text, row.notice.uuid)
+        }
       } catch (error) {
         captureException(error, { tags: { area: 'user-requests', op: 'send-answer' }, extra: { requestId } })
         const failure = deliveryFailure(error)
         // Only a refusal closes the row: a deleted session closes its own rows, and a session the container lost may come back.
-        if (failure?.code === 'rejected') await closeRow(actor, row)
+        if (failure?.code === 'rejected') await sessionWaits.close(row.id)
         else await retry()
         return
       }
-      await closeRow(actor, row)
+      await sessionWaits.close(row.id)
     })
     // The holder may have read the row before this answer was saved.
     if (result && 'outcome' in result) afterContention(() => sendAnswer(agentSlug, requestId), 'user-requests.contended-send')
@@ -145,21 +172,19 @@ async function sendAnswer(agentSlug: string, requestId: string): Promise<void> {
   }
 }
 
-/** True when this call closed the row. */
-async function closeRow(actor: AgentReference | null, row: UserRequestWait): Promise<boolean> {
-  if (!(await sessionWaits.close(row.id))) return false
-  await actor?.inputs.closeDetached(row.request.id, 'cancelled')
-  return true
+/** The session's Stop notices kept on their rows go now, before a turn starts. */
+export async function sendClosedNotices(agentSlug: string, sessionId: string): Promise<void> {
+  for (const row of await userRequestWaits.heldBy(agentSlug, sessionId)) {
+    if (row.notice?.outcome === 'closed') await sendAnswer(agentSlug, row.request.id)
+  }
 }
 
 /**
  * Send again the answers kept on rows: the session's (a read, a message), or every one (the
- * sweep, which first loads what a load could not, and frees the calls of open rows). The sweep
- * sends an answer only inside the retry window from its first failure; a read or a message
- * sends an older one too.
+ * sweep, which also frees the calls of open rows). The sweep sends an answer only inside the
+ * retry window from its first failure; a read or a message sends an older one too.
  */
 export async function retryUserAnswers(agentSlug?: string, sessionId?: string): Promise<void> {
-  if (!agentSlug && !loaded) await loadUserRequests()
   const rows = agentSlug ? await userRequestWaits.heldBy(agentSlug, sessionId) : await userRequestWaits.all()
   for (const row of rows) {
     if (row.notice) {
@@ -168,105 +193,55 @@ export async function retryUserAnswers(agentSlug?: string, sessionId?: string): 
   }
 }
 
-/** A session read's rows: an answer whose send failed tries again. One not tried yet is its first send's. */
+/**
+ * A session read's rows: an answer whose send failed tries again, as does a Stop's notice kept while
+ * the machine was not running. An answer not tried yet is its first send's.
+ */
 export async function retryFailedAnswers(rows: UserRequestWait[]): Promise<void> {
   for (const row of rows) {
-    if (row.notice && row.firstFailedAt !== undefined) await sendAnswer(row.waiter.agentSlug, row.request.id)
+    if (row.notice && (row.firstFailedAt !== undefined || row.notice.outcome === 'closed')) await sendAnswer(row.waiter.agentSlug, row.request.id)
   }
 }
 
 /**
- * The sweep frees an open row's call, registering it first when its store has no entry and no
- * open is in flight, as a load does. A row beside a blocking card (an open that failed partway),
- * or beside a card already settled, closes, and that card's call is never freed. A row Stop
- * closed while it registered drops its card.
+ * The sweep frees an open row's call. A row beside a blocking card of the same call (an open that
+ * failed partway) closes, and that card's call is never freed.
  */
 async function freeOpenRow(row: UserRequestWait): Promise<void> {
   try {
     const actor = await agents.get(row.waiter.agentSlug)
     if (!actor) return
-    const id = row.request.id
-    let entry = await actor.inputs.get(id)
-    if (entry && !isDetachedRequest(entry) && isReplayableUserInputRequest(entry)) {
-      await sessionWaits.close(row.id)
+    const card = await actor.inputs.get(row.request.id)
+    if (card && !isDetachedRequest(card) && isReplayableUserInputRequest(card)) {
+      await sessionWaits.closeIfUnanswered(row.id)
       return
-    }
-    if (!entry && (await actor.inputs.recentResolution(id))) {
-      // An answer is saved on its row before its card settles: read after the settle, a row with none has none coming.
-      if (!(await userRequestWaits.get(row.waiter.agentSlug, id))?.notice) await sessionWaits.close(row.id)
-      return
-    }
-    if (!entry || !isDetachedRequest(entry)) {
-      await actor.inputs.syncDetached([{ request: row.request, answered: false }])
-      entry = await actor.inputs.get(id)
-      if (entry && !(await userRequestWaits.get(row.waiter.agentSlug, id))) {
-        await actor.inputs.closeDetached(id, 'cancelled')
-        return
-      }
     }
     // A free that failed on a running machine asks again while the row is young; one not known to run waits for a start or send.
-    if (entry && isDetachedRequest(entry) && !(await freeCall(actor, entry, 'sweep')) && Date.now() - row.createdAt.getTime() <= WAKE_RETRY_WINDOW_MS) lookAgainLater()
+    if (!(await freeCall(actor, row.request, 'sweep')) && Date.now() - row.createdAt.getTime() <= WAKE_RETRY_WINDOW_MS) lookAgainLater()
   } catch (error) {
     captureException(error, { tags: { area: 'user-requests', op: 'free' }, extra: { requestId: row.request.id } })
     lookAgainLater()
   }
 }
 
-/** The person stopped the session, or it or its agent was deleted: its requests close, with no message. Answers the ones this closed. */
-export async function closeUserRequestsOf(agentSlug: string, sessionId: string | undefined, closed: UserRequestsClosed): Promise<StoppedRequest[]> {
-  const actor = await agents.get(agentSlug)
-  const closedNow: StoppedRequest[] = []
+/**
+ * Closes the session's requests to a person, or with no session the agent's (`UserRequestsClosed`).
+ * A Stop leaves an answered one to be sent, and keeps on each it closes a notice telling the agent.
+ */
+export async function closeUserRequestsOf(agentSlug: string, sessionId: string | undefined, closed: UserRequestsClosed): Promise<void> {
   for (const row of await userRequestWaits.heldBy(agentSlug, sessionId)) {
-    const closes = 'all' in closed || closed.requestIds.includes(row.request.id) || (closed.openedBefore !== undefined && row.createdAt.getTime() < closed.openedBefore)
-    if (closes && (await closeRow(actor, row))) closedNow.push({ id: row.request.id, label: asked(row.request) })
-  }
-  return closedNow
-}
-
-/** False once a start's load failed: the sweep loads every agent's rows again. */
-let loaded = true
-
-/** Every agent's request rows go back into its store at a start. One agent's failure leaves the rest loaded. */
-export async function loadUserRequests(): Promise<void> {
-  let rows: UserRequestWait[]
-  try {
-    rows = await userRequestWaits.all()
-  } catch (error) {
-    return loadFailed(error)
-  }
-  loaded = true
-  for (const slug of new Set(rows.map((row) => row.waiter.agentSlug))) {
-    const held = rows.filter((row) => row.waiter.agentSlug === slug)
-    try {
-      const actor = await agents.get(slug)
-      if (actor) await syncRows(actor, held)
-      // Its agent is gone: nobody is left to answer.
-      else for (const row of held) await sessionWaits.close(row.id)
-    } catch (error) {
-      loadFailed(error, slug)
+    const id = row.request.id
+    if ('all' in closed || 'dropped' in closed) {
+      // A dropped call's row goes only while unanswered: an answer saved since this read is kept.
+      const gone = 'all' in closed ? sessionWaits.close(row.id) : closed.dropped.includes(id) && !row.notice && sessionWaits.closeIfUnanswered(row.id)
+      if (await gone && !row.notice) await announce(agentSlug, { type: 'resolved', request: row.request, outcome: 'cancelled' })
+      continue
     }
+    if (!('requestIds' in closed) || row.notice) continue
+    if (!closed.requestIds.includes(id) && !(closed.openedBefore !== undefined && row.createdAt.getTime() < closed.openedBefore)) continue
+    if (!(await sessionWaits.setNotice(row.id, { ...row, notice: { text: closedNotice(row.request), uuid: randomUUID(), outcome: 'closed' } }))) continue
+    await announce(agentSlug, { type: 'resolved', request: row.request, outcome: 'cancelled' })
+    // Not waited for: the Stop that closed it is still settling the session.
+    background(sendAnswer(agentSlug, id), { name: 'user-requests.send-closed' })
   }
-}
-
-/** One agent's rows back into its new, empty store (a Cloudflare object replaced), through the actor handed in. A failure throws: the object loads again on its next call. */
-export async function loadAgentRequests(agentSlug: string, actor: Pick<AgentReference, 'inputs' | 'sessions'>): Promise<void> {
-  await syncRows(actor, await userRequestWaits.heldBy(agentSlug))
-}
-
-/** Every row goes back in, answered or not. Only a row whose session is gone closes, as a wait's does. */
-async function syncRows(actor: Pick<AgentReference, 'inputs' | 'sessions'>, rows: UserRequestWait[]): Promise<void> {
-  const owned: UserRequestWait[] = []
-  for (const row of rows) {
-    if (await actor.sessions.metadata(row.waiter.sessionId)) owned.push(row)
-    else await sessionWaits.close(row.id)
-  }
-  await actor.inputs.syncDetached(owned.map((row) => ({ request: row.request, answered: !!row.notice })))
-  // The sweep frees each open row's call and sends each answer. Not waited for: an agent's first call waits for this load.
-  if (owned.length > 0) lookAgainLater()
-}
-
-function loadFailed(error: unknown, agentSlug?: string): void {
-  captureException(error, { tags: { area: 'user-requests', op: 'load' }, extra: { agentSlug } })
-  loaded = false
-  lookAgainLater()
 }

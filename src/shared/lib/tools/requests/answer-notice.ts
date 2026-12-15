@@ -81,6 +81,11 @@ export function answerNotice(request: PendingUserInputRequest, answer: PersonAns
   return `${body}${VIEW_LINE}${JSON.stringify(viewOf(request, answer))}`
 }
 
+/** The message a Stop that closed the request unanswered reaches the agent as. No view line: the chat shows nothing of it. */
+export function closedNotice(request: PendingUserInputRequest): string {
+  return `${SYSTEM_MESSAGE_PREFIX}The user closed your ${asked(request)} (call ${request.id}) without answering. Ask again if you still need it.`
+}
+
 function answeredText(request: PendingUserInputRequest, value: unknown): string {
   if (request.kind === 'secret') return `The secret ${request.payload.secretName} is saved.`
   if (request.kind !== 'question' || typeof value !== 'object' || value === null) return quoteLines(String(value))

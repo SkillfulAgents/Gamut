@@ -240,14 +240,13 @@ export class CloudflareAgentActor implements AgentActor {
   }
   readonly inputs: InputOps = {
     register: this.rpc('inputs.register'),
-    syncDetached: this.rpc('inputs.syncDetached'),
     get: this.rpc('inputs.get'),
     claim: this.rpc('inputs.claim'),
     releaseClaim: this.rpc('inputs.releaseClaim'),
     answer: this.rpc('inputs.answer'),
     decline: this.rpc('inputs.decline'),
     resolve: this.rpc('inputs.resolve'),
-    closeDetached: this.rpc('inputs.closeDetached'),
+    announce: this.rpc('inputs.announce'),
     recentResolution: this.rpc('inputs.recentResolution'),
     snapshot: this.rpc('inputs.snapshot'),
     enrich: this.rpc('inputs.enrich'),

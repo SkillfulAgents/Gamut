@@ -61,7 +61,6 @@ const mockSubscribeToSession = vi.fn()
 const mockMarkSessionActive = vi.fn()
 const mockIsSessionActive = vi.fn()
 const mockIsSessionAwaitingInput = vi.fn()
-const mockIsPublishedAwaiting = vi.fn(() => false)
 
 vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
   LiveSessions: (await import('@shared/lib/agent-actor/testing/live-sessions-double')).liveSessionsDouble({
@@ -70,7 +69,6 @@ vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
     isActive: (...args) => mockIsSessionActive(...args),
     isAwaitingInput: (...args) => mockIsSessionAwaitingInput(...args),
     activity: (...args) => (mockIsSessionAwaitingInput(...args) ? 'awaiting' : 'idle'),
-    isPublishedAwaiting: () => mockIsPublishedAwaiting(),
   }),
 }))
 
@@ -124,6 +122,8 @@ vi.mock('@shared/lib/platform-attribution', () => ({
 
 const mockCaptureException = vi.fn()
 
+const mockHeldBy = vi.fn(async (..._args: unknown[]): Promise<unknown[]> => [])
+vi.mock('@shared/lib/session-waits/user-request-waits', () => ({ userRequestWaits: { heldBy: (...args: unknown[]) => mockHeldBy(...args), get: async () => null } }))
 vi.mock('@shared/lib/error-reporting', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
 }))
@@ -193,7 +193,7 @@ describe('TaskScheduler overlap guard', () => {
     // Default: the previous run has settled, so tasks fire.
     mockIsSessionActive.mockReturnValue(false)
     mockIsSessionAwaitingInput.mockReturnValue(false)
-    mockIsPublishedAwaiting.mockReturnValue(false)
+    mockHeldBy.mockResolvedValue([])
   })
 
   afterEach(() => {
@@ -202,10 +202,9 @@ describe('TaskScheduler overlap guard', () => {
     consoleLogSpy.mockRestore()
   })
 
-  it('holds a recurring task whose previous run is still busy, even with a request a person answers later open', async () => {
+  it('holds a recurring task whose previous run is still busy', async () => {
     mockGetDueTasks.mockResolvedValue([createRecurringTask()])
     mockIsSessionActive.mockReturnValue(true)
-    mockIsPublishedAwaiting.mockReturnValue(true)
 
     await taskScheduler.triggerExecution()
 
@@ -215,6 +214,19 @@ describe('TaskScheduler overlap guard', () => {
     // The task stays due: nothing advances nextExecutionAt.
     expect(mockUpdateNextExecution).not.toHaveBeenCalled()
     expect(mockRescheduleAfterFailure).not.toHaveBeenCalled()
+    expect(mockRecordTaskSkip).toHaveBeenCalledExactlyOnceWith('task-1')
+  })
+
+  it('holds a recurring task whose previous run is still busy, even with a request a person answers later open', async () => {
+    mockGetDueTasks.mockResolvedValue([createRecurringTask()])
+    mockIsSessionActive.mockReturnValue(true)
+    const scope = { agentSlug: 'agent-one', sessionId: 'prev-session-1' }
+    mockHeldBy.mockResolvedValue([{ id: 'w1', waiter: { type: 'session', ...scope }, on: { kind: 'user-request', agentSlug: 'agent-one', requestId: 'r1' }, request: { id: 'r1', kind: 'secret', scope, blocking: true, autoApproved: false, payload: { secretName: 'K', detached: true } } }])
+
+    await taskScheduler.triggerExecution()
+
+    expect(mockCreateSession).not.toHaveBeenCalled()
+    expect(mockUpdateNextExecution).not.toHaveBeenCalled()
     expect(mockRecordTaskSkip).toHaveBeenCalledExactlyOnceWith('task-1')
   })
 

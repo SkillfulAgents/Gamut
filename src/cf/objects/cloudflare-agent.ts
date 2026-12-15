@@ -381,7 +381,7 @@ export class AgentDurableObject extends DurableObject<Env> {
       await runAsAgentObject(slug, this, async () => {
         const app = await import('../boot')
         await app.boot(this.env)
-        const actor = await app.ownAgentActor(slug, this)
+        const actor = app.ownAgentActor(slug, this)
         await this.syncStatus(actor)
         return actor.checkIdle()
       })
@@ -446,7 +446,7 @@ export class AgentDurableObject extends DurableObject<Env> {
     return runAsAgentObject(slug, this, async () => {
       const app = await import('../boot')
       await app.boot(this.env)
-      const actor = await app.ownAgentActor(slug, this)
+      const actor = app.ownAgentActor(slug, this)
       await this.syncStatus(actor)
       return runActorOp(actor, path, args, actingUserId)
     })
@@ -465,7 +465,7 @@ export class AgentDurableObject extends DurableObject<Env> {
    * the reads the actor's `listing()` makes (its session index and its artifacts), on the saved
    * workspace. The list asks every agent at once, and booting the whole app in each sleeping
    * agent's object to answer it was most of what the list cost. Null when the agent waits on a
-   * person's answer: its actor loads the request, and the list shows it.
+   * person's answer: its actor reads the request rows, and the list shows them.
    */
   private async sleepingListing(slug: string): Promise<AgentListing | null> {
     const [{ scanArtifactsIn }, { summarizeSessions }, { createObjectSessionIndexStorage }, { createCloudflareFileOps }] = await Promise.all([
@@ -485,7 +485,7 @@ export class AgentDurableObject extends DurableObject<Env> {
     return { live: ASLEEP_LIVE, sessions: summarizeSessions(entries), artifacts, refreshingWidgets: [] }
   }
 
-  /** One of the agent's sessions holds a request a person answers later, read from the database without booting the app. */
+  /** One of the agent's sessions holds a request a person has not answered, read from the database without booting the app. */
   private async waitsOnPerson(slug: string): Promise<boolean> {
     const [{ d1 }, { sessionWaits }, { waiterKey }, { and, eq, sql }] = await Promise.all([
       import('@shared/lib/db/drivers/d1'),
@@ -496,7 +496,7 @@ export class AgentDurableObject extends DurableObject<Env> {
     const prefix = waiterKey({ type: 'session', agentSlug: slug, sessionId: '' })
     const { db } = await d1(this.env.DB).open()
     const rows = await db.select({ id: sessionWaits.id }).from(sessionWaits)
-      .where(and(eq(sessionWaits.kind, 'user-request'), sql`substr(${sessionWaits.waiterKey}, 1, ${prefix.length}) = ${prefix}`)).limit(1)
+      .where(and(eq(sessionWaits.kind, 'user-request'), sql`json_extract(${sessionWaits.data}, '$.notice') is null`, sql`substr(${sessionWaits.waiterKey}, 1, ${prefix.length}) = ${prefix}`)).limit(1)
     return rows.length > 0
   }
 
@@ -537,7 +537,7 @@ export class AgentDurableObject extends DurableObject<Env> {
       await runAsAgentObject(slug, this, async () => {
         const app = await import('../boot')
         await app.boot(this.env)
-        await this.syncStatus(await app.ownAgentActor(slug, this))
+        await this.syncStatus(app.ownAgentActor(slug, this))
       })
     } catch (error) {
       console.error(`[AgentDurableObject ${slug}] reading the status after the container exited failed:`, error)

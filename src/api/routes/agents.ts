@@ -2961,7 +2961,6 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
         // starts a fresh turn.
         cancelAwaiting: true,
         coalesce: true,
-        noteStops: true,
         echo: wroteAt ? {
           content: text,
           wroteAt: wroteAt.toISOString(),

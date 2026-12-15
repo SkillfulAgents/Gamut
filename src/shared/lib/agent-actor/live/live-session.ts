@@ -121,6 +121,8 @@ export interface LiveSessionContext {
   completions(): OrderedSends
   /** Tell the global feed if what the session publishes as waiting on a person changed, through `publish`; `again` after an idle frame cleared it. */
   announceAwaiting(publish: (type: 'session_awaiting_input' | 'session_input_provided') => void, again?: boolean): void
+  /** Whether the session holds a request a person has not answered, or an answer not yet sent: its run is not done. */
+  holdsPersonRequest(): Promise<boolean>
   /** The session's journal tailers: they belong to the session, not to one attachment. */
   readonly workflows: WorkflowTailers
 }
@@ -795,14 +797,18 @@ export class LiveSession {
    * The one idle finalizer: for the legacy result-driven idle, the runtime's
    * idle, a stop and a lost runtime.
    */
-  private finalizeIdle(): void {
+  private finalizeIdle(held?: Promise<boolean>): void {
     const outcome = this.isInterrupted ? 'cancelled' : this.lastResultCleanSuccess ? 'completed' : undefined
     // Truly settled: persist a clean success as the automation's outcome.
     // (A failure was persisted at its result; a stop never sets the flag.)
     // A run with a request a person has not answered is not done.
     if (this.lastResultCleanSuccess) {
       this.lastResultCleanSuccess = false
-      if (!this.ctx.requests.holdsPersonRequest(this.ctx.sessionId)) this.persistAutomationStatus('succeeded')
+      const turn = this.turnGeneration
+      // Read after the turn: a later turn's outcome is that turn's to persist.
+      background((held ?? this.readHeld()).then((holds) => {
+        if (!holds && turn === this.turnGeneration) this.persistAutomationStatus('succeeded')
+      }), { name: 'live-session.persist-succeeded' })
     }
     this.isActive = false
     // An inactive session is never waiting on the user; left set, the raw
@@ -842,9 +848,10 @@ export class LiveSession {
         })
         return
       }
-      this.finalizeIdle()
       // Notify at the real end of the work; a resume-exit pauses, it doesn't finish.
-      if (this.lastResultSubtype === 'success') this.notifyCompleted()
+      const held = this.lastResultSubtype === 'success' ? this.readHeld() : undefined
+      this.finalizeIdle(held)
+      if (held) this.notifyCompleted(held)
     } else if (!this.isActive && this.lastResultSubtype !== null) {
       // The error path already settled the turn.
       this.ctx.releaseTransportIfIdle()
@@ -1539,10 +1546,11 @@ export class LiveSession {
     if (this.stateEventsAuthority) return
     // Legacy containers: the result settles the turn.
     if (this.background.openCount() > 0) return
-    this.finalizeIdle()
     // Whether to SHOW an OS notification is the renderer's call (focus,
     // per-user viewing, notifyWhenUnfocused). A resume-exit pauses.
-    if (content.subtype !== 'resume') this.notifyCompleted()
+    const held = content.subtype !== 'resume' ? this.readHeld() : undefined
+    this.finalizeIdle(held)
+    if (held) this.notifyCompleted(held)
   }
 
   private trackResponse(event: string, properties: Record<string, unknown> = {}): void {
@@ -1787,10 +1795,8 @@ export class LiveSession {
    * and sent once known, so the notification's context lookup stops where
    * this turn did; a read that takes too long is not waited for.
    */
-  private notifyCompleted(): void {
+  private notifyCompleted(held: Promise<boolean>): void {
     const { agentSlug, sessionId, store } = this.ctx
-    // A session with a request a person has not answered is not done.
-    if (this.ctx.requests.holdsPersonRequest(sessionId)) return
     const responseText = this.response.answer
     const taggedUserIds = [...this.response.taggedUserIds]
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -1803,8 +1809,20 @@ export class LiveSession {
       .catch(() => null)
     // Read at the turn's end, announced in turn order: a later turn whose
     // read finishes first waits for this one.
-    this.ctx.completions().after(Promise.race([transcriptEnd, tooSlow]).finally(() => clearTimeout(timer)), (responseTranscriptEndOffset) => {
-      this.ctx.host.send('notification', { kind: 'session_complete', agentSlug, sessionId, responseText, responseTranscriptEndOffset, taggedUserIds })
+    // A session with a request a person has not answered is not done (`readHeld`).
+    this.ctx.completions().after(Promise.all([Promise.race([transcriptEnd, tooSlow]).finally(() => clearTimeout(timer)), held]), ([responseTranscriptEndOffset, holds]) => {
+      if (!holds) this.ctx.host.send('notification', { kind: 'session_complete', agentSlug, sessionId, responseText, responseTranscriptEndOffset, taggedUserIds })
+    })
+  }
+
+  /**
+   * Whether the session holds a request a person has not answered, read once at the turn's end
+   * for both its persisted status and its notification. A failed read counts as held: neither goes.
+   */
+  private readHeld(): Promise<boolean> {
+    return this.ctx.holdsPersonRequest().catch((error: unknown) => {
+      console.error('[LiveSession] Failed to read the session\'s requests to a person:', error)
+      return true
     })
   }
 

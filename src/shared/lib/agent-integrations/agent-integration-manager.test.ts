@@ -288,19 +288,8 @@ describe('AgentIntegration host contract', () => {
       expect(adapter.prepareInput.mock.calls.at(-1)?.[1]?.deliveryId).toBe(uuid)
       expect(state.recordMessage).toHaveBeenLastCalledWith({ id: uuid, sessionId: 'session-1', agentSlug: 'installation-a', display: stored })
       // The card is the delivery's to show, once its checks pass and with its queued flag: the manager shows none of its own.
-      expect(state.deliveries.at(-1)).toEqual({ sessionId: 'session-1', content: text, uuid, noteStops: true, echo: { content: text, integration: stored } })
+      expect(state.deliveries.at(-1)).toEqual({ sessionId: 'session-1', content: text, uuid, echo: { content: text, integration: stored } })
       expect(state.broadcast).toHaveBeenCalledExactlyOnceWith('session-1', { type: 'user_message', uuid, content: text, queued: true, integration: stored })
-    })
-
-    it('sends an automatic input without the note of what a Stop closed', async () => {
-      adapter.prepareInput.mockImplementation(async (event: IntegrationInputEvent) => ({ ...(await withDisplay(event)), automatic: true }))
-      state.isActive.mockReturnValue(true)
-      await manager.start()
-      await adapter.input('comment-one')
-      await vi.waitFor(() => expect(state.mappings.size).toBe(1))
-      await adapter.input('comment-two', 'ended')
-      await vi.waitFor(() => expect(state.send).toHaveBeenCalledOnce())
-      expect(state.deliveries.at(-1)).toMatchObject({ noteStops: false })
     })
 
     it('records the card before the handoff, keyed by the delivery, so an uncertain send keeps it', async () => {

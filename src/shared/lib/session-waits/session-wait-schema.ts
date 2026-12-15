@@ -55,10 +55,10 @@ const agentSessionWaitDataSchema = z.object({
 const userRequestWaitDataSchema = z.object({
   waiter: waiterSchema,
   on: userRequestOn,
-  /** The request as its card shows it, marked detached: what the request store is fed from. */
+  /** The request as its card shows it, marked detached: every read of the agent's open requests returns it. */
   request: pendingUserInputRequestSchema,
-  /** The answer's message, composed once: every try sends it as it was. Its uuid finds a send that may have landed. */
-  notice: z.object({ text: z.string(), uuid: z.string(), outcome: z.enum(['answered', 'declined']) }).optional(),
+  /** The answer's message, or a Stop's (`closed`), composed once: every try sends it as it was. Its uuid finds a send that may have landed. */
+  notice: z.object({ text: z.string(), uuid: z.string(), outcome: z.enum(['answered', 'declined', 'closed']) }).optional(),
   /** Epoch ms the answer first failed to go: the sweep tries again for a wake's retry window, then the session's next read does. */
   firstFailedAt: z.number().optional(),
 })

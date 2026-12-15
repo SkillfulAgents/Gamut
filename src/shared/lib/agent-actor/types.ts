@@ -70,7 +70,7 @@ import type {
   PendingUserInputRequestInput,
   UserInputRequestOutcome,
 } from '@shared/lib/tools/requests/request-schema'
-import type { SettledUserInputRequest } from '@shared/lib/tools/requests/agent-input-requests'
+import type { SettledUserInputRequest, UserInputRequestTransition } from '@shared/lib/tools/requests/agent-input-requests'
 import type { ReviewDecisionDetail, ReviewOutcome, ReviewRequest, SessionGrantCheck, SessionGrantResult } from '@shared/lib/proxy/agent-reviews'
 import type { ReviewDetails } from '@shared/lib/proxy/review-display'
 import type { AccountReauthDetails, McpReauthDetails, ReauthOutcome } from '@shared/lib/proxy/reauth-waits'
@@ -482,8 +482,12 @@ export interface SessionOps {
 
   // Activity — the agent's `LiveSessions`.
 
-  /** What the session is doing as of now. */
-  live(sessionId: string): Promise<SessionLiveState>
+  /**
+   * What the session is doing as of now. `rows: false` reads no request rows,
+   * for a caller that reads only its activity on every event: then
+   * `isAwaitingInput` and `openRequests` hold the in-memory requests alone.
+   */
+  live(sessionId: string, options?: { rows?: false }): Promise<SessionLiveState>
   /** `LiveSessions.markActive` */
   markActive(sessionId: string): Promise<void>
   /** `LiveSessions.markIdle` */
@@ -732,10 +736,10 @@ export interface DeliverRequest {
   cancelAwaiting?: boolean
   /** Joining a running turn, the session's open asks and approvals stay open: a host notice is not an answer to them. */
   keepOpenRequests?: boolean
+  /** Sent only to a container known to run, never started or probed: 'unavailable' otherwise. */
+  ifRunning?: boolean
   /** Hold the message while the session recovers from a runtime death; the recovery sends it. */
   coalesce?: boolean
-  /** A person wrote it: the requests a Stop closed since their last message ride in front of it (`stop-note`). */
-  noteStops?: boolean
   /** The `user_message` the session's viewers see, sent once it is known whether the message is queued. */
   echo?: UserMessageEcho
 }
@@ -831,15 +835,14 @@ export interface InputOps {
    * recovered from the container is not parked again after its decision.
    */
   register(input: PendingUserInputRequestInput, options?: { unlessRecentlyResolved?: boolean }): Promise<PendingUserInputRequest | null>
-  /** `AgentInputRequests.syncDetached`, then each session it opened a request in announces it waits. */
-  syncDetached(rows: Array<{ request: PendingUserInputRequestInput; answered: boolean }>): Promise<void>
-  /** `AgentInputRequests.getOpenRequest` */
+  /** `AgentInputRequests.getOpenRequest`, else the request's row while nobody answered it. */
   get(id: string): Promise<PendingUserInputRequest | null>
   /**
    * `AgentInputRequests.claimRequest`: reserve an open request for a
    * decision. The first caller gets the request and a token, every other one
    * null, until the claim is released, the request settles or the lease
-   * (`leaseMs`, default `CLAIM_LEASE_MS`) runs out.
+   * (`leaseMs`, default `CLAIM_LEASE_MS`) runs out. An unanswered row is
+   * claimed the same way.
    */
   claim(id: string, options?: { leaseMs?: number }): Promise<{ token: string; request: PendingUserInputRequest } | null>
   /** `AgentInputRequests.releaseClaim`: give back the claim this token holds. */
@@ -861,11 +864,14 @@ export interface InputOps {
   decline(id: string, reason: string, unanswered?: 'skipped'): Promise<'answered' | 'not-open' | 'claimed' | 'undeliverable'>
   /** `AgentInputRequests.resolve`; the sessions' awaiting state follows. */
   resolve(id: string, outcome: UserInputRequestOutcome): Promise<PendingUserInputRequest | null>
-  /** `AgentInputRequests.closeDetached`: only the host's answer, Stop and delete paths settle a detached request. */
-  closeDetached(id: string, outcome: UserInputRequestOutcome, options?: { delivering?: boolean }): Promise<void>
+  /**
+   * A request row opened or closed: its card shows or goes on the wire, as a
+   * store transition does, and the session's dot is read again from its rows.
+   */
+  announce(transition: UserInputRequestTransition): Promise<void>
   /** `AgentInputRequests.getRecentResolution` */
   recentResolution(id: string): Promise<SettledUserInputRequest | undefined>
-  /** `AgentInputRequests.getSnapshotForScope` */
+  /** `AgentInputRequests.getSnapshotForScope`, with the scope's unanswered rows. */
   snapshot(sessionId?: string): Promise<PendingUserInputRequest[]>
   /** `AgentInputRequests.enrichOpenRequestPayload` */
   enrich(id: string, kind: PendingUserInputRequest['kind'], enrichment: Record<string, unknown>): Promise<boolean>

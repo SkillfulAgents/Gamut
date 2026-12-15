@@ -173,7 +173,8 @@ function fakeDeps() {
   vi.mocked(getAgentWorkspaceDir).mockReset().mockImplementation((slug: string) => `/workspaces/${slug}`)
   indexStorage.use = null
   // What the agents' live sessions send the host (request events, notifications).
-  const host = createRecordingHostPort()
+  // No request rows unless a test says otherwise.
+  const host = createRecordingHostPort({ userRequests: [] })
   // The two parts an actor is given.
   const deps: LocalActorParts = { containers: containerHost as unknown as LocalActorParts['containers'], host: host.port }
   return {
@@ -930,29 +931,90 @@ describe('createAgentRegistry', () => {
         expect(complete).toHaveBeenCalledWith('s', 'q1', 'answered')
       })
 
+      const row = { id: 'q1', kind: 'secret', scope: { agentSlug: 'a', sessionId: 's' }, blocking: true, autoApproved: false, payload: { secretName: 'K', detached: true } } as const
+
       it('sends a detached request\'s decline to the host as the answer message, not to the container', async () => {
         const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
-        await actor.inputs.register({ id: 'q1', kind: 'secret', scope: { sessionId: 's' }, blocking: true, payload: { secretName: 'K', detached: true } } as never)
+        fake.host.answer('userRequests', [{ request: row }])
         fake.host.answer('deliverUserAnswer', 'answered')
 
         expect(await actor.inputs.decline('q1', 'Not now')).toBe('answered')
 
         expect(fake.client.fetch).not.toHaveBeenCalledWith('/inputs/q1/reject', expect.anything())
         expect(fake.host.calls).toContainEqual(['deliverUserAnswer', expect.objectContaining({ outcome: 'declined', notice: expect.stringContaining('Their reason:\n> Not now') })])
-        // The deciding actor closes its card itself, its session held until the answer is sent.
-        expect(await actor.inputs.get('q1')).toBeNull()
-        expect(actor.state.inputRequests.personRequestIds('s')).toEqual(['q1'])
       })
 
-      it('drops a detached card whose row a Stop already closed, and the session no longer holds it', async () => {
+      it('reads a request a person answers later from its row alone: once the row is gone, no read finds it', async () => {
         const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
-        await actor.inputs.register({ id: 'q1', kind: 'secret', scope: { sessionId: 's' }, blocking: true, payload: { secretName: 'K', detached: true } } as never)
-        fake.host.answer('deliverUserAnswer', 'not-open')
+        fake.host.answer('userRequests', [{ request: row }])
+        expect(await actor.inputs.get('q1')).toMatchObject({ id: 'q1' })
+        expect((await actor.sessions.live('s')).isAwaitingInput).toBe(true)
+        expect((await actor.live()).awaitingSessionIds).toEqual(['s'])
 
-        expect(await actor.inputs.answer('q1', 'x')).toBe('not-open')
-
+        // Its row closed with no word to this actor: a Stop elsewhere, a delete, a lost event.
+        fake.host.answer('userRequests', [])
         expect(await actor.inputs.get('q1')).toBeNull()
-        expect(actor.state.inputRequests.personRequestIds('s')).toEqual([])
+        expect(await actor.inputs.snapshot('s')).toEqual([])
+        expect(await actor.sessions.live('s')).toMatchObject({ isAwaitingInput: false, openRequests: [] })
+        expect((await actor.live()).awaitingSessionIds).toEqual([])
+        expect(await actor.inputs.answer('q1', 'x')).toBe('not-open')
+        expect(fake.host.calls.map(([name]) => name)).not.toContain('deliverUserAnswer')
+      })
+
+      it('reads a row that opened with no word to this actor, after a read that found none', async () => {
+        const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
+        fake.host.answer('userRequests', [])
+        expect((await actor.sessions.live('s')).isAwaitingInput).toBe(false)
+        expect((await actor.live()).awaitingSessionIds).toEqual([])
+
+        fake.host.answer('userRequests', [{ request: row }])
+        expect(await actor.sessions.live('s')).toMatchObject({ isAwaitingInput: true, openRequests: [expect.objectContaining({ id: 'q1' })] })
+        expect((await actor.live()).awaitingSessionIds).toEqual(['s'])
+      })
+
+      const scriptRow = { ...row, kind: 'script_run', payload: { script: 'ls', explanation: 'List', scriptType: 'shell', detached: true } } as const
+
+      it('leaves a row request a script run holds: a decline finds it claimed and sends nothing until the claim is let go', async () => {
+        const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
+        fake.host.answer('userRequests', [{ request: scriptRow }])
+        fake.host.answer('deliverUserAnswer', 'answered')
+        const held = await actor.inputs.claim('q1')
+        expect(held).not.toBeNull()
+        expect(await actor.inputs.decline('q1', 'Not now')).toBe('claimed')
+        expect(fake.host.calls.map(([name]) => name)).not.toContain('deliverUserAnswer')
+
+        await actor.inputs.releaseClaim('q1', held!.token)
+        expect(await actor.inputs.decline('q1', 'Not now')).toBe('answered')
+      })
+
+      it('gives no claim to a script run that read the row before a decline committed', async () => {
+        const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
+        let open = true
+        let reads = 0
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        fake.host.answer('userRequests', async () => {
+          reads += 1
+          if (reads === 1) await gate
+          return open ? [{ request: scriptRow }] : []
+        })
+        fake.host.answer('deliverUserAnswer', () => {
+          open = false
+          return 'answered'
+        })
+        const claiming = actor.inputs.claim('q1')
+        expect(await actor.inputs.decline('q1', 'Not now')).toBe('answered')
+        release()
+        expect(await claiming).toBeNull()
+      })
+
+      it('sends an ordinary row\'s answer without taking its claim', async () => {
+        const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
+        fake.host.answer('userRequests', [{ request: row }])
+        fake.host.answer('deliverUserAnswer', 'answered')
+        const held = await actor.inputs.claim('q1')
+        expect(await actor.inputs.answer('q1', 'x')).toBe('answered')
+        await actor.inputs.releaseClaim('q1', held!.token)
       })
 
       it('answers nothing open, and leaves a request another decision holds', async () => {

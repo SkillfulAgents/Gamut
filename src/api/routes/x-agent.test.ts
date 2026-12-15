@@ -192,7 +192,6 @@ vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
     isActive: (agentSlug, sessionId) => mockIsSessionActive(agentSlug, sessionId),
     activeIds: (agentSlug) => mockActiveIds(agentSlug),
     isAwaitingInput: (agentSlug, sessionId) => mockIsSessionAwaitingInput(agentSlug, sessionId),
-    isPublishedAwaiting: (agentSlug, sessionId) => mockIsSessionAwaitingInput(agentSlug, sessionId),
     waitForIdle: (...args) => mockWaitForIdle(...args),
     subscribe: (...args) => mockSubscribeToSession(...args),
     markActive: (...args) => mockMarkSessionActive(...args),
@@ -2702,14 +2701,14 @@ describe('cross-agent authorization decision table', () => {
       // Allowed for all agents: no row names the target, the longest policy read.
       await setPolicy(CALLER_SLUG, 'read', null, 'allow')
       expect(await tablesRead(routeName, ROUTES[routeName].body(DISPLAY_SLUG)))
-        .toEqual({ status: 200, tables: ['agent_acl', 'agents', 'x_agent_policies'] })
+        .toEqual({ status: 200, tables: ['agent_acl', 'agents', 'session_waits', 'x_agent_policies'] })
     })
 
     it.each(READS)('/%s in local mode: the target and the policy', async (routeName) => {
       const { setPolicy } = await import('@shared/lib/services/x-agent-policy-service')
       await setPolicy(CALLER_SLUG, 'read', null, 'allow')
       expect(await tablesRead(routeName, ROUTES[routeName].body(DISPLAY_SLUG)))
-        .toEqual({ status: 200, tables: ['agents', 'x_agent_policies'] })
+        .toEqual({ status: 200, tables: ['agents', 'session_waits', 'x_agent_policies'] })
     })
 
     it('/download-file in auth mode: the target, the ACL and the policy', async () => {

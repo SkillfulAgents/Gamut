@@ -140,8 +140,6 @@ export interface PreparedIntegrationInput {
    * and stores it beside the transcript; it never reaches the agent.
    */
   display?: IntegrationMessagePresentation
-  /** An event no person wrote (a meeting ending): it does not carry the note of what a Stop closed. */
-  automatic?: boolean
 }
 
 export type IntegrationOutput =

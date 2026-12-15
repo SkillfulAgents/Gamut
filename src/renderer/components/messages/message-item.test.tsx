@@ -6,7 +6,6 @@ import { parsePlatformErrorResponse } from '@shared/lib/llm-provider/platform-er
 import { createUserMessage, createAssistantMessage, createToolCall } from '@renderer/test/factories'
 import type { ApiMessage } from '@shared/lib/types/api'
 import { appendMentions } from '@shared/lib/utils/mentions'
-import { prependStopNote } from '@shared/lib/utils/stop-note'
 import * as orbVisibility from '@renderer/components/agents/agent-avatar/orb-visibility'
 
 // Mock SubAgentBlock and ToolCallItem to isolate MessageItem
@@ -811,15 +810,6 @@ describe('MessageItem', () => {
       const msg = createUserMessage({ content: { text: 'Hello' } })
       render(<MessageItem message={msg} />)
       expect(screen.queryByText('Alice Baker')).not.toBeInTheDocument()
-    })
-
-    it('shows only what the person typed of a message that carried a Stop\'s note to the agent', () => {
-      const text = prependStopNote('\\[Dana]: why did you stop?', [{ id: 'call-1', label: 'question "Which plan?"' }])
-      render(<MessageItem message={createUserMessage({ content: { text } })} />)
-      expect(screen.getByText('why did you stop?')).toBeInTheDocument()
-      const bubble = screen.getByTestId('message-user')
-      expect(bubble).not.toHaveTextContent('You were stopped')
-      expect(bubble).not.toHaveTextContent('[Dana]:')
     })
 
     it('lifts a leading escaped sender prefix out of the bubble', () => {

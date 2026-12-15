@@ -76,7 +76,7 @@ function harness(options: { route?: Route; client?: false; answers?: HostCallAns
     computerUseTargetApp: ({ params }) => (typeof params.app === 'string' ? params.app : undefined),
     computerUsePermissions: null,
     openUserRequest: null,
-    closeUserRequests: () => [],
+    closeUserRequests: () => {},
     ...options.answers,
   })
   const runs = { name: 'the actor' } as unknown as HostRunActor
@@ -428,18 +428,18 @@ describe('ToolCalls', () => {
     }
     const closes = (h: ReturnType<typeof harness>) => h.host.calls.filter(([name]) => name === 'closeUserRequests').map(([, request]) => request)
 
-    it('registers no card before the host saved its row, then registers it detached', async () => {
+    it('opens the request as its row, which the store holds no copy of', async () => {
       const { opened, answers } = heldOpen()
       const h = harness({ answers })
 
       h.calls.mainToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'KEY' }))
       await settle()
       expect(h.host.calls).toContainEqual(['openUserRequest', { agentSlug: SLUG, request: expect.objectContaining({ id: 't_secret', kind: 'secret', payload: { secretName: 'KEY', detached: true } }) }])
-      expect(h.open('t_secret')).toBeNull()
 
       opened.resolve('open')
       await settle()
-      expect(h.open('t_secret')?.payload).toEqual({ secretName: 'KEY', detached: true })
+      expect(h.open('t_secret')).toBeNull()
+      expect(closes(h)).toEqual([])
     })
 
     it('registers the card blocking when no row could be saved', async () => {
@@ -457,7 +457,7 @@ describe('ToolCalls', () => {
       first.opened.resolve('open')
       await settle()
       expect(h.open('t_a')).toBeNull()
-      expect(closes(h)).toEqual([{ agentSlug: SLUG, sessionId: SESSION, requestIds: ['t_a'] }])
+      expect(closes(h)).toEqual([{ agentSlug: SLUG, sessionId: SESSION, dropped: ['t_a'] }])
 
       const second = heldOpen()
       h.host.answer('openUserRequest', second.answers.openUserRequest)
@@ -466,31 +466,31 @@ describe('ToolCalls', () => {
       second.opened.resolve('open')
       await settle()
       expect(h.open('t_b')).toBeNull()
-      expect(closes(h)).toContainEqual({ agentSlug: SLUG, sessionId: SESSION, requestIds: ['t_b'] })
+      expect(closes(h)).toContainEqual({ agentSlug: SLUG, sessionId: SESSION, dropped: ['t_b'] })
     })
 
-    it('opens nothing for a call already settled here, as when an answered call is delivered again', async () => {
+    it('closes the row of a call that failed after its row opened, and opens none for the call delivered again', async () => {
       const h = harness({ answers: { openUserRequest: 'open' } })
-      h.requests.register({ id: 't_secret', kind: 'secret', scope: { agentSlug: SLUG, sessionId: SESSION }, blocking: true, payload: { secretName: 'KEY', detached: true } })
-      h.requests.closeDetached('t_secret', 'answered')
-
       h.calls.mainToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'KEY' }))
       await settle()
 
-      expect(h.host.calls.filter(([name]) => name === 'openUserRequest')).toEqual([])
-      expect(h.open('t_secret')).toBeNull()
+      h.calls.mainToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'KEY' }))
+      h.calls.mainToolResults({ message: { content: [{ type: 'tool_result', tool_use_id: 't_secret', content: 'aborted', is_error: true }] } })
+      await settle()
+
+      expect(h.host.calls.filter(([name]) => name === 'openUserRequest')).toHaveLength(1)
+      expect(closes(h)).toEqual([{ agentSlug: SLUG, sessionId: SESSION, dropped: ['t_secret'] }])
     })
 
-    it('opens a script a person approves the same way: a Stop notes it and cancels it while its row opens, which closes that row', async () => {
+    it('opens a script a person approves the same way: a Stop notes it and cancels it while its row opens, and that row closes as the Stop closes it, telling the agent', async () => {
       onPlatform('darwin')
       const { opened, answers } = heldOpen()
       const h = harness({ answers })
       h.calls.mainToolUse(use('t_script', 'mcp__user-input__request_script_run', { script: 'ls', scriptType: 'shell' }))
       await settle()
-      expect(h.calls.isOpening('t_script')).toBe(true)
       expect(h.calls.openingRequestIds()).toEqual(['t_script'])
 
-      h.calls.dropRequestOpens((id) => id === 't_script')
+      h.calls.dropRequestOpens((id) => id === 't_script', 'stopped')
       opened.resolve('open')
       await settle()
       expect(h.open('t_script')).toBeNull()
@@ -507,7 +507,6 @@ describe('ToolCalls', () => {
       h.calls.dropHostRunChecks()
       opened.resolve('open')
       await settle()
-      expect(h.open('t_script')?.payload).toMatchObject({ script: 'ls', detached: true })
       expect(closes(h)).toEqual([])
     })
 
@@ -517,7 +516,6 @@ describe('ToolCalls', () => {
       const call = use('t_script', 'mcp__user-input__request_script_run', { script: 'ls', scriptType: 'shell' })
       h.calls.subagentStreamedToolUse(call, 't_task')
       await settle()
-      expect(h.open('t_script')).not.toBeNull()
 
       h.calls.subagentMessageToolUse(call, 't_task')
       await settle()

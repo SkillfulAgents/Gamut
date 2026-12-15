@@ -326,22 +326,22 @@ describe('pending user-input request lifecycle (characterization)', () => {
   })
 
   describe('a request a person answers later', () => {
-    // The host opens its row, the card registers detached, and the host frees the call.
-    async function openDetached(id: string) {
-      live.host.answer('openUserRequest', 'open')
-      await simulateToolUse('mcp__user-input__request_secret', id, { secretName: 'API_KEY', reason: 'Need it' })
-      await flush()
-      expect(userInputRequestManager.getOpenRequest(AGENT_SLUG, id)?.payload).toMatchObject({ detached: true })
-      sendToolResult(id)
-    }
+    const row = { id: 'detached-1', kind: 'secret', scope: { agentSlug: AGENT_SLUG, sessionId: SESSION_ID }, blocking: true, autoApproved: false, payload: { secretName: 'API_KEY', detached: true } } as const
 
-    it('outlives its result, the turn and the stream: the session publishes awaiting, and is not finished, while its turn waits on nothing', async () => {
+    it('lives in its row past its result and the turn: the session publishes awaiting, and is not finished, while the row is open', async () => {
       const { finalizeAutomationStatus } = await import('@shared/lib/services/session-service')
       const globalEvents = globalFeedFromNow()
-      await openDetached('detached-1')
+      live.host.answer('openUserRequest', 'open')
+      await simulateToolUse('mcp__user-input__request_secret', 'detached-1', { secretName: 'API_KEY', reason: 'Need it' })
+      await flush()
+      // The host announces the row it opened; the store keeps no copy.
+      live.host.answer('userRequests', [{ request: row }])
+      sessions().announceRow({ type: 'created', request: row })
+      expect(userInputRequestManager.getOpenRequest(AGENT_SLUG, 'detached-1')).toBeNull()
+      sendToolResult('detached-1')
+      await flush()
 
       expect(sessions().isAwaitingInput(SESSION_ID)).toBe(false)
-      expect(sessions().isPublishedAwaiting(SESSION_ID)).toBe(true)
       expect(globalEvents().filter((e) => e.type === 'session_awaiting_input')).toHaveLength(1)
 
       client.emit({ type: 'result', subtype: 'success', num_turns: 1 })
@@ -351,15 +351,62 @@ describe('pending user-input request lifecycle (characterization)', () => {
       expect(live.host.sent('notification').filter((n) => n.kind === 'session_complete')).toHaveLength(0)
       expect(finalizeAutomationStatus).not.toHaveBeenCalled()
 
-      sessions().unsubscribe(SESSION_ID)
-      expect(userInputRequestManager.getOpenRequest(AGENT_SLUG, 'detached-1')).not.toBeNull()
-      expect(sessions().isPublishedAwaiting(SESSION_ID)).toBe(true)
-      expect(sessions().awaitingIds()).toEqual([SESSION_ID])
+      // The person answered: its row says the session waits on nobody.
+      live.host.answer('userRequests', [])
+      sessions().announceRow({ type: 'resolved', request: row, outcome: 'answered' })
+      await flush()
+      expect(globalEvents().filter((e) => e.type === 'session_input_provided')).toHaveLength(1)
+    })
 
-      // The person answered: the card goes, and the session waits on nobody.
-      userInputRequestManager.resolve(AGENT_SLUG, 'detached-1', 'answered')
-      expect(sessions().isPublishedAwaiting(SESSION_ID)).toBe(false)
-      expect(sessions().awaitingIds()).toEqual([])
+    it('lets only the latest dot read decide: a read that started first and finished last is dropped', async () => {
+      const quiet = { ...row, id: 'detached-2', scope: { agentSlug: AGENT_SLUG, sessionId: 'quiet-session' } }
+      const globalEvents = globalFeedFromNow()
+      const reads: Array<(rows: Array<{ request: typeof quiet }>) => void> = []
+      live.host.answer('userRequests', () => new Promise((resolve) => { reads.push(resolve) }))
+      sessions().announceRow({ type: 'created', request: quiet })
+      sessions().announceRow({ type: 'resolved', request: quiet, outcome: 'answered' })
+      expect(reads).toHaveLength(2)
+
+      reads[1]([])
+      await flush()
+      reads[0]([{ request: quiet }])
+      await flush()
+      expect(globalEvents().filter((e) => e.type === 'session_awaiting_input')).toEqual([])
+    })
+
+    it('keeps the dot when its read fails', async () => {
+      const globalEvents = globalFeedFromNow()
+      live.host.answer('userRequests', () => { throw new Error('store gone') })
+      sessions().announceRow({ type: 'resolved', request: row, outcome: 'answered' })
+      await flush()
+      expect(globalEvents().filter((e) => e.type === 'session_input_provided' || e.type === 'session_awaiting_input')).toEqual([])
+    })
+
+    it('sends neither the status nor the completion when the turn-end read fails, even if a later read succeeds', async () => {
+      const { finalizeAutomationStatus } = await import('@shared/lib/services/session-service')
+      let reads = 0
+      live.host.answer('userRequests', () => {
+        reads += 1
+        if (reads === 1) throw new Error('store gone')
+        return []
+      })
+      client.emit({ type: 'result', subtype: 'success', num_turns: 1 })
+      await flush()
+      await flush()
+      expect(live.host.sent('notification').filter((n) => n.kind === 'session_complete')).toHaveLength(0)
+      expect(finalizeAutomationStatus).not.toHaveBeenCalled()
+    })
+
+    it('keeps the dot of a row this process never heard open when a blocking card of the session settles', async () => {
+      live.host.answer('userRequests', [{ request: row }])
+      await simulateToolUse('mcp__user-input__request_secret', 'blocking-1', { secretName: 'OTHER_KEY', reason: 'Need it' })
+      expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
+      const globalEvents = globalFeedFromNow()
+
+      sendToolResult('blocking-1')
+      await flush()
+      expect(sessions().isAwaitingInput(SESSION_ID)).toBe(false)
+      expect(globalEvents().filter((e) => e.type === 'session_input_provided')).toEqual([])
     })
   })
 
@@ -417,11 +464,12 @@ describe('pending user-input request lifecycle (characterization)', () => {
       expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
 
       // The route clear applies the shared waiting-light rule: with both
-      // stores empty and no external blocker, the bit flips AND the wire
-      // says input was provided — together, atomically. (Before the unified
-      // dispatch change it broadcast without flipping the bit, leaving the
-      // wire and the bit disagreeing until the tool_result landed.)
+      // stores empty and no external blocker, the bit flips, and the wire
+      // says input was provided once the rows show none waiting. (Before the
+      // unified dispatch change it broadcast without flipping the bit, leaving
+      // the wire and the bit disagreeing until the tool_result landed.)
       sessions().clearComputerUseRequest(SESSION_ID, 'cu-clear-2')
+      await flush()
       expect(globalEvents().filter((e) => e.type === 'session_input_provided')).toHaveLength(1)
       expect(sessions().isAwaitingInput(SESSION_ID)).toBe(false)
     })
@@ -1090,6 +1138,7 @@ describe('pending user-input request lifecycle (characterization)', () => {
       // The review settles → the falling edge fires now, not never.
       userInputRequestManager.resolve(AGENT_SLUG, 'boundary-review-1', 'answered')
       sessions().syncAwaiting()
+      await flush()
       expect(sessions().isAwaitingInput(SESSION_ID)).toBe(false)
       expect(globalEvents().filter((e) => e.type === 'session_input_provided')).toHaveLength(1)
     })

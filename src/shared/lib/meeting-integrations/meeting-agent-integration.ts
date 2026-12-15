@@ -111,11 +111,10 @@ export abstract class MeetingAgentIntegration extends AgentIntegration {
     const payload = meetingEventPayloadSchema.parse(event.payload)
     const meeting = await getMeeting(payload.meetingId)
     if (!meeting) return { text: '', skip: true }
-    if (payload.kind === 'ended') return { text: meetingEndedNotice(payload.reason), automatic: true }
+    if (payload.kind === 'ended') return { text: meetingEndedNotice(payload.reason) }
     const agent = await agents.get(context.integration.agentSlug)
     return {
       text: meetingJoinBrief(meeting, agent?.name ?? meeting.botName),
-      automatic: true,
       systemPrompt: meetingSessionSystemPrompt(this.configuredSettings().instructions, meeting.mode,
         context.sessionId ? meetingScreenshotsDir(context.sessionId) : undefined),
     }
