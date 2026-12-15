@@ -108,7 +108,7 @@ export function attachLiveSessionsHarness(
     return found
   }
   // No row for a request a person answers later unless a test says otherwise: its card blocks.
-  const host = createRecordingHostPort({ openUserRequest: null, closeUserRequests: () => [], ...options.answers }, options.fallback)
+  const host = createRecordingHostPort({ openUserRequest: null, userRequests: [], closeUserRequests: () => {}, sendClosedNotices: () => {}, ...options.answers }, options.fallback)
   const answerFetch: ContainerClient['fetch'] = async () => new Response('{}')
   const deferToClient: SessionsRuntime['fatalResult'] = (client, kind) => client?.onFatalResult(kind) ?? 'settle'
   const containerFetch = vi.fn<ContainerClient['fetch']>(answerFetch)

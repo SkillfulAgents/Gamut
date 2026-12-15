@@ -242,6 +242,7 @@ import { getFileDownload, prepareFileUpload } from './file-tools'
 import { listSessions } from './session-tools'
 import { getGuide } from './guide-tools'
 import { sessionWaits } from '@shared/lib/session-waits'
+import { userRequestWaits } from '@shared/lib/session-waits/user-request-waits'
 
 function person(userId: string, isAdmin = false): McpCallContext {
   return { userId, isAdmin, publicBaseUrl: 'https://gamut.test', credential: { kind: 'installation-token' }, scopes: ['read', 'run'] }
@@ -348,6 +349,20 @@ describe('the wait', () => {
     const { value } = await call(invokeAgentTool, { agent: 'alpha', prompt: 'Delegate [slow]', wait_seconds: 0 }, person('alice'))
     const session = fake.state.sessions.get(value.session_id)!
     await sessionWaits.open({ waiter: { type: 'session', agentSlug: session.agent, sessionId: session.id }, on: { kind: 'agent-session', agentSlug: 'beta', sessionId: 'callee' }, since: Date.now(), cardsBefore: [], noted: [] })
+    fake.say(session, 'Asked beta')
+    session.active = false
+
+    const waited = await call(waitForSessionTool, { agent: 'alpha', session_id: session.id, wait_seconds: 1 }, person('alice'))
+    expect(waited.value.status).toBe('running')
+  })
+
+  it('a request a Stop closed, beside a session it invoked, does not make an idle session complete', async () => {
+    const { value } = await call(invokeAgentTool, { agent: 'alpha', prompt: 'Delegate [slow]', wait_seconds: 0 }, person('alice'))
+    const session = fake.state.sessions.get(value.session_id)!
+    const waiter = { type: 'session' as const, agentSlug: session.agent, sessionId: session.id }
+    await sessionWaits.open({ waiter, on: { kind: 'agent-session', agentSlug: 'beta', sessionId: 'callee' }, since: Date.now(), cardsBefore: [], noted: [] })
+    const row = await userRequestWaits.open({ waiter, request: { id: 'r1', kind: 'secret', scope: { agentSlug: session.agent, sessionId: session.id }, blocking: true, autoApproved: false, payload: { secretName: 'K', detached: true } } as never })
+    expect(await sessionWaits.setNotice(row!.id, { ...row!, notice: { text: 'Stopped', uuid: 'n1', outcome: 'closed' } })).toBe(true)
     fake.say(session, 'Asked beta')
     session.active = false
 

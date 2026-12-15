@@ -305,25 +305,6 @@ describe('deleting a session', () => {
     expect(await listed(actor)).toEqual([SESSION])
   })
 
-  it('auto-delete drops the requests a person answers later of the sessions it removed, open or answered, and keeps a kept session\'s', async () => {
-    const actor = new LocalAgentActor('agent', deps())
-    await seed(actor, SESSION)
-    await seed(actor, OTHER)
-    const requests = actor.state.inputRequests
-    const detached = (id: string, sessionId: string) =>
-      requests.register({ id, kind: 'secret', scope: { agentSlug: 'agent', sessionId }, blocking: true, payload: { secretName: 'K', detached: true } } as never)
-    detached('open-1', SESSION)
-    detached('answered-1', SESSION)
-    requests.closeDetached('answered-1', 'answered', { delivering: true })
-    detached('open-2', OTHER)
-    client.releaseSession.mockImplementationOnce(async () => true).mockImplementationOnce(async () => false)
-
-    expect(await actor.sessions.deleteMany([SESSION, OTHER])).toEqual([SESSION])
-    expect(requests.personRequestIds(SESSION)).toEqual([])
-    expect(actor.state.sessions.isPublishedAwaiting(SESSION)).toBe(false)
-    expect(requests.personRequestIds(OTHER)).toEqual(['open-2'])
-  })
-
   it('auto-delete skips a session that turns active while an earlier one is released', async () => {
     const actor = new LocalAgentActor('agent', deps())
     await seed(actor, SESSION)

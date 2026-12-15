@@ -123,6 +123,16 @@ export const sessionWaits = {
     return changesOf(await db.update(table).set({ data: sessionWaitDataSchema.parse(data) }).where(eq(table.id, id))) > 0
   },
 
+  /** Keeps a request's notice only where its row holds none yet: true for the one caller that set it. */
+  async setNotice(id: string, data: SessionWaitData<'user-request'>): Promise<boolean> {
+    return changesOf(await db.update(table).set({ data: sessionWaitDataSchema.parse(data) }).where(and(eq(table.id, id), sql`json_extract(${table.data}, '$.notice') is null`))) > 0
+  },
+
+  /** Deletes a request's row only while it holds no notice: true for the caller whose delete removed it. */
+  async closeIfUnanswered(id: string): Promise<boolean> {
+    return changesOf(await db.delete(table).where(and(eq(table.id, id), sql`json_extract(${table.data}, '$.notice') is null`))) > 0
+  },
+
   /** Deletes the row: true only for the caller whose delete removed it. */
   async close(id: string): Promise<boolean> {
     return changesOf(await db.delete(table).where(eq(table.id, id))) > 0

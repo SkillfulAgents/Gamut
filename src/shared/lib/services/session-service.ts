@@ -59,7 +59,6 @@ import {
   SessionInfo,
   SessionMetadata,
   SessionMetadataMap,
-  StoppedRequest,
   JsonlEntry,
   JsonlMessageEntry,
   JsonlSystemEntry,
@@ -189,27 +188,6 @@ export async function updateSessionMetadata(
     return { ...previous, ...updates }
   })
   return previous
-}
-
-/** Keep the requests a Stop closed unanswered, for the person's next message to tell the agent. */
-export async function noteStoppedRequests(store: SessionStore, sessionId: string, closed: readonly StoppedRequest[]): Promise<void> {
-  await store.index.update(sessionId, (current) => {
-    const previous = current?.meta
-    const kept = previous?.stoppedRequests ?? []
-    const added = closed.filter((request) => !kept.some((noted) => noted.id === request.id))
-    if (!added.length) return null
-    return { ...previous, stoppedRequests: [...kept, ...added] }
-  })
-}
-
-/** A message told the agent of these: a later Stop's are the only ones left. */
-export async function clearStoppedRequests(store: SessionStore, sessionId: string, told: readonly StoppedRequest[]): Promise<void> {
-  await store.index.update(sessionId, (current) => {
-    const previous = current?.meta
-    const left = previous?.stoppedRequests?.filter((request) => !told.some((sent) => sent.id === request.id))
-    if (!previous || !left || left.length === previous.stoppedRequests?.length) return null
-    return { ...previous, stoppedRequests: left.length ? left : undefined }
-  })
 }
 
 export async function recordErrorProvider(

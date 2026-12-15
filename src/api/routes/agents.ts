@@ -3005,7 +3005,6 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
         cancelAwaiting: true,
         coalesce: true,
         context: appOrigin(c),
-        noteStops: true,
         echo: wroteAt ? {
           content: text,
           wroteAt: wroteAt.toISOString(),

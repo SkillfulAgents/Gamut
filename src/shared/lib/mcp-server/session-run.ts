@@ -238,7 +238,8 @@ async function waitForSettle(
           started = !!last && last.uuid !== afterDelivery?.boundaryUuid
         }
         // Idle while waiting on a session it invoked is still at work: it resumes when that one finishes.
-        if (started && (await sessionWaits.heldBy({ type: 'session', agentSlug: target.slug, sessionId })).length === 0) return 'settled'
+        // A request a Stop closed waits on nobody: its notice adds to the transcript and starts no turn.
+        if (started && (await sessionWaits.heldBy({ type: 'session', agentSlug: target.slug, sessionId })).every((wait) => wait.on.kind === 'user-request' && wait.notice?.outcome === 'closed')) return 'settled'
       }
       const remaining = deadline - Date.now()
       if (call.signal.aborted || remaining <= 0) return 'running'

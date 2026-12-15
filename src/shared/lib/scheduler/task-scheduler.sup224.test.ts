@@ -27,7 +27,7 @@ vi.mock('@shared/lib/services/scheduled-task-service', () => ({
 vi.mock('@shared/lib/services/x-agent/wait-notices', () => ({ SESSION_WAITS_SWEEP_TASK: 'agent.session-waits-sweep', sweepWaits: vi.fn(async () => {}), lookAgainSoon: vi.fn(async () => {}), cancelSweep: vi.fn(async () => {}) }))
 
 const mockCaptureException = vi.fn()
-vi.mock('@shared/lib/services/user-requests', () => ({ loadUserRequests: vi.fn(async () => {}), retryUserAnswers: vi.fn(async () => {}) }))
+vi.mock('@shared/lib/services/user-requests', () => ({ retryUserAnswers: vi.fn(async () => {}) }))
 vi.mock('@shared/lib/error-reporting', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
 }))

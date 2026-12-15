@@ -14,7 +14,9 @@ function handlers(events: Partial<HostEventHandlers> = {}, calls: Partial<HostCa
       stopSessionWaits: vi.fn(async () => false),
       deliverUserAnswer: vi.fn(async () => 'answered' as const),
       openUserRequest: vi.fn(async () => 'open' as const),
-      closeUserRequests: vi.fn(async () => []),
+      userRequests: vi.fn(async () => []),
+      closeUserRequests: vi.fn(async () => {}),
+      sendClosedNotices: vi.fn(async () => {}),
       ...calls,
     },
     events: {
