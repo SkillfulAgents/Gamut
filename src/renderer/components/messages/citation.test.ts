@@ -1,3 +1,4 @@
+import { readableCitations } from '@shared/lib/utils/citations'
 import { expect, it } from 'vitest'
 import { appendAttachedFiles } from '@shared/lib/utils/attached-files'
 import { appendDictationNote } from '@shared/lib/utils/dictation-note'
@@ -19,7 +20,7 @@ it('preserves provenance, order and repeated quotes through send and recovery', 
   expect(sent).not.toContain('week three or')
   expect(sent).toContain('session-1')
   expect(sent).toContain('t-2')
-  expect(parseUserMessageParts(sent).citations).toEqual([quote, quote])
+  expect(Array.from(parseUserMessageParts(sent).citations!.values())).toEqual([quote, quote])
   expect(draftFromAgentText(sent, String)).toBe(draft)
 })
 
@@ -35,7 +36,7 @@ it('keeps quoted syntax inert alongside attachments, mentions and dictation', ()
   const draft = appendAttachedFiles(formatChipMarker(chip) + ' [[user:abc|Ada]]', ['/upload'])
   const sent = appendDictationNote(chipsToAgentText(draft, {}))
   const parts = parseUserMessageParts(sent)
-  expect(parts.citations?.[0].text).toBe(text)
+  expect(parts.citations?.get('〔quote-1〕')?.text).toBe(text)
   expect(parts.attachedFiles).toEqual(['/upload'])
   expect(parts.mentions.map(m => m.name)).toEqual(['Ada'])
   expect(draftFromAgentText(sent, String)).toBe(draft)
@@ -51,10 +52,30 @@ it('chooses the history tool for the receiving agent on each send, including mix
   expect(sent).toContain('〔quote-1〕 Your own session')
   expect(sent).toContain('〔quote-2〕 Other agent')
   expect(sent).toContain('get_agent_session_transcript')
-  expect(parseUserMessageParts(sent).citations).toEqual([quote, { ...quote, agentSlug: 'jay' }])
+  expect(Array.from(parseUserMessageParts(sent).citations!.values())).toEqual([quote, { ...quote, agentSlug: 'jay' }])
   const restored = draftFromAgentText(sent, String)
   expect(restored).toBe(draft)
   const forwarded = chipsToAgentText(restored, { agentSlug: 'jay' })
   expect(forwarded).toContain('〔quote-1〕 Other agent')
   expect(forwarded).toContain('〔quote-2〕 Your own session')
+})
+
+it('keeps literal quote tokens alongside chips across send, plain text and draft recovery', () => {
+  const draft = '〔quote-1〕 ' + marker + ' 〔quote-3〕 ' + marker + ' 〔quote-02〕'
+  const sent = chipsToAgentText(draft, {})
+  expect(draftFromAgentText(sent, String)).toBe(draft)
+  const parts = parseUserMessageParts(sent)
+  expect(readableCitations(parts.text, parts.citations)).toBe('〔quote-1〕 “week three” 〔quote-3〕 “week three” 〔quote-02〕')
+})
+
+it('reads a saved v1 transcript independently of both guidance strings', () => {
+  const saved = 'Check 〔quote-1〕\n\n[Assistant citations v1]\nOlder guidance.\n〔quote-1〕 Earlier lookup wording. ' + JSON.stringify(quote)
+  expect(draftFromAgentText(saved, String)).toBe('Check ' + marker)
+  expect(parseUserMessageParts(saved + '\nextra').citations).toBeUndefined()
+})
+
+it('leaves ordinary messages, including literal quote references, byte-for-byte unchanged', () => {
+  const text = 'Check 〔quote-1〕\n\nDo not quote this.'
+  expect(chipsToAgentText(text, {})).toBe(text)
+  expect(draftFromAgentText(text, String)).toBe(text)
 })

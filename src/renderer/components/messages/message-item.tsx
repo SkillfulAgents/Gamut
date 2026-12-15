@@ -20,7 +20,7 @@ import { isPreviewableImage } from '@renderer/lib/file-types'
 import type { MarkdownProps } from '@renderer/components/ui/markdown'
 import { AgentMarkdown, type AgentMarkdownProps } from './agent-markdown'
 import { rehypeCitations } from './citation-chip'
-import { readableCitations, type Citation } from '@shared/lib/utils/citations'
+import { readableCitations, type Citations } from '@shared/lib/utils/citations'
 import { rehypeSentSecrets, SENT_SECRET_REFERENCE } from '@renderer/lib/rehype-sent-secrets'
 import { splitStreamingMarkdown } from '@shared/lib/split-streaming-markdown'
 import { isProviderFacingError } from '@shared/lib/types/api'
@@ -67,7 +67,7 @@ interface MarkdownBlockProps {
   mentions?: readonly Mention[]
   /** Render the composer's saved-key placeholders in a person's message. */
   userMessage?: boolean
-  citations?: Citation[]
+  citations?: Citations
 }
 
 function spokenPlugins(spoken: boolean | undefined, offset: number | undefined): MarkdownProps['rehypePlugins'] {

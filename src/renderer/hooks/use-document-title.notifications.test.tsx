@@ -29,6 +29,7 @@ vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => vi.fn(),
   useRouter: () => ({ history: { canGoBack: () => false, back: vi.fn() } }),
   useSearch: () => ({}),
+  useLocation: () => undefined,
   useRouterState: <T,>(options: {
     select: (state: { matches: Array<{ params: object; fullPath: string }> }) => T
   }) => options.select({ matches: [{ params: {}, fullPath: '/agents/$slug/sessions/$sessionId' }] }),

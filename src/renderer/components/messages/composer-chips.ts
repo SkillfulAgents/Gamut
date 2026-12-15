@@ -6,7 +6,7 @@ import { appendMentions, parseMentions, type Mention } from '@shared/lib/utils/m
 import { parseComputerUseNote } from '@shared/lib/utils/computer-use-note'
 import { parseDictationNote } from '@shared/lib/utils/dictation-note'
 import { CHIP_MARKER, CHIP_MARKER_STICKY, chipFromMatch, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
-import { appendCitations, citationToken, parseCitations, type Citation } from '@shared/lib/utils/citations'
+import { appendCitations, citationPattern, parseCitations, type Citation } from '@shared/lib/utils/citations'
 import { CitationChip } from './citation-chip'
 import { citationChipFor, readCitation } from './citation'
 import { secretChip } from './secret-chip'
@@ -211,13 +211,20 @@ export async function checkBeforeSend(text: string, send: ChipSend): Promise<Chi
  * tells the agent the message only notified the teammates it tags.
  */
 export function chipsToAgentText(text: string, context: ChipContext, { silent = false } = {}): string {
-  const citations: Citation[] = []
+  const citations = new Map<string, Citation>()
+  let nextQuote = 1
   const mentions = new Map<string, Mention>()
   const body = text.replace(CHIP_MARKER, (marker: string, kind: string, referent: string, label: string) => {
     const chip = registeredChip([marker, kind, referent, label])
     if (!chip || !isChipBacked(chip, context)) return marker
     const citation = readCitation(chip)
-    if (citation) return citationToken(citations.push(citation) - 1)
+    if (citation) {
+      // Never assign a reference the author already wrote as ordinary text.
+      let token: string
+      do { token = '〔quote-' + nextQuote++ + '〕' } while (text.includes(token))
+      citations.set(token, citation)
+      return token
+    }
     const chipKind = getChipKind(chip)
     const mention = chipKind?.mention?.(chip, context)
     if (mention) mentions.set(`${chip.kind}:${chip.referent}`, mention)
@@ -241,8 +248,8 @@ export function draftFromAgentText(text: string, agentId: (slug: string) => stri
   const { cleanText: sent } = parseDictationNote(parseComputerUseNote(text).cleanText)
   const { cleanText: body, mentions } = parseMentions(sent)
   const { cleanText, citations } = parseCitations(body)
-  const restoreQuotes = (value: string) => citations ? value.replace(/〔quote-(\d+)〕/g, (token, n) => {
-    const citation = citations[Number(n) - 1]
+  const restoreQuotes = (value: string) => citations ? value.replace(citationPattern, token => {
+    const citation = citations.get(token)
     return citation ? formatChipMarker(citationChipFor(citation)) : token
   }) : value
   if (mentions.length === 0) return restoreQuotes(cleanText)

@@ -1,4 +1,4 @@
-import { parseCitations, type Citation } from './citations'
+import { parseCitations, type Citations } from './citations'
 import { parseAttachedFiles, parseMountedFolders } from './attached-files'
 import { parseComputerUseNote } from './computer-use-note'
 import { parseDashboardCommentContext } from './dashboard-comment'
@@ -11,7 +11,7 @@ export interface UserMessageParts {
   sender: string | null
   /** The people and agents the message @-mentions, drawn as chips where their names stand. */
   mentions: Mention[]
-  citations?: Citation[]
+  citations?: Citations
   /** The message only notified the teammates it tags; the agent did not run. */
   silent: boolean
   attachedFiles: string[]
