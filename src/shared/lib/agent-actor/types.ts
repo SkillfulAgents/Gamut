@@ -484,7 +484,7 @@ export interface SessionOps {
 
   /**
    * What the session is doing as of now. `rows: false` reads no request rows,
-   * for a caller that reads only its activity on every event: then
+   * for a caller that reads only its activity on every event, or reads the rows itself: then
    * `isAwaitingInput` and `openRequests` hold the in-memory requests alone.
    */
   live(sessionId: string, options?: { rows?: false }): Promise<SessionLiveState>

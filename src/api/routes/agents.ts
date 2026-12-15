@@ -3086,7 +3086,8 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
     }
     // None of these reads needs another's answer, so none waits for another.
     const [live, effective, pendingWake, invokingAgent, forkSource, rosters, held, agentsHere] = await Promise.all([
-      actor.sessions.live(sessionId),
+      // Its request rows come with the session's waits below, read once.
+      actor.sessions.live(sessionId, { rows: false }),
       displayDefaults(),
       getPendingWakeForSession(agentSlug, sessionId),
       // Only its name is used, which the catalog holds: its instructions are not read.
@@ -3099,10 +3100,11 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       isAuthMode() ? agentsWaitingOnSessionsBestEffort(agentSlug, [sessionId]) : undefined,
     ])
     const heldWaits = ofKind(held, 'agent-session')
+    const requestRows = ofKind(held, 'user-request')
     // A callee this session waits on may have been lost while nobody looked.
     if (heldWaits.length > 0) background(recheckWaiter(heldWaits), { name: 'agents.recheck-session-waits' })
     // An answer to one of its requests whose send failed tries again.
-    background(retryFailedAnswers(ofKind(held, 'user-request')), { name: 'agents.retry-user-answers' })
+    background(retryFailedAnswers(requestRows), { name: 'agents.retry-user-answers' })
     const waitingOn = heldWaits.map(waitedOn)
 
     return c.json({
@@ -3116,7 +3118,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       // condition the session lists use (the breadcrumb context menu hides
       // "Mark as Unread" while a session is working or awaiting input, since
       // no list renders an unread dot in that state).
-      isAwaitingInput: live.isAwaitingInput,
+      isAwaitingInput: live.isAwaitingInput || requestRows.some((row) => !row.notice),
       lastUsage: metadata?.lastUsage,
       scheduledTaskId: metadata?.scheduledTaskId,
       scheduledTaskName: metadata?.scheduledTaskName,
