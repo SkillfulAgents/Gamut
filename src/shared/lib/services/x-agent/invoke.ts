@@ -27,6 +27,8 @@ import { getSettings } from '@shared/lib/config/settings'
 import { getSecretEnvVars } from '@shared/lib/services/secrets-service'
 import { resolveSessionDefaults, type SessionRuntimePick } from '@shared/lib/services/session-defaults'
 import { captureException } from '@shared/lib/error-reporting'
+import { background } from '@shared/lib/background'
+import { retryUserAnswers } from '@shared/lib/services/user-requests'
 import { appendAttachedFiles } from '@shared/lib/utils/attached-files'
 import { DEADLINE, raceDeadline } from '@shared/lib/utils/race-deadline'
 import {
@@ -474,6 +476,8 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
           if (deliveryFailure(sendError)?.accepted === false) await discardUndelivered()
           throw sendError
         }
+        // As after a person's message: an answer kept for the session is sent again, past the sweep's window too.
+        background(retryUserAnswers(targetSlug, existingSessionId), { name: 'x-agent.retry-user-answers' })
 
         const note = await openWait(existingSessionId, deliveryStartedAt, baseline)
         await recordInvocation(existingSessionId)

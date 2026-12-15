@@ -325,6 +325,44 @@ describe('pending user-input request lifecycle (characterization)', () => {
     )
   })
 
+  describe('a request a person answers later', () => {
+    // The host opens its row, the card registers detached, and the host frees the call.
+    async function openDetached(id: string) {
+      live.host.answer('openUserRequest', 'open')
+      await simulateToolUse('mcp__user-input__request_secret', id, { secretName: 'API_KEY', reason: 'Need it' })
+      await flush()
+      expect(userInputRequestManager.getOpenRequest(AGENT_SLUG, id)?.payload).toMatchObject({ detached: true })
+      sendToolResult(id)
+    }
+
+    it('outlives its result, the turn and the stream: the session publishes awaiting, and is not finished, while its turn waits on nothing', async () => {
+      const { finalizeAutomationStatus } = await import('@shared/lib/services/session-service')
+      const globalEvents = globalFeedFromNow()
+      await openDetached('detached-1')
+
+      expect(sessions().isAwaitingInput(SESSION_ID)).toBe(false)
+      expect(sessions().isPublishedAwaiting(SESSION_ID)).toBe(true)
+      expect(globalEvents().filter((e) => e.type === 'session_awaiting_input')).toHaveLength(1)
+
+      client.emit({ type: 'result', subtype: 'success', num_turns: 1 })
+      await flush()
+      // The idle frame cleared every client's orange: it is said again.
+      expect(globalEvents().filter((e) => e.type === 'session_awaiting_input')).toHaveLength(2)
+      expect(live.host.sent('notification').filter((n) => n.kind === 'session_complete')).toHaveLength(0)
+      expect(finalizeAutomationStatus).not.toHaveBeenCalled()
+
+      sessions().unsubscribe(SESSION_ID)
+      expect(userInputRequestManager.getOpenRequest(AGENT_SLUG, 'detached-1')).not.toBeNull()
+      expect(sessions().isPublishedAwaiting(SESSION_ID)).toBe(true)
+      expect(sessions().awaitingIds()).toEqual([SESSION_ID])
+
+      // The person answered: the card goes, and the session waits on nobody.
+      userInputRequestManager.resolve(AGENT_SLUG, 'detached-1', 'answered')
+      expect(sessions().isPublishedAwaiting(SESSION_ID)).toBe(false)
+      expect(sessions().awaitingIds()).toEqual([])
+    })
+  })
+
   // ==========================================================================
   // Documented divergence: computer-use has route-driven clearing and
   // survives idle boundaries — the request store expresses this as a

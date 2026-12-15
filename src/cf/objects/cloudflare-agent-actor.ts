@@ -154,6 +154,8 @@ export class CloudflareAgentActor implements AgentActor {
     stop: this.rpc('container.stop'),
     keepAlive: this.rpc('container.keepAlive'),
     status: this.rpc('container.status'),
+    isDefinitelyStopped: this.rpc('container.isDefinitelyStopped'),
+    startSettled: this.rpc('container.startSettled'),
     invalidate: this.rpc('container.invalidate'),
     syncDrives: this.rpc('container.syncDrives'),
     holdsDrives: this.rpc('container.holdsDrives'),
@@ -238,11 +240,14 @@ export class CloudflareAgentActor implements AgentActor {
   }
   readonly inputs: InputOps = {
     register: this.rpc('inputs.register'),
+    syncDetached: this.rpc('inputs.syncDetached'),
     get: this.rpc('inputs.get'),
     claim: this.rpc('inputs.claim'),
     releaseClaim: this.rpc('inputs.releaseClaim'),
     answer: this.rpc('inputs.answer'),
+    decline: this.rpc('inputs.decline'),
     resolve: this.rpc('inputs.resolve'),
+    closeDetached: this.rpc('inputs.closeDetached'),
     recentResolution: this.rpc('inputs.recentResolution'),
     snapshot: this.rpc('inputs.snapshot'),
     enrich: this.rpc('inputs.enrich'),

@@ -102,6 +102,16 @@ async function hostWorkFor(event: GlobalFeedEvent): Promise<void> {
     const { openWidgetRepairSession } = await import('@shared/lib/services/widget-repair-service')
     await openWidgetRepairSession(event.agentSlug, event.widgetSlug, event.error)
   }
+  // A request a person answers later registered, its row already saved: its call returns now.
+  if (event.type === 'user_request_created' && typeof event.agentSlug === 'string') {
+    const { freeOpenedCall } = await import('@shared/lib/services/user-requests')
+    await freeOpenedCall(event.agentSlug, event.request)
+  }
+  // A detached request's call failed: its row closes.
+  if (event.type === 'user_request_resolved' && event.outcome === 'invalidated' && typeof event.agentSlug === 'string' && typeof event.requestId === 'string') {
+    const { closeRequestRow } = await import('@shared/lib/services/user-requests')
+    await closeRequestRow(event.agentSlug, event.requestId)
+  }
   // A session started a turn: the chat it belongs to, if any, follows it.
   if (event.type === 'session_active' && typeof event.agentSlug === 'string' && typeof event.sessionId === 'string') {
     const { agentIntegrationManager } = await import('@shared/lib/agent-integrations/agent-integration-manager')
@@ -126,6 +136,9 @@ export const localHostCalls: HostCallHandlers = {
   hostScript: async ({ script, scriptType }) => (await import('./script')).runHostScript(script, scriptType),
   loginRequest: async (request) => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request),
   stopSessionWaits: async ({ waitId, ...waiter }) => (await import('@shared/lib/services/x-agent/wait-notices')).stopWaitsOf(waiter, waitId),
+  openUserRequest: async ({ agentSlug, request }) => (await import('@shared/lib/services/user-requests')).openUserRequest(agentSlug, request),
+  closeUserRequests: async ({ agentSlug, sessionId, ...closed }) => (await import('@shared/lib/services/user-requests')).closeUserRequestsOf(agentSlug, sessionId, closed),
+  deliverUserAnswer: async (answer) => (await import('@shared/lib/services/user-requests')).deliverUserAnswer(answer),
 }
 
 /** What each host event does in this process. */

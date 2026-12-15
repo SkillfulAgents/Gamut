@@ -119,8 +119,8 @@ export interface LiveSessionContext {
    * session forgotten and created again.
    */
   completions(): OrderedSends
-  /** Promote an automated session to interactive: it started waiting on the user. */
-  promote(): void
+  /** Tell the global feed if what the session publishes as waiting on a person changed, through `publish`; `again` after an idle frame cleared it. */
+  announceAwaiting(publish: (type: 'session_awaiting_input' | 'session_input_provided') => void, again?: boolean): void
   /** The session's journal tailers: they belong to the session, not to one attachment. */
   readonly workflows: WorkflowTailers
 }
@@ -731,6 +731,7 @@ export class LiveSession {
    */
   abandonHostRuns(): void {
     this.toolCalls.dropHostRunChecks()
+    this.toolCalls.dropRequestOpens()
   }
 
   /** Recovery claims this session: it was mid-turn when the runtime died. */
@@ -798,9 +799,10 @@ export class LiveSession {
     const outcome = this.isInterrupted ? 'cancelled' : this.lastResultCleanSuccess ? 'completed' : undefined
     // Truly settled: persist a clean success as the automation's outcome.
     // (A failure was persisted at its result; a stop never sets the flag.)
+    // A run with a request a person has not answered is not done.
     if (this.lastResultCleanSuccess) {
       this.lastResultCleanSuccess = false
-      this.persistAutomationStatus('succeeded')
+      if (!this.ctx.requests.holdsPersonRequest(this.ctx.sessionId)) this.persistAutomationStatus('succeeded')
     }
     this.isActive = false
     // An inactive session is never waiting on the user; left set, the raw
@@ -813,7 +815,8 @@ export class LiveSession {
     // A call parked on this session's own card outlives the turn: keep the
     // session awaiting, which also keeps an automation's stream from being
     // released (and the card dropped) under it.
-    this.syncAwaiting()
+    // The idle frame cleared every client's waiting flag: a session still waiting says so again.
+    this.syncAwaiting(true)
     this.ctx.releaseTransportIfIdle()
   }
 
@@ -903,7 +906,10 @@ export class LiveSession {
     this.subagents.dropHeldToolInputs()
     // The session is gone: a sign-in the host is still deciding raises no card.
     this.toolCalls.dropLoginDecisions()
-    if (!options.replaced) this.toolCalls.dropHostRunChecks()
+    if (!options.replaced) {
+      this.toolCalls.dropHostRunChecks()
+      this.toolCalls.dropRequestOpens()
+    }
   }
 
   // ===========================================================================
@@ -911,25 +917,18 @@ export class LiveSession {
   // ===========================================================================
 
   /**
-   * Recompute whether the session waits on the user, from the request store,
-   * and tell the global feed on the edges. An inactive session waits only on
-   * a call parked on its own card, which a background script can hold past
-   * the turn; its other requests died with the turn, and an agent-scoped
+   * Recompute whether the session's turn waits on the user, from the request
+   * store, and tell the global feed on the edges of what the session
+   * publishes (this, or a detached request open). An inactive session waits
+   * only on a call parked on its own card, which a background script can hold
+   * past the turn; its other requests died with the turn, and an agent-scoped
    * review is still open in every session.
    */
-  syncAwaiting(): void {
-    const awaiting =
+  syncAwaiting(again = false): void {
+    this.isAwaitingInput =
       (this.isActive && this.ctx.requests.isSessionAwaiting(this.ctx.sessionId)) ||
       this.ctx.requests.hasParkedCall(this.ctx.sessionId)
-    if (awaiting === this.isAwaitingInput) return
-    this.isAwaitingInput = awaiting
-    if (!awaiting) {
-      this.publish({ type: 'session_input_provided' })
-      return
-    }
-    this.publish({ type: 'session_awaiting_input' })
-    // A blocked automation surfaces in session lists and gets notified.
-    this.ctx.promote()
+    this.ctx.announceAwaiting((type) => this.publish({ type }), again)
   }
 
   /**
@@ -1000,9 +999,10 @@ export class LiveSession {
    * it, and fail the container's pending input so a late click lands nowhere.
    */
   private invalidateSubagentRequests(parentToolId: string): void {
-    // Nor does a sign-in it asked for that the host is still deciding, or a
-    // host run whose grant check is in flight.
+    // Nor does a sign-in it asked for that the host is still deciding, a
+    // request whose row is opening, or a host run whose grant check is in flight.
     this.toolCalls.dropLoginDecisions(parentToolId)
+    this.toolCalls.dropRequestOpens((_, parent) => parent === parentToolId)
     this.toolCalls.dropHostRunChecks((parent) => parent === parentToolId)
     const orphaned = this.ctx.requests.resolveRequestsByParent(parentToolId, 'invalidated')
     if (orphaned.length === 0) return
@@ -1789,6 +1789,8 @@ export class LiveSession {
    */
   private notifyCompleted(): void {
     const { agentSlug, sessionId, store } = this.ctx
+    // A session with a request a person has not answered is not done.
+    if (this.ctx.requests.holdsPersonRequest(sessionId)) return
     const responseText = this.response.answer
     const taggedUserIds = [...this.response.taggedUserIds]
     let timer: ReturnType<typeof setTimeout> | undefined

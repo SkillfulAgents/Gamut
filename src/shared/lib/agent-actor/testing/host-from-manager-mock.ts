@@ -24,7 +24,7 @@
  * exactly as it was on the partial manager mock — except the runtime's
  * activity clock (`keepAlive`, `noteSessionActivity`, `lastActivityAt`,
  * `idleSince`), which every runtime has and which the actor marks on every
- * session write, and its cached status (stopped), staleness and (no) health
+ * session write, and its cached status (stopped), staleness, (no) start in flight and (no) health
  * warnings, which every `actor.live()` reads, and the read the actor makes
  * when it is made (`syncAgentStatus`, answered as running).
  */
@@ -53,6 +53,7 @@ const PER_AGENT_METHODS = [
   'lastActivityAt',
   'idleSince',
   'handleUnexpectedDeath',
+  'startSettled',
 ] as const
 
 /** Runtime methods whose manager counterpart had a different name. */
@@ -93,6 +94,7 @@ export function hostFromManagerMock(manager: ManagerShapedMock): Record<string, 
       hasClient: () => true,
       isStopping: () => false,
       isStarting: () => false,
+      startSettled: async () => {},
       isStale: () => stale,
       markStale: () => { stale = true },
       getHealthWarnings: () => [],

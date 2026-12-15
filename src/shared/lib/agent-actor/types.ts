@@ -310,6 +310,10 @@ export interface ContainerOps {
   keepAlive(): Promise<void>
   /** `containerManager.getCachedInfo` — the cached status; no runtime is queried. */
   status(): Promise<ContainerInfo>
+  /** `client.isDefinitelyStopped` — positive evidence no container process remains; unknown is false. */
+  isDefinitelyStopped(): Promise<boolean>
+  /** Resolves once a start in flight, if any, is done, however it ended. Starts nothing. */
+  startSettled(): Promise<void>
   /**
    * The container's environment changed: a running container keeps the old
    * one until it restarts, so it is marked stale (`AgentLiveSummary.container.stale`) for the user to restart.
@@ -730,6 +734,8 @@ export interface DeliverRequest {
   keepOpenRequests?: boolean
   /** Hold the message while the session recovers from a runtime death; the recovery sends it. */
   coalesce?: boolean
+  /** A person wrote it: the requests a Stop closed since their last message ride in front of it (`stop-note`). */
+  noteStops?: boolean
   /** The `user_message` the session's viewers see, sent once it is known whether the message is queued. */
   echo?: UserMessageEcho
 }
@@ -775,6 +781,8 @@ export interface StartSessionRequest {
 export interface StopSessionOptions {
   /** A full stop also closes waits held by the session. */
   scope: 'turn' | 'all'
+  /** A turn stop that also closes the requests the session asked the person, leaving its other waits and tasks. */
+  closeRequests?: boolean
   /** Only a session that is running: an idle one is left alone (`skipped-idle`). */
   ifActive?: boolean
   /**
@@ -823,6 +831,8 @@ export interface InputOps {
    * recovered from the container is not parked again after its decision.
    */
   register(input: PendingUserInputRequestInput, options?: { unlessRecentlyResolved?: boolean }): Promise<PendingUserInputRequest | null>
+  /** `AgentInputRequests.syncDetached`, then each session it opened a request in announces it waits. */
+  syncDetached(rows: Array<{ request: PendingUserInputRequestInput; answered: boolean }>): Promise<void>
   /** `AgentInputRequests.getOpenRequest` */
   get(id: string): Promise<PendingUserInputRequest | null>
   /**
@@ -841,9 +851,18 @@ export interface InputOps {
    * `claimed`: another decision holds it; `undeliverable`: the container
    * would not take it (the request stays open).
    */
-  answer(id: string, value: unknown): Promise<'answered' | 'not-open' | 'claimed' | 'undeliverable'>
+  answer(id: string, value: unknown, text?: string): Promise<'answered' | 'not-open' | 'claimed' | 'undeliverable'>
+  /**
+   * Decline an open request the same way: its call is rejected with `reason`
+   * (`unanswered`: how the agent reads a skipped question). A detached
+   * request's answer or decline goes to the agent as a message instead, with
+   * `text` as an answer's text (by default, read from the value).
+   */
+  decline(id: string, reason: string, unanswered?: 'skipped'): Promise<'answered' | 'not-open' | 'claimed' | 'undeliverable'>
   /** `AgentInputRequests.resolve`; the sessions' awaiting state follows. */
   resolve(id: string, outcome: UserInputRequestOutcome): Promise<PendingUserInputRequest | null>
+  /** `AgentInputRequests.closeDetached`: only the host's answer, Stop and delete paths settle a detached request. */
+  closeDetached(id: string, outcome: UserInputRequestOutcome, options?: { delivering?: boolean }): Promise<void>
   /** `AgentInputRequests.getRecentResolution` */
   recentResolution(id: string): Promise<SettledUserInputRequest | undefined>
   /** `AgentInputRequests.getSnapshotForScope` */

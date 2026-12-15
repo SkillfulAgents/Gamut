@@ -72,7 +72,7 @@ describe('the waits touching an agent', () => {
     const second = await sessionWaits.open(wait({ since: SINCE + 1 }))
 
     expect(second.id).not.toBe(first.id)
-    expect(await sessionWaits.get(first.id)).toBeNull()
+    expect(await sessionWaits.get(first.id, 'agent-session')).toBeNull()
     expect(await sessionWaits.heldBy(wait().waiter)).toMatchObject([{ id: second.id, since: SINCE + 1, noted: [] }])
     expect(await sessionWaits.heldBy(wait().waiter)).not.toMatchObject([{ notice: expect.anything() }])
   })

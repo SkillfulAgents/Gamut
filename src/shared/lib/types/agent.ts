@@ -76,6 +76,12 @@ export interface SessionUsage {
   contextWindow: number
 }
 
+/** A request to a person that a Stop closed unanswered, as the agent is told of it. */
+export interface StoppedRequest {
+  id: string
+  label: string
+}
+
 /** What the app keeps about a session, in the agent's session index. */
 export interface SessionMetadata extends RuntimeOptions {
   /** Receipt registered with the first turn so interrupted setup can safely resume. */
@@ -157,6 +163,9 @@ export interface SessionMetadata extends RuntimeOptions {
   // Fork lineage: the session this one was copied from (Fork Session). Provenance
   // only — a fork stays interactive; do not add it to the automated-hide list.
   forkedFromSessionId?: string
+  // Requests a Stop closed unanswered. A Stop starts no turn: the person's next
+  // message tells the agent (`stop-note`), and clears them.
+  stoppedRequests?: StoppedRequest[]
 }
 
 /**

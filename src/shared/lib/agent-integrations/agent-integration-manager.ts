@@ -51,6 +51,8 @@ import { continuationPrompt } from './continuation-prompt'
 import { answerSetupRequests } from './setup-request'
 import { clearCompletedChannel } from './finished-setup'
 import { toPublicAgentIntegration } from './serialization'
+import { retryUserAnswers } from '@shared/lib/services/user-requests'
+import { isDetachedRequest } from '@shared/lib/tools/requests/request-schema'
 // ── Sentry helpers ─────────────────────────────────────────────────────
 
 const COMPONENT = 'agent-integration'
@@ -924,7 +926,8 @@ export class AgentIntegrationManager implements Service {
           if (!(await this.isAllowed(integration.id, event.externalId))) return
           await this.deliveries.cancel(integration.id, event.externalId)
           const session = await getIntegrationSession(integration.id, event.externalId)
-          if (session && (await (await agents.require(integration.agentSlug)).messages.stop(session.sessionId, { scope: 'turn' })).interrupted) event.onInterrupted?.()
+          // A cancelled task closes what its session asked the person, with no message.
+          if (session && (await (await agents.require(integration.agentSlug)).messages.stop(session.sessionId, { scope: 'turn', closeRequests: true })).interrupted) event.onInterrupted?.()
         }
         else if (event.type === 'response') await this.handleInteractiveResponse(integration.id, event)
         else if ((await this.isAllowed(integration.id, event.externalId))) this.preWarmContainer(integration.agentSlug)
@@ -987,8 +990,11 @@ export class AgentIntegrationManager implements Service {
     // loaded; its next turn announces itself (see sessionStarted). Recovery
     // follows only a row that is still the chat's active one, so archived,
     // cleared and timed-out sessions stay unheard (SUP-233).
-    const running = await (await agents.require(integration.agentSlug)).live()
+    const actor = await agents.require(integration.agentSlug)
+    const running = await actor.live()
     for (const sessionId of new Set([...running.activeSessionIds, ...running.awaitingSessionIds])) {
+      // A detached request holds no turn: waking its machine on every reconnect would never end.
+      if (!running.activeSessionIds.includes(sessionId) && !(await actor.sessions.live(sessionId)).openRequests.some((request) => !isDetachedRequest(request))) continue
       const row = await getIntegrationSessionBySessionId(integration.agentSlug, sessionId)
       if (row?.integrationId !== id || row.archivedAt) continue
       if (this.generationOf(id) !== generation) return false
@@ -1346,7 +1352,10 @@ export class AgentIntegrationManager implements Service {
     if (handling()) return false
     if (!session.sessionId) return true
     const live = await (await this.sessionAgent(session)).sessions.live(session.sessionId)
-    return live.activity === 'idle' && !live.isAwaitingInput && live.openRequests.length === 0 && !handling()
+    // A detached request holds no turn: its card, published as awaiting, does not keep the chat's stream.
+    const blocking = live.openRequests.some((request) => !isDetachedRequest(request))
+    const awaitsOnlyDetached = live.openRequests.length > 0 && !blocking
+    return live.activity === 'idle' && (!live.isAwaitingInput || awaitsOnlyDetached) && !blocking && !handling()
   }
 
   /**
@@ -1645,10 +1654,14 @@ export class AgentIntegrationManager implements Service {
         sessionId: targetSession,
         content: input.text,
         uuid: attempt.id,
+        noteStops: !input.automatic,
         ...(display ? { echo: { content: input.text, integration: display } } : {}),
       }), check)
     }
-    try { await send(sessionId) }
+    try {
+      await send(sessionId)
+      background(retryUserAnswers(integration.agentSlug, sessionId), { name: 'agent-integrations.retry-user-answers' })
+    }
     catch (error) {
       if (deliveryFailure(error)?.code !== 'session-gone') throw error
       const missing = await getIntegrationSession(integrationId, chatId)

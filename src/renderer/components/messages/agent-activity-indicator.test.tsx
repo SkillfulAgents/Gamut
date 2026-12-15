@@ -97,7 +97,7 @@ vi.mock('@renderer/hooks/use-platform-auth', () => ({
 
 // Mock the unified pending-request store — the indicator derives awaiting
 // from its blocking projection (same predicate as the server status).
-type MockPendingRequest = { id: string; kind: string; blocking: boolean; autoApproved: boolean }
+type MockPendingRequest = { id: string; kind: string; blocking: boolean; autoApproved: boolean; payload: Record<string, unknown> }
 let mockPendingUserRequests: MockPendingRequest[] = []
 vi.mock('@shared/lib/tools/requests/use-pending-user-requests', () => ({
   usePendingUserRequests: () => ({ data: mockPendingUserRequests }),
@@ -110,7 +110,7 @@ vi.mock('@renderer/hooks/use-settings', () => ({
 }))
 
 function blockingRequest(kind: string, overrides: Partial<MockPendingRequest> = {}): MockPendingRequest {
-  return { id: `req-${kind}`, kind, blocking: true, autoApproved: false, ...overrides }
+  return { id: `req-${kind}`, kind, blocking: true, autoApproved: false, payload: {}, ...overrides }
 }
 
 describe('AgentActivityIndicator', () => {
@@ -417,6 +417,20 @@ describe('AgentActivityIndicator', () => {
     render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
     expect(screen.getByText('Waiting for input...')).toBeInTheDocument()
     expect(screen.queryByText('Working...')).not.toBeInTheDocument()
+  })
+
+  it('reads as working while only cards the person answers later are open, and waits once a blocking one opens', () => {
+    mockStreamState.isActive = true
+    mockStreamState.activeStartTime = Date.now()
+    mockPendingUserRequests = [blockingRequest('question', { payload: { detached: true } })]
+
+    const { rerender } = render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
+    expect(screen.getByText('Working...')).toBeInTheDocument()
+    expect(screen.queryByText('Waiting for input...')).not.toBeInTheDocument()
+
+    mockPendingUserRequests = [...mockPendingUserRequests, blockingRequest('secret')]
+    rerender(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
+    expect(screen.getByText('Waiting for input...')).toBeInTheDocument()
   })
 
   it('shows "Waiting for input..." when pending question requests exist', () => {

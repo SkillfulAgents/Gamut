@@ -8,7 +8,7 @@
 
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
-import { inputManager } from '../input-manager'
+import { inputManager, pendingNote } from '../input-manager'
 import { callChatHost, textResult, XAgentError } from './chat/host-client'
 
 interface Providers {
@@ -17,7 +17,7 @@ interface Providers {
 
 export const requestIntegrationSetupTool = tool(
   'request_integration_setup',
-  `Hand the setup of an agent integration (a chat bot, the agent's own email inbox, its own Linear or GitHub app) to the user. A card in this session opens the provider's setup form in the app, starting from the values you suggest. This returns once the integration is connected, or with an error if the user declines; that can take a while.
+  `Hand the setup of an agent integration (a chat bot, the agent's own email inbox, its own Linear or GitHub app) to the user. A card in this session opens the provider's setup form in the app, starting from the values you suggest. This returns at once; the user's answer (connected, or declined) arrives later as a message.
 
 Follow the provider's entry in list_available_integration_providers: some say to hand the setup over by default, because it is quicker for the user in their own browser than for you. Otherwise set integrations up yourself, with add_agent_integration and your browser, and hand the setup over when:
 - the listing marks the provider "one click" (this workspace can create its app, which only the user can use);
@@ -51,8 +51,9 @@ Choose before calling add_agent_integration: the form creates the integration it
     }
 
     try {
-      // This blocks until the integration connects or the user declines
-      return textResult(await inputManager.createPendingWithType<string>(toolUseId, 'integration_setup', { provider }))
+      // Parked until the host releases it: the answer, a decline, or a pending note when a person answers later
+      const answered = await inputManager.createPendingWithType<string>(toolUseId, 'integration_setup', { provider })
+      return textResult(pendingNote(answered) ?? answered)
     } catch (error) {
       return textResult(`${provider} was not set up: ${error instanceof Error ? error.message : 'Unknown error'}`, true)
     }

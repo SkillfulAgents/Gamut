@@ -927,7 +927,32 @@ describe('createAgentRegistry', () => {
         expect(await actor.inputs.answer('q1', 'yes')).toBe('answered')
 
         expect(fake.client.fetch).toHaveBeenCalledWith('/inputs/q1/resolve', expect.objectContaining({ method: 'POST', body: JSON.stringify({ value: 'yes' }) }))
-        expect(complete).toHaveBeenCalledWith(undefined, 'q1', 'answered')
+        expect(complete).toHaveBeenCalledWith('s', 'q1', 'answered')
+      })
+
+      it('sends a detached request\'s decline to the host as the answer message, not to the container', async () => {
+        const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
+        await actor.inputs.register({ id: 'q1', kind: 'secret', scope: { sessionId: 's' }, blocking: true, payload: { secretName: 'K', detached: true } } as never)
+        fake.host.answer('deliverUserAnswer', 'answered')
+
+        expect(await actor.inputs.decline('q1', 'Not now')).toBe('answered')
+
+        expect(fake.client.fetch).not.toHaveBeenCalledWith('/inputs/q1/reject', expect.anything())
+        expect(fake.host.calls).toContainEqual(['deliverUserAnswer', expect.objectContaining({ outcome: 'declined', notice: expect.stringContaining('Their reason:\n> Not now') })])
+        // The deciding actor closes its card itself, its session held until the answer is sent.
+        expect(await actor.inputs.get('q1')).toBeNull()
+        expect(actor.state.inputRequests.personRequestIds('s')).toEqual(['q1'])
+      })
+
+      it('drops a detached card whose row a Stop already closed, and the session no longer holds it', async () => {
+        const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
+        await actor.inputs.register({ id: 'q1', kind: 'secret', scope: { sessionId: 's' }, blocking: true, payload: { secretName: 'K', detached: true } } as never)
+        fake.host.answer('deliverUserAnswer', 'not-open')
+
+        expect(await actor.inputs.answer('q1', 'x')).toBe('not-open')
+
+        expect(await actor.inputs.get('q1')).toBeNull()
+        expect(actor.state.inputRequests.personRequestIds('s')).toEqual([])
       })
 
       it('answers nothing open, and leaves a request another decision holds', async () => {

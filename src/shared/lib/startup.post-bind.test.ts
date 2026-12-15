@@ -122,6 +122,11 @@ vi.mock('../../api/credentials/credential-broker', () => ({
 }))
 vi.mock('../../main/browser-stream-proxy', () => ({ setupBrowserStreamProxy: vi.fn() }))
 vi.mock('../../main/cloud-stream-proxy', () => ({ setupCloudStreamProxy: vi.fn() }))
+const loadUserRequests = vi.fn(async () => {})
+vi.mock('./services/user-requests', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./services/user-requests')>(),
+  loadUserRequests: () => loadUserRequests(),
+}))
 vi.mock('./scheduler/task-scheduler', () => ({
   taskScheduler: { id: 'task-scheduler', phase: 'background', startupIo: true, start: () => taskSchedulerStart(), stop: () => { released.push('task-scheduler') } },
 }))
@@ -253,6 +258,36 @@ describe('initializeServices post-bind critical path', () => {
     const { initializeServices } = await import('./startup')
     await initializeServices()
     await vi.waitFor(() => expect(triggerManagerStart).toHaveBeenCalledTimes(1))
+  })
+
+  it('loads the requests a person answers later before chats and schedules start', async () => {
+    const { closeBackgroundWork, initializeBackgroundWork } = await import('./background-work')
+    const { LocalTaskManager } = await import('./background-work/local-task-manager')
+    await closeBackgroundWork()
+    await initializeBackgroundWork(new LocalTaskManager())
+    const order: string[] = []
+    loadUserRequests.mockImplementation(async () => { order.push('load') })
+    chatIntegrationStart.mockImplementation(async () => { order.push('chats') })
+    taskSchedulerStart.mockImplementation(async () => { order.push('schedules') })
+    const { initializeServices, registerBackgroundWork, shutdownServices } = await import('./startup')
+    registerBackgroundWork()
+    await initializeServices()
+    await vi.waitFor(() => expect(order).toContain('schedules'))
+    await shutdownServices()
+    expect(order[0]).toBe('load')
+  })
+
+  // Each agent's own object loads its rows before its first call (cf/boot.ts).
+  it('loads no requests where agents run elsewhere', async () => {
+    const { closeBackgroundWork, initializeBackgroundWork } = await import('./background-work')
+    const { LocalTaskManager } = await import('./background-work/local-task-manager')
+    await closeBackgroundWork()
+    await initializeBackgroundWork(new LocalTaskManager())
+    const { initializeServices, registerBackgroundWork, shutdownServices } = await import('./startup')
+    registerBackgroundWork({ localContainers: false })
+    await initializeServices()
+    await shutdownServices()
+    expect(loadUserRequests).not.toHaveBeenCalled()
   })
 
   it('bounds heavy startup I/O to three concurrent tasks', async () => {

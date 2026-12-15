@@ -53,6 +53,7 @@ import { formatElapsed } from '@renderer/hooks/use-elapsed-timer'
 import type { ApiMessage, ApiCompactBoundary, ApiMemoryRecall, ApiInformational, ApiMonitorEvent } from '@shared/lib/types/api'
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
 import { parseSenderPrefix } from '@shared/lib/utils/sender-prefix'
+import { parseStopNote } from '@shared/lib/utils/stop-note'
 import { useMessageListScroll } from './use-message-list-scroll'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { HtmlFormTargetProvider } from './html-block'
@@ -164,10 +165,10 @@ function carriesSend(item: { id: string; mergedSendUuids?: string[] }, uuid: str
   return item.id === uuid || !!item.mergedSendUuids?.includes(uuid)
 }
 
-/** A transcript entry carries `sent` (trimmed) as typed, or behind the sender prefix a shared agent receives. */
+/** A transcript entry carries `sent` (trimmed) as typed, or behind the stop note and sender prefix the agent receives. */
 function isSentText(transcriptText: string | undefined, sent: string): boolean {
   const text = transcriptText?.trim() ?? ''
-  return text === sent || parseSenderPrefix(text).cleanText.trim() === sent
+  return text === sent || parseSenderPrefix(parseStopNote(text).cleanText).cleanText.trim() === sent
 }
 
 interface MessageListProps {

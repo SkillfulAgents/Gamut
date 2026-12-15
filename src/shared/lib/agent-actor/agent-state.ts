@@ -109,6 +109,10 @@ export function createAgentState(slug: AgentSlug, hooks: AgentStateHooks): Agent
       releaseClaim: async (id, token) => inputRequests.releaseClaim(id, token),
       resolve: async (id, outcome) => inputRequests.resolve(id, outcome),
       complete: async (sessionId, id, outcome) => sessions?.completeRequest(sessionId, id, outcome),
+      closeDetached: async (id, outcome, options) => {
+        inputRequests.closeDetached(id, outcome, options)
+        sessions?.syncAwaiting()
+      },
       computerUse: {
         grant: async (...args) => computerUse.grant(...args),
         consumeOnce: async (...args) => computerUse.consumeOnce(...args),

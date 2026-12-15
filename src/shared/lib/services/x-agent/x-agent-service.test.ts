@@ -85,6 +85,8 @@ const NEW_SESSION_ID = 'session-new'
 
 // The target agent, as the operations reach it.
 const mockDeliver = vi.fn(async (..._args: unknown[]) => {})
+const mockRetryUserAnswers = vi.hoisted(() => vi.fn(async (_slug?: string, _sessionId?: string) => {}))
+vi.mock('@shared/lib/services/user-requests', () => ({ retryUserAnswers: mockRetryUserAnswers }))
 const mockStart = vi.fn(async (..._args: unknown[]) => ({ id: NEW_SESSION_ID }))
 const fakeActor = {
   container: { start: vi.fn(async () => {}) },
@@ -356,6 +358,19 @@ describe('a user caller starting a new session', () => {
     expect(request.metadataUpdates).toBeUndefined()
     expect(request.promote).toBeUndefined()
     expect(JSON.stringify(request)).not.toContain('mcpInvocation')
+  })
+
+  it('a message to an existing session sends again the answers kept for it, as a person\'s message does; a failed one does not', async () => {
+    const caller = userXAgentCaller({ userId: USER_ID })
+    mockRetryUserAnswers.mockClear()
+    mockDeliver.mockRejectedValueOnce(new Error('container down'))
+    await invokeAgent(caller, { slug: TARGET, prompt: 'hi', sessionId: SESSION_ID })
+    await backgroundSettled()
+    expect(mockRetryUserAnswers).not.toHaveBeenCalled()
+
+    await invokeAgent(caller, { slug: TARGET, prompt: 'hi', sessionId: SESSION_ID })
+    await backgroundSettled()
+    expect(mockRetryUserAnswers).toHaveBeenCalledExactlyOnceWith(TARGET, SESSION_ID)
   })
 
   it('drops them even when the service has no creator to record', async () => {

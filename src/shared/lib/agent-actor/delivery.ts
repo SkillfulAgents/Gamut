@@ -14,7 +14,8 @@ import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-
 import type { ContainerClient, ContainerSession, SendMessageOptions, SendMessageResult } from '@shared/lib/container/types'
 import { captureException } from '@shared/lib/error-reporting'
 import { sessionMetadataHolds } from '@shared/lib/services/session-metadata-holds'
-import type { SessionMetadata } from '@shared/lib/types/agent'
+import type { SessionMetadata, StoppedRequest } from '@shared/lib/types/agent'
+import { canCarryStopNote, prependStopNote } from '@shared/lib/utils/stop-note'
 import { DeliveryError, StartError, type DeliveryErrorCode } from './delivery-errors'
 import type { LiveSessions } from './live/live-sessions'
 import type { HostPort } from './host-port'
@@ -121,8 +122,17 @@ export function createSessionDelivery(
     }
   }
 
+  /** Best effort: the message went, and at worst a later one repeats the note. */
+  const clearStopped = async (sessionId: string, told: StoppedRequest[]) => {
+    try {
+      await deps.sessionService.clearStoppedRequests(store, sessionId, told)
+    } catch (error) {
+      captureException(error, { tags: { component: 'session-delivery', operation: 'clear-stopped-requests' }, extra: { agentSlug: slug, sessionId } })
+    }
+  }
+
   const deliver: SessionDelivery['deliver'] = (request) => {
-    const { sessionId, content, uuid } = request
+    const { sessionId, uuid } = request
     return live.inDeliveryTurn(sessionId, async (): Promise<DeliverResult> => {
       const options = { ...request.options }
       const append = options.shouldQuery === false
@@ -143,11 +153,15 @@ export function createSessionDelivery(
       if (request.requireStoredProvider && !append && options.llmProviderId !== metadata?.llmProviderId) {
         throw new DeliveryError('provider-not-attached', 'The session no longer holds the selected provider connection')
       }
-
-      if (request.coalesce && uuid && live.coalesceIfRecovering(sessionId, { uuid, text: content, ...(append ? { shouldQuery: false as const } : {}) })) {
+      // A held message can still be dropped (a failed recovery, a Stop), so it goes without the stop note, which stays stored.
+      if (request.coalesce && uuid && live.coalesceIfRecovering(sessionId, { uuid, text: request.content, ...(append ? { shouldQuery: false as const } : {}) })) {
         echo(sessionId, uuid, true, request.echo)
         return { status: 'coalesced' }
       }
+
+      // A Stop starts no turn: the agent learns which requests it closed with the person's next message.
+      const told = request.noteStops && !append && canCarryStopNote(request.content) ? metadata?.stoppedRequests ?? [] : []
+      const content = told.length ? prependStopNote(request.content, told) : request.content
 
       try {
         // Cheap while the container is known to run; a cached status gone
@@ -196,6 +210,7 @@ export function createSessionDelivery(
         metadataUpdates: fields,
       }, mark)
       await storeSelection(sessionId, metadata, fields, options, mark.queued, sent)
+      if (told.length) await clearStopped(sessionId, told)
       return { status: 'sent', queued: mark.queued }
     }).then((result) => {
       const provider = live.runtime(sessionId)?.provider
@@ -342,8 +357,48 @@ export function createSessionDelivery(
   const stopWaits = (sessionId: string, waitId?: string) =>
     deps.host.call('stopSessionWaits', { agentSlug: slug, sessionId, ...(waitId !== undefined && { waitId }) })
 
+  /**
+   * A Stop closes the session's requests to a person, with no message: the
+   * ones it `noted`, and, unless a newer turn started, every row opened before
+   * its check (`openedBefore`). A request opened after it stays.
+   * Its noted opens in flight close the row they make when they land; the
+   * host closes the rows and their cards, and the session keeps what closed
+   * for the person's next message to tell the agent.
+   */
+  const closeRequests = async (sessionId: string, noted: string[], openedBefore?: number) => {
+    live.cancelRequestOpens(sessionId, noted)
+    try {
+      const closed = await deps.host.call('closeUserRequests', { agentSlug: slug, sessionId, requestIds: noted, ...(openedBefore !== undefined && { openedBefore }) })
+      // Never a turn of its own: the person's next message tells the agent.
+      if (closed.length) await deps.sessionService.noteStoppedRequests(store, sessionId, closed)
+    } catch (error) {
+      captureException(error, { tags: { component: 'session-delivery', operation: 'close-requests' }, extra: { agentSlug: slug, sessionId } })
+    }
+  }
+
+  /**
+   * Sessions a stop marked idle without the container's word (it failed, or
+   * did not confirm), with the turn generation then. Until a turn runs again
+   * the turn may still run, and ask: a later stop closes nothing on that idle.
+   */
+  const forcedIdle = new Map<string, number>()
+  const markIdleUnconfirmed = (sessionId: string, mark = () => live.markInterrupted(sessionId)) => {
+    const ran = live.isActive(sessionId)
+    mark()
+    if (ran) forcedIdle.set(sessionId, live.turnGeneration(sessionId))
+  }
+  /** Idle by the session's own state, not because a stop marked it so. */
+  const idleConfirmed = (sessionId: string) => !live.isActive(sessionId) && forcedIdle.get(sessionId) !== live.turnGeneration(sessionId)
+
   const stop: SessionDelivery['stop'] = async (sessionId, options) => {
-    if (options.ifActive && !live.isActive(sessionId)) {
+    const closesRequests = options.scope === 'all' || options.closeRequests === true
+    // By the live session's own state: with no turn running, nothing can still ask.
+    const idle = idleConfirmed(sessionId)
+    // What a close on a way out before the interrupt covers: what is open now.
+    const checkedAt = Date.now()
+    const openNow = closesRequests ? live.personRequestIds(sessionId) : []
+    if (options.ifActive && idle) {
+      if (closesRequests) await closeRequests(sessionId, openNow, checkedAt)
       return { path: 'skipped-idle', interrupted: false, processKept: false, escalated: false }
     }
     if (options.scope === 'all') {
@@ -366,37 +421,59 @@ export function createSessionDelivery(
     }
     if (runtime().getCachedInfo().status !== 'running') {
       // A crashed or restarted container: the session is stopped as far as anyone can tell.
-      live.markInterrupted(sessionId)
+      markIdleUnconfirmed(sessionId)
+      // The cached status reads stopped when unknown: requests close only if no turn ran, or the machine is known stopped.
+      const stopped = await client().then((current) => current.isDefinitelyStopped()).catch(() => false)
+      if (stopped) forcedIdle.delete(sessionId)
+      if (closesRequests && (idle || stopped)) await closeRequests(sessionId, openNow, checkedAt)
       return finish({ path: 'not-running', interrupted: false, processKept: false, escalated })
     }
-    const interruptFailed = (error: unknown) => {
+    const interruptFailed = (error: unknown): StopSessionResult => {
       console.error(`[SessionDelivery] Interrupt failed for session ${sessionId}:`, error)
-      if (!options.onlyIfConfirmed) live.markInterrupted(sessionId)
-      return finish({ path: 'interrupt-failed', interrupted: false, processKept: false, escalated })
+      if (!options.onlyIfConfirmed) markIdleUnconfirmed(sessionId)
+      return { path: 'interrupt-failed', interrupted: false, processKept: false, escalated }
     }
     // The client first, so nothing is awaited between the read below and the interrupt.
     let current: ContainerClient
     try {
       current = await client()
     } catch (error) {
-      return interruptFailed(error)
+      const result = interruptFailed(error)
+      if (closesRequests && idle) await closeRequests(sessionId, openNow, checkedAt)
+      return finish(result)
     }
     // Read just before the interrupt: the session tells from it whether the
     // turn running afterwards is still the stopped one.
     const turnGenerationBefore = live.turnGeneration(sessionId)
+    // Noted with the turn number: a turn started after it keeps its own requests.
+    const turnRan = !idleConfirmed(sessionId)
+    const noted = closesRequests ? live.personRequestIds(sessionId) : []
     // The stop owns the session's end until it is back (see `LiveSessions.stopping`).
     const back = live.stopping(sessionId)
+    let result: StopSessionResult
     try {
       const { interrupted, processKept } = await current.interruptSession(sessionId, { scope })
       // processKept is the container's word, not the scope asked for: a turn
       // stop that fell back to a restart killed the background tasks.
-      if (interrupted || !options.onlyIfConfirmed) live.markInterrupted(sessionId, { processKept, turnGenerationBefore })
-      return finish({ path: 'interrupted', interrupted, processKept, escalated })
+      const mark = () => live.markInterrupted(sessionId, { processKept, turnGenerationBefore })
+      if (interrupted) {
+        mark()
+        forcedIdle.delete(sessionId)
+      } else if (!options.onlyIfConfirmed) markIdleUnconfirmed(sessionId, mark)
+      result = { path: 'interrupted', interrupted, processKept, escalated }
     } catch (error) {
-      return interruptFailed(error)
+      result = interruptFailed(error)
     } finally {
       back()
     }
+    // A failed or unconfirmed interrupt of a running turn closes nothing.
+    if (closesRequests && (result.interrupted || !turnRan)) {
+      // A newer turn keeps its own requests. Otherwise what is open now is the stopped
+      // turn's, a request it opened during the interrupt included: read in this step.
+      if (live.turnGeneration(sessionId) > turnGenerationBefore) await closeRequests(sessionId, noted)
+      else await closeRequests(sessionId, [...new Set([...noted, ...live.personRequestIds(sessionId)])], Date.now())
+    }
+    return finish(result)
   }
 
   const stopTask: SessionDelivery['stopTask'] = async (sessionId, taskId) => {

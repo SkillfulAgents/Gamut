@@ -31,7 +31,8 @@ import { exportSessionMetadata, ingestSessionMetadataFile } from '@shared/lib/se
 import { transcriptPath, type SessionStore } from './session-store'
 import { readSessionContext } from './session-context'
 import { sessionEvents, sessionFrames } from './session-streams'
-import type { UserInputRequestOutcome } from '@shared/lib/tools/requests/request-schema'
+import { isDetachedRequest, type UserInputRequestOutcome } from '@shared/lib/tools/requests/request-schema'
+import { answerNotice, type PersonAnswer } from '@shared/lib/tools/requests/answer-notice'
 import type {
   AccountReauthOps,
   AgentActor,
@@ -322,6 +323,8 @@ function createContainerOps(slug: AgentSlug, runtime: () => ContainerRuntime): C
     stop: (...args) => runtime().stopContainer(...args),
     keepAlive: async () => runtime().keepAlive(),
     status: async () => runtime().getCachedInfo(),
+    isDefinitelyStopped: async () => (await client()).isDefinitelyStopped(),
+    startSettled: () => runtime().startSettled(),
     invalidate: async () => {
       if (!runtime().holdsDrives()) return 'not-running'
       // A start in flight is not torn down: it comes up stale instead.
@@ -379,6 +382,9 @@ function createSessionOps(
   }
   const forget = async (sessionId: string) => {
     live.endStreams(sessionId)
+    // Its request rows go with the session's records: their cards, and answers on their way, go here.
+    state.inputRequests.forgetSession(sessionId)
+    live.syncAwaiting()
     // The files are gone. A lost cleanup response must not turn a successful
     // delete into a failure; the container refuses to resume a released
     // record whose transcript is absent, including after a container restart.
@@ -467,7 +473,7 @@ function createSessionOps(
     live: async (sessionId) => ({
       activity: live.activity(sessionId),
       isActive: live.isActive(sessionId),
-      isAwaitingInput: live.isAwaitingInput(sessionId),
+      isAwaitingInput: live.isPublishedAwaiting(sessionId),
       streamAttached: live.isSubscribed(sessionId),
       openRequests: state.inputRequests.getOpenRequestsForSession(sessionId),
       runtime: live.runtime(sessionId) ?? null,
@@ -557,11 +563,22 @@ function createInputOps(slug: AgentSlug, state: AgentState, host: HostPort): Inp
   return {
     register: async (input, options) =>
       options?.unlessRecentlyResolved && input.id && requests.getRecentResolution(input.id) ? null : requests.register(input),
+    syncDetached: async (rows) => {
+      // A row its stream is opening registers when that open lands.
+      const notOpening = rows.filter(({ request }) => !(request.scope.sessionId && request.id && state.sessions.isOpeningRequest(request.scope.sessionId, request.id)))
+      // No transition announced them: each session's waiting state is told here.
+      for (const sessionId of new Set(requests.syncDetached(notOpening).flatMap((request) => request.scope.sessionId ?? []))) state.sessions.announceAwaiting(sessionId)
+    },
     get: async (id) => requests.getOpenRequest(id),
     claim: async (id, options) => requests.claimRequest(id, options?.leaseMs),
     releaseClaim: async (id, token) => requests.releaseClaim(id, token),
-    answer: (id, value) => answerRequest(state, id, value),
+    answer: (id, value, text) => decideRequest(slug, state, host, id, { outcome: 'answered', value, text }),
+    decline: (id, reason, unanswered) => decideRequest(slug, state, host, id, { outcome: 'declined', reason, unanswered }),
     resolve: async (id, outcome) => resolve(id, outcome),
+    closeDetached: async (id, outcome, options) => {
+      requests.closeDetached(id, outcome, options)
+      state.sessions.syncAwaiting()
+    },
     recentResolution: async (id) => requests.getRecentResolution(id),
     snapshot: async (sessionId) => requests.getSnapshotForScope(sessionId),
     enrich: async (id, kind, enrichment) => requests.enrichOpenRequestPayload(id, kind, enrichment),
@@ -578,29 +595,41 @@ function createInputOps(slug: AgentSlug, state: AgentState, host: HostPort): Inp
   }
 }
 
-/** `inputs.answer`: one decision's whole run, holding the request's claim (see `InputOps.answer`). */
-async function answerRequest(state: AgentState, id: string, value: unknown): ReturnType<InputOps['answer']> {
+/** `inputs.answer` and `inputs.decline`: one decision's whole run, holding the request's claim (see `InputOps.answer`). */
+async function decideRequest(slug: AgentSlug, state: AgentState, host: HostPort, id: string, decision: PersonAnswer): ReturnType<InputOps['answer']> {
   const requests = state.inputRequests
   if (!requests.getOpenRequest(id)) return 'not-open'
   const claim = requests.claimRequest(id)
   if (!claim) return 'claimed'
   try {
+    // Its call already returned: the answer goes to the agent as a message.
+    const { request } = claim
+    if (isDetachedRequest(request)) {
+      const delivered = await host.call('deliverUserAnswer', { agentSlug: slug, requestId: id, outcome: decision.outcome, notice: answerNotice(request, decision) })
+      // Its card goes here, in the store that took the claim: the session holds until the answer is sent.
+      // A card whose row is gone (a Stop closed it) goes too, as cancelled.
+      if (delivered === 'answered') requests.closeDetached(id, decision.outcome, { delivering: true })
+      else requests.closeDetached(id, 'cancelled')
+      state.sessions.syncAwaiting()
+      return delivered
+    }
     const runtime = state.runtime()
     await runtime.ensureRunning()
     // A decision on another surface settles the request without the claim.
     // Settled while the container started, the container has nothing parked:
     // answering now would buffer a result nothing ever collects.
     if (!requests.getOpenRequest(id)) return 'not-open'
-    const response = await (await runtime.getClient()).fetch(`/inputs/${encodeURIComponent(id)}/resolve`, {
+    const answered = decision.outcome === 'answered'
+    const response = await (await runtime.getClient()).fetch(`/inputs/${encodeURIComponent(id)}/${answered ? 'resolve' : 'reject'}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ value }),
+      body: JSON.stringify(answered ? { value: decision.value } : { reason: decision.reason, ...(decision.unanswered && { unanswered: decision.unanswered }) }),
     })
     if (!response.ok) {
-      console.error(`[AgentActor] The container would not take the answer to ${id}: ${response.status} ${await response.text().catch(() => '')}`)
+      console.error(`[AgentActor] The container would not take the decision on ${id}: ${response.status} ${await response.text().catch(() => '')}`)
       return 'undeliverable'
     }
-    state.sessions.completeRequest(undefined, id, 'answered')
+    state.sessions.completeRequest(request.scope.sessionId, id, decision.outcome)
     return 'answered'
   } finally {
     // Settling dropped the claim with the request; this matters only to a run that did not settle it.

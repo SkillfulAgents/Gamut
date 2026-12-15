@@ -1,6 +1,6 @@
 import type { SessionRef } from '@shared/lib/session-waits'
 import { WAIT_OUTCOMES, type PauseCause, type WaitOutcome } from '@shared/lib/session-waits/session-wait-schema'
-import { SYSTEM_MESSAGE_PREFIX } from '@shared/lib/utils/system-message'
+import { SYSTEM_MESSAGE_PREFIX, quoteLines } from '@shared/lib/utils/system-message'
 
 const PREFIX = `${SYSTEM_MESSAGE_PREFIX}Agent `
 const LOST_DETAIL = 'went idle without a result the app heard. You will not be notified again: read its transcript to see where it stopped.'
@@ -19,7 +19,7 @@ function calleeLabel(on: SessionRef, name: string | undefined): string {
 }
 
 function quoted(lastMessage: string): string {
-  return `\nIts last message:\n${lastMessage.split(LINE_BREAK).map((line) => `> ${line}`).join('\n')}`
+  return `\nIts last message:\n${quoteLines(lastMessage)}`
 }
 
 export function finishNotice(on: SessionRef, name: string | undefined, outcome: WaitOutcome, { error, lastMessage, unread = false }: { error?: string; lastMessage?: string; unread?: boolean } = {}): string {

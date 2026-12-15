@@ -19,8 +19,9 @@ import type { SessionTurnOutcome } from '@shared/lib/container/session-turn-outc
 import type { CoalescedUserMessage } from '@shared/lib/container/runtime-death'
 import type { SubagentCapture } from '@shared/lib/container/subagent-capture'
 import type { SessionActivity, SessionMetadata } from '@shared/lib/types/agent'
-import type { AgentInputRequests, UserInputRequestTransition } from '@shared/lib/tools/requests/agent-input-requests'
+import { type AgentInputRequests, type UserInputRequestTransition } from '@shared/lib/tools/requests/agent-input-requests'
 import {
+  isDetachedRequest,
   isReplayableUserInputRequest,
   type PendingUserInputRequest,
   type UserInputRequestOutcome,
@@ -125,6 +126,8 @@ export class LiveSessions {
   private readonly completions = new Map<string, OrderedSends>()
   /** Sessions whose events are being tagged `provisional` (see `attachReplaying`). */
   private readonly provisionalSessions = new Set<string>()
+  /** Sessions the global feed last heard are waiting on a person (`announceAwaiting`). */
+  private readonly announcedAwaiting = new Set<string>()
 
   constructor(private readonly deps: LiveSessionsDeps) {}
 
@@ -210,9 +213,49 @@ export class LiveSessions {
     return [...this.states.values()].some((state) => state.isAwaitingInput)
   }
 
-  /** The agent's sessions waiting on the user. */
+  /** Waiting on a person, as the session publishes it: its turn held on an ask, or a detached request nobody answered. */
+  isPublishedAwaiting(sessionId: string): boolean {
+    return this.isAwaitingInput(sessionId) || this.deps.requests.waitsOnPerson(sessionId)
+  }
+
+  /** The agent's sessions waiting on a person, as published. */
   awaitingIds(): string[] {
-    return [...this.states].filter(([, state]) => state.isAwaitingInput).map(([sessionId]) => sessionId)
+    const detached = this.deps.requests.getOpenRequests().flatMap((request) => isDetachedRequest(request) && request.scope.sessionId ? [request.scope.sessionId] : [])
+    return [...new Set([...this.states.keys(), ...detached])].filter((sessionId) => this.isPublishedAwaiting(sessionId))
+  }
+
+  /**
+   * Tell the global feed on the edges of what the session publishes as
+   * waiting, through `publish` (the live session's own, when it has one). A
+   * session that starts waiting gets promoted, as an automation then needs a person.
+   */
+  announceAwaiting(sessionId: string, publish?: (type: 'session_awaiting_input' | 'session_input_provided') => void, again = false): void {
+    const awaiting = this.isPublishedAwaiting(sessionId)
+    if (awaiting === this.announcedAwaiting.has(sessionId) && !(again && awaiting)) return
+    if (awaiting) this.announcedAwaiting.add(sessionId)
+    else this.announcedAwaiting.delete(sessionId)
+    const type = awaiting ? 'session_awaiting_input' : 'session_input_provided'
+    if (publish) publish(type)
+    else this.deps.host.send('global', { type, sessionId, agentSlug: this.deps.slug })
+    if (!awaiting) return
+    background(this.promoteAutomated(sessionId).catch((error) => {
+      console.error('[LiveSessions] Failed to promote automated session:', error)
+    }), { name: 'live-sessions.promote-automated' })
+  }
+
+  /** The session's requests to a person, as a Stop notes them: detached ones open, answers on their way, and opens in flight. */
+  personRequestIds(sessionId: string): string[] {
+    return [...this.deps.requests.personRequestIds(sessionId), ...(this.states.get(sessionId)?.toolCalls.openingRequestIds() ?? [])]
+  }
+
+  /** Stop the session's opens in flight, all or only `ids`: each closes the row it made when it lands. */
+  cancelRequestOpens(sessionId: string, ids?: string[]): void {
+    this.states.get(sessionId)?.toolCalls.dropRequestOpens((id) => !ids || ids.includes(id))
+  }
+
+  /** The request's row is being opened by its session's stream. */
+  isOpeningRequest(sessionId: string, id: string): boolean {
+    return this.states.get(sessionId)?.toolCalls.isOpening(id) ?? false
   }
 
   /** What `recordRuntime` last recorded for the session. */
@@ -941,6 +984,7 @@ export class LiveSessions {
     this.deps.host.send('global', event)
     if (request.scope.sessionId) this.emit(request.scope.sessionId, event)
     if (transition.type === 'created') this.notifyRequest(request)
+    if (request.scope.sessionId && isDetachedRequest(request)) this.announceAwaiting(request.scope.sessionId)
   }
 
   private notifyRequest(request: PendingUserInputRequest): void {
@@ -1047,11 +1091,7 @@ export class LiveSessions {
       grantCapability: (capability) => this.grantCapability(sessionId, capability),
       resyncAwaiting: () => this.states.get(sessionId)?.syncAwaiting(),
       completions: () => this.completionsOf(sessionId),
-      promote: () => {
-        background(this.promoteAutomated(sessionId).catch((error) => {
-          console.error('[LiveSessions] Failed to promote automated session:', error)
-        }), { name: 'live-sessions.promote-automated' })
-      },
+      announceAwaiting: (publish, again) => this.announceAwaiting(sessionId, publish, again),
       workflows: this.workflowsOf(sessionId),
     }
     state = new LiveSession(ctx, prior)

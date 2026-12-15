@@ -5,6 +5,7 @@ import type { AgentAvatar } from '@shared/lib/types/agent-avatar'
 import { appendMentions, parseMentions, type Mention } from '@shared/lib/utils/mentions'
 import { parseComputerUseNote } from '@shared/lib/utils/computer-use-note'
 import { parseDictationNote } from '@shared/lib/utils/dictation-note'
+import { parseStopNote } from '@shared/lib/utils/stop-note'
 import { CHIP_MARKER, CHIP_MARKER_STICKY, chipFromMatch, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
 import { secretChip } from './secret-chip'
 import { agentChip, mentionTrigger, userChip } from './mention-chips'
@@ -215,12 +216,12 @@ export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g
 
 /**
  * A sent message as a draft again, for one that comes back to the composer:
- * the computer-use and dictation notes go, each `@Name` its mentions block
+ * the stop, computer-use and dictation notes go, each `@Name` its mentions block
  * lists is the chip it was, and the block goes. `agentId` turns the slug the
  * block gives an agent back into its id.
  */
 export function draftFromAgentText(text: string, agentId: (slug: string) => string): string {
-  const { cleanText: sent } = parseDictationNote(parseComputerUseNote(text).cleanText)
+  const { cleanText: sent } = parseDictationNote(parseComputerUseNote(parseStopNote(text).cleanText).cleanText)
   const { cleanText, mentions } = parseMentions(sent)
   if (mentions.length === 0) return sent
   const markers = new Map(mentions.map((mention) => [mention.name, formatChipMarker(mention.kind === 'user'

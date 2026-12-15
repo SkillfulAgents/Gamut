@@ -40,6 +40,7 @@ import { PassTask, Task, taskManager, type Service, type TaskContext, type TaskR
 import { AGENT_CRON_TASK_TYPE, WAKE_RETRY_WINDOW_MS, agentCronPayloadSchema, type AgentCronPayload } from './agent-cron-schema'
 import { deliverSessionWake } from './wake-delivery'
 import { cancelSweep, lookAgainSoon, SESSION_WAITS_SWEEP_TASK, sweepWaits } from '@shared/lib/services/x-agent/wait-notices'
+import { retryUserAnswers } from '@shared/lib/services/user-requests'
 
 /**
  * How soon a task that is still due is looked at again: one held by its previous
@@ -60,7 +61,8 @@ const FIRE_SPACING_TOLERANCE_MS = 5_000
  */
 async function isRunBusy(actor: AgentOperations, sessionId: string): Promise<boolean> {
   const live = await actor.sessions.live(sessionId)
-  return live.isActive && !live.isAwaitingInput
+  // The turn's own wait: a card whose call already returned leaves a working run busy.
+  return live.isActive && live.activity !== 'awaiting'
 }
 
 /** What became of a task that came due. */
@@ -155,17 +157,22 @@ class TaskScheduler implements Service {
   /**
    * Answer the sessions whose callee was lost while the host was down, or
    * whose notice could not go, as `rebuildWakeups` sets wakeups: a failure is
-   * reported and tried again.
+   * reported and tried again. The waits and the requests to a person are
+   * looked at apart: one failing leaves the other's recovery running.
    */
   private async sweepSessionWaits(): Promise<void> {
     if (!this.isRunning) return
-    try {
-      await sweepWaits()
-    } catch (error) {
-      console.error('[TaskScheduler] Could not look at the session waits; trying again:', error)
-      captureException(error, { tags: { component: 'task-scheduler', phase: 'session-waits-sweep' } })
-      await lookAgainSoon()
+    let failed = false
+    for (const [phase, pass] of [['session-waits-sweep', sweepWaits], ['user-requests-sweep', () => retryUserAnswers()]] as const) {
+      try {
+        await pass()
+      } catch (error) {
+        console.error(`[TaskScheduler] Could not look at the session waits (${phase}); trying again:`, error)
+        captureException(error, { tags: { component: 'task-scheduler', phase } })
+        failed = true
+      }
     }
+    if (failed) await lookAgainSoon()
   }
 
   /**

@@ -67,7 +67,8 @@ vi.mock('@shared/lib/agent-actor', () => ({
 import { backgroundSettled } from '@shared/lib/background'
 import { agents } from '@shared/lib/agent-actor'
 import { DeliveryError } from '@shared/lib/agent-actor/delivery-errors'
-import { LOST_AFTER_MS, sessionIdsInWaits, sessionWaits } from '@shared/lib/session-waits'
+import { LOST_AFTER_MS, ofKind, sessionIdsInWaits, sessionWaits } from '@shared/lib/session-waits'
+import { userRequestWaits } from '@shared/lib/session-waits/user-request-waits'
 import { sessionWaits as sessionWaitsTable } from '../../db/schema'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { afterCalleeEvent, afterCalleeSettled, cancelSweep, closeWaitsOf, openCalleeWait, recheckWaiter, stopWaitsOf, sweepWaits } from './wait-notices'
@@ -76,6 +77,7 @@ const A = { agentSlug: 'a', sessionId: 's1' }
 const B = { agentSlug: 'b', sessionId: 's9' }
 const Z = { agentSlug: 'z', sessionId: 's0' }
 const waiter = (ref: typeof A) => ({ type: 'session' as const, ...ref })
+const agentWaitsHeldBy = async (held: ReturnType<typeof waiter>) => ofKind(await sessionWaits.heldBy(held), 'agent-session')
 const on = (ref: typeof A) => ({ kind: 'agent-session' as const, ...ref })
 const settled = (ref: typeof A, status: 'completed' | 'cancelled' | 'failed', error?: string) =>
   afterCalleeSettled({ ...ref, outcome: { id: 'turn', status, responseText: '', error: error ?? null } })
@@ -135,7 +137,7 @@ describe('a session waiting on the session it invoked', () => {
       options: { shouldQuery: true },
       cancelAwaiting: false,
     })
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
   })
 
   it('reads no host line into the callee\'s words: every line break is quoted, and an empty last message still shows', async () => {
@@ -187,7 +189,7 @@ describe('a session waiting on the session it invoked', () => {
       mockPendingWake.mockResolvedValue(null)
       deliver.mockRejectedValueOnce(new DeliveryError('unavailable', 'container unreachable'))
       await settled(B, 'completed')
-      expect(await sessionWaits.heldBy(waiter(A))).toMatchObject([{ firstFailedAt: Date.now() }])
+      expect(await agentWaitsHeldBy(waiter(A))).toMatchObject([{ firstFailedAt: Date.now() }])
       expect(mockLookAgain).toHaveBeenCalledWith(60_000)
 
       await sweepWaits()
@@ -197,13 +199,13 @@ describe('a session waiting on the session it invoked', () => {
     }
     expect(deliver).toHaveBeenCalledTimes(3)
     expect(sent(2).content).toMatch(/^\[SYSTEM\] Agent "Helper B" \(b, session s9\) finished: completed\./)
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
   })
 
   it('tries again with what it heard when another holds the claim, and delivers once that one is done', async () => {
     await openWait()
     calleeRunning = false
-    const [wait] = await sessionWaits.heldBy(waiter(A))
+    const [wait] = await agentWaitsHeldBy(waiter(A))
     vi.useFakeTimers({ toFake: ['setTimeout'] })
     try {
       claims.add(`wait:${wait.id}`)
@@ -219,7 +221,7 @@ describe('a session waiting on the session it invoked', () => {
     }
     expect(deliver).toHaveBeenCalledOnce()
     expect(sent().content).toMatch(/finished: completed\./)
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
   })
 
   it('sends the notice it stored on every try, never composing it again from what the callee did since', async () => {
@@ -227,13 +229,13 @@ describe('a session waiting on the session it invoked', () => {
     calleeRunning = false
     deliver.mockRejectedValue(new DeliveryError('unavailable', 'container unreachable'))
     await settled(B, 'failed', 'max turns')
-    const [first] = await sessionWaits.heldBy(waiter(A))
+    const [first] = await agentWaitsHeldBy(waiter(A))
 
     calleeRunning = true
     mockReply.mockResolvedValue({ content: 'unrelated', isApiErrorMessage: false })
     await settled(B, 'completed')
     await sweepWaits()
-    expect(await sessionWaits.heldBy(waiter(A))).toMatchObject([{ notice: first.notice, firstFailedAt: first.firstFailedAt }])
+    expect(await agentWaitsHeldBy(waiter(A))).toMatchObject([{ notice: first.notice, firstFailedAt: first.firstFailedAt }])
     expect(deliver.mock.calls.map(([request]) => request.content)).toEqual(Array(3).fill(first.notice!.text))
     deliver.mockReset()
   })
@@ -247,7 +249,7 @@ describe('a session waiting on the session it invoked', () => {
 
     expect(deliver).toHaveBeenCalledOnce()
     expect(sent().content).toBe('[SYSTEM] Agent "Helper B" (b, session s9) finished: failed ("max turns").\nIts last message could not be read.')
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
   })
 
   it('sends the outcome it heard, under the slug, when looking up the callee for its notice fails', async () => {
@@ -267,7 +269,7 @@ describe('a session waiting on the session it invoked', () => {
     }
 
     expect(sent().content).toBe('[SYSTEM] Agent b (session s9) finished: failed ("max turns").\nIts last message could not be read.')
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
   })
 
   it('retries only the delete when the notice went and the delete failed', async () => {
@@ -275,11 +277,11 @@ describe('a session waiting on the session it invoked', () => {
     calleeRunning = false
     const close = vi.spyOn(sessionWaits, 'close').mockRejectedValueOnce(new Error('database busy'))
     await settled(B, 'completed')
-    expect(await sessionWaits.heldBy(waiter(A))).toMatchObject([{ delivered: true }])
+    expect(await agentWaitsHeldBy(waiter(A))).toMatchObject([{ delivered: true }])
 
     await sweepWaits()
     expect(deliver).toHaveBeenCalledOnce()
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
     close.mockRestore()
   })
 
@@ -292,7 +294,7 @@ describe('a session waiting on the session it invoked', () => {
     })
     await settled(B, 'completed')
     expect(deliver).not.toHaveBeenCalled()
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
   })
 
   it('never postpones the sweep: a failure 30 s after another leaves it due at the first deadline', async () => {
@@ -325,7 +327,7 @@ describe('a session waiting on the session it invoked', () => {
     } finally {
       update.mockRestore()
     }
-    expect(await sessionWaits.heldBy(waiter(A))).toMatchObject([{ noted: ['wake'], firstFailedAt: expect.any(Number) }])
+    expect(await agentWaitsHeldBy(waiter(A))).toMatchObject([{ noted: ['wake'], firstFailedAt: expect.any(Number) }])
     expect(mockLookAgain).toHaveBeenCalledWith(60_000)
 
     await sweepWaits()
@@ -338,7 +340,7 @@ describe('a session waiting on the session it invoked', () => {
     mockPendingWake.mockResolvedValue({ id: 'w1', createdAt: new Date(), nextExecutionAt: new Date('2026-12-07T18:40:00Z') })
     deliver.mockRejectedValue(new DeliveryError('unavailable', 'container unreachable'))
     await settled(B, 'completed')
-    const [first] = await sessionWaits.heldBy(waiter(A))
+    const [first] = await agentWaitsHeldBy(waiter(A))
     expect(first).toMatchObject({ noted: [], firstFailedAt: expect.any(Number) })
     expect(mockLookAgain).toHaveBeenCalledWith(60_000)
 
@@ -350,7 +352,7 @@ describe('a session waiting on the session it invoked', () => {
     try {
       mockLookAgain.mockClear()
       await sweepWaits()
-      const [noted] = await sessionWaits.heldBy(waiter(A))
+      const [noted] = await agentWaitsHeldBy(waiter(A))
       expect(noted.noted).toEqual(['wake'])
       expect(noted.firstFailedAt).toBeUndefined()
       expect(mockLookAgain).not.toHaveBeenCalled()
@@ -364,7 +366,7 @@ describe('a session waiting on the session it invoked', () => {
     }
     expect(deliver).toHaveBeenCalledOnce()
     expect(sent().content).toMatch(/finished: completed\./)
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
   })
 
   it('closes a wait whose waiter\'s agent is gone, sending nothing', async () => {
@@ -378,7 +380,7 @@ describe('a session waiting on the session it invoked', () => {
       fakeAgents.a = waiterAgent
     }
     expect(deliver).not.toHaveBeenCalled()
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
   })
 
   it('closes a wait whose notice was refused or may have arrived, without sending it again', async () => {
@@ -390,7 +392,7 @@ describe('a session waiting on the session it invoked', () => {
       await settled(B, 'completed')
       await sweepWaits()
       expect(deliver).toHaveBeenCalledOnce()
-      expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+      expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
       expect(mockLookAgain).not.toHaveBeenCalled()
     }
   })
@@ -399,9 +401,9 @@ describe('a session waiting on the session it invoked', () => {
     const now = new Date()
     await testDb.insert(sessionWaitsTable).values([
       { id: 'bad', kind: 'agent-session', waiterKey: 'session:a/s1', onKey: 'b/s9', data: { broken: true }, createdAt: now },
-      { id: 'future', kind: 'user-request' as never, waiterKey: 'session:a/s1', onKey: 'request:r1', data: {}, createdAt: now },
+      { id: 'future', kind: 'wake' as never, waiterKey: 'session:a/s1', onKey: 'task-1', data: {}, createdAt: now },
     ])
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
     expect((await testDb.select().from(sessionWaitsTable)).map((row) => row.id)).toEqual(['future'])
   })
 
@@ -423,7 +425,7 @@ describe('a session waiting on the session it invoked', () => {
     await backgroundSettled()
     expect(deliver).not.toHaveBeenCalled()
     expect(mockReply).toHaveBeenCalledWith(fakeAgents.b, 's9', { boundaryUuid: 'reply-before', attempts: 1 })
-    expect(await sessionWaits.heldBy(waiter(A))).toHaveLength(1)
+    expect(await agentWaitsHeldBy(waiter(A))).toHaveLength(1)
   })
 
   it('gets one notice that starts its turn per pause cause, a turn waiting on a person or a wake it set (with the wake time), and the finish later', async () => {
@@ -448,15 +450,29 @@ describe('a session waiting on the session it invoked', () => {
       await cause.pause()
       expect(deliver).toHaveBeenCalledOnce()
       expect(sent()).toMatchObject({ sessionId: 's1', content: `[SYSTEM] Agent "Helper B" (b, session s9) paused: ${cause.text}. You will be notified when it finishes.\nIts last message:\n> Done.\n> See report.md`, options: { shouldQuery: true } })
-      expect(await sessionWaits.heldBy(waiter(A))).toHaveLength(1)
+      expect(await agentWaitsHeldBy(waiter(A))).toHaveLength(1)
 
       await cause.resume()
       expect(deliver).toHaveBeenCalledOnce()
       calleeRunning = false
       await settled(B, 'completed')
       expect(sent(1)).toMatchObject({ content: expect.stringContaining('finished: completed.'), options: { shouldQuery: true } })
-      expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+      expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
     }
+  })
+
+  it('gets a pause notice, not the finish, when the callee settles holding a request a person answers later', async () => {
+    await openWait()
+    await userRequestWaits.open({
+      waiter: waiter(B),
+      request: { id: 'call-1', kind: 'secret', scope: { sessionId: 's9' }, blocking: true, autoApproved: false, payload: { secretName: 'API_KEY', detached: true } },
+    })
+    calleeRunning = false
+    await settled(B, 'completed')
+
+    expect(deliver).toHaveBeenCalledOnce()
+    expect(sent().content).toBe('[SYSTEM] Agent "Helper B" (b, session s9) paused: it is waiting for a person. You will be notified when it finishes.\nIts last message:\n> Done.\n> See report.md')
+    expect(await agentWaitsHeldBy(waiter(A))).toHaveLength(1)
   })
 
   it('hears the outcome heard during a pause once the pause ends with no new turn, and lost once a turn started since', async () => {
@@ -472,7 +488,7 @@ describe('a session waiting on the session it invoked', () => {
     await sweepWaits()
     expect(deliver).toHaveBeenCalledTimes(2)
     expect(sent(1).content).toBe('[SYSTEM] Agent "Helper B" (b, session s9) finished: completed.\nIts last message:\n> Done.\n> See report.md')
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
 
     // The wake fires and its turn's end is never heard: the earlier outcome is not its answer.
     await openWait()
@@ -569,7 +585,7 @@ describe('a session waiting on the session it invoked', () => {
     stored.set('b/s9', { lastActivityAt: Date.now() })
     expect(await openCalleeWait({ waiter: waiter(A), on: on(B), since: Date.now() - 1_000, cardsBefore: [] })).toBe(true)
     await backgroundSettled()
-    const [row] = await sessionWaits.heldBy(waiter(A))
+    const [row] = await agentWaitsHeldBy(waiter(A))
     expect(row).not.toHaveProperty('settled')
   })
 
@@ -589,11 +605,11 @@ describe('a session waiting on the session it invoked', () => {
     calleeRunning = false
     deliver.mockRejectedValueOnce(new DeliveryError('unavailable', 'container unreachable'))
     await settled(B, 'completed')
-    const [first] = await sessionWaits.heldBy(waiter(A))
+    const [first] = await agentWaitsHeldBy(waiter(A))
     expect(first.notice).toBeDefined()
 
     await openWait()
-    const [second] = await sessionWaits.heldBy(waiter(A))
+    const [second] = await agentWaitsHeldBy(waiter(A))
     expect(second.id).not.toBe(first.id)
     expect(second).not.toHaveProperty('notice')
     await sweepWaits()
@@ -618,7 +634,7 @@ describe('a session waiting on the session it invoked', () => {
     calleeRunning = true
     await sweepWaits()
     expect(deliver).not.toHaveBeenCalled()
-    expect(await sessionWaits.heldBy(waiter(A))).toHaveLength(1)
+    expect(await agentWaitsHeldBy(waiter(A))).toHaveLength(1)
     streamAttached = false
     await sweepWaits()
     expect(fakeAgents.b.sessions.attach).toHaveBeenCalledOnce()
@@ -639,7 +655,7 @@ describe('a session waiting on the session it invoked', () => {
     await waitFromBeforeRestart()
     streamAttached = false
     calleeRunning = false
-    await recheckWaiter(await sessionWaits.heldBy(waiter(A)))
+    await recheckWaiter(await agentWaitsHeldBy(waiter(A)))
     expect(fakeAgents.b.sessions.attach).toHaveBeenCalledOnce()
     expect(deliver).not.toHaveBeenCalled()
 
@@ -658,9 +674,9 @@ describe('a session waiting on the session it invoked', () => {
     calleeRunning = false
     let release!: () => void
     fakeAgents.b.sessions.attach.mockImplementationOnce(() => new Promise<void>((resolve) => { release = () => { streamAttached = true; resolve() } }))
-    const first = recheckWaiter(await sessionWaits.heldBy(waiter(A)))
+    const first = recheckWaiter(await agentWaitsHeldBy(waiter(A)))
     await new Promise((resolve) => setTimeout(resolve, 5))
-    await recheckWaiter(await sessionWaits.heldBy(waiter(A)))
+    await recheckWaiter(await agentWaitsHeldBy(waiter(A)))
     release()
     await first
     expect(fakeAgents.b.sessions.attach).toHaveBeenCalledOnce()
@@ -669,18 +685,18 @@ describe('a session waiting on the session it invoked', () => {
 
   it('records a turn start heard while another look attaches the callee', async () => {
     await waitFromBeforeRestart()
-    const [row] = await sessionWaits.heldBy(waiter(A))
+    const [row] = await agentWaitsHeldBy(waiter(A))
     await sessionWaits.update(row.id, { ...row, settled: { outcome: 'completed', at: 1 } })
     streamAttached = false
     calleeRunning = false
     let release!: () => void
     fakeAgents.b.sessions.attach.mockImplementationOnce(() => new Promise<void>((resolve) => { release = () => { streamAttached = true; resolve() } }))
-    const first = recheckWaiter(await sessionWaits.heldBy(waiter(A)))
+    const first = recheckWaiter(await agentWaitsHeldBy(waiter(A)))
     await new Promise((resolve) => setTimeout(resolve, 5))
     await afterCalleeEvent({ type: 'session_active', ...B })
     release()
     await first
-    const [after] = await sessionWaits.heldBy(waiter(A))
+    const [after] = await agentWaitsHeldBy(waiter(A))
     expect(after.settled).toBeUndefined()
     expect(after.turnAt).toBeGreaterThan(1)
   })
@@ -707,7 +723,7 @@ describe('a session waiting on the session it invoked', () => {
   })
 
   it('hears lost once its callee sat idle a minute with no settle heard, from a read of its session and from the start sweep', async () => {
-    for (const look of [async () => recheckWaiter(await sessionWaits.heldBy(waiter(A))), () => sweepWaits()]) {
+    for (const look of [async () => recheckWaiter(await agentWaitsHeldBy(waiter(A))), () => sweepWaits()]) {
       deliver.mockClear()
       await openWait()
       calleeRunning = false
@@ -716,19 +732,24 @@ describe('a session waiting on the session it invoked', () => {
 
       expect(deliver).toHaveBeenCalledOnce()
       expect(sent().content).toMatch(/^\[SYSTEM\] Agent "Helper B" \(b, session s9\) went idle without a result the app heard\./)
-      expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+      expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
     }
   })
 
   it('hears deleted when the callee or its agent is deleted, loses its waits when deleted itself, and neither end is auto-deleted meanwhile', async () => {
     await openWait()
+    // A request to a person keeps no session from cleanup.
+    await userRequestWaits.open({
+      waiter: { type: 'session', agentSlug: 'a', sessionId: 's2' },
+      request: { id: 'call-1', kind: 'secret', scope: { sessionId: 's2' }, blocking: true, autoApproved: false, payload: { secretName: 'API_KEY', detached: true } },
+    })
     expect(await sessionIdsInWaits('a')).toEqual(new Set(['s1']))
     expect(await sessionIdsInWaits('b')).toEqual(new Set(['s9']))
     stored.delete('b/s9')
     await closeWaitsOf('b', 's9')
     await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(1))
     expect(sent()).toMatchObject({ sessionId: 's1', content: '[SYSTEM] Agent "Helper B" (b, session s9) finished: deleted.' })
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
 
     // The agent is gone from the catalog: its slug names it.
     await openWait()
@@ -746,7 +767,7 @@ describe('a session waiting on the session it invoked', () => {
     await openWait()
     await closeWaitsOf('a', 's1')
     expect(deliver).toHaveBeenCalledTimes(2)
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
   })
 })
 
@@ -763,7 +784,7 @@ describe('the waiter\'s and the waited-on session\'s views', () => {
     announced()
     calleeRunning = false
     await settled(B, 'completed')
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
     announced()
   })
 })
@@ -777,13 +798,13 @@ describe('the person stopping a waiter', () => {
     await openCalleeWait({ waiter: waiter(Z), on: on(B), since: Date.now() - 1_000, cardsBefore: [] })
     await backgroundSettled()
     const [onB] = await sessionWaits.waitingOn('agent-session', 'b/s9').then((waits) => waits.filter((wait) => wait.waiter.sessionId === A.sessionId))
-    const [zOnB] = await sessionWaits.heldBy(waiter(Z))
+    const [zOnB] = await agentWaitsHeldBy(waiter(Z))
 
     expect(await stopWaitsOf(A, zOnB.id)).toBe(false)
     expect(await stopWaitsOf(A, onB.id)).toBe(true)
 
-    expect((await sessionWaits.heldBy(waiter(A))).map((wait) => wait.on)).toMatchObject([C])
-    expect(await sessionWaits.heldBy(waiter(Z))).toHaveLength(1)
+    expect((await agentWaitsHeldBy(waiter(A))).map((wait) => wait.on)).toMatchObject([C])
+    expect(await agentWaitsHeldBy(waiter(Z))).toHaveLength(1)
     expect(deliver).not.toHaveBeenCalled()
   })
 
@@ -795,7 +816,7 @@ describe('the person stopping a waiter', () => {
 
     expect(await stopWaitsOf(A)).toBe(true)
 
-    expect(await sessionWaits.heldBy(waiter(A))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
     expect(fakeAgents.b.messages.stop).not.toHaveBeenCalled()
     expect(fakeAgents.z.messages.stop).not.toHaveBeenCalled()
     calleeRunning = false
@@ -818,6 +839,6 @@ describe('the person stopping a waiter', () => {
 
     expect(deliver).toHaveBeenCalledTimes(2)
     expect(sent(1)).toMatchObject({ sessionId: 's0', content: expect.stringContaining('Agent "Ay" (a, session s1) finished: completed.'), options: { shouldQuery: true } })
-    expect(await sessionWaits.heldBy(waiter(Z))).toEqual([])
+    expect(await agentWaitsHeldBy(waiter(Z))).toEqual([])
   })
 })

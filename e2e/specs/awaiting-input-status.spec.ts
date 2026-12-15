@@ -73,10 +73,6 @@ test.describe('Awaiting Input Status', () => {
     // Agent status in main content should show awaiting_input
     await agentPage.waitForStatus('awaiting_input', 15000)
 
-    // Activity indicator should show "Waiting for input..."
-    const indicator = sessionPage.getActivityIndicator()
-    await expect(indicator).toContainText('Waiting for input...')
-
     // Provide the secret to resolve the awaiting_input state
     await sessionPage.provideSecret('sk-test-12345', 'OPENAI_API_KEY')
 

@@ -279,6 +279,11 @@ export class ContainerRuntime {
     return this.starting !== null
   }
 
+  /** Resolves once a start in flight, if any, is done, however it ended. */
+  async startSettled(): Promise<void> {
+    await this.starting?.catch(() => {})
+  }
+
   /** This agent's live sessions, as the runtime marks and recovers them. */
   sessions(): RuntimeSessions {
     return this.agent.sessions

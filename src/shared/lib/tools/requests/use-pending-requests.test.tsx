@@ -291,8 +291,9 @@ describe('usePendingRequests', () => {
     expect(ofKind(result.current.items, 'mcp_reauth_required')).toHaveLength(1)
   })
 
-  it('derives pending secret request from message history when active', () => {
+  it('derives pending secret request from message history for a request the server holds without its payload', () => {
     mockStreamState.isActive = true
+    mockUnified.data = [unified('secret', 'tc-secret', { recovered: true })]
     mockMessagesData.data = [
       createAssistantMessage({
         content: { text: '' },
@@ -314,8 +315,9 @@ describe('usePendingRequests', () => {
     expect(matches[0].secretName).toBe('DB_PASSWORD')
   })
 
-  it('derives pending secret request from ready streaming tool use when the event is missed', () => {
+  it('derives pending secret request from a ready streamed call the server holds without its payload', () => {
     mockStreamState.isActive = true
+    mockUnified.data = [unified('secret', 'stream-secret', { recovered: true })]
     mockMessagesData.data = []
     mockStreamState.streamingToolUses = [
       {
@@ -338,6 +340,24 @@ describe('usePendingRequests', () => {
       secretName: 'OPENAI_API_KEY',
       reason: 'Needed for API access',
     })
+  })
+
+  it('draws no card a person answers later from the stream or the transcript until the server holds the request', () => {
+    mockStreamState.isActive = true
+    mockMessagesData.data = [
+      createAssistantMessage({
+        content: { text: '' },
+        toolCalls: [createToolCall({ id: 'tc-q', name: 'AskUserQuestion', input: { questions: [{ question: 'Which DB?', options: [] }] }, result: undefined })],
+      }),
+    ]
+    mockStreamState.streamingToolUses = [
+      { id: 'stream-secret', name: 'mcp__user-input__request_secret', partialInput: JSON.stringify({ secretName: 'KEY' }), ready: true },
+      { id: 'stream-script', name: 'mcp__user-input__request_script_run', partialInput: JSON.stringify({ script: 'ls', scriptType: 'shell' }), ready: true },
+    ]
+
+    const { result } = renderHook(() => usePendingRequests(defaultArgs))
+
+    expect(result.current.count).toBe(0)
   })
 
   it('ignores non-ready streaming request tool use until input is parseable', () => {
@@ -401,8 +421,9 @@ describe('usePendingRequests', () => {
     expect(matches).toHaveLength(1)
   })
 
-  it('derives connected_account pending request from message history when active', () => {
+  it('derives connected_account pending request from message history for a request the server holds without its payload', () => {
     mockStreamState.isActive = true
+    mockUnified.data = [unified('connected_account', 'tc-ca', { recovered: true })]
     mockMessagesData.data = [
       createAssistantMessage({
         content: { text: '' },
@@ -424,8 +445,9 @@ describe('usePendingRequests', () => {
     expect(matches[0].toolkit).toBe('github')
   })
 
-  it('derives question pending request from message history when active', () => {
+  it('derives question pending request from message history for a request the server holds without its payload', () => {
     mockStreamState.isActive = true
+    mockUnified.data = [unified('question', 'tc-q', { recovered: true })]
     mockMessagesData.data = [
       createAssistantMessage({
         content: { text: '' },
@@ -450,8 +472,9 @@ describe('usePendingRequests', () => {
     expect(matches).toHaveLength(1)
   })
 
-  it('derives question pending request from stringified history input without unsafe casts', () => {
+  it('derives question pending request from stringified history input, for a request the server holds, without unsafe casts', () => {
     mockStreamState.isActive = true
+    mockUnified.data = [unified('question', 'tc-q-string', { recovered: true })]
     mockMessagesData.data = [
       createAssistantMessage({
         content: { text: '' },
@@ -479,8 +502,9 @@ describe('usePendingRequests', () => {
     ])
   })
 
-  it('derives file pending request from message history when active', () => {
+  it('derives file pending request from message history for a request the server holds without its payload', () => {
     mockStreamState.isActive = true
+    mockUnified.data = [unified('file', 'tc-file', { recovered: true })]
     mockMessagesData.data = [
       createAssistantMessage({
         content: { text: '' },
@@ -502,8 +526,9 @@ describe('usePendingRequests', () => {
     expect(matches[0].description).toBe('Upload config')
   })
 
-  it('derives remote MCP pending request from message history when active', () => {
+  it('derives remote MCP pending request from message history for a request the server holds without its payload', () => {
     mockStreamState.isActive = true
+    mockUnified.data = [unified('remote_mcp', 'tc-mcp', { recovered: true })]
     mockMessagesData.data = [
       createAssistantMessage({
         content: { text: '' },
@@ -972,8 +997,9 @@ describe('usePendingRequests', () => {
 
     // Session becomes active again — the message-based source would now
     // resurface the unanswered tool call, but only if dismissed was cleared
-    // on the active → idle transition.
+    // on the active → idle transition. The server holds it again, as after a restart.
     mockStreamState.isActive = true
+    mockUnified.data = [unified('secret', 'tu-dismiss', { recovered: true })]
     rerender()
     expect(result.current.count).toBe(1)
   })

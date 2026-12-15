@@ -23,6 +23,7 @@ import { platformService } from './services/platform-service'
 import { getActiveProvider, stopAllProviders, stopBrowserForTeardown } from '../../main/host-browser'
 import { startBrowserProfileCleanup, stopBrowserProfileCleanup } from '../../main/host-browser/profile-maintenance'
 import { listAgents } from './services/agent-service'
+import { loadUserRequests } from './services/user-requests'
 import { isAuthMode } from './auth/mode'
 import { clearPendingApprovalBans } from './auth/clear-pending-approval-bans'
 import { validateAuthModeStartup } from './auth/startup-validation'
@@ -324,6 +325,8 @@ async function initializeServicesInner() {
 
   discoveredAgents = agents
   await serviceHost().start('eager')
+  // Before chats and schedules start: an answer they bring finds its request. An agent run in its own object loads its own (cf/boot.ts).
+  if (serviceHost().isRegistered('container-host')) await loadUserRequests()
 
   // Reclaim host-browser profile storage (orphaned/legacy dirs, regenerable
   // Chrome caches). Scheduled a few minutes out so it doesn't pile onto the
