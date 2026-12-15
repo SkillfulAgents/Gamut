@@ -53,21 +53,23 @@ export function parseCitations(text: string): { cleanText: string; citations?: C
   const unchanged = { cleanText: text }
   if (start < 0) return unchanged
   const cleanText = text.slice(0, start)
-  // The header, tokens and JSON are the v1 wire format. The guidance line
-  // and lookup prose can change without invalidating stored transcripts.
-  const [, ...lines] = text.slice(start + header.length).trimEnd().split('\n')
-  if (!lines.length) return unchanged
+  // Only hide prose the v1 writer emitted. Keep this grammar when adding a
+  // future version so saved messages never depend on the latest prompt.
+  const [intro, ...lines] = text.slice(start + header.length).trimEnd().split('\n')
+  if (intro !== guidance || !lines.length) return unchanged
   const citations = new Map<string, Citation>()
   let cursor = 0
   for (const line of lines) {
     const token = line.split(' ', 1)[0]
     if (!/^〔quote-[1-9]\d*〕$/.test(token) || citations.has(token)) return unchanged
-    const at = cleanText.indexOf(token, cursor)
-    const json = line.indexOf('{')
-    if (at < 0 || json < 0) return unchanged
+    const at = cleanText.indexOf(token)
+    if (at < cursor || at !== cleanText.lastIndexOf(token)) return unchanged
+    const entry = line.slice(token.length + 1)
+    const hint = [ownHistory, otherHistory, ''].find(prefix => entry.startsWith(prefix + '{'))
+    if (hint === undefined) return unchanged
     cursor = at + token.length
     try {
-      citations.set(token, citationSchema.parse(JSON.parse(line.slice(json))))
+      citations.set(token, citationSchema.parse(JSON.parse(entry.slice(hint.length))))
     } catch {
       // Leave unknown versions, pasted examples and incomplete transcripts readable.
       return unchanged
