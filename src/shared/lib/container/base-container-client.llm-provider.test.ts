@@ -103,9 +103,9 @@ it('sends the default runtime for prewarming even when the session picks a diffe
   })
   expect(requests[0]).toMatchObject({
     llmProviderId: second,
-    llmRuntime: { llmProviderId: second, model: 'model-b', env: { ANTHROPIC_AUTH_TOKEN: 'second-key' } },
+    llmRuntime: { llmProviderId: second, model: 'model-b', hostProxy: true, env: { ANTHROPIC_AUTH_TOKEN: '' } },
     prewarmDefaults: { llmProviderId: first, model: 'model-a', effort: 'low',
-      llmRuntime: { llmProviderId: first, model: 'model-a', env: { ANTHROPIC_AUTH_TOKEN: 'first-key' } } },
+      llmRuntime: { llmProviderId: first, model: 'model-a', hostProxy: true, env: { ANTHROPIC_AUTH_TOKEN: '' } } },
   })
 })
 
@@ -117,9 +117,9 @@ it("builds the runtime once when the session runs on the agent's default: the pr
   expect(state.runtimesBuilt).toEqual([first])
   expect(requests[0]).toMatchObject({
     llmProviderId: first,
-    llmRuntime: { llmProviderId: first, model: 'model-a', env: { ANTHROPIC_AUTH_TOKEN: 'first-key' } },
+    llmRuntime: { llmProviderId: first, model: 'model-a', hostProxy: true, env: { ANTHROPIC_AUTH_TOKEN: '' } },
     prewarmDefaults: { llmProviderId: first, model: 'model-a', effort: 'low',
-      llmRuntime: { llmProviderId: first, model: 'model-a', env: { ANTHROPIC_AUTH_TOKEN: 'first-key' } } },
+      llmRuntime: { llmProviderId: first, model: 'model-a', hostProxy: true, env: { ANTHROPIC_AUTH_TOKEN: '' } } },
   })
 
   // Another model on the same connection is not the default session: its prewarm is built on its own.

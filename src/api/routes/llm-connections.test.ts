@@ -274,7 +274,7 @@ describe('connection environment permissions', () => {
     expect((await (await request('', 'GET', undefined, 'alice')).json()).connections).toHaveLength(1)
   })
 
-  it('preserves member provider, AWS credentials and CLI tuning overrides through runtime resolution', async () => {
+  it('keeps provider and AWS credentials on the host and passes CLI tuning to the container', async () => {
     const input = draft('alice')
     const runtimeEnv = {
       ANTHROPIC_BASE_URL: 'https://personal-proxy.example',
@@ -299,7 +299,12 @@ describe('connection environment permissions', () => {
     const selection = await resolveConnectionSelection({ llmProviderId: id, model: 'model' })
     const runtime = await connectionRuntime(selection!, 'restricted-agent')
     expect(connectionConfigSchema.parse(JSON.parse(selection!.connection.config)).runtimeEnv).not.toHaveProperty('ANTHROPIC_DEFAULT_HAIKU_MODEL')
-    expect(runtime.env).toMatchObject({ ...runtimeEnv, ANTHROPIC_AUTH_TOKEN: 'updated-bearer', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'model' })
+    expect(runtime.env).toMatchObject({
+      ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_CUSTOM_HEADERS: '', ANTHROPIC_DEFAULT_HAIKU_MODEL: 'model',
+      AWS_REGION: 'eu-west-1', CLAUDE_CODE_MAX_CONTEXT_TOKENS: '64000', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8000', ENABLE_TOOL_SEARCH: 'false',
+    })
+    for (const key of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN']) expect(runtime.env).not.toHaveProperty(key)
+    expect(JSON.stringify(runtime)).not.toContain('updated-bearer')
     const listed = await (await request('', 'GET', undefined, 'alice')).json()
     expect(JSON.stringify(listed)).not.toContain('updated-bearer')
     expect(JSON.stringify(listed)).not.toContain('personal-secret')
@@ -361,10 +366,12 @@ it('stores subscription tokens privately, preserves/replaces them, and enforces 
   }
   expect((await request(`/${id}`, 'PUT', { ...subscription, config: { runtimeEnv: { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4096' } } })).status).toBe(200)
   const first = await connectionRuntime((await resolveConnectionSelection({ llmProviderId: id, model: 'sonnet' }))!, 'agent')
-  expect(first.env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-test-subscription', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_BASE_URL: '', CLAUDE_CODE_USE_BEDROCK: '', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4096' })
+  expect(first.env).toMatchObject({ CLAUDE_CODE_OAUTH_TOKEN: '', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_BASE_URL: '', CLAUDE_CODE_USE_BEDROCK: '', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '4096' })
   expect((await request(`/${id}`, 'PUT', { ...subscription, config: { apiKeys: { claudeSubscriptionToken: 'sk-ant-oat01-replacement' } } })).status).toBe(200)
   const next = await connectionRuntime((await resolveConnectionSelection({ llmProviderId: id, model: 'sonnet' }))!, 'agent')
-  expect(next.env.CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-replacement')
+  expect(next.env.CLAUDE_CODE_OAUTH_TOKEN).toBe('')
+  expect(JSON.stringify(next)).not.toContain('sk-ant-oat01-replacement')
+  expect(await (await resolveConnectionSelection({ llmProviderId: id, model: 'sonnet' }))!.provider.getEffectiveApiKey()).toBe('sk-ant-oat01-replacement')
   expect(next.generation).toBeGreaterThan(first.generation)
   const apiRuntime = await connectionRuntime((await resolveConnectionSelection({ llmProviderId: api, model: 'model' }))!, 'agent')
   expect(apiRuntime.env.CLAUDE_CODE_OAUTH_TOKEN).toBe('')
@@ -553,7 +560,7 @@ it('lets a Codex member choose a background model while keeping subscription rou
   expect(await connectionRuntime(selected!, 'agent')).toMatchObject({
     model: 'gpt-6.2-astra',
     env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gpt-5.6-luna' },
-    proxy: { adapter: 'codex', credential: { accountId: 'account' } },
+    hostProxy: true, accountId: 'account',
   })
   const reset = await request(`/${id}`, 'PUT', {
     ...connection, config: { runtimeEnv: { ANTHROPIC_DEFAULT_HAIKU_MODEL: null } },
@@ -563,7 +570,7 @@ it('lets a Codex member choose a background model while keeping subscription rou
   expect(await connectionRuntime(automatic!, 'agent')).toMatchObject({
     model: 'gpt-6.2-astra',
     env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gpt-6-luna' },
-    proxy: { adapter: 'codex', credential: { accountId: 'account' } },
+    hostProxy: true, accountId: 'account',
   })
 })
 

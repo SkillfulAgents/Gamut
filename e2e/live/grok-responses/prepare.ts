@@ -16,13 +16,13 @@ async function main() {
     const row = await getConnection(values.connection)
     if (!row || row.provider !== 'grok-subscription') throw new Error('Choose a Grok Subscription connection')
     const provider = providerForConnection(row)
-    const proxy = await provider.getContainerProxyConfig()
+    const proxy = await provider.getProxyConfig()
     if (!proxy || proxy.format !== 'responses') throw new Error('Expected a Responses proxy')
     const model = values.model
     const runtime = connectionRuntimeSchema.parse({
       llmProviderId: row.id, generation: proxy.credential.generation, provider: row.provider,
       model, browserModel: model, dashboardBuilderModel: model, modelPromptHints: [], subagentModels: [],
-      modelContextWindows: { [model]: 500000 }, env: { ENABLE_TOOL_SEARCH: 'true' }, proxy,
+      modelContextWindows: { [model]: 500000 }, env: { ENABLE_TOOL_SEARCH: 'true' }, hostProxy: true,
     })
     await fs.mkdir(path.dirname(values.out), { recursive: true, mode: 0o700 })
     await fs.writeFile(values.out, JSON.stringify(runtime), { mode: 0o600, flag: 'wx' })

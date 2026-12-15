@@ -13,9 +13,9 @@ vi.mock('@shared/lib/config/settings', () => ({
   getSettings: () => getSettings(),
 }))
 const getContainerEnvVars = vi.fn((): Record<string, string> => ({ ANTHROPIC_API_KEY: 'provider-key' }))
-const platformToken = vi.fn(async (_agentId: string): Promise<string | undefined> => undefined)
+const platformToken = vi.fn(async (_agentId: string, _settings: AppSettings): Promise<string | undefined> => undefined)
 vi.mock('../platform-attribution/container-token', () => ({
-  getPlatformContainerToken: (agentId: string) => platformToken(agentId),
+  getPlatformContainerToken: (agentId: string, settings: AppSettings) => platformToken(agentId, settings),
 }))
 vi.mock('../platform-auth/config', () => ({
   getPlatformProxyBaseUrl: () => 'http://localhost:8080',
@@ -75,7 +75,7 @@ describe('buildAgentEnv', () => {
     expect(env).not.toMatchObject(llmEnv)
     expect(env.PLATFORM_BASE_URL).toBe('http://host/api/llm-runtime/platform')
     expect(env.PLATFORM_AUTH_TOKEN).toBe('agent-token')
-    expect(platformToken).toHaveBeenCalledWith('my-agent')
+    expect(platformToken).toHaveBeenCalledWith('my-agent', expect.anything())
   })
 
   it('omits Platform service credentials when disconnected, including old custom overrides', async () => {
@@ -109,12 +109,10 @@ describe('buildAgentEnv', () => {
     expect(env.ENABLE_TOOL_SEARCH).toBe('false')
   })
 
-  it('passes the agent identity to the provider so it can attribute LLM usage', async () => {
-    await new TestContainerClient({ agentId: 'my-agent', envVars: {} }).testBuildAgentEnv()
-    expect(getContainerEnvVars).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'my-agent' }),
-      expect.anything(),
-    )
+  it('keeps agent identity without loading provider credentials into the container', async () => {
+    const env = await new TestContainerClient({ agentId: 'my-agent', envVars: {} }).testBuildAgentEnv()
+    expect(env.SUPERAGENT_AGENT_ID).toBe('my-agent')
+    expect(getContainerEnvVars).not.toHaveBeenCalled()
   })
 
   it('builds from the settings the start read, reading none of its own', async () => {
@@ -123,7 +121,7 @@ describe('buildAgentEnv', () => {
     const env = await new TestContainerClient({ agentId: 'a', envVars: {} }).testBuildAgentEnv(undefined, startSettings)
     expect(getSettings).not.toHaveBeenCalled()
     expect(env.ENABLE_TOOL_SEARCH).toBe('false')
-    expect(getContainerEnvVars).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), startSettings)
+    expect(platformToken).toHaveBeenCalledWith('a', startSettings)
   })
 })
 
