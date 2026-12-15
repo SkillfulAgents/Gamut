@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import type { SessionMetadata } from '@shared/lib/types/agent'
+import { perTestDatabase } from '@shared/lib/db/testing/per-test-database'
+
+const database = perTestDatabase()
+vi.mock('@shared/lib/db', () => ({ get db() { return database.db } }))
 
 vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
   (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-1', 'agent-busy'))

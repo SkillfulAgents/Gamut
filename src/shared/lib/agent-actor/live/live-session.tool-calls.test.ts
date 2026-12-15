@@ -811,7 +811,7 @@ describe('awaiting input status tracking', () => {
       })
     }
 
-    it('clears awaiting state and settles the request when the sidechain tool_result arrives', () => {
+    it('clears awaiting state and settles the request when the sidechain tool_result arrives', async () => {
       const globalEvents = collectGlobalEvents()
 
       sendSidechainBrowserInputRequest('agent-tool-3', 'sub-tool-3')
@@ -840,6 +840,8 @@ describe('awaiting input status tracking', () => {
       const results = sseEvents.filter(e => e.type === 'tool_result')
       expect(results).toHaveLength(1)
       expect(results[0].toolUseId).toBe('sub-tool-3')
+      // The falling edge publishes after the session's rows are read
+      await new Promise((resolve) => setTimeout(resolve, 0))
       expect(globalEvents().filter(e => e.type === 'session_input_provided')).toHaveLength(1)
     })
 
@@ -1017,6 +1019,7 @@ describe('awaiting input status tracking', () => {
       },
     })
 
+    await new Promise((resolve) => setTimeout(resolve, 0))
     const providedEvents = globalEvents().filter(e => e.type === 'session_input_provided')
     expect(providedEvents).toHaveLength(1)
     expect(providedEvents[0].sessionId).toBe(SESSION_ID)
