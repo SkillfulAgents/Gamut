@@ -144,25 +144,21 @@ export async function connectionRuntime(resolved: ResolvedConnection, agentId: s
   const helperModel = (name: string | null) =>
     resolveSelection(name ? { llmProviderId: connection.id, model: name } : null, modelChoices)?.wireModel ?? wireModel
   const env = Object.fromEntries(LLM_ENV_KEYS.map((key) => [key, '']))
-  for (const [key, value] of Object.entries(await provider.getContainerEnvVars({ id: agentId }, settings))) {
-    if (value !== undefined) env[key] = value
-  }
   const runtimeEnv = parseConnectionJson(connectionConfigSchema, connection.config).runtimeEnv
-  Object.assign(env, runtimeEnv)
+  for (const [key, value] of Object.entries(runtimeEnv)) {
+    if (!LLM_ENV_KEYS.includes(key as typeof LLM_ENV_KEYS[number]) && !/^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$/.test(key)) env[key] = value
+  }
   // SDK background calls, including WebFetch extraction, use the chat connection's endpoint.
   if (!env.ANTHROPIC_DEFAULT_HAIKU_MODEL && !env.ANTHROPIC_SMALL_FAST_MODEL) {
     env.ANTHROPIC_DEFAULT_HAIKU_MODEL = helperModel(provider.getDefaultModel('summarizer'))
   }
   env.ENABLE_TOOL_SEARCH =
     settings.enableToolSearch === false ? 'false' : (runtimeEnv.ENABLE_TOOL_SEARCH ?? await provider.toolSearchEnv(wireModel))
-  const configuredProxy = await provider.getContainerProxyConfig()
-  // Static keys rotate with the connection row. Refreshable credentials carry
-  // their own generation, which may be newer than this connection snapshot.
-  const proxy = configuredProxy && configuredProxy.credential.expiresAt === undefined
-    ? { ...configuredProxy, credential: { ...configuredProxy.credential, generation: connection.generation } }
-    : configuredProxy
+  // Resolve expiring accounts before dispatch, but never serialize their credentials.
+  const proxy = await provider.getProxyConfig()
   return {
-    ...(proxy ? { proxy } : {}),
+    accountId: proxy?.credential.accountId,
+    hostProxy: true as const,
     llmProviderId: connection.id,
     generation: connection.generation,
     provider: provider.id,

@@ -37,3 +37,30 @@ describe('BedrockLlmProvider — API version', () => {
     expect(headers[0].get('Authorization')).toMatch('bedrockApiKey' in apiKeys ? /^Bearer bedrock-key$/ : /^AWS4-HMAC-SHA256 /)
   })
 })
+
+it('preserves agent beta features for Bedrock invocation and native token counting', async () => {
+  const requests: Request[] = []
+  const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    requests.push(new Request(url, init))
+    return Response.json({ inputTokens: 42 })
+  })
+  try {
+    const apiKeys = { bedrockApiKey: 'test', bedrockRegion: 'us-east-1' }
+    const provider = new BedrockLlmProvider({ apiKeys, env: {} })
+    const input = {
+      request: new Request('http://host/v1/messages', { headers: { 'anthropic-beta': 'first, second' } }),
+      body: { model: 'us.anthropic.claude-haiku-4-5-20251001-v1:0', messages: [{ role: 'user', content: 'Hello' }] },
+      agent: { id: 'alpha' }, settings: {}, connectionId: 'bedrock',
+    }
+    await provider.sendAgentMessages({ ...input, countTokens: false, body: { ...input.body, max_tokens: 32 } })
+    expect(await requests[0].json()).toMatchObject({ anthropic_beta: ['first', 'second'] })
+    const count = await provider.sendAgentMessages({ ...input, countTokens: true })
+    expect(await count.json()).toEqual({ input_tokens: 42 })
+    expect(new URL(requests[1].url).pathname).toBe(`/model/${encodeURIComponent(input.body.model)}/count-tokens`)
+    const wire = await requests[1].json()
+    expect(Object.keys(wire)).toEqual(['input'])
+    expect(JSON.parse(Buffer.from(wire.input.invokeModel.body, 'base64').toString())).toMatchObject({
+      anthropic_beta: ['first', 'second'], anthropic_version: 'bedrock-2023-05-31', messages: input.body.messages,
+    })
+  } finally { upstream.mockRestore() }
+})

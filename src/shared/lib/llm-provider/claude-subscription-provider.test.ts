@@ -14,7 +14,7 @@ describe('Claude Subscription', () => {
       apiKeys: { claudeSubscriptionToken: 'subscription-token' },
       env: { ANTHROPIC_API_KEY: 'stale-key' },
     })
-    expect(await provider.getContainerEnvVars()).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: 'subscription-token' })
+    expect(await provider.getContainerEnvVars()).toEqual({ ANTHROPIC_AUTH_TOKEN: 'subscription-token' })
     expect(await provider.getApiKeyStatus()).toEqual({ isConfigured: true, source: 'settings' })
     expect((await new ClaudeSubscriptionLlmProvider().getApiKeyStatus()).isConfigured).toBe(false)
     expect(await createLlmProvider('claude-subscription', { apiKeys: {}, env: {} }).getEffectiveApiKey()).toBeUndefined()

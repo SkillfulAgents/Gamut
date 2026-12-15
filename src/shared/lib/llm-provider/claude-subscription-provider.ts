@@ -1,5 +1,5 @@
 import type Anthropic from '@anthropic-ai/sdk'
-import { BaseLlmProvider } from './base-llm-provider'
+import { BaseLlmProvider, type AgentRequest } from './base-llm-provider'
 import { CLAUDE_BARE_CATALOG, CLAUDE_DEFAULT_MODEL_OPTIONS } from './builtin-catalogs'
 import { ANTHROPIC_CATALOG_DEFAULT_MODELS } from './model-catalog-defaults'
 import { extractErrorMessage, inferErrorStatus, type ProviderErrorPresentation } from './error-presentation'
@@ -35,8 +35,18 @@ export class ClaudeSubscriptionLlmProvider extends BaseLlmProvider {
 
   getBuiltinCatalog() { return CLAUDE_BARE_CATALOG }
 
+  protected override async sendNative(input: AgentRequest) {
+    const token = this.effectiveApiKeyFrom()
+    if (!token) return new Response(null, { status: 401 })
+    const headers = new Headers(input.request.headers)
+    const beta = new Set(headers.get('anthropic-beta')?.split(',').filter(Boolean))
+    beta.add('oauth-2025-04-20')
+    headers.set('anthropic-beta', [...beta].join(','))
+    return super.sendNative({ ...input, request: new Request(input.request.url, { headers, signal: input.request.signal }) })
+  }
+
   async getContainerEnvVars(): Promise<Record<string, string | undefined>> {
-    return { CLAUDE_CODE_OAUTH_TOKEN: await this.getEffectiveApiKey() }
+    return { ANTHROPIC_AUTH_TOKEN: await this.getEffectiveApiKey() }
   }
 
   async validateKey(): Promise<{ valid: boolean; error?: string }> {

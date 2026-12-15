@@ -367,7 +367,7 @@ it('uses session connection overrides and falls back to its main model when remo
     dashboardBuilderModel: 'model-a',
   })
   expect(runtime.env).toMatchObject({
-    ANTHROPIC_AUTH_TOKEN: 'key-First',
+    ANTHROPIC_AUTH_TOKEN: '',
     CLAUDE_CODE_USE_BEDROCK: '',
   })
 })
@@ -446,14 +446,14 @@ it('preserves legacy environment overrides only on the migrated account and hono
   await runDataMigrations(handle.db, [importLlmConnections])
   const migrated = await connectionRuntime(await resolveExecutionSelection(), 'agent')
   expect(migrated.env).toMatchObject({
-    ANTHROPIC_AUTH_TOKEN: 'legacy-custom',
-    ANTHROPIC_BASE_URL: 'https://legacy.example',
+    ANTHROPIC_AUTH_TOKEN: '',
+    ANTHROPIC_BASE_URL: '',
   })
   const other = await add()
   expect(
     (await connectionRuntime(await resolveExecutionSelection({ llmProviderId: other, model: 'a' }), 'agent'))
       .env.ANTHROPIC_AUTH_TOKEN
-  ).toBe('key-First')
+  ).toBe('')
   state.settings.apiKeys.anthropicApiKey = ''
   await syncProviderSettings({ providers: ['anthropic'], apiKeys: state.settings.apiKeys })
   expect(
@@ -477,8 +477,8 @@ it('editing a migrated key replaces the custom bearer without losing its endpoin
   )
   const runtime = await connectionRuntime(await resolveExecutionSelection(), 'agent')
   expect(runtime.env.ANTHROPIC_AUTH_TOKEN).toBe('')
-  expect(runtime.env.ANTHROPIC_API_KEY).toBe('new-key')
-  expect(runtime.env.ANTHROPIC_BASE_URL).toBe('https://legacy.example')
+  expect(runtime.env.ANTHROPIC_API_KEY).toBe('')
+  expect(runtime.env.ANTHROPIC_BASE_URL).toBe('')
   const client = await providerForConnection((await getConnection('legacy-anthropic'))!).createClient()
   expect(client.authToken).toBeNull()
   expect(client.apiKey).toBe('new-key')
@@ -708,13 +708,13 @@ describe('review regressions', () => {
     await importLlmConnections.run(handle.db)
     const migrated = (await getConnection('legacy-anthropic'))!
     expect((await providerForConnection(migrated).createClient()).baseURL).toBe('https://env-proxy.example')
-    expect((await connectionRuntime(await resolveSelectionHierarchy(), 'agent')).env.ANTHROPIC_BASE_URL).toBe('https://env-proxy.example')
+    expect((await connectionRuntime(await resolveSelectionHierarchy(), 'agent')).env.ANTHROPIC_BASE_URL).toBe('')
     const other = await saveConnection({ name: 'Direct', provider: 'anthropic', config: { apiKeys: { anthropicApiKey: 'other-key' } } }, admin)
     expect((await providerForConnection((await getConnection(other))!).createClient()).baseURL).toBe('https://api.anthropic.com')
     await saveConnection({ name: migrated.name, provider: 'anthropic', config: { runtimeEnv: { ANTHROPIC_BASE_URL: 'https://edited-proxy.example' } } }, admin, migrated.id)
     const edited = (await getConnection('legacy-anthropic'))!
     expect((await providerForConnection(edited).createClient()).baseURL).toBe('https://edited-proxy.example')
-    expect((await connectionRuntime(await resolveSelectionHierarchy(), 'agent')).env.ANTHROPIC_BASE_URL).toBe('https://edited-proxy.example')
+    expect((await connectionRuntime(await resolveSelectionHierarchy(), 'agent')).env.ANTHROPIC_BASE_URL).toBe('')
     expect(edited.generation).toBe(migrated.generation + 1)
     await saveConnection({ name: migrated.name, provider: 'anthropic', config: { runtimeEnv: { ANTHROPIC_BASE_URL: null } } }, admin, migrated.id)
     expect((await providerForConnection((await getConnection('legacy-anthropic'))!).createClient()).baseURL).toBe('https://api.anthropic.com')
@@ -749,8 +749,8 @@ it('keeps custom env isolated per connection, preserves omitted values and remov
     apiKeys: { anthropicApiKey: 'key-b' }, runtimeEnv: { ANTHROPIC_BASE_URL: 'https://b.example' },
   } }, admin)
   const runtimeFor = async (id: string) => connectionRuntime(await resolveExecutionSelection({ llmProviderId: id, model: 'sonnet' }), 'agent')
-  expect((await runtimeFor(first)).env).toMatchObject({ ANTHROPIC_AUTH_TOKEN: 'bearer-a', EXTRA_SECRET: 'secret-a' })
-  expect((await runtimeFor(second)).env).toMatchObject({ ANTHROPIC_BASE_URL: 'https://b.example', ANTHROPIC_AUTH_TOKEN: '' })
+  expect((await runtimeFor(first)).env).toMatchObject({ ANTHROPIC_AUTH_TOKEN: '', EXTRA_SECRET: 'secret-a' })
+  expect((await runtimeFor(second)).env).toMatchObject({ ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: '' })
   expect((await runtimeFor(second)).env).not.toHaveProperty('EXTRA_SECRET')
   expect((await providerForConnection((await getConnection(first))!).createClient()).authToken).toBe('bearer-a')
   const publicRows = await listConnections(admin)
@@ -761,7 +761,7 @@ it('keeps custom env isolated per connection, preserves omitted values and remov
   expect((await runtimeFor(first)).env.EXTRA_SECRET).toBe('secret-a')
   await saveConnection({ name: 'First renamed', provider: 'anthropic', config: { runtimeEnv: { EXTRA_SECRET: null, ANTHROPIC_AUTH_TOKEN: 'new-bearer' } } }, admin, first)
   expect((await runtimeFor(first)).env).not.toHaveProperty('EXTRA_SECRET')
-  expect((await runtimeFor(first)).env.ANTHROPIC_AUTH_TOKEN).toBe('new-bearer')
+  expect((await runtimeFor(first)).env.ANTHROPIC_AUTH_TOKEN).toBe('')
 })
 
 it('preserves connection-specific env on legacy settings key edits and clears host bearer bindings', async () => {
@@ -1057,14 +1057,14 @@ describe('a model the provider says cannot run counts as unset (SUP-1124)', () =
       await setGlobalSelection('summarizer', global)
       expect(await connectionRuntime(chat, 'agent')).toMatchObject({
         llmProviderId: id, model: chat.wireModel,
-        env: { ANTHROPIC_API_KEY: 'claude-key', ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku.wireModel },
+        env: { ANTHROPIC_API_KEY: '', ANTHROPIC_DEFAULT_HAIKU_MODEL: haiku.wireModel },
       })
     }
 
     locked.add(haiku.wireModel)
     expect(await connectionRuntime(chat, 'agent')).toMatchObject({
       llmProviderId: id, model: chat.wireModel,
-      env: { ANTHROPIC_API_KEY: 'claude-key', ANTHROPIC_DEFAULT_HAIKU_MODEL: chat.wireModel },
+      env: { ANTHROPIC_API_KEY: '', ANTHROPIC_DEFAULT_HAIKU_MODEL: chat.wireModel },
     })
   })
 

@@ -1,22 +1,22 @@
 import { describe, expect, it, vi } from 'vitest'
-import { CODEX_BASE_URL, CodexSubscriptionLlmProvider } from './codex-subscription-provider'
+import { CodexSubscriptionLlmProvider } from './codex-subscription-provider'
 
 describe('Codex subscription provider', () => {
   it('sends only the selected account access credential to the agent proxy', async () => {
     const credential = { accessToken: 'access', refreshToken: 'private-refresh', accountId: 'account', expiresAt: Date.now() + 100000, generation: 8 }
     const provider = new CodexSubscriptionLlmProvider({ apiKeys: {}, env: {}, oauth: credential, resolveCredential: vi.fn().mockResolvedValue(credential) })
-    const runtime = await provider.getContainerProxyConfig()
+    const runtime = await provider.getProxyConfig()
     expect(runtime).toMatchObject({ adapter: 'codex', format: 'responses', credential: { accessToken: 'access', accountId: 'account', generation: 8 } })
     expect(JSON.stringify(runtime)).not.toContain('private-refresh')
     expect(await provider.getContainerEnvVars()).toEqual({})
     expect((await new CodexSubscriptionLlmProvider().getApiKeyStatus()).isConfigured).toBe(false)
   })
-  it('tells the agent to call the real image endpoints with the session credential', async () => {
+  it('tells the agent to use the session media endpoint', async () => {
     const prompt = new CodexSubscriptionLlmProvider().mediaPrompt
-    expect(prompt).toContain('"/llm-runtime/resolve"')
-    expect(prompt).toContain(`${CODEX_BASE_URL}/images/generations`)
-    expect(prompt).toContain(`${CODEX_BASE_URL}/images/edits`)
-    expect(prompt).toContain('originator: codex_cli_rs')
+    expect(prompt).toContain('"/llm-runtime/s/"')
+    expect(prompt).toContain('/images/generations')
+    expect(prompt).toContain('/images/edits')
+    expect(prompt).toContain('process.env.PROXY_TOKEN')
   })
   it('uses code-driven subscription models and directs helpers to a separate API provider', async () => {
     const provider = new CodexSubscriptionLlmProvider()

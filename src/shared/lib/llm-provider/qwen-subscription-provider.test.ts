@@ -14,7 +14,7 @@ it('sends the plan key to the Token Plan Anthropic endpoint', async () => {
     ANTHROPIC_BASE_URL: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic',
     ANTHROPIC_AUTH_TOKEN: 'sk-sp-plan-key',
   })
-  expect(await provider.getContainerProxyConfig()).toBeUndefined()
+  expect(await provider.getProxyConfig()).toBeUndefined()
   expect(await provider.getApiKeyStatus()).toEqual({ isConfigured: true, source: 'settings' })
 })
 

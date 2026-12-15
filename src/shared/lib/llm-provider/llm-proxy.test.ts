@@ -1,8 +1,8 @@
-import { CredentialRefreshError } from './credential-refresh-error'
+import { CredentialRefreshError } from '../../../../agent-container/src/credential-refresh-error'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import Anthropic from '@anthropic-ai/sdk'
-import { llmProxyBinding, startLlmProxy, type LlmProxyHandle } from './llm-proxy'
+import { startLlmProxy, type LlmProxyHandle } from './test-message-server'
 import { expandDeferredTools } from './llm-proxy-tools'
 import type { LlmProxyConfig } from './llm-proxy-schema'
 
@@ -39,7 +39,7 @@ function client(handle: LlmProxyHandle) {
 }
 const prompt = { model: 'test', max_tokens: 512, messages: [{ role: 'user' as const, content: 'Hi' }] }
 
-describe('embedded provider proxy', () => {
+describe('host provider proxy', () => {
   it.each(['chat-completions', 'responses'] as const)('translates %s JSON and preserves tool names and usage', async format => {
     const name = 'mcp__' + 'very_long_tool_name_'.repeat(5)
     const base = await upstream((body, req, res) => {
@@ -140,38 +140,7 @@ describe('embedded provider proxy', () => {
     ] })
   })
 
-  it('swaps credentials without replacing the listener and ignores stale snapshots', async () => {
-    const seen: unknown[] = []
-    const base = await upstream((_body, req, res) => { seen.push(req.headers.authorization); json(res, reply) })
-    const handle = await proxy(base)
-    const url = handle.env.ANTHROPIC_BASE_URL
-    handle.updateCredential({ accessToken: 'rotated', generation: 2 })
-    handle.updateCredential({ accessToken: 'stale', generation: 1 })
-    await client(handle).messages.create(prompt)
-    expect(handle.env.ANTHROPIC_BASE_URL).toBe(url)
-    expect(seen).toEqual(['Bearer rotated'])
-  })
-
-  it('does not let an in-flight refresh overwrite a newer runtime credential', async () => {
-    let release!: (value: { accessToken: string; generation: number }) => void
-    let began!: () => void
-    const started = new Promise<void>(resolve => { began = resolve })
-    const seen: unknown[] = []
-    const base = await upstream((_body, req, res) => { seen.push(req.headers.authorization); json(res, reply) })
-    const handle = await proxy(base, 'messages', {
-      config: { baseUrl: base, format: 'messages', headers: {}, credential: { accessToken: 'old', generation: 1, expiresAt: 0 } },
-      refreshCredential: () => { began(); return new Promise(resolve => { release = resolve }) },
-    })
-    const result = client(handle).messages.create(prompt)
-    const pending = result.then(value => value)
-    await started
-    handle.updateCredential({ accessToken: 'reconnected', generation: 3 })
-    release({ accessToken: 'outdated-refresh', generation: 2 })
-    await pending
-    expect(seen).toEqual(['Bearer reconnected'])
-  })
-
-  it('does not retry a revoked refresh token and recovers after reconnect', async () => {
+  it('does not retry a revoked refresh token ', async () => {
     let exchanges = 0
     const base = await upstream((_body, req, res) => {
       if (req.headers.authorization === 'Bearer reconnected') json(res, reply)
@@ -181,8 +150,6 @@ describe('embedded provider proxy', () => {
     const retrying = new Anthropic({ baseURL: handle.env.ANTHROPIC_BASE_URL, apiKey: handle.env.ANTHROPIC_API_KEY, maxRetries: 2 })
     for (let i = 0; i < 3; i++) await expect(retrying.messages.create(prompt)).rejects.toMatchObject({ status: 401 })
     expect(exchanges).toBe(1)
-    handle.updateCredential({ accessToken: 'reconnected', generation: 2 })
-    await retrying.messages.create(prompt)
   })
   it('backs off transient refresh failures without exposing host exception details', async () => {
     let exchanges = 0
@@ -373,12 +340,6 @@ describe('embedded provider proxy', () => {
       config: { baseUrl: base, format: 'messages', credentialHeader: 'x-api-key', headers: { 'x-api-key': 'stale' }, credential: { accessToken: 'upstream-key', generation: 1 } },
     })
     await expect(client(handle).messages.create(prompt)).resolves.toMatchObject({ content: [{ type: 'text', text: 'OK' }] })
-  })
-
-  it('keeps the proxy binding when only the credential header copy rotates', () => {
-    const config = (key: string, generation: number): LlmProxyConfig => ({ baseUrl: 'https://api.example.com', format: 'messages', credentialHeader: 'x-api-key', headers: { 'x-api-key': key, 'user-agent': 'SuperAgent' }, credential: { accessToken: key, generation } })
-    expect(llmProxyBinding('minimax-subscription', config('old', 1))).toBe(llmProxyBinding('minimax-subscription', config('new', 2)))
-    expect(llmProxyBinding('minimax-subscription', config('old', 1))).not.toBe(llmProxyBinding('minimax-subscription', { ...config('old', 1), headers: { 'x-api-key': 'old', 'user-agent': 'Other' } }))
   })
 
   it('refreshes near expiry before sending and does not forward client auth or routing headers', async () => {

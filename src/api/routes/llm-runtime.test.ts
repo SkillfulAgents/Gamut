@@ -1,7 +1,7 @@
 // @libsql-must-pass
 import Anthropic from '@anthropic-ai/sdk'
 import { createServer } from 'node:http'
-import { startLlmProxy } from '../../../agent-container/src/llm-proxy'
+import { issueLaunch } from '@shared/lib/llm-provider/launch-binding'
 import { eq } from 'drizzle-orm'
 import { llmConnections } from '@shared/lib/db/schema'
 import { connectionConfigSchema } from '@shared/lib/llm-provider/connection-schema'
@@ -27,7 +27,11 @@ vi.mock('@shared/lib/config/settings', async (original) => ({
   getEffectiveModels: () => ({ agentModel: 'model', summarizerModel: 'model' }),
   mutateSettings: (change: (s: AppSettings) => void) => change(state.settings),
 }))
+vi.mock('@shared/lib/platform-attribution/container-token', () => ({ getPlatformContainerToken: async () => 'platform-fixture' }))
+vi.mock('@shared/lib/platform-auth/config', () => ({ getPlatformProxyBaseUrl: () => 'https://platform.example' }))
 vi.mock('@shared/lib/services/platform-auth-service', () => ({
+  platformAuthStatusFrom: () => ({ connected: false }),
+  platformAccessTokenFrom: () => 'platform-fixture',
   getPlatformAccessToken: () => undefined,
 }))
 vi.mock('../middleware/auth', () => ({
@@ -40,10 +44,11 @@ vi.mock('../middleware/auth', () => ({
 }))
 vi.mock('@shared/lib/agent-actor', () => ({
   agents: {
+    get: async () => ({ name: 'Research Agent' }),
     require: () => ({
       sessions: {
         isKnown: async (id: string) => id === 'own-session',
-        metadata: async () => ({ model: 'model', llmProviderId: state.currentId }),
+        metadata: async (id: string) => ['own-session', 'removed-session'].includes(id) ? { model: 'model', llmProviderId: state.currentId } : null,
         recordRuntime: state.recordRuntime,
       },
       config: { get: async () => ({}) },
@@ -98,7 +103,7 @@ it('scopes resolution to the authenticated agent session and rejects arbitrary a
   expect(await response.json()).toMatchObject({
     llmProviderId: state.currentId,
     model: 'model',
-    env: { ANTHROPIC_AUTH_TOKEN: 'static-key' },
+    hostProxy: true, env: { ANTHROPIC_AUTH_TOKEN: '' },
   })
   // The session's agent keeps only the runtime's non-secret facts.
   expect(state.recordRuntime).toHaveBeenLastCalledWith('own-session', { provider: expect.any(String) })
@@ -114,14 +119,16 @@ it('prewarms the authenticated agent default without accepting a nominated provi
 })
 
 
-it('returns access-only proxy credentials and keeps them out of presentation metadata', async () => {
+it('keeps subscription credentials in the app, including during prewarm', async () => {
   await handle.db.update(llmConnections).set({ provider: 'grok-subscription', config: JSON.stringify(connectionConfigSchema.parse({
     oauth: { accessToken: 'private-access', refreshToken: 'never-container-refresh', expiresAt: Date.now() + 3600000 },
   })) }).where(eq(llmConnections.id, state.currentId)).run()
   const response = await request('resolve', { sessionId: 'own-session', llmProviderId: state.currentId })
   expect(response.status).toBe(200)
   const body = await response.json()
-  expect(body.proxy).toMatchObject({ adapter: 'grok', format: 'responses', credential: { accessToken: 'private-access' } })
+  expect(body.proxy).toBeUndefined()
+  expect(JSON.stringify(body)).not.toContain('private-access')
+  expect(await (await request('prewarm', {})).text()).not.toContain('private-access')
   expect(JSON.stringify(body)).not.toContain('never-container-refresh')
   expect(JSON.stringify(state.recordRuntime.mock.calls.at(-1))).not.toContain('private-access')
   expect((await request('resolve', { sessionId: 'own-session', llmProviderId: 'another-account', rejectedGeneration: 0 })).status).toBe(409)
@@ -149,43 +156,100 @@ it.each(['chat-completions', 'responses'] as const)('rotates a saved static key 
   })
   await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
   const baseUrl = `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`
-  let proxy: Awaited<ReturnType<typeof startLlmProxy>> | undefined
   try {
     await saveConnection({ name: 'Account', provider: 'generic', config: {
       apiFormat, apiKeys: { genericApiKey: 'old-static-key', genericBaseUrl: baseUrl },
     } }, { userId: null, admin: true }, state.currentId)
     const first = await (await request('resolve', { sessionId: 'own-session' })).json()
-    // The proxy runs on the host in this test; undo Docker's loopback rewrite.
-    proxy = await startLlmProxy({ llmProviderId: state.currentId, config: { ...first.proxy, baseUrl } })
-    const client = new Anthropic({ baseURL: proxy.env.ANTHROPIC_BASE_URL, apiKey: proxy.env.ANTHROPIC_API_KEY, maxRetries: 0 })
+    const client = new Anthropic({
+      baseURL: 'http://app/runtime/s/own-session', apiKey: null, authToken: 'agent-test-token', maxRetries: 0,
+      defaultHeaders: { 'x-gamut-connection': state.currentId },
+      fetch: async (url, init) => app.request(url instanceof Request ? url : String(url), init),
+    })
     const prompt = { model: 'model', max_tokens: 32, messages: [{ role: 'user' as const, content: 'Hi' }] }
     await client.messages.create(prompt)
     await saveConnection({ name: 'Account', provider: 'generic', config: { apiKeys: { genericApiKey: 'new-static-key' } } }, { userId: null, admin: true }, state.currentId)
     const next = await (await request('resolve', { sessionId: 'own-session' })).json()
-    proxy.updateCredential(next.proxy.credential)
     await client.messages.create(prompt)
-    // A late runtime snapshot must not undo the edit.
-    proxy.updateCredential(first.proxy.credential)
     await client.messages.create(prompt)
     expect(seen).toEqual(['Bearer old-static-key', 'Bearer new-static-key', 'Bearer new-static-key'])
-    expect(next.proxy.credential.generation).toBe(next.generation)
+    expect(next.proxy).toBeUndefined()
     expect(next.generation).toBeGreaterThan(first.generation)
   } finally {
-    await proxy?.close()
     upstream.closeAllConnections()
     await new Promise<void>(resolve => upstream.close(() => resolve()))
   }
 })
 
-it('preserves the fresh OAuth generation when the selected connection snapshot is older', async () => {
+it('does not serialize refreshed credentials', async () => {
   const selected = await resolveConnectionSelection({ llmProviderId: state.currentId, model: 'model' })
   if (!selected) throw new Error('Expected the fixture connection to resolve')
-  const spy = vi.spyOn(selected.provider, 'getContainerProxyConfig').mockResolvedValue({
+  const spy = vi.spyOn(selected.provider, 'getProxyConfig').mockResolvedValue({
     baseUrl: 'https://upstream.example/v1', format: 'responses', headers: {},
     credential: { accessToken: 'refreshed-access', expiresAt: Date.now() + 3600000, generation: selected.connection.generation + 1 },
   })
   try {
     const runtime = await connectionRuntime(selected, 'alpha')
-    expect(runtime.proxy?.credential.generation).toBe(selected.connection.generation + 1)
+    expect(JSON.stringify(runtime)).not.toContain('refreshed-access')
+    expect(spy).toHaveBeenCalledOnce()
   } finally { spy.mockRestore() }
+})
+
+it('binds a new SDK session once before its metadata exists', async () => {
+  const sessionId = crypto.randomUUID()
+  const launch = await issueLaunch('alpha', state.currentId)
+  const send = () => app.request(`/runtime/s/${sessionId}/v1/messages`, {
+    method: 'POST', headers: { authorization: 'Bearer agent-test-token', 'x-gamut-connection': state.currentId },
+    body: JSON.stringify({ model: 'model', messages: [{ role: 'user', content: 'Hello' }] }),
+  })
+  expect((await send()).status).toBe(404)
+  expect((await request('bind', { launch, sessionId })).status).toBe(204)
+  expect((await request('bind', { launch, sessionId })).status).toBe(404)
+  const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ ok: true }))
+  try {
+    expect((await send()).status).toBe(200)
+    expect(new Headers(upstream.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer static-key')
+  } finally { upstream.mockRestore() }
+})
+
+it('requires an active session and the current selection before forwarding', async () => {
+  const upstream = vi.spyOn(globalThis, 'fetch')
+  try {
+    for (const [session, connection, status] of [
+      ['removed-session', state.currentId, 404], ['own-session', 'different-connection', 409],
+    ] as const) {
+      const result = await app.request(`/runtime/s/${session}/v1/messages`, {
+        method: 'POST', headers: { authorization: 'Bearer agent-test-token', 'x-gamut-connection': connection },
+        body: JSON.stringify({ model: 'model', messages: [{ role: 'user', content: 'Hello' }] }),
+      })
+      expect(result.status).toBe(status)
+    }
+    expect(upstream).not.toHaveBeenCalled()
+  } finally { upstream.mockRestore() }
+})
+
+it('forwards Prefer when the caller requests synchronous media generation', async () => {
+  const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ status: 'succeeded' }))
+  try {
+    const response = await app.request('/runtime/platform/v1/replicate/predictions', {
+      method: 'POST', headers: { authorization: 'Bearer agent-test-token', prefer: 'wait' }, body: '{}',
+    })
+    expect(response.status).toBe(200)
+    expect(new Headers(upstream.mock.calls[0][1]?.headers).get('prefer')).toBe('wait')
+  } finally { upstream.mockRestore() }
+})
+
+it('attributes model calls to the agent name from the host', async () => {
+  await handle.db.update(llmConnections).set({ provider: 'platform' }).where(eq(llmConnections.id, state.currentId)).run()
+  const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ ok: true }))
+  try {
+    const response = await app.request('/runtime/s/own-session/v1/messages', {
+      method: 'POST', headers: { authorization: 'Bearer agent-test-token', 'x-gamut-connection': state.currentId },
+      body: JSON.stringify({ model: 'model', messages: [{ role: 'user', content: 'Hello' }] }),
+    })
+    expect(response.status).toBe(200)
+    const headers = new Headers(upstream.mock.calls[0][1]?.headers)
+    expect(headers.get('x-superagent-agent-id')).toBe('alpha')
+    expect(headers.get('x-superagent-agent-name')).toBe('Research%20Agent')
+  } finally { upstream.mockRestore() }
 })

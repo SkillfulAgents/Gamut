@@ -100,13 +100,13 @@ describe('GenericLlmProvider.getDefaultModel', () => {
 })
 
 describe('GenericLlmProvider.getContainerEnvVars', () => {
-  it('sets the Anthropic-wire env, rewriting localhost to the container host gateway', async () => {
+  it('sets the Anthropic-wire env, keeping localhost on the app', async () => {
     settingsMock.mockReturnValue({
       apiKeys: { genericApiKey: 'k', genericBaseUrl: 'http://localhost:11434' },
     })
     expect(await provider.getContainerEnvVars()).toEqual({
       ANTHROPIC_API_KEY: '',
-      ANTHROPIC_BASE_URL: 'http://host.docker.internal:11434',
+      ANTHROPIC_BASE_URL: 'http://localhost:11434',
       ANTHROPIC_AUTH_TOKEN: 'k',
     })
   })
@@ -115,11 +115,11 @@ describe('GenericLlmProvider.getContainerEnvVars', () => {
     expect((await provider.getContainerEnvVars()).ANTHROPIC_BASE_URL).toBe('https://proxy.example')
   })
 
-  it('rewrites loopback IPs, not just the localhost hostname', async () => {
+  it('preserves a loopback IP', async () => {
     settingsMock.mockReturnValue({
       apiKeys: { genericApiKey: 'k', genericBaseUrl: 'http://127.0.0.1:11434' },
     })
-    expect((await provider.getContainerEnvVars()).ANTHROPIC_BASE_URL).toBe('http://host.docker.internal:11434')
+    expect((await provider.getContainerEnvVars()).ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:11434')
   })
 
   it('does not mangle hostnames that merely start with localhost', async () => {

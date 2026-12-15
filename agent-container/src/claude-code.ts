@@ -1,4 +1,3 @@
-import { startLlmProxy, llmProxyBinding, type LlmProxyHandle } from './llm-proxy';
 import { withoutProviderCredentials, resolveSessionRuntime, type ConnectionRuntime } from './connection-runtime';
 import { webhookRelayAvailable } from './webhook-relay-env';
 import { computerUseGuides, computerUseHostLine, isAppSandboxHost, isComputerUseHost } from './host-desktop-env';
@@ -638,8 +637,6 @@ export class ClaudeCodeProcess extends EventEmitter {
   private maxTurns: number | undefined;
   private maxBudgetUsd: number | undefined;
   private llmRuntime: ConnectionRuntime | undefined;
-  private llmProxy: LlmProxyHandle | undefined;
-  private llmProxyBinding: string | undefined;
   private readonly requiresConnectionRuntime: boolean;
   private customEnvVars: Record<string, string> | undefined;
   private effort: EffortLevel | undefined;
@@ -1068,7 +1065,6 @@ export class ClaudeCodeProcess extends EventEmitter {
     // Baked into the warm subprocess's options, so initializeQuery must not
     // replace it on claim or the warm process would be unstoppable.
     this.abortController = new AbortController();
-    await this.prepareLlmProxy();
     this.warmHandle = await startup({ options: this.buildQueryOptions() });
   }
 
@@ -1120,39 +1116,18 @@ export class ClaudeCodeProcess extends EventEmitter {
     return servers;
   }
 
-  private async prepareLlmProxy(): Promise<void> {
-    const binding = this.llmRuntime && llmProxyBinding(this.llmRuntime.llmProviderId, this.llmRuntime.proxy);
-    if (this.llmProxy && this.llmProxyBinding === binding && this.llmRuntime?.proxy) {
-      this.llmProxy.updateCredential(this.llmRuntime.proxy.credential);
-      return;
-    }
-    await this.llmProxy?.close();
-    this.llmProxy = undefined;
-    this.llmProxyBinding = undefined;
-    if (!this.llmRuntime?.proxy) return;
-    const runtime = this.llmRuntime;
-    const handle = await startLlmProxy({
-      llmProviderId: runtime.llmProviderId,
-      config: runtime.proxy!,
-      ...(runtime.proxy!.credential.expiresAt !== undefined ? {
-        refreshCredential: async (current, rejected) => {
-          const updated = await resolveSessionRuntime(this.sessionId, {
-            llmProviderId: runtime.llmProviderId,
-            ...(rejected ? { rejectedGeneration: current.generation } : {}),
-          });
-          if (updated.llmProviderId !== runtime.llmProviderId || !updated.proxy) {
-            throw new Error('Session provider changed');
-          }
-          return updated.proxy.credential;
-        },
-      } : {}),
-    });
-    if (this.disposed || this.stopping) {
-      await handle.close();
-      throw new Error('Session stopped while preparing its provider');
-    }
-    this.llmProxy = handle;
-    this.llmProxyBinding = binding;
+  get launchSessionId(): string { return this.sessionId; }
+
+  private hostProxyEnv(): Record<string, string> {
+    if (!this.llmRuntime?.hostProxy) return {};
+    const base = process.env.SUPERAGENT_HOST_API_URL;
+    const token = process.env.PROXY_TOKEN;
+    if (!base || !token) throw new Error('Host LLM proxy unavailable');
+    return {
+      ANTHROPIC_BASE_URL: `${base.replace(/\/$/, '')}/llm-runtime/s/${encodeURIComponent(this.sessionId)}`,
+      ANTHROPIC_AUTH_TOKEN: token,
+      ANTHROPIC_CUSTOM_HEADERS: `X-Gamut-Connection: ${this.llmRuntime.llmProviderId}`,
+    };
   }
 
   private buildQueryOptions(): Options {
@@ -1330,7 +1305,7 @@ export class ClaudeCodeProcess extends EventEmitter {
         // vars, and anything else set on the container.
         ...(this.llmRuntime ? withoutProviderCredentials(process.env) : process.env),
         ...(this.llmRuntime ? withoutProviderCredentials(this.customEnvVars ?? {}) : this.customEnvVars),
-        ...Object.fromEntries(Object.entries({ ...this.llmRuntime?.env, ...this.llmProxy?.env }).map(([key, value]) => [key, value || undefined])),
+        ...Object.fromEntries(Object.entries({ ...this.llmRuntime?.env, ...this.hostProxyEnv() }).map(([key, value]) => [key, value || undefined])),
         // Platform services use the host-injected credentials across every
         // session, regardless of its LLM provider or custom env overrides.
         PLATFORM_BASE_URL: process.env.PLATFORM_BASE_URL,
@@ -1822,7 +1797,6 @@ export class ClaudeCodeProcess extends EventEmitter {
    * Initializes the abort controller and message queue, then creates a new query.
    */
   private async initializeQuery(): Promise<void> {
-    if (this.llmRuntime?.proxy || this.llmProxy) await this.prepareLlmProxy();
     // New query generation: a stale processMessages loop from a previous
     // query must not clobber this one's state when it finally unwinds.
     this.queryGeneration++;
@@ -2069,15 +2043,15 @@ export class ClaudeCodeProcess extends EventEmitter {
     const connectionChanged = nextRuntime !== undefined && (
       nextRuntime.llmProviderId !== this.llmRuntime?.llmProviderId ||
       nextRuntime.model !== this.llmRuntime?.model ||
-      (!nextRuntime.proxy && nextRuntime.generation !== this.llmRuntime?.generation) ||
+      nextRuntime.provider !== this.llmRuntime?.provider ||
+      nextRuntime.accountId !== this.llmRuntime?.accountId ||
+      (!nextRuntime.hostProxy && nextRuntime.generation !== this.llmRuntime?.generation) ||
       JSON.stringify(nextRuntime.env) !== JSON.stringify(this.llmRuntime?.env) ||
       JSON.stringify([nextRuntime.browserModel, nextRuntime.dashboardBuilderModel, nextRuntime.subagentModels, nextRuntime.modelPromptHints, nextRuntime.modelContextWindows]) !==
         JSON.stringify([this.llmRuntime?.browserModel, this.llmRuntime?.dashboardBuilderModel, this.llmRuntime?.subagentModels, this.llmRuntime?.modelPromptHints, this.llmRuntime?.modelContextWindows]) ||
-      llmProxyBinding(nextRuntime.llmProviderId, nextRuntime.proxy) !==
-        llmProxyBinding(this.llmRuntime?.llmProviderId ?? '', this.llmRuntime?.proxy)
+      nextRuntime.hostProxy !== this.llmRuntime?.hostProxy
     );
     if (nextRuntime) {
-      if (!connectionChanged && nextRuntime.proxy) this.llmProxy?.updateCredential(nextRuntime.proxy.credential);
       this.adoptRuntime(nextRuntime);
     }
     const effort = options?.effort;
@@ -2559,9 +2533,6 @@ export class ClaudeCodeProcess extends EventEmitter {
     this.queryInstance = null;
     this.messageQueue = null;
     this.abortController = null;
-    await this.llmProxy?.close();
-    this.llmProxy = undefined;
-    this.llmProxyBinding = undefined;
   }
 
   isRunning(): boolean {

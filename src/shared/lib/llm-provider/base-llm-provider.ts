@@ -1,5 +1,6 @@
+import { createMessageProxy } from './llm-proxy'
 import type { ProviderUsage } from './usage-schema'
-import type { LlmProxyConfig } from '../../../../agent-container/src/llm-proxy-schema'
+import type { LlmProxyConfig } from './llm-proxy-schema'
 import type { OAuthCredential } from './oauth-schema'
 import Anthropic from '@anthropic-ai/sdk'
 import { getSettings, type ApiKeySettings, type ApiKeyStatus, type AppSettings } from '../config/settings'
@@ -74,6 +75,15 @@ export interface ModelAvailabilityOptions {
    * the caller (see `actingAttributionOnce`); resolved here when absent.
    */
   acting?: () => Promise<Attribution | null>
+}
+
+export interface AgentRequest {
+  request: Request
+  body: Record<string, unknown>
+  connectionId: string
+  agent: AgentIdentity
+  settings: ProviderSettings
+  countTokens: boolean
 }
 
 export abstract class BaseLlmProvider {
@@ -293,12 +303,45 @@ export abstract class BaseLlmProvider {
     }
   }
 
-  async getContainerProxyConfig(): Promise<LlmProxyConfig | undefined> { return undefined }
+  async getProxyConfig(): Promise<LlmProxyConfig | undefined> { return undefined }
 
-  /**
-   * Get env vars to inject into agent containers. `settings`: the global
-   * settings the operation already read (read here when absent and needed).
-   */
+  async sendAgentMessages(input: AgentRequest): Promise<Response> {
+    const config = await this.getProxyConfig()
+    if (!config) return this.sendNative(input)
+    if (input.countTokens) return new Response(null, { status: 404 })
+    const resolve = this.configuration?.resolveCredential
+    const proxy = createMessageProxy({
+      llmProviderId: input.connectionId, config,
+      ...(resolve && config.credential.expiresAt !== undefined ? {
+        refreshCredential: (current, rejected) => resolve(rejected ? current.generation : undefined),
+      } : {}),
+    })
+    return proxy.send(input.request, input.body)
+  }
+
+  protected async sendNative({ request, body, agent, settings, countTokens }: AgentRequest) {
+    const env = { ...await this.getContainerEnvVars(agent, settings), ...this.configuration?.runtimeEnv }
+    const headers = new Headers({ 'content-type': 'application/json', 'anthropic-version': '2023-06-01' })
+    for (const name of ['anthropic-version', 'anthropic-beta', 'user-agent', 'x-app', 'x-claude-code-session-id', 'x-superagent-speed']) {
+      const value = request.headers.get(name)
+      if (value) headers.set(name, value)
+    }
+    for (const line of env.ANTHROPIC_CUSTOM_HEADERS?.split('\n') ?? []) {
+      const index = line.indexOf(':')
+      if (index > 0) headers.set(line.slice(0, index).trim(), line.slice(index + 1).trim())
+    }
+    if (env.ANTHROPIC_API_KEY) headers.set('x-api-key', env.ANTHROPIC_API_KEY)
+    if (env.ANTHROPIC_AUTH_TOKEN) headers.set('authorization', `Bearer ${env.ANTHROPIC_AUTH_TOKEN}`)
+    if (env.SUPERAGENT_AGENT_ID) headers.set('x-superagent-agent-id', env.SUPERAGENT_AGENT_ID)
+    if (env.SUPERAGENT_AGENT_NAME) headers.set('x-superagent-agent-name', encodeURIComponent(env.SUPERAGENT_AGENT_NAME))
+    const base = env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com'
+    const url = new URL(`${base.replace(/\/$/, '')}/v1/messages${countTokens ? '/count_tokens' : ''}`)
+    if (new URL(request.url).searchParams.get('beta') === 'true') url.searchParams.set('beta', 'true')
+    return fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: request.signal, redirect: 'error' })
+  }
+
+  sendAgentMedia?(path: string, request: Request): Promise<Response>
+
   abstract getContainerEnvVars(agent?: AgentIdentity, settings?: ProviderSettings): Promise<Record<string, string | undefined>>
 
   /**

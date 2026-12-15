@@ -53,7 +53,7 @@ describe('buildAgentEnv', () => {
       envVars: { FROM_CONFIG: 'c', ANTHROPIC_API_KEY: 'from-config' }, // config beats provider
     })
     const env = await client.testBuildAgentEnv({ FROM_EXTRA: 'e', FROM_CONFIG: 'from-extra' }) // extra beats config
-    expect(env.ANTHROPIC_API_KEY).toBe('from-config')
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined()
     expect(env.FROM_CONFIG).toBe('from-extra')
     expect(env.FROM_EXTRA).toBe('e')
     expect(env.CLAUDE_CONFIG_DIR).toBe('/workspace/.claude')
@@ -71,10 +71,10 @@ describe('buildAgentEnv', () => {
       agentId: 'my-agent',
       envVars: { PLATFORM_BASE_URL: 'https://wrong.example' },
     })
-    const env = await client.testBuildAgentEnv({ PLATFORM_AUTH_TOKEN: 'wrong-token' })
-    expect(env).toMatchObject(llmEnv)
-    expect(env.PLATFORM_BASE_URL).toBe('http://host.docker.internal:8080')
-    expect(env.PLATFORM_AUTH_TOKEN).toBe('platform-token::agent-owner')
+    const env = await client.testBuildAgentEnv({ PLATFORM_AUTH_TOKEN: 'wrong-token', SUPERAGENT_HOST_API_URL: 'http://host/api', PROXY_TOKEN: 'agent-token' })
+    expect(env).not.toMatchObject(llmEnv)
+    expect(env.PLATFORM_BASE_URL).toBe('http://host/api/llm-runtime/platform')
+    expect(env.PLATFORM_AUTH_TOKEN).toBe('agent-token')
     expect(platformToken).toHaveBeenCalledWith('my-agent')
   })
 
@@ -83,7 +83,7 @@ describe('buildAgentEnv', () => {
     const env = await client.testBuildAgentEnv({ PLATFORM_BASE_URL: 'https://stale.example' })
     expect(env).not.toHaveProperty('PLATFORM_BASE_URL')
     expect(env).not.toHaveProperty('PLATFORM_AUTH_TOKEN')
-    expect(env.ANTHROPIC_API_KEY).toBe('provider-key')
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined()
   })
 
   it('sets ENABLE_TOOL_SEARCH=false only when the setting is explicitly false', async () => {
