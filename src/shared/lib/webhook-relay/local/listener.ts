@@ -19,7 +19,8 @@ export interface WebhookListener {
 export interface ListenOptions {
   host: string
   port: number
-  fetch(request: Request): Promise<Response>
+  /** Answers one request that reached the listener: the relay's own routes. It makes no request itself. */
+  handle(request: Request): Promise<Response>
 }
 
 /** Senders get a few seconds to send a request, so a slow one can't hold sockets open. */
@@ -28,8 +29,8 @@ const HEADERS_TIMEOUT_MS = 15_000
 
 export type ListenForWebhooks = (options: ListenOptions) => Promise<WebhookListener>
 
-export const listenForWebhooks: ListenForWebhooks = async ({ host, port, fetch }) => {
-  const answer = getRequestListener((request) => fetch(request), {
+export const listenForWebhooks: ListenForWebhooks = async ({ host, port, handle }) => {
+  const answer = getRequestListener((request) => handle(request), {
     // The app's own server decides the process's Request and Response.
     overrideGlobalObjects: false,
     errorHandler: (error) => {

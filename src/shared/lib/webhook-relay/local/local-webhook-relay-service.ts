@@ -285,7 +285,7 @@ export class LocalWebhookRelayService implements WebhookRelayService {
     if (!this.started || this.listener) return
     const { host, port } = this.config
     try {
-      const listener = await this.deps.inbound.listen({ host, port, fetch: (request) => this.handleRequest(request) })
+      const listener = await this.deps.inbound.listen({ host, port, handle: (request) => this.handleRequest(request) })
       if (!this.started) {
         await listener.close()
         return

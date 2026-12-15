@@ -25,7 +25,7 @@ describe('the local webhook relay on Cloudflare', () => {
     expect(inbound.mode).toBe('mounted')
 
     expect((await serveWebhook(new Request('https://org.example.com/hooks/whep_x', { method: 'POST' }))).status).toBe(404)
-    const listener = await inbound.listen({ host: '0.0.0.0', port: 47892, fetch: async (request) => Response.json({ relayed: new URL(request.url).pathname }) })
+    const listener = await inbound.listen({ host: '0.0.0.0', port: 47892, handle: async (request) => Response.json({ relayed: new URL(request.url).pathname }) })
     const relayed = await serveWebhook(new Request('https://org.example.com/hooks/whep_x', { method: 'POST' }))
     expect(await relayed.json()).toEqual({ relayed: '/hooks/whep_x' })
 
@@ -38,8 +38,8 @@ describe('the local webhook relay on Cloudflare', () => {
   it('keeps the newer relay\'s handler when an older one closes late', async () => {
     previous = webhookInbound()
     installCloudflareWebhookInbound()
-    const older = await webhookInbound().listen({ host: '', port: 0, fetch: async () => new Response('older') })
-    await webhookInbound().listen({ host: '', port: 0, fetch: async () => new Response('newer') })
+    const older = await webhookInbound().listen({ host: '', port: 0, handle: async () => new Response('older') })
+    await webhookInbound().listen({ host: '', port: 0, handle: async () => new Response('newer') })
     await older.close()
     expect(await (await serveWebhook(new Request('https://org.example.com/hooks/x'))).text()).toBe('newer')
   })

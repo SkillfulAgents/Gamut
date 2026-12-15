@@ -45,14 +45,14 @@ function memoryStore(): LocalEndpointStore & { records: Map<string, LocalWebhook
 
 /** Captures the listener's request handler instead of opening a port; `fail` makes the next opens throw. */
 function fakeListen() {
-  const state = { fetch: null as ListenOptions['fetch'] | null, opens: 0, closes: 0, fail: 0 }
+  const state = { handle: null as ListenOptions['handle'] | null, opens: 0, closes: 0, fail: 0 }
   const listen: ListenForWebhooks = async (options) => {
     state.opens++
     if (state.fail > 0) {
       state.fail--
       throw new Error('listen EADDRINUSE: address already in use 0.0.0.0:47892')
     }
-    state.fetch = options.fetch
+    state.handle = options.handle
     return { host: options.host, port: options.port, close: async () => { state.closes++ } }
   }
   return { state, listen }

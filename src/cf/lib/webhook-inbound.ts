@@ -13,19 +13,19 @@ import { installWebhookInbound } from '@shared/lib/webhook-relay/local/inbound'
 import type { ListenOptions } from '@shared/lib/webhook-relay/local/listener'
 
 /** The running relay's request handler in this isolate; a handle, not state another isolate needs. */
-let answer: ListenOptions['fetch'] | null = null
+let answer: ListenOptions['handle'] | null = null
 
 /** At boot, before the relay starts: the relay's routes are served here, not on a port. */
 export function installCloudflareWebhookInbound(): void {
   installWebhookInbound({
     mode: 'mounted',
-    listen: async ({ fetch }) => {
-      answer = fetch
+    listen: async ({ handle }) => {
+      answer = handle
       return {
         host: 'worker',
         port: 0,
         close: async () => {
-          if (answer === fetch) answer = null
+          if (answer === handle) answer = null
         },
       }
     },
