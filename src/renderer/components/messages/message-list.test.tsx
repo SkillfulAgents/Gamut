@@ -2961,14 +2961,24 @@ describe('MessageList', () => {
       mockFetchOlder.mockResolvedValue(true)
     })
 
-    it('lands on a loaded message, rings it, and lets go of the live edge', () => {
+    it('lands on a loaded message and rings it; with nothing below the landing, the reader is still at the live edge', () => {
       mockMessagesData.data = rows(50)
       const t = target('m10')
       renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" messageTarget={t} />)
       expect(t.onSettled).toHaveBeenCalledWith('landed')
       expect(row('m10')?.querySelector('.ring-2')).toBeInTheDocument()
-      // Released follow: a reply arriving next does not carry the reader away.
-      expect(screen.getByRole('button', { name: /scroll to bottom/i })).toBeInTheDocument()
+      // jsdom lays nothing out, so the thread fits the view: there is nowhere
+      // to scroll to, and "Scroll to bottom" must not be offered.
+      expect(screen.queryByRole('button', { name: /scroll to bottom/i })).not.toBeInTheDocument()
+    })
+
+    it('lands on a cited excerpt without highlighting the entire reply', () => {
+      mockMessagesData.data = [createAssistantMessage({ id: 'reply', content: { text: 'Invite the first group on Monday.' } })]
+      const t = { ...target('reply'), excerpt: true }
+      renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" messageTarget={t} />)
+      expect(t.onSettled).toHaveBeenCalledWith('landed')
+      expect(row('reply')).toBeInTheDocument()
+      expect(row('reply')?.querySelector('.ring-2')).toBeNull()
     })
 
     it('grows the rendered window to a loaded message above it', () => {
@@ -2990,6 +3000,19 @@ describe('MessageList', () => {
       mockMessagesData.hasOlder = false
       rerender(<MessageList sessionId="s-1" agentSlug="agent-1" messageTarget={t} />)
       expect(t.onSettled).toHaveBeenCalledWith('landed')
+    })
+
+    it('lands on the entry that carries a send delivered inside another send', () => {
+      // Two people wrote while the agent was mid-turn: one entry, under the
+      // first send's id, carrying the second in mergedSendUuids.
+      mockMessagesData.data = rows(50).map((m) => (m.id === 'm10' ? { ...m, mergedSendUuids: ['second-send'] } : m))
+      mockMessagesData.hasOlder = true
+      const t = target('second-send')
+      renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" messageTarget={t} />)
+      expect(t.onSettled).toHaveBeenCalledWith('landed')
+      expect(row('m10')?.querySelector('.ring-2')).toBeInTheDocument()
+      // Found among what is loaded: no paging back through the thread.
+      expect(mockFetchOlder).not.toHaveBeenCalled()
     })
 
     it('stops where the reader is when the message is not in the history', () => {
@@ -3027,6 +3050,9 @@ describe('MessageList', () => {
         expect(t.onSettled).toHaveBeenCalledWith('landed')
         // Pinned to the live edge first (4499), then the row 3000 above the view top is centered in 500.
         expect(screen.getByTestId('message-list').scrollTop).toBe(4499 - 3000 - 200)
+        // Thread remains below the landing: follow is released, so a reply
+        // arriving next does not carry the reader away, and the way back is offered.
+        expect(screen.getByRole('button', { name: /scroll to bottom/i })).toBeInTheDocument()
       } finally {
         proto.getBoundingClientRect = saved.rect
         for (const [o, k, d] of [[proto, 'clientHeight', saved.ch], [proto, 'scrollHeight', saved.sh], [Element.prototype, 'scrollTop', saved.st]] as const) {
