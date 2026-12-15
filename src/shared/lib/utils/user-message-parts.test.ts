@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { appendAttachedFiles } from './attached-files'
 import { appendDashboardCommentContext } from './dashboard-comment'
 import { appendDictationNote } from './dictation-note'
-import { parseUserMessageParts } from './user-message-parts'
+import { parseUserMessageParts, parseUserSends, readableUserSends } from './user-message-parts'
 
 describe('parseUserMessageParts', () => {
   it('lifts a sender prefix', () => {
@@ -140,4 +140,12 @@ describe('parseUserMessageParts', () => {
       text: 'Make the bars blue',
     })
   })
+})
+
+it('keeps the attribution for later senders visible under a shared bubble header', () => {
+  const first = '\\[Dana]: First\n'
+  const second = '\\[Lee]: Second'
+  const sends = parseUserSends({ text: first + second, sendOffsets: [first.length] })
+  expect(sends[0].sender).toBe('Dana')
+  expect(readableUserSends(sends)).toBe('First\n' + second)
 })

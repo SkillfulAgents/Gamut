@@ -2,11 +2,10 @@ import type { ComponentType, ForwardRefExoticComponent, ReactNode, RefAttributes
 import type { DOMOutputSpec } from 'prosemirror-model'
 import type { QueryClient } from '@tanstack/react-query'
 import type { AgentAvatar } from '@shared/lib/types/agent-avatar'
-import { appendMentions, parseMentions, type Mention } from '@shared/lib/utils/mentions'
-import { parseComputerUseNote } from '@shared/lib/utils/computer-use-note'
-import { parseDictationNote } from '@shared/lib/utils/dictation-note'
+import { appendMentions, type Mention } from '@shared/lib/utils/mentions'
+import { parseComposerMessage } from '@shared/lib/utils/user-message-parts'
 import { CHIP_MARKER, CHIP_MARKER_STICKY, chipFromMatch, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
-import { appendCitations, citationPattern, parseCitations, type Citation } from '@shared/lib/utils/citations'
+import { appendCitations, citationPattern, type Citation } from '@shared/lib/utils/citations'
 import { CitationChip } from './citation-chip'
 import { citationChipFor, readCitation } from './citation'
 import { secretChip } from './secret-chip'
@@ -246,9 +245,7 @@ export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g
  * block gives an agent back into its id.
  */
 export function draftFromAgentText(text: string, agentId: (slug: string) => string): string {
-  const { cleanText: sent } = parseDictationNote(parseComputerUseNote(text).cleanText)
-  const { cleanText: body, mentions } = parseMentions(sent)
-  const { cleanText, citations } = parseCitations(body)
+  const { cleanText, citations, mentions } = parseComposerMessage(text)
   const restoreQuotes = (value: string) => citations ? value.replace(citationPattern, token => {
     const citation = citations.get(token)
     return citation ? formatChipMarker(citationChipFor(citation)) : token
