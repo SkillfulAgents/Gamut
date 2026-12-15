@@ -77,12 +77,31 @@ async function limited<T>(folder: string, op: () => Promise<T>): Promise<T> {
   }
 }
 
+// The health check stats the root outside the lane, so reads a prompt holds cannot make a drive look
+// unreadable. Its callers share one stat per volume, so the check takes at most one more worker.
+const rootStats = new Map<string, Promise<VolumeEntry>>()
+
+function sharedRootStat(folder: string, op: () => Promise<VolumeEntry>): Promise<VolumeEntry> {
+  const pending = rootStats.get(folder)
+  if (pending) return pending
+  const started = (async () => {
+    try {
+      return await op()
+    } finally {
+      rootStats.delete(folder)
+    }
+  })()
+  rootStats.set(folder, started)
+  return started
+}
+
 // macOS asks the person before an app reads another app's data (kTCCServiceSystemPolicyAppData), and the
 // read waits until someone answers. Nobody may be at the Mac, so a path in such a folder is refused unread,
-// unless the volume itself was picked inside that app's folder.
+// unless the volume itself was picked inside that app's folder. The sandboxed build sets HOME to its own
+// container, so the home folder comes from the user's account, not from HOME.
 function isOtherAppsData(root: string, abs: string): boolean {
   return ['Containers', 'Group Containers'].some((name) => {
-    const folder = path.join(os.homedir(), 'Library', name)
+    const folder = path.join(os.userInfo().homedir, 'Library', name)
     if (abs === folder || !isPathWithinDir(folder, abs)) return false
     const app = path.join(folder, path.relative(folder, abs).split(path.sep)[0])
     return !isPathWithinDir(app, root)
@@ -193,7 +212,7 @@ export class LocalMountableVolume extends BaseMountableVolume<LocalVolumeConfig>
     }
     // A stat of the root only reads a snapshot (the health check), and every operation on its contents
     // checks the path again under the gate, so it never waits behind a move.
-    return volumePath === '' ? limited(this.config.path, op) : gated(this.config.path, false, op)
+    return volumePath === '' ? sharedRootStat(this.config.path, op) : gated(this.config.path, false, op)
   }
 
   read(volumePath: string): Promise<VolumeFile> {

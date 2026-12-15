@@ -474,7 +474,7 @@ describe('LocalMountableVolume', () => {
   })
 
   it("refuses a path in another app's data folder unread, so a macOS consent prompt cannot hold it", async () => {
-    vi.spyOn(os, 'homedir').mockReturnValue(folder)
+    vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: folder })
     await fs.promises.mkdir(path.join(folder, 'Library', 'Containers', 'com.example.notes', 'Data'), { recursive: true })
     await fs.promises.mkdir(path.join(folder, 'Library', 'Group Containers', 'group.example.notes'), { recursive: true })
     const readdir = vi.spyOn(fs.promises, 'readdir')
@@ -486,7 +486,7 @@ describe('LocalMountableVolume', () => {
   })
 
   it("reads a volume picked inside an app's data folder", async () => {
-    vi.spyOn(os, 'homedir').mockReturnValue(parent)
+    vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: parent })
     const data = path.join(parent, 'Library', 'Containers', 'com.example.notes', 'Data')
     await fs.promises.mkdir(path.join(data, 'notes'), { recursive: true })
     const picked = new LocalMountableVolume('picked', 'Data', { path: data })
@@ -507,6 +507,8 @@ describe('LocalMountableVolume', () => {
     const stat = volume.stat('held').then(() => { statDone = true })
     const waiting = Array.from({ length: 31 }, () => volume.stat('held'))
     await expect(volume.stat('held')).rejects.toMatchObject({ status: 503 })
+    // The health check still answers, so the drive does not look unreadable.
+    expect((await volume.stat('')).kind).toBe('directory')
     await tick(50)
     expect(statDone).toBe(false)
     // Another volume still runs.
