@@ -58,6 +58,8 @@ function webhookRelayNotice(relay: WebhookRelayStatus): string | null {
       return 'This deployment has no webhook relay, so webhook triggers cannot receive events.'
     case 'stopped':
       return 'The webhook relay is not running, so this trigger is not receiving events right now.'
+    case 'listener_unavailable':
+      return "This host's webhook listener is not running, so this trigger is not receiving events right now."
     case null:
       return relay.transport === 'unreachable'
         ? 'Claiming webhook events from the relay is failing right now.'

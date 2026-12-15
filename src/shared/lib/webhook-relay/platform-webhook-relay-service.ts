@@ -16,10 +16,9 @@
  * offered again with backoff until they settle.
  */
 
-import pLimit from 'p-limit'
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
-import { PassTask, Task, taskManager, type TaskResult, type TaskSpec } from '@shared/lib/background-work'
+import { PassTask, taskManager } from '@shared/lib/background-work'
 import type { RealtimeConfig } from '@shared/lib/services/supabase-realtime-client'
 import type {
   VerificationProfile,
@@ -29,10 +28,10 @@ import type {
 } from '@shared/lib/services/webhook-endpoint-schema'
 import { WebhookRelayUnavailableError } from './errors'
 import { isPermanentRelayError, type PlatformClaim } from './platform-relay-client'
-import { platformRealtimeRecordSchema, relayConsumerRetryPayloadSchema, type RelayConsumerRetryPayload } from './platform-relay-schema'
+import { platformRealtimeRecordSchema } from './platform-relay-schema'
+import { RelayDelivery, type RelayConsumerState } from './consumer-delivery'
 import {
   LOCAL_RELAY_SCOPE,
-  type RelayAcceptResult,
   type RelayConsumer,
   type RelayConsumerHandle,
   type RelayEndpoint,
@@ -120,54 +119,9 @@ export interface PlatformWebhookRelayOptions {
   acceptConcurrency?: number
 }
 
-interface QueuedEvent {
-  event: RelayEvent
-  /** The scope that claimed it, which is the one that must acknowledge it. */
-  scope: RelayScope
-  /** Times the consumer answered `retry`, and when it may be offered again. */
-  attempt: number
-  retryAt: number
-}
-
-interface ConsumerState {
-  id: string
-  scope: RelayScope
-  endpointIds: Set<string>
-  accept: RelayConsumer['accept']
-  queue: QueuedEvent[]
-  queuedIds: Set<string>
-  offering: boolean
-  /** This registration's own, since a consumer can register again under its id while it drains. */
-  retryKey: string
-  /** A wakeup is scheduled for when the earliest waiting retry is due. */
-  retryScheduled: boolean
-  /** A claim skipped this consumer's endpoints because its queue was full. */
-  heldBack: boolean
-  /** Disposed, but still delivering events claimed before that. */
-  draining: boolean
-  /** Claims in flight that include this consumer's endpoints. */
-  claimsInFlight: number
-  disposed: boolean
-}
-
 interface ClaimLane {
   scope: RelayScope
   endpointIds: string[]
-}
-
-/** Wakes delivery to one consumer when its earliest waiting retry is due. */
-class RelayConsumerRetryTask extends Task<RelayConsumerRetryPayload> {
-  readonly type = 'webhook-relay.consumer-retry'
-  readonly payloadSchema = relayConsumerRetryPayloadSchema
-
-  constructor(private readonly due: (consumerKey: string) => void) {
-    super()
-  }
-
-  async execute({ consumerKey }: RelayConsumerRetryPayload): Promise<TaskResult<RelayConsumerRetryPayload>> {
-    this.due(consumerKey)
-    return { kind: 'done' }
-  }
 }
 
 class RequestDeadlineError extends Error {
@@ -189,6 +143,7 @@ function chunk<T>(items: readonly T[], size: number): T[][] {
 
 export class PlatformWebhookRelayService implements WebhookRelayService {
   readonly kind = 'platform' as const
+  readonly receivesComposioTriggers = true
   readonly id = 'webhook-relay'
   readonly phase = 'eager' as const
   readonly critical = true
@@ -201,11 +156,8 @@ export class PlatformWebhookRelayService implements WebhookRelayService {
   private readonly maxClaimsPerTurn: number
   private readonly requestTimeoutMs: number
   private readonly retryDelaysMs: readonly number[]
-  private readonly limit: ReturnType<typeof pLimit>
+  private readonly delivery: RelayDelivery
 
-  private readonly consumers = new Map<string, ConsumerState>()
-  private readonly drainingConsumers = new Set<ConsumerState>()
-  private readonly owners = new Map<string, ConsumerState>()
   private readonly listeners = new Set<(snapshot: WebhookRelaySnapshot) => void>()
   private readonly failingScopes = new Set<RelayScope>()
 
@@ -240,14 +192,12 @@ export class PlatformWebhookRelayService implements WebhookRelayService {
   private lastError: string | null = null
   private warnedLocalScope = false
   private lastEmitted = ''
-  private consumerRegistrations = 0
   private readonly tickTask = new PassTask('webhook-relay.tick', async () => this.onTick())
   private readonly ackRetryTask = new PassTask('webhook-relay.ack-retry', async () => {
     this.ackRetryScheduled = false
     this.flushAcks()
   })
-  private readonly consumerRetryTask = new RelayConsumerRetryTask((consumerKey) => this.consumerRetryDue(consumerKey))
-  readonly tasks = [this.tickTask, this.ackRetryTask, this.consumerRetryTask]
+  readonly tasks
 
   constructor(
     private readonly deps: PlatformWebhookRelayDeps,
@@ -261,7 +211,34 @@ export class PlatformWebhookRelayService implements WebhookRelayService {
     this.maxClaimsPerTurn = options.maxClaimsPerTurn ?? 4
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000
     this.retryDelaysMs = options.retryDelaysMs ?? [5_000, 30_000, 2 * 60_000, 10 * 60_000]
-    this.limit = pLimit(options.acceptConcurrency ?? 4)
+    this.delivery = new RelayDelivery(
+      {
+        running: () => this.started,
+        registrationsChanged: (change) => {
+          if (change === 'disposed') {
+            if (!this.hasEndpoints()) this.dropRealtime()
+          } else {
+            this.wake()
+          }
+          this.emit()
+        },
+        settled: (events) => {
+          for (const { scope, event } of events) this.queueAck(scope, event.id)
+          this.flushAcks()
+        },
+        // A round skipped the consumer's endpoints while it was full.
+        roomFreed: () => this.wake(),
+        detach: (fn) => this.deps.detach(fn),
+      },
+      {
+        maxBacklog: this.maxConsumerBacklog,
+        batchSize: CLAIM_BATCH_SIZE,
+        retryDelaysMs: this.retryDelaysMs,
+        acceptConcurrency: options.acceptConcurrency ?? 4,
+        acceptsEndpointId: (id) => VALID_ENDPOINT_ID.test(id),
+      },
+    )
+    this.tasks = [this.tickTask, this.ackRetryTask, this.delivery.retryTask]
   }
 
   // ==========================================================================
@@ -369,134 +346,20 @@ export class PlatformWebhookRelayService implements WebhookRelayService {
   // ==========================================================================
 
   register(consumer: RelayConsumer): RelayConsumerHandle {
-    if (this.consumers.has(consumer.id)) {
-      throw new Error(`Webhook relay consumer ${consumer.id} is already registered`)
-    }
-    const state: ConsumerState = {
-      id: consumer.id,
-      scope: consumer.scope,
-      endpointIds: this.validEndpointIds(consumer.id, consumer.endpointIds),
-      accept: consumer.accept,
-      queue: [],
-      queuedIds: new Set(),
-      offering: false,
-      retryKey: `${consumer.id}#${++this.consumerRegistrations}`,
-      retryScheduled: false,
-      heldBack: false,
-      draining: false,
-      claimsInFlight: 0,
-      disposed: false,
-    }
-    this.takeOwnership(state)
-    this.consumers.set(state.id, state)
-    this.wake()
-    this.emit()
-
-    return {
-      update: (changes) => {
-        if (state.disposed || state.draining) return
-        const previous = { scope: state.scope, endpointIds: state.endpointIds }
-        this.releaseOwnership(state)
-        state.scope = changes.scope ?? state.scope
-        if (changes.endpointIds) state.endpointIds = this.validEndpointIds(state.id, changes.endpointIds)
-        try {
-          this.takeOwnership(state)
-        } catch (error) {
-          Object.assign(state, previous)
-          this.takeOwnership(state)
-          throw error
-        }
-        this.wake()
-        this.emit()
-      },
-      retryNow: () => {
-        if (state.disposed) return
-        for (const queued of state.queue) {
-          queued.attempt = 0
-          queued.retryAt = 0
-        }
-        this.pump(state)
-      },
-      dispose: () => {
-        if (state.disposed || state.draining) return
-        this.releaseOwnership(state)
-        this.consumers.delete(state.id)
-        // Nothing more is claimed for it, but what was already claimed,
-        // queued or still in flight, is delivered first: until their lease
-        // expires (SUP-931) those events exist nowhere else.
-        state.draining = true
-        this.drainingConsumers.add(state)
-        this.finishIfDrained(state)
-        if (!this.hasEndpoints()) this.dropRealtime()
-        this.emit()
-      },
-    }
-  }
-
-  private finishIfDrained(state: ConsumerState): void {
-    if (state.draining && state.queue.length === 0 && state.claimsInFlight === 0 && !state.offering) this.finish(state)
-  }
-
-  private finish(state: ConsumerState): void {
-    state.disposed = true
-    state.draining = false
-    this.drainingConsumers.delete(state)
-    this.cancelRetry(state)
-    state.queue = []
-    state.queuedIds.clear()
-  }
-
-  /** Registered consumers and disposed ones still delivering. */
-  private deliveringConsumers(): ConsumerState[] {
-    return [...this.consumers.values(), ...this.drainingConsumers]
-  }
-
-  private validEndpointIds(consumerId: string, endpointIds: readonly string[]): Set<string> {
-    const valid = new Set<string>()
-    for (const id of endpointIds) {
-      if (VALID_ENDPOINT_ID.test(id)) valid.add(id)
-      else console.warn(`[WebhookRelay] Ignoring endpoint id "${id}" from ${consumerId}: the relay would reject every claim that includes it`)
-    }
-    return valid
-  }
-
-  private ownerKey(scope: RelayScope, endpointId: string): string {
-    return `${scope}\n${endpointId}`
-  }
-
-  private takeOwnership(state: ConsumerState): void {
-    for (const endpointId of state.endpointIds) {
-      const owner = this.owners.get(this.ownerKey(state.scope, endpointId))
-      if (owner && owner !== state) {
-        throw new Error(`Webhook relay endpoint ${endpointId} in scope ${state.scope} already belongs to ${owner.id}`)
-      }
-    }
-    for (const endpointId of state.endpointIds) this.owners.set(this.ownerKey(state.scope, endpointId), state)
-  }
-
-  private releaseOwnership(state: ConsumerState): void {
-    for (const endpointId of state.endpointIds) {
-      const key = this.ownerKey(state.scope, endpointId)
-      if (this.owners.get(key) === state) this.owners.delete(key)
-    }
+    return this.delivery.register(consumer)
   }
 
   private hasEndpoints(): boolean {
-    for (const state of this.consumers.values()) if (state.endpointIds.size > 0) return true
+    for (const state of this.delivery.registered()) if (state.endpointIds.size > 0) return true
     return false
   }
 
   /** Registered endpoints in a scope this token can claim. */
   private hasClaimableEndpoints(): boolean {
     const orgToken = this.memberScoped()
-    for (const state of this.consumers.values()) {
+    for (const state of this.delivery.registered()) {
       if (state.endpointIds.size > 0 && !(orgToken && state.scope === LOCAL_RELAY_SCOPE)) return true
     }
-    return false
-  }
-
-  private isRegisteredEndpoint(endpointId: string): boolean {
-    for (const state of this.consumers.values()) if (state.endpointIds.has(endpointId)) return true
     return false
   }
 
@@ -506,12 +369,9 @@ export class PlatformWebhookRelayService implements WebhookRelayService {
    * (the consumer draining, or acks going through) wakes the loop again.
    */
   private isClaimable(scope: RelayScope, endpointId: string): boolean {
-    const owner = this.owners.get(this.ownerKey(scope, endpointId))
+    const owner = this.delivery.owner(scope, endpointId)
     if (!owner) return false
-    if (owner.queue.length >= this.maxConsumerBacklog) {
-      owner.heldBack = true
-      return false
-    }
+    if (!this.delivery.hasRoom(owner)) return false
     if ((this.pendingAcks.get(scope)?.size ?? 0) >= this.maxPendingAcks) {
       this.ackHeldBack.add(scope)
       return false
@@ -529,14 +389,14 @@ export class PlatformWebhookRelayService implements WebhookRelayService {
     this.lifecycle = new AbortController()
     this.queueApplyAuth()
     // Resume delivery that stop() suspended.
-    for (const state of this.deliveringConsumers()) this.pump(state)
+    this.delivery.resume()
   }
 
   stop(): void {
     if (!this.started) return
     this.started = false
     this.lifecycle.abort(new Error('Webhook relay stopped'))
-    for (const state of this.deliveringConsumers()) this.cancelRetry(state)
+    this.delivery.suspend()
     this.goOffline()
     this.emit()
   }
@@ -675,7 +535,7 @@ export class PlatformWebhookRelayService implements WebhookRelayService {
   /** One lane per scope and chunk of at most 500 endpoints. */
   private claimLanes(): ClaimLane[] {
     const byScope = new Map<RelayScope, Set<string>>()
-    for (const state of this.consumers.values()) {
+    for (const state of this.delivery.registered()) {
       if (state.endpointIds.size === 0) continue
       let ids = byScope.get(state.scope)
       if (!ids) byScope.set(state.scope, (ids = new Set()))
@@ -749,18 +609,8 @@ export class PlatformWebhookRelayService implements WebhookRelayService {
       // The response goes to whoever owned each endpoint when the claim was
       // sent, even if that consumer is disposed meanwhile (e.g. replaced by a
       // registration under another scope): it stays draining until then.
-      const owners = new Map(endpointIds.map((id) => [id, this.owners.get(this.ownerKey(scope, id))!]))
-      const holders = new Set(owners.values())
-      for (const holder of holders) holder.claimsInFlight++
-      let released = false
-      const release = () => {
-        if (released) return
-        released = true
-        for (const holder of holders) {
-          holder.claimsInFlight--
-          this.finishIfDrained(holder)
-        }
-      }
+      const owners = new Map(endpointIds.map((id) => [id, this.delivery.owner(scope, id)!]))
+      const release = this.delivery.hold(owners.values())
 
       let claim: PlatformClaim
       try {
@@ -801,124 +651,20 @@ export class PlatformWebhookRelayService implements WebhookRelayService {
   // ==========================================================================
 
   /** Queues claimed events for the consumers that owned their endpoints when the claim went out. */
-  private dispatch(scope: RelayScope, events: readonly RelayEvent[], owners: ReadonlyMap<string, ConsumerState>): void {
-    let unowned = 0
-    const touched = new Set<ConsumerState>()
-    for (const event of events) {
-      const owner = owners.get(event.endpointId)
-      if (!owner || owner.disposed) {
-        unowned++
-        continue
-      }
-      if (owner.queuedIds.has(event.id)) continue
+  private dispatch(scope: RelayScope, events: readonly RelayEvent[], owners: ReadonlyMap<string, RelayConsumerState>): void {
+    const { unowned } = this.delivery.enqueue(
+      scope,
+      events,
+      (endpointId) => owners.get(endpointId),
       // Settled here, but the platform re-leased it because the ack is late.
-      if (this.pendingAcks.get(scope)?.has(event.id)) continue
-      owner.queue.push({ event, scope, attempt: 0, retryAt: 0 })
-      owner.queuedIds.add(event.id)
-      touched.add(owner)
-    }
+      (eventId) => this.pendingAcks.get(scope)?.has(eventId) ?? false,
+    )
     if (unowned > 0) {
       // Only for an endpoint the claim didn't ask for. Nothing delivered it,
       // so it isn't acknowledged: its lease expires and it returns to the
       // queue (SUP-931).
       console.warn(`[WebhookRelay] Leaving ${unowned} claimed event(s) unacknowledged: no consumer asked for them in scope ${scope}`)
     }
-    for (const state of touched) this.pump(state)
-  }
-
-  private pump(state: ConsumerState): void {
-    if (!this.started || state.offering || state.disposed || state.queue.length === 0) return
-    // Retries wait out their own backoff; everything else goes now, so one
-    // event that keeps retrying never holds up the rest.
-    const dueAt = Math.min(...state.queue.map((queued) => queued.retryAt))
-    const now = Date.now()
-    if (dueAt > now) {
-      this.scheduleRetry(state, dueAt - now)
-      return
-    }
-    this.cancelRetry(state)
-    state.offering = true
-    this.deps.detach(() => {
-      background(this.limit(() => this.offer(state))
-        .catch((error: unknown) => {
-          captureException(error, { tags: { area: 'webhook-relay', op: 'offer' }, extra: { consumerId: state.id } })
-        })
-        .finally(() => {
-          state.offering = false
-          this.finishIfDrained(state)
-          this.pump(state)
-        }), { name: 'webhook-relay.offer' })
-    })
-  }
-
-  private async offer(state: ConsumerState): Promise<void> {
-    // stop() may have landed while this offer waited for a concurrency slot.
-    if (!this.started || state.disposed) return
-    const now = Date.now()
-    const batch = state.queue.filter((queued) => queued.retryAt <= now).slice(0, CLAIM_BATCH_SIZE)
-    if (batch.length === 0) return
-
-    let outcome: RelayAcceptResult | ReadonlyMap<string, RelayAcceptResult>
-    try {
-      outcome = await state.accept(batch.map((queued) => queued.event))
-    } catch (error) {
-      console.error(`[WebhookRelay] Consumer ${state.id} failed to accept ${batch.length} event(s):`, error)
-      captureException(error, { tags: { area: 'webhook-relay', op: 'accept' }, extra: { consumerId: state.id } })
-      outcome = 'retry'
-    }
-
-    const settled: QueuedEvent[] = []
-    for (const queued of batch) {
-      const result = typeof outcome === 'string' ? outcome : (outcome.get(queued.event.id) ?? 'retry')
-      if (result !== 'retry') {
-        settled.push(queued)
-        continue
-      }
-      queued.retryAt = Date.now() + this.retryDelaysMs[Math.min(queued.attempt, this.retryDelaysMs.length - 1)]
-      queued.attempt++
-    }
-    // Settled work is done even if the consumer let go meanwhile.
-    for (const queued of settled) this.queueAck(queued.scope, queued.event.id)
-    this.flushAcks()
-    if (state.disposed) return
-
-    if (settled.length > 0) {
-      const settledIds = new Set(settled.map((queued) => queued.event.id))
-      state.queue = state.queue.filter((queued) => !settledIds.has(queued.event.id))
-      for (const id of settledIds) state.queuedIds.delete(id)
-    }
-
-    if (state.draining) return
-    // A round skipped this consumer's endpoints while it was full.
-    if (state.heldBack && state.queue.length < this.maxConsumerBacklog) {
-      state.heldBack = false
-      this.wake()
-    }
-  }
-
-  private scheduleRetry(state: ConsumerState, delay: number): void {
-    // After stop(), start() resumes delivery instead.
-    if (!this.started || state.disposed) return
-    state.retryScheduled = true
-    const retry: TaskSpec<RelayConsumerRetryPayload> = { taskType: this.consumerRetryTask.type, payload: { consumerKey: state.retryKey } }
-    background(taskManager().at(Date.now() + delay, this.retryJobId(state), retry), { name: 'webhook-relay.schedule-retry' })
-  }
-
-  private cancelRetry(state: ConsumerState): void {
-    if (!state.retryScheduled) return
-    state.retryScheduled = false
-    background(taskManager().cancel(this.retryJobId(state)), { name: 'webhook-relay.cancel-retry' })
-  }
-
-  private retryJobId(state: ConsumerState): string {
-    return `${this.consumerRetryTask.type}:${state.retryKey}`
-  }
-
-  private consumerRetryDue(consumerKey: string): void {
-    const state = this.deliveringConsumers().find((candidate) => candidate.retryKey === consumerKey)
-    if (!state) return
-    state.retryScheduled = false
-    this.pump(state)
   }
 
   // ==========================================================================
@@ -1068,7 +814,7 @@ export class PlatformWebhookRelayService implements WebhookRelayService {
     if (record.success) {
       const { composio_trigger_id: endpointId, status } = record.data
       if (status !== undefined && status !== 'pending') return
-      if (endpointId !== undefined && !this.isRegisteredEndpoint(endpointId)) return
+      if (endpointId !== undefined && !this.delivery.isRegisteredEndpoint(endpointId)) return
     }
     this.wake()
   }

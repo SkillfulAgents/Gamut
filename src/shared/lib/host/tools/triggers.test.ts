@@ -21,11 +21,14 @@ vi.mock('@shared/lib/services/webhook-trigger-service', () => ({
 
 // Available by default: Composio triggers deliver their events through the relay.
 const mockRelayUnavailableReason = vi.fn(() => null as WebhookRelayUnavailableReason | null)
+// The platform relay by default, which receives what Composio posts to the platform.
+const mockReceivesComposioTriggers = vi.fn(() => true)
 vi.mock('@shared/lib/webhook-relay', () => ({
   webhooksUnavailableMessage: (what: string) => {
     const reason = mockRelayUnavailableReason()
     return reason ? describeWebhookRelayUnavailable(what, reason) : null
   },
+  getWebhookRelay: () => ({ receivesComposioTriggers: mockReceivesComposioTriggers() }),
 }))
 
 // Read by the real attribution module, which decides how a mint is scoped.
@@ -208,6 +211,26 @@ describe('setup_trigger', () => {
 
     expect(reasonOf(result)).toBe('Webhook triggers are unavailable: the webhook relay is not running')
     expect(mockEnableComposioTrigger).not.toHaveBeenCalled()
+  })
+
+  it('rejects on a relay that receives webhooks itself, which Composio trigger events never reach', async () => {
+    mockReceivesComposioTriggers.mockReturnValue(false)
+
+    const setup = await setupTrigger(request('setup_trigger', 'tool-setup-localrelay', {
+      connected_account_id: 'ca_1',
+      trigger_type: 'GMAIL_NEW_EMAIL',
+      prompt: 'Test',
+    }))
+    const available = await getAvailableTriggersTool(request('get_available_triggers', 'tool-available-localrelay', {
+      connected_account_id: 'ca_1',
+    }))
+
+    for (const result of [setup, available]) {
+      expect(reasonOf(result)).toContain('Webhook triggers on connected accounts are unavailable')
+      expect(reasonOf(result)).toContain('create_webhook_endpoint')
+    }
+    expect(mockEnableComposioTrigger).not.toHaveBeenCalled()
+    expect(mockGetAvailableTriggers).not.toHaveBeenCalled()
   })
 
   it('rejects when connected account not found', async () => {

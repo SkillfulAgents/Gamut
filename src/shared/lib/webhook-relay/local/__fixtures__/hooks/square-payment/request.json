@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "path": "/v1/hooks/whep_69b92de3-ddae-4bb4-8c45-bc26e80b22f8",
+  "headers": {
+    "content-type": "application/json",
+    "x-square-hmacsha256-signature": "xiIPJrcxhOxLlF3IW6TYWiexfFHXT6+6FP/xDj7QQRI="
+  },
+  "bodyBase64": "eyJtZXJjaGFudF9pZCI6Ik1INUhBUk5FU1MiLCJ0eXBlIjoicGF5bWVudC5jcmVhdGVkIiwiZGF0YSI6eyJpZCI6InBheV8xIn19",
+  "nowSecs": 1720000000
+}

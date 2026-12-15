@@ -1,0 +1,15 @@
+{
+  "id": "whep_5b8af44f-268d-4766-8190-c55d808597bf",
+  "member_id": "sub_00000000-0000-4000-8000-000000000001",
+  "org_id": "org_00000000-0000-4000-8000-000000000001",
+  "name": "harness: stripe-filter-verified-pass",
+  "status": "active",
+  "verification": {
+    "algorithm": "hmac-sha256",
+    "encoding": "hex",
+    "header": "stripe-signature",
+    "template": "{timestamp}.{body}",
+    "secret": "whsec_harness_stripe_secret"
+  },
+  "filter_exp": "verified && body.type == \"invoice.payment_failed\""
+}

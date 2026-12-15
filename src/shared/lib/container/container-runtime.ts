@@ -183,7 +183,8 @@ export class ContainerRuntime {
     readonly slug: string,
     private readonly host: RuntimeHost,
     private readonly agent: RuntimeAgent,
-    private readonly webhookRelayAvailable: boolean,
+    /** Read at each container start: an admin can switch the host's relay while the agent sleeps. */
+    private readonly webhookRelayAvailable: () => boolean,
   ) {}
 
   /**
@@ -895,7 +896,7 @@ export class ContainerRuntime {
     // above) follow the relay, not Composio mode: a personal Composio key
     // must not take the endpoint tools away.
     // Always set, so a container can tell "unavailable" from a host too old to say.
-    envVars['WEBHOOK_RELAY_AVAILABLE'] = String(this.webhookRelayAvailable)
+    envVars['WEBHOOK_RELAY_AVAILABLE'] = String(this.webhookRelayAvailable())
 
     // Platform services (media, enrichment, search) only need the token.
     if (platformAccessTokenFrom(settings)) {

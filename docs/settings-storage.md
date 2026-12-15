@@ -16,6 +16,7 @@ process is what every other process of the deployment reads next.
 | `browser-context:<provider>:<key>` | persistent remote context ids of the cloud host-browser providers (Browserbase context ids; Steel profile ids) | `getOrCreateMapping()` on first open; `replaceContextMapping()` when Steel no longer has the profile |
 | `agent-creation:<userId>:<requestId>` | the wizard’s agent slug and whether its initial workspace is ready | written atomically with the catalog row and owner, so retrying after restart resumes the same agent |
 | `mcp-installation-token` | the bearer token MCP clients present on `/mcp` without auth mode | `getOrCreateMcpInstallationToken()` on first use; replaced by `regenerateMcpInstallationToken()` (Settings → MCP Server) |
+| `webhook-relay-endpoint:<endpointId>` | an endpoint the local webhook relay receives at: its scope, name, status, verification profile (secret included) and filter ([webhook-relay.md](webhook-relay.md)) | `createEndpoint()` on the local relay |
 | `account-deletion-request:<userId>` | an account's deletion request: its id, when it was confirmed, and whether Amplitude acknowledged it ([account-deletion.md](account-deletion.md)) | `requestAccountDeletion()` on the first confirmed request |
 
 Values are validated with Zod on every read and write

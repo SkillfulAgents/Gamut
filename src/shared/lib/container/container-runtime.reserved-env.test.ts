@@ -318,14 +318,14 @@ describe('ContainerRuntime webhook relay env', () => {
     expect((await start('unavailable')).WEBHOOK_RELAY_AVAILABLE).toBe('false')
   })
 
-  it('keeps the value the agent was created with until a restart', async () => {
+  it('reads the relay at each container start, so a relay switched meanwhile reaches the next start', async () => {
     await start('platform')
     const runtime = agents.runtime('test-agent')
 
     relayState.kind = 'unavailable'
     runtime.updateCachedStatus('stopped', null)
     await runtime.ensureRunning()
-    expect(mockStart.mock.calls.at(-1)![0].envVars.WEBHOOK_RELAY_AVAILABLE).toBe('true')
+    expect(mockStart.mock.calls.at(-1)![0].envVars.WEBHOOK_RELAY_AVAILABLE).toBe('false')
   })
 })
 
@@ -412,7 +412,7 @@ describe('ContainerHost.watchWebhookRelay', () => {
 
     expect(globalFeed.publish).toHaveBeenCalledWith({
       type: 'webhook_relay_changed',
-      status: { available: false, unavailableReason: 'platform_disconnected', transport: 'idle', lastClaimAt: null },
+      status: { kind: 'platform', available: false, unavailableReason: 'platform_disconnected', transport: 'idle', lastClaimAt: null },
     })
     expect(runtime.isStale()).toBe(false)
   })

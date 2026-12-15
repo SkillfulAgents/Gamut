@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "path": "/v1/hooks/whep_25d98b8f-e4e4-4001-8cd9-e943db9ffa81",
+  "headers": {
+    "content-type": "application/json",
+    "x-shopify-hmac-sha256": "bqgv+CuvvZ6JKbYbDaKmTAQAsmrYyzuGIb7Xqm9F4q4="
+  },
+  "bodyBase64": "eyJpZCI6ODIwOTgyOTExOTQ2MTU0NTA4LCJlbWFpbCI6ImpvbkBleGFtcGxlLmNvbSIsInRvdGFsX3ByaWNlIjoiMTEuMDAifQ==",
+  "nowSecs": 1720000000
+}

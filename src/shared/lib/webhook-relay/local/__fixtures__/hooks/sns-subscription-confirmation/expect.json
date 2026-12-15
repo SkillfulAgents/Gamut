@@ -1,0 +1,11 @@
+{
+  "status": 200,
+  "responseBody": "{\"ok\":true}",
+  "insert": {
+    "count": 1,
+    "envelope": {
+      "kind": "handshake",
+      "handshake_type": "sns_subscription_confirmation"
+    }
+  }
+}

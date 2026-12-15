@@ -102,6 +102,16 @@ export async function getDistinctPlatformMemberIdsForActiveTriggers(): Promise<s
   return [...ids]
 }
 
+/** Custom webhook endpoints still in use (active or paused): each one's URL belongs to the relay that minted it. */
+export async function countRelayEndpointTriggers(): Promise<number> {
+  const row = await db
+    .select({ total: count() })
+    .from(webhookTriggers)
+    .where(and(eq(webhookTriggers.kind, 'custom'), inArray(webhookTriggers.status, ['active', 'paused'])))
+    .get()
+  return row?.total ?? 0
+}
+
 // Active composio trigger IDs registered on this host (no per-member filter — the access key / acting member is the auth boundary at the proxy).
 export async function getActiveComposioTriggerIds(): Promise<string[]> {
   const rows = await db
@@ -500,11 +510,11 @@ export async function cancelWebhookTriggerWithCleanup(
 
 // Custom endpoints live on the webhook relay regardless of Composio key mode,
 // so gate on the relay or a user-supplied Composio key leaves the URL live. A
-// relay that hasn't started yet can still take one down.
+// relay that hasn't started yet, or whose listener is down, can still take one down.
 async function canReachUpstream(kind: WebhookTrigger['kind']): Promise<boolean> {
   if (kind !== 'custom') return isPlatformComposioActive()
   const { unavailableReason } = getWebhookRelay().snapshot()
-  return unavailableReason === null || unavailableReason === 'stopped'
+  return unavailableReason === null || unavailableReason === 'stopped' || unavailableReason === 'listener_unavailable'
 }
 
 // One place that speaks both upstream vocabularies (relay endpoint disable

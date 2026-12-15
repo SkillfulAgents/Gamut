@@ -1,0 +1,9 @@
+{
+  "method": "POST",
+  "path": "/v1/hooks/whep_c117bc89-4176-49f2-8682-ef176529f1f1",
+  "headers": {
+    "content-type": "#$%^&*(no/such; type="
+  },
+  "bodyBase64": "eyJzdGlsbCI6InN0b3JlZCJ9",
+  "nowSecs": 1720000000
+}

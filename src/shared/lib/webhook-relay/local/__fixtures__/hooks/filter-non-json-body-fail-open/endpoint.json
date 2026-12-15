@@ -1,0 +1,9 @@
+{
+  "id": "whep_cce9c3f5-3b48-449d-8f1d-9ca2fab9a96a",
+  "member_id": "sub_00000000-0000-4000-8000-000000000001",
+  "org_id": "org_00000000-0000-4000-8000-000000000001",
+  "name": "harness: filter-non-json-body-fail-open",
+  "status": "active",
+  "verification": null,
+  "filter_exp": "body.action == \"update\""
+}

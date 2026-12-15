@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest'
-import { deployAuthorized, serveAnthropicSdk, serveAppShell, servedByApi, withClientAddress, withoutClientAddress } from './index'
+import { describe, expect, it, vi } from 'vitest'
+
+const taskManager = vi.hoisted(() => ({ serve: vi.fn<(request: Request) => Promise<Response>>() }))
+vi.mock('./objects/cloudflare-task-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./objects/cloudflare-task-manager')>()),
+  serveInTaskManager: (request: Request) => taskManager.serve(request),
+}))
+
+import { deployAuthorized, serveAnthropicSdk, serveAppShell, servedByApi, serveWebhookInTaskManager, withClientAddress, withoutClientAddress } from './index'
 
 describe('withClientAddress', () => {
   it("replaces the address a client sent with Cloudflare's", () => {
@@ -84,6 +91,26 @@ describe('servedByApi', () => {
     // The UI's own pages whose paths only look alike.
     expect(servedByApi('/mcp-server')).toBe(false)
     expect(servedByApi('/settings/mcp-server')).toBe(false)
+  })
+})
+
+describe('serveWebhookInTaskManager', () => {
+  const env = {} as Parameters<typeof serveWebhookInTaskManager>[1]
+
+  it('delivers a webhook where the relay runs, with the sender\'s address as Cloudflare saw it', async () => {
+    taskManager.serve.mockImplementation(async (request) => Response.json({ ok: true, from: request.headers.get('x-forwarded-for') }))
+    const response = await serveWebhookInTaskManager(new Request('https://org.example.com/hooks/whep_x', {
+      method: 'POST', headers: { 'cf-connecting-ip': '203.0.113.7', 'x-forwarded-for': 'spoofed' }, body: '{}',
+    }), env)
+    expect(await response.json()).toEqual({ ok: true, from: '203.0.113.7' })
+  })
+
+  it('asks the sender to retry when the task manager can\'t be reached', async () => {
+    taskManager.serve.mockRejectedValue(new Error('Durable Object reset because its code was updated'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const response = await serveWebhookInTaskManager(new Request('https://org.example.com/hooks/whep_x', { method: 'POST', body: '{}' }), env)
+    expect(response.status).toBe(503)
+    expect(response.headers.get('retry-after')).toBe('60')
   })
 })
 

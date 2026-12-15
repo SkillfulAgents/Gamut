@@ -1,0 +1,16 @@
+{
+  "id": "whep_a20a8a99-6731-4318-857f-faac3f3ab84e",
+  "member_id": "sub_00000000-0000-4000-8000-000000000001",
+  "org_id": "org_00000000-0000-4000-8000-000000000001",
+  "name": "harness: zoom-event",
+  "status": "active",
+  "verification": {
+    "algorithm": "hmac-sha256",
+    "encoding": "hex",
+    "header": "x-zm-signature",
+    "prefix": "v0=",
+    "template": "v0:{timestamp}:{body}",
+    "timestamp_header": "x-zm-request-timestamp",
+    "secret": "harness_zoom_webhook_secret_token"
+  }
+}

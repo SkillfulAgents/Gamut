@@ -38,6 +38,15 @@ export function accountDeletionRequestKey(userId: string): string {
   return `account-deletion-request:${userId}`
 }
 
+/**
+ * Prefix of the endpoints the local webhook relay receives at; the endpoint id
+ * follows. The value's schema is the relay's own (`webhook-relay/local/endpoint-schema.ts`).
+ */
+export const LOCAL_WEBHOOK_ENDPOINT_KEY_PREFIX = 'webhook-relay-endpoint:'
+export function localWebhookEndpointKey(endpointId: string): string {
+  return `${LOCAL_WEBHOOK_ENDPOINT_KEY_PREFIX}${endpointId}`
+}
+
 /** Any non-empty id: installs from before the database kept whatever the file held. */
 export const tenantIdRecordSchema = z.string().trim().min(1)
 

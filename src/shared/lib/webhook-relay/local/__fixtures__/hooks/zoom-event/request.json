@@ -1,0 +1,11 @@
+{
+  "method": "POST",
+  "path": "/v1/hooks/whep_a20a8a99-6731-4318-857f-faac3f3ab84e",
+  "headers": {
+    "content-type": "application/json",
+    "x-zm-request-timestamp": "1719999995",
+    "x-zm-signature": "v0=94536ea7fe3cb42059660a84a040c802a4b5fa9a2327d0b4898aaee4b26c0a91"
+  },
+  "bodyBase64": "eyJldmVudCI6Im1lZXRpbmcuc3RhcnRlZCIsInBheWxvYWQiOnsib2JqZWN0Ijp7ImlkIjoiOTg3NjU0MzIxIn19fQ==",
+  "nowSecs": 1720000000
+}

@@ -1,0 +1,14 @@
+{
+  "id": "whep_37ece65e-74ab-4c1a-8f21-ca98dcaa5af9",
+  "member_id": "sub_00000000-0000-4000-8000-000000000001",
+  "org_id": "org_00000000-0000-4000-8000-000000000001",
+  "name": "harness: unsupported-profile-softfail",
+  "status": "active",
+  "verification": {
+    "algorithm": "ecdsa-p256",
+    "encoding": "base64",
+    "header": "x-twilio-email-event-webhook-signature",
+    "template": "{body}",
+    "secret": "harness-public-key"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "status": 200,
+  "responseBody": "<script>alert(1)</script>",
+  "responseHeaders": {
+    "content-type": "text/plain; charset=utf-8",
+    "x-content-type-options": "nosniff"
+  },
+  "insert": {
+    "count": 1,
+    "envelope": {
+      "kind": "handshake"
+    }
+  }
+}

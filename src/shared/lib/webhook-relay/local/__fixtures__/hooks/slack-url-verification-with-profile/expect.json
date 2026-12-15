@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "responseBody": "3eZbrw1aBm2rZgRNFdxV2595E9CY3gmdALWMmHkvFXO7tYXAYM8P",
+  "insert": {
+    "count": 1,
+    "envelope": {
+      "kind": "handshake",
+      "handshake_type": "slack_url_verification",
+      "verified": false
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "id": "whep_e497a66e-c7dc-4b8d-87b3-e38c324b4cf6",
+  "member_id": "sub_00000000-0000-4000-8000-000000000001",
+  "org_id": "org_00000000-0000-4000-8000-000000000001",
+  "name": "harness: standard-webhooks-multisig",
+  "status": "active",
+  "verification": {
+    "algorithm": "hmac-sha256",
+    "encoding": "base64",
+    "header": "webhook-signature",
+    "template": "{webhook_id}.{timestamp}.{body}",
+    "timestamp_header": "webhook-timestamp",
+    "webhook_id_header": "webhook-id",
+    "secret": "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
+    "secret_encoding": "base64"
+  }
+}

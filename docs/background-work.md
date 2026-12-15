@@ -112,7 +112,7 @@ A service needs no `stop()` just to clear a timer, since the manager owns those.
 
 | Service | Scheduled work | Starts |
 | -- | -- | -- |
-| `webhook-relay` | Tick (30 s while online), each consumer's retry, the ack retry | eager, critical |
+| `webhook-relay` | Platform: tick (30 s while online), each consumer's retry, the ack retry. Local: each consumer's retry, and another try at opening its listener after one fails | eager, critical |
 | `container-host` | None: wakes every agent's actor, which reads its container, and watches the relay | eager, critical |
 | `platform-notifications` | JWT refresh or reconnect (50 min) | background, startup slot |
 | `agent-integrations` | Health check (5 min), a chat's stream restore (30 s after a failure), the delivery pump's wakeups | background, startup slot |

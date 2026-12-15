@@ -43,6 +43,7 @@ const ExperimentsTab = lazyRouteComponent(() => import('./experiments-tab'), 'Ex
 const VolumesTab = lazyRouteComponent(() => import('./volumes-tab'), 'VolumesTab')
 const LoginsTab = lazyRouteComponent(() => import('./logins-tab'), 'LoginsTab')
 const McpServerTab = lazyRouteComponent(() => import('./mcp-server-tab'), 'McpServerTab')
+const WebhookRelayTab = lazyRouteComponent(() => import('./webhook-relay-tab'), 'WebhookRelayTab')
 
 function deferredTab(content: ReactNode): ReactNode {
   return (
@@ -128,6 +129,7 @@ export function GlobalSettingsPage({ onClose, onOpenWizard, initialSection, onSe
     voice: { render: () => deferredTab(<VoiceTab />) },
     decision: { render: () => deferredTab(<DecisionTab />) },
     'account-provider': { render: () => deferredTab(<AccountProviderTab />) },
+    'webhook-relay': { render: () => deferredTab(<WebhookRelayTab />) },
     runtime: { render: () => deferredTab(<RuntimeTab />) },
     usage: { render: () => deferredTab(<UsageTab />) },
     'audit-log': { render: () => deferredTab(<AuditLogTab />) },

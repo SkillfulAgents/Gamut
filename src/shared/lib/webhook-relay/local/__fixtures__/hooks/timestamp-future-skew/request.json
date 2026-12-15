@@ -1,0 +1,11 @@
+{
+  "method": "POST",
+  "path": "/v1/hooks/whep_0b8d18a8-e832-4dc5-8551-ea0558c6a10e",
+  "headers": {
+    "content-type": "application/x-www-form-urlencoded",
+    "x-slack-request-timestamp": "1720000200",
+    "x-slack-signature": "v0=d2ffd9e87cef68711c6362eb30bc4ce7d11092550c4d1f0d73f233d6268bf139"
+  },
+  "bodyBase64": "dG9rZW49aGFybmVzczB0b2tlbiZ0ZWFtX2lkPVQxREMySkgzSiZ0ZWFtX2RvbWFpbj10ZXN0dGVhbW5vdyZjaGFubmVsX2lkPUMyQ0QyMlEwVSZjb21tYW5kPSUyRndlYXRoZXImdGV4dD05NDA3MA==",
+  "nowSecs": 1720000000
+}

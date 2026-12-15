@@ -67,7 +67,7 @@ export class ContainerHost {
 
   /** A runtime for the agent whose actor hands over `agent`, for this machine's runner. Never does I/O. */
   createRuntime(slug: string, agent: RuntimeAgent): ContainerRuntime {
-    const runtime = new ContainerRuntime(slug, this.hooks, agent, getWebhookRelay().kind !== 'unavailable')
+    const runtime = new ContainerRuntime(slug, this.hooks, agent, () => getWebhookRelay().kind !== 'unavailable')
     this.runtimes.add(runtime)
     return runtime
   }
