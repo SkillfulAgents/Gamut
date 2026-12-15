@@ -219,7 +219,7 @@ function SessionComposerHints({ agentSlug, contextPercent, isActive = false, voi
           <span className="truncate" title={`Only notifies ${notifiesOnly}`}>Message ignored by agent</span>
         </span>
       ) : (
-        <span className="relative z-10 flex min-w-0 items-center gap-3">
+        <span className="relative z-10 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
           {contextPercent != null && <TooltipProvider delayDuration={0}>
             <Tooltip>
               <TooltipTrigger asChild>
