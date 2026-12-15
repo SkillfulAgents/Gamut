@@ -114,7 +114,8 @@ const citationChip: ComposerChipKind = {
   kind: 'citation',
   referent: /^%7B.+%7D$/,
   Icon: CitationChip,
-  render: chip => ['span', { 'data-chip-icon': '', class: 'inline-block max-w-full align-middle select-none' }, chip.label],
+  // Keep the portal inline so only the truncated button sets the chip's width.
+  render: chip => ['span', { 'data-chip-icon': '', class: 'select-none' }, chip.label],
 }
 
 export const COMPOSER_CHIP_KINDS: readonly ComposerChipKind[] = [secretChip, userChip, agentChip, citationChip]

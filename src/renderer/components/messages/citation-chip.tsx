@@ -74,7 +74,7 @@ export function CitationChip({ chip, sent }: { chip: Chip; sent?: boolean }) {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button type="button" tabIndex={sent ? 0 : -1} data-citation="" data-chip={sent ? formatChipMarker(chip) : undefined}
-          className="not-prose mx-px inline-flex h-6 max-w-[min(224px,100%)] cursor-pointer select-none items-center gap-1 rounded-[7px] border border-foreground/10 bg-muted px-1.5 align-middle text-xs font-medium text-foreground hover:bg-accent data-[state=open]:border-foreground/40">
+          className="not-prose m-0.5 inline-flex h-6 max-w-[min(224px,100%_-_4px)] cursor-pointer select-none items-center gap-1 rounded-[7px] border border-foreground/10 bg-muted px-1.5 align-middle text-xs font-medium text-foreground hover:bg-accent data-[state=open]:border-foreground/40">
           <Quote className="size-3 shrink-0 fill-current" /><span className="truncate">{quote.text}</span>
           <ArrowUpRight className="size-3 shrink-0 opacity-60" />
         </button>

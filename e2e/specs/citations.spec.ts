@@ -1,24 +1,57 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { AppPage } from '../pages/app.page'
 import { AgentPage } from '../pages/agent.page'
 import { SessionPage } from '../pages/session.page'
 import { mockRecorder } from '../helpers/mock-recorder'
 
-test('a quote survives the clipboard, a send and a reload, then selects its source', async ({ page, browserName }) => {
-  test.setTimeout(60000)
-  if (browserName === 'chromium') await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
-  const recorder = mockRecorder<{ type: string; content?: string }>()
+async function openConversation(page: Page, name: string) {
   const app = new AppPage(page)
   const agent = new AgentPage(page)
   const session = new SessionPage(page)
-  const name = 'Citation ' + Date.now()
   await app.goto()
   await app.waitForAgentsLoaded()
   await agent.createAgent(name)
   await session.selectFirstSessionInSidebar(agent.getAgentLi(name))
   await session.waitForResponse(15000)
   await session.waitForInputEnabled()
-  const input = page.getByTestId('message-input')
+  return { session, input: page.getByTestId('message-input') }
+}
+
+test('adjacent quotes and the text after them use only the visible chip widths', async ({ page }) => {
+  test.setTimeout(60000)
+  const { input } = await openConversation(page, 'Quote spacing ' + Date.now())
+  const source = page.locator('[data-quote-source] p').first()
+  for (const short of [true, false]) {
+    await source.click()
+    await source.evaluate((el, short) => {
+      const text = el.firstChild!
+      window.getSelection()!.setBaseAndExtent(text, 0, text, short ? 4 : text.textContent!.length)
+    }, short)
+    await expect(page.getByRole('button', { name: 'Quote Enter' })).toBeVisible()
+    await page.keyboard.press('Enter')
+  }
+  await page.keyboard.type('next')
+  await expect(input.locator('[data-citation]')).toHaveCount(2)
+  const spacing = await input.evaluate(el => {
+    const [first, second] = Array.from(el.querySelectorAll('[data-citation]'), chip => chip.getBoundingClientRect())
+    const typed = document.createRange()
+    typed.selectNodeContents(window.getSelection()!.focusNode!)
+    return {
+      between: second.left - first.right,
+      after: typed.getBoundingClientRect().left - second.right,
+    }
+  })
+  expect(spacing.between).toBeGreaterThanOrEqual(0)
+  expect(spacing.between).toBeLessThanOrEqual(6)
+  expect(spacing.after).toBeGreaterThanOrEqual(0)
+  expect(spacing.after).toBeLessThanOrEqual(4)
+})
+
+test('a quote survives the clipboard, a send and a reload, then selects its source', async ({ page, browserName }) => {
+  test.setTimeout(60000)
+  if (browserName === 'chromium') await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  const recorder = mockRecorder<{ type: string; content?: string }>()
+  const { session, input } = await openConversation(page, 'Citation ' + Date.now())
   const source = page.locator('[data-quote-source]').first()
   await expect(source).toBeVisible()
   const messageId = await source.getAttribute('data-quote-source')
