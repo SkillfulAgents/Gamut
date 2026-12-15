@@ -474,6 +474,7 @@ describe('LocalMountableVolume', () => {
   })
 
   it("refuses a path in another app's data folder unread, so a macOS consent prompt cannot hold it", async () => {
+    vi.spyOn(os, 'platform').mockReturnValue('darwin')
     vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: folder })
     await fs.promises.mkdir(path.join(folder, 'Library', 'Containers', 'com.example.notes', 'Data'), { recursive: true })
     await fs.promises.mkdir(path.join(folder, 'Library', 'Group Containers', 'group.example.notes'), { recursive: true })
@@ -482,10 +483,20 @@ describe('LocalMountableVolume', () => {
     expect(await codeOf(volume.list('Library/Containers/com.example.notes/Data'))).toBe('not-accessible')
     expect(await codeOf(volume.stat('Library/Containers/com.example.notes'))).toBe('not-accessible')
     expect(await codeOf(volume.list('Library/Group Containers/group.example.notes'))).toBe('not-accessible')
+    // APFS ignores case, so another spelling names the same folder.
+    expect(await codeOf(volume.list('library/containers/com.example.notes/Data'))).toBe('not-accessible')
     expect(readdir).toHaveBeenCalledTimes(1)
   })
 
+  it("reads another app's data folder off macOS, where no prompt guards it", async () => {
+    vi.spyOn(os, 'platform').mockReturnValue('linux')
+    vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: folder })
+    await fs.promises.mkdir(path.join(folder, 'Library', 'Containers', 'com.example.notes', 'Data'), { recursive: true })
+    expect((await volume.list('Library/Containers/com.example.notes')).map((entry) => entry.name)).toEqual(['Data'])
+  })
+
   it("reads a volume picked inside an app's data folder", async () => {
+    vi.spyOn(os, 'platform').mockReturnValue('darwin')
     vi.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: parent })
     const data = path.join(parent, 'Library', 'Containers', 'com.example.notes', 'Data')
     await fs.promises.mkdir(path.join(data, 'notes'), { recursive: true })
@@ -507,6 +518,8 @@ describe('LocalMountableVolume', () => {
     const stat = volume.stat('held').then(() => { statDone = true })
     const waiting = Array.from({ length: 31 }, () => volume.stat('held'))
     await expect(volume.stat('held')).rejects.toMatchObject({ status: 503 })
+    // An upload's first check waits in the same queue.
+    await expect(volume.write('held/new.txt', new Blob(['x']).stream())).rejects.toMatchObject({ status: 503 })
     // The health check still answers, so the drive does not look unreadable.
     expect((await volume.stat('')).kind).toBe('directory')
     await tick(50)
@@ -517,6 +530,23 @@ describe('LocalMountableVolume', () => {
     release()
     await Promise.all([...lists, stat, ...waiting])
     expect(statDone).toBe(true)
+  })
+
+  it('answers 503 when 32 operations already wait behind a move', async () => {
+    await fs.promises.writeFile(path.join(folder, 'a.txt'), 'a')
+    const rename = fs.promises.rename
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    vi.spyOn(fs.promises, 'rename').mockImplementation((async (from: fs.PathLike, to: fs.PathLike) => {
+      await held
+      return rename(from, to)
+    }) as typeof fs.promises.rename)
+    const move = volume.move('a.txt', 'b.txt')
+    const waiting = Array.from({ length: 33 }, () => volume.stat('b.txt'))
+    await expect(volume.stat('b.txt')).rejects.toMatchObject({ status: 503 })
+    release()
+    await move
+    expect((await Promise.all(waiting)).every((entry) => entry.name === 'b.txt')).toBe(true)
   })
 
   it('writes a whole file, then reads it back whole and by range', async () => {

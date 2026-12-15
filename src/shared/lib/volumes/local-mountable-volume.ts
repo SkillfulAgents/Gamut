@@ -34,12 +34,17 @@ type Running = { folder: string; move: boolean; done: Promise<unknown> }
 const running = new Set<Running>()
 
 async function gated<T>(folder: string, move: boolean, op: () => Promise<T>): Promise<T> {
+  const lane = lanes.get(folder) ?? { admitted: 0, running: 0, waiting: [] }
+  // Counted before the wait for a move, so operations queued behind a move are bounded too.
+  if (lane.admitted >= RUNNING_PER_VOLUME + WAITING_PER_VOLUME) throw new VolumeError('The folder is busy', 503, 5)
+  lane.admitted++
+  lanes.set(folder, lane)
   const before = [...running]
     .filter((r) => (move || r.move) && (isPathWithinDir(r.folder, folder) || isPathWithinDir(folder, r.folder)))
     .map((r) => r.done)
   const done = (async () => {
     await Promise.allSettled(before)
-    return limited(folder, op)
+    return limited(lane, op)
   })()
   const entry = { folder, move, done }
   running.add(entry)
@@ -47,24 +52,22 @@ async function gated<T>(folder: string, move: boolean, op: () => Promise<T>): Pr
     return await done
   } finally {
     running.delete(entry)
+    if (--lane.admitted === 0) lanes.delete(folder)
   }
 }
 
 // Every fs call takes one of libuv's 4 threadpool workers, and one macOS holds for the person's consent
 // blocks its worker until someone answers. So a volume runs at most 2 operations at once, and one that
-// hangs cannot take the workers the rest of the app needs. A volume whose queue is full answers 503.
+// hangs cannot take the workers the rest of the app needs. A volume with 32 operations waiting answers 503.
 const RUNNING_PER_VOLUME = 2
 const WAITING_PER_VOLUME = 32
-type Lane = { running: number; waiting: Array<() => void> }
+type Lane = { admitted: number; running: number; waiting: Array<() => void> }
 const lanes = new Map<string, Lane>()
 
-async function limited<T>(folder: string, op: () => Promise<T>): Promise<T> {
-  const lane = lanes.get(folder) ?? { running: 0, waiting: [] }
-  lanes.set(folder, lane)
+async function limited<T>(lane: Lane, op: () => Promise<T>): Promise<T> {
   if (lane.running < RUNNING_PER_VOLUME) {
     lane.running++
   } else {
-    if (lane.waiting.length >= WAITING_PER_VOLUME) throw new VolumeError('The folder is busy', 503, 5)
     // The operation that finishes hands its slot over, so `running` stays as it is.
     await new Promise<void>((resolve) => lane.waiting.push(resolve))
   }
@@ -73,7 +76,7 @@ async function limited<T>(folder: string, op: () => Promise<T>): Promise<T> {
   } finally {
     const next = lane.waiting.shift()
     if (next) next()
-    else if (--lane.running === 0) lanes.delete(folder)
+    else lane.running--
   }
 }
 
@@ -98,10 +101,14 @@ function sharedRootStat(folder: string, op: () => Promise<VolumeEntry>): Promise
 // macOS asks the person before an app reads another app's data (kTCCServiceSystemPolicyAppData), and the
 // read waits until someone answers. Nobody may be at the Mac, so a path in such a folder is refused unread,
 // unless the volume itself was picked inside that app's folder. The sandboxed build sets HOME to its own
-// container, so the home folder comes from the user's account, not from HOME.
-function isOtherAppsData(root: string, abs: string): boolean {
-  return ['Containers', 'Group Containers'].some((name) => {
-    const folder = path.join(os.userInfo().homedir, 'Library', name)
+// container, so the home folder comes from the user's account, not from HOME. APFS ignores case by default,
+// so the paths are compared in lower case.
+function isOtherAppsData(volumeRoot: string, target: string): boolean {
+  if (os.platform() !== 'darwin') return false
+  const root = volumeRoot.toLowerCase()
+  const abs = target.toLowerCase()
+  return ['containers', 'group containers'].some((name) => {
+    const folder = path.join(os.userInfo().homedir.toLowerCase(), 'library', name)
     if (abs === folder || !isPathWithinDir(folder, abs)) return false
     const app = path.join(folder, path.relative(folder, abs).split(path.sep)[0])
     return !isPathWithinDir(app, root)
@@ -234,7 +241,7 @@ export class LocalMountableVolume extends BaseMountableVolume<LocalVolumeConfig>
   async write(volumePath: string, body: ReadableStream<Uint8Array>): Promise<void> {
     try {
       // An early refusal only: the publish below checks again under the gate.
-      await this.entry(volumePath)
+      await gated(this.config.path, false, () => this.entry(volumePath))
       refuseRoot(volumePath)
       // The body streams in outside the gate, so a slow upload never holds up a move. The publish is
       // gated, and refused unless the path, checked again, still leads where the file was staged. The
