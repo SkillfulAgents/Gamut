@@ -52,7 +52,7 @@ it('unpacks the pack beside the mount after the mount answers, without the paths
   const { stream, done } = packStream(join(root, 'last'), ['reports/q3.md', 'notes.md'])
   const pack = Buffer.concat(await Array.fromAsync(stream))
   await done
-  const store = vi.fn(async (input: string) => (new URL(input).pathname === `/pack/${generation}.tar.zst` ? new Response(pack) : new Response(null, { status: 500 })))
+  const store = vi.fn(async (input: string | URL | Request) => (new URL(String(input)).pathname === `/pack/${generation}.tar.zst` ? new Response(pack) : new Response(null, { status: 500 })))
   const service = createWorkspaceService({
     workspace: root, store: 'http://workspace.internal', fetch: store,
     mountWorkspace: async () => ({ lower: root, upper: root, kept: join(root, 'kept') }),
