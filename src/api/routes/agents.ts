@@ -9,6 +9,7 @@ import { requiresOneTimeXAgentReview, xAgentPickSchema, xAgentReviewNamesTarget,
 import { resolveSelection } from '@shared/lib/llm-provider/connection-schema'
 import agentMembers, { agentMembersBatch, agentShareStacks, agentShares } from './agent-members'
 import { agentPresenceBatch } from './presence'
+import agentResourceLevel from './agent-resource-level'
 import { notifySessionMentions, readSessionMentions } from './session-mentions'
 import { deleteMessageAuthorBestEffort, insertMessageAuthorBestEffort } from '@shared/lib/services/message-author'
 import { readableCitations } from '@shared/lib/utils/citations'
@@ -216,9 +217,11 @@ import {
   getPendingWakeForSession,
   listPendingWakesByAgent,
 } from '@shared/lib/services/scheduled-task-service'
+import { insertInBatches } from '@shared/lib/db/batch'
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { scheduledTasks, webhookTriggers, chatIntegrations, connectedAccounts, agentConnectedAccounts, proxyAuditLog, remoteMcpServers, agentRemoteMcps, mcpAuditLog, agentAcl, user, messageAuthor, apiScopePolicies, mcpToolPolicies } from '@shared/lib/db/schema'
-import { eq, and, inArray, desc, count } from 'drizzle-orm'
+import { eq, and, desc, count } from 'drizzle-orm'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { resolveTimezoneForAgent } from '@shared/lib/services/timezone-resolver'
 import { validateCronExpression } from '@shared/lib/services/schedule-parser'
@@ -1266,7 +1269,7 @@ agents.get('/my-roles', async (c) => {
       .select({ agentSlug: agentAcl.agentSlug, memberCount: count() })
       .from(agentAcl)
       .innerJoin(user, eq(user.id, agentAcl.userId))
-      .where(and(inArray(agentAcl.agentSlug, slugs), eq(user.status, 'active')))
+      .where(and(inList(agentAcl.agentSlug, slugs), eq(user.status, 'active')))
       .groupBy(agentAcl.agentSlug)
 
     const countMap = new Map(counts.map((c) => [c.agentSlug, c.memberCount]))
@@ -1752,6 +1755,7 @@ agents.put('/:id/preferences', AgentAdmin(), async (c) => {
 
 agents.route('/:id/members', agentMembers)
 agents.route('/:id/member-agents', agentShares)
+agents.route('/:id/resource-level', agentResourceLevel)
 
 // GET /api/agents/:id/access - List users with roles on this agent
 agents.get('/:id/access', AgentAdmin(), async (c) => {
@@ -3683,7 +3687,7 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
       .select()
       .from(connectedAccounts)
       .where(and(
-        inArray(connectedAccounts.id, accountIds),
+        inList(connectedAccounts.id, accountIds),
         ownerScope(c, connectedAccounts.userId)
       ))
 
@@ -5646,7 +5650,7 @@ agents.post('/:id/connected-accounts', AgentUser(), async (c) => {
       .select()
       .from(connectedAccounts)
       .where(and(
-        inArray(connectedAccounts.id, accountIds),
+        inList(connectedAccounts.id, accountIds),
         ownerScope(c, connectedAccounts.userId)
       ))
     const ownedAccountIds = new Set(ownedAccounts.map(a => a.id))
@@ -5834,7 +5838,7 @@ agents.post('/:id/remote-mcps', AgentUser(), async (c) => {
         .select({ id: remoteMcpServers.id })
         .from(remoteMcpServers)
         .where(and(
-          inArray(remoteMcpServers.id, body.mcpIds),
+          inList(remoteMcpServers.id, body.mcpIds),
           eq(remoteMcpServers.userId, userId)
         ))
       const ownedMcpIds = new Set(ownedMcps.map((m) => m.id))
@@ -5861,7 +5865,7 @@ agents.post('/:id/remote-mcps', AgentUser(), async (c) => {
       createdAt: now,
     }))
 
-    await db.insert(agentRemoteMcps).values(values).onConflictDoNothing()
+    await insertInBatches(values, 4, (chunk) => db.insert(agentRemoteMcps).values(chunk).onConflictDoNothing())
 
     for (const mcpId of newMcpIds) { await logAuditEvent({ userId: getCurrentUserId(c), object: 'mcp', objectId: mcpId, action: 'assigned', details: { agentSlug: slug } }) }
     const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('remote-mcps')
@@ -5971,7 +5975,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
         .select({ id: remoteMcpServers.id })
         .from(remoteMcpServers)
         .where(and(
-          inArray(remoteMcpServers.id, requestedMcpIds),
+          inList(remoteMcpServers.id, requestedMcpIds),
           eq(remoteMcpServers.userId, userId)
         ))
       const ownedMcpIds = new Set(ownedMcps.map((m) => m.id))
@@ -6011,7 +6015,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
         status: remoteMcpServers.status,
       })
       .from(remoteMcpServers)
-      .where(inArray(remoteMcpServers.id, requestedMcpIds))
+      .where(inList(remoteMcpServers.id, requestedMcpIds))
     const inactiveServers = requestedServers.filter((s) => s.status !== 'active')
     if (inactiveServers.length > 0) {
       const names = inactiveServers.map((s) => s.name).join(', ')
@@ -6032,7 +6036,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
       .where(
         and(
           eq(agentRemoteMcps.agentSlug, slug),
-          inArray(agentRemoteMcps.remoteMcpId, requestedMcpIds)
+          inList(agentRemoteMcps.remoteMcpId, requestedMcpIds)
         )
       )
     const existingMappedIds = new Set(existingMapping.map((mapping) => mapping.remoteMcpId))
@@ -6046,9 +6050,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
         createdAt: new Date(),
       }))
 
-    if (newMappings.length > 0) {
-      await db.insert(agentRemoteMcps).values(newMappings)
-    }
+    await insertInBatches(newMappings, 4, (chunk) => db.insert(agentRemoteMcps).values(chunk))
 
     // Update container env var
     // A grant to a session that is waiting on it: the push must happen (a

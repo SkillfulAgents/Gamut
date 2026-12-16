@@ -1,5 +1,6 @@
 import { SessionChatColumn } from './session-chat-column'
 import { pickRuntimeOptions } from '@shared/lib/container/runtime-options'
+import { IntegrationSetupDialogHost } from '@shared/lib/tools/request-integration-setup/setup-dialog-host'
 import { FilePreviewProvider } from '@renderer/context/file-preview-context'
 import { WorkflowProvider } from '@renderer/context/workflow-context'
 import { ContentCanvas } from './content-shell'
@@ -129,7 +130,7 @@ export function SessionView({ agentSlug, sessionId, onSessionCreated: handleSess
   }
 
   return (
-    <>
+    <IntegrationSetupDialogHost agentSlug={agentSlug}>
       <ContentCanvas />
 
       <FilePreviewProvider rememberTabs sessionAgentSlug={agentSlug} commentsEnabled={!isViewOnly}>
@@ -160,7 +161,7 @@ export function SessionView({ agentSlug, sessionId, onSessionCreated: handleSess
           </div>
         </WorkflowProvider>
       </FilePreviewProvider>
-    </>
+    </IntegrationSetupDialogHost>
   )
 }
 
