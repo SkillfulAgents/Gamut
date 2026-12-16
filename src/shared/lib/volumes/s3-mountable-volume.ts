@@ -12,13 +12,14 @@ import { RemoteHealthCache } from './remote-health-cache'
 import { rangedVolumeFile } from './remote-file'
 import { throwIfUploadAborted, uploadChunks } from './remote-transfer'
 import { guardDelete, guardedUpload } from './guarded-upload'
+import { scoped } from '../execution-scope'
 import { VolumeError } from './volume-error'
 
 export const S3_PART_BYTES = 8 * 1024 * 1024
 const COPY_PART_BYTES = 128 * 1024 * 1024
 // A git clone or npm install makes thousands of folders; the shared default of 256 evicts them mid-run.
-const listings = new RemoteListingCache<VolumeEntry>(undefined, { maxDirectories: 4096, maxEntries: 50_000 })
-const health = new RemoteHealthCache()
+const listings = scoped(() => new RemoteListingCache<VolumeEntry>(undefined, { maxDirectories: 4096, maxEntries: 50_000 }))
+const health = scoped(() => new RemoteHealthCache())
 const directory = (name: string): VolumeEntry => ({ name, kind: 'directory', size: 0, mtimeMs: 0 })
 const filename = (key: string) => key.split('/').at(-1) ?? ''
 const parentOf = (relative: string) => { const parent = path.posix.dirname(relative); return parent === '.' ? '' : parent }
@@ -28,7 +29,7 @@ const md5 = (bytes: Uint8Array) => createHash('md5').update(bytes).digest('base6
 
 // Siblings can publish concurrently. A folder delete/rename claims its subtree,
 // so it waits for earlier child writes, and later child writes wait for it.
-const mutations = new Map<string, { paths: string[]; done: Promise<unknown> }[]>()
+const mutations = scoped(() => new Map<string, { paths: string[]; done: Promise<unknown> }[]>())
 function mutate<T>(namespace: string, paths: string[], operation: () => Promise<T>): Promise<T> {
   const pending = mutations.get(namespace) ?? []
   const overlaps = (a: string, b: string) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`)

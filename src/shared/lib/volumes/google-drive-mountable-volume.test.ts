@@ -14,6 +14,7 @@ const { request, upload, requireAccount, TooLarge } = vi.hoisted(() => ({
 vi.mock('./google-drive-client', () => ({ driveRequest: request, driveUpload: upload, withGoogleDriveAccount: async (_id: string, run: (account: unknown) => unknown) => run(await requireAccount()), requireGoogleDriveAccount: requireAccount, DriveExportTooLargeError: TooLarge }))
 let exportCache: GoogleDriveExportCache
 vi.mock('./google-drive-export-cache', async importOriginal => ({ ...await importOriginal<object>(), get googleDriveExportCache() { return exportCache } }))
+import { runAsOwner, runAsRequest } from '../execution-scope'
 import { GoogleDriveMountableVolume, googleDriveChangedDownloads, googleDriveHealthCache, googleDriveListingCache, googleDriveRecentListings, googleDriveRootChecks, prepareGoogleDriveVolume } from './google-drive-mountable-volume'
 import { GoogleDriveExportCache } from './google-drive-export-cache'
 import { DRIVE_FILE_FIELDS } from './google-drive-schema'
@@ -143,6 +144,32 @@ describe('Google Drive filesystem', () => {
     await volume().list('b')
     await volume().list('a/x')
     expect([listed('b'), listed('x')]).toEqual([1, 1])
+  })
+
+  it('gives each request its own reads and lists nothing ahead, so none waits on work another request started', async () => {
+    serve({ folders: { root1: [folder('a', 'a'), folder('b', 'b')], a: [folder('x', 'x')], b: [], x: [] } })
+    const listed = (id: string) => request.mock.calls.filter(([, req]) => req.path === 'drive/v3/files' && req.query?.q?.startsWith(`'${id}' in parents`)).length
+    const inRequest = (path: string) => runAsRequest({ waitUntil: () => {} }, () => volume().list(path))
+    const answer = request.getMockImplementation()!
+    // The first request's listing never comes back: its request ended.
+    request.mockImplementationOnce(() => new Promise(() => {}))
+    void inRequest('')
+    await new Promise(resolve => setImmediate(resolve))
+    request.mockImplementation(answer)
+    expect((await inRequest('')).map(entry => entry.name)).toEqual(['a', 'b'])
+    await inRequest('a')
+    await new Promise(resolve => setImmediate(resolve))
+    expect([listed('a'), listed('b'), listed('x')]).toEqual([1, 0, 0])
+  })
+
+  it('shares one walk\'s reads between the requests of a long-lived owner', async () => {
+    const folders = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`d${i}`, [] as unknown[]]))
+    serve({ folders: { root1: Object.keys(folders).map(id => folder(id, id)), ...folders } })
+    const owner = {}
+    const inOwner = (path: string) => runAsOwner(owner, () => volume().list(path))
+    await inOwner('')
+    for (const id of Object.keys(folders)) await inOwner(id)
+    expect(calls().filter(call => call === 'GET drive/v3/files')).toHaveLength(21)
   })
 
   it('reads a folder again when the change feed dropped the listing a change started from', async () => {

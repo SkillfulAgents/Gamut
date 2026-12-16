@@ -36,6 +36,7 @@ import type { Env } from '../index'
 import { nearStorage } from '../lib/object-location'
 import { isOlder, reachCurrentCode, restartIfOlder, type VersionMetadata } from '../lib/object-version'
 import { Task, TaskManager, type PeriodicOptions, type RetryPolicy, type TaskContext, type TaskSpec } from '@shared/lib/background-work'
+import { runAsOwner } from '@shared/lib/execution-scope'
 import { captureException } from '@shared/lib/error-reporting'
 import type { HostToolRequest, HostToolResult, LoginDecision, LoginRequestCall } from '@shared/lib/agent-actor/host-port'
 
@@ -323,7 +324,7 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
       // The shutdown reads the org's agents, and an instance that only ran deploy steps has not booted.
       await app.boot(this.env)
       this.stopDispatch()
-      await serving.run(this, app.stopBackgroundServices)
+      await this.serve(app.stopBackgroundServices)
     } catch (error) {
       console.error('[task-manager] shutting down for a newer deploy failed:', error)
       captureException(error, { tags: { component: 'task-manager', operation: 'shut-down-for-deploy' } })
@@ -360,7 +361,7 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
   /** A session started a turn (announceSessionStart): the integration manager here holds the chats. */
   async sessionStarted(agentSlug: string, sessionId: string): Promise<void> {
     await this.start()
-    await serving.run(this, async () => {
+    await this.serve(async () => {
       const { agentIntegrationManager } = await import('@shared/lib/agent-integrations/agent-integration-manager')
       await agentIntegrationManager.sessionStarted(agentSlug, sessionId)
     })
@@ -369,20 +370,20 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
   /** A host tool of an agent's session (runHostToolInTaskManager): the relay and the trigger manager it uses run here. */
   async runHostTool(request: HostToolRequest): Promise<HostToolResult> {
     await this.start()
-    return serving.run(this, async () => (await import('@shared/lib/host/tools')).runHostTool(request))
+    return this.serve(async () => (await import('@shared/lib/host/tools')).runHostTool(request))
   }
 
   /** An agent's request_login call (decideLoginRequestInTaskManager): the sign-in it fills is watched from here. */
   async decideLoginRequest(request: LoginRequestCall): Promise<LoginDecision> {
     await this.start()
-    return serving.run(this, async () => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request))
+    return this.serve(async () => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request))
   }
 
   /** An API request that needs the services running here (serveInTaskManager). */
   async fetch(request: Request): Promise<Response> {
     await this.start()
     const app = await import('../boot')
-    return serving.run(this, () => app.serveInObject(request, this.env))
+    return this.serve(() => app.serveInObject(request, this.env))
   }
 
   /**
@@ -445,8 +446,13 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
     return Date.now()
   }
 
+  /** Runs `work` as this object: what it starts, and what it keeps in memory, stays its own. */
+  private serve<T>(work: () => T): T {
+    return serving.run(this, () => runAsOwner(this, work))
+  }
+
   private start(): Promise<void> {
-    this.started ??= serving.run(this, () => this.startServices()).catch((error: unknown) => {
+    this.started ??= this.serve(() => this.startServices()).catch((error: unknown) => {
       this.started = undefined
       throw error
     })
@@ -481,7 +487,7 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
     } catch (error) {
       console.warn('[task-manager] storage refused a write: a newer instance replaced this one, so its background services stop', error)
       this.stopDispatch()
-      serving.run(this, stopServices).catch((stopError: unknown) => {
+      this.serve(stopServices).catch((stopError: unknown) => {
         console.error('[task-manager] stopping the background services failed:', stopError)
         captureException(stopError, { tags: { component: 'task-manager', operation: 'stop-replaced-services' } })
       })
@@ -547,7 +553,7 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
 
   private async finish(job: JobRow, run: Run, executionId: string, attempt: number, tasks: CloudflareTaskManager): Promise<void> {
     try {
-      const outcome = await serving.run(this, () => tasks.execute(job.task_type, job.payload, {
+      const outcome = await this.serve(() => tasks.execute(job.task_type, job.payload, {
         jobId: job.id,
         executionId,
         attempt,

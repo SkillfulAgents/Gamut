@@ -4,6 +4,7 @@ import type { z } from 'zod'
 import { BaseMountableVolume, type VolumeEntry, type VolumeFile } from './base-mountable-volume'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { background } from '@shared/lib/background'
+import { requestLifetime, scoped } from '@shared/lib/execution-scope'
 import { DriveExportTooLargeError, driveRequest, driveUpload, requireGoogleDriveAccount, withGoogleDriveAccount, type DriveRequest } from './google-drive-client'
 import pLimit from 'p-limit'
 import { googleDriveBrowseSchema, googleDriveCreateFolderSchema, DRIVE_FILE_FIELDS, FOLDER_MIME_TYPE, SHORTCUT_MIME_TYPE, driveFileListSchema, driveFileSchema, driveListSchema, driveSchema, type DriveFile, type GoogleDriveVolumeConfig } from './google-drive-schema'
@@ -50,18 +51,18 @@ const WALK_MS = 10_000
 /** Folders listed ahead of a walk: at most this many per listing, this many at a time per account. */
 const PREFETCH_MAX = 32
 const PREFETCH_PARALLEL = 4
-const prefetchLimits = new Map<string, ReturnType<typeof pLimit>>()
-const prefetching = new Set<string>()
+const prefetchLimits = scoped(() => new Map<string, ReturnType<typeof pLimit>>())
+const prefetching = scoped(() => new Set<string>())
 
 /** The latest check that each volume root is alive, by account and folder ID, shared while it runs. */
-export const googleDriveRootChecks = new Map<string, { at: number; check: Promise<unknown> }>()
+export const googleDriveRootChecks = scoped(() => new Map<string, { at: number; check: Promise<unknown> }>())
 
 /** Raw children by account and folder ID, so overlapping volumes share listings. */
 // Kept a minute past expiry, so the change feed can vouch for a listing again after a slow poll.
-export const googleDriveListingCache = new RemoteListingCache<DriveFile>(60_000)
+export const googleDriveListingCache = scoped(() => new RemoteListingCache<DriveFile>(60_000))
 // Drive IDs never contain a colon, so the folder ID is everything before the first one.
 const keyOf = (accountId: string, folderId: string) => `${folderId}:${accountId}`
-export const googleDriveChangeFeed = new GoogleDriveChangeFeed(googleDriveListingCache, key => key.slice(0, key.indexOf(':')))
+export const googleDriveChangeFeed = scoped(() => new GoogleDriveChangeFeed(googleDriveListingCache, key => key.slice(0, key.indexOf(':'))))
 
 /** Every page of a Drive listing. */
 export async function drivePages<T extends { nextPageToken?: string }>(
@@ -106,7 +107,7 @@ function updateSession(target: { id: string; convertFrom?: string }) {
   return { method: 'PATCH' as const, path: `upload/drive/v3/files/${target.id}`, json: {}, ...(target.convertFrom ? { contentType: target.convertFrom } : {}) }
 }
 
-export const googleDriveHealthCache = new RemoteHealthCache()
+export const googleDriveHealthCache = scoped(() => new RemoteHealthCache())
 
 const sameVersion = (before: DriveFile, now: DriveFile) => before.id === now.id
   && (before.version && now.version ? before.version === now.version
@@ -406,8 +407,10 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
   }
 
   /** Once a folder is listed soon after its parent, list the parent's other subfolders and this folder's
-   * subfolders ahead of the walk, a few at a time. A single listing reads nothing extra. */
+   * subfolders ahead of the walk, a few at a time. A single listing reads nothing extra. A request that keeps
+   * its listings to itself reads nothing ahead: the walk's next request could not use them. */
   private prefetchWalk(parentId: string | undefined, folderId: string, children: DriveFile[]): void {
+    if (requestLifetime()) return
     const { accountId } = this.config
     const now = Date.now()
     for (const [key, at] of googleDriveRecentListings) if (at < now - WALK_MS) googleDriveRecentListings.delete(key)

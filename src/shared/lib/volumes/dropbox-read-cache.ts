@@ -1,3 +1,4 @@
+import { scoped } from '../execution-scope'
 import type { DropboxMetadata } from './dropbox-schema'
 import { RemoteListingCache } from './remote-listing-cache'
 
@@ -68,4 +69,4 @@ export class DropboxReadCache {
   }
 }
 
-export const dropboxReadCache = new DropboxReadCache()
+export const dropboxReadCache = scoped(() => new DropboxReadCache())

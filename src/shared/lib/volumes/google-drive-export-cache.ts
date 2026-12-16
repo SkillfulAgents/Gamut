@@ -1,4 +1,5 @@
 import pLimit from 'p-limit'
+import { scoped } from '../execution-scope'
 import type { DriveFile } from './google-drive-schema'
 
 export type Export = Uint8Array<ArrayBuffer> | 'too-large'
@@ -64,4 +65,4 @@ export class GoogleDriveExportCache {
   }
 }
 
-export const googleDriveExportCache = new GoogleDriveExportCache()
+export const googleDriveExportCache = scoped(() => new GoogleDriveExportCache())
