@@ -4,6 +4,7 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
 import { expect, it, vi } from 'vitest'
 import { createWorkspaceService } from './cf-workspace-service.mjs'
 import { packStream } from './workspace-pack.mjs'
@@ -43,7 +44,7 @@ it('launches only after the mount is ready and never requests the saved file lis
   }
 })
 
-it('unpacks the pack beside the mount after the mount answers, without the paths changed since', async () => {
+it.each(['complete', 'truncated'])('unpacks a %s pack beside the mount and never publishes partial files', async (archive) => {
   const root = await mkdtemp(join(tmpdir(), 'workspace-kept-'))
   const generation = '00000000-0000-4000-8000-000000000001'
   await mkdir(join(root, 'last/reports'), { recursive: true })
@@ -52,7 +53,9 @@ it('unpacks the pack beside the mount after the mount answers, without the paths
   const { stream, done } = packStream(join(root, 'last'), ['reports/q3.md', 'notes.md'])
   const pack = Buffer.concat(await Array.fromAsync(stream))
   await done
-  const store = vi.fn(async (input: string | URL | Request) => (new URL(String(input)).pathname === `/pack/${generation}.tar.zst` ? new Response(pack) : new Response(null, { status: 500 })))
+  const bytes = archive === 'complete' ? pack : zstdCompressSync(zstdDecompressSync(pack).subarray(0, 520))
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const store = vi.fn(async (input: string | URL | Request) => (new URL(String(input)).pathname === `/pack/${generation}.tar.zst` ? new Response(bytes) : new Response(null, { status: 500 })))
   const service = createWorkspaceService({
     workspace: root, store: 'http://workspace.internal', fetch: store,
     mountWorkspace: async () => ({ lower: root, upper: root, kept: join(root, 'kept') }),
@@ -67,9 +70,15 @@ it('unpacks the pack beside the mount after the mount answers, without the paths
     const mounted = await fetch(`${origin}/mount`, { method: 'POST', body: JSON.stringify({ pack: { generation, changed: ['notes.md'] } }) })
 
     expect(mounted.status).toBe(204)
+    if (archive === 'truncated') {
+      await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(expect.stringContaining('unpacking pack'), expect.any(Error)))
+      expect(await readdir(join(root, 'kept'))).toEqual([])
+      return
+    }
     await vi.waitFor(async () => expect(await readFile(join(root, 'kept/warm/reports/q3.md'), 'utf8')).toBe('# Q3 report'), { timeout: 5_000 })
     expect(await readdir(join(root, 'kept/warm'))).toEqual(['reports'])
   } finally {
+    errors.mockRestore()
     service.close()
     await new Promise<void>((resolve) => server.close(() => resolve()))
     await rm(root, { recursive: true, force: true })

@@ -8,13 +8,33 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 Workspace = runpy.run_path(str(Path(__file__).with_name('workspace-fuse.py')))['Workspace']
 
 
 @unittest.skipUnless(sys.platform == 'linux', 'OverlayFS uses Linux extended attributes')
 class DirectoryDeltaTest(unittest.TestCase):
+    def test_unrelated_save_does_not_list_a_merged_parent(self):
+        changes = runpy.run_path(str(Path(__file__).with_name('workspace-delta.py')))['changes']
+        with tempfile.TemporaryDirectory() as root:
+            lower, upper, merged = (Path(root) / layer for layer in ('lower', 'upper', 'merged'))
+            (upper / 'large').mkdir(parents=True)
+            os.setxattr(upper / 'large', 'user.gamut.origin', b'/large')
+            (upper / 'large' / 'added').write_text('new')
+            lstat = os.lstat
+
+            def overlay_stat(path):
+                if Path(path) == merged / 'large':
+                    return Mock(st_nlink=1)
+                return lstat(path)
+
+            with patch('os.lstat', overlay_stat), patch('os.listdir', wraps=os.listdir) as listings:
+                self.assertEqual(dict(changes(upper, lower, merged))['large/added'], 'leaf')
+                (upper / 'other').write_text('unrelated')
+                self.assertEqual(dict(changes(upper, lower, merged))['other'], 'leaf')
+                listings.assert_not_called()
+
     def test_copied_origin_does_not_hide_deleted_children(self):
         changes = runpy.run_path(str(Path(__file__).with_name('workspace-delta.py')))['changes']
         with tempfile.TemporaryDirectory() as root:
@@ -77,6 +97,19 @@ class DirectoryCacheTest(unittest.TestCase):
                              [('/list?folder=',), ('/files/notes.md', 5, 0), ('/files/stale.md', 9, 0), ('/files/video.mp4', 2, 0)])
             self.assertEqual(sorted(os.listdir(kept + '/read')), ['notes.md', 'plan.md', 'stale.md'])
             self.assertEqual(os.listdir(kept + '/part'), [])
+
+    def test_full_cache_serves_fetched_bytes_and_releases_space(self):
+        with tempfile.TemporaryDirectory() as kept:
+            fs = Workspace('http://workspace.internal', kept)
+            listing = {'folders': [], 'objects': [{'key': 'notes', 'size': 5}]}
+            fs.request = Mock(side_effect=[listing, b'notes', b'notes'])
+            with patch('os.replace', side_effect=OSError(errno.ENOSPC, 'disk full')):
+                self.assertEqual(fs.read('/notes', 3, 1, None), b'ote')
+            self.assertEqual(fs.kept_bytes, 0)
+            self.assertEqual(os.listdir(kept + '/part'), [])
+            self.assertEqual(fs.read('/notes', 5, 0, None), b'notes')
+            self.assertEqual(fs.kept_bytes, 5)
+            self.assertEqual(Path(kept, 'read', 'notes').read_bytes(), b'notes')
 
     def test_lookup_does_not_follow_directory_cursors(self):
         first = {'folders': [], 'objects': [{'key': 'first', 'size': 1}], 'cursor': 'next'}

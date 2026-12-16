@@ -1,3 +1,10 @@
+import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createWorkspaceService } from '../container/cf-workspace-service.mjs'
 import Database from 'better-sqlite3'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, restoreBudgetMs, serveWorkspaceRequest } from './cloudflare-agent'
@@ -717,6 +724,78 @@ describe('AgentDurableObject with pending jobs on its saved files', () => {
     expect(await new Response(part?.stream).text()).toBe('Lee\n')
     expect(stat).toMatchObject({ size: 14, mode: 0o600 })
     expect(jobsOf(agent.object)).toEqual([])
+  })
+
+  it('indexes held changes by key on a new or existing job table', () => {
+    const { object, ctx } = runningAgent(false)
+    const { sql } = ctx.storage
+    for (const existing of [false, true]) {
+      if (existing) {
+        sql.exec('DROP INDEX workspace_jobs_key')
+        Object.assign(object, { jobsTable: false })
+      }
+      expect(jobsOf(object)).toEqual([])
+      const plan = sql.exec('EXPLAIN QUERY PLAN SELECT staged FROM workspace_jobs WHERE key = ?', 'notes').toArray()
+      expect(plan[0].detail).toContain('USING INDEX workspace_jobs_key')
+      expect(sql.exec("PRAGMA index_list('workspace_jobs')").toArray()).toMatchObject([{ unique: 0 }])
+    }
+  })
+
+  it('replays multiple mounted saves with a returning folder, a deleted leaf and an empty inferred folder', async () => {
+    const { object, ctx, r2 } = runningAgent(false)
+    const container = { running: true }
+    Object.assign(ctx, { container })
+    const env = { WORKSPACES: r2.bucket, AGENT: { idFromString: (id: string) => id, get: () => object } } as unknown as Env
+    const root = await mkdtemp(join(tmpdir(), 'mounted-save-'))
+    const lower = join(root, 'lower')
+    const workspace = join(root, 'workspace')
+    const upper = join(root, 'upper')
+    await mkdir(upper)
+    for (const layer of [lower, workspace]) {
+      await mkdir(join(layer, 'data'), { recursive: true })
+      await mkdir(join(layer, 'implicit'))
+      await writeFile(join(layer, 'data/keep'), 'keep me')
+    }
+    await writeFile(join(lower, 'implicit/only'), 'only')
+    await writeFile(join(lower, 'reports'), 'cover')
+    r2.seed('data/keep', 'keep me')
+    r2.seed('implicit/only', 'only')
+    r2.seed('reports', 'cover')
+    r2.seed('reports/obsolete', 'hidden')
+    const delta = new Map([['reports', 'removed'], ['implicit', 'parent'], ['implicit/only', 'removed']])
+    const service = createWorkspaceService({
+      workspace, store: 'http://workspace.internal', launch: () => new EventEmitter(), exit: vi.fn(),
+      mountWorkspace: async () => ({ lower, upper, delta: async () => [...delta] }),
+      fetch: async (input, init) => serveWorkspaceRequest(new Request(input, init), env, OBJECT),
+    })
+    const server = http.createServer(service.handle)
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+      const post = (path: string) => fetch(origin + path, { method: 'POST', body: '{}' })
+      expect((await post('/mount')).status).toBe(204)
+      expect((await post('/launch')).status).toBe(200)
+      await rename(join(workspace, 'data'), join(workspace, 'tmp'))
+      delta.set('data', 'removed').set('tmp', 'tree')
+      expect((await post('/save')).status).toBe(200)
+      expect(jobsOf(object)).toContainEqual({ key: 'data/keep', version: null, staged: null })
+      await rename(join(workspace, 'tmp'), join(workspace, 'data'))
+      delta.set('data', 'parent').delete('tmp')
+      expect((await post('/save')).status).toBe(200)
+      await writeFile(join(workspace, 'other'), 'later')
+      delta.set('other', 'leaf')
+      expect((await post('/save')).status).toBe(200)
+      container.running = false
+      expect(await object.storedEntry('reports')).toBeNull()
+      expect(r2.saved()).toEqual(['data/', 'data/keep', 'implicit/', 'other'])
+      expect(r2.text('data/keep')).toBe('keep me')
+      expect(r2.text('other')).toBe('later')
+      expect(jobsOf(object)).toEqual([])
+    } finally {
+      service.close()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('replays independent writes concurrently and does not remove a source after a failed write', async () => {

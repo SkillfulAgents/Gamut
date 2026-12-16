@@ -15,6 +15,9 @@ def origin(path):
 
 
 def hides_children(upper, lower, merged, path):
+    # OverlayFS reports one link for a merged directory, not the upper directory's link count.
+    if os.lstat(os.path.join(merged, path)).st_nlink == 1 and os.lstat(os.path.join(upper, path)).st_nlink != 1:
+        return False
     # A copied directory can inherit the origin tag but hide lower entries without whiteouts.
     visible = set(os.listdir(os.path.join(upper, path)))
     visible.update(os.listdir(os.path.join(merged, path)))

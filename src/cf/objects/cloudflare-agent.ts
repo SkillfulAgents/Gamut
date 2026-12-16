@@ -204,6 +204,8 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
   if (!workspace.fits(key)) return new Response('the path is too long to save', { status: 400 })
   const header = (name: string) => request.headers.get(name) ?? ''
   if (held && header('x-removed')) {
+    // Only remove the hidden versions: the replacement folder may already have staged new children.
+    for await (const hidden of workspace.hiddenUnder(key)) await agentObject().removeSaved(hidden, true)
     await agentObject().holdChange({ key, version: null, staged: null })
     return new Response(null, { status: 204 })
   }
@@ -1141,8 +1143,11 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   private jobs(): SqlStorage {
     const sql = this.ctx.storage.sql
-    if (!this.jobsTable) sql.exec(JOBS_SCHEMA)
-    this.jobsTable = true
+    if (!this.jobsTable) {
+      sql.exec(JOBS_SCHEMA)
+      sql.exec(`CREATE INDEX IF NOT EXISTS workspace_jobs_key ON ${JOBS_TABLE} (key)`)
+      this.jobsTable = true
+    }
     return sql
   }
 

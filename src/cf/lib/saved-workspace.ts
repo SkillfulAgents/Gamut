@@ -252,6 +252,14 @@ export class SavedWorkspace {
     if (!taken) await this.bucket.put(`${this.files}${rel}/`, new Uint8Array(), { customMetadata: metadataOf({ mode: NEW_FOLDER_MODE, mtimeMs: Date.now() }) })
   }
 
+  // A file left over a folder by an interrupted save hides every key under it until it is removed.
+  async *hiddenUnder(rel: string) {
+    if (rel.endsWith('/') || !(await this.versionAt(rel))) return
+    for await (const page of this.pages(`${this.files}${rel}/`)) {
+      if (page.objects.length) yield page.objects.map(({ key, version }) => ({ key: key.slice(this.files.length), version }))
+    }
+  }
+
   /** The key and version of the object at `rel`, and of each one under it: what removing `rel` removes. */
   async objectsAt(rel: string): Promise<Array<{ key: string; version: string }>> {
     const at = await this.bucket.head(this.files + rel)

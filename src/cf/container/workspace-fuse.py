@@ -103,39 +103,61 @@ class Workspace(Operations):
         length = min(size, total - offset)
         if length <= 0:
             return b''
-        local = self.local(path, total) if self.kept and total <= KEPT_FILE_MAX else None
-        if local is None:
-            return self.request('/files' + urllib.parse.quote(path), length, offset)
-        with open(local, 'rb') as file:
-            return os.pread(file.fileno(), length, offset)
+        if self.kept and total <= KEPT_FILE_MAX:
+            try:
+                data = self.local(path, total, length, offset)
+                if data is not None:
+                    return data
+            except FuseOSError:
+                raise
+            except OSError:
+                # Local storage is optional. The store can still serve the requested range.
+                pass
+        return self.request('/files' + urllib.parse.quote(path), length, offset)
 
-    def local(self, path, size):
-        # The file at `path` on the local disk, from the last pack or fetched whole. None past KEPT_MAX.
+    def local(self, path, size, length, offset):
         local = self.kept + '/read' + path
         if os.path.exists(local):
-            return local
+            with open(local, 'rb') as file:
+                return os.pread(file.fileno(), length, offset)
         with self.kept_lock:
             if self.kept_bytes + size > KEPT_MAX:
                 return None
             self.kept_bytes += size
-        os.makedirs(os.path.dirname(local), exist_ok=True)
+        kept = False
         try:
-            # The pack was made from the files the last container read, so only the size is compared.
-            packed = os.lstat(self.kept + '/warm' + path)
-            if stat.S_ISREG(packed.st_mode) and packed.st_size == size:
-                os.link(self.kept + '/warm' + path, local)
-                return local
-        except FileNotFoundError:
-            pass
-        except FileExistsError:
-            return local
-        data = self.request('/files' + urllib.parse.quote(path), size, 0)
-        # Written beside, then renamed: another read never finds half a file.
+            os.makedirs(os.path.dirname(local), exist_ok=True)
+            try:
+                packed = os.lstat(self.kept + '/warm' + path)
+                if stat.S_ISREG(packed.st_mode) and packed.st_size == size:
+                    os.link(self.kept + '/warm' + path, local)
+                    kept = True
+                    with open(local, 'rb') as file:
+                        return os.pread(file.fileno(), length, offset)
+            except FileNotFoundError:
+                pass
+            data = self.request('/files' + urllib.parse.quote(path), size, 0)
+            try:
+                self.cache(local, data)
+                kept = True
+            except OSError:
+                # The bytes are already here, even if the disk filled during the write.
+                pass
+            return data[offset:offset + length]
+        finally:
+            if not kept:
+                with self.kept_lock:
+                    self.kept_bytes -= size
+
+    def cache(self, local, data):
         handle, partial = tempfile.mkstemp(dir=self.kept + '/part')
-        with os.fdopen(handle, 'wb') as file:
-            file.write(data)
-        os.replace(partial, local)
-        return local
+        try:
+            with os.fdopen(handle, 'wb') as file:
+                file.write(data)
+            os.replace(partial, local)
+        except OSError:
+            os.unlink(partial)
+            raise
 
     def directory(self, path):
         # lru_cache alone can issue duplicate reads on simultaneous misses.

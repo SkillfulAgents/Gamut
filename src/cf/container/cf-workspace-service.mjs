@@ -5,9 +5,6 @@
 // file at its path, reached at the store (http://workspace.internal, served in the Worker).
 // cf-workspace-server.mjs runs this in the container; nothing here starts by itself, so a test can run it
 // on a folder and a store of its own.
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
-import { fileURLToPath } from 'node:url'
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -299,9 +296,13 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   async function warmFromPack({ generation, changed }) {
     const partial = `${layers.kept}/warm.partial`
     await fs.promises.mkdir(partial, { recursive: true })
-    await unpack(packDownload(`${STORE}/pack/${generation}.tar.zst`, fetch), partial, changed, packStallMs)
-    // The mount finds the folder only now: a file in it is whole.
-    await fs.promises.rename(partial, `${layers.kept}/warm`)
+    try {
+      await unpack(packDownload(`${STORE}/pack/${generation}.tar.zst`, fetch), partial, changed, packStallMs)
+      await fs.promises.rename(partial, `${layers.kept}/warm`)
+    } catch (error) {
+      await fs.promises.rm(partial, { recursive: true, force: true })
+      throw error
+    }
     console.log(`[cf-workspace-server] unpacked pack ${generation} for the mount`)
   }
 
@@ -546,16 +547,17 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   // A whiteout or replacement affects the old subtree. A copied-up parent affects only its mode.
   const compared = new Map()
   async function scanChanges() {
-    const driver = fileURLToPath(new URL('./workspace-delta.py', import.meta.url))
-    const { stdout } = await promisify(execFile)('/usr/bin/python3.10', ['-I', driver, layers.upper, layers.lower, WORKSPACE], {
-      timeout: 30_000, maxBuffer: 64 * 1024 ** 2,
-    })
-    const changes = stdout.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+    const changes = new Map()
+    for (const [rel, kind] of await layers.delta()) {
+      if (!insideWorkspace(rel)) throw new Error('Invalid local path')
+      if (EXCLUDED.has(rel.split('/')[0])) continue
+      // A returning parent must account for every child whose removal an earlier save staged.
+      if (hasLeafAbove(rel, (above) => changes.get(above) === 'tree')) continue
+      changes.set(rel, kind === 'parent' && compared.get(rel) === 'tree' ? 'tree' : kind)
+    }
     const now = new Map()
     const before = new Map()
-    await inPool(changes, async ([rel, kind]) => {
-      if (!insideWorkspace(rel)) throw new Error('Invalid local path')
-      if (EXCLUDED.has(rel.split('/')[0])) return
+    await inPool([...changes], async ([rel, kind]) => {
       const parentOnly = kind === 'parent'
       if (parentOnly) {
         const stat = await fs.promises.lstat(path.join(WORKSPACE, rel))
@@ -566,15 +568,19 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       }
       if (compared.get(rel) === 'tree' || (parentOnly && compared.has(rel))) return
       if (parentOnly) {
-        const stat = await fs.promises.lstat(path.join(layers.lower, rel))
-        before.set(rel, seenFolder(stat.mode & 0o777))
+        const response = await fetch(`${STORE}/stat?${new URLSearchParams({ path: rel })}`)
+        if (!response.ok) throw new Error(`looking up saved folder ${rel}: ${response.status}`)
+        const folder = await response.json()
+        if (folder.kind !== 'dir') throw new Error(`Expected saved folder at ${rel}`)
+        // An inferred folder has no object. Store its marker before its last child can go.
+        if (folder.version) before.set(rel, seenFolder(folder.mode & 0o777))
       } else {
         for (const [key, value] of await scan(layers.lower, EXCLUDED, rel)) before.set(key, value)
       }
     })
     for (const [rel, entry] of before) if (!saved.has(rel)) saved.set(rel, { ...entry, lower: true })
     for (const [rel, kind] of changes) compared.set(rel, kind === 'parent' ? 'parent' : 'tree')
-    changedHere = new Set(changes.filter(([, kind]) => kind !== 'parent').map(([rel]) => rel))
+    changedHere = new Set([...changes].filter(([, kind]) => kind !== 'parent').map(([rel]) => rel))
     return now
   }
 

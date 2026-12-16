@@ -1,5 +1,6 @@
 import fs from 'node:fs'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
 // Dockerfile makes these folders, and cf-workspace-start.sh names them in its mount.
@@ -74,5 +75,17 @@ export async function mountWorkspaceFiles({ workspace, store }) {
   })
   await Promise.race([untilMounted(lower, unmounted, 'the saved workspace'), exited])
   await mountWorkspace(workspace)
-  return { lower, upper: `${DIR}/local`, kept }
+  const upper = `${DIR}/local`
+  const delta = async () => {
+    try {
+      const script = fileURLToPath(new URL('./workspace-delta.py', import.meta.url))
+      const { stdout } = await promisify(execFile)('/usr/bin/python3.10', ['-I', script, upper, lower, workspace], {
+        timeout: 30_000, maxBuffer: 64 * 1024 ** 2,
+      })
+      return stdout.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+    } catch (cause) {
+      throw new Error('Failed to read mounted workspace changes', { cause })
+    }
+  }
+  return { lower, upper, kept, delta }
 }
