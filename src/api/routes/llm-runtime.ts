@@ -71,19 +71,11 @@ async function sessionProvider(slug: string, sessionId: string) {
   const [known, metadata, settings] = await Promise.all([
     actor.sessions.isKnown(sessionId), actor.sessions.metadata(sessionId), getSettings(),
   ])
-  if (!metadata) {
-    const id = await launchingConnection(slug, sessionId)
-    if (id) {
-      const row = await getConnection(id)
-      return row ? { id, provider: providerForConnection(row), settings } : null
-    }
-  }
-  if (!known) return null
-  const preferences = await actor.config.get('preferences')
-  const selected = await resolveSelectionHierarchyFrom(settings,
-    await storedSelection(metadata?.model, metadata?.llmProviderId, settings),
-    await storedSelection(preferences?.defaultModel, preferences?.defaultLlmProviderId, settings))
-  return { id: selected.llmProviderId, provider: selected.provider, settings }
+  if (metadata && !known) return null
+  const id = metadata ? metadata.llmProviderId : await launchingConnection(slug, sessionId)
+  if (!id) return null
+  const row = await getConnection(id)
+  return row ? { id, provider: providerForConnection(row), settings } : null
 }
 
 routes.use('/s/*', bodyLimit({ maxSize: 32 * 1024 * 1024 }))
@@ -143,6 +135,10 @@ routes.post('/resolve', async (c) => {
     return c.json({ error: 'Session connection changed' }, 409)
   if (input.rejectedGeneration !== undefined) await resolveConnectionCredential(selected.llmProviderId, input.rejectedGeneration)
   const runtime = await connectionRuntime(selected, slug, settings)
+  // A cold resume can select a replacement for a missing or retired binding.
+  if (metadata?.llmProviderId !== selected.llmProviderId) {
+    await actor.sessions.updateMetadata(input.sessionId, { llmProviderId: selected.llmProviderId, model: selected.model })
+  }
   // The session's errors and analytics are read with it: only its non-secret facts.
   await actor.sessions.recordRuntime(input.sessionId, { provider: runtime.provider })
   return c.json(runtime)

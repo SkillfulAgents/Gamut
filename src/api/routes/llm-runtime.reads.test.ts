@@ -55,6 +55,9 @@ vi.mock('@shared/lib/agent-actor', () => ({
       sessions: {
         isKnown: () => state.wrap('known', state.known),
         metadata: () => state.wrap('metadata', state.metadata),
+        updateMetadata: async (_id: string, selection: Metadata) => {
+          state.metadata = async () => selection
+        },
         recordRuntime: state.recordRuntime,
       },
       config: { get: () => state.wrap('preferences', state.preferences) },
@@ -192,6 +195,24 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks()
   await handle.close()
+})
+
+it('uses the connection saved on resume without selecting again or falling back during a turn', async () => {
+  bind(null, { defaultModel: 'other', defaultLlmProviderId: second })
+  expect(await ask('current', { sessionId: 'session' })).toMatchObject({ status: 200, body: { llmProviderId: second } })
+  const preferences = vi.fn(async () => ({ defaultModel: 'model', defaultLlmProviderId: first }))
+  state.preferences = preferences
+  const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ ok: true }))
+  const send = () => app.request('/current/s/session/v1/messages', {
+    method: 'POST', headers: { 'x-gamut-connection': second },
+    body: JSON.stringify({ model: 'other', messages: [{ role: 'user', content: 'Hello' }] }),
+  })
+  expect((await send()).status).toBe(200)
+  expect(String(upstream.mock.calls[0][0])).toBe('https://second.example/v1/messages')
+  await handle.db.delete(llmConnections).where(eq(llmConnections.id, second)).run()
+  expect((await send()).status).toBe(404)
+  expect(upstream).toHaveBeenCalledOnce()
+  expect(preferences).not.toHaveBeenCalled()
 })
 
 describe('the answer is the one the sequential reads gave', () => {
