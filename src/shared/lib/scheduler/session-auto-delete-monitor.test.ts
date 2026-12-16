@@ -24,6 +24,11 @@ const mockIsAuthMode = vi.fn(() => false)
 const mockActiveIds = vi.fn((_agentSlug: string): string[] => [])
 const mockUnsubscribeFromSession = vi.fn()
 
+vi.mock('@shared/lib/session-threads/thread-service', () => ({
+  deleteSessionThreads: vi.fn(() => Promise.resolve()),
+  deleteAgentThreadsStatements: vi.fn(() => []),
+}))
+
 vi.mock('@shared/lib/services/agent-service', () => ({
   listAgents: () => mockListAgents(),
 }))
@@ -200,6 +205,21 @@ describe('SessionAutoDeleteMonitor', () => {
     await startAndTrigger()
 
     expect(mockDeleteSessionsBatch).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), ['old'])
+  })
+
+  it('keeps parents while children exist and separately expires eligible children', async () => {
+    const old = new Date(Date.now() - 60 * 86_400_000)
+    mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
+    const keys = ['active', 'starred', 'pending', 'inactive']
+    mockListSessions.mockResolvedValue(keys.flatMap(id => [makeSession(id, old), makeSession('parent-' + id, old)]))
+    mockReadSessionMetadata.mockResolvedValue(Object.fromEntries(keys.map(id => [id, {
+      starred: id === 'starred', sideChat: { parentSessionId: 'parent-' + id, pending: id === 'pending' },
+    }])))
+    mockActiveIds.mockReturnValue(['active'])
+    await startAndTrigger()
+    expect(mockDeleteSessionsBatch).toHaveBeenCalledTimes(1)
+    expect(mockDeleteSessionsBatch).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), ['inactive'])
   })
 
   it('uses per-agent override over global default', async () => {

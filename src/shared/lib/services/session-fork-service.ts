@@ -57,7 +57,7 @@ export async function forkSession(
     actor.sessions.readMetadata(),
   ])
   const metadata = Object.hasOwn(metadataMap, sourceId) ? metadataMap[sourceId] : null
-  if (!known) {
+  if (!known || metadata?.sideChat) {
     throw new SessionForkFailedError(404, 'Session not found')
   }
 

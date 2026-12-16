@@ -438,7 +438,7 @@ async function runInvoke(ctx: McpCallContext, call: McpToolCall, request: Invoke
   const attachments = request.attachments ?? []
 
   if (request.sessionId) {
-    if (!(await target.sessions.isKnown(request.sessionId))) throw sessionNotFound()
+    if (!(await target.sessions.isKnown(request.sessionId, { excludeSideChats: true }))) throw sessionNotFound()
     const live = await target.sessions.live(request.sessionId)
     if (live.isAwaitingInput) {
       const open = openBlocking(live.openRequests, request.sessionId)
@@ -545,7 +545,7 @@ async function runWait(
   const deadline = startedAt + clampWaitSeconds(request.waitSeconds) * 1000
   const target = await resolveTarget(ctx, request.agent, 'viewer')
   call.setAuditTarget({ agent: target.slug, sessionId: request.sessionId })
-  if (!(await target.sessions.isKnown(request.sessionId))) throw sessionNotFound()
+  if (!(await target.sessions.isKnown(request.sessionId, { excludeSideChats: true }))) throw sessionNotFound()
   // A turn running now: its reply is whatever lands after the last one seen
   // now or, when none lands, the last one there was.
   const runningNow = (await target.sessions.live(request.sessionId)).isActive

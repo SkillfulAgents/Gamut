@@ -282,6 +282,9 @@ export class LiveSession {
   promotedToInteractive: boolean
   /** An unpromoted automation, which no session list shows: its global events say so. */
   hiddenFromLists: boolean
+  /** A replay can settle before the policy read. Undefined means pending, null means ordinary. */
+  sideChatParentSessionId: string | null | undefined
+  pendingSideChatRefresh: boolean
   /** Not a cron/webhook session: the automation-status write is skipped from then on. */
   private notAutomation = false
 
@@ -325,6 +328,8 @@ export class LiveSession {
     this.retainStateOnStreamRelease = prior?.retainStateOnStreamRelease ?? false
     this.promotedToInteractive = prior?.promotedToInteractive ?? false
     this.hiddenFromLists = prior?.hiddenFromLists ?? false
+    this.sideChatParentSessionId = prior?.sideChatParentSessionId
+    this.pendingSideChatRefresh = prior?.pendingSideChatRefresh ?? false
     this.slashCommands = prior?.slashCommands ?? []
     this.settledInputRequests = prior?.settledInputRequests ?? new Map()
     this.pendingError = prior?.pendingError ?? null
@@ -1761,6 +1766,8 @@ export class LiveSession {
 
   /** An event about this session for the global feed. A hidden session's tells clients that no session list holds it. */
   private publish({ type, ...fields }: { type: string; [key: string]: unknown }): void {
+    // Error details belong on the child's own stream, just like response text.
+    if (this.sideChatParentSessionId !== null && type === 'session_error') fields = {}
     this.ctx.host.send('global', {
       type, sessionId: this.ctx.sessionId, agentSlug: this.ctx.agentSlug, ...(this.hiddenFromLists ? { hidden: true } : {}), ...(this.ctx.provisional() ? { provisional: true } : {}), ...fields,
     })
@@ -1839,7 +1846,13 @@ export class LiveSession {
   }
 
   /** The automation stream policy and list visibility, from the session's metadata. */
-  applyStreamPolicy(policy: { releaseStreamWhenIdle: boolean; retainStateOnStreamRelease: boolean; hiddenFromLists: boolean }): void {
+  applyStreamPolicy(policy: {
+    releaseStreamWhenIdle: boolean
+    retainStateOnStreamRelease: boolean
+    hiddenFromLists: boolean
+    sideChatParentSessionId?: string
+  }): void {
+    this.sideChatParentSessionId = policy.sideChatParentSessionId ?? null
     // A promotion wins: it is set synchronously, and this read may be stale.
     if (this.promotedToInteractive) return
     this.releaseStreamWhenIdle = policy.releaseStreamWhenIdle

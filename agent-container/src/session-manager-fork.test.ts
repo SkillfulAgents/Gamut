@@ -85,6 +85,15 @@ describe('SessionManager.forkSession', () => {
     expect(persisted.get('src-1')).toEqual(source) // source untouched
   })
 
+  it('refuses to register an unverified bounded fork', async () => {
+    sdkFork.mockResolvedValue({ sessionId: 'unverified' })
+    await expect(manager.forkSession('src-1', { upToMessageId: 'boundary', targetId: 'unverified' })).rejects.toThrow()
+    expect(sdkFork).toHaveBeenCalledWith('src-1', expect.objectContaining({ dir: '/workspace', upToMessageId: 'boundary', sessionStore: expect.anything() }))
+    expect(sdkDelete).not.toHaveBeenCalled()
+    expect(persisted.has('unverified')).toBe(false)
+    expect(persisted.get('src-1')).toEqual(source)
+  })
+
   it('does not inherit isAutomated from the source', async () => {
     persisted.set('src-1', { ...source, metadata: { isAutomated: true, other: 'keep' } })
     sdkFork.mockResolvedValue({ sessionId: 'fork-1' })

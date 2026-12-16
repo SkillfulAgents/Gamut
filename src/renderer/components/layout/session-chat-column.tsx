@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { SideChatScope } from '@renderer/context/side-chat-scope'
+import { useContext, useMemo, useState } from 'react'
 import { AtSign } from 'lucide-react'
 import { MessageInput } from '@renderer/components/messages/message-input'
 import { describeVoiceInputRequest } from '@shared/lib/tools/registry'
@@ -71,6 +72,7 @@ export function SessionChatColumn({
   messageTarget,
 }: SessionChatColumnProps) {
   const { isActive, browserActive, browserStatusKnown, isWaitingBackground } = useMessageStream(sessionId, agentSlug, ['isActive', 'browserActive', 'browserStatusKnown', 'isWaitingBackground'])
+  const sideChat = useContext(SideChatScope)
   const voiceModeActive = useIsVoiceModeActive(sessionId)
   // Who the composer's message only notifies, said in place of the key hints.
   const [notifiesOnly, setNotifiesOnly] = useState<string | null>(null)
@@ -107,6 +109,7 @@ export function SessionChatColumn({
       onPendingMessageAppeared={onPendingMessageAppeared}
       suppressScrollToBottom={staleSession.popoverOpen}
       messageTarget={messageTarget}
+      readOnly={isViewOnly}
       overlayFooter
       footerClassName="max-w-[740px] mx-auto w-full"
       footer={
@@ -147,7 +150,7 @@ export function SessionChatColumn({
                       readOnly={isViewOnly}
                     />
                   )}
-                  {staleSession.showNotice && (
+                  {!sideChat && staleSession.showNotice && (
                     <StaleSessionNotice
                       onIgnore={staleSession.ignore}
                       onContinueCompacted={staleSession.continueCompacted}
@@ -169,7 +172,7 @@ export function SessionChatColumn({
                     inputRequests={voiceInputRequests}
                     onNotifiesOnlyChange={setNotifiesOnly}
                   />}
-                  <SessionComposerHints contextPercent={contextPercent} isActive={isActive} voiceModeActive={voiceModeActive} notifiesOnly={isViewOnly ? null : notifiesOnly} />
+                  {!sideChat && <SessionComposerHints contextPercent={contextPercent} isActive={isActive} voiceModeActive={voiceModeActive} notifiesOnly={isViewOnly ? null : notifiesOnly} />}
                 </>
               )}
             </ProviderErrorPlacement>

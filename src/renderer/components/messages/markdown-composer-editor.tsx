@@ -1,3 +1,4 @@
+import { editorViews } from './composer-views'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import MarkdownIt from 'markdown-it'
@@ -876,8 +877,6 @@ function chipSlotKey(slot: HTMLElement): string {
 
 const composerDecorationsKey = new PluginKey<DecorationSet>('composer-decorations')
 const composerDecorationsMeta = 'composer-decorations:update'
-const editorViews = new WeakMap<HTMLElement, EditorView>()
-
 export function insertComposerChip(element: HTMLElement, chip: Chip) {
   const view = editorViews.get(element)
   if (!view?.editable) return

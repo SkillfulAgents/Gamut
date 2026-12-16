@@ -6,6 +6,11 @@ import { MockContainerClient } from './mock-container-client'
 import { ContainerNotFoundError } from './types'
 import { getSessionJsonlPath } from '@shared/lib/utils/file-storage'
 
+vi.mock('../config/settings', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../config/settings')>(),
+  getSettings: async () => ({}),
+}))
+
 describe('MockContainerClient.forkSession', () => {
   let dir: string
   let prev: string | undefined
@@ -41,6 +46,23 @@ describe('MockContainerClient.forkSession', () => {
 
     // The fork is sendable: it lives in the sessions map like a created session.
     await expect(client.getSession(fork!.id)).resolves.not.toBeNull()
+  })
+
+  it('can subscribe and send to a saved transcript after restarting the mock', async () => {
+    const client = new MockContainerClient({ agentId: 'agent-a' })
+    await client.start()
+    const session = await client.createSession({ initialMessage: 'original', initialShouldQuery: false })
+    await client.stop()
+    const restarted = new MockContainerClient({ agentId: 'agent-a' })
+    await restarted.start()
+    const stream = restarted.subscribeToStream(session.id, () => {})
+    await stream.ready
+    stream.unsubscribe()
+    await restarted.sendMessage(session.id, 'after restart', crypto.randomUUID(), { shouldQuery: false })
+    const transcript = await fs.promises.readFile(getSessionJsonlPath('agent-a', session.id), 'utf8')
+    expect(transcript).toContain('original')
+    expect(transcript).toContain('after restart')
+    await restarted.stop()
   })
 
   it('throws ContainerNotFoundError for an unknown source', async () => {

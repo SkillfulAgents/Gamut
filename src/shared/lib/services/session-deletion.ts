@@ -1,5 +1,6 @@
+import { deleteSessionThreads } from '@shared/lib/session-threads/thread-service'
 import { and, eq } from 'drizzle-orm'
-import { agents } from '@shared/lib/agent-actor'
+import { agents, type AgentOperations } from '@shared/lib/agent-actor'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { messageAuthor } from '@shared/lib/db/schema'
@@ -9,6 +10,7 @@ import { cancelPendingWakeForSession } from './scheduled-task-service'
 import { deleteSessionUnreadMarks } from './session-unread-service'
 import { sessionWaits } from '@shared/lib/session-waits'
 import { unlinkTodosFromSessions } from './todo-service'
+import { withSessionLifecycle } from './side-chat-lifecycle'
 import { closeWaitsOf } from './x-agent/wait-notices'
 
 /**
@@ -21,7 +23,21 @@ import { closeWaitsOf } from './x-agent/wait-notices'
  * neither existed, in which case nothing else is touched.
  */
 export async function deleteSessionAndRecords(agentSlug: string, sessionId: string): Promise<boolean> {
-  if (!(await (await agents.require(agentSlug)).sessions.delete(sessionId))) return false
+  const actor = await agents.require(agentSlug)
+  return withSessionLifecycle(actor, sessionId, async () => {
+    // Include pending receipts. Dropping the parent last keeps a failed
+    // cascade retryable and stops every child via its own delivery queue.
+    const children = await actor.sessions.readMetadata(sessionId)
+    for (const [id, metadata] of Object.entries(children)) {
+      if (id === sessionId || metadata.sideChat?.parentSessionId !== sessionId) continue
+      await withSessionLifecycle(actor, id, () => deleteOne(actor, agentSlug, id))
+    }
+    return deleteOne(actor, agentSlug, sessionId)
+  })
+}
+
+async function deleteOne(actor: AgentOperations, agentSlug: string, sessionId: string): Promise<boolean> {
+  if (!(await actor.sessions.delete(sessionId))) return false
 
   // Its own waits go, and a session waiting on it hears that it was deleted.
   await closeWaitsOf(agentSlug, sessionId).catch((error) => {
@@ -53,6 +69,7 @@ export async function deleteSessionRecords(agentSlug: string, sessionIds: string
   // A mark left behind would be an unreachable row: nothing lists the
   // session any more, so nothing could ever clear it.
   await deleteSessionUnreadMarks(agentSlug, sessionIds)
+  await deleteSessionThreads(agentSlug, sessionIds)
   // A Todo board item started in one goes back to Drafts (or, if finished, keeps its place).
   await unlinkTodosFromSessions(agentSlug, sessionIds)
   // The waits they held: nobody is left to tell.

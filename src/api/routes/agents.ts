@@ -1,3 +1,5 @@
+import { getMessageAuthorUserId } from '@shared/lib/session-threads/thread-service'
+import sessionThreadRoutes from './session-threads'
 import { agentNotificationPreview } from '@shared/lib/notifications/agent-notification-preview'
 import { assertConnectionSelectionAccess, connectionNeedsAttachment, credentialSource } from '@shared/lib/llm-provider/connection-runtime'
 import { findAgentRuntimeError } from '@shared/lib/agent-runtime-errors/agent-runtime-error'
@@ -12,9 +14,7 @@ import { agentPresenceBatch } from './presence'
 import agentResourceLevel from './agent-resource-level'
 import { notifySessionMentions, readSessionMentions } from './session-mentions'
 import { deleteMessageAuthorBestEffort, insertMessageAuthorBestEffort } from '@shared/lib/services/message-author'
-import { readableCitations } from '@shared/lib/utils/citations'
-import { parseDashboardCommentContext } from '@shared/lib/utils/dashboard-comment'
-import { parseComposerMessage } from '@shared/lib/utils/user-message-parts'
+import { clampGeneratedName, generateSessionName } from '@shared/lib/services/session-name'
 import { notifyAgentMembersChanged, changeMemberRole, removeMember, countMembersWithMinRole, countOtherMembers } from '@shared/lib/services/agent-members-service'
 import { formatSenderPrefix } from '@shared/lib/utils/sender-prefix'
 import { getUserSummaries, toUserSender, userExists, type UserSenderSource } from '@shared/lib/services/user-profile-service'
@@ -30,6 +30,9 @@ import { createHash, randomUUID } from 'crypto'
 import { z } from 'zod'
 import { zValidator } from '@hono/zod-validator'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
+import { tagSideChatSend } from '@shared/lib/services/side-chat-context'
+import { prepareReference } from '@shared/lib/services/side-chat-reference'
+import { installSideChatRoutes, sessionActionPaths } from './session-side-chats'
 import { startWithCreationSetup } from '@shared/lib/services/session-creation-setup'
 import { completeAgentCreation, reserveAgentCreation } from './agent-creation-request'
 import { getPolyfillJs } from '../speech-recognition-polyfill'
@@ -67,7 +70,7 @@ import {
   agentExists,
   AgentContainerStopError,
 } from '@shared/lib/services/agent-service'
-import { AGENT_DESCRIPTION_MAX_LENGTH, AGENT_NAME_MAX_LENGTH } from '@shared/lib/services/agent-identity-schema'
+import { AGENT_DESCRIPTION_MAX_LENGTH } from '@shared/lib/services/agent-identity-schema'
 import {
   agents as catalog,
   containerHost,
@@ -269,7 +272,7 @@ import { notificationManager } from '@shared/lib/notifications/notification-mana
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents } from '@shared/lib/services/session-unread-service'
 import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
 import { annotateMessageAuthors } from '@shared/lib/services/message-author-annotation-service'
-import { isHiddenAutomatedSession } from '@shared/lib/services/session-visibility'
+import { isHiddenFromMainSessions } from '@shared/lib/services/session-visibility'
 import { withSessionStatus } from '@shared/lib/session-status'
 import { getInboundXAgentDetails } from '@shared/lib/services/inbound-x-agent-service'
 import { isValidApiScope } from '@shared/lib/proxy/scope-matcher'
@@ -327,7 +330,7 @@ import { revokeProxyToken } from '@shared/lib/proxy/token-store'
 import { UPLOADS_DIR, resolveUploadDestPath } from '@shared/lib/utils/workspace-upload-path'
 import { AGENT_PACKAGE_EXTENSION, SKILL_PACKAGE_EXTENSION } from '@shared/lib/utils/package-extensions'
 import { agentPreferencesResponse, readAgentPreferences, readStoredAgentPreferences, updateAgentPreferences } from '@shared/lib/services/agent-preferences-service'
-import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
+import { resolveSessionDefaults, type SessionDefaults, type ResolvedSessionRuntime } from '@shared/lib/services/session-defaults'
 import { agentPreferencesUpdateSchema } from '@shared/lib/types/agent-preferences'
 import { cleanupAgentData } from '@shared/lib/services/agent-cleanup-service'
 import { stopInstanceOnAllProviders } from '../../main/host-browser'
@@ -637,7 +640,7 @@ function attentionSessionCountsOutsideLatest(
   // unresolved (for example a just-created or stale attention source). Only a
   // metadata-confirmed hidden automation is safe to ignore. Unknown ordinary
   // and promoted sessions conservatively count as outside.
-  return !isHiddenAutomatedSession(sessionMetadata[sessionId])
+  return !isHiddenFromMainSessions(sessionMetadata[sessionId])
 }
 
 async function getAttentionOutsideLatest(
@@ -879,7 +882,7 @@ async function enrichAgentsWithSummary(
       // An unread notification that tags the viewer: drawn as an @, not a dot.
       let hasUnreadMention = false
       for (const sessionId of sessionSummary.sessionIds) {
-        if (unreadSessionIds.has(sessionId) && !isHiddenAutomatedSession(sessionMetadata[sessionId])) {
+        if (unreadSessionIds.has(sessionId) && !isHiddenFromMainSessions(sessionMetadata[sessionId])) {
           hasUnreadNotifications = true
           if (mentionedIds.has(sessionId)) hasUnreadMention = true
         }
@@ -907,7 +910,7 @@ async function enrichAgentsWithSummary(
         hasUnreadNotifications,
         hasUnreadMention,
         ...preview,
-        markedUnreadSessionIds: sessionSummary.sessionIds.filter(id => markedIds.has(id) && !isHiddenAutomatedSession(sessionMetadata[id])),
+        markedUnreadSessionIds: sessionSummary.sessionIds.filter(id => markedIds.has(id) && !isHiddenFromMainSessions(sessionMetadata[id])),
         sessionCount: sessionSummary.sessionCount,
         lastActivityAt: sessionSummary.lastActivityAt,
         dashboards: artifacts.map((a) => ({
@@ -1293,13 +1296,6 @@ const generateNameBodySchema = z.object({
   prompt: z.string().min(1, 'Prompt is required'),
 })
 
-// The prompts ask for a short name, but a chatty model can answer with prose
-// anyway (the old max_tokens: 50 doubled as a truncator); clamp to one line
-// and a sidebar-sized length before using it.
-function clampGeneratedName(raw: string): string {
-  return raw.split('\n')[0].trim().substring(0, AGENT_NAME_MAX_LENGTH)
-}
-
 agents.post('/generate-name', zValidator('json', generateNameBodySchema), async (c) => {
   try {
     const { prompt } = c.req.valid('json')
@@ -1416,53 +1412,8 @@ async function generateAndUpdateSessionNameAsync(
   firstMessage: string,
   agentName: string
 ): Promise<void> {
-  // Named from what the person wrote, without the notes that tell the agent who it tags, that it was
-  // dictated, that it may use the computer, or what a dashboard comment was looking at.
-  const { cleanText, citations } = parseComposerMessage(firstMessage)
-  const message = readableCitations(parseDashboardCommentContext(cleanText).cleanText, citations)
-  let sessionName: string | null = null
-  // The E2E mock avoids all real provider calls — but this host-direct SDK
-  // call bypassed it, so every test session made a doomed HTTPS round trip
-  // (plus SDK retries) and logged an auth-error stack. Skip straight to the
-  // truncated-message fallback below.
-  const skipProviderNaming = process.env.E2E_MOCK === 'true'
-  if (!skipProviderNaming) {
-    try {
-      const { client: anthropic, model: summarizerModel } = await getConfiguredLlmClientAndModel()
-      sessionName = await createSummarizerText(anthropic, {
-        model: summarizerModel,
-        messages: [
-          {
-            role: 'user',
-            content: `Generate a short, descriptive session name (3-6 words max) for a conversation with an AI agent named "${agentName}". The first message in the conversation is:
-
-"${message}"
-
-Respond with ONLY the session name, nothing else. No quotes, no explanation.`,
-          },
-        ],
-      })
-    } catch (error) {
-      console.error('Failed to generate session name after retries:', error)
-    }
-  }
-  try {
-    // Naming can fail outright (misconfigured summarizer model) or return no
-    // text (thinking-first ruminators like small qwen burn the whole budget);
-    // fall back to the truncated first message so the session is still
-    // identifiable in the sidebar instead of staying "New Session".
-    if (!sessionName && !skipProviderNaming) {
-      console.warn(`Session name generation returned no text; falling back to truncated message for session ${sessionId}`)
-    }
-    const finalName = sessionName
-      ? clampGeneratedName(sessionName)
-      : message.trim().split(/\s+/).slice(0, 6).join(' ').substring(0, 60)
-    if (finalName) {
-      await (await catalog.require(agentSlug)).sessions.rename(sessionId, finalName)
-    }
-  } catch (error) {
-    console.error('Failed to update session name:', error)
-  }
+  const finalName = await generateSessionName(firstMessage, agentName)
+  if (finalName) await (await catalog.require(agentSlug)).sessions.rename(sessionId, finalName)
 }
 
 // GET /api/agents - List agents with status (filtered by ACL in auth mode)
@@ -2120,6 +2071,64 @@ function waitedOn({ id, on, createdAt }: SessionWait): ApiWaitedOnSession {
   return { agentSlug: on.agentSlug, sessionId: on.sessionId, toolUseId: on.toolUseId, waitId: id, openedAt: createdAt.toISOString() }
 }
 
+function interactiveRuntime(launch: SessionDefaults, resolved: ResolvedSessionRuntime) {
+  const { agentLimits, customEnvVars, maxBrowserTabs, models } = launch
+  return {
+    model: resolved.model,
+    llmProviderId: resolved.llmProviderId,
+    browserModel: models.browserModel,
+    dashboardBuilderModel: models.dashboardBuilderModel,
+    maxOutputTokens: agentLimits.maxOutputTokens,
+    maxThinkingTokens: agentLimits.maxThinkingTokens,
+    maxTurns: agentLimits.maxTurns,
+    maxBudgetUsd: agentLimits.maxBudgetUsd,
+    customEnvVars,
+    maxBrowserTabs,
+    effort: resolved.effort,
+    speed: resolved.speed,
+  }
+}
+
+installSideChatRoutes(agents, {
+  send: sendSessionMessage,
+  stop: stopSession,
+  async prepare(c, message, parent, options) {
+    const slug = getAgentId(c)
+    const launch = await resolveSessionDefaults(await getSettings(), slug)
+    const pick = { ...parseRuntimeOptions(parent), ...parseRuntimeOptions(options) }
+    await assertConnectionSelectionAccess(pick.llmProviderId, launch.agentPrefs.defaultLlmProviderId)
+    const resolved = await launch.resolve(pick)
+    const env = await getSecretEnvVars(slug)
+    return {
+      name: 'New thread',
+      create: {
+        ...interactiveRuntime(launch, resolved),
+        availableEnvVars: env.length ? env : undefined,
+        initialMessage: await attributedForAgent(c, slug, message),
+      },
+    }
+  },
+})
+
+agents.route('/:id/sessions/:sessionId/threads', sessionThreadRoutes)
+
+// Registered after the parent/child middleware. The scoped actor read verifies
+// the first send before returning any tool blocks or assistant content.
+agents.get('/:id/sessions/:parentId/side-chats/:sessionId/transcript', AgentRead(), async (c) => {
+  const actor = getResolvedAgent(c)
+  const id = c.req.param('sessionId')
+  const entries = await actor.messages.sideChatTranscript(id, c.req.param('parentId'))
+  const items = transformMessages(entries)
+  const cursor = c.req.query('cursor')
+  const end = cursor ? items.findIndex(row => row.id === cursor) : items.length
+  if (end < 0) return c.json({ messages: [], nextCursor: null })
+  const limit = Math.min(100, Math.max(1, Math.floor(Number(c.req.query('limit'))) || 50))
+  const start = Math.max(0, end - limit)
+  const page = items.slice(start, end)
+  await annotateAndRecoverMessages(page, actor, id)
+  return c.json({ messages: page, nextCursor: start ? page[0]?.id ?? null : null })
+})
+
 // GET /api/agents/:id/sessions - List sessions for an agent
 // ?notable=true means active/awaiting-input or unread. Its fast path intersects
 // those targeted IDs with server-visible sessions before sort_by and limit,
@@ -2263,7 +2272,7 @@ agents.get('/:id/llm-connections', AgentRead(), async c => {
   return c.json({ connections: await listConnections({ userId: getCurrentUserId(c), admin: false }, currentId, settings) })
 })
 
-agents.get('/:id/sessions/:sessionId/llm-connections', AgentUser(), async c => {
+agents.on('GET', sessionActionPaths('llm-connections'), AgentUser(), async (c) => {
   const slug = getAgentId(c)
   const actor = getResolvedAgent(c)
   const sessionId = c.req.param('sessionId')
@@ -2332,7 +2341,6 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
     // One read of the settings for this session's start: limits, custom env,
     // tab limit, models and the runtime below all come from it.
     const launch = await resolveSessionDefaults(await getSettings(), slug)
-    const { agentLimits, customEnvVars, maxBrowserTabs, models } = launch
 
     // Model/effort/speed preference order: explicit per-session pick > agent default > global default.
     await assertConnectionSelectionAccess(runtimeOptions.llmProviderId, launch.agentPrefs.defaultLlmProviderId)
@@ -2386,18 +2394,7 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
           availableEnvVars: availableEnvVars.length > 0 ? availableEnvVars : undefined,
           initialMessage: await attributedForAgent(c, slug, message.trim()),
           initialMessageUuid,
-          model: resolved.model,
-          llmProviderId: resolved.llmProviderId,
-          browserModel: models.browserModel,
-          dashboardBuilderModel: models.dashboardBuilderModel,
-          maxOutputTokens: agentLimits.maxOutputTokens,
-          maxThinkingTokens: agentLimits.maxThinkingTokens,
-          maxTurns: agentLimits.maxTurns,
-          maxBudgetUsd: agentLimits.maxBudgetUsd,
-          customEnvVars,
-          maxBrowserTabs,
-          effort: resolved.effort,
-          speed: resolved.speed,
+          ...interactiveRuntime(launch, resolved),
           ...(computerUse ? { preloadToolsets: ['computer-use'] } : {}),
           // Same preference chain MINUS the per-session pick: this is what the
           // composer will send next time (it only puts model/effort/speed on the
@@ -2874,15 +2871,16 @@ async function attributedForAgent(c: Context, agentSlug: string, text: string): 
 }
 
 // POST /api/agents/:id/sessions/:sessionId/messages - Send a message
-agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/messages', AgentUser(), c => sendSessionMessage(c, c.req.param('sessionId')))
+
+async function sendSessionMessage(c: Context, sessionId: string) {
   try {
     const agentSlug = getAgentId(c)
-    const sessionId = c.req.param('sessionId')
     const actor = getResolvedAgent(c)
     const body = await c.req.json()
     const { content } = body
 
-    if (!content?.trim()) {
+    if (typeof content !== 'string' || !content.trim()) {
       return c.json({ error: 'Content is required' }, 400)
     }
 
@@ -2912,7 +2910,14 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
     // container, becomes the JSONL entry id, and is returned in the response
     // so the client can materialize its optimistic copy by exact id match.
     const messageUuid = randomUUID()
-    const text = content.trim()
+    let text = content.trim()
+    if (body.sideChatReference !== undefined) {
+      if (getMeetingParticipant(c) || sessionId !== c.req.param('sessionId')) return c.json({ error: 'Invalid reference' }, 400)
+      if (!isAuthMode() && body.sideChatReference?.kind === 'teammate') return c.json({ error: 'Invalid reference' }, 400)
+      const suffix = await prepareReference(actor, sessionId, messageUuid, body.sideChatReference)
+      if (!suffix) return c.json({ error: 'Thread reference unavailable' }, 409)
+      text += suffix
+    }
 
     // Checked before the session's binding is known: a connection the caller
     // cannot bind outright is one it may only continue, and the delivery
@@ -2945,9 +2950,11 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
     // context to be read with its next turn, and no turn starts now.
     let delivery: DeliverResult
     try {
+      const attributed = await attributedForAgent(c, agentSlug, text)
+      const trackChildSend = wroteAt && sessionId !== c.req.param('sessionId') && !text.startsWith('/') && !isSystemMessageText(text)
       delivery = await actor.messages.deliver({
         sessionId,
-        content: await attributedForAgent(c, agentSlug, text),
+        content: trackChildSend ? tagSideChatSend(messageUuid, attributed) : attributed,
         uuid: messageUuid,
         options: { ...runtimeOptions, ...(shouldQuery !== undefined ? { shouldQuery } : {}) },
         metadataUpdates,
@@ -2986,12 +2993,12 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
     console.error('Failed to send message:', error)
     return c.json({ error: 'Failed to send message' }, 500)
   }
-})
+}
 
 // DELETE /api/agents/:id/sessions/:sessionId/queued-messages/:uuid - Cancel a
 // queued (not yet picked up) message. `cancelled: false` means it was already
 // picked up (or the session isn't live) — the message will materialize normally.
-agents.delete('/:id/sessions/:sessionId/queued-messages/:uuid', AgentUser(), async (c) => {
+agents.on('DELETE', sessionActionPaths('queued-messages/:uuid'), AgentUser(), async (c) => {
   try {
     const sessionId = c.req.param('sessionId')
     const uuidParam = z.string().uuid().safeParse(c.req.param('uuid'))
@@ -3030,7 +3037,7 @@ agents.delete('/:id/sessions/:sessionId/queued-messages/:uuid', AgentUser(), asy
 })
 
 // POST /api/agents/:id/sessions/:sessionId/typing - Broadcast typing indicator (auth mode only)
-agents.post('/:id/sessions/:sessionId/typing', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('typing'), AgentUser(), async (c) => {
   if (!isAuthMode()) return c.json({ ok: true })
 
   const sessionId = c.req.param('sessionId')
@@ -3041,8 +3048,15 @@ agents.post('/:id/sessions/:sessionId/typing', AgentUser(), async (c) => {
     return c.json({ error: 'Session not found' }, 404)
   }
 
+  const threadId = c.req.query('thread')
+  if (threadId !== undefined && (
+    getMeetingParticipant(c) || c.req.param('parentId') ||
+    !await getMessageAuthorUserId(getAgentId(c), sessionId, threadId)
+  )) return c.json({ error: 'Message not found' }, 404)
+
   await getResolvedAgent(c).messages.broadcastEvent(sessionId, {
     type: 'user_typing',
+    ...(threadId && { threadId }),
     sender: toUserSender(c.get('user' as never) as UserSenderSource),
   })
 
@@ -3326,9 +3340,9 @@ const interruptSessionBodySchema = z.object({
   scope: z.enum(['turn', 'all']).default('turn'),
 })
 
-agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
-  const sessionId = c.req.param('sessionId')
+agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), c => stopSession(c, c.req.param('sessionId')))
 
+async function stopSession(c: Context, sessionId: string) {
   // Outside the try on purpose. The stop below marks the session stopped on
   // every path and is keyed by session id alone, so an unowned id reaching it
   // would wipe another agent's live session state and tell its viewers it went idle.
@@ -3370,7 +3384,7 @@ agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
     console.error('Failed to interrupt session:', error)
     return c.json({ error: 'Failed to interrupt session' }, 500)
   }
-})
+}
 
 // The Context tab reads the latest stored measurement. Explicit refresh can
 // measure the already-running session without starting its runtime.
@@ -3399,7 +3413,7 @@ agents.get('/:id/sessions/:sessionId/context', AgentUser(), async (c) => {
 // container runs, and the session it waited on runs on.
 const taskIdParamSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9_.:-]+$/)
 
-agents.post('/:id/sessions/:sessionId/tasks/:taskId/stop', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('tasks/:taskId/stop'), AgentUser(), async (c) => {
   const sessionId = c.req.param('sessionId')
   const taskIdParam = taskIdParamSchema.safeParse(c.req.param('taskId'))
   if (!taskIdParam.success) {
@@ -3516,7 +3530,7 @@ async function gateOpenRequestAccess(
 }
 
 // POST /api/agents/:id/sessions/:sessionId/provide-secret - Provide or decline a secret request
-agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('provide-secret'), AgentUser(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const body = await c.req.json()
@@ -3630,7 +3644,7 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
 })
 
 // POST /api/agents/:id/sessions/:sessionId/provide-connected-account - Provide or decline a connected account request
-agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('provide-connected-account'), AgentUser(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const body = await c.req.json()
@@ -3786,7 +3800,7 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
 // The setup routes check who may set one up; declining, like any other
 // request, is open to anyone who can put work into the agent. The ask is
 // answered by the integration connecting, so there is no provide route.
-agents.post('/:id/sessions/:sessionId/decline-integration-setup', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('decline-integration-setup'), AgentUser(), async (c) => {
   try {
     const { toolUseId, declineReason } = await c.req.json()
     if (!toolUseId) {
@@ -3817,7 +3831,7 @@ agents.post('/:id/sessions/:sessionId/decline-integration-setup', AgentUser(), a
 })
 
 // POST /api/agents/:id/sessions/:sessionId/answer-question - Answer or decline a question request
-agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('answer-question'), AgentUser(), async (c) => {
   try {
     const body = await c.req.json()
     const { toolUseId, answers, decline, declineReason } = body
@@ -3898,7 +3912,7 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
 // subagent/workflow launch paused by a 'review' policy. Approve resolves the
 // container's pending input ({ scope: 'once' | 'session' }); block rejects it
 // (the reason becomes the deny message the model adapts to).
-agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('capability-review'), AgentUser(), async (c) => {
   try {
     const sessionId = c.req.param('sessionId')
     const body = await c.req.json()
@@ -4082,7 +4096,7 @@ async function loginRequestContext(agentSlug: string, toolUseId: string): Promis
 }
 
 // GET /api/agents/:id/sessions/:sessionId/browser-credentials - Metadata-only suggestions
-agents.get('/:id/sessions/:sessionId/browser-credentials', IsAdmin(), async (c) => {
+agents.on('GET', sessionActionPaths('browser-credentials'), IsAdmin(), async (c) => {
   const toolUseId = c.req.query('toolUseId')
   if (!toolUseId) return c.json({ error: 'toolUseId is required' }, 400)
   const kind = await gateCredentialRequest(c, toolUseId)
@@ -4115,8 +4129,8 @@ agents.get('/:id/sessions/:sessionId/browser-credentials', IsAdmin(), async (c) 
 })
 
 // POST .../browser-credentials/check - Start the configured provider's ephemeral session.
-agents.post(
-  '/:id/sessions/:sessionId/browser-credentials/check',
+for (const path of sessionActionPaths('browser-credentials/check')) agents.post(
+  path,
   IsAdmin(),
   zValidator('json', browserCredentialCheckBodySchema),
   async (c) => {
@@ -4148,8 +4162,8 @@ agents.post(
 )
 
 // POST .../browser-credentials/verify - Complete the active password-manager check.
-agents.post(
-  '/:id/sessions/:sessionId/browser-credentials/verify',
+for (const path of sessionActionPaths('browser-credentials/verify')) agents.post(
+  path,
   IsAdmin(),
   zValidator('json', browserCredentialVerifyBodySchema),
   async (c) => {
@@ -4169,8 +4183,8 @@ agents.post(
 )
 
 // POST /api/agents/:id/sessions/:sessionId/autofill-browser-credential - Privileged JIT fill
-agents.post(
-  '/:id/sessions/:sessionId/autofill-browser-credential',
+for (const path of sessionActionPaths('autofill-browser-credential')) agents.post(
+  path,
   IsAdmin(),
   zValidator('json', browserCredentialAutofillBodySchema),
   async (c) => {
@@ -4296,7 +4310,7 @@ function thisAppProblem(origin: string) {
 }
 
 // GET /api/agents/:id/sessions/:sessionId/login-request - Where the fields are
-agents.get('/:id/sessions/:sessionId/login-request', AgentUser(), async (c) => {
+agents.on('GET', sessionActionPaths('login-request'), AgentUser(), async (c) => {
   const toolUseId = c.req.query('toolUseId')
   if (!toolUseId) return c.json({ error: 'toolUseId is required' }, 400)
   const gated = await gateOpenRequestAccess(c, toolUseId, 'login')
@@ -4309,7 +4323,7 @@ agents.get('/:id/sessions/:sessionId/login-request', AgentUser(), async (c) => {
 })
 
 // GET /api/agents/:id/sessions/:sessionId/login-request/vault - The viewer's saved accounts for the request's site
-agents.get('/:id/sessions/:sessionId/login-request/vault', AgentUser(), async (c) => {
+agents.on('GET', sessionActionPaths('login-request/vault'), AgentUser(), async (c) => {
   c.header('Cache-Control', 'no-store')
   const toolUseId = c.req.query('toolUseId')
   if (!toolUseId) return c.json({ error: 'toolUseId is required' }, 400)
@@ -4368,7 +4382,7 @@ agents.get('/:id/sessions/:sessionId/login-request/vault', AgentUser(), async (c
 // request stays on the account until an agent answers it, and this session's
 // agent is asked, as the user's own message, once this card is answered
 // (method-request).
-agents.post('/:id/sessions/:sessionId/login-request/method', AgentUser(), zValidator('json', requestLoginMethodBodySchema), async (c) => {
+for (const path of sessionActionPaths('login-request/method')) agents.post(path, AgentUser(), zValidator('json', requestLoginMethodBodySchema), async (c) => {
   const body = c.req.valid('json')
   const gated = await gateOpenRequestAccess(c, body.toolUseId, 'login')
   if (gated) return gated
@@ -4389,7 +4403,7 @@ agents.post('/:id/sessions/:sessionId/login-request/method', AgentUser(), zValid
 // POST /api/agents/:id/sessions/:sessionId/login-way - The way the user picked
 // on a page that asks how to verify it's you: the host clicks it (for the
 // page's only way with nothing to click, the user says they answered it).
-agents.post('/:id/sessions/:sessionId/login-way', AgentUser(), zValidator('json', chooseLoginWayBodySchema), async (c) => {
+for (const path of sessionActionPaths('login-way')) agents.post(path, AgentUser(), zValidator('json', chooseLoginWayBodySchema), async (c) => {
   const body = c.req.valid('json')
   const gated = await gateRequestDecision(c, body.toolUseId, 'login')
   if (gated) return gated
@@ -4485,7 +4499,7 @@ async function twoStepAccount(viewer: VaultOwner, agentSlug: string, toolUseId: 
 }
 
 // POST /api/agents/:id/sessions/:sessionId/fill-login - Write the user's values into the page
-agents.post('/:id/sessions/:sessionId/fill-login', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('fill-login'), AgentUser(), async (c) => {
   let claimed: { id: string; token: string } | null = null
   c.header('Cache-Control', 'no-store')
   try {
@@ -4750,7 +4764,7 @@ agents.post('/:id/sessions/:sessionId/fill-login', AgentUser(), async (c) => {
 })
 
 // POST /api/agents/:id/sessions/:sessionId/login-via - "Or sign in with Google, …"
-agents.post('/:id/sessions/:sessionId/login-via', AgentUser(), zValidator('json', loginViaBodySchema), async (c) => {
+for (const path of sessionActionPaths('login-via')) agents.post(path, AgentUser(), zValidator('json', loginViaBodySchema), async (c) => {
   let claimed: { id: string; token: string } | null = null
   try {
     const body = c.req.valid('json')
@@ -4854,8 +4868,8 @@ agents.post('/:id/sessions/:sessionId/login-via', AgentUser(), zValidator('json'
 
 // POST /api/agents/:id/sessions/:sessionId/fill-login-credential - A saved login from the
 // host's password manager, straight into the page: the secret never reaches the renderer.
-agents.post(
-  '/:id/sessions/:sessionId/fill-login-credential',
+for (const path of sessionActionPaths('fill-login-credential')) agents.post(
+  path,
   IsAdmin(),
   zValidator('json', fillLoginCredentialBodySchema),
   async (c) => {
@@ -4956,7 +4970,7 @@ agents.post(
 )
 
 // POST /api/agents/:id/sessions/:sessionId/complete-login - Signed in on the page instead, or declined
-agents.post('/:id/sessions/:sessionId/complete-login', AgentUser(), zValidator('json', completeLoginBodySchema), async (c) => {
+for (const path of sessionActionPaths('complete-login')) agents.post(path, AgentUser(), zValidator('json', completeLoginBodySchema), async (c) => {
   let claimed: { id: string; token: string } | null = null
   try {
     const body = c.req.valid('json')
@@ -5013,7 +5027,7 @@ agents.post('/:id/sessions/:sessionId/complete-login', AgentUser(), zValidator('
 })
 
 // POST /api/agents/:id/sessions/:sessionId/complete-browser-input - Complete or cancel a browser input request
-agents.post('/:id/sessions/:sessionId/complete-browser-input', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('complete-browser-input'), AgentUser(), async (c) => {
   let claimed: { id: string; token: string } | null = null
   try {
     const agentSlug = getAgentId(c)
@@ -5161,7 +5175,7 @@ async function declineHostRun(
 }
 
 // POST /api/agents/:id/sessions/:sessionId/run-script - Run or deny a script execution request
-agents.post('/:id/sessions/:sessionId/run-script', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('run-script'), AgentUser(), async (c) => {
   try {
     const sessionId = c.req.param('sessionId')
     const body = await c.req.json()
@@ -5207,7 +5221,7 @@ agents.post('/:id/sessions/:sessionId/run-script', AgentUser(), async (c) => {
 })
 
 // POST /api/agents/:id/sessions/:sessionId/computer-use - Execute or deny a computer use request
-agents.post('/:id/sessions/:sessionId/computer-use', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('computer-use'), AgentUser(), async (c) => {
   try {
     const sessionId = c.req.param('sessionId')
     const body = computerUseDecisionSchema.safeParse(await c.req.json())
@@ -5940,7 +5954,7 @@ agents.delete('/:id/remote-mcps/mapping/:mappingId', AgentAdmin(), async (c) => 
 })
 
 // POST /api/agents/:id/sessions/:sessionId/provide-remote-mcp - Handle user approval of runtime MCP request
-agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('provide-remote-mcp'), AgentUser(), async (c) => {
   try {
     const slug = getAgentId(c)
     const body = await c.req.json<{
@@ -6878,7 +6892,7 @@ async function respondUploadFile(c: Context) {
 agents.post('/:id/upload-file', AgentUser(), uploadRequestBodyLimit, respondUploadFile)
 
 // POST /api/agents/:id/sessions/:sessionId/upload-file - Upload a file to the agent workspace
-agents.post('/:id/sessions/:sessionId/upload-file', AgentUser(), uploadRequestBodyLimit, respondUploadFile)
+agents.on('POST', sessionActionPaths('upload-file'), AgentUser(), uploadRequestBodyLimit, respondUploadFile)
 
 // A web deployment's machine is not the person's computer, and the Mac App Store
 // build reaches only folders picked in its open panel. A dropped folder arrives
@@ -6950,7 +6964,7 @@ agents.post('/:id/upload-folder', AgentUser(), async (c) => {
 })
 
 // POST /api/agents/:id/sessions/:sessionId/upload-folder - Copy a local folder to the agent workspace (Electron only)
-agents.post('/:id/sessions/:sessionId/upload-folder', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('upload-folder'), AgentUser(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const { sourcePath } = await c.req.json<{ sourcePath: string }>()
@@ -7543,7 +7557,7 @@ agents.get('/:id/mount-files/*', AgentRead(), async (c) => {
 })
 
 // POST /api/agents/:id/sessions/:sessionId/provide-file - Provide or decline a file request
-agents.post('/:id/sessions/:sessionId/provide-file', AgentUser(), async (c) => {
+agents.on('POST', sessionActionPaths('provide-file'), AgentUser(), async (c) => {
   try {
     const body = await c.req.json()
     const { toolUseId, filePath, decline, declineReason } = body

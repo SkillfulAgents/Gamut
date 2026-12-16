@@ -11,6 +11,7 @@ import {
 
 import {
   listSessions,
+  getSessionSummary,
   listSessionsByIds,
   sortSessionsNewestFirst,
   getSession,
@@ -401,6 +402,25 @@ describe('session-service', () => {
 
       expect(listed).toBeDefined()
       expect(Number.isNaN(listed.createdAt.getTime())).toBe(false)
+    })
+
+    it('lets tools include automation without listing or opening side chats', async () => {
+      for (const id of ['parent', 'child', 'job']) await createSessionFile('test-agent', id, SAMPLE_JSONL_ENTRIES)
+      const sideChat = { parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: false }
+      await createSessionMetadata('test-agent', {
+        parent: { name: 'Main' },
+        child: { name: 'Follow-up', sideChat },
+        pending: { createdAt: new Date().toISOString(), sideChat: { ...sideChat, pending: true } },
+        job: { name: 'Job', isScheduledExecution: true },
+      })
+      const store = createLocalSessionStore('test-agent')
+      const options = { excludeSideChats: true }
+      expect((await listSessions(store, options)).map(s => s.id).sort()).toEqual(['job', 'parent'])
+      expect((await getSessionSummary(store)).sessionIds.sort()).toEqual(['job', 'parent'])
+      expect(await sessionIsKnown(store, 'parent', options)).toBe(true)
+      expect(await sessionIsKnown(store, 'child')).toBe(true)
+      expect(await sessionIsKnown(store, 'child', options)).toBe(false)
+      expect(await sessionIsKnown(store, 'pending', options)).toBe(false)
     })
 
     it('excludes scheduled/webhook/x-agent sessions when excludeAutomated is set', async () => {

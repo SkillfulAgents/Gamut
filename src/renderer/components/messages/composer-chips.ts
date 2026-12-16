@@ -1,3 +1,4 @@
+import { threadReferent, readThreadChip } from '@renderer/lib/thread-reference'
 import type { ComponentType, ForwardRefExoticComponent, ReactNode, RefAttributes } from 'react'
 import type { DOMOutputSpec } from 'prosemirror-model'
 import type { QueryClient } from '@tanstack/react-query'
@@ -7,7 +8,7 @@ import { parseComposerMessage } from '@shared/lib/utils/user-message-parts'
 import { CHIP_MARKER, CHIP_MARKER_STICKY, chipFromMatch, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
 import { appendCitations, citationPattern, type Citation } from '@shared/lib/utils/citations'
 import { findPotentialSecrets } from '@renderer/lib/secret-detection'
-import { CitationChip } from './citation-chip'
+import { CitationChip,SideChatCard } from './citation-chip'
 import { citationChipFor, readCitation } from './citation'
 import { secretChip } from './secret-chip'
 import { agentForSlug } from './mention-chip'
@@ -123,7 +124,16 @@ const citationChip: ComposerChipKind = {
   render: chip => ['span', { 'data-chip-content': '', class: 'select-none' }, chip.label],
 }
 
-export const COMPOSER_CHIP_KINDS: readonly ComposerChipKind[] = [secretChip, userChip, agentChip, citationChip]
+const sideChatChip:ComposerChipKind={
+  kind:'side-chat',
+  referent: threadReferent,
+  validate: chip => !!readThreadChip(chip),
+  Content:SideChatCard,
+  plainText:chip=>'Thread · '+chip.label,
+  toAgentText:()=> '',
+  render:chip=>['span',{'data-chip-content':''},chip.label],
+}
+export const COMPOSER_CHIP_KINDS: readonly ComposerChipKind[] = [secretChip, userChip, agentChip, citationChip,sideChatChip]
 
 /** What a trigger's picker receives. It shows at the caret while the query is typed. */
 export interface ChipPickerProps {

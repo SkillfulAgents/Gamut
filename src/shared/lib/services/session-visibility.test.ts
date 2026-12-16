@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isHiddenAutomatedSession } from './session-visibility'
+import { isHiddenAutomatedSession, isHiddenFromMainSessions } from './session-visibility'
 
 describe('isHiddenAutomatedSession', () => {
   it.each([
@@ -45,4 +45,11 @@ describe('isHiddenAutomatedSession', () => {
       }),
     ).toBe(false)
   })
+})
+
+it('keeps side chats out of main navigation even though they are interactive user sessions', () => {
+  const meta = { promotedToInteractive: true, sideChat: { parentSessionId: 'parent', anchorMessageUuid: 'answer', pending: false } }
+  expect(isHiddenAutomatedSession(meta)).toBe(false)
+  expect(isHiddenFromMainSessions(meta)).toBe(true)
+  expect(isHiddenFromMainSessions({ forkedFromSessionId: 'parent' })).toBe(false)
 })

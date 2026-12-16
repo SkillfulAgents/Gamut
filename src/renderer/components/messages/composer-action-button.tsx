@@ -8,6 +8,8 @@ interface ComposerActionButtonProps {
   isSending: boolean
   isInterrupting: boolean
   onInterrupt: () => void
+  /** Use smaller icons in the narrow reply box. */
+  compact?: boolean
 }
 
 export function ComposerActionButton({
@@ -17,7 +19,9 @@ export function ComposerActionButton({
   isSending,
   isInterrupting,
   onInterrupt,
+  compact = false,
 }: ComposerActionButtonProps) {
+  const sizeClass = compact ? 'ml-1.5 h-7 w-7 [&_svg]:size-3.5' : 'ml-1.5 h-7 w-7'
   // While the agent works (or background tasks linger) show Stop alongside
   // Send — messages sent mid-turn are queued and picked up by the agent loop.
   if (isActive || isWaitingBackground) {
@@ -45,7 +49,7 @@ export function ComposerActionButton({
         <Button
           type="submit"
           size="icon"
-          className="ml-1.5 h-7 w-7"
+          className={sizeClass}
           disabled={!canSubmit || isSending}
           aria-label={sendLabel}
           title={sendLabel}
@@ -66,7 +70,7 @@ export function ComposerActionButton({
       type="submit"
       size="icon"
       // 6px before it: the plain buttons' own 6px padding is the rest of the gap (chat-composer-box.tsx).
-      className="ml-1.5 h-7 w-7"
+      className={sizeClass}
       disabled={!canSubmit || isSending}
       aria-label="Send message"
       title="Send message"

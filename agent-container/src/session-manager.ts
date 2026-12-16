@@ -22,6 +22,7 @@ import {
 } from './warm-profile';
 import { modelContextWindowsSchema, subagentModelCatalogSchema } from './subagent-model-catalog';
 import { knownPreloadToolsets } from './preload-toolsets';
+import { writeBoundedFork } from './bounded-fork';
 import { restoreSourceTimestamps } from './fork-timestamps';
 import { writeFileAtomic } from './atomic-file';
 
@@ -965,7 +966,7 @@ export class SessionManager extends EventEmitter {
    * the new id so the first sendMessage resumes it through resumeSession. No
    * process is started. Returns null for an unknown source.
    */
-  async forkSession(sourceId: string): Promise<string | null> {
+  async forkSession(sourceId: string, fork?: { upToMessageId: string; targetId: string }): Promise<string | null> {
     const source = this.persistence.getSession(sourceId);
     if (!source) return null;
 
@@ -978,17 +979,21 @@ export class SessionManager extends EventEmitter {
 
     let newId: string;
     try {
-      ({ sessionId: newId } = await sdkForkSession(source.claudeSessionId, { dir: source.workingDirectory }));
+      if (fork) {
+        newId = fork.targetId;
+        if (this.persistence.getSession(newId)) throw new Error('Session already exists');
+        await writeBoundedFork(this.projectDir(source.workingDirectory), source.workingDirectory,
+          source.claudeSessionId, fork.upToMessageId, newId);
+      } else {
+        ({ sessionId: newId } = await sdkForkSession(source.claudeSessionId, { dir: source.workingDirectory }));
+      }
     } catch (error) {
       if (isSdkSessionNotFound(error)) return null;
       throw error;
     }
-    await this.restoreForkTimestamps(source.workingDirectory, source.claudeSessionId, newId).catch((error) =>
-      console.error(`forkSession: timestamp restore for ${newId} failed (non-fatal)`, error),
-    );
-
     const now = new Date().toISOString();
     try {
+      if (!fork) await this.restoreForkTimestamps(source.workingDirectory, source.claudeSessionId, newId).catch(error => console.error(`forkSession: timestamp restore for ${newId} failed (non-fatal)`, error));
       this.persistence.saveSessionChecked({
         ...source,
         sessionId: newId,

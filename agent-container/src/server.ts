@@ -275,11 +275,18 @@ app.post('/sessions/:id/interrupt', async (c) => {
   }
 });
 
-app.post('/sessions/:id/fork', async (c) => {
-  const sessionId = c.req.param('id');
+// A distinct route means an older image can never silently take a full snapshot.
+const boundedForkSchema = z.object({ upToMessageId: z.string().uuid(), targetId: z.string().uuid() }).strict();
+app.post('/sessions/:id/fork-through', async (c) => {
+  const body = boundedForkSchema.safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ error: 'Invalid fork boundary' }, 400);
+  return forkSessionResponse(c, c.req.param('id'), body.data);
+});
+app.post('/sessions/:id/fork', c => forkSessionResponse(c, c.req.param('id')));
 
+async function forkSessionResponse(c: Context, sessionId: string, fork?: z.infer<typeof boundedForkSchema>) {
   try {
-    const id = await sessionManager.forkSession(sessionId);
+    const id = await sessionManager.forkSession(sessionId, fork);
     if (!id) {
       return c.json({ error: 'Session not found' }, 404);
     }
@@ -291,7 +298,7 @@ app.post('/sessions/:id/fork', async (c) => {
     console.error('Error forking session:', error);
     return c.json({ error: error.message || 'Failed to fork session' }, 500);
   }
-});
+}
 
 // Pre-resume a session's CLI before its next message (the host asks when a
 // person starts typing into the session), so the send skips the CLI spawn and

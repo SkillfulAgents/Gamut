@@ -33,7 +33,10 @@ vi.mock('@shared/lib/agent-actor/registry', () => ({
   agentRegistry: {
     get: (slug: string) => ({
       files: new LocalFileOps(() => path.join(root, slug)),
-      sessions: { isKnown: async (sessionId: string) => sessionId === 's1' },
+      sessions: {
+        isKnown: async (sessionId: string, options?: { excludeSideChats?: boolean }) =>
+          sessionId === 's1' || (sessionId === 'child' && !options?.excludeSideChats),
+      },
       messages: {
         findDeliveredFile: async (_sessionId: string, deliveryId: string) => deliveryId === 'd1'
           ? { deliveryId: 'd1', filename: 'report.txt', sizeBytes: deliveries.sizeBytes, filePath: '/workspace/out/report.txt' }
@@ -200,6 +203,9 @@ describe('downloads', () => {
     expect(response.status).toBe(200)
     expect(response.headers.get('content-disposition')).toMatch(/^attachment; filename="report\.txt"/)
     expect(await response.text()).toBe('quarterly numbers')
+
+    const child = await mintSignedDownloadUrl('alice', { kind: 'delivered-file', agentSlug: 'agent', sessionId: 'child', deliveryId: 'd1' })
+    expect((await redeem(child.url)).status).toBe(404)
 
     writeWorkspaceFile('agent', 'out/report.txt', 'quarterly numbers, revised')
     expect((await redeem(url)).status).toBe(409)

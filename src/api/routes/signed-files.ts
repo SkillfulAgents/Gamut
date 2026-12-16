@@ -112,7 +112,7 @@ async function serveDownload(c: Context, grant: SignedFileGrant<Extract<SignedFi
     }
     case 'delivered-file': {
       const actor = await agents.require(target.agentSlug)
-      if (!(await actor.sessions.isKnown(target.sessionId))) return c.json({ error: 'File not found' }, 404)
+      if (!(await actor.sessions.isKnown(target.sessionId, { excludeSideChats: true }))) return c.json({ error: 'File not found' }, 404)
       const delivery = await actor.messages.findDeliveredFile(target.sessionId, target.deliveryId)
       if (!delivery) return c.json({ error: 'File not found' }, 404)
       let sourcePath: string

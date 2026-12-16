@@ -1,3 +1,5 @@
+import { readSharedSideChat } from '@shared/lib/services/side-chat-reference'
+import { isSessionIdWellFormed } from '@shared/lib/agent-actor/session-store'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import { agents } from '@shared/lib/agent-actor'
@@ -19,18 +21,30 @@ const xAgentSessions = new Hono<{ Variables: Variables }>()
 
 xAgentSessions.use('*', requireAgentCaller)
 
+xAgentSessions.get('/:sessionId/side-chat-references/:messageUuid', async c => {
+  const { sessionId, messageUuid } = c.req.param()
+  const before = z.string().uuid().optional().safeParse(c.req.query('before'))
+  if (!isSessionIdWellFormed(sessionId) || !z.string().uuid().safeParse(messageUuid).success || !before.success) {
+    return c.json({ error: 'Invalid reference' }, 400)
+  }
+  const actor = await agents.require(c.get('callerSlug'))
+  const page = await readSharedSideChat(actor, sessionId, messageUuid, before.data)
+  return page ? c.json(page) : c.json({ error: 'Reference unavailable' }, 404)
+})
+
 // A name, and nothing else: how a session was started and who started it are
 // the app's to say, not the agent's.
 const renameSchema = z.object({ name: z.string().trim().min(1).max(200) }).strict()
 
-// GET /api/x-agent/sessions - the names of the caller's sessions, by session id
+// Use an allowlist so a side chat created between this read and a helper's
+// directory scan cannot expose its copied prefix through grep or "latest".
 xAgentSessions.get('/', async (c) => {
-  const metadata = await (await agents.require(c.get('callerSlug'))).sessions.readMetadata()
+  const { metadata, sessionIds } = await (await agents.require(c.get('callerSlug'))).sessions.summary()
   const names: Record<string, string> = {}
-  for (const [sessionId, { name }] of Object.entries(metadata)) {
-    if (typeof name === 'string' && name !== '') names[sessionId] = name
+  for (const [sessionId, { name, sideChat }] of Object.entries(metadata)) {
+    if (!sideChat && typeof name === 'string' && name !== '') names[sessionId] = name
   }
-  return c.json({ names })
+  return c.json({ names, sessionIds })
 })
 
 // PATCH /api/x-agent/sessions/:sessionId - rename one of the caller's sessions
@@ -40,7 +54,7 @@ xAgentSessions.patch('/:sessionId', async (c) => {
   if (!body.success) return c.json({ error: 'Expected { "name": "<1 to 200 characters>" }' }, 400)
   const { sessions } = await agents.require(c.get('callerSlug'))
   // Before renaming: a rename of an unknown id would otherwise register one.
-  if (!(await sessions.isKnown(sessionId))) return c.json({ error: 'Session not found' }, 404)
+  if (!(await sessions.isKnown(sessionId, { excludeSideChats: true }))) return c.json({ error: 'Session not found' }, 404)
   await sessions.rename(sessionId, body.data.name)
   return c.json({ id: sessionId, name: body.data.name })
 })
@@ -50,7 +64,8 @@ xAgentSessions.delete('/:sessionId', async (c) => {
   const agentSlug = c.get('callerSlug')
   const sessionId = c.req.param('sessionId')
   const { sessions } = await agents.require(agentSlug)
-  if (!(await sessions.exists(sessionId)) && !(await sessions.isRegistered(sessionId))) {
+  const metadata = await sessions.metadata(sessionId)
+  if (metadata?.sideChat || (!metadata && !(await sessions.exists(sessionId)))) {
     return c.json({ error: 'Session not found' }, 404)
   }
   // The session the caller is running in is one of these, so an agent cannot

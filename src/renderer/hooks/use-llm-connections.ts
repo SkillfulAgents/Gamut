@@ -1,3 +1,4 @@
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
 import { invalidateModelCatalog } from '@renderer/lib/model-catalog-query'
@@ -15,6 +16,7 @@ export function useLlmConnections(
   sessionId?: string,
   currentLlmProviderId?: string | null
 ) {
+  const sessionPath = useSessionPath()
   return useQuery<ConnectionsResponse>({
     queryKey: ['settings', 'llm-connections', agentSlug, sessionId, currentLlmProviderId],
     queryFn: async () => {
@@ -26,7 +28,7 @@ export function useLlmConnections(
       const scopedRequest = agentSlug
         ? apiFetch(
             sessionId
-              ? `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}/llm-connections`
+              ? `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${sessionPath(sessionId)}/llm-connections`
               : `/api/agents/${encodeURIComponent(agentSlug)}/llm-connections`
           )
         : undefined

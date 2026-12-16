@@ -18,6 +18,7 @@ export class ClientBroadcastChannel implements NotificationChannel {
       notificationId: event.notificationId,
       notificationType: event.type,
       sessionId: event.sessionId,
+      navigatePath: event.navigatePath,
       agentSlug: event.agentSlug,
       title: event.title,
       body: event.body,

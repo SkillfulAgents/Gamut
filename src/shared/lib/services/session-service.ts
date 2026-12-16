@@ -53,7 +53,7 @@ import {
 import { replaceInlineMediaWithRefs } from './session-media'
 import { formatPageCursor, parsePageCursor } from './session-page-cursor'
 import { sessionMetadataHolds } from './session-metadata-holds'
-import { isHiddenAutomatedSession, sessionOrigin } from './session-visibility'
+import { isHiddenFromMainSessions, sessionOrigin } from './session-visibility'
 import type { SlashCommandInfo } from '@shared/lib/container/types'
 import {
   SessionInfo,
@@ -146,8 +146,8 @@ export const NEW_SESSION_GRACE_MS = 60 * 60 * 1000
 // ============================================================================
 
 /** What the app keeps about every session of the agent, by session id. */
-export async function readSessionMetadata(store: SessionStore): Promise<SessionMetadataMap> {
-  return store.index.metadata()
+export async function readSessionMetadata(store: SessionStore, sideChatsOf?: string): Promise<SessionMetadataMap> {
+  return store.index.metadata(sideChatsOf)
 }
 
 /**
@@ -295,7 +295,7 @@ function isMessageEntry(entry: JsonlEntry): entry is JsonlMessageEntry {
  * the agent acted on them. Returns the entry unchanged when it isn't a
  * user-typed queued command (task notifications, meta/system injections).
  */
-function normalizeQueuedCommandEntry(entry: JsonlEntry): JsonlEntry {
+export function normalizeQueuedCommandEntry(entry: JsonlEntry): JsonlEntry {
   if (!isQueuedUserPrompt(entry)) return entry
   const { attachment, forkedFrom } = entry
   return {
@@ -476,6 +476,7 @@ export type SessionSortBy = 'last_activity_at'
 export const SESSIONS_LIST_MAX_LIMIT = 100
 
 export interface ListSessionsOptions {
+  excludeSideChats?: boolean
   excludeAutomated?: boolean
   sortBy?: SessionSortBy
   limit?: number
@@ -537,9 +538,10 @@ export async function listSessions(
   const orphaned: string[] = []
   const now = Date.now()
   for (const entry of await store.index.entries()) {
+    if (options?.excludeSideChats && entry.meta?.sideChat) continue
     const session = sessionOfEntry(store.slug, entry, now)
     if (session === 'orphaned') orphaned.push(entry.sessionId)
-    else if (session && !(options?.excludeAutomated && isHiddenAutomatedSession(entry.meta))) sessions.push(session)
+    else if (session && !(options?.excludeAutomated && isHiddenFromMainSessions(entry.meta))) sessions.push(session)
   }
   pruneOrphanedSessions(store, orphaned)
 
@@ -568,7 +570,7 @@ export async function listSessionsByIds(
         if (!isSessionIdWellFormed(sessionId)) return null
         const entry = await store.index.entry(sessionId)
         const meta = entry?.meta ?? undefined
-        if (options?.excludeAutomated && isHiddenAutomatedSession(meta)) return null
+        if (options?.excludeAutomated && isHiddenFromMainSessions(meta)) return null
         let stat: Awaited<ReturnType<typeof store.files.stat>>
         try {
           stat = await store.files.stat(transcriptPath(store, sessionId))
@@ -2068,12 +2070,16 @@ export async function sessionExists(
  */
 export async function sessionIsKnown(
   store: SessionStore,
-  sessionId: string
+  sessionId: string,
+  options?: { excludeSideChats?: boolean },
 ): Promise<boolean> {
   if (!isSessionIdWellFormed(sessionId)) return false
   try {
-    if (await transcriptResolves(store, sessionId)) return true
+    const resolves = await transcriptResolves(store, sessionId)
+    if (resolves && !options?.excludeSideChats) return true
     const metadata = await getSessionMetadata(store, sessionId)
+    if (options?.excludeSideChats && metadata?.sideChat) return false
+    if (resolves) return true
     return metadata !== null && metadataOnlySession(metadata, Date.now()) === 'new'
   } catch {
     return false

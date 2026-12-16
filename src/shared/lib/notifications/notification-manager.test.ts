@@ -821,3 +821,16 @@ describe('signalAutomationRun', () => {
     expect(mocks.apnsSignal).toHaveBeenCalledTimes(1)
   })
 })
+
+it('keeps child completions in the drawer and routes mentions to the parent with the child selected', async () => {
+  mockGetSessionMetadata.mockResolvedValue({ sideChat: { parentSessionId: 'main', pending: false } })
+  await notificationManager.triggerSessionComplete('child', 'agent-x', { responseText: 'Side reply' })
+  expect(mockCreateNotification).not.toHaveBeenCalled()
+  await notificationManager.triggerSessionMention({
+    sessionId: 'child', agentSlug: 'agent-x', messageUuid: 'message',
+    recipientUserId: 'user-b', senderName: 'Dana', text: 'Please look',
+  })
+  expect(mockPublishGlobal).toHaveBeenCalledWith(expect.objectContaining({
+    navigatePath: '/agents/agent-x/sessions/main?sideChatId=child',
+  }))
+})

@@ -341,7 +341,7 @@ export interface ContainerClient {
   // null = the container predates the fork endpoint (plain 404). Throws
   // ContainerNotFoundError when the session is gone (JSON 404). A running
   // source forks too: the copy holds the transcript as saved so far.
-  forkSession(sessionId: string): Promise<{ id: string } | null>
+  forkSession(sessionId: string, bounded?: { upToMessageId: string; targetId: string }): Promise<{ id: string } | null>
   // Ask the container to resume this session's CLI ahead of its next message
   // (it may have been evicted while idle). Best-effort and never throws:
   // false when the container predates the endpoint (plain 404), does not know

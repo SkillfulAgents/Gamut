@@ -82,6 +82,20 @@ describe('listSessions visible-list contract', () => {
 
   const ids = (sessions: { id: string }[]) => sessions.map((s) => s.id)
 
+  it('excludes siblings before applying the visible limit and projects only one parent’s metadata', async () => {
+    const slug = 'agent-a'
+    const sideChat = { parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: false }
+    await writeTranscript(slug, 'parent', { activityAt: '2026-01-01T00:00:00Z' })
+    await writeTranscript(slug, 'child', { activityAt: '2026-01-02T00:00:00Z' })
+    await writeMetadata(slug, { parent: { name: 'Main' }, child: { sideChat } })
+    const store = createLocalSessionStore(slug)
+    expect(ids(await list(store, { limit: 1, excludeAutomated: true }))).toEqual(['parent'])
+    expect(await listSessionsByIds(store, ['child'], { excludeAutomated: true })).toEqual([])
+    expect(Object.keys(await store.index.metadata('parent'))).toEqual(['child'])
+    expect(Object.keys(await store.index.metadata('other'))).toEqual([])
+    expect(await getSession(store, 'child')).not.toBeNull()
+  })
+
   it('skips an unregistered empty transcript but keeps a registered empty one', async () => {
     // Empty JSONLs are what the SDK leaves behind for subagent directories.
     // Only a registration turns one into a real (just-created) session.

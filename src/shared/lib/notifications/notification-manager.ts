@@ -150,12 +150,16 @@ class NotificationManager {
   }): Promise<void> {
     const { type, sessionId, agentSlug, title, body, actions, actionContext, recipient } = params
 
+    const sideChat = type === 'session_waiting' || type === 'session_mention'
+      ? (await (await agents.require(agentSlug)).sessions.metadata(sessionId))?.sideChat
+      : undefined
+
     // A blocked automated session must become visible: session lists exclude
     // non-promoted automated sessions, so a session_waiting notification on one
     // would raise unread indicators pointing at nothing — and could never be
     // cleared. Promote first (idempotent, no-op for non-automated sessions),
     // and before the settings check: visibility isn't a notification pref.
-    if (type === 'session_waiting') {
+    if (type === 'session_waiting' && !sideChat) {
       try {
         await (await agents.require(agentSlug)).sessions.promoteAutomated(sessionId)
       } catch (error) {
@@ -189,7 +193,7 @@ class NotificationManager {
     for (const recipientUserId of audience ?? [undefined]) {
       try {
         await this.notifyOne({
-          type, sessionId, agentSlug, title, body: resolvedBody, actions, actionContext,
+          type, sessionId, agentSlug, title, body: resolvedBody, actions, actionContext, parentId: sideChat?.parentSessionId,
           recipientUserId, messageUuid: recipient?.messageUuid,
         })
       } catch (error) {
@@ -203,6 +207,7 @@ class NotificationManager {
 
   /** One inbox row (for badge/dropdown history), handed to every channel. */
   private async notifyOne(params: {
+    parentId?: string
     type: NotificationType
     sessionId: string
     agentSlug: string
@@ -239,7 +244,8 @@ class NotificationManager {
       agentSlug,
       title,
       body,
-      navigatePath: `/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}`,
+      navigatePath: `/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(params.parentId ?? sessionId)}` +
+        (params.parentId ? '?sideChatId=' + encodeURIComponent(sessionId) : ''),
       ...(actions ? { actions } : {}),
       ...(stampedActionContext ? { actionContext: stampedActionContext } : {}),
       ...(recipientUserId ? { recipientUserId } : {}),
@@ -322,6 +328,9 @@ class NotificationManager {
   ): Promise<void> {
     const { sessions } = await agents.require(agentSlug)
     const meta = await sessions.metadata(sessionId)
+    // A child completion is already counted per viewer in the drawer.
+    // Do not run a second summarizer or create a main-session unread badge.
+    if (meta?.sideChat) return
     if (isHiddenAutomatedSession(meta)) {
       // A hidden run that tagged a member is shown, so the tag opens something
       // they can find. Its own completion stays muted.
@@ -560,6 +569,33 @@ class NotificationManager {
       agentName: await this.getAgentDisplayName(params.agentSlug),
       byName: params.senderName,
       text: params.text,
+    })
+  }
+
+  /**
+   * Tell someone a thread they are in has a new reply. It is a mention like
+   * any other (the purple @, push, the mention settings): being in a thread
+   * is what saves its people tagging each other again. The row points at the
+   * reply, so each reply is one row per person.
+   */
+  async triggerThreadReply(params: {
+    sessionId: string
+    agentSlug: string
+    replyId: string
+    recipientUserId: string
+    senderName: string
+    text: string
+  }): Promise<void> {
+    const body = params.text.length > MENTION_BODY_MAX
+      ? `${params.text.slice(0, MENTION_BODY_MAX - 1).trimEnd()}…`
+      : params.text
+    await this.triggerNotification({
+      type: 'session_mention',
+      sessionId: params.sessionId,
+      agentSlug: params.agentSlug,
+      title: `${params.senderName} replied in a thread`,
+      body,
+      recipient: { userId: params.recipientUserId, messageUuid: params.replyId },
     })
   }
 

@@ -620,12 +620,20 @@ export async function exportAgentFull(agentSlug: string, signal?: AbortSignal): 
     const rootFiles = (await files.list('')).map((entry) => entry.path)
     // The session index is not a file of the workspace: the archive carries
     // it in its portable form, which an import takes back in.
-    const sessionMetadata = JSON.stringify(await sessions.exportMetadata(), null, 2)
+    const { metadata, transcriptsDir, unregisteredIds } = await sessions.exportMetadata()
+    const unregistered = new Set(unregisteredIds)
+    const prefix = transcriptsDir + '/'
     return createWorkspaceZipStream(
       files,
       async (add, addBytes) => {
-        addBytes(SESSION_METADATA_FILE, sessionMetadata)
+        addBytes(SESSION_METADATA_FILE, JSON.stringify(metadata, null, 2))
         await walkFullExportFiles(files, async (workspacePath) => {
+          // A transcript created after the index snapshot could be a side chat.
+          // Without its lineage an import would expose the inherited transcript.
+          if (workspacePath.startsWith(prefix) && workspacePath.endsWith('.jsonl')) {
+            const id = workspacePath.slice(prefix.length, -'.jsonl'.length)
+            if (!id.includes('/') && !Object.hasOwn(metadata, id) && !unregistered.has(id)) return
+          }
           if (workspacePath !== SESSION_METADATA_FILE) await add(workspacePath, templatePathOf(workspacePath, rootFiles))
         }, signal)
       },

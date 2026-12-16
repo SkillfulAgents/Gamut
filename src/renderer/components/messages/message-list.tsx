@@ -1,3 +1,5 @@
+import { useContext } from 'react'
+import { SideChatScope } from '@renderer/context/side-chat-scope'
 import { TypingAnnouncement, TypingBubble } from './typing-bubble'
 
 import { useMessages, useDeleteMessage, useDeleteToolCall, useCancelQueuedMessage, TranscriptNotFoundError } from '@renderer/hooks/use-messages'
@@ -188,6 +190,7 @@ interface MessageListProps {
 
 export function MessageList({ sessionId, agentSlug, pendingUserMessages, pendingRequestCount = 0, onPendingMessageAppeared, readOnly, suppressScrollToBottom = false, bottomInset = 0, messageTarget }: MessageListProps) {
   useRenderTracker('MessageList')
+  const sideScope = useContext(SideChatScope)
   const { data: messages, isLoading, error, fetchOlder, hasOlder, isFetchingOlder } = useMessages(sessionId, agentSlug)
   // useMutation returns a new object every render; only `mutate` is stable, and the
   // row handlers must stay stable for MessageItem's memo.
@@ -276,7 +279,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   const isOnline = useIsOnline()
   // The server sends user_typing to its sender too: leave the reader out here,
   // once, so their own typing neither shows nor hides anyone else's.
-  const otherTypingUsers = useMemo(() => typingUsers.filter((typist) => typist.id !== user?.id), [typingUsers, user?.id])
+  const otherTypingUsers = useMemo(() => typingUsers.filter((typist) => !typist.threadId && typist.id !== user?.id), [typingUsers, user?.id])
 
   // Auto-open the drawer to a workflow the moment it launches (once per run, only while
   // still active). On reload there's no workflow_started replay, so completed runs won't
@@ -1080,7 +1083,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
         <div ref={contentRef} className="mx-auto w-full max-w-[720px] px-4">
         <div
           ref={contentBodyRef}
-          className={`space-y-4 ${readOnly ? 'pt-[calc(12px+var(--header-overlap,0px))]' : 'pt-[calc(100px+var(--header-overlap,0px))]'}`}
+          className={`space-y-4 ${readOnly || sideScope ? 'pt-[calc(12px+var(--header-overlap,0px))]' : 'pt-[calc(100px+var(--header-overlap,0px))]'}`}
           role="log"
           aria-relevant="additions"
           aria-busy={isStreaming || undefined}
@@ -1163,8 +1166,8 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
                       // to rows that read it keeps the other rows' memo.
                       activeSubagents={hasWorkflowCall(displayedMessage) ? activeSubagents : undefined}
                       completedSubagents={hasWorkflowCall(displayedMessage) ? completedSubagents : undefined}
-                      onRemoveMessage={readOnly ? undefined : handleRemoveMessage}
-                      onRemoveToolCall={readOnly ? undefined : handleRemoveToolCall}
+                      onRemoveMessage={readOnly || sideScope ? undefined : handleRemoveMessage}
+                      onRemoveToolCall={readOnly || sideScope ? undefined : handleRemoveToolCall}
                       workDetailClassName={
                         expanded && isAnswerMessage
                           ? TURN_WORK_REVEAL_CLASS

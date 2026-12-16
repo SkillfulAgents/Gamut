@@ -13,7 +13,8 @@ export function summarizeSessions(entries: readonly SessionIndexEntry[]): Sessio
   let latestMs: number | null = null
   for (const { sessionId, meta, transcript } of entries) {
     if (meta) metadata[sessionId] = meta
-    if (!transcript) continue
+    // Keep child metadata to classify live IDs, but only surface parent sessions.
+    if (!transcript || meta?.sideChat) continue
     sessionIds.push(sessionId)
     if (latestMs === null || transcript.mtimeMs > latestMs) latestMs = transcript.mtimeMs
   }

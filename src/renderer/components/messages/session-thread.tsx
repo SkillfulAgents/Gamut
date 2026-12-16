@@ -1,5 +1,6 @@
+import { SideChatScope } from '@renderer/context/side-chat-scope'
 import { SessionBackgroundTasksProvider } from '@renderer/context/session-background-tasks-context'
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@shared/lib/utils'
 import { QuoteAction } from './quote-action'
 import { MessageList } from '@renderer/components/messages/message-list'
@@ -61,6 +62,7 @@ function SessionThreadContent({
   suppressScrollToBottom,
   messageTarget,
 }: SessionThreadProps) {
+  const scope = useContext(SideChatScope)
   const footerRef = useRef<HTMLDivElement>(null)
   const [footerHeight, setFooterHeight] = useState(0)
 
@@ -131,7 +133,7 @@ function SessionThreadContent({
         </div>
       </div>
       {/* Side tray (browser, file preview) */}
-      {sessionId && <TrayManager agentSlug={agentSlug} sessionId={sessionId} browserActive={browserActive} persistent />}
+      {sessionId && !scope && <TrayManager agentSlug={agentSlug} sessionId={sessionId} browserActive={browserActive} persistent />}
     </div>
   )
 }

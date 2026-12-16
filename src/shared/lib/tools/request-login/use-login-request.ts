@@ -1,3 +1,4 @@
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { useQuery } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
 import { exitSessionVoiceMode } from '@renderer/lib/voice-mode-handoff'
@@ -49,6 +50,7 @@ function retryDelay(attempt: number): number {
  * takes input. The server waits for the agent's tool to finish locating them.
  */
 export function useLoginContext(agentSlug: string, sessionId: string, toolUseId: string, enabled = true) {
+  const sessionPath = useSessionPath()
   return useQuery<LoginContext, Error>({
     queryKey: ['login-request-context', agentSlug, sessionId, toolUseId],
     enabled,
@@ -58,7 +60,7 @@ export function useLoginContext(agentSlug: string, sessionId: string, toolUseId:
     retryDelay,
     queryFn: async () => {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionId}/login-request?toolUseId=${encodeURIComponent(toolUseId)}`,
+        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/login-request?toolUseId=${encodeURIComponent(toolUseId)}`,
       )
       const data = await response.json().catch(() => null) as { error?: string; problems?: string[]; reason?: string } | null
       if (response.status === 409 || response.status === 403) {
@@ -86,6 +88,7 @@ export function sessionState(data: unknown): LoginRequestState | null {
 
 /** The viewer's own saved accounts and sign-in providers, and whether other members share the agent. */
 export function useLoginVaultInfo(agentSlug: string, sessionId: string, toolUseId: string, enabled: boolean) {
+  const sessionPath = useSessionPath()
   return useQuery<LoginVaultInfo, Error>({
     queryKey: ['login-request-vault', agentSlug, sessionId, toolUseId],
     enabled,
@@ -96,7 +99,7 @@ export function useLoginVaultInfo(agentSlug: string, sessionId: string, toolUseI
     retry: 1,
     queryFn: async () => {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionId}/login-request/vault?toolUseId=${encodeURIComponent(toolUseId)}`,
+        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/login-request/vault?toolUseId=${encodeURIComponent(toolUseId)}`,
       )
       const data = await response.json().catch(() => null) as { error?: string } | null
       if (!response.ok) throw new Error(data?.error || 'Saved accounts could not be loaded')
@@ -144,9 +147,10 @@ async function postJson(url: string, body: unknown): Promise<Record<string, unkn
 }
 
 export function useLoginRequestActions({ agentSlug, sessionId, toolUseId }: UseLoginActionsArgs) {
+  const sessionPath = useSessionPath()
   const key = loginRequestKey(agentSlug, sessionId, toolUseId)
   const state = useLoginRequestState(key)
-  const base = `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}`
+  const base = `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${sessionPath(sessionId)}`
 
   /**
    * Send the user's values to the page: one per context field, in order

@@ -1,3 +1,4 @@
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { apiFetch } from '@renderer/lib/api'
 import { warnIfLiveRefreshFailed } from '@renderer/lib/connection-live-refresh'
 
@@ -65,6 +66,7 @@ export function RemoteMcpRequestItem({
   onComplete,
   replacement,
 }: RemoteMcpRequestProps) {
+  const sessionPath = useSessionPath()
   const queryClient = useQueryClient()
   const initiateOAuth = useInitiateMcpOAuth()
   const { track } = useAnalyticsTracking()
@@ -460,7 +462,7 @@ export function RemoteMcpRequestItem({
       const response = await apiFetch(
         replacement
           ? `/api/agents/${agentSlug}/reauth-request/${replacement.requestId}/replace-mcp`
-          : `/api/agents/${agentSlug}/sessions/${sessionId}/provide-remote-mcp`,
+          : `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/provide-remote-mcp`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -493,12 +495,13 @@ export function RemoteMcpRequestItem({
   }
 
   const handleDecline = async (reason?: string) => {
+    if (!sessionId) return
     setStatus('submitting')
     setError(null)
 
     try {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionId}/provide-remote-mcp`,
+        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/provide-remote-mcp`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

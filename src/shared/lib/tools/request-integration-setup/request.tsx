@@ -1,3 +1,4 @@
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { apiFetch } from '@renderer/lib/api'
 import { ArrowUpRight, Globe } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
@@ -42,6 +43,7 @@ export function IntegrationSetupRequestItem({
   readOnly,
   onComplete,
 }: IntegrationSetupRequestItemProps) {
+  const sessionPath = useSessionPath()
   const { canAdminAgent, canUseAgent } = useUser()
   const { status, error, submit } = useRequestHandler(onComplete)
   const openSetup = useOpenIntegrationSetup()
@@ -53,7 +55,7 @@ export function IntegrationSetupRequestItem({
   const canSetUp = !!setupProvider && (ownerOnly ? canAdminAgent(agentSlug) : canUseAgent(agentSlug))
 
   const settle = (declineReason: string | undefined, outcome: 'declined' | 'fetch-requested') => submit(async (signal) => {
-    const response = await apiFetch(`/api/agents/${agentSlug}/sessions/${sessionId}/decline-integration-setup`, {
+    const response = await apiFetch(`/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/decline-integration-setup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ toolUseId, declineReason }),

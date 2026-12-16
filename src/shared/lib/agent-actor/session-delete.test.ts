@@ -24,6 +24,7 @@ vi.mock('@shared/lib/utils/file-storage', async (importOriginal) => ({
   getAgentWorkspaceDir: () => dir.workspace,
 }))
 
+import { withSessionLifecycle } from '@shared/lib/services/side-chat-lifecycle'
 import * as sessionService from '@shared/lib/services/session-service'
 import * as errorReporting from '@shared/lib/error-reporting'
 import { LocalAgentActor, type LocalActorParts } from './local-agent-actor'
@@ -303,6 +304,23 @@ describe('deleting a session', () => {
 
     expect(await actor.sessions.deleteMany([OTHER, SESSION, THIRD])).toEqual([OTHER, THIRD])
     expect(await listed(actor)).toEqual([SESSION])
+  })
+
+  it('keeps a parent that gained a side chat after the retention sweep selected it', async () => {
+    const actor = new LocalAgentActor('agent', deps())
+    await seed(actor, SESSION)
+    await seed(actor, OTHER)
+    await seed(actor, THIRD)
+    await actor.sessions.updateMetadata(OTHER, {
+      sideChat: { parentSessionId: SESSION, anchorMessageUuid: OTHER, pending: false },
+    })
+    // A concurrent first send must never wait on, or lose its parent to, the sweep.
+    const deleted = await withSessionLifecycle(actor, THIRD, () => actor.sessions.deleteMany([SESSION, THIRD]))
+    expect(deleted).toEqual([])
+    expect(client.releaseSession).not.toHaveBeenCalled()
+    expect(await actor.sessions.deleteMany([THIRD])).toEqual([THIRD])
+    expect(await actor.sessions.deleteMany([OTHER])).toEqual([OTHER])
+    expect(await actor.sessions.deleteMany([SESSION])).toEqual([SESSION])
   })
 
   it('auto-delete skips a session that turns active while an earlier one is released', async () => {

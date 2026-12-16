@@ -1876,8 +1876,14 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     return contextBreakdownResponseSchema.parse(await response.json())
   }
 
-  async forkSession(sessionId: string): Promise<{ id: string } | null> {
-    const response = await this.fetch(`/sessions/${sessionId}/fork`, { method: 'POST' })
+  async forkSession(sessionId: string, bounded?: { upToMessageId: string; targetId: string }): Promise<{ id: string } | null> {
+    const response = bounded === undefined
+      ? await this.fetch(`/sessions/${sessionId}/fork`, { method: 'POST' })
+      : await this.fetch(`/sessions/${sessionId}/fork-through`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(bounded),
+        })
     if (response.status === 404) {
       const text = await response.text().catch(() => '')
       const trimmed = text.trim()
@@ -1900,7 +1906,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       const text = await response.text().catch(() => '')
       throw new Error(`Failed to fork session: ${response.status} ${text}`)
     }
-    return (await response.json()) as { id: string }
+    return z.object({ id: z.string().min(1) }).parse(await response.json())
   }
 
   async warmSession(sessionId: string): Promise<boolean> {

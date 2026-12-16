@@ -1,3 +1,5 @@
+import { useContext } from 'react'
+import { SideChatScope } from '@renderer/context/side-chat-scope'
 import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query'
 import { subagentRefSchema, type SubagentRef } from '@shared/lib/agent-actor/subagent-metadata'
 import { apiFetch } from '@renderer/lib/api'
@@ -117,7 +119,10 @@ export function sessionSubagentOptions(agentSlug: string, sessionId: string | nu
 }
 
 export function useSessionSubagents(agentSlug: string, sessionId: string | null) {
-  return useQuery(sessionSubagentOptions(agentSlug, sessionId))
+  // Child turns receive the live snapshot but never enumerate the inherited files.
+  const scope = useContext(SideChatScope)
+  const options = sessionSubagentOptions(agentSlug, sessionId)
+  return useQuery({ ...options, enabled: scope?.child === sessionId ? false : options.enabled })
 }
 
 export function publishSubagentSnapshot(client: QueryClient, sessionId: string, state: SubagentSnapshot, refreshFiles: boolean) {

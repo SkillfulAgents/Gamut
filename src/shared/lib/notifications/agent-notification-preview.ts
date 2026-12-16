@@ -1,6 +1,6 @@
 import type { UnreadNotificationPreview } from '../services/notification-service'
 import type { SessionMetadataMap } from '../types/agent'
-import { isHiddenAutomatedSession } from '../services/session-visibility'
+import { isHiddenFromMainSessions } from '../services/session-visibility'
 
 /** Shared by the agents GET and read mutations, so priority/visibility cannot drift. */
 export function agentNotificationPreview(
@@ -13,7 +13,7 @@ export function agentNotificationPreview(
   hasUnreadNotifications: boolean,
 ) {
   const awaiting = new Set(awaitingSessionIds)
-  const visibleUnread = (sessionId: string) => unreadSessionIds.has(sessionId) && !isHiddenAutomatedSession(sessionMetadata[sessionId])
+  const visibleUnread = (sessionId: string) => unreadSessionIds.has(sessionId) && !isHiddenFromMainSessions(sessionMetadata[sessionId])
   const preview = hasSessionsAwaitingInput
     ? previews.find(p => p.type === 'session_waiting' && awaiting.has(p.sessionId))
     : hasUnreadMention

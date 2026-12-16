@@ -257,6 +257,15 @@ describe('forkSession', () => {
     expect(forkInContainer).toHaveBeenCalled()
   })
 
+  it('rejects a side chat before booting or copying inherited history', async () => {
+    readSessionMetadata.mockResolvedValue({
+      'src-1': { ...sourceMeta, sideChat: { parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: false } },
+    })
+    await expect(forkSession('test-agent', 'src-1')).rejects.toMatchObject({ status: 404 })
+    expect(ensureRunning).not.toHaveBeenCalled()
+    expect(forkInContainer).not.toHaveBeenCalled()
+  })
+
   it('throws 404 without booting when the source is unknown', async () => {
     sessionIsKnown.mockResolvedValue(false)
     await expect(forkSession('test-agent', 'src-1')).rejects.toMatchObject({

@@ -1,3 +1,7 @@
+import { visibleChildTranscript } from '@shared/lib/services/side-chat-context'
+import {childEntries, readChildPage, recordSideChatRead } from '@shared/lib/agent-actor/side-chat-activity'
+import { sessionLifecycleKey } from '@shared/lib/services/side-chat-lifecycle'
+import { readSideChatContext } from '@shared/lib/services/side-chat-context'
 import pLimit from 'p-limit'
 import { readSessionToolHistory } from '@shared/lib/services/session-tool-history'
 import type { ContainerHost } from '@shared/lib/container/container-host'
@@ -393,7 +397,7 @@ function createSessionOps(
     getWithMetadata: (sessionId) => sessionService.getSessionWithMetadata(store, sessionId),
     summary: () => sessionService.getSessionSummary(store),
     exists: (sessionId) => sessionService.sessionExists(store, sessionId),
-    isKnown: (sessionId) => sessionService.sessionIsKnown(store, sessionId),
+    isKnown: (...args) => sessionService.sessionIsKnown(store, ...args),
     isRegistered: (sessionId) => sessionService.isSessionRegistered(store, sessionId),
     register: (...args) => sessionService.registerSession(store, ...args),
     rename: async (sessionId, name) => {
@@ -409,23 +413,46 @@ function createSessionOps(
     }),
     // Activity is checked right before each release, since the ones before it wait on the container.
     deleteMany: async (sessionIds) => {
+      // The scheduler's candidates may predate a new child. Reserve idle
+      // candidates locally before one fresh index read, skipping busy locks
+      // rather than waiting behind a send or an explicit delete.
+      const held = new Map<string, string>()
       const deleted: string[] = []
-      for (const sessionId of sessionIds) {
-        // Keep the send queue held through the file delete. Releasing every
-        // process first would let a send resume an earlier session while a
-        // later container request is still pending.
-        await live.inDeliveryTurn(sessionId, async () => {
-          if (live.isActive(sessionId) || !(await release(sessionId))) return
-          const removed = await sessionService.deleteSessionsBatch(store, [sessionId])
-          if (removed.length === 0) return
-          deleted.push(...removed)
-          await forget(sessionId)
-        })
+      try {
+        for (const id of sessionIds) {
+          const token = state.locks.tryAcquire(sessionLifecycleKey(id))
+          if (token) held.set(id, token)
+        }
+        if (!held.size) return deleted
+        const metadata = await sessionService.readSessionMetadata(store)
+        const parents = new Set<string>()
+        for (const { sideChat } of Object.values(metadata)) {
+          if (sideChat) parents.add(sideChat.parentSessionId)
+        }
+        for (const [sessionId, token] of held) {
+          if (!parents.has(sessionId) && !metadata[sessionId]?.sideChat?.pending) {
+            // Keep the send queue held through the file delete so a new
+            // delivery cannot resume the process between release and unlink.
+            await live.inDeliveryTurn(sessionId, async () => {
+              if (live.isActive(sessionId) || !(await release(sessionId))) return
+              const removed = await sessionService.deleteSessionsBatch(store, [sessionId])
+              if (removed.length === 0) return
+              deleted.push(...removed)
+              await forget(sessionId)
+            })
+          }
+          state.locks.release(sessionLifecycleKey(sessionId), token)
+          held.delete(sessionId)
+        }
+        return deleted
+      } finally {
+        for (const [id, token] of held) state.locks.release(sessionLifecycleKey(id), token)
       }
-      return deleted
     },
+    isSideChat: async (sessionId) => !!(await store.index.get(sessionId))?.meta?.sideChat,
     metadata: (sessionId) => sessionService.getSessionMetadata(store, sessionId),
-    readMetadata: () => sessionService.readSessionMetadata(store),
+    markSideChatRead: (...args) => recordSideChatRead(store, ...args),
+    readMetadata: (...args) => sessionService.readSessionMetadata(store, ...args),
     exportMetadata: () => exportSessionMetadata(store),
     ingestMetadataFile: () => ingestSessionMetadataFile(store),
     recordInvocation: (sessionId, invocation) => store.index.update(sessionId, current => {
@@ -460,7 +487,7 @@ function createSessionOps(
         throw error instanceof MessageNotAcceptedError ? notAcceptedError(error) : error
       }),
     start: (request) => delivery.start(request),
-    fork: async (sessionId) => (await client()).forkSession(sessionId),
+    fork: async (...args) => (await client()).forkSession(...args),
     deleteLive: async (sessionId) => (await client()).deleteSession(sessionId),
     warm: async (sessionId) => (await client()).warmSession(sessionId),
 
@@ -485,6 +512,7 @@ function createSessionOps(
     }),
     waitForIdle: (sessionId, opts) => live.waitForIdle(sessionId, opts),
     broadcastUpdate: async (sessionId) => live.emit(sessionId, { type: 'session_updated' }),
+    notifySideChat: async (parentSessionId, childId) => live.notifySideChat(parentSessionId, childId),
     reconcileTranscript: async (sessionId, toolCalls) => live.reconcileTranscript(sessionId, toolCalls),
     promoteAutomated: (sessionId, metadata) => live.promoteAutomated(sessionId, metadata),
     grantCapability: async (sessionId, capability) => live.grantCapability(sessionId, capability),
@@ -516,6 +544,20 @@ function createMessageOps(
       return result
     },
 
+    sideChatTranscript: async (sessionId, parentSessionId) => {
+      const meta = await sessionService.getSessionMetadata(store, sessionId)
+      if (!meta?.creationSetup || meta.sideChat?.parentSessionId !== parentSessionId ||
+          meta.sideChat.pending || !await sessionService.sessionIsKnown(store, parentSessionId)) return []
+      return visibleChildTranscript(childEntries(store, sessionId), meta.creationSetup.initialMessageUuid)
+    },
+    sideChatTurns: async (sessionId, parentSessionId, before, throughMessageUuid) => {
+      const meta = await sessionService.getSessionMetadata(store, sessionId)
+      if (!meta?.creationSetup || meta.sideChat?.parentSessionId !== parentSessionId ||
+          meta.sideChat.pending || !await sessionService.sessionIsKnown(store, parentSessionId)) return []
+      return readChildPage(store, sessionId, meta.creationSetup.initialMessageUuid, before, throughMessageUuid)
+    },
+    sideChatContext: (sessionId, anchor) =>
+      readSideChatContext(sessionService.streamSessionMessagesWithCompact(store, sessionId), anchor),
     withCompact: (sessionId) => sessionService.getSessionMessagesWithCompact(store, sessionId),
     toolHistory: (sessionId, names) =>
       readSessionToolHistory(sessionService.streamSessionMessagesWithCompact(store, sessionId), names),

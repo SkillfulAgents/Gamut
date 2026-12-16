@@ -28,14 +28,19 @@ function setAsideName(bytes: Uint8Array): string {
 }
 
 /** What a full export carries as `session-metadata.json`: each session's metadata and when its transcript was last written. */
-export async function exportSessionMetadata(store: SessionStore): Promise<PortableSessionMetadataMap> {
-  const entries = await store.index.entries()
-  return Object.fromEntries(
-    entries.flatMap(({ sessionId, meta, transcript }) =>
-      meta
-        ? [[sessionId, transcript ? { ...meta, lastActivityAt: new Date(transcript.mtimeMs).toISOString() } : meta]]
-        : []),
-  )
+export async function exportSessionMetadata(store: SessionStore) {
+  const metadata: PortableSessionMetadataMap = Object.create(null)
+  const unregisteredIds: string[] = []
+  for (const { sessionId, meta, transcript } of await store.index.entries()) {
+    if (!meta) {
+      if (transcript) unregisteredIds.push(sessionId)
+      continue
+    }
+    const portable = { ...meta }
+    delete portable.sideChatReadCounts
+    metadata[sessionId] = transcript ? { ...portable, lastActivityAt: new Date(transcript.mtimeMs).toISOString() } : portable
+  }
+  return { metadata, transcriptsDir: store.transcriptsDir, unregisteredIds }
 }
 
 /** The entries of a file that does not fit as a whole; none when it is not a JSON object. */
@@ -91,6 +96,7 @@ export async function ingestSessionMetadataFile(store: SessionStore): Promise<vo
   for (const [sessionId, { lastActivityAt, ...meta }] of Object.entries(file)) {
     if (!isSessionIdWellFormed(sessionId)) continue
     // An archive from before the commands became one list per agent.
+    delete meta.sideChatReadCounts
     delete meta.slashCommands
     const activityAtMs = lastActivityAt === undefined ? NaN : new Date(lastActivityAt).getTime()
     entries.push({

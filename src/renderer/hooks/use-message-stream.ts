@@ -1,3 +1,4 @@
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { publishSubagentSnapshot } from './use-session-subagents'
 import { receiveAgentInvocation } from './use-invocations'
 
@@ -516,6 +517,7 @@ function updateSessionWriter(
 }
 
 function getOrCreateEventSource(
+  pathId: string,
   sessionId: string,
   agentSlug: string,
   queryClient: QueryClient
@@ -536,7 +538,7 @@ function getOrCreateEventSource(
 
   // Create new EventSource
   const baseUrl = getApiBaseUrl()
-  es = new EventSource(`${baseUrl}/api/agents/${agentSlug}/sessions/${sessionId}/stream`)
+  es = new EventSource(`${baseUrl}/api/agents/${agentSlug}/sessions/${pathId}/stream`)
   eventSources.set(key, es)
   refCounts.set(key, 1)
 
@@ -594,6 +596,19 @@ function getOrCreateEventSource(
       const data = JSON.parse(event.data)
       const current = streamStates.get(sessionId)
 
+      if (data.type === 'thread_replies_updated' || data.type === 'connected') {
+        if (current?.typingUsers.some(u => u.id === data.userId && u.threadId === data.parentMessageUuid)) {
+          cancelTypingExpiry(sessionId, data.userId)
+          streamStates.set(sessionId, { ...current, typingUsers: withoutTypingUser(current.typingUsers, data.userId) })
+          streamListeners.get(sessionId)?.forEach((listener) => listener())
+        }
+        void queryClient.invalidateQueries({ queryKey: ['session-threads', sessionId] })
+        if (data.type === 'thread_replies_updated') return
+      }
+      if (data.type === 'side_chats_updated' || data.type === 'connected') {
+        void queryClient.invalidateQueries({ queryKey: ['side-chats', sessionId] })
+        if (data.type === 'side_chats_updated') return
+      }
       if (data.type === 'connected') {
         // A snapshot stands in for frames this viewer never got, and a turn may have started
         // among them. Counting it as one can split an edit highlight, but never merges two turns.
@@ -1168,7 +1183,7 @@ function getOrCreateEventSource(
       else if (data.type === 'user_typing') {
         // Someone is typing in this shared session.
         if (current && typeof data.sender?.id === 'string') {
-          const typist: TypingUser = data.sender
+          const typist: TypingUser = { ...data.sender, threadId: data.threadId }
           // A report from someone already listed only restarts their expiry:
           // the state, and so the thread, is left as it is.
           const typingUsers = withTypingUser(current.typingUsers, typist)
@@ -1863,6 +1878,8 @@ export function useMessageStream<K extends MessageStreamField = MessageStreamFie
   agentSlug: string | null,
   fields?: readonly K[],
 ): Pick<MessageStreamValue, K> {
+  const sessionPath = useSessionPath()
+  const pathId = sessionId ? sessionPath(sessionId) : null
   const [value, setValue] = useState<MessageStreamValue>(EMPTY_MESSAGE_STREAM_VALUE)
   const valueRef = useRef(value)
   const fieldsRef = useRef<readonly MessageStreamField[]>(fields ?? ALL_MESSAGE_STREAM_FIELDS)
@@ -1904,7 +1921,7 @@ export function useMessageStream<K extends MessageStreamField = MessageStreamFie
     updateState()
 
     // Get or create singleton EventSource for this session
-    getOrCreateEventSource(sessionId, agentSlug, queryClient)
+    getOrCreateEventSource(pathId!, sessionId, agentSlug, queryClient)
 
     return () => {
       listeners?.delete(updateState)
@@ -1913,7 +1930,7 @@ export function useMessageStream<K extends MessageStreamField = MessageStreamFie
       }
       releaseEventSource(sessionId)
     }
-  }, [sessionId, agentSlug, updateState, commit, queryClient])
+  }, [sessionId, agentSlug, updateState, commit, queryClient, pathId])
 
   return value
 }

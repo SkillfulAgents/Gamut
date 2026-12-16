@@ -1,3 +1,4 @@
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Copy, Eye, EyeOff, KeyRound, RefreshCw } from 'lucide-react'
 import { apiFetch } from '@renderer/lib/api'
@@ -54,6 +55,7 @@ export function BrowserCredentialPicker({
   disabled,
   login,
 }: BrowserCredentialPickerProps) {
+  const sessionPath = useSessionPath()
   const { openSettings } = useDialogs()
   const { isAuthMode, isAdmin } = useUser()
   const canUsePasswordManagers = !isAuthMode || isAdmin
@@ -99,7 +101,7 @@ export function BrowserCredentialPicker({
     setCopyError(null)
     const refreshQuery = reload > 0 ? '&refresh=true' : ''
     void apiFetch(
-      `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}` +
+      `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${sessionPath(sessionId)}` +
         `/browser-credentials?toolUseId=${encodeURIComponent(toolUseId)}${refreshQuery}`,
       { signal: controller.signal },
     ).then(async (response) => {
@@ -114,7 +116,7 @@ export function BrowserCredentialPicker({
       if (!controller.signal.aborted) setLoading(false)
     })
     return () => controller.abort()
-  }, [agentSlug, canUsePasswordManagers, clearCopiedResetTimer, sessionId, toolUseId, reload])
+  }, [sessionPath, agentSlug, canUsePasswordManagers, clearCopiedResetTimer, sessionId, toolUseId, reload])
 
   const fill = useCallback(async (credentialId: string) => {
     setFillingId(credentialId)
@@ -125,7 +127,7 @@ export function BrowserCredentialPicker({
         return
       }
       const response = await apiFetch(
-        `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}/autofill-browser-credential`,
+        `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${sessionPath(sessionId)}/autofill-browser-credential`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -148,7 +150,7 @@ export function BrowserCredentialPicker({
     } finally {
       setFillingId(null)
     }
-  }, [agentSlug, login, sessionId, toolUseId])
+  }, [sessionPath, agentSlug, login, sessionId, toolUseId])
 
   const copyManualCredential = useCallback(async (field: 'username' | 'password') => {
     if (!manualCredential) return
@@ -173,7 +175,7 @@ export function BrowserCredentialPicker({
     setError(null)
     try {
       const response = await apiFetch(
-        `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}` +
+        `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${sessionPath(sessionId)}` +
           '/browser-credentials/check',
         {
           method: 'POST',
@@ -198,7 +200,7 @@ export function BrowserCredentialPicker({
     } finally {
       setChecking(false)
     }
-  }, [agentSlug, data, sessionId, toolUseId])
+  }, [sessionPath, agentSlug, data, sessionId, toolUseId])
 
   const verifyPasswordManager = useCallback(async () => {
     if (!data || !verification || code.length !== verification.length) return
@@ -206,7 +208,7 @@ export function BrowserCredentialPicker({
     setError(null)
     try {
       const response = await apiFetch(
-        `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}` +
+        `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${sessionPath(sessionId)}` +
           '/browser-credentials/verify',
         {
           method: 'POST',
@@ -226,7 +228,7 @@ export function BrowserCredentialPicker({
     } finally {
       setChecking(false)
     }
-  }, [agentSlug, code, data, sessionId, toolUseId, verification])
+  }, [sessionPath, agentSlug, code, data, sessionId, toolUseId, verification])
 
   if (!canUsePasswordManagers) return null
   if (!loading && data?.status === 'ready' && data.suggestions.length === 0 && !error) return null

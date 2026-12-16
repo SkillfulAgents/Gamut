@@ -393,7 +393,7 @@ export interface SessionOps {
   /** `sessionExists` */
   exists(sessionId: string): Promise<boolean>
   /** `sessionIsKnown` */
-  isKnown(sessionId: string): Promise<boolean>
+  isKnown(sessionId: string, options?: { excludeSideChats?: boolean }): Promise<boolean>
   /** `isSessionRegistered` */
   isRegistered(sessionId: string): Promise<boolean>
   /** `registerSession` */
@@ -407,12 +407,20 @@ export interface SessionOps {
    * Active sessions and sessions whose release cannot be confirmed are kept. Returns the ids deleted.
    */
   deleteMany(sessionIds: string[]): Promise<string[]>
+  /** Keep child transcript paths private without transferring metadata over RPC. */
+  isSideChat(sessionId: string): Promise<boolean>
   /** `getSessionMetadata` */
   metadata(sessionId: string): Promise<SessionMetadata | null>
-  /** `readSessionMetadata` — the whole metadata map for the agent. */
-  readMetadata(): Promise<SessionMetadataMap>
+  /** Advance this reader only when the latest visible child turn still matches. */
+  markSideChatRead(sessionId: string, parentSessionId: string, userId: string, throughMessageUuid: string): Promise<boolean>
+  /** `readSessionMetadata` — optionally restricted to the side chats of one parent. */
+  readMetadata(sideChatsOf?: string): Promise<SessionMetadataMap>
   /** `exportSessionMetadata` — the index in its portable form, as a full export carries it. */
-  exportMetadata(): Promise<PortableSessionMetadataMap>
+  exportMetadata(): Promise<{
+    metadata: PortableSessionMetadataMap
+    transcriptsDir: string
+    unregisteredIds: string[]
+  }>
   /** `ingestSessionMetadataFile` — take a `session-metadata.json` an import wrote into the workspace into the index. */
   ingestMetadataFile(): Promise<void>
   /** Record a delivered call on its parent session, atomically merging concurrent calls. */
@@ -470,7 +478,7 @@ export interface SessionOps {
    */
   start(request: StartSessionRequest): Promise<ContainerSession>
   /** `client.forkSession` */
-  fork(sessionId: string): Promise<{ id: string } | null>
+  fork(sessionId: string, bounded?: { upToMessageId: string; targetId: string }): Promise<{ id: string } | null>
   /** `client.deleteSession` — the container's copy, not the stored files. */
   deleteLive(sessionId: string): Promise<boolean>
   /** `client.warmSession` — resume the session's CLI ahead of its next message. Best-effort; never throws. */
@@ -499,6 +507,8 @@ export interface SessionOps {
    * so they refetch before their next send.
    */
   broadcastUpdate(sessionId: string): Promise<void>
+  /** Refresh one drawer item on the parent's stream. Never forward a child's message. */
+  notifySideChat(parentSessionId: string, childId: string): Promise<void>
   /**
    * Square the transcript's open tool calls with the session's requests, in
    * one turn: the outcome of each the user already decided, and, while the
@@ -634,6 +644,11 @@ export interface MessageOps {
 
   // Transcript reads and edits — session-service.
 
+  /** One page of visible turns. Shared references additionally pin the inclusive upper bound. */
+  sideChatTranscript(sessionId: string, parentSessionId: string): Promise<JsonlMessageEntry[]>
+  sideChatTurns(sessionId: string, parentSessionId: string, before?: string, throughMessageUuid?: string): Promise<import('@shared/lib/services/side-chat-context').SideChatTurn[]>
+  /** One bounded handoff for a new side chat, or null for a non-visible anchor. */
+  sideChatContext(sessionId: string, anchorMessageUuid: string): Promise<import('@shared/lib/services/side-chat-context').SideChatContext | null>
   /** `getSessionMessagesWithCompact` */
   withCompact(sessionId: string): Promise<(JsonlMessageEntry | JsonlSystemEntry)[]>
   /** Matching tool uses and results from the complete session. */

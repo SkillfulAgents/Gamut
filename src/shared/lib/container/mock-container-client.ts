@@ -1,3 +1,5 @@
+import { LocalFileOps } from '../agent-actor/local-file-ops'
+import { CLI_TRANSCRIPTS_DIR, isSessionIdWellFormed } from '../agent-actor/session-store'
 import { containerSessionOwner } from './agent-sessions-access'
 import { MessageNotAcceptedError } from './message-dispatch-error'
 import { getSettings } from '../config/settings'
@@ -3274,6 +3276,18 @@ West</textarea></label>
   // Lifecycle management
 
   async start(options?: StartOptions): Promise<ContainerInfo> {
+    // A stopped mock loses its live handles, but the host can still open
+    // saved transcripts. Resume those sessions cold, as the real runtime does.
+    const files = new LocalFileOps(() => getAgentWorkspaceDir(this.config.agentId))
+    if ((await files.stat(CLI_TRANSCRIPTS_DIR))?.kind === 'directory') {
+      for (const file of await files.list(CLI_TRANSCRIPTS_DIR)) {
+        if (file.kind !== 'file' || !file.name.endsWith('.jsonl')) continue
+        const id = file.name.slice(0, -6)
+        if (!isSessionIdWellFormed(id) || this.sessions.has(id)) continue
+        const now = new Date().toISOString()
+        this.sessions.set(id, { id, createdAt: now, lastActivity: now, workingDirectory: '/workspace', slashCommands: [] })
+      }
+    }
     this.running = true
     this.mountedVolumeIds = (options?.volumes ?? []).map((v) => v.volumeId)
     // Surface the container env that carries the proxy credentials so E2E
@@ -3949,17 +3963,22 @@ West</textarea></label>
    * SDK does (fresh uuids, parent chain remapped, `forkedFrom` backlink on
    * every line) and register a cold session so the fork is sendable.
    */
-  async forkSession(sessionId: string): Promise<{ id: string } | null> {
+  async forkSession(sessionId: string, bounded?: { upToMessageId: string; targetId: string }): Promise<{ id: string } | null> {
     const source = this.sessions.get(sessionId)
     if (!source) throw new ContainerNotFoundError('Session not found')
 
     const agentSlug = this.config.agentId
     const sourcePath = getSessionJsonlPath(agentSlug, sessionId)
-    const newId = `session_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`
+    const newId = bounded?.targetId ?? `session_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`
     const entries = (await readJsonlFile(sourcePath)).flatMap((raw) => {
       const parsed = mockJsonlLineSchema.safeParse(raw)
       return parsed.success ? [parsed.data] : []
     })
+    if (bounded) {
+      const index = entries.findIndex(entry => entry.uuid === bounded.upToMessageId)
+      if (index === -1) throw new Error('Unknown fork boundary')
+      entries.length = index + 1
+    }
     // Two passes, like the SDK: assign fresh ids, then rewrite parent links.
     const idMap = new Map<string, string>()
     for (const entry of entries) idMap.set(entry.uuid, randomUUID())

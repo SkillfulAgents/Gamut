@@ -1,3 +1,4 @@
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { useEffect, useRef } from 'react'
 import { useMutation, useMutationState, useQueryClient, type MutationState } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
@@ -40,6 +41,7 @@ interface BrowserInputResult {
  * so it is never lost.
  */
 export function useBrowserInputActions({ agentSlug, sessionId, toolUseId, onResolved }: UseBrowserInputActionsArgs) {
+  const sessionPath = useSessionPath()
   const queryClient = useQueryClient()
   const drafts = useDraftsStore()
   const onResolvedRef = useRef(onResolved)
@@ -53,7 +55,7 @@ export function useBrowserInputActions({ agentSlug, sessionId, toolUseId, onReso
     meta: { skipGlobalErrorToast: true },
     mutationFn: async ({ agentSlug, sessionId, toolUseId, action, reason }) => {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionId}/complete-browser-input`,
+        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/complete-browser-input`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -70,7 +72,7 @@ export function useBrowserInputActions({ agentSlug, sessionId, toolUseId, onReso
       if (action === 'declining' && reason) {
         try {
           const res = await apiFetch(
-            `/api/agents/${agentSlug}/sessions/${sessionId}/messages`,
+            `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/messages`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },

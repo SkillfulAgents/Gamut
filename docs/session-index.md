@@ -64,7 +64,7 @@ A session is registered (an entry with metadata, no transcript) a moment before 
 
 The file is the index's portable form (`services/session-metadata-file.ts`). Its only runtime reader is the local actor, which takes in one it finds in the workspace before it first uses the index (`beforeFirstUse`, once per workspace).
 
-- **A full export** takes in a file still in the workspace first, then writes it into the archive from the index, each entry carrying `lastActivityAt`. Nothing is written into the workspace.
+- **A full export** takes in a file still in the workspace first, then writes it into the archive from the index, each entry carrying `lastActivityAt`. It includes only transcripts that were in that snapshot. This keeps a side chat created during export from arriving on import without its parent link and transcript boundary. Nothing is written into the workspace.
 - **A full import** takes the archive's file into the new agent's index and removes it from the workspace. `lastActivityAt` is trusted, since an extracted transcript's mtime is the time of the import; a transcript the file does not mention is statted when first listed. A template import never carries the file.
 - **A workspace from an older build** has one. Data migration `0010-import-session-metadata` takes every local agent's file into its index and removes it. It reads only the file; the transcripts are statted by the first listing. While some agent's could not be taken in (an error, or a workspace with nothing in it, which is how one whose volume is not mounted looks), the migration answers `'incomplete'`, is not recorded, and runs again on the next boot. The actor's own check covers a file that appears later: a volume mounted after boot, an import that stopped before taking its file in, or a file an older build wrote after a downgrade.
 
@@ -74,7 +74,7 @@ Ingesting never replaces metadata the index already holds, so running it again o
 
 An agent used to read its sessions' names from the file, and could rename one by editing it. The file is gone from the workspace, so the session helpers in its container (`agent-container/bin`) ask the host instead, at `/api/x-agent/sessions`, with the agent's own proxy token (`SUPERAGENT_HOST_API_URL` and `PROXY_TOKEN` are in every tool call's environment):
 
-- `GET /` answers the names of the caller's sessions. `list-sessions.py` headlines each session with it, and falls back to first messages, saying why, when the host cannot be reached.
+- `GET /` returns names and the IDs of ordinary transcripts, including unnamed sessions. The history helpers filter by ID before reading files so a side chat cannot appear through search, a prefix, `latest` or a full read. They stop if a configured host cannot identify eligible transcripts.
 - `PATCH /:sessionId` renames one. It takes a name and nothing else: how a session was started and who started it are not the agent's to say, which the file never enforced.
 - `DELETE /:sessionId` deletes one, through `deleteSessionAndRecords()`, the same function the app's own delete uses, so the notifications, unread marks and pending wake go with it. A session that is running or waiting for input is refused, which covers the one the agent is in.
 
@@ -87,3 +87,32 @@ To look at an agent's session metadata by hand, an admin reads `GET /api/debug/a
 - A test file that builds local session stores or real actors needs a place for the index. With a database: `perTestDatabase()` (`db/testing/per-test-database.ts`). Without one: mock `db-session-index-storage` with `inMemorySessionIndexModule()`.
 - A test that drives live sessions with the session service mocked usually mocks `services/session-activity` too. Recording activity stores it in the background, and a background failure (no database, or one closed by the test's teardown) fails a test run by design.
 - `perf/` pins the file operations of the session routes under a simulated network volume. Tighten a budget in the same change that earns it.
+
+## Side chats
+
+A side chat is a session with a parent, the UUID of the answer the person selected and a receipt for the first question. The selected answer stays fixed. A native fork can include later turns through the latest safe completed turn at send time. The container verifies the inclusive boundary. When no safe boundary exists or the image lacks the bounded fork operation, the host sends the answer and a limited excerpt of recent visible activity. Runs are independent and share the same agent workspace and tool effects.
+
+The host reserves a native child in the index before copying a transcript. The preparing phase can be retried because delivery has not started. After delivery may have started, a retry needs proof of the exact first question in the child transcript. An uncertain receipt stays hidden and returns 409 until it can be reconciled. Do not send a replacement request ID automatically. Parent deletion also removes pending children.
+
+### Drawer API
+
+Use `/api/agents/:id/sessions/:sessionId/side-chats` with the original main session ID. Creating a sibling always uses this parent. Readers need access to the parent. Sending, renaming and stopping require agent user access. Deleting requires agent admin access.
+
+| Request relative to the collection | Behavior |
+| --- | --- |
+| POST | Send `{ requestId, anchorMessageUuid, message }` on first submit. Use a new UUID per intentional sibling and keep it for retries. A new child returns 201 and a replay returns 200. |
+| GET | Filter by `anchorMessageUuid` or `search`, page with `cursor` and `limit`. The response contains `chats`, `nextCursor` and `anchors`. Counts and live status include all matching siblings across pages. Read participants from the page and reuse agent presence. |
+| GET `/:childId/messages` | Read up to 50 visible turns in order, with up to 8,000 characters each. Pass the returned `before` to fetch an older page. The accepted first question marks the start of visible history. |
+| POST `/:childId/messages` | Send `{ content }` to this child. |
+| GET `/:childId/stream` | Follow this conversation with SSE. Supply `Last-Event-ID` on reconnect. Refresh the drawer list on parent `side_chats_updated` events and reconnect. |
+| POST `/:childId/read` | Send `{ throughMessageUuid }` when the newest reply is visible. A 409 means refresh before advancing the viewer's read position. |
+| PATCH or DELETE `/:childId` | Rename with `{ name }` or delete the child. |
+| POST `/:childId/interrupt` | Stop only this child. |
+
+### Explicit sharing
+
+Use **Reply in main** for an agent or teammate thread. Attaching creates an editable draft with a removable card. Sending posts the commentary to the parent message route with `sideChatReference` fields `version` (1), `kind` (agent or teammate), `childId`, `throughMessageUuid` and `attachedAt`. For teammates, the source is the original human message UUID and the cutoff is a reply ID. Older cards without a kind identify agent sessions. The host resolves the source, title, latest included excerpt and cutoff time (`throughAt`). It records the send time (`sharedAt`) alongside the client attachment time. IDs determine access and ordering. An unavailable reference returns 409 and the draft remains editable.
+
+Each parent message stores a versioned reference alongside its commentary. The agent thread keeps its own transcript. Teammate replies live in `session_thread_replies` and never enter the parent as a pasted conversation. A trace export can distinguish those sources using the kind, parent and message UUIDs, anchor, source, and cutoff. Avoid merging an inherited fork prefix twice or collecting unshared replies.
+
+The agent can run `python3 /opt/gamut/bin/read-side-chat.py <parent-message-uuid>` and pass `--before` to fetch older turns. The host checks the posted parent message on each page and stops at the selected reply. If a teammate adds a fifth message after the first four were shared, the original reference still returns at most those four. The reader can report `hasNewerReplies` on a later read. Ask for another share to read the new content. The scoped reader and updated session history filters require the corresponding container image. This mechanism controls conversation context. It does not isolate files, memory or external tool effects.

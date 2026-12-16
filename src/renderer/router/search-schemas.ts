@@ -93,6 +93,7 @@ export const notificationsSearchSchema = z.object({
 
 // The message a session opens on (a mention's click target).
 export const sessionSearchSchema = z.object({
+  sideChatId: z.string().min(1).max(256).optional().catch(undefined),
   message: z.string().min(1).max(64).optional().catch(undefined),
 })
 

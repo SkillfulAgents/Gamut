@@ -8,7 +8,15 @@ type Start = (initialMessageUuid: string, receipt?: Receipt) => Promise<{ id: st
 /** The session index records acceptance in the same operation that starts the turn. */
 export async function startWithCreationSetup(
   actor: AgentOperations,
-  options: { userId: string; requestId?: string },
+  options: {
+    userId: string
+    requestId?: string
+    sideChat?: {
+      parentSessionId: string
+      anchorMessageUuid: string
+      reconcile(id: string, uuid: string): Promise<boolean | 'retry'>
+    }
+  },
   start: Start,
 ) {
   const initialMessageUuid = randomUUID()
@@ -17,17 +25,39 @@ export async function startWithCreationSetup(
     return { id, initialMessageUuid, replayed: false }
   }
 
-  const lock = await actor.locks.acquire('creation:first-session')
+  // Independent sibling requests can start in parallel. Only retries share this lock.
+  const scope = options.sideChat
+  const key = scope
+    ? 'creation:side:' + JSON.stringify([scope.parentSessionId, options.userId, options.requestId])
+    : 'creation:first-session'
+  const lock = await actor.locks.acquire(key)
   try {
-    const sessions = Object.entries(await actor.sessions.readMetadata())
-    for (const [id, { creationSetup }] of sessions) {
+    const sessions = Object.entries(
+      scope ? await actor.sessions.readMetadata(scope.parentSessionId) : await actor.sessions.readMetadata(),
+    )
+    for (const [id, { creationSetup, sideChat }] of sessions) {
+      if (sideChat?.parentSessionId !== scope?.parentSessionId) continue
       if (creationSetup?.requestId === options.requestId && creationSetup.userId === options.userId) {
+        if (sideChat?.anchorMessageUuid !== scope?.anchorMessageUuid)
+          throw new Error('Request already used on another answer')
+        if (sideChat?.pending) {
+          const accepted = await scope?.reconcile(id, creationSetup.initialMessageUuid)
+          if (accepted === 'retry') continue
+          if (!accepted) {
+            throw new Error('Side chat acceptance pending')
+          }
+          return { id, initialMessageUuid: creationSetup.initialMessageUuid, replayed: true, recovered: true }
+        }
         return { id, initialMessageUuid: creationSetup.initialMessageUuid, replayed: true }
       }
     }
-    const { id } = await start(initialMessageUuid, { userId: options.userId, requestId: options.requestId, initialMessageUuid })
+    const { id } = await start(initialMessageUuid, {
+      userId: options.userId,
+      requestId: options.requestId,
+      initialMessageUuid,
+    })
     return { id, initialMessageUuid, replayed: false }
   } finally {
-    await actor.locks.release('creation:first-session', lock)
+    await actor.locks.release(key, lock)
   }
 }

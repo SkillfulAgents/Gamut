@@ -1,8 +1,12 @@
+import { readThreadChip } from '@renderer/lib/thread-reference'
+import { useOptionalThread } from '@renderer/context/thread-selection'
+import { removeComposerChip } from './composer-views'
 import { useState } from 'react'
 import { cn } from '@shared/lib/utils'
 import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { ArrowUpRight, Check, Copy, Quote } from 'lucide-react'
+import { ArrowUpRight, Check, Copy, Quote, X } from 'lucide-react'
+import { MessagesCircleIcon } from '@renderer/components/threads/messages-circle-icon'
 import type { Element, ElementContent, Root } from 'hast'
 import { SKIP, visit } from 'unist-util-visit'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -38,6 +42,7 @@ async function copyCitation(quote: Citation) {
 function Preview({ quote, close }: { quote: Citation; close: () => void }) {
   const [copied, setCopied] = useState(false)
   const navigate = useNavigate()
+  const threads = useOptionalThread()
   const context = excerptContext(quote)
   return (
     <>
@@ -50,10 +55,16 @@ function Preview({ quote, close }: { quote: Citation; close: () => void }) {
         <button type="button" className="inline-flex shrink-0 items-center gap-1 hover:text-foreground"
           onClick={() => {
             close()
+            if (quote.threadId && threads?.sessionId === quote.sessionId && threads.agentSlug === quote.agentSlug) {
+              const chat = threads.chats.find(item => item.id === quote.threadId)
+              if (!chat) return toast('Thread unavailable')
+              threads.open({ kind: 'chat', parent: chat.parent, id: chat.id, excerpt: quote })
+              return
+            }
             void navigate({
               to: '/agents/$slug/sessions/$sessionId',
               params: { slug: quote.agentSlug, sessionId: quote.sessionId },
-              search: { message: quote.messageId },
+              search: quote.threadId ? {sideChatId:quote.threadId} : { message: quote.messageId },
               state: { citation: quote },
             })
           }}>
@@ -65,6 +76,36 @@ function Preview({ quote, close }: { quote: Citation; close: () => void }) {
       </div>
     </>
   )
+}
+
+export function SideChatCard({ chip, sent }: { chip: Chip; sent?: boolean }) {
+  const threads = useOptionalThread()
+  const ref = readThreadChip(chip)
+  const teammate = ref?.kind === 'teammate'
+  const chat = threads?.chats.find(item => item.id === ref?.childId && (item.parent.type === 'user') === teammate)
+  const time = ref?.attachedAt && new Date(ref.attachedAt)
+  const latest = chat?.summary.lastMessageUuid
+  const status = !chat ? 'Unavailable' : latest && latest !== ref?.throughMessageUuid
+    ? 'Newer replies excluded'
+    : sent ? 'Shared thread' : 'Share through selected reply'
+  function open() {
+    if (!chat || !threads) return toast('Thread unavailable')
+    if (teammate) threads.openThread(chat.parent)
+    else threads.open({ kind: 'chat', parent: chat.parent, id: chat.id })
+  }
+  return <span data-citation="" data-thread-reference="" className="not-prose inline-flex w-[min(420px,100%)] max-w-full select-none items-center rounded-lg border bg-background align-middle text-xs">
+    <button type="button" className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-muted"
+      onClick={open}>
+      <MessagesCircleIcon className="size-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1">
+        <span className="block text-[11px] text-muted-foreground">{status}{time && <time dateTime={ref?.attachedAt} title={time.toLocaleString()}> · Attached {time.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}</time>}</span>
+        <span className="block truncate font-medium">{(teammate ? 'Teammates · ' : 'Thread · ') + chip.label}</span>
+      </span>
+      <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground" />
+    </button>
+    {!sent && <button type="button" className="rounded p-2 text-muted-foreground hover:text-foreground" aria-label="Remove thread reference"
+      onClick={event => removeComposerChip(event.currentTarget)}><X className="size-3.5" /></button>}
+  </span>
 }
 
 export function CitationChip({ chip, sent }: { chip: Chip; sent?: boolean }) {

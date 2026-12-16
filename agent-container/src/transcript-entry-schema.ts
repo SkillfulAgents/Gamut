@@ -10,5 +10,10 @@ export const transcriptEntrySchema = z.object({
 export const forkEntrySchema = z.object({
   uuid: z.string(),
   timestamp: z.string(),
-  forkedFrom: z.object({ messageUuid: z.string() }).optional(),
+  forkedFrom: z.object({ sessionId: z.string().optional(), messageUuid: z.string() }).optional(),
 });
+
+export const forkTailSchema = z.union([
+  z.object({ type: z.enum(['custom-title', 'atis-latch', 'tools-used']) }),
+  forkEntrySchema.extend({ type: z.literal('assistant') }),
+]);

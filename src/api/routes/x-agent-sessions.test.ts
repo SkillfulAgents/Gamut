@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { referenceSuffix } from '@shared/lib/utils/side-chat-reference'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 
@@ -5,17 +7,25 @@ vi.mock('@shared/lib/proxy/token-store', () => ({
   validateProxyToken: async (token: string) => (token === 'agent-token' ? 'agent' : token === 'other-token' ? 'other' : null),
 }))
 
+const findReference = vi.hoisted(() => vi.fn())
+const readTurns = vi.hoisted(() => vi.fn())
+
 // Each agent's sessions, as its actor would answer for them.
-interface FakeSession { name?: string; live?: 'active' | 'awaiting'; registeredOnly?: boolean }
+interface FakeSession { sideChat?: boolean; name?: string; live?: 'active' | 'awaiting'; registeredOnly?: boolean }
 const agents = vi.hoisted(() => ({ sessions: {} as Record<string, Record<string, FakeSession>>, renamed: [] as string[][] }))
 vi.mock('@shared/lib/agent-actor', () => ({
   agents: {
     require: (slug: string) => {
       const own = () => (agents.sessions[slug] ??= {})
       return {
+        messages: { findLastEntry: findReference, sideChatTurns: readTurns },
         sessions: {
-          readMetadata: async () => Object.fromEntries(Object.entries(own()).map(([id, { name }]) => [id, { name, createdByUserId: 'user-1' }])),
-          isKnown: async (id: string) => Object.hasOwn(own(), id),
+          summary: async () => ({
+            metadata: own(),
+            sessionIds: Object.keys(own()).filter(id => !own()[id].sideChat && !own()[id].registeredOnly),
+          }),
+          metadata: async (id: string) => own()[id],
+          isKnown: async (id: string, opts?: { excludeSideChats: boolean }) => Object.hasOwn(own(), id) && !(opts?.excludeSideChats && own()[id].sideChat),
           exists: async (id: string) => Object.hasOwn(own(), id) && !own()[id].registeredOnly,
           isRegistered: async (id: string) => Object.hasOwn(own(), id),
           rename: async (id: string, name: string) => {
@@ -67,17 +77,30 @@ describe('authentication', () => {
 })
 
 describe('GET /', () => {
+  it('keeps side chats out of history and ordinary management operations', async () => {
+    agents.sessions.agent.child = { sideChat: true, name: 'Hidden question' }
+    const index = await (await call('GET', '')).json()
+    expect(index.sessionIds).not.toContain('child')
+    expect(index.names).not.toHaveProperty('child')
+    expect((await call('PATCH', '/child', { name: 'Ordinary' })).status).toBe(404)
+    expect((await call('DELETE', '/child')).status).toBe(404)
+    expect(agents.renamed).toEqual([])
+    expect(deleted.calls).toEqual([])
+  })
+
   it('answers the names of the caller\'s own sessions, and nothing else about them', async () => {
     const res = await call('GET', '')
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({
+      sessionIds: ['s1', 's2', 'running', 'waiting'],
       names: { s1: 'Quarterly numbers', running: 'In progress', pending: 'Not started' },
     })
   })
 
   it('answers each agent its own', async () => {
     expect(await (await call('GET', '', undefined, 'other-token')).json()).toEqual({
+      sessionIds: ['s1', 'theirs'],
       names: { s1: 'Another agent\'s session', theirs: 'Private' },
     })
   })
@@ -156,4 +179,24 @@ describe('DELETE /:sessionId', () => {
     expect(deleted.calls).toEqual([])
     expect(agents.sessions.other.theirs).toBeDefined()
   })
+})
+
+it('only reads a posted reference under its own parent and ignores attempts to advance the cutoff', async () => {
+  const messageUuid = randomUUID()
+  const throughMessageUuid = randomUUID()
+  const text = 'Please review' + referenceSuffix({
+    version: 1, childId: 'child', parentSessionId: 's1', messageUuid, throughMessageUuid,
+    title: 'Topic', excerpt: 'Earlier reply', anchorMessageUuid: randomUUID(),
+  })
+  findReference.mockResolvedValue({ type: 'user', uuid: messageUuid, message: { content: text } })
+  readTurns.mockResolvedValue([{ type: 'assistant', uuid: throughMessageUuid, text: 'Earlier reply' }])
+  const path = '/s1/side-chat-references/' + messageUuid
+  expect((await call('GET', path, undefined, null)).status).toBe(401)
+  expect((await call('GET', path.replace('/s1/', '/s2/'))).status).toBe(404)
+  expect((await call('GET', path + '?before=invalid')).status).toBe(400)
+  expect(readTurns).not.toHaveBeenCalled()
+  expect((await call('GET', path + '?throughMessageUuid=' + randomUUID())).status).toBe(200)
+  expect(readTurns).toHaveBeenCalledExactlyOnceWith('child', 's1', undefined, throughMessageUuid)
+  findReference.mockResolvedValue(null)
+  expect((await call('GET', path)).status).toBe(404)
 })

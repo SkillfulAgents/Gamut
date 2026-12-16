@@ -157,6 +157,23 @@ export interface SessionMetadata extends RuntimeOptions {
   // Fork lineage: the session this one was copied from (Fork Session). Provenance
   // only — a fork stays interactive; do not add it to the automated-hide list.
   forkedFromSessionId?: string
+  /** Latest visible child activity, projected when a turn settles. */
+  sideChatActivity?: {
+    replyCount: number
+    lastMessageUuid: string
+    lastActivity: string
+    preview: string
+  }
+  /** Viewer ID to visible child turn count. Local to this workspace. */
+  sideChatReadCounts?: Record<string, number>
+  /** A shared sibling. Absence of a source boundary means a portable handoff. */
+  sideChat?: {
+    parentSessionId: string
+    anchorMessageUuid: string
+    sourceBoundaryUuid?: string
+    pending: boolean
+    preparing?: boolean
+  }
 }
 
 /**

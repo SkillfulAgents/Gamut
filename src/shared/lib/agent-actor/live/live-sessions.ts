@@ -32,8 +32,9 @@ import {
   storeAgentSlashCommands,
   updateSessionMetadata,
 } from '@shared/lib/services/session-service'
-import { isAgentIntegrationSession, isHiddenAutomatedSession } from '@shared/lib/services/session-visibility'
+import { isAgentIntegrationSession, isHiddenAutomatedSession, isHiddenFromMainSessions } from '@shared/lib/services/session-visibility'
 import { captureException } from '@shared/lib/error-reporting'
+import { refreshSideChatActivity } from '@shared/lib/agent-actor/side-chat-activity'
 import { background } from '@shared/lib/background'
 import type { LlmProviderId } from '@shared/lib/llm-provider/provider-types'
 import { z } from 'zod'
@@ -327,7 +328,23 @@ export class LiveSessions {
     // the computer runs: the host lets go of it when the turn ends, either way.
     if (event.type === 'session_idle' || event.type === 'session_error') {
       this.deps.host.send('computerUseTurnEnded', { sessionId })
+      const state = this.states.get(sessionId)
+      if (state && !tagged.provisional) this.refreshSideChat(sessionId, state)
     }
+  }
+
+  private refreshSideChat(sessionId: string, state: LiveSession): void {
+    const parentId = state.sideChatParentSessionId
+    state.pendingSideChatRefresh = parentId === undefined
+    if (!parentId) return
+    background(
+      refreshSideChatActivity(this.deps.store, sessionId).finally(() => this.notifySideChat(parentId, sessionId)),
+      { name: 'live-sessions.side-chat-activity' },
+    )
+  }
+
+  notifySideChat(parentSessionId: string, childId: string): void {
+    this.emit(parentSessionId, { type: 'side_chats_updated', childId })
   }
 
   /** The session as a viewer starting from nothing needs it: it stands for every event up to `lastId`. */
@@ -518,8 +535,10 @@ export class LiveSessions {
           state.applyStreamPolicy({
             releaseStreamWhenIdle: isHiddenAutomatedSession(meta),
             retainStateOnStreamRelease: isAgentIntegrationSession(meta),
-            hiddenFromLists: isHiddenAutomatedSession(meta),
+            hiddenFromLists: isHiddenFromMainSessions(meta),
+            sideChatParentSessionId: meta?.sideChat?.parentSessionId,
           })
+          if (state.pendingSideChatRefresh) this.refreshSideChat(sessionId, state)
           this.releaseIfIdle(sessionId)
         })
         .catch((error) => {
