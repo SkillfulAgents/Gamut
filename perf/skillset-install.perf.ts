@@ -36,6 +36,8 @@ describe('skillset install', () => {
     extractZip = await buildExtractZip()
     ;({ installAgentFromSkillset } = await import('@shared/lib/services/agent-template-service'))
     ;({ getSkillsetRepoDir } = await import('@shared/lib/services/skillset-service'))
+    // The install's status read reaches the request rows through a lazy import: loading it is a process-lifetime cost.
+    await import('@shared/lib/services/user-requests')
     // The install records the agent in the catalog table. Opening the
     // database and running its migrations is a process-lifetime cost that
     // startup pays long before any install; pay it here, unmeasured, as the
