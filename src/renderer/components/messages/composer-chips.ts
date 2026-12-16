@@ -5,7 +5,7 @@ import type { AgentAvatar } from '@shared/lib/types/agent-avatar'
 import { appendMentions, type Mention } from '@shared/lib/utils/mentions'
 import { parseComposerMessage } from '@shared/lib/utils/user-message-parts'
 import { CHIP_MARKER, CHIP_MARKER_STICKY, chipFromMatch, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
-import { appendCitations, citationPattern, resolveCitation, type Citation } from '@shared/lib/utils/citations'
+import { appendCitations, citationPattern, type Citation } from '@shared/lib/utils/citations'
 import { findPotentialSecrets } from '@renderer/lib/secret-detection'
 import { CitationChip } from './citation-chip'
 import { citationChipFor, readCitation } from './citation'
@@ -276,13 +276,11 @@ export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g
  * lists is the chip it was, and the block goes. `agentId` turns the slug the
  * block gives an agent back into its id.
  */
-export function draftFromAgentText(text: string, agentId: (slug: string) => string, sessionId?: string): string {
+export function draftFromAgentText(text: string, agentId: (slug: string) => string): string {
   const { cleanText, citations, mentions } = parseComposerMessage(text)
   const restoreQuotes = (value: string) => citations ? value.replace(citationPattern, token => {
     const citation = citations.get(token)
-    if (!citation) return token
-    const resolved = resolveCitation(citation, sessionId)
-    return resolved ? formatChipMarker(citationChipFor(resolved)) : '“' + citation.text + '”'
+    return citation ? formatChipMarker(citationChipFor(citation)) : token
   }) : value
   if (mentions.length === 0) return restoreQuotes(cleanText)
   const markers = new Map(mentions.map((mention) => [mention.name, formatChipMarker(mention.kind === 'user'

@@ -21,8 +21,8 @@ import type { PersonColor } from '@shared/lib/person-color'
 // those boundaries without duplicating the transcript on the wire.
 export function messageTextContent(entry: JsonlMessageEntry): ApiMessageContent {
   const { content } = entry.message
-  const result: ApiMessageContent = { text: typeof content === 'string' ? content : '' }
-  if (entry.type === 'user' && entry.forkedFrom) result.forkedFromSessionId = entry.forkedFrom.sessionId
+  if (typeof content === 'string') return { text: content }
+  const result: ApiMessageContent = { text: '' }
   const merged = entry.type === 'user' && entry.mergedSendUuids?.length
   if (Array.isArray(content)) {
     for (const block of content) {

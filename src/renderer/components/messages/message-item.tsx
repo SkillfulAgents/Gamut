@@ -68,7 +68,6 @@ interface MarkdownBlockProps {
   /** Render the composer's saved-key placeholders in a person's message. */
   userMessage?: boolean
   citations?: Citations
-  citationSessionId?: string
 }
 
 function spokenPlugins(spoken: boolean | undefined, offset: number | undefined): MarkdownProps['rehypePlugins'] {
@@ -77,7 +76,7 @@ function spokenPlugins(spoken: boolean | undefined, offset: number | undefined):
 
 const NO_MENTIONS: readonly Mention[] = []
 
-export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, streaming, htmlPreview, imageFrame, mentions = NO_MENTIONS, userMessage, citations, citationSessionId }: MarkdownBlockProps) {
+export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, streaming, htmlPreview, imageFrame, mentions = NO_MENTIONS, userMessage, citations }: MarkdownBlockProps) {
   const previousTextRef = useRef('')
   const batchStartsRef = useRef<number[]>([0])
   const previousText = previousTextRef.current
@@ -100,12 +99,12 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAl
     if (hasSecrets || citations) {
       const plugins: NonNullable<MarkdownProps['rehypePlugins']> = []
       if (hasSecrets) plugins.push([rehypeSentSecrets, { agentSlug }])
-      if (citations) plugins.push([rehypeCitations, { citations, sessionId: citationSessionId }])
+      if (citations) plugins.push([rehypeCitations, { citations }])
       return plugins
     }
     const spokenWords = spokenPlugins(spoken, spokenOffset)
     return streaming ? [[rehypeStreamingWordReveal, { batchStarts }], ...(spokenWords ?? [])] : spokenWords
-  }, [hasSecrets, citations, citationSessionId, agentSlug, streaming, batchStarts, spoken, spokenOffset])
+  }, [hasSecrets, citations, agentSlug, streaming, batchStarts, spoken, spokenOffset])
 
   return (
     <AgentMarkdown
@@ -444,8 +443,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
                     data-session={sessionId} data-agent={agentSlug} dir="auto" className={cn(PROSE_CLASS, isBeingRead && 'read-aloud-prose')}>
                     {isUser ? userSends.map((send, i) => send.text && (
                       <MarkdownBlock key={i} text={send.text} userMessage agentSlug={agentSlug}
-                        embeddedImageAliases={embeddedImageAliases} mentions={send.mentions} citations={send.citations}
-                        citationSessionId={message.content.forkedFromSessionId ?? sessionId} />
+                        embeddedImageAliases={embeddedImageAliases} mentions={send.mentions} citations={send.citations} />
                     )) : streamingSplit ? (
                       [...streamingSplit.settled, streamingSplit.tail].map((block, i) => (
                         <MarkdownBlock

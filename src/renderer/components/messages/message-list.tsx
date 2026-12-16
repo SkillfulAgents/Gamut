@@ -210,7 +210,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   const queryClient = useQueryClient()
   // A message that never ran goes back to the composer with its chips.
   const asDraft = useCallback((text: string) => draftFromAgentText(text.trim(), (slug) =>
-    resolveRouteAgentId(slug, queryClient.getQueryData<ApiAgent[]>(['agents'])) ?? slug, sessionId), [queryClient, sessionId])
+    resolveRouteAgentId(slug, queryClient.getQueryData<ApiAgent[]>(['agents'])) ?? slug), [queryClient])
 
   const handleRemoveMessage = useCallback(
     (messageId: string) => {

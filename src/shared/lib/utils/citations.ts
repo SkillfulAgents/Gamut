@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 const id = z.string().regex(/^[a-zA-Z0-9_:-]{1,256}$/)
-const citationFields = z.object({
+export const citationSchema = z.object({
   version: z.literal(1),
   agentSlug: id,
   agentName: z.string().max(256).optional(),
@@ -14,25 +14,11 @@ const citationFields = z.object({
   end: z.number().int().positive(),
   before: z.number().int(),
   after: z.number().int(),
-}).strict()
-const validSpan = (c: Pick<z.infer<typeof citationFields>, 'start' | 'end' | 'text'>) =>
-  c.end - c.start === c.text.length
-export const citationSchema = citationFields.refine(validSpan)
-// Only a current main-chat quote can use its enclosing transcript as its address.
-// Clipboard and draft chips always carry a complete, transferable address.
-const currentCitationSchema = citationFields.omit({ threadId: true }).partial({ sessionId: true }).refine(validSpan)
+}).strict().refine(c => c.end - c.start === c.text.length)
 export type Citation = z.infer<typeof citationSchema>
 
-type TranscriptCitation = Citation | z.infer<typeof currentCitationSchema>
-export type Citations = ReadonlyMap<string, TranscriptCitation>
+export type Citations = ReadonlyMap<string, Citation>
 export const citationPattern = /〔quote-[1-9]\d*〕/g
-
-// Bind relative excerpts only when building transferable chips. Older
-// transcripts have explicit IDs, which must survive a fork or a forward.
-export function resolveCitation(quote: TranscriptCitation, sessionId?: string): Citation | null {
-  const source = quote.sessionId ?? sessionId
-  return source && id.safeParse(source).success ? { ...quote, sessionId: source } : null
-}
 
 /** For plain-text surfaces such as message copy, notifications and session titles. */
 export function readableCitations(text: string, citations?: Citations) {
@@ -62,15 +48,14 @@ function guidance(sources: ReadonlySet<SourceLabel>) {
 }
 
 /** Keep quotes out of the Markdown and separate from other trailing blocks. */
-export function appendCitations(body: string, citations: ReadonlyMap<string, Citation>, sourceFor?: (citation: Citation) => SourceLabel) {
+export function appendCitations(body: string, citations: Citations, sourceFor?: (citation: Citation) => SourceLabel) {
   if (!citations.size) return body
   // A pasted quote can change owners. Resolve ownership for this recipient.
   const sources = new Set<SourceLabel>()
   const entries = Array.from(citations, ([token, citation]) => {
-    const source = sourceFor?.(citation) ?? ''
     // Keep literal SDK control tags inside the JSON string inert.
-    const payload = source === 'current' ? { ...citation, sessionId: undefined } : citation
-    const json = JSON.stringify(payload).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')
+    const json = JSON.stringify(citation).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')
+    const source = sourceFor?.(citation) ?? ''
     sources.add(source)
     return source ? `${token} ${source} ${json}` : `${token} ${json}`
   })
@@ -90,7 +75,7 @@ export function parseCitations(text: string): { cleanText: string; citations?: C
     ? { own: legacyOwnHistory, other: legacyOtherHistory, '': '' }
     : { current: 'current ', own: 'own ', other: 'other ', '': '' }
   const sources = new Set<SourceLabel>()
-  const citations = new Map<string, TranscriptCitation>()
+  const citations = new Map<string, Citation>()
   let cursor = 0
   for (const line of lines) {
     const token = line.split(' ', 1)[0]
@@ -103,9 +88,7 @@ export function parseCitations(text: string): { cleanText: string; citations?: C
     sources.add(source)
     cursor = at + token.length
     try {
-      const raw: unknown = JSON.parse(entry.slice(entry.indexOf('{')))
-      const quote = source === 'current' ? currentCitationSchema.parse(raw) : citationSchema.parse(raw)
-      citations.set(token, quote)
+      citations.set(token, citationSchema.parse(JSON.parse(entry.slice(entry.indexOf('{')))))
     } catch {
       // Leave unknown versions, pasted examples and incomplete transcripts readable.
       return unchanged

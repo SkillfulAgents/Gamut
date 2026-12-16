@@ -283,8 +283,6 @@ export interface ApiMessageContent {
   text: string
   /** UTF-16 starts of subsequent queued sends in the SDK's combined text. */
   sendOffsets?: number[]
-  /** Copied user turns still cite messages in the original transcript. */
-  forkedFromSessionId?: string
 }
 
 /**

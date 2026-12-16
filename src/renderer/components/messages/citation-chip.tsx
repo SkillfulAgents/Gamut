@@ -7,7 +7,7 @@ import type { Element, ElementContent, Root } from 'hast'
 import { SKIP, visit } from 'unist-util-visit'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
-import { citationPattern, resolveCitation, type Citation, type Citations } from '@shared/lib/utils/citations'
+import { citationPattern, type Citation, type Citations } from '@shared/lib/utils/citations'
 import { citationChipFor, readCitation } from './citation'
 import { excerptContext } from './citation-selection'
 
@@ -104,7 +104,7 @@ declare module 'hast' {
 
 // Only validated user-message metadata can produce these elements. Excerpt
 // contents never become Markdown, links, file references or mentions.
-export function rehypeCitations({ citations, sessionId }: { citations: Citations; sessionId?: string }) {
+export function rehypeCitations({ citations }: { citations: Citations }) {
   return (tree: Root) => {
     visit(tree, 'text', (node, index, parent) => {
       if (!parent || index === undefined) return
@@ -114,12 +114,11 @@ export function rehypeCitations({ citations, sessionId }: { citations: Citations
         const quote = citations.get(match[0])
         if (!quote) continue
         if (match.index > end) parts.push({ type: 'text', value: node.value.slice(end, match.index) })
-        const resolved = resolveCitation(quote, sessionId)
-        parts.push(resolved ? {
+        parts.push({
           type: 'element', tagName: 'sent-citation', properties: {},
-          data: { citationChip: citationChipFor(resolved) },
+          data: { citationChip: citationChipFor(quote) },
           children: [{ type: 'text', value: quote.text }],
-        } : { type: 'text', value: '“' + quote.text + '”' })
+        })
         end = match.index + match[0].length
       }
       if (!end) return
