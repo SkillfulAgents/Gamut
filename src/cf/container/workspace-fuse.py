@@ -97,7 +97,7 @@ class Workspace(Operations):
 
     @functools.lru_cache(maxsize=64)
     def cached_directory(self, path):
-        return self.directory_page(path)
+        return list(self.directory_page(path))
 
     def directory_page(self, path, cursor=None):
         folder = path[1:] + '/' if path != '/' else ''
@@ -115,13 +115,24 @@ class Workspace(Operations):
         return children, page.get('cursor')
 
     def readdir(self, path, fh):
-        children, cursor = self.directory(path)
+        cached = self.directory(path)
+        children, cursor = cached
+        if not cursor:
+            return ['.', '..', *sorted(children)]
         names = set(children)
+        complete = children.copy()
         for _ in range(4096):
             if not cursor:
+                # Publish entries and cursor together only after every page succeeded.
+                if len(names) <= 4096:
+                    cached[:] = complete, None
                 return ['.', '..', *sorted(names)]
             page, cursor = self.directory_page(path, cursor)
             names.update(page)
+            if len(names) <= 4096:
+                for name, item in page.items():
+                    if complete.get(name) is None or (item is not None and item['kind'] != 'dir'):
+                        complete[name] = item
         raise FuseOSError(errno.EOVERFLOW)
 
     def listxattr(self, path):

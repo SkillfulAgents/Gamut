@@ -70,6 +70,30 @@ class DirectoryCacheTest(unittest.TestCase):
         self.assertEqual([call.args[0] for call in self.fs.request.call_args_list],
                          ['/list?folder=', '/stat?path=last', '/stat?path=missing'])
 
+    def test_readdir_caches_later_pages_and_keeps_files_over_folders(self):
+        first = {'folders': [], 'objects': [{'key': 'notes', 'size': 3}], 'cursor': 'next'}
+        last = {'folders': ['notes/'], 'objects': [{'key': 'report', 'size': 9}]}
+        self.fs.request = Mock(side_effect=[first, last])
+        for _ in range(2):
+            self.assertEqual(self.fs.readdir('/', None), ['.', '..', 'notes', 'report'])
+        self.assertEqual(self.fs.getattr('/notes')['st_size'], 3)
+        self.assertEqual(self.fs.getattr('/report')['st_size'], 9)
+        with self.assertRaises(OSError) as error:
+            self.fs.getattr('/missing')
+        self.assertEqual(error.exception.errno, errno.ENOENT)
+        self.assertEqual([call.args[0] for call in self.fs.request.call_args_list],
+                         ['/list?folder=', '/list?folder=&cursor=next'])
+
+    def test_readdir_does_not_cache_oversized_listings(self):
+        files = [{'key': f'file-{i:04}', 'size': 1} for i in range(4097)]
+        pages = [{'folders': [], 'objects': files[i:i + 1000], 'cursor': str(i + 1000)}
+                 for i in range(0, len(files), 1000)]
+        pages[-1]['cursor'] = None
+        self.fs.request = Mock(side_effect=[*pages, {'kind': 'file', 'size': 1, 'mode': 0o644}])
+        self.assertEqual(len(self.fs.readdir('/', None)), 4099)
+        self.assertEqual(self.fs.getattr('/file-4096')['st_size'], 1)
+        self.fs.request.assert_called_with('/stat?path=file-4096')
+
     def test_readdir_retries_a_failed_page_without_returning_partial_names(self):
         first = {'folders': ['notes/'], 'objects': [], 'cursor': 'next'}
         last = {'folders': ['notes/'], 'objects': [{'key': 'report', 'size': 9}]}
