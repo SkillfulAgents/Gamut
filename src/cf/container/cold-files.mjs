@@ -178,6 +178,12 @@ export async function mountColdFiles({ files, workspace, store }) {
   exited.catch(() => {})
   await Promise.race([untilMounted(`${DIR}/files`, unmounted, 'the cold files'), exited])
   await mountWorkspace(workspace)
+  if (!files.length) return
+  // OverlayFS assigns its own device number to the lower mount. With xino off it keeps the inode.
+  const sample = await fs.promises.lstat(`${workspace}/${files[0].path}`)
+  const lower = await fs.promises.lstat(`${DIR}/files/${files[0].path}`)
+  if (sample.ino !== lower.ino) return
+  return { lower: `${DIR}/files`, upper: `${DIR}/local`, device: sample.dev }
 }
 
 // As the thread mountColdFiles starts: serve the files, and say on which port.

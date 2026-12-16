@@ -863,27 +863,32 @@ describe('coldFiles', () => {
   const paths = (files: Array<{ path: string }>) => files.map((entry) => entry.path)
 
   it('leaves in R2 the files whose copy does not fit the time budget, at 100 MiB a second', () => {
-    const files = [sized('media/launch.mp4', 230 * MiB), sized('notes.md', 1024), sized('reports/q3.pdf', 100 * MiB), { path: 'drafts', size: 0, mode: 0o755, kind: 'dir' as const }]
+    const files = [sized('artifacts/launch.mp4', 230 * MiB), sized('bookmarks.json', 1024), sized('artifacts/q3.pdf', 100 * MiB), { path: 'drafts', size: 0, mode: 0o755, kind: 'dir' as const }]
 
     // About 1 s for the report and next to nothing for the notes; the video's 2.3 s would pass the 2 s.
-    expect(paths(coldFiles(files, 2_000))).toEqual(['media/launch.mp4'])
+    expect(paths(coldFiles(files, 2_000))).toEqual(['artifacts/launch.mp4'])
   })
 
   it('selects the same equal-size files at pack time and wake regardless of input order', () => {
-    const first = sized('reports/a.csv', 60 * MiB)
-    const second = sized('reports/b.csv', 60 * MiB)
+    const first = sized('artifacts/a.csv', 60 * MiB)
+    const second = sized('artifacts/b.csv', 60 * MiB)
     const atStop = coldFiles([second, first], 1_000)
     const atWake = coldFiles([first, second], 1_000)
 
-    expect(paths(atStop)).toEqual(['reports/b.csv'])
+    expect(paths(atStop)).toEqual(['artifacts/b.csv'])
     expect(paths(atWake)).toEqual(paths(atStop))
   })
 
   it('counts each file, so many small files fill the budget too: about 7,500 a second', () => {
-    const files = Array.from({ length: 10_000 }, (_, i) => sized(`cache/f${i}`, 1))
+    const files = Array.from({ length: 10_000 }, (_, i) => sized(`artifacts/f${i}`, 1))
 
     expect(coldFiles(files, 1_000).length).toBeGreaterThan(2_400)
     expect(coldFiles(files, 1_000).length).toBeLessThan(2_600)
+  })
+
+  it('does not fill leftover time with unrelated files', () => {
+    const files = [sized('reports/tiny.csv', 1), sized('AGENTS.md', 2048)]
+    expect(paths(coldFiles(files, 2_000))).toEqual(['reports/tiny.csv'])
   })
 
   it('copies the files the agent reads at its start before smaller files', () => {
@@ -894,7 +899,7 @@ describe('coldFiles', () => {
   })
 
   it('leaves in R2 a file the agent reads at its start when it does not fit the budget', () => {
-    const files = [sized('.claude/skills/lead-research/assets/model.bin', 270 * MiB), sized('AGENTS.md', 1024), sized('notes.md', 1024)]
+    const files = [sized('.claude/skills/lead-research/assets/model.bin', 270 * MiB), sized('AGENTS.md', 1024), sized('bookmarks.json', 1024)]
 
     expect(paths(coldFiles(files, 1_000))).toEqual(['.claude/skills/lead-research/assets/model.bin'])
   })
@@ -1684,38 +1689,33 @@ describe('AgentDurableObject and the pack of its workspace', () => {
     expect((await serve(request('/pack/plan', { method: 'POST', body: JSON.stringify({ files: [{ path: '../notes.md', size: 1 }] }) }))).status).toBe(400)
   })
 
-  it('restores from the pack with the changed paths as the store holds them now, and takes a pack only once', async () => {
+  it('sends changes and the budget to the container without reading the manifest in the object', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const agent = runningAgent(false)
     agent.r2.seed('notes.md', '# Notes v2', { mode: '644' }, { version: 'v9' })
     agent.r2.seed('AGENTS.md', 'Answer in one sentence.')
-    // The pack's files: one that no longer fits the disk next to the changed notes.md is left cold.
-    agent.r2.seed(`${GENERATION}.json`, JSON.stringify({ entries: [
-      { path: 'AGENTS.md', kind: 'file', mode: 420, size: 23, packed: true },
-      { path: 'notes.md', kind: 'file', mode: 420, size: 7, packed: true },
-      { path: 'media/launch.mp4', kind: 'file', mode: 420, size: 7 * 1024 ** 3, packed: false },
-    ] }), undefined, { prefix: PACKS })
+    agent.r2.seed(`${GENERATION}.json`, 'only the container parses this', undefined, { prefix: PACKS })
     kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: ['notes.md', 'reports'] })
     const asked: string[] = []
     let sent: unknown
     Object.assign(agent.object, {
       containerFetch: listingContainer(agent.object, async (req: Request) => {
         asked.push(new URL(req.url).pathname)
-        if (new URL(req.url).pathname === '/restore-pack') sent = await req.json()
+        if (new URL(req.url).pathname === '/restore-pack-local') sent = await req.json()
         return Response.json({ summary: 'unpacked 2 entries' })
       }),
     })
 
     expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
 
-    expect(asked).toEqual(['/restore-pack'])
-    expect(sent).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports'], files: [{ path: 'notes.md', size: 10, mode: 0o644, kind: 'file', version: 'v9' }], cold: ['media/launch.mp4'] })
+    expect(asked).toEqual(['/restore-pack-local'])
+    expect(sent).toEqual({ generation: GENERATION, changed: ['notes.md', 'reports'], files: [{ path: 'notes.md', size: 10, mode: 0o644, kind: 'file', version: 'v9' }], budgetMs: 2_000 })
     expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
     // The pack this start took is removed once the restore has read it.
     await vi.waitFor(() => expect(packKeys(agent.r2)).toEqual([]))
     // The next start has no pack: it copies the files one by one.
     expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
-    expect(asked).toEqual(['/restore-pack', '/restore'])
+    expect(asked).toEqual(['/restore-pack-local', '/restore'])
   })
 
   it('reports the first failure when the restore from the pack worked only on a retry', async () => {
@@ -1743,21 +1743,5 @@ describe('AgentDurableObject and the pack of its workspace', () => {
 
     expect(captureException).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ tags: { component: 'agent-object', operation: 'restore-pack' } }))
     expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
-  })
-
-  it('takes no pack whose manifest does not parse: the start goes on with a fresh container', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    const agent = runningAgent(false)
-    agent.r2.seed(`${GENERATION}.json`, JSON.stringify({ entries: [{ path: 'notes.md', kind: 'file', mode: 420, packed: true }] }), undefined, { prefix: PACKS })
-    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: [] })
-    const asked: string[] = []
-    Object.assign(agent.object, { containerFetch: async (req: Request) => {
-      asked.push(new URL(req.url).pathname)
-      return new Response('restored')
-    } })
-
-    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(false)
-
-    expect(asked).toEqual([])
   })
 })

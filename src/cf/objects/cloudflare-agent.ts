@@ -30,7 +30,7 @@ import { needsLiveConnections, serveInTaskManager } from './cloudflare-task-mana
 import { captureException } from '@shared/lib/error-reporting'
 import { containerSnapshotFrom, snapshotStartCommand, type ContainerSnapshot } from '../lib/container-snapshot'
 import { SavedWorkspace, inPool, isSavedKey, type ListedObject, type WorkspaceFile, type WorkspaceJob, type WorkspaceMove } from '../lib/saved-workspace'
-import { workspaceMoveSchema, workspacePackManifestSchema, workspacePackPlanSchema, workspacePackSealSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
+import { workspaceMoveSchema, workspacePackPlanSchema, workspacePackSealSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { coldFiles } from '../container/workspace-restore.mjs'
@@ -866,8 +866,8 @@ export class AgentDurableObject extends DurableObject<Env> {
       this.ctx.storage.kv.delete(PACK_KEY)
       try {
         const files = (await inPool(pack.changed, (rel) => this.workspace.entriesAt(rel), 6)).flat()
-        const cold = await this.coldAfterPack(pack, files)
-        const response = await this.containerFetch(new Request('http://container/restore-pack', { method: 'POST', body: JSON.stringify({ generation: pack.generation, changed: pack.changed, files, cold }) }), WORKSPACE_SERVER_PORT)
+        const budgetMs = restoreBudgetMs(this.env.RESTORE_BUDGET_MS)
+        const response = await this.containerFetch(new Request('http://container/restore-pack-local', { method: 'POST', body: JSON.stringify({ generation: pack.generation, changed: pack.changed, files, budgetMs }) }), WORKSPACE_SERVER_PORT)
         if (!response.ok) throw new Error(`restore-pack returned ${response.status}: ${await response.text()}`)
         const { summary, firstError } = (await response.json()) as { summary: string; firstError?: string }
         console.log(`[AgentDurableObject ${this.agentName()}] restored from pack ${pack.generation}: ${summary}`)
@@ -888,21 +888,6 @@ export class AgentDurableObject extends DurableObject<Env> {
     }
     await this.restoreFileByFile()
     return true
-  }
-
-  /**
-   * The files a start from `pack` leaves in R2, picked as for a start file by file (coldFiles): the
-   * pack's files with the entries changed since in their place.
-   */
-  private async coldAfterPack(pack: PackRecord, changedFiles: WorkspaceFile[]): Promise<string[]> {
-    const object = await this.workspace.packBytes(`${pack.generation}.json`)
-    if (!object) throw new Error(`The manifest of pack ${pack.generation} is missing`)
-    const { entries } = workspacePackManifestSchema.parse(await new Response(object.body).json())
-    const changed = (path: string) => pack.changed.some((rel) => path === rel || path.startsWith(`${rel}/`))
-    const kept = entries.flatMap((entry) => (entry.kind === 'file' && !changed(entry.path)
-      ? [{ path: entry.path, size: entry.size, mode: entry.mode ?? 0o644, kind: 'file' as const }]
-      : []))
-    return coldFiles([...kept, ...changedFiles], restoreBudgetMs(this.env.RESTORE_BUDGET_MS)).map((file) => file.path)
   }
 
   private async restoreFileByFile(): Promise<void> {

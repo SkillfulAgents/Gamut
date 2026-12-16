@@ -11,6 +11,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { inPool, inQueue, scan, seen, seenFolder, seenLink, unchanged, watchTree } from './workspace-scan.mjs'
 import { coldFiles, restoreEntries } from './workspace-restore.mjs'
+import { workspacePackManifestSchema } from './workspace-pack-schema.mjs'
 import { PACK_STALL_MS, packDownload, packManifest, packStream, unpack } from './workspace-pack.mjs'
 
 // Top-level folders that are rebuilt, not kept.
@@ -61,6 +62,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   // stays as it is: a change at such a path is held beside it, until the container is gone.
   const cold = new Set()
   let coldMounted = false
+  let layers
   // path -> an entry the store cannot hold (a path longer than an R2 key), as the look found it:
   // it is not sent again while it stays so.
   const refused = new Map()
@@ -171,17 +173,17 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     return { files, cold: coldFiles(files, budgetMs).map((file) => file.path) }
   }
 
-  // Leaves these files in the store: they show in the workspace, and their bytes are read when used.
-  // Each counts as saved the way it shows, so a save does not read it. A file's saved mode and time
-  // are set only where the mount shows another: it shows one mode for every file, and times in whole
-  // seconds. Setting them copies no bytes, but it makes the file's entry on the local disk, and a
-  // change that then fails for lack of space leaves the bytes it had copied there.
+  // Default permissions and times already come from the mount. Defer the inode check until a save.
   async function keepCold(all) {
     const { kept: entries } = confined(all)
-    if (!coldMounted) await mountCold(entries)
+    if (!coldMounted) layers = await mountCold(entries)
     coldMounted = true
     await inPool(entries, async (entry) => {
       const abs = insideWorkspace(entry.path)
+      if (layers && entry.mode === 0o644) {
+        cold.add(entry.path)
+        return remember(entry.path, { ...entry, mounted: true })
+      }
       const shown = await fs.promises.stat(abs)
       const otherMode = (shown.mode & 0o777) !== entry.mode
       const otherTime = !!entry.mtimeMs && Math.floor(shown.mtimeMs / 1000) !== Math.floor(entry.mtimeMs / 1000)
@@ -190,6 +192,13 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       cold.add(entry.path)
       remember(entry.path, { ...seen(otherMode || otherTime ? await fs.promises.stat(abs) : shown), version: entry.version })
     })
+  }
+
+  // A mounted child already supplies its parents. Empty folders and custom modes still need restore.
+  function needsRestore(entry) {
+    if (entry.kind !== 'dir' || entry.mode !== 0o755 || saved.get(entry.path)?.kind !== 'dir') return true
+    remember(entry.path, { ...seenFolder(entry.mode), version: entry.version })
+    return false
   }
 
   async function fetchOk(url, what) {
@@ -201,18 +210,15 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     return response
   }
 
-  /**
-   * Restores the workspace from the pack `generation` instead of file by file. `changed` names the
-   * paths whose saved entries changed since the pack was made, and `files` are the saved entries at
-   * and under them now: those come from the store, not from the pack. `cold` names the files the
-   * agent's object leaves in the store (coldFiles), as for a restore file by file; any other file
-   * the pack does not hold comes from the store.
-   */
-  async function restoreFromPack({ generation, changed, files, cold: coldPaths }) {
-    const manifest = await (await fetchOk(`${STORE}/pack/${generation}.json`, 'reading the pack manifest')).json()
-    const isChanged = (rel) => changed.some((p) => rel === p || rel.startsWith(`${p}/`))
-    const named = new Set(coldPaths)
-    const entries = manifest.entries.filter((entry) => !isChanged(entry.path))
+  async function restoreFromPack({ generation, changed, files, budgetMs, cold: coldPaths }) {
+    const response = await fetchOk(`${STORE}/pack/${generation}.json`, 'reading the pack manifest')
+    const manifest = workspacePackManifestSchema.parse(await response.json())
+    const replaced = new Set(changed)
+    const entries = changed.length === 0 ? manifest.entries : manifest.entries.filter(({ path }) =>
+      !replaced.has(path) && !hasLeafAbove(path, (p) => replaced.has(p)))
+    // An older caller has already picked the cold files.
+    if (!coldPaths && (!Number.isFinite(budgetMs) || budgetMs < 0)) throw new Error('Invalid restore budget')
+    const named = new Set(coldPaths ?? coldFiles([...entries, ...files], budgetMs).map((file) => file.path))
     const unpacked = entries.filter((entry) => entry.packed && !named.has(entry.path))
     const leave = [...entries, ...files].filter((file) => (file.kind ?? 'file') === 'file' && named.has(file.path))
     const left = new Set(leave.map((file) => file.path))
@@ -241,7 +247,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       if (entry.kind === 'symlink') return remember(entry.path, { ...seenLink(entry.target), ...version })
       remember(entry.path, { ...seen(await fs.promises.lstat(path.join(WORKSPACE, entry.path))), ...version })
     }, START_PARALLEL)
-    const fromStore = [...files, ...entries.filter((entry) => !entry.packed)].filter((file) => !left.has(file.path))
+    const fromStore = [...files, ...entries.filter((entry) => !entry.packed)].filter((file) => !left.has(file.path) && needsRestore(file))
     const missing = await restore(fromStore)
     return { unpacked: unpacked.length, fromStore: fromStore.length - missing.length, cold: leave.length, missing, firstError }
   }
@@ -265,7 +271,14 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       throw new Error(`planning the pack: ${plan.status}`)
     }
     const leave = new Set((await plan.json()).cold)
-    for (const entry of entries) if (entry.kind === 'file' && leave.has(entry.path)) entry.packed = false
+    const parents = new Set()
+    for (const rel of leave) {
+      for (let dir = parent(rel); dir && !parents.has(dir); dir = parent(dir)) parents.add(dir)
+    }
+    for (const entry of entries) {
+      if (entry.kind === 'file' && leave.has(entry.path)) entry.packed = false
+      if (entry.kind === 'dir' && entry.mode === 0o755 && parents.has(entry.path)) entry.packed = false
+    }
     const { stream, done } = packStream(WORKSPACE, entries.filter((entry) => entry.packed).map((entry) => entry.path))
     // tar can fail before the store answers the PUT: its error is read after the answer, below.
     done.catch(() => {})
@@ -474,6 +487,25 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     return at
   }
 
+  // A move can put a different lower file at this path, even with the same size and time.
+  async function checkMountedFiles(now) {
+    const mounted = [...now].filter(([rel, entry]) => entry.kind === 'file' && saved.get(rel)?.mounted)
+    await inPool(mounted, async ([rel, entry]) => {
+      // A copy-up can preserve the lower inode, size and mtime even after a rewrite.
+      const upper = await fs.promises.lstat(path.join(layers.upper, rel)).catch((error) => {
+        if (error.code !== 'ENOENT') throw error
+        return null
+      })
+      if (upper) return
+      const lower = await fs.promises.lstat(path.join(layers.lower, rel))
+      if (entry.dev !== layers.device || entry.ino !== lower.ino) return
+      if (entry.mode === (lower.mode & 0o777) && entry.mtimeMs === lower.mtimeMs && entry.size === lower.size) {
+        const known = saved.get(rel)
+        saved.set(rel, { ...entry, version: known.version })
+      }
+    })
+  }
+
   // Saves what differs between the workspace and the store, at these paths and under them ('' is
   // the whole workspace). A changed path is looked through whole: a folder moved in brings files no
   // event names, and a folder nobody watches is looked through every time. Returns how many
@@ -490,6 +522,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     for (const rel of paths.includes('') ? [''] : paths) {
       const now = await scan(WORKSPACE, EXCLUDED, rel)
       const previous = savedAt(rel)
+      if (layers) await checkMountedFiles(now)
       // A watch can name just the old path of a move, or one child of a replacing folder.
       // Find both ends and all siblings before deciding which saved entries may be removed.
       if (rel && (replaced.size || hasLeafAbove(rel, (p) => saved.has(p) && saved.get(p).kind !== 'dir') ||
@@ -650,7 +683,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     }
     // Past the system's watch limit a folder gets no watch, and nothing would report its changes.
     const unwatched = new Set()
-    const unwatch = watchTree(WORKSPACE, EXCLUDED, mark, (rel, error) => {
+    const unwatch = watchTree(layers?.upper ?? WORKSPACE, EXCLUDED, mark, (rel, error) => {
       if (unwatched.size === 0) console.error(`[cf-workspace-server] cannot watch /${rel} (${error?.code ?? error}); folders like it are scanned every ${POLL_MS / 1000} s instead`)
       unwatched.add(rel)
     })
@@ -730,13 +763,13 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
         const cold = files.filter((file) => leave.has(file.path))
         const hot = files.filter((file) => !leave.has(file.path))
         if (cold.length) await keepCold(cold)
-        const missing = await restore(hot)
+        const missing = await restore(local ? hot.filter(needsRestore) : hot)
         if (missing.length) console.error(`[workspace] restored without ${missing.length} files whose bytes are missing: ${missing.join(', ')}`)
         if (local) return end(res, 204, '')
         return end(res, 200, `restored ${hot.length - missing.length} files${cold.length ? `; kept ${cold.length} in the store` : ''}${missing.length ? `; left out ${missing.length} whose bytes are missing` : ''}`)
       }
 
-      if (route === 'POST /restore-pack') {
+      if (route === 'POST /restore-pack-local' || route === 'POST /restore-pack') {
         if (agent) return end(res, 409, 'the agent is already running')
         const { unpacked, fromStore, cold: kept, missing, firstError } = await restoreFromPack(await readJson(req))
         if (missing.length) console.error(`[workspace] restored without ${missing.length} files whose bytes are missing: ${missing.join(', ')}`)

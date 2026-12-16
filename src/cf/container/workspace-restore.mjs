@@ -55,16 +55,15 @@ const readAtStart = (path) => READ_AT_START_FILES.includes(path) || READ_AT_STAR
 /** How long a start takes to copy `file` to its disk, in ms. */
 const restoreCostMs = (file) => (file.size / RESTORE_BYTES_PER_SECOND + 1 / RESTORE_FILES_PER_SECOND) * 1000
 
-// Copy startup files first, then the smallest files that fit the remaining budget.
+// Only prefetch startup files. A small file elsewhere still costs a write and an inode.
 /** @param {WorkspaceFile[]} files @param {number} budgetMs @returns {WorkspaceFile[]} */
 export function coldFiles(files, budgetMs) {
-  const cold = []
+  const cold = files.filter((file) => (file.kind ?? 'file') === 'file' && !readAtStart(file.path))
   let spentMs = 0
   const copyOrder = files
-    .filter((file) => (file.kind ?? 'file') === 'file')
+    .filter((file) => (file.kind ?? 'file') === 'file' && readAtStart(file.path))
     // Pack and wake see different input orders. Break ties by path so they pick the same files.
-    .sort((a, b) => Number(readAtStart(b.path)) - Number(readAtStart(a.path))
-      || a.size - b.size
+    .sort((a, b) => a.size - b.size
       || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   for (const file of copyOrder) {
     const costMs = restoreCostMs(file)

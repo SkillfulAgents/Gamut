@@ -184,17 +184,28 @@ describe('the cf-workspace-server', () => {
     expect(asked.filter((query) => query.includes('folder='))).toHaveLength(folderRequests)
   })
 
+  it('rejects an incomplete manifest before mounting or extracting a pack', async () => {
+    const store = fakeStore()
+    store.packs.set('broken.json', new TextEncoder().encode(JSON.stringify({ entries: [
+      { path: 'notes.md', kind: 'file', mode: 420, packed: true },
+    ] })))
+    const { post } = await running(store)
+    const result = await post('/restore-pack-local', { generation: 'broken', changed: [], files: [], budgetMs: 2000 })
+    expect(result.status).toBe(500)
+    expect(await result.text()).toContain('size')
+  })
+
   it('restores directly from the store and removes entries hidden by a file', async () => {
     const store = fakeStore()
-    store.files.set('reports/q3.md', { text: 'Old report', version: 'old' })
-    store.files.set('reports', { text: 'Current report', version: 'new' })
+    store.files.set('AGENTS.md/q3.md', { text: 'Old report', version: 'old' })
+    store.files.set('AGENTS.md', { text: 'Current report', version: 'new' })
     const { origin } = await running(store)
 
     const response = await fetch(`${origin}/list`, { method: 'POST', headers: { 'x-restore-budget-ms': '2000' } })
 
     expect(response.status).toBe(204)
-    expect(await readFile(join(root, 'reports'), 'utf8')).toBe('Current report')
-    expect(store.removals).toEqual([{ key: 'reports/q3.md', version: 'old' }])
+    expect(await readFile(join(root, 'AGENTS.md'), 'utf8')).toBe('Current report')
+    expect(store.removals).toEqual([{ key: 'AGENTS.md/q3.md', version: 'old' }])
   })
 
   it('restores files, folders and links with their modes and times, and again after a restore that failed halfway', async () => {
@@ -1203,6 +1214,28 @@ describe('the cf-workspace-server with a pack', () => {
     expect(await readFile(join(root, 'notes.md'), 'utf8')).toBe('# Notes')
   })
 
+  it('uses a legacy pack without unpacking unrelated files, and reads a changed startup file from the store', async () => {
+    const store = fakeStore()
+    store.files.set('AGENTS.md', { text: 'Old', version: 'old' })
+    store.files.set('sample.txt', { text: 'Unrelated', version: 'original' })
+    const first = await running(store)
+    const startup = { path: 'AGENTS.md', size: 3, mode: 0o644, kind: 'file', version: 'old' }
+    await first.post('/restore', { files: [startup, { ...startup, path: 'sample.txt', size: 9, version: 'original' }] })
+    await first.post('/launch')
+    service!.stop('SIGTERM')
+    await vi.waitFor(() => expect(first.exits).toEqual([0]), { timeout: 10_000 })
+    store.files.set('AGENTS.md', { text: 'New', version: 'new' })
+    const mounted: string[] = []
+    const next = await nextContainer(store, writeMounted(mounted, 'Read on demand'))
+    const result = await next.post('/restore-pack-local', {
+      generation: store.seals[0].generation, changed: ['AGENTS.md'], files: [{ ...startup, version: 'new' }], budgetMs: 2000,
+    })
+    expect(await result.json()).toEqual({ summary: 'unpacked 0 entries; restored 1 from the store; kept 1 in the store' })
+    expect(mounted).toEqual(['sample.txt'])
+    expect(await readFile(join(root, 'sample.txt'), 'utf8')).toBe('Read on demand')
+    expect(await readFile(join(root, 'AGENTS.md'), 'utf8')).toBe('New')
+  })
+
   it('packs only what the agent object keeps on the disk, takes the changed paths from the store, and leaves in it what the object names cold', async () => {
     const store = fakeStore()
     const video = 'the bytes of a launch video'
@@ -1217,13 +1250,14 @@ describe('the cf-workspace-server with a pack', () => {
       { path: 'notes.md', size: 7, mode: 0o644, kind: 'file', version: 'v-notes' },
       { path: 'reports/q3.md', size: 11, mode: 0o644, kind: 'file', version: 'v-q3' },
       { path: 'data/leads.csv', size: 10, mode: 0o644, kind: 'file', version: 'v-leads' },
+      { path: 'media', size: 0, mode: 0o755, kind: 'dir', version: 'v-media' },
       { path: 'media/launch.mp4', size: video.length, mode: 0o644, kind: 'file', version: 'v-video' },
     ] })
     await first.post('/launch')
     service!.stop('SIGTERM')
     await vi.waitFor(() => expect(first.exits).toEqual([0]), { timeout: 10_000 })
     const manifest = JSON.parse(Buffer.from(store.packs.get(`${store.seals[0].generation}.json`)!).toString()) as { entries: Array<{ path: string; packed: boolean }> }
-    expect(manifest.entries.filter((entry) => !entry.packed).map((entry) => entry.path)).toEqual(['media/launch.mp4'])
+    expect(manifest.entries.filter((entry) => !entry.packed).map((entry) => entry.path)).toEqual(['media', 'media/launch.mp4'])
     // While the agent sleeps, notes.md is uploaded again and reports is removed.
     store.files.set('notes.md', { text: '# Notes v2', version: 'v-asleep' })
     store.files.delete('reports/q3.md')
@@ -1238,7 +1272,7 @@ describe('the cf-workspace-server with a pack', () => {
       cold: ['data/leads.csv', 'media/launch.mp4'],
     })
 
-    expect(await restored.json()).toEqual({ summary: 'unpacked 2 entries; restored 1 from the store; kept 2 in the store' })
+    expect(await restored.json()).toEqual({ summary: 'unpacked 1 entries; restored 1 from the store; kept 2 in the store' })
     expect(mounted).toEqual(['data/leads.csv', 'media/launch.mp4'])
     // The mount's bytes, not the pack's: the unpack left the file out.
     expect(await readFile(join(root, 'data/leads.csv'), 'utf8')).toBe(video)

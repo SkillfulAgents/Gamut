@@ -63,7 +63,7 @@ const removed = (error) => {
  * size whose mtime was kept (an atomic save, `touch -r`), while a replace, a write or a change of
  * mode always changes the inode or ctime. A folder by its mode, a link by its target.
  */
-export const seen = (stat) => ({ kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ino: stat.ino, mode: stat.mode & 0o777 })
+export const seen = (stat) => ({ kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, dev: stat.dev, ino: stat.ino, mode: stat.mode & 0o777 })
 export const seenFolder = (mode) => ({ kind: 'dir', mode })
 export const seenLink = (target) => ({ kind: 'symlink', target })
 
