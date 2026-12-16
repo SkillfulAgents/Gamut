@@ -112,7 +112,8 @@ const PACK_PENDING_KEY = 'workspace-pack-pending'
 const PACK_CHANGED_MAX = 500
 // The container's requests for a pack and its manifest, by generation.
 const PACK = /^\/pack\/([0-9a-f-]{36}\.(?:tar\.zst|json))$/
-type PackRecord = { generation: string; changed: string[] }
+// `mounted`: a pack of the files a mounted workspace read, which only a container that mounts can use.
+type PackRecord = { generation: string; changed: string[]; mounted?: boolean }
 // The first idle check after a launch; from then on the agent's idle alarm sets each next one.
 const FIRST_IDLE_CHECK_MS = 60_000
 // A failed idle check is tried again after a wait that doubles up to this.
@@ -178,7 +179,7 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
   if (pathname === '/pack/seal' && request.method === 'POST') {
     const seal = workspacePackSealSchema.safeParse(await request.json().catch(() => null))
     if (!seal.success) return new Response('malformed seal', { status: 400 })
-    await agentObject().sealPack(seal.data.generation, seal.data.stale)
+    await agentObject().sealPack(seal.data.generation, seal.data.stale, seal.data.mounted === true)
     return new Response(null, { status: 204 })
   }
   if (pathname === '/move' && request.method === 'POST') {
@@ -878,17 +879,18 @@ export class AgentDurableObject extends DurableObject<Env> {
     await this.runJobs()
     // A seal this container did not make: its container's exit was never seen, and the files saved since are not in it.
     this.ctx.storage.kv.delete(PACK_PENDING_KEY)
-    if (this.mountsWorkspace) {
-      const response = await this.containerFetch(new Request('http://container/mount', { method: 'POST' }), WORKSPACE_SERVER_PORT)
-      if (response.status !== 204) throw new Error(`Workspace mount failed: ${await response.text()}`)
-      this.ctx.storage.kv.delete(PACK_KEY)
-      this.dropOldPacks()
-      return true
-    }
     // A pack is taken once: from here this container may change the saved files, which the pack would not show.
     const pack = this.ctx.storage.kv.get<PackRecord>(PACK_KEY)
-    if (pack) {
-      this.ctx.storage.kv.delete(PACK_KEY)
+    this.ctx.storage.kv.delete(PACK_KEY)
+    if (this.mountsWorkspace) {
+      const read = pack?.mounted ? { generation: pack.generation, changed: pack.changed } : null
+      const response = await this.containerFetch(new Request('http://container/mount', { method: 'POST', body: JSON.stringify({ pack: read }) }), WORKSPACE_SERVER_PORT)
+      if (response.status !== 204) throw new Error(`Workspace mount failed: ${await response.text()}`)
+      // The container unpacks its pack after the launch: that pack is removed when the container exits (settlePack).
+      if (!read) this.dropOldPacks()
+      return true
+    }
+    if (pack && !pack.mounted) {
       try {
         const files = (await inPool(pack.changed, (rel) => this.workspace.entriesAt(rel), 6)).flat()
         const cold = await this.coldAfterPack(pack, files)
@@ -974,9 +976,9 @@ export class AgentDurableObject extends DurableObject<Env> {
    * current one only once the container has exited cleanly (settlePack). `stale`: files whose
    * version the store gives only after the exit, which the next start reads from the store.
    */
-  async sealPack(generation: string, stale: string[]): Promise<void> {
+  async sealPack(generation: string, stale: string[], mounted = false): Promise<void> {
     this.refuseWithoutContainer()
-    this.ctx.storage.kv.put(PACK_PENDING_KEY, { generation, changed: stale } satisfies PackRecord)
+    this.ctx.storage.kv.put(PACK_PENDING_KEY, { generation, changed: stale, ...(mounted ? { mounted } : {}) } satisfies PackRecord)
   }
 
   /**

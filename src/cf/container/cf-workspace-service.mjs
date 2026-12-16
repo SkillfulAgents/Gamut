@@ -30,6 +30,8 @@ const POLL_MS = 30_000
 const AGENT_EXIT_MS = 10_000
 const LAST_SAVE_MS = 5 * 60_000
 const LAST_SAVE_TRIES = 3
+// A mounted workspace's pack holds at most this many bytes of the files its container read.
+const READ_PACK_MAX_BYTES = 1024 ** 3
 // A pack that fails to unpack is read once more in the same container: unpacking it again writes over what the try before left.
 const MAX_PACK_RETRIES = 1
 
@@ -66,6 +68,8 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   let coldMounted = false
   let layers
   let mounted = false
+  // On a mounted workspace: the paths this container changed, as its last look found them (scanChanges).
+  let changedHere = new Set()
   // path -> an entry the store cannot hold (a path longer than an R2 key), as the look found it:
   // it is not sent again while it stays so.
   const refused = new Map()
@@ -285,6 +289,62 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     await sealed.body?.cancel()
     if (!sealed.ok) throw new Error(`sealing the pack: ${sealed.status}`)
     console.log(`[cf-workspace-server] packed ${entries.length} entries as ${generation}`)
+  }
+
+  /**
+   * On a mounted workspace: unpacks the last container's pack beside the mount, which then reads a
+   * packed file from the local disk instead of the store (workspace-fuse.py). `changed` names the
+   * paths whose saved entries changed since the pack was made: those are left out.
+   */
+  async function warmFromPack({ generation, changed }) {
+    const partial = `${layers.kept}/warm.partial`
+    await fs.promises.mkdir(partial, { recursive: true })
+    await unpack(packDownload(`${STORE}/pack/${generation}.tar.zst`, fetch), partial, changed, packStallMs)
+    // The mount finds the folder only now: a file in it is whole.
+    await fs.promises.rename(partial, `${layers.kept}/warm`)
+    console.log(`[cf-workspace-server] unpacked pack ${generation} for the mount`)
+  }
+
+  /**
+   * After the last save of a stop on a mounted workspace: packs the files the mount read from the
+   * store, then the ones of the last pack while the pack has room, so that the next container reads
+   * them from its disk. A path this container changed is left out: the store holds its new file
+   * only once the container has exited.
+   */
+  async function packRead() {
+    const read = `${layers.kept}/read`
+    const warm = `${layers.kept}/warm`
+    const changed = (rel) => {
+      for (let at = rel; at !== ''; at = parent(at)) if (changedHere.has(at)) return true
+      return false
+    }
+    const packed = new Set()
+    let bytes = 0
+    for (const [rel, entry] of await scan(read, new Set())) {
+      if (entry.kind !== 'file' || changed(rel)) continue
+      packed.add(rel)
+      bytes += entry.size
+    }
+    for (const [rel, entry] of await scan(warm, new Set())) {
+      if (entry.kind !== 'file' || packed.has(rel) || changed(rel) || bytes + entry.size > READ_PACK_MAX_BYTES) continue
+      await fs.promises.mkdir(path.join(read, parent(rel)), { recursive: true })
+      await fs.promises.link(path.join(warm, rel), path.join(read, rel))
+      packed.add(rel)
+      bytes += entry.size
+    }
+    if (packed.size === 0) return
+    const generation = randomUUID()
+    const { stream, done } = packStream(read, [...packed])
+    // tar can fail before the store answers the PUT: its error is read after the answer, below.
+    done.catch(() => {})
+    const stored = await fetch(`${STORE}/pack/${generation}.tar.zst`, { method: 'PUT', body: Readable.toWeb(stream), duplex: 'half' })
+    await stored.body?.cancel()
+    if (!stored.ok) throw new Error(`storing the pack: ${stored.status}`)
+    await done
+    const sealed = await fetch(`${STORE}/pack/seal`, { method: 'POST', body: JSON.stringify({ generation, stale: [], mounted: true }) })
+    await sealed.body?.cancel()
+    if (!sealed.ok) throw new Error(`sealing the pack: ${sealed.status}`)
+    console.log(`[cf-workspace-server] packed ${packed.size} read files as ${generation}`)
   }
 
   // A cold file's object is the one at its path: a folder there has a key of its own.
@@ -514,6 +574,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     })
     for (const [rel, entry] of before) if (!saved.has(rel)) saved.set(rel, { ...entry, lower: true })
     for (const [rel, kind] of changes) compared.set(rel, kind === 'parent' ? 'parent' : 'tree')
+    changedHere = new Set(changes.filter(([, kind]) => kind !== 'parent').map(([rel]) => rel))
     return now
   }
 
@@ -771,8 +832,11 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       if (route === 'GET /' && mountWorkspace) return res.writeHead(204, { 'x-workspace': 'fuse' }).end()
       if (route === 'POST /mount') {
         if (agent || mounted) return end(res, 409, 'workspace in use')
+        const { pack } = await readJson(req)
         layers = await mountWorkspace()
         mounted = true
+        // Not waited for: until the pack is unpacked, the mount reads from the store.
+        if (pack) void warmFromPack(pack).catch((error) => console.error(`[cf-workspace-server] unpacking pack ${pack.generation} failed; the mount reads its files from the store:`, error))
         return end(res, 204, '')
       }
       if (route === 'GET /state') return json(res, { launched: agent !== null })
@@ -870,7 +934,8 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       setTimeout(() => exit(1), LAST_SAVE_MS).unref()
       flushChanges().then(async () => {
         // Everything is saved: a pack made now is what the store holds. A failed pack is only a slower next start.
-        if (!mounted) await packAndSeal().catch((error) => console.error('[cf-workspace-server] packing the workspace failed; the next start copies its files one by one:', error))
+        if (mounted) await packRead().catch((error) => console.error('[cf-workspace-server] packing the read files failed; the next start reads them from the store:', error))
+        else await packAndSeal().catch((error) => console.error('[cf-workspace-server] packing the workspace failed; the next start copies its files one by one:', error))
         exit(0)
       }, (error) => {
         console.error('[cf-workspace-server] saving the last changes failed:', error)

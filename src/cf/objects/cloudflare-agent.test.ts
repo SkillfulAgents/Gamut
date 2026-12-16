@@ -1771,6 +1771,48 @@ describe('AgentDurableObject and the pack of its workspace', () => {
     expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
   })
 
+  it('hands a mounting container the pack of the files the last one read, and keeps it in the store while that container runs', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = stopping()
+    await agent.object.sealPack(GENERATION, [], true)
+    agent.container.running = false
+    internalsOf(agent.object).onContainerExit('code 0')
+    await agent.object.storedWrite('notes.md', new TextEncoder().encode('# Notes v2'))
+    const mounts: unknown[] = []
+    Object.assign(agent.object, {
+      mountsWorkspace: true,
+      containerFetch: async (req: Request) => {
+        mounts.push(await req.json())
+        return new Response(null, { status: 204 })
+      },
+    })
+
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+
+    expect(mounts).toEqual([{ pack: { generation: GENERATION, changed: ['notes.md'] } }])
+    // Taken once: a second start of this workspace gets no pack.
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(packKeys(agent.r2)).toContain(`${PACKS}${GENERATION}.tar.zst`)
+  })
+
+  it('gives a pack of read files to no container that restores its files to the disk', async () => {
+    const agent = runningAgent(false)
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: [], mounted: true })
+    const requests: string[] = []
+    Object.assign(agent.object, {
+      containerFetch: async (req: Request) => {
+        requests.push(new URL(req.url).pathname)
+        return new Response(null, { status: 204 })
+      },
+    })
+
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+
+    expect(requests).toEqual(['/list'])
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+  })
+
   it('restores from the pack with the changed paths as the store holds them now, and takes a pack only once', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const agent = runningAgent(false)

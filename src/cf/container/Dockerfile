@@ -15,4 +15,4 @@ COPY --chmod=0755 cf-workspace-start.sh /opt/gamut/cloudflare/
 RUN apt-get update && apt-get install -y --no-install-recommends python3-fusepy && \
     rm -rf /var/lib/apt/lists/* && \
     echo user_allow_other >> /etc/fuse.conf && \
-    install -d -o claude -g claude /var/lib/gamut/cold /var/lib/gamut/cold/files /var/lib/gamut/cold/local /var/lib/gamut/cold/work
+    install -d -o claude -g claude /var/lib/gamut/cold /var/lib/gamut/cold/files /var/lib/gamut/cold/local /var/lib/gamut/cold/work /var/lib/gamut/cold/kept

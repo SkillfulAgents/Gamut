@@ -58,6 +58,26 @@ class DirectoryCacheTest(unittest.TestCase):
         self.assertEqual(self.fs.read('/.claude/settings.json', 3, 0, None), b'abc')
         self.fs.request.assert_called_with('/files/.claude/settings.json', 3, 0)
 
+    def test_keeps_a_read_file_and_reads_a_packed_one_without_the_store(self):
+        listing = {'folders': [], 'objects': [{'key': 'notes.md', 'size': 5}, {'key': 'plan.md', 'size': 4},
+                                               {'key': 'stale.md', 'size': 9}, {'key': 'video.mp4', 'size': 2 * 1024 ** 2}]}
+        with tempfile.TemporaryDirectory() as kept:
+            fs = Workspace('http://workspace.internal', kept)
+            os.makedirs(kept + '/warm')
+            Path(kept, 'warm', 'plan.md').write_bytes(b'plan')
+            # A packed file of another size than the store's is not the store's file.
+            Path(kept, 'warm', 'stale.md').write_bytes(b'old')
+            fs.request = Mock(side_effect=[listing, b'notes', b'new stale', b'vi'])
+            self.assertEqual(fs.read('/notes.md', 3, 2, None), b'tes')
+            self.assertEqual(fs.read('/notes.md', 5, 0, None), b'notes')
+            self.assertEqual(fs.read('/plan.md', 4, 0, None), b'plan')
+            self.assertEqual(fs.read('/stale.md', 9, 0, None), b'new stale')
+            self.assertEqual(fs.read('/video.mp4', 2, 0, None), b'vi')
+            self.assertEqual([call.args for call in fs.request.call_args_list],
+                             [('/list?folder=',), ('/files/notes.md', 5, 0), ('/files/stale.md', 9, 0), ('/files/video.mp4', 2, 0)])
+            self.assertEqual(sorted(os.listdir(kept + '/read')), ['notes.md', 'plan.md', 'stale.md'])
+            self.assertEqual(os.listdir(kept + '/part'), [])
+
     def test_lookup_does_not_follow_directory_cursors(self):
         first = {'folders': [], 'objects': [{'key': 'first', 'size': 1}], 'cursor': 'next'}
         later = {'kind': 'file', 'mode': 0o644, 'size': 9}

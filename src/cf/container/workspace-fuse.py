@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import sys
+import tempfile
 import threading
 import urllib.parse
 
@@ -28,12 +29,25 @@ def listed_entry(obj):
             'mtimeMs': float(metadata.get('mtime', 0))}
 
 
+# A file up to this size is fetched whole on its first read and kept on the local disk.
+KEPT_FILE_MAX = 1024 ** 2
+# The local disk keeps at most this many bytes of the files read. Past it a read fetches only its own bytes.
+KEPT_MAX = 1024 ** 3
+
+
 class Workspace(Operations):
     use_ns = True
 
-    def __init__(self, store):
+    # `kept` holds three folders: `read`, the files read since the mount, which the container packs
+    # when it stops; `warm`, the files of the last container's pack; `part`, files being fetched.
+    def __init__(self, store, kept=None):
         self.host = urllib.parse.urlsplit(store).netloc
         self.directory_locks = [threading.Lock() for _ in range(32)]
+        self.kept = kept
+        self.kept_bytes = 0
+        self.kept_lock = threading.Lock()
+        if kept:
+            os.makedirs(kept + '/part', exist_ok=True)
 
     def request(self, url, size=None, offset=0):
         conn = http.client.HTTPConnection(self.host, timeout=15)
@@ -85,10 +99,43 @@ class Workspace(Operations):
         return self.entry(path)['target']
 
     def read(self, path, size, offset, fh):
-        length = min(size, self.entry(path)['size'] - offset)
+        total = self.entry(path)['size']
+        length = min(size, total - offset)
         if length <= 0:
             return b''
-        return self.request('/files' + urllib.parse.quote(path), length, offset)
+        local = self.local(path, total) if self.kept and total <= KEPT_FILE_MAX else None
+        if local is None:
+            return self.request('/files' + urllib.parse.quote(path), length, offset)
+        with open(local, 'rb') as file:
+            return os.pread(file.fileno(), length, offset)
+
+    def local(self, path, size):
+        # The file at `path` on the local disk, from the last pack or fetched whole. None past KEPT_MAX.
+        local = self.kept + '/read' + path
+        if os.path.exists(local):
+            return local
+        with self.kept_lock:
+            if self.kept_bytes + size > KEPT_MAX:
+                return None
+            self.kept_bytes += size
+        os.makedirs(os.path.dirname(local), exist_ok=True)
+        try:
+            # The pack was made from the files the last container read, so only the size is compared.
+            packed = os.lstat(self.kept + '/warm' + path)
+            if stat.S_ISREG(packed.st_mode) and packed.st_size == size:
+                os.link(self.kept + '/warm' + path, local)
+                return local
+        except FileNotFoundError:
+            pass
+        except FileExistsError:
+            return local
+        data = self.request('/files' + urllib.parse.quote(path), size, 0)
+        # Written beside, then renamed: another read never finds half a file.
+        handle, partial = tempfile.mkstemp(dir=self.kept + '/part')
+        with os.fdopen(handle, 'wb') as file:
+            file.write(data)
+        os.replace(partial, local)
+        return local
 
     def directory(self, path):
         # lru_cache alone can issue duplicate reads on simultaneous misses.
@@ -145,5 +192,5 @@ class Workspace(Operations):
 
 
 if __name__ == '__main__':
-    FUSE(Workspace(sys.argv[1]), sys.argv[2], foreground=True, ro=True, allow_other=True,
+    FUSE(Workspace(sys.argv[1], sys.argv[3]), sys.argv[2], foreground=True, ro=True, allow_other=True,
          default_permissions=True, kernel_cache=True, attr_timeout=3600, entry_timeout=3600)

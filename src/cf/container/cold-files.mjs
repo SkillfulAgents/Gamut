@@ -65,12 +65,14 @@ export async function mountWorkspaceFiles({ workspace, store }) {
   const lower = `${DIR}/files`
   const unmounted = (await fs.promises.stat(lower)).dev
   const driver = fileURLToPath(new URL('./workspace-fuse.py', import.meta.url))
-  const fuse = spawn('/usr/bin/python3.10', ['-I', driver, store, lower], { stdio: ['ignore', 'inherit', 'inherit'] })
+  // The files the mount has read, and the ones of the last pack (workspace-fuse.py).
+  const kept = `${DIR}/kept`
+  const fuse = spawn('/usr/bin/python3.10', ['-I', driver, store, lower, kept], { stdio: ['ignore', 'inherit', 'inherit'] })
   const exited = new Promise((_, reject) => {
     fuse.once('error', reject)
     fuse.once('exit', (code) => reject(new Error(`Workspace FUSE exited with code ${code}`)))
   })
   await Promise.race([untilMounted(lower, unmounted, 'the saved workspace'), exited])
   await mountWorkspace(workspace)
-  return { lower, upper: `${DIR}/local` }
+  return { lower, upper: `${DIR}/local`, kept }
 }
