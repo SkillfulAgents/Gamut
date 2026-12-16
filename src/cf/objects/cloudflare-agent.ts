@@ -23,6 +23,7 @@ import { DurableObject, type Container, type DurableObjectState, type SqlStorage
 import { ASLEEP_HEADER, sleepingStoreOn, type AgentCalls, type ByteRange, type StoredEntry, type StoredRefusal } from '../cloudflare-container-control'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import type { AgentListing, AgentLiveSummary } from '@shared/lib/agent-actor/types'
+import { driveServing, serveInDrive } from './cloudflare-drive'
 import { runActorOp, runAsAgentObject, type ActorOutcome } from './cloudflare-agent-actor'
 import { evictObjectActor } from './object-actors'
 import { checkedCall, restartIfOlder, type Checked, type Restarting } from '../lib/object-version'
@@ -260,6 +261,8 @@ async function serveHostRequest(request: Request, env: Env): Promise<Response> {
   if (needsLiveConnections(new URL(request.url).pathname, request.method)) return serveInTaskManager(request, env)
   const app = await import('../boot')
   await app.boot(env)
+  const drive = await driveServing(new URL(request.url).pathname)
+  if (drive) return serveInDrive(request, env, drive)
   return app.serveContainerRequest(request, env)
 }
 
